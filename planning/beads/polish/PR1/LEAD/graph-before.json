@@ -1,0 +1,246 @@
+{
+  "beads": 328,
+  "edges": 1217,
+  "cyclic_nodes": 0,
+  "roots": [
+    "BD-001"
+  ],
+  "leaves": [
+    "BD-056",
+    "BD-070",
+    "BD-071",
+    "BD-228",
+    "BD-231",
+    "BD-245",
+    "BD-250",
+    "BD-253",
+    "BD-254",
+    "BD-255",
+    "BD-256",
+    "BD-257",
+    "BD-259",
+    "BD-260",
+    "BD-261",
+    "BD-262",
+    "BD-263",
+    "BD-281",
+    "BD-282",
+    "BD-328"
+  ],
+  "isolated": [],
+  "task_leaves": [
+    "BD-056",
+    "BD-070"
+  ],
+  "articulation": {
+    "BD-050": {
+      "component_sizes": [
+        1,
+        326
+      ],
+      "branches": [
+        [
+          "BD-056"
+        ]
+      ],
+      "graph_degree": 24
+    },
+    "BD-067": {
+      "component_sizes": [
+        1,
+        326
+      ],
+      "branches": [
+        [
+          "BD-070"
+        ]
+      ],
+      "graph_degree": 3
+    },
+    "BD-227": {
+      "component_sizes": [
+        1,
+        326
+      ],
+      "branches": [
+        [
+          "BD-228"
+        ]
+      ],
+      "graph_degree": 5
+    }
+  },
+  "longest_chain_beads": 51,
+  "longest_chain": [
+    "BD-001",
+    "BD-002",
+    "BD-003",
+    "BD-007",
+    "BD-008",
+    "BD-012",
+    "BD-014",
+    "BD-015",
+    "BD-033",
+    "BD-037",
+    "BD-034",
+    "BD-046",
+    "BD-050",
+    "BD-052",
+    "BD-055",
+    "BD-074",
+    "BD-079",
+    "BD-089",
+    "BD-320",
+    "BD-126",
+    "BD-162",
+    "BD-327",
+    "BD-144",
+    "BD-171",
+    "BD-172",
+    "BD-177",
+    "BD-348",
+    "BD-185",
+    "BD-186",
+    "BD-349",
+    "BD-187",
+    "BD-190",
+    "BD-351",
+    "BD-191",
+    "BD-202",
+    "BD-203",
+    "BD-204",
+    "BD-362",
+    "BD-206",
+    "BD-209",
+    "BD-210",
+    "BD-213",
+    "BD-215",
+    "BD-216",
+    "BD-218",
+    "BD-223",
+    "BD-224",
+    "BD-226",
+    "BD-227",
+    "BD-229",
+    "BD-231"
+  ],
+  "gate_closures": {
+    "GATE-DLV-00": {
+      "bead": "BD-107",
+      "prerequisites": 115,
+      "depth_beads": 23,
+      "milestones": {
+        "m0": 115
+      },
+      "wp18": [],
+      "violations": []
+    },
+    "GATE-DLV-01": {
+      "bead": "BD-184",
+      "prerequisites": 215,
+      "depth_beads": 28,
+      "milestones": {
+        "m0": 120,
+        "m1": 95
+      },
+      "wp18": [],
+      "violations": []
+    },
+    "GATE-DLV-02": {
+      "bead": "BD-204",
+      "prerequisites": 249,
+      "depth_beads": 37,
+      "milestones": {
+        "m0": 120,
+        "m1": 96,
+        "m2": 33
+      },
+      "wp18": [],
+      "violations": []
+    },
+    "GATE-DLV-03": {
+      "bead": "BD-215",
+      "prerequisites": 266,
+      "depth_beads": 43,
+      "milestones": {
+        "m0": 120,
+        "m1": 99,
+        "m2": 35,
+        "m3": 12
+      },
+      "wp18": [
+        "BD-145",
+        "BD-196",
+        "BD-214"
+      ],
+      "violations": []
+    },
+    "GATE-DLV-04": {
+      "bead": "BD-223",
+      "prerequisites": 276,
+      "depth_beads": 46,
+      "milestones": {
+        "m0": 120,
+        "m1": 99,
+        "m2": 35,
+        "m3": 13,
+        "m4": 9
+      },
+      "wp18": [
+        "BD-145",
+        "BD-196",
+        "BD-214"
+      ],
+      "violations": []
+    },
+    "GATE-DLV-05": {
+      "bead": "BD-226",
+      "prerequisites": 278,
+      "depth_beads": 48,
+      "milestones": {
+        "m0": 120,
+        "m1": 99,
+        "m2": 35,
+        "m3": 13,
+        "m4": 10,
+        "m5": 1
+      },
+      "wp18": [
+        "BD-145",
+        "BD-196",
+        "BD-214"
+      ],
+      "violations": []
+    },
+    "GATE-DLV-06": {
+      "bead": "BD-231",
+      "prerequisites": 283,
+      "depth_beads": 51,
+      "milestones": {
+        "m0": 120,
+        "m1": 99,
+        "m2": 35,
+        "m3": 13,
+        "m4": 10,
+        "m5": 2,
+        "m6": 4
+      },
+      "wp18": [
+        "BD-145",
+        "BD-196",
+        "BD-214"
+      ],
+      "violations": []
+    }
+  },
+  "ratebase_release": {
+    "bead": "BD-240",
+    "prerequisites": 85,
+    "violations": []
+  },
+  "shadow_executor": {
+    "BD-107": false,
+    "BD-184": true
+  },
+  "failed_firewalls": []
+}

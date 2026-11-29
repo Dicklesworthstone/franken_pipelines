@@ -1,0 +1,749 @@
+{
+  "generated_at": "2026-11-29T05:00:46Z",
+  "data_hash": "5386b61f33f5a887",
+  "analysis_config": {
+    "ComputeBetweenness": true,
+    "BetweennessTimeout": 500000000,
+    "BetweennessSkipReason": "",
+    "BetweennessMode": "exact",
+    "BetweennessSampleSize": 0,
+    "BetweennessIsApproximate": false,
+    "ComputePageRank": true,
+    "PageRankTimeout": 500000000,
+    "PageRankSkipReason": "",
+    "ComputeHITS": true,
+    "HITSTimeout": 500000000,
+    "HITSSkipReason": "",
+    "ComputeCycles": true,
+    "CyclesTimeout": 500000000,
+    "MaxCyclesToStore": 100,
+    "CyclesSkipReason": "",
+    "ComputeEigenvector": true,
+    "ComputeCriticalPath": true
+  },
+  "status": {
+    "PageRank": {
+      "state": "computed",
+      "ms": 4155792
+    },
+    "Betweenness": {
+      "state": "computed",
+      "ms": 13337084
+    },
+    "Eigenvector": {
+      "state": "computed",
+      "ms": 363667
+    },
+    "HITS": {
+      "state": "computed",
+      "ms": 199166
+    },
+    "Critical": {
+      "state": "computed",
+      "ms": 168375
+    },
+    "Cycles": {
+      "state": "computed",
+      "ms": 85542
+    },
+    "KCore": {
+      "state": "computed",
+      "ms": 707083
+    },
+    "Articulation": {
+      "state": "computed"
+    },
+    "Slack": {
+      "state": "computed",
+      "ms": 311375
+    }
+  },
+  "recommendations": [
+    {
+      "issue_id": "fpl-bd-042-c2s",
+      "title": "BD-042 · E2E harness and the §57.2 log contract (NDJSON per step, stored in CAS, cited by the gate record)",
+      "current_priority": 0,
+      "suggested_priority": 1,
+      "impact_score": 0.5200487130422193,
+      "confidence": 1,
+      "reasoning": [
+        "High centrality in dependency graph",
+        "Blocks 1 other item",
+        "Deep in critical path (depth 34), median estimate 60m"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 1,
+        "transitive_unblocks": 1,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.125,
+        "unblocked_issue_ids": [
+          "fpl-bd-175-bw3"
+        ],
+        "parallelization_gain": 0,
+        "explanation": "Completing this directly unblocks 1 item"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "blockers",
+            "weight": 0.13,
+            "explanation": "Very high: High blocker count",
+            "emoji": "🚧"
+          },
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "pagerank",
+            "weight": 0.09962306954902297,
+            "explanation": "High: Central in dependency graph",
+            "emoji": "🎯"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 1,
+          "transitive_unblocks": 1,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.125,
+          "unblocked_issue_ids": [
+            "fpl-bd-175-bw3"
+          ],
+          "parallelization_gain": 0,
+          "explanation": "Completing this directly unblocks 1 item"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-001-gvy",
+      "title": "BD-001 · Workspace skeleton: Cargo workspace, rust-toolchain.toml = nightly-2026-08-31 (FD-RUST-00), empty franken-stack.lock (FMT-LOCK-1, schema 1), publish…",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.4307340360855548,
+      "confidence": 1,
+      "reasoning": [
+        "High centrality in dependency graph",
+        "Blocks 4 other items",
+        "Deep in critical path (depth 48), median estimate 60m"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 4,
+        "transitive_unblocks": 239,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.5,
+        "unblocked_issue_ids": [
+          "fpl-bd-002-2v7",
+          "fpl-bd-004-1sv",
+          "fpl-bd-232-ze8",
+          "fpl-bd-265-a1zx"
+        ],
+        "parallelization_gain": 3,
+        "explanation": "Completing this directly unblocks 4 items (239 total including cascades), enabling ~0.5 days of work"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "pagerank",
+            "weight": 0.22,
+            "explanation": "Very high: Central in dependency graph",
+            "emoji": "🎯"
+          },
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 4,
+          "transitive_unblocks": 239,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.5,
+          "unblocked_issue_ids": [
+            "fpl-bd-002-2v7",
+            "fpl-bd-004-1sv",
+            "fpl-bd-232-ze8",
+            "fpl-bd-265-a1zx"
+          ],
+          "parallelization_gain": 3,
+          "explanation": "Completing this directly unblocks 4 items (239 total including cascades), enabling ~0.5 days of work"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-050-laj",
+      "title": "BD-050 · fpline-harvest: request plans and the politeness governor (per-host budgets, robots, backoff), HarvestRun receipts, RawObjects in CAS",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.3876523185163118,
+      "confidence": 1,
+      "reasoning": [
+        "High centrality in dependency graph",
+        "Blocks 3 other items",
+        "Deep in critical path (depth 35), median estimate 60m"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 3,
+        "transitive_unblocks": 3,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.375,
+        "unblocked_issue_ids": [
+          "fpl-bd-054-bnq",
+          "fpl-bd-056-4a2",
+          "fpl-bd-288-5ao4"
+        ],
+        "parallelization_gain": 2,
+        "explanation": "Completing this directly unblocks 3 items"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          },
+          {
+            "factor": "betweenness",
+            "weight": 0.06919321708401607,
+            "explanation": "Moderate: Critical path bottleneck",
+            "emoji": "🔀"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 3,
+          "transitive_unblocks": 3,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.375,
+          "unblocked_issue_ids": [
+            "fpl-bd-054-bnq",
+            "fpl-bd-056-4a2",
+            "fpl-bd-288-5ao4"
+          ],
+          "parallelization_gain": 2,
+          "explanation": "Completing this directly unblocks 3 items"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-012-odd",
+      "title": "BD-012 · fpline-core: ids and prefixes (§0.3); core::hash wraps the crates.io blake3 crate, built portable (pure Rust); core::det is rider-free pure Rust, a p…",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.37739307563965746,
+      "confidence": 1,
+      "reasoning": [
+        "High centrality in dependency graph",
+        "Blocks 1 other item",
+        "Deep in critical path (depth 43), median estimate 60m"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 1,
+        "transitive_unblocks": 2,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.125,
+        "unblocked_issue_ids": [
+          "fpl-bd-014-gxf"
+        ],
+        "parallelization_gain": 0,
+        "explanation": "Completing this directly unblocks 1 item (2 total including cascades)"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "pagerank",
+            "weight": 0.13912473729781855,
+            "explanation": "High: Central in dependency graph",
+            "emoji": "🎯"
+          },
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 1,
+          "transitive_unblocks": 2,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.125,
+          "unblocked_issue_ids": [
+            "fpl-bd-014-gxf"
+          ],
+          "parallelization_gain": 0,
+          "explanation": "Completing this directly unblocks 1 item (2 total including cascades)"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-008-2wz",
+      "title": "BD-008 · CI lanes on x86_64-linux and aarch64-darwin, debug and release; docs/delivery/ and docs/adr/ with the naming ADR, ADR-RNG-01 and ADR-LEAD-01 to ADR-L…",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.3597429209327911,
+      "confidence": 1,
+      "reasoning": [
+        "High centrality in dependency graph",
+        "Blocks 2 other items",
+        "Deep in critical path (depth 44), median estimate 60m"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 2,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-009-w8h",
+          "fpl-bd-011-a2z"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "pagerank",
+            "weight": 0.13463986424422736,
+            "explanation": "High: Central in dependency graph",
+            "emoji": "🎯"
+          },
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 2,
+          "transitive_unblocks": 2,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.25,
+          "unblocked_issue_ids": [
+            "fpl-bd-009-w8h",
+            "fpl-bd-011-a2z"
+          ],
+          "parallelization_gain": 1,
+          "explanation": "Completing this directly unblocks 2 items"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-013-u8u",
+      "title": "BD-013 · fpline-formats: codec kit (magic FPLN, little-endian, CRC32C, canonical order), FMT-QTY-1, N and N−1 readers, fuzz targets",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.33708906496330193,
+      "confidence": 1,
+      "reasoning": [
+        "High centrality in dependency graph",
+        "Blocks 1 other item",
+        "Deep in critical path (depth 42), median estimate 60m"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 1,
+        "transitive_unblocks": 4,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.125,
+        "unblocked_issue_ids": [
+          "fpl-bd-017-1c4"
+        ],
+        "parallelization_gain": 0,
+        "explanation": "Completing this directly unblocks 1 item (4 total including cascades)"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "pagerank",
+            "weight": 0.10804450731981868,
+            "explanation": "High: Central in dependency graph",
+            "emoji": "🎯"
+          },
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 1,
+          "transitive_unblocks": 4,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.125,
+          "unblocked_issue_ids": [
+            "fpl-bd-017-1c4"
+          ],
+          "parallelization_gain": 0,
+          "explanation": "Completing this directly unblocks 1 item (4 total including cascades)"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-033-6sc",
+      "title": "BD-033 · Claim (canonical body, BLAKE3 id, supersession) and LegalFact with the legal-status lattice and status_history",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.33344690964708124,
+      "confidence": 0.9285714285714286,
+      "reasoning": [
+        "Blocks 2 other items",
+        "Deep in critical path (depth 39), median estimate 60m",
+        "High cohesion (k-core 4)"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 3,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-035-7qu",
+          "fpl-bd-037-gz7"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items (3 total including cascades)"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          },
+          {
+            "factor": "pagerank",
+            "weight": 0.06594779603670806,
+            "explanation": "Moderate: Central in dependency graph",
+            "emoji": "🎯"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 2,
+          "transitive_unblocks": 3,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "estimated_days_saved": 0.25,
+          "unblocked_issue_ids": [
+            "fpl-bd-035-7qu",
+            "fpl-bd-037-gz7"
+          ],
+          "parallelization_gain": 1,
+          "explanation": "Completing this directly unblocks 2 items (3 total including cascades)"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-041-4ep",
+      "title": "BD-041 · fpline-coupon: KA runner, pinned oracle store in CAS (oracles never regenerated from the candidate), gate-record writer to docs/delivery/",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.31534989086799675,
+      "confidence": 0.7857142857142856,
+      "reasoning": [
+        "Deep in critical path (depth 37), median estimate 60m",
+        "High cohesion (k-core 4)"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 0,
+        "transitive_unblocks": 0,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "parallelization_gain": -1,
+        "explanation": "No immediate downstream impact"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          },
+          {
+            "factor": "pagerank",
+            "weight": 0.058268949934015164,
+            "explanation": "Moderate: Central in dependency graph",
+            "emoji": "🎯"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 0,
+          "transitive_unblocks": 0,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "parallelization_gain": -1,
+          "explanation": "No immediate downstream impact"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-055-v6n",
+      "title": "BD-055 · fpline-filing: FilingFact extraction for Form 6 Page 700 (COS, revenue, line 11 barrels, barrel-miles) and Form 2 p.520 (lines 16, 30, 32, 34), p.508…",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.3141010621828231,
+      "confidence": 0.9285714285714286,
+      "reasoning": [
+        "Deep in critical path (depth 32), median estimate 60m",
+        "High cohesion (k-core 4)",
+        "Zero slack on critical chain"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 0,
+        "transitive_unblocks": 0,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "parallelization_gain": -1,
+        "explanation": "No immediate downstream impact"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          },
+          {
+            "factor": "betweenness",
+            "weight": 0.05079877613174856,
+            "explanation": "Moderate: Critical path bottleneck",
+            "emoji": "🔀"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 0,
+          "transitive_unblocks": 0,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "parallelization_gain": -1,
+          "explanation": "No immediate downstream impact"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    },
+    {
+      "issue_id": "fpl-bd-063-g42",
+      "title": "BD-063 · ferc.etariff for Alliance, Viking, Keystone, SFPP, GTN, NBPL and Marketlink (weekly diff); reg.ecfr for every CFR part registries/reg_citations.toml…",
+      "current_priority": 0,
+      "suggested_priority": 2,
+      "impact_score": 0.30749768067773786,
+      "confidence": 0.9285714285714286,
+      "reasoning": [
+        "Deep in critical path (depth 31), median estimate 60m",
+        "High cohesion (k-core 4)",
+        "Parallel-friendly (slack available)"
+      ],
+      "direction": "decrease",
+      "what_if": {
+        "direct_unblocks": 0,
+        "transitive_unblocks": 0,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "parallelization_gain": -1,
+        "explanation": "No immediate downstream impact"
+      },
+      "explanation": {
+        "top_reasons": [
+          {
+            "factor": "priority",
+            "weight": 0.1,
+            "explanation": "Very high: Explicit priority set",
+            "emoji": "⭐"
+          },
+          {
+            "factor": "time_to_impact",
+            "weight": 0.09625,
+            "explanation": "Very high: Fast impact potential",
+            "emoji": "⚡"
+          },
+          {
+            "factor": "blockers",
+            "weight": 0.035454545454545454,
+            "explanation": "Moderate: High blocker count",
+            "emoji": "🚧"
+          }
+        ],
+        "what_if": {
+          "direct_unblocks": 0,
+          "transitive_unblocks": 0,
+          "blocked_reduction": 0,
+          "depth_reduction": 1,
+          "parallelization_gain": -1,
+          "explanation": "No immediate downstream impact"
+        },
+        "status": {
+          "computed_at": "2026-11-29T05:00:42Z",
+          "data_hash": "",
+          "phase2_ready": true,
+          "deterministic": true,
+          "capped": false
+        }
+      }
+    }
+  ],
+  "field_descriptions": {
+    "status.capped": "Whether results were truncated to prevent overload",
+    "status.phase2": "Whether expensive graph metrics (PageRank, betweenness) are included",
+    "top_reasons": "Top 3 factors contributing to priority score, ordered by weight",
+    "what_if.cascade": "Total issues transitively unblocked (including indirect)",
+    "what_if.days_saved": "Estimated days saved based on issue estimates",
+    "what_if.depth": "Critical path depth reduction if completed",
+    "what_if.parallelization_gain": "Net change in parallel work capacity (direct_unblocks - 1); positive = more parallel work possible",
+    "what_if.unblocks": "Number of issues directly waiting on this one"
+  },
+  "filters": {
+    "max_results": 10
+  },
+  "summary": {
+    "total_issues": 240,
+    "recommendations": 10,
+    "high_confidence": 10
+  },
+  "usage_hints": [
+    "jq '.recommendations[] | select(.confidence \u003e 0.7)' - Filter high confidence",
+    "jq '.recommendations[0].explanation.what_if' - Get top item's impact",
+    "jq '.recommendations | map({id: .issue_id, score: .impact_score})' - Extract IDs and scores",
+    "jq '.recommendations[] | select(.explanation.what_if.parallelization_gain \u003e 0)' - Find items that increase parallel work capacity",
+    "--robot-min-confidence 0.6 - Pre-filter by confidence",
+    "--robot-max-results 5 - Limit to top N results",
+    "--robot-by-label bug - Filter by specific label"
+  ]
+}

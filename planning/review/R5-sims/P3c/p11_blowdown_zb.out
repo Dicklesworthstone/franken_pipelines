@@ -1,0 +1,21 @@
+== 1. Worked case as printed (Z_b = 1, one temperature)
+   D_i = 29.25 in, V = 246,384 ft3
+   unpurged 900 psig, Z1=0.87, Z2=1: 17.3756 MMscf
+   Z1 = 1: 15.0848 MMscf (-13.18%)
+   pulldown 300 psig, Z1=0.95: 5.3059 MMscf, reduction 69.46%
+   non-GHG purge adds 0.2464 MMscf -> 17.62 and 5.55
+   CH4 mass at 95 mol% and 0.0192 kg/ft3: 316.9 t
+== 2. Omitting Z_b (endpoint Z values held fixed)
+   1/Z_b - 1 at Z_b = 0.998: 0.2004% overstatement
+   worked case with Z_b = 0.998, Z2 = 1: 17.3409 MMscf (printed 17.3756)
+   consistent endpoint at base state (Z2 = Z_b = 0.998): 17.3404 MMscf
+== 3. Closed form against the mole-inventory difference (nonunit Z_b, unequal endpoint temperatures)
+   p1=914.7, T1=70F, p2=14.7, T2=20F, Zb=0.998: moles 16.98779, closed form 16.98779, printed-one-T 17.04708 MMscf (+0.349%)
+   p1=914.7, T1=60F, p2=314.7, T2=35F, Zb=0.9978: moles 11.76321, closed form 11.76321, printed-one-T 12.06975 MMscf (+2.606%)
+   p1=1214.7, T1=90F, p2=64.7, T2=10F, Zb=0.9981: moles 21.66131, closed form 21.66131, printed-one-T 21.87894 MMscf (+1.005%)
+   worst closed-form relative difference: 2.22e-16
+   illustrative row for KA-BLOW-03: 900 psig at 70 F (Z1 0.87) to 14.7 psia at 20 F (Z2 0.998), Z_b 0.998: 16.9878 MMscf
+== 4. Distributed state: integrated inventory versus the closed form at section-average state
+   integrated inventory 39,708.35 lbmol; uniform-average closed form 39,713.82 lbmol; difference +0.0138%
+== 5. Non-GHG purge: displaced natural gas by component (95% CH4, 3% C2H6, 2% N2 by mole)
+   residual moles at 14.7 psia, 60 F, Z = 0.998: 650.740 lbmol -> by component [618.203  19.522  13.015]; sum check 0.0e+00

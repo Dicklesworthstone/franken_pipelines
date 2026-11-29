@@ -1,0 +1,6 @@
+# Scratch copy of franken_mining/crates/fmine-core @ 408f1e12 (src/ copied unchanged; workspace fields inlined).
+[package]
+name = "fmine-core"
+version = "0.1.0"
+edition = "2024"
+publish = false

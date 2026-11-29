@@ -1,0 +1,4 @@
+{"plan":"BD-336","br":"fpl-bd-336-wh4h","serves":"BD-164","why":"Separate the fpline-synth code and typed fixture producers from the existing independent gate-suite test."}
+{"plan":"BD-337","br":"fpl-bd-337-9jla","serves":"BD-168","why":"Separate the automata, clocks, detectors, obligations and hard-stop implementation from BD-168's independent gate suites."}
+{"plan":"BD-338","br":"fpl-bd-338-zltm","serves":"BD-160","why":"Separate exact allocation arithmetic and receipts from Gasday scheduling and lifecycle integration while keeping a single owner of Identity I."}
+{"plan":"BD-339","br":"fpl-bd-339-xnev","serves":"BD-167","why":"Separate the seeded action-level counterfactual oracle, mutation runner and CI manifest from the integrity-card and floor implementation."}

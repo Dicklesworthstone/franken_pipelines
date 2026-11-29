@@ -1,0 +1,33 @@
+== Northwest 2023: identical tables=183, changed=13, only_in_O=0, only_in_R=0
+  changed: ('corporate_officer_certification_001_duration', 1, 1)
+  changed: ('identification_001_duration', 1, 1)
+  changed: ('notes_to_financial_statements_122_1_duration', 1, 1)
+  changed: ('gas_used_in_utility_operations_331_duration', 1, 1)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_521_m1_duration', 14, 16)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_disposition_of_excess_gas_521_m1_duration', 4, 4)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_gas_acquired_to_meet_deficiency_521_m1_duration', 6, 6)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_521_m2_duration', 13, 15)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_disposition_of_excess_gas_521_m2_duration', 4, 4)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_gas_acquired_to_meet_deficiency_521_m2_duration', 6, 6)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_521_m3_duration', 13, 15)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_disposition_of_excess_gas_521_m3_duration', 4, 4)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_gas_acquired_to_meet_deficiency_521_m3_duration', 6, 6)
+== Northwest 2024: identical tables=182, changed=13, only_in_O=0, only_in_R=0
+  changed: ('corporate_officer_certification_001_duration', 1, 1)
+  changed: ('identification_001_duration', 1, 1)
+  changed: ('notes_to_financial_statements_122_1_duration', 1, 1)
+  changed: ('gas_used_in_utility_operations_331_duration', 1, 1)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_521_m1_duration', 15, 15)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_disposition_of_excess_gas_521_m1_duration', 1, 1)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_gas_acquired_to_meet_deficiency_521_m1_duration', 9, 9)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_521_m2_duration', 15, 15)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_disposition_of_excess_gas_521_m2_duration', 1, 1)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_gas_acquired_to_meet_deficiency_521_m2_duration', 9, 9)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_521_m3_duration', 15, 15)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_disposition_of_excess_gas_521_m3_duration', 1, 1)
+  changed: ('shipper_supplied_gas_for_the_current_quarter_other_gas_acquired_to_meet_deficiency_521_m3_duration', 9, 9)
+== 2025 p.508 HP coverage variants
+'' 83
+' AND certificated_horsepower_for_each_compressor_station IS NOT NULL' 81
+' AND certificated_horsepower_for_each_compressor_station > 0' 80
+any 2025 row (any period/axis) with HP not null: 82

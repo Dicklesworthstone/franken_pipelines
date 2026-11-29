@@ -1,0 +1,7 @@
+{"beads_a": 357, "beads_b": 358, "new_beads": ["BD-684"], "removed_beads": [], "edges_added": 86, "edges_removed": 0, "changed_beads": 269, "changed_over_10pct": 6, "median_change": 0.0199, "mean_change": 0.0251, "words_a": 953782, "words_b": 999135}
+  0.206 BD-009 2281->3342 words
+  0.169 BD-066 1333->1611 words
+  0.131 BD-065 1501->1946 words
+  0.122 BD-471 632->800 words
+  0.115 BD-325 2221->2769 words
+  0.101 BD-362 1803->2161 words

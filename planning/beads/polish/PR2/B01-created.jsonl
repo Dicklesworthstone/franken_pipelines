@@ -1,0 +1,2 @@
+{"plan": "BD-384", "br": "fpl-bd-384-dk8g", "serves": "BD-028", "why": "Independent filing and posting calendar boundary replay, with typed unavailable outcomes and BD-160 handoff"}
+{"plan": "BD-385", "br": "fpl-bd-385-z8f2", "serves": "BD-009", "why": "Bounded implementation of the pre-freeze renderer with an exact output manifest; BD-009 retains integration and closure"}

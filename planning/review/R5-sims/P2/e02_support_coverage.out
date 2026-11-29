@@ -1,0 +1,5 @@
+A. Monday + Tuesday: support [0, 1], total 805,000 Dth (intersection would be empty)
+B. overlapping days 2-3 counted once: support [0, 1, 2, 3, 4, 5], total 2,412,000 Dth (naive sum 3,213,000)
+C. annual sum missing February 2027: measured coverage 337/365 = 0.9233; the missing 28 days stay missing unless an imputation is qualified
+D. flow x heating value needs shared support: hours 6-23 (18 h) of the two 24 h inputs
+OK

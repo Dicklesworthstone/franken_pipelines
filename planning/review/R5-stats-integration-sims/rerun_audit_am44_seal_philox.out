@@ -1,0 +1,18 @@
+== 1. Independent Philox4x32-10 KAT verification
+   KAT(0, 0):   6627e8d5 e169c58d bc57ac4c 9b00dbd8 match = True
+   KAT(ff, ff): 408f276d 41c83b0e a20bc7c6 6d5451fd match = True
+
+== 2. DEFECT A: Disjoint counter ranges sharing ONE Philox key (permitted by literal AM-44!)
+   Observable counter [7, 0, 0, 0] vs DISJOINT hidden counter [1000, 0, 0, 0] sharing one Philox key:
+     AM-44 literal ('key and counter range') permits disjoint ranges -> key recovered = 26718 == 26718
+     Predicted hidden block at disjoint counter 1000 matches truth: True (100% compromise!)
+
+== 3. Multi-target key-search degradation across M observable 64-bit Philox4x32 keys
+   M = 2^0  observable streams: expected work to break >=1 key = 2^64 (   21.350 days @ 1e13 keys/s)
+   M = 2^10 observable streams: expected work to break >=1 key = 2^54 (    0.021 days @ 1e13 keys/s)
+   M = 2^20 observable streams: expected work to break >=1 key = 2^44 (    0.000 days @ 1e13 keys/s)
+   M = 2^24 observable streams: expected work to break >=1 key = 2^40 (    0.000 days @ 1e13 keys/s)
+
+== 4. PROPOSED FIX: Separate PRF-derived keys per domain (zero shared Philox keys across obs & hidden)
+   Separate domain PRF keys: k_obs != k_hid (True); even knowing k_obs completely, predicting hidden counter 1000 fails: match = False
+AUDIT AM-44 COMPLETE: DEFECT CONFIRMED AND FIX VERIFIED

@@ -1,0 +1,193 @@
+# Changelog
+
+All notable changes to franken_pipelines. The project is plan-only: there is no code, no tag and no GitHub
+Release yet, so everything below is unreleased.
+
+## Scope and method
+
+Scope window: 2026-11-27 (the first research pass) to 2026-11-29 (publication on GitHub).
+
+- **Window.** The whole project history: no work predates the first research pass.
+- **Evidence.** Git history starts at publication, so the earlier history comes from the project's own records,
+  in this order of trust:
+  1. the review records in [`planning/review/`][review]: each round's register, lead decisions, sync report and
+     bead actions;
+  2. the bead round record in [`planning/beads/README.md`][beads-readme] and the export
+     [`.beads/issues.jsonl`][issues];
+  3. Appendix H of the plan, the review fold-in ([`planning/draft/P9_appendices.md`][p9]);
+  4. file timestamps, for the order of work within a day.
+- **Organization.** A timeline table comes first, then one section per capability wave. Counts are copied from
+  those records, not recomputed.
+- **Releases.** None exist. When the first one is tagged, this file gains a version section above
+  "Unreleased".
+
+## Version Timeline
+
+No tags or GitHub Releases exist; every row below is part of "Unreleased".
+
+
+| Date | Round | What changed | Record |
+|---|---|---|---|
+| 2026-11-27 | Research | Six research passes, six Brenner hypothesis sessions, the idea wizard, and a modes-of-reasoning audit with 129 claims | [`planning/research/`][research], [`planning/brenner/`][brenner], [`planning/mor/`][mor] |
+| 2026-11-27 | First assembly | The plan assembled from Part drafts P0–P9 and linted. The binding spine `PLAN_SPINE_D_B7_FINAL.md` frozen | [`assemble_plan.py`][assemble], [`plan_lint.py`][lint] |
+| 2026-11-28 | Review round 1 | 174 items from Codex, Claude and Gemini on the 17,860-line plan; 123 sync fixes | [R1 lead decisions][r1] |
+| 2026-11-28 | Review round 2 | 110 items, weighted toward defects introduced by round 1's fixes; 132 sync fixes | [R2 lead decisions][r2] |
+| 2026-11-28 | Review round 3 | 73 items, including a 12-month operability walk; 119 sync fixes | [R3 lead decisions][r3] |
+| 2026-11-28 | Review round 4 | 39 items with a structural-or-marginal label and the planning-workflow validation loop; 66 sync fixes | [R4 validation loop][r4] |
+| 2026-11-28 | Review round 5 | The owner's external deep review: 77 findings and 8 expansion programs. Binding corrections AM-36..AM-51; 237 sync fixes | [R5 lead decisions][r5] |
+| 2026-11-28 | Bead conversion | 263 plan rows imported as beads with 754 edges, then enriched into self-contained work orders | [beads README][beads-readme] |
+| 2026-11-29 | PR1 and round 6 | PR1 added 65 beads and 463 edges, and surfaced 188 plan defects, ruled on in round 6 | [R6 lead decisions][r6] |
+| 2026-11-29 | PR2 and round 7 | 355 beads; 36 defects. The bead DAG became the scheduling authority | [R7 lead decisions][r7] |
+| 2026-11-29 | PR3 and round 8 | 357 beads; 18 defects. The refusal registry reached 272 codes | [R8 lead decisions][r8] |
+| 2026-11-29 | PR4 and round 9 | The cross-model Claude round: 358 beads; 82 defects in groups A–K | [R9 lead decisions][r9] |
+| 2026-11-29 | PR5 (targeted) | Round 9's bead actions and one B04 review applied: 361 beads, 1,541 edges | [PR5 apply table][pr5] |
+| 2026-11-29 | Publication | Public repository with README, CHANGELOG, LICENSE and `.gitignore` | this file |
+
+## Capability waves
+
+### Research and framing (2026-11-27)
+
+The plan began from studies of the three sibling projects (frankensim, franken_mining and franken_accounting), the
+asupersync suite, and the free US and Canadian public data a pipeline gym could use.
+
+**Delivered capability**
+- Six research passes: frankensim and fs-matdb, the suite and asupersync, two passes on franken_mining patterns
+  worth transplanting, the franken_accounting fit, and a US–Canada public-data catalogue (FERC, CER, PHMSA, EIA,
+  eCFR).
+- Six Brenner sessions (B1–B6) on network and physics representation, gym design and epistemics, commercial value,
+  substrate integration, wedge sequencing with a premortem, and integrity and the control room. B7 replicated them
+  across model families.
+- The idea wizard's 30 → 5 → 15 ranking, kept in Appendix C.
+- A modes-of-reasoning audit with 72 verified, 54 partially supported and 3 hypothesis claims, indexed in
+  Appendix I.
+
+**Records:** [`planning/research/`][research], [`planning/brenner/`][brenner],
+[`IDEA_WIZARD_ROUND1.md`][idea], [`MOR_CLAIMS.jsonl`][mor-claims].
+
+### The plan and its review rounds 1–5 (2026-11-27 to 2026-11-28)
+
+The plan is assembled from Part drafts, and every Part was reviewed by at least two model families. Through round
+5 the defects stayed structural, and each round also had to repair what the previous round's fixes had broken.
+
+**Delivered capability**
+- The assembled plan: Part 0 (document control), Parts I–VIII and Appendices A–K, with the evidence labels FACT,
+  DESIGN, HYP, TARGET and OPEN, and the §0.8 precedence over the binding spines.
+- Registries for refusal codes, verbs, keys, gates, OPENs and formats, checked by the lint.
+- Round 5 carried the owner's external review in full: 287 Part rows agreed and 27 narrowed, none rejected.
+  Programs X-01..X-08 got their own lanes (§55.12), and no M0–M2 acceptance changed.
+
+**Fixed**
+- The 2006 FERC order permits basis-linked negotiated rates (AM-50).
+- The energy equation no longer depends on the elevation datum.
+- Two errors earlier rounds missed: a Rust panic exits with 101, and equal per-unit flow does not give equal surge
+  margin.
+
+**Known open:** the statistics rules (D-21, D-24) are frozen but not converged, so GATE-GYM-STATREV-01 stays open
+and no gym rank is published.
+
+**Records:** [`REVIEW_BRIEF.md`][review-brief], [R1][r1], [R2][r2], [R3][r3], [R4][r4], [R5][r5], and the
+external review [`R5-ext1.md`][r5ext].
+
+### Beads: conversion and polishing (2026-11-28 to 2026-11-29)
+
+The plan's 263 bead rows became `br` beads. Each was then enriched into a self-contained work order: background,
+design, binding constraints, acceptance criteria, and unit, property, golden, end-to-end and negative tests with
+structured logs.
+
+**Delivered capability**
+- Import and batching tools, a quality checker for sections, ids, cycles and firewalls, and a snapshot diff tool
+  for the steady-state measure.
+- Polishing rounds PR1–PR4 across Claude, Codex and Gemini, with batches rotated so no worker reviewed its own
+  writing. PR5 was a targeted pass.
+- The graph grew from 263 to 361 beads and from 754 to 1,541 edges. It has no cycles, BD-001 is its only root, and
+  the delivery firewalls hold. New beads include tests, oracles and owners for deliverables that had none, such as
+  BD-816 (the `fpline-formats` allocation types) and BD-817 (GATE-CORE-13's M1 toy stage).
+
+| Round | Beads | Edges added | Median text change | Verdicts |
+|---|---|---|---|---|
+| PR1 | 328 | +463, and +12 by the lead | 60% | all 10 material |
+| PR2 | 355 | +175 | 6.9% | all 10 material |
+| PR3 | 357 | +17 | 0.0% | all 10 material, mostly small corrections |
+| PR4 | 358 | +68 | 1.9% | all 10 material, with real correctness defects |
+| PR5 | 361 | +27 | 0.0% | targeted, not a full round |
+
+**Records:** [`planning/beads/README.md`][beads-readme], [`POLISH_BRIEF.md`][polish-brief],
+[`ENRICH_BRIEF.md`][enrich-brief], [`planning/beads/polish/`][polish].
+
+### Plan rounds 6–9, fed by bead polishing (2026-11-29)
+
+Reading the plan one work order at a time found defects that five section-level rounds had missed. Most were
+deliverables with no owner, milestones that disagreed between a section and the bead table, stages with no key
+or class, and missing verbs.
+
+**Delivered capability**
+- Round 6: 188 defects (55 M, 115 R, 18 N). Refusals 625 and 711 allocated.
+- Round 7: 36 defects. The bead DAG is the scheduling authority, and §57.6's acyclic-slice figure is marked
+  historical (L7-02).
+- Round 8: 18 defects. L8-07 corrected L7-05 and set the refusal registry at 272 codes.
+- Round 9: 82 entries. Rulings L9-01..L9-07 allocated OPEN-GYM-STAT-7 (thin calibration bins) and ADR-LEAD-08
+  (lane-scoped anchor rendering).
+
+**Fixed during PR5**
+- §25.7's LMDI example gives MDQ in MMDth/d. Its revenue figures need million Dth per day.
+- Beads BD-095 (Epping's ceiling year and the chained July 2027 ceiling), BD-302 (seed kind and a misquotation)
+  and BD-086 (a CLI path with no M0 handler).
+
+**Lesson recorded (Appendix H.12):** defect counts fell from 188 to 36 to 18 while only Codex and Gemini
+reviewed, then rose to 82 when Claude returned. A steady-state claim therefore needs a cross-family round in its
+final pair.
+
+**Records:** [R6][r6], [R7][r7], [R8][r8], [R9][r9], [PR5 apply table][pr5].
+
+### Publication (2026-11-29)
+
+**Delivered capability**
+- A public GitHub repository with README, CHANGELOG, LICENSE (MIT with an OpenAI/Anthropic rider) and a
+  `.gitignore`. The `.gitignore` keeps out local agent state, the bead snapshots, the assembly backups and the
+  downloaded public datasets.
+
+## Closed workstreams
+
+None yet. All 361 beads are open, because implementation has not started. Each round's workstream
+is its review register and lead decisions, linked in each section above.
+
+## Representative commits
+
+- COMMIT_PLACEHOLDER
+
+## Notes for agents
+
+- **Start with** [`README.md`](README.md), then Part 0 of the plan, then `br ready --json`.
+- **When sources disagree,** §0.8 governs: the binding spines rank above the ADRs and lead rulings, and those rank
+  above the Parts.
+- **Edit the drafts, not the plan.** The assembled plan is regenerated from `planning/draft/P*.md`.
+- **Change beads only with `br`,** and read the graph only with `bv --robot-*`.
+- **Not at steady state.** Another full polishing round, with a different model family in the final pair, is the
+  next step before implementation.
+
+[review]: https://github.com/Dicklesworthstone/franken_pipelines/tree/main/planning/review
+[beads-readme]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/beads/README.md
+[issues]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/.beads/issues.jsonl
+[p9]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/draft/P9_appendices.md
+[research]: https://github.com/Dicklesworthstone/franken_pipelines/tree/main/planning/research
+[brenner]: https://github.com/Dicklesworthstone/franken_pipelines/tree/main/planning/brenner
+[mor]: https://github.com/Dicklesworthstone/franken_pipelines/tree/main/planning/mor
+[mor-claims]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/mor/MOR_CLAIMS.jsonl
+[idea]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/idea_wizard/IDEA_WIZARD_ROUND1.md
+[assemble]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/tools/assemble_plan.py
+[lint]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/tools/plan_lint.py
+[review-brief]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/REVIEW_BRIEF.md
+[r1]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R1_LEAD_DECISIONS.md
+[r2]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R2_LEAD_DECISIONS.md
+[r3]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R3_LEAD_DECISIONS.md
+[r4]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R4-cod2.md
+[r5]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R5_LEAD_DECISIONS.md
+[r5ext]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R5-ext1.md
+[r6]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R6_LEAD_DECISIONS.md
+[r7]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R7_LEAD_DECISIONS.md
+[r8]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R8_LEAD_DECISIONS.md
+[r9]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/review/R9_LEAD_DECISIONS.md
+[pr5]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/beads/polish/PR5/APPLY.md
+[polish]: https://github.com/Dicklesworthstone/franken_pipelines/tree/main/planning/beads/polish
+[polish-brief]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/beads/POLISH_BRIEF.md
+[enrich-brief]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/beads/ENRICH_BRIEF.md

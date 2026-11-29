@@ -1,0 +1,7 @@
+A. CRPS(N(0,1), 0) = 0.2336949773; one-median pinball score x2 = 0.0000000000
+B. y = 0.7: exact CRPS = 0.42156917
+   K =    9 midpoint levels, equal weights: 2*mean pinball = 0.42773403
+   K =   99 midpoint levels, equal weights: 2*mean pinball = 0.42164337
+   K =  999 midpoint levels, equal weights: 2*mean pinball = 0.42156977
+   nonuniform 100-level grid: equal-weight score 0.344397 (wrong target); trapezoid-weighted 0.429424
+OK

@@ -1,0 +1,2 @@
+{"plan":"BD-396","br":"fpl-bd-396-25l9","serves":"BD-132","why":"BDF-094 assigns the §26.2 common header to a bounded M0 schema child. BD-131 consumes it alongside BD-048's Q-DEC declarations."}
+{"plan":"BD-397","br":"fpl-bd-397-nxz6","serves":"BD-045","why":"BDF-073 requires one production evaluator for CLI and CI. The pure fpline-registry child ships before BD-045 while BD-097 retains evidence admission and CELL-GATE."}

@@ -1,0 +1,15 @@
+file: planning/draft/P8_delivery_milestones_beads.md
+parse problems: none; unknown dependency ids: none
+beads: 260; by milestone and type: M0 114 (epic 1, task 88, test 25); M1 78 (epic 1, task 45, test 32); M2 23 (epic 20, task 2, test 1); M3 14 (epic 14); M4 16 (epic 16); M5 5 (epic 5); M6 10 (epic 10)
+test beads: 58
+[row edges only] edges=688; consumed by Kahn=260/260; cycles=none; roots=['BD-001']; longest chain=44 beads
+[with rule 9] import edges added=57; edges=745; consumed by Kahn=260/260; cycles=none; roots=['BD-001']; longest chain=44 beads; BD-107 depth=22
+edges to a higher id (bead -> dependency): [('BD-030', 'BD-038'), ('BD-030', 'BD-051'), ('BD-030', 'BD-058'), ('BD-030', 'BD-063'), ('BD-050', 'BD-232'), ('BD-107', 'BD-236'), ('BD-107', 'BD-238'), ('BD-107', 'BD-239'), ('BD-107', 'BD-240'), ('BD-111', 'BD-152'), ('BD-152', 'BD-157'), ('BD-184', 'BD-233'), ('BD-184', 'BD-241'), ('BD-202', 'BD-234'), ('BD-204', 'BD-234'), ('BD-204', 'BD-235'), ('BD-204', 'BD-237'), ('BD-223', 'BD-242')]
+one longest chain: BD-001 -> BD-002 -> BD-003 -> BD-007 -> BD-008 -> BD-012 -> BD-013 -> BD-017 -> BD-020 -> BD-044 -> BD-045 -> BD-046 -> BD-050 -> BD-054 -> BD-055 -> BD-074 -> BD-079 -> BD-089 -> BD-126 -> BD-142 -> BD-171 -> BD-172 -> BD-177 -> BD-185 -> BD-186 -> BD-187 -> BD-190 -> BD-191 -> BD-202 -> BD-203 -> BD-204 -> BD-208 -> BD-209 -> BD-211 -> BD-213 -> BD-215 -> BD-217 -> BD-222 -> BD-223 -> BD-224 -> BD-226 -> BD-227 -> BD-229 -> BD-231
+closure BD-107: 104 beads; WP-06/WP-18/WP-28/BD-056/BD-067/BD-170 hits: none; M3+ hits: none
+closure BD-184: 181 beads; WP-06/WP-18/WP-28/BD-056/BD-067/BD-170 hits: none; M3+ hits: none
+closure BD-204: 203 beads; WP-06/WP-18/WP-28/BD-056/BD-067/BD-170 hits: none; M3+ hits: none
+closure BD-215: 218 beads; WP-06/WP-28/BD-056/BD-067 hits: none; WP-18 beads: ['BD-145', 'BD-196', 'BD-214']
+closure BD-223: 227 beads; WP-06/WP-28/BD-056/BD-067 hits: none; WP-18 beads: ['BD-145', 'BD-196', 'BD-214']
+closure BD-226: 229 beads; WP-06/WP-28/BD-056/BD-067 hits: none; WP-18 beads: ['BD-145', 'BD-196', 'BD-214']
+closure BD-231: 233 beads; WP-06/WP-28/BD-056/BD-067 hits: none; WP-18 beads: ['BD-145', 'BD-196', 'BD-214']

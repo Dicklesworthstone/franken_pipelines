@@ -1,0 +1,18 @@
+== passive history (s = 0.5)
+   annual fuel truth  : 5,428.8, 5,421.6, 5,415.7, 5,421.9 MMcf
+   annual fuel level-matching model (a1, a2 swapped): 5,428.8, 5,421.6, 5,415.7, 5,421.9 MMcf
+   max |truth - model| over all days and years: 3.553e-15 MMcf/d
+   N0 persistence on 10 stationary stations: max |relative error| = 0.9568%; share of stations within 15% in each of 3 holdout years = [1. 1. 1.]
+   -> N0 passes every year, so 'each null fails >= 2 of 3 years' cannot hold: the annual battery is unpassed for
+      any candidate, including the true dispatch model (superseded R1 AM-14(c) reading refuses its saving claim)
+== intervention response at q = 900 MMcf/d
+   truth optimal split s* = 0.611; baseline fuel 14.850 MMcf/d
+   moving s 0.5 -> 0.611: truth saves 0.200 MMcf/d (1.35%); level-matching model predicts -0.600 (-4.04%), i.e. a fuel increase
+== decision sufficiency before new evidence (admissible family a1 + a2 = 0.024, a1 - a2 in [-0.004, 0.004])
+   optimal split ranges over [0.389, 0.611] -> the action set contains both 'shift to unit 1' and 'shift to unit 2': unresolved; annual evidence cannot choose
+   one perturbation day at s = 0.7, noise sd 0.148 MMcf/d: models differ there by 1.440 MMcf/d (9.7 sd)
+   95% LR set for a1 - a2: [-0.00400, -0.00206]; optimal split now in [0.557, 0.611] -> 'shift toward unit 1' certified on this family
+== WorldChallenge over the evidence-matched family (passive record matched exactly in every member)
+   recommendation s = 0.611: worst admissible world a1 - a2 = +0.0040 gives margin -0.600 MMcf/d (reversed); smallest reversing |a1 - a2 - truth| = 0.00201
+   a physically impossible world (a2 = -0.003 < 0) is outside the admissible constraint set and is not searched
+   after the perturbation day the worst admissible margin is +0.006 MMcf/d -> no reversing world remains in the family

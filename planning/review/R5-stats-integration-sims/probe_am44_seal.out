@@ -1,0 +1,2 @@
+Manifest guard: same key at disjoint counters refused; distinct keys with identical counter ranges accepted; injected post-truncation collision refused
+Toy work scales (candidate tests): amortized 1024, non-amortized 65536; multiplicity discount depends on the attack model

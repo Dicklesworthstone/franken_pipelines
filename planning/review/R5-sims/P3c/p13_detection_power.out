@@ -1,0 +1,33 @@
+== 1. Quantiles and multipliers (known-variance Gaussian, one-sided, fixed window)
+   z_0.999 = 3.0902   z_0.99 = 2.3263   z_0.95 = 1.6449
+   alpha=0.001, power 0.95: threshold 3.090 sigma, detectable shift (z_0.999+z_0.95) = 4.7351 sigma
+   alpha=0.01,  power 0.95: threshold 2.326 sigma, detectable shift (z_0.99+z_0.95)  = 3.9712 sigma
+== 2. Power at the threshold and at the detectable size (analytic and Monte Carlo, 2e6 draws)
+   alpha=0.001 leak = threshold     power analytic 0.5000  MC 0.5001
+   alpha=0.001 leak = (z_a+z_0.95)  power analytic 0.9500  MC 0.9499
+   alpha=0.001 null false-alarm rate MC 0.00098
+   alpha=0.01  leak = threshold     power analytic 0.5000  MC 0.4999
+   alpha=0.01  leak = (z_a+z_0.95)  power analytic 0.9500  MC 0.9501
+   alpha=0.01  null false-alarm rate MC 0.01009
+== 3. Dimensions: an inventory-difference error enters a flow residual divided by the window length
+   sigma_dLP = 400 kg over    1 h -> flow-residual s.d. 400.00 kg/h
+   sigma_dLP = 400 kg over    4 h -> flow-residual s.d. 100.00 kg/h
+   sigma_dLP = 400 kg over   24 h -> flow-residual s.d. 16.67 kg/h
+== 4. a Sigma a^T on the aligned observation vector (window 4 h)
+   meter-error correlation rho=-0.5: sigma_I = sqrt(a S a^T) = 200.0 kg/h  (printed sum sigma_in^2+sigma_out^2+sigma_LP^2 gives 424.3, mixing kg with kg/h)
+   meter-error correlation rho= 0.0: sigma_I = sqrt(a S a^T) = 173.2 kg/h  (printed sum sigma_in^2+sigma_out^2+sigma_LP^2 gives 424.3, mixing kg with kg/h)
+   meter-error correlation rho= 0.9: sigma_I = sqrt(a S a^T) = 109.5 kg/h  (printed sum sigma_in^2+sigma_out^2+sigma_LP^2 gives 424.3, mixing kg with kg/h)
+== 5. Correlated samples do not average as 1/sqrt(n)
+   equicorrelation rho=0.0: s.d. of a 100-sample mean analytic 0.1000  MC 0.1000  (1/sqrt(n) = 0.1000)
+   equicorrelation rho=0.1: s.d. of a 100-sample mean analytic 0.3302  MC 0.3308  (1/sqrt(n) = 0.1000)
+   equicorrelation rho=0.3: s.d. of a 100-sample mean analytic 0.5541  MC 0.5552  (1/sqrt(n) = 0.1000)
+== 6. NPW localization: timing-only versus first-order with wave-speed, length and clock-offset terms
+   x_hat = 10.0000 mi (true 10); t1 - t2 = -48.00 s
+   sigma_x timing-only (a sigma_t/sqrt2) = 233 ft; wave-speed term = 792 ft; length term = 25 ft; clock-offset term = 82 ft; combined = 830 ft
+   Monte Carlo s.d. of x_hat = 830 ft
+   flow speed v = 6.0 ft/s: the symmetric formula places the leak at 10.0454 mi (bias 240 ft)
+== 7. Worst-case bounded bias |b| <= B: threshold c = B + z_a sigma; detectable shift (z_a + z_b) sigma + 2B
+   null bias -0.5: false-alarm rate 0.0005 (<= 0.01)
+   null bias +0.0: false-alarm rate 0.0024 (<= 0.01)
+   null bias +0.5: false-alarm rate 0.0099 (<= 0.01)
+   leak 4.9712 sigma with adverse bias -B: power 0.9500 (target 0.95)

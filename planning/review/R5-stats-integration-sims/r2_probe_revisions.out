@@ -1,0 +1,14 @@
+01: 175 ordered exact-loss cases; no wrong-direction detection or qualification
+02: same-state maximum reverse margin -0.050M; separate-extrema margin +0.050M; false block with 10/12 forwards
+03: 4 admissible policies; observable switch attains 6/8 and feasible headroom is zero
+05/B-09: pre-lock 11/12 remain; missing locked pair withholds with denominator 11; +1 budget cannot resume
+06: 8 coverage/adjudication states; only active, cleared, violation-free coverage can publish
+08: discordant nonzero state gives tau=-1; a compatible all-tied boundary vector makes the pair inconclusive
+09/B-08: 4 receipt boundary cases; disclosure equality fails even before target start; common schedule retained on an arm-specific failure
+10: first debit 0.0250; revised schedule funds two slots at 0.0125 each; third refused; identical resume adds zero
+11: interior replacement E[count]=3/8, E[severity sum]=17/8; split-event and full-step match
+12: 14 PIT and 7 Coverage processes spend 0.05; stakes are nonnegative at both support limits; a two-atom jump mixture is uniform
+B-07: 288 separate roots per phase; shared event keys survive divergent traces and reordered resume
+B-18: 12 rows, two orthogonal active axes and one unidentifiable duplicate axis
+B-19: 520 reports of one identity count once; 34 distinct eligible targets cannot reach the family floor
+B-17: width 1.25 exceeds fixture tolerance 1.20; monitor UCB 0.06 fails alpha 0.05; honest Brier wins by 1/16 in expectation

@@ -1,0 +1,23 @@
+== 1. Independent exact CP intervals for BOTH Comparison 1 (CPM share) and Comparison 2 (accident share, N=1012)
+   <5 bbl     C1  7/469=0.015 99%CP [0.004,0.036] (w=0.032) | C2 469/1012=0.463 99%CP [0.423,0.504] (w=0.082)
+   5-50       C1 22/227=0.097 99%CP [0.053,0.158] (w=0.105) | C2 227/1012=0.224 99%CP [0.191,0.260] (w=0.068)
+   50-500     C1 55/169=0.325 99%CP [0.236,0.425] (w=0.189) | C2 169/1012=0.167 99%CP [0.138,0.199] (w=0.061)
+   500-5,000  C1 71/120=0.592 99%CP [0.470,0.706] (w=0.236) | C2 120/1012=0.119 99%CP [0.094,0.147] (w=0.053)
+   >=5,000    C1 16/27 =0.593 99%CP [0.333,0.819] (w=0.486) | C2  27/1012=0.027 99%CP [0.015,0.043] (w=0.027)
+
+== 2. DEFECT A: Unbounded MC half-width lets a GROSSLY WRONG simulator pass by shrinking N_sim
+   WRONG simulator at N_sim =    30: AM-48 literal P(FALSE PASS) = 0.4955, P(0/0 NaN bin) = 0.4580
+   WRONG simulator at N_sim =    60: AM-48 literal P(FALSE PASS) = 0.6375, P(0/0 NaN bin) = 0.1925
+   WRONG simulator at N_sim =   100: AM-48 literal P(FALSE PASS) = 0.4265, P(0/0 NaN bin) = 0.0675
+   WRONG simulator at N_sim =   500: AM-48 literal P(FALSE PASS) = 0.0000, P(0/0 NaN bin) = 0.0000
+   WRONG simulator at N_sim = 10000: AM-48 literal P(FALSE PASS) = 0.0000, P(0/0 NaN bin) = 0.0000
+
+== 3. DEFECT C: Joint false-fail rate of a PERFECT simulator (truth == public law) across BOTH families
+   Perfect simulator (exact H0, 20,000 public-table draws, N_sim -> inf):
+     AM-48 99% per bin: C1 FWER = 0.0337, C2 (multinomial) FWER = 0.0379, JOINT gate false-fail = 0.0704 (EXCEEDS 0.05!)
+     Fixed 99.5% (1 - 0.05/(2B)): JOINT gate false-fail = 0.0361 (<= 0.05!)
+
+== 4. PROPOSED FIX: Cap MC half-width <= 0.10 * public CP width + joint 1 - alpha/(2B)
+   Required N_sim (with 1.25x bin-count buffer) to cap every bin's 99.5% MC half-width <= 0.10 * CP width: ~35,578 simulated accidents
+   Fixed rule P(PASS): WRONG sim @ N_sim=60 -> 0.0000 (blocked by MC cap!); WRONG sim @ N_sim=35,578 -> 0.0000; GOOD sim @ N_sim=35,578 -> 1.0000
+AUDIT AM-48 COMPLETE: DEFECTS CONFIRMED AND FIX VERIFIED

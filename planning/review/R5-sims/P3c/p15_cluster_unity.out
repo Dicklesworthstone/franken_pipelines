@@ -1,0 +1,23 @@
+== 1. Pinned Clopper-Pearson values
+   k=25, n=25: one-sided 95% lower bound = 0.8871
+   k=24, n=25: one-sided 95% lower bound = 0.8239
+   k=23, n=25: one-sided 95% lower bound = 0.7690
+   k= 1, n= 1: one-sided 95% lower bound = 0.0500
+   closed form for k = n = 25: 0.05**(1/25) = 0.8871
+   smallest k with lower bound >= 0.80 at n = 25: 24
+== 2. False acceptance when the true within-tolerance share is 0.70 (below the 0.80 spec)
+   total error s.d. for a 0.70 pass share: 9.648 %wt
+   run-effect variance share 0.0, 25 runs x  1 pairs: false acceptance 0.0014
+   run-effect variance share 0.0,  5 runs x  5 pairs: false acceptance 0.0015
+   run-effect variance share 0.0,  1 runs x 25 pairs: false acceptance 0.0014
+   run-effect variance share 0.5, 25 runs x  1 pairs: false acceptance 0.0014
+   run-effect variance share 0.5,  5 runs x  5 pairs: false acceptance 0.0067
+   run-effect variance share 0.5,  1 runs x 25 pairs: false acceptance 0.0329
+   run-effect variance share 0.9, 25 runs x  1 pairs: false acceptance 0.0014
+   run-effect variance share 0.9,  5 runs x  5 pairs: false acceptance 0.0754
+   run-effect variance share 0.9,  1 runs x 25 pairs: false acceptance 0.4405
+   (independent pairs keep false acceptance <= 0.05; shared run error inflates it)
+== 3. A biased reference can hide a biased tool
+   |d_ILI - d_field| <= 10: 0.9945;  |d_ILI - d_true| <= 10: 0.7468
+== 4. Cross-vendor growth variance with a shared nominal-wall error
+   implied rho12 = 0.360; growth s.d. with rho=0: 1.414 %wt/yr; with derived rho: 1.131 %wt/yr

@@ -1,0 +1,4342 @@
+{
+  "generated_at": "2026-11-29T05:00:43Z",
+  "data_hash": "5386b61f33f5a887",
+  "analysis_config": {
+    "ComputeBetweenness": true,
+    "BetweennessTimeout": 500000000,
+    "BetweennessSkipReason": "",
+    "BetweennessMode": "exact",
+    "BetweennessSampleSize": 0,
+    "BetweennessIsApproximate": false,
+    "ComputePageRank": true,
+    "PageRankTimeout": 500000000,
+    "PageRankSkipReason": "",
+    "ComputeHITS": true,
+    "HITSTimeout": 500000000,
+    "HITSSkipReason": "",
+    "ComputeCycles": true,
+    "CyclesTimeout": 500000000,
+    "MaxCyclesToStore": 100,
+    "CyclesSkipReason": "",
+    "ComputeEigenvector": true,
+    "ComputeCriticalPath": true
+  },
+  "status": {
+    "PageRank": {
+      "state": "computed",
+      "ms": 2955459
+    },
+    "Betweenness": {
+      "state": "computed",
+      "ms": 10522083
+    },
+    "Eigenvector": {
+      "state": "computed",
+      "ms": 348000
+    },
+    "HITS": {
+      "state": "computed",
+      "ms": 2820333
+    },
+    "Critical": {
+      "state": "computed",
+      "ms": 249791
+    },
+    "Cycles": {
+      "state": "computed",
+      "ms": 94875
+    },
+    "KCore": {
+      "state": "computed",
+      "ms": 711292
+    },
+    "Articulation": {
+      "state": "computed"
+    },
+    "Slack": {
+      "state": "computed",
+      "ms": 3427792
+    }
+  },
+  "Bottlenecks": [
+    {
+      "ID": "fpl-bd-204-7v22",
+      "Value": 4441.205920528882
+    },
+    {
+      "ID": "fpl-bd-206-mrcx",
+      "Value": 1926.4314030880455
+    },
+    {
+      "ID": "fpl-bd-042-c2s",
+      "Value": 1781.311600572631
+    },
+    {
+      "ID": "fpl-bd-215-24on",
+      "Value": 1633.5752499850335
+    },
+    {
+      "ID": "fpl-bd-050-laj",
+      "Value": 1536.506626869863
+    },
+    {
+      "ID": "fpl-bd-184-v6sm",
+      "Value": 1340.3325406589968
+    },
+    {
+      "ID": "fpl-bd-205-auk8",
+      "Value": 1290.4785440790108
+    },
+    {
+      "ID": "fpl-bd-214-mbqa",
+      "Value": 1153.7666308248438
+    },
+    {
+      "ID": "fpl-bd-055-v6n",
+      "Value": 1128.0391265597148
+    },
+    {
+      "ID": "fpl-bd-212-tma2",
+      "Value": 1056.4868542276438
+    },
+    {
+      "ID": "fpl-bd-171-1nj7",
+      "Value": 1005.4636930933157
+    },
+    {
+      "ID": "fpl-bd-046-k82",
+      "Value": 1004.8656408134351
+    },
+    {
+      "ID": "fpl-bd-223-5nd4",
+      "Value": 852.0393082064135
+    },
+    {
+      "ID": "fpl-bd-193-8giq",
+      "Value": 830.1792553035199
+    },
+    {
+      "ID": "fpl-bd-209-1hqm",
+      "Value": 802.5993022658344
+    },
+    {
+      "ID": "fpl-bd-033-6sc",
+      "Value": 711.7714966406144
+    },
+    {
+      "ID": "fpl-bd-213-i1xj",
+      "Value": 704.7657409111357
+    },
+    {
+      "ID": "fpl-bd-224-24ci",
+      "Value": 679.0333333333333
+    },
+    {
+      "ID": "fpl-bd-063-g42",
+      "Value": 647.4736014802195
+    },
+    {
+      "ID": "fpl-bd-185-ib1t",
+      "Value": 600.4803317466716
+    },
+    {
+      "ID": "fpl-bd-012-odd",
+      "Value": 597.4464773788305
+    },
+    {
+      "ID": "fpl-bd-045-q8j",
+      "Value": 591.156646131646
+    },
+    {
+      "ID": "fpl-bd-130-5us",
+      "Value": 561.9022165482703
+    },
+    {
+      "ID": "fpl-bd-201-gr9q",
+      "Value": 556.0612741656189
+    },
+    {
+      "ID": "fpl-bd-020-mnt",
+      "Value": 543.8260576841457
+    },
+    {
+      "ID": "fpl-bd-041-4ep",
+      "Value": 525.853524988084
+    },
+    {
+      "ID": "fpl-bd-219-514n",
+      "Value": 518.3699664370718
+    },
+    {
+      "ID": "fpl-bd-022-dwq",
+      "Value": 506.30925732763967
+    },
+    {
+      "ID": "fpl-bd-226-keq3",
+      "Value": 490.0333333333333
+    },
+    {
+      "ID": "fpl-bd-190-gdbe",
+      "Value": 482.28212772890197
+    },
+    {
+      "ID": "fpl-bd-123-3w2",
+      "Value": 476.0439411895294
+    },
+    {
+      "ID": "fpl-bd-016-0fw",
+      "Value": 453.2529159565924
+    },
+    {
+      "ID": "fpl-bd-211-xvb0",
+      "Value": 427.8661421911423
+    },
+    {
+      "ID": "fpl-bd-149-e8u",
+      "Value": 421.83698801198796
+    },
+    {
+      "ID": "fpl-bd-079-stz",
+      "Value": 421.016378066378
+    },
+    {
+      "ID": "fpl-bd-227-084j",
+      "Value": 415.3452380952381
+    },
+    {
+      "ID": "fpl-bd-191-jz1z",
+      "Value": 414.28212772890197
+    },
+    {
+      "ID": "fpl-bd-074-e1v",
+      "Value": 408.26077256077247
+    },
+    {
+      "ID": "fpl-bd-198-wnqu",
+      "Value": 403.6895241723277
+    },
+    {
+      "ID": "fpl-bd-221-s9bd",
+      "Value": 390.309188034188
+    },
+    {
+      "ID": "fpl-bd-018-5jv",
+      "Value": 389.6836547439488
+    },
+    {
+      "ID": "fpl-bd-138-zfv",
+      "Value": 384.72489814107456
+    },
+    {
+      "ID": "fpl-bd-220-ukce",
+      "Value": 374.279898464109
+    },
+    {
+      "ID": "fpl-bd-024-zi9",
+      "Value": 372.65102650617337
+    },
+    {
+      "ID": "fpl-bd-097-en2",
+      "Value": 367.2789501348325
+    },
+    {
+      "ID": "fpl-bd-208-d7zw",
+      "Value": 366.3421074892849
+    },
+    {
+      "ID": "fpl-bd-161-vp9",
+      "Value": 364.956895555425
+    },
+    {
+      "ID": "fpl-bd-072-ytt",
+      "Value": 358.6741469314998
+    },
+    {
+      "ID": "fpl-bd-108-k320",
+      "Value": 354.2928993250197
+    },
+    {
+      "ID": "fpl-bd-136-a77",
+      "Value": 352.8046489458254
+    }
+  ],
+  "Keystones": [
+    {
+      "ID": "fpl-bd-001-gvy",
+      "Value": 48
+    },
+    {
+      "ID": "fpl-bd-002-2v7",
+      "Value": 47
+    },
+    {
+      "ID": "fpl-bd-003-sws",
+      "Value": 46
+    },
+    {
+      "ID": "fpl-bd-004-1sv",
+      "Value": 46
+    },
+    {
+      "ID": "fpl-bd-005-hpc",
+      "Value": 45
+    },
+    {
+      "ID": "fpl-bd-006-axm",
+      "Value": 45
+    },
+    {
+      "ID": "fpl-bd-007-t7t",
+      "Value": 45
+    },
+    {
+      "ID": "fpl-bd-008-2wz",
+      "Value": 44
+    },
+    {
+      "ID": "fpl-bd-011-a2z",
+      "Value": 43
+    },
+    {
+      "ID": "fpl-bd-012-odd",
+      "Value": 43
+    },
+    {
+      "ID": "fpl-bd-013-u8u",
+      "Value": 42
+    },
+    {
+      "ID": "fpl-bd-265-a1zx",
+      "Value": 42
+    },
+    {
+      "ID": "fpl-bd-009-w8h",
+      "Value": 41
+    },
+    {
+      "ID": "fpl-bd-014-gxf",
+      "Value": 41
+    },
+    {
+      "ID": "fpl-bd-016-0fw",
+      "Value": 41
+    },
+    {
+      "ID": "fpl-bd-017-1c4",
+      "Value": 41
+    },
+    {
+      "ID": "fpl-bd-022-dwq",
+      "Value": 41
+    },
+    {
+      "ID": "fpl-bd-015-xhz",
+      "Value": 40
+    },
+    {
+      "ID": "fpl-bd-018-5jv",
+      "Value": 40
+    },
+    {
+      "ID": "fpl-bd-023-nk5",
+      "Value": 40
+    },
+    {
+      "ID": "fpl-bd-032-fqv",
+      "Value": 40
+    },
+    {
+      "ID": "fpl-bd-020-mnt",
+      "Value": 39
+    },
+    {
+      "ID": "fpl-bd-024-zi9",
+      "Value": 39
+    },
+    {
+      "ID": "fpl-bd-033-6sc",
+      "Value": 39
+    },
+    {
+      "ID": "fpl-bd-264-qcwp",
+      "Value": 39
+    },
+    {
+      "ID": "fpl-bd-019-dn2",
+      "Value": 38
+    },
+    {
+      "ID": "fpl-bd-026-r6j",
+      "Value": 38
+    },
+    {
+      "ID": "fpl-bd-036-013",
+      "Value": 38
+    },
+    {
+      "ID": "fpl-bd-037-gz7",
+      "Value": 38
+    },
+    {
+      "ID": "fpl-bd-044-osi",
+      "Value": 38
+    },
+    {
+      "ID": "fpl-bd-025-qce",
+      "Value": 37
+    },
+    {
+      "ID": "fpl-bd-034-iy7",
+      "Value": 37
+    },
+    {
+      "ID": "fpl-bd-041-4ep",
+      "Value": 37
+    },
+    {
+      "ID": "fpl-bd-045-q8j",
+      "Value": 37
+    },
+    {
+      "ID": "fpl-bd-232-ze8",
+      "Value": 37
+    },
+    {
+      "ID": "fpl-bd-046-k82",
+      "Value": 36
+    },
+    {
+      "ID": "fpl-bd-049-aun",
+      "Value": 36
+    },
+    {
+      "ID": "fpl-bd-283-4ikn",
+      "Value": 36
+    },
+    {
+      "ID": "fpl-bd-029-6f7",
+      "Value": 35
+    },
+    {
+      "ID": "fpl-bd-050-laj",
+      "Value": 35
+    },
+    {
+      "ID": "fpl-bd-035-7qu",
+      "Value": 34
+    },
+    {
+      "ID": "fpl-bd-042-c2s",
+      "Value": 34
+    },
+    {
+      "ID": "fpl-bd-284-cqvv",
+      "Value": 34
+    },
+    {
+      "ID": "fpl-bd-051-d7l",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-052-oai",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-053-tyr",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-054-bnq",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-285-3cpm",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-055-v6n",
+      "Value": 32
+    },
+    {
+      "ID": "fpl-bd-060-s6r",
+      "Value": 32
+    }
+  ],
+  "Influencers": [
+    {
+      "ID": "fpl-bd-001-gvy",
+      "Value": 1
+    },
+    {
+      "ID": "fpl-bd-002-2v7",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-003-sws",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-004-1sv",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-005-hpc",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-006-axm",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-007-t7t",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-008-2wz",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-009-w8h",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-011-a2z",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-012-odd",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-013-u8u",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-014-gxf",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-015-xhz",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-016-0fw",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-017-1c4",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-018-5jv",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-019-dn2",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-020-mnt",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-022-dwq",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-023-nk5",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-024-zi9",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-025-qce",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-026-r6j",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-027-vlm",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-028-lkv",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-029-6f7",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-032-fqv",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-033-6sc",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-034-iy7",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-035-7qu",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-036-013",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-037-gz7",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-038-o2f",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-041-4ep",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-042-c2s",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-043-odk",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-044-osi",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-045-q8j",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-046-k82",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-047-rdx",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-048-qc4",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-049-aun",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-050-laj",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-051-d7l",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-052-oai",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-053-tyr",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-054-bnq",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-055-v6n",
+      "Value": 0
+    },
+    {
+      "ID": "fpl-bd-056-4a2",
+      "Value": 0
+    }
+  ],
+  "Hubs": [
+    {
+      "ID": "fpl-bd-107-tuvw",
+      "Value": 0.18892470202031972
+    },
+    {
+      "ID": "fpl-bd-316-pefm",
+      "Value": 0.16856945446493746
+    },
+    {
+      "ID": "fpl-bd-336-wh4h",
+      "Value": 0.16100239647595466
+    },
+    {
+      "ID": "fpl-bd-319-pou2",
+      "Value": 0.15102750319544733
+    },
+    {
+      "ID": "fpl-bd-097-en2",
+      "Value": 0.15012643463752834
+    },
+    {
+      "ID": "fpl-bd-112-ouz",
+      "Value": 0.1462027558737088
+    },
+    {
+      "ID": "fpl-bd-313-mkhp",
+      "Value": 0.14604666964712132
+    },
+    {
+      "ID": "fpl-bd-338-zltm",
+      "Value": 0.14485272132578114
+    },
+    {
+      "ID": "fpl-bd-123-3w2",
+      "Value": 0.14435774071071925
+    },
+    {
+      "ID": "fpl-bd-240-tse3",
+      "Value": 0.1432147727994229
+    },
+    {
+      "ID": "fpl-bd-059-mve",
+      "Value": 0.14210420458141582
+    },
+    {
+      "ID": "fpl-bd-161-vp9",
+      "Value": 0.14192535499596268
+    },
+    {
+      "ID": "fpl-bd-302-e4v0",
+      "Value": 0.14109371280916058
+    },
+    {
+      "ID": "fpl-bd-300-cadm",
+      "Value": 0.1389319518001385
+    },
+    {
+      "ID": "fpl-bd-315-mzc4",
+      "Value": 0.13865666689612355
+    },
+    {
+      "ID": "fpl-bd-066-x6l",
+      "Value": 0.13586946843796752
+    },
+    {
+      "ID": "fpl-bd-310-orpr",
+      "Value": 0.13525049832329047
+    },
+    {
+      "ID": "fpl-bd-075-wvx",
+      "Value": 0.13505896863043945
+    },
+    {
+      "ID": "fpl-bd-314-3rkl",
+      "Value": 0.13503901304224034
+    },
+    {
+      "ID": "fpl-bd-317-wsuc",
+      "Value": 0.13430352188439657
+    },
+    {
+      "ID": "fpl-bd-321-u9e3",
+      "Value": 0.13430352188439657
+    },
+    {
+      "ID": "fpl-bd-074-e1v",
+      "Value": 0.13152702567165847
+    },
+    {
+      "ID": "fpl-bd-169-38g",
+      "Value": 0.13031565049602917
+    },
+    {
+      "ID": "fpl-bd-312-cbyq",
+      "Value": 0.12894693734261597
+    },
+    {
+      "ID": "fpl-bd-043-odk",
+      "Value": 0.12774189145673898
+    },
+    {
+      "ID": "fpl-bd-303-jbrm",
+      "Value": 0.12774189145673898
+    },
+    {
+      "ID": "fpl-bd-359-amu7",
+      "Value": 0.1276763990705797
+    },
+    {
+      "ID": "fpl-bd-115-5nd",
+      "Value": 0.12729927683095957
+    },
+    {
+      "ID": "fpl-bd-348-yxmb",
+      "Value": 0.12722272772871956
+    },
+    {
+      "ID": "fpl-bd-199-xhxg",
+      "Value": 0.12579883683023863
+    },
+    {
+      "ID": "fpl-bd-318-olc9",
+      "Value": 0.1256372375032104
+    },
+    {
+      "ID": "fpl-bd-052-oai",
+      "Value": 0.12561236015004354
+    },
+    {
+      "ID": "fpl-bd-158-mcb",
+      "Value": 0.12520000991860158
+    },
+    {
+      "ID": "fpl-bd-163-l6u",
+      "Value": 0.12511030504676934
+    },
+    {
+      "ID": "fpl-bd-329-3d17",
+      "Value": 0.12494469645724984
+    },
+    {
+      "ID": "fpl-bd-188-vffb",
+      "Value": 0.1249306981581343
+    },
+    {
+      "ID": "fpl-bd-320-q345",
+      "Value": 0.12387205717669542
+    },
+    {
+      "ID": "fpl-bd-200-rzlr",
+      "Value": 0.1236048317920669
+    },
+    {
+      "ID": "fpl-bd-189-y1xq",
+      "Value": 0.1234973599386342
+    },
+    {
+      "ID": "fpl-bd-116-f0a",
+      "Value": 0.12317124864666927
+    },
+    {
+      "ID": "fpl-bd-358-rfr3",
+      "Value": 0.12304749618740202
+    },
+    {
+      "ID": "fpl-bd-190-gdbe",
+      "Value": 0.12229309993866214
+    },
+    {
+      "ID": "fpl-bd-202-0e4a",
+      "Value": 0.12074812629679277
+    },
+    {
+      "ID": "fpl-bd-198-wnqu",
+      "Value": 0.1206192390487334
+    },
+    {
+      "ID": "fpl-bd-193-8giq",
+      "Value": 0.12037434530741006
+    },
+    {
+      "ID": "fpl-bd-234-ounh",
+      "Value": 0.11979869388220389
+    },
+    {
+      "ID": "fpl-bd-337-9jla",
+      "Value": 0.11869986241275596
+    },
+    {
+      "ID": "fpl-bd-147-ckh",
+      "Value": 0.11826719334161659
+    },
+    {
+      "ID": "fpl-bd-157-ls1",
+      "Value": 0.11778963492643597
+    },
+    {
+      "ID": "fpl-bd-196-jpy",
+      "Value": 0.11637998755992222
+    }
+  ],
+  "Authorities": [
+    {
+      "ID": "fpl-bd-042-c2s",
+      "Value": 0.900585329898906
+    },
+    {
+      "ID": "fpl-bd-063-g42",
+      "Value": 0.14488605208710767
+    },
+    {
+      "ID": "fpl-bd-055-v6n",
+      "Value": 0.13752671482742818
+    },
+    {
+      "ID": "fpl-bd-038-o2f",
+      "Value": 0.13146383139428028
+    },
+    {
+      "ID": "fpl-bd-041-4ep",
+      "Value": 0.12419572577436773
+    },
+    {
+      "ID": "fpl-bd-050-laj",
+      "Value": 0.10711203211930936
+    },
+    {
+      "ID": "fpl-bd-033-6sc",
+      "Value": 0.10308440615516959
+    },
+    {
+      "ID": "fpl-bd-089-cyw",
+      "Value": 0.09315083663456104
+    },
+    {
+      "ID": "fpl-bd-088-5fg",
+      "Value": 0.0724235294639746
+    },
+    {
+      "ID": "fpl-bd-058-ykt",
+      "Value": 0.07143424231162832
+    },
+    {
+      "ID": "fpl-bd-045-q8j",
+      "Value": 0.06936779584774366
+    },
+    {
+      "ID": "fpl-bd-026-r6j",
+      "Value": 0.06569588681718433
+    },
+    {
+      "ID": "fpl-bd-097-en2",
+      "Value": 0.06047318101613409
+    },
+    {
+      "ID": "fpl-bd-236-e76h",
+      "Value": 0.058262794916882965
+    },
+    {
+      "ID": "fpl-bd-072-ytt",
+      "Value": 0.056949951302460174
+    },
+    {
+      "ID": "fpl-bd-166-p62e",
+      "Value": 0.05165804871750824
+    },
+    {
+      "ID": "fpl-bd-019-dn2",
+      "Value": 0.05017673248693239
+    },
+    {
+      "ID": "fpl-bd-177-i089",
+      "Value": 0.04748190614740405
+    },
+    {
+      "ID": "fpl-bd-059-mve",
+      "Value": 0.045556485647557765
+    },
+    {
+      "ID": "fpl-bd-124-ykn",
+      "Value": 0.04537112243527893
+    },
+    {
+      "ID": "fpl-bd-018-5jv",
+      "Value": 0.044511361433600204
+    },
+    {
+      "ID": "fpl-bd-149-e8u",
+      "Value": 0.044355950136560574
+    },
+    {
+      "ID": "fpl-bd-096-bwn",
+      "Value": 0.04302314492297456
+    },
+    {
+      "ID": "fpl-bd-016-0fw",
+      "Value": 0.041744180509982146
+    },
+    {
+      "ID": "fpl-bd-077-19a",
+      "Value": 0.041404199409420764
+    },
+    {
+      "ID": "fpl-bd-313-mkhp",
+      "Value": 0.037849216796333046
+    },
+    {
+      "ID": "fpl-bd-142-mhb",
+      "Value": 0.037001500890677365
+    },
+    {
+      "ID": "fpl-bd-079-stz",
+      "Value": 0.036718583305144645
+    },
+    {
+      "ID": "fpl-bd-147-ckh",
+      "Value": 0.03615912157787393
+    },
+    {
+      "ID": "fpl-bd-127-dzt",
+      "Value": 0.03488807571590219
+    },
+    {
+      "ID": "fpl-bd-185-ib1t",
+      "Value": 0.034753658266525246
+    },
+    {
+      "ID": "fpl-bd-126-nsk",
+      "Value": 0.03471536602423593
+    },
+    {
+      "ID": "fpl-bd-148-6tr",
+      "Value": 0.03464148465122695
+    },
+    {
+      "ID": "fpl-bd-198-wnqu",
+      "Value": 0.034424186835579344
+    },
+    {
+      "ID": "fpl-bd-081-k9r",
+      "Value": 0.0325600276481386
+    },
+    {
+      "ID": "fpl-bd-187-n2oa",
+      "Value": 0.03140347622137909
+    },
+    {
+      "ID": "fpl-bd-146-v18",
+      "Value": 0.030955241664867104
+    },
+    {
+      "ID": "fpl-bd-085-7kg",
+      "Value": 0.03045469431412772
+    },
+    {
+      "ID": "fpl-bd-057-r63",
+      "Value": 0.03045324738157972
+    },
+    {
+      "ID": "fpl-bd-074-e1v",
+      "Value": 0.027846998943049147
+    },
+    {
+      "ID": "fpl-bd-066-x6l",
+      "Value": 0.027031121998319075
+    },
+    {
+      "ID": "fpl-bd-047-rdx",
+      "Value": 0.025226551507489668
+    },
+    {
+      "ID": "fpl-bd-027-vlm",
+      "Value": 0.024388370719475905
+    },
+    {
+      "ID": "fpl-bd-110-wzs",
+      "Value": 0.02432346703519069
+    },
+    {
+      "ID": "fpl-bd-091-cig",
+      "Value": 0.024256173402098312
+    },
+    {
+      "ID": "fpl-bd-034-iy7",
+      "Value": 0.023811102770417706
+    },
+    {
+      "ID": "fpl-bd-075-wvx",
+      "Value": 0.02355331052411374
+    },
+    {
+      "ID": "fpl-bd-240-tse3",
+      "Value": 0.02355331052411374
+    },
+    {
+      "ID": "fpl-bd-112-ouz",
+      "Value": 0.023484148571807563
+    },
+    {
+      "ID": "fpl-bd-014-gxf",
+      "Value": 0.0206474123347833
+    }
+  ],
+  "Cores": [
+    {
+      "ID": "fpl-bd-012-odd",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-013-u8u",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-014-gxf",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-015-xhz",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-016-0fw",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-017-1c4",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-018-5jv",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-019-dn2",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-020-mnt",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-022-dwq",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-023-nk5",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-024-zi9",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-025-qce",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-026-r6j",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-027-vlm",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-028-lkv",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-033-6sc",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-034-iy7",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-036-013",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-037-gz7",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-038-o2f",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-041-4ep",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-042-c2s",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-044-osi",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-045-q8j",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-046-k82",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-047-rdx",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-048-qc4",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-050-laj",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-051-d7l",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-052-oai",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-055-v6n",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-057-r63",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-058-ykt",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-059-mve",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-063-g42",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-066-x6l",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-072-ytt",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-074-e1v",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-075-wvx",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-077-19a",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-079-stz",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-081-k9r",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-084-94j",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-085-7kg",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-087-lx3",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-088-5fg",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-089-cyw",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-090-iwe",
+      "Value": 4
+    },
+    {
+      "ID": "fpl-bd-092-ypt",
+      "Value": 4
+    }
+  ],
+  "Articulation": [
+    "fpl-bd-050-laj",
+    "fpl-bd-067-96w",
+    "fpl-bd-068-ehb",
+    "fpl-bd-222-0n26",
+    "fpl-bd-227-084j"
+  ],
+  "Slack": [
+    {
+      "ID": "fpl-bd-070-j2r",
+      "Value": 37
+    },
+    {
+      "ID": "fpl-bd-067-96w",
+      "Value": 36
+    },
+    {
+      "ID": "fpl-bd-043-odk",
+      "Value": 35
+    },
+    {
+      "ID": "fpl-bd-308-xz5n",
+      "Value": 34
+    },
+    {
+      "ID": "fpl-bd-056-4a2",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-061-5qs",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-065-8of",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-145-0e5",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-243-2u82",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-329-3d17",
+      "Value": 33
+    },
+    {
+      "ID": "fpl-bd-068-ehb",
+      "Value": 32
+    },
+    {
+      "ID": "fpl-bd-069-zjv",
+      "Value": 32
+    },
+    {
+      "ID": "fpl-bd-330-cty4",
+      "Value": 32
+    },
+    {
+      "ID": "fpl-bd-064-fsi",
+      "Value": 31
+    },
+    {
+      "ID": "fpl-bd-315-mzc4",
+      "Value": 29
+    },
+    {
+      "ID": "fpl-bd-336-wh4h",
+      "Value": 29
+    },
+    {
+      "ID": "fpl-bd-337-9jla",
+      "Value": 29
+    },
+    {
+      "ID": "fpl-bd-327-lo3d",
+      "Value": 24
+    },
+    {
+      "ID": "fpl-bd-196-jpy",
+      "Value": 23
+    },
+    {
+      "ID": "fpl-bd-244-xu8x",
+      "Value": 23
+    },
+    {
+      "ID": "fpl-bd-245-0b8p",
+      "Value": 23
+    },
+    {
+      "ID": "fpl-bd-258-yujq",
+      "Value": 23
+    },
+    {
+      "ID": "fpl-bd-169-38g",
+      "Value": 22
+    },
+    {
+      "ID": "fpl-bd-170-gbt",
+      "Value": 22
+    },
+    {
+      "ID": "fpl-bd-027-vlm",
+      "Value": 21
+    },
+    {
+      "ID": "fpl-bd-175-bw3",
+      "Value": 20
+    },
+    {
+      "ID": "fpl-bd-235-4ik6",
+      "Value": 20
+    },
+    {
+      "ID": "fpl-bd-114-8uq",
+      "Value": 18
+    },
+    {
+      "ID": "fpl-bd-116-f0a",
+      "Value": 18
+    },
+    {
+      "ID": "fpl-bd-234-ounh",
+      "Value": 18
+    },
+    {
+      "ID": "fpl-bd-247-evqx",
+      "Value": 18
+    },
+    {
+      "ID": "fpl-bd-157-ls1",
+      "Value": 17
+    },
+    {
+      "ID": "fpl-bd-310-orpr",
+      "Value": 17
+    },
+    {
+      "ID": "fpl-bd-047-rdx",
+      "Value": 16
+    },
+    {
+      "ID": "fpl-bd-113-mbh",
+      "Value": 16
+    },
+    {
+      "ID": "fpl-bd-236-e76h",
+      "Value": 16
+    },
+    {
+      "ID": "fpl-bd-324-ewwj",
+      "Value": 16
+    },
+    {
+      "ID": "fpl-bd-048-qc4",
+      "Value": 15
+    },
+    {
+      "ID": "fpl-bd-111-0lz",
+      "Value": 15
+    },
+    {
+      "ID": "fpl-bd-312-cbyq",
+      "Value": 15
+    },
+    {
+      "ID": "fpl-bd-199-xhxg",
+      "Value": 14
+    },
+    {
+      "ID": "fpl-bd-028-lkv",
+      "Value": 13
+    },
+    {
+      "ID": "fpl-bd-136-a77",
+      "Value": 13
+    },
+    {
+      "ID": "fpl-bd-192-bafa",
+      "Value": 13
+    },
+    {
+      "ID": "fpl-bd-288-5ao4",
+      "Value": 13
+    },
+    {
+      "ID": "fpl-bd-325-izo3",
+      "Value": 13
+    },
+    {
+      "ID": "fpl-bd-075-wvx",
+      "Value": 12
+    },
+    {
+      "ID": "fpl-bd-091-cig",
+      "Value": 12
+    },
+    {
+      "ID": "fpl-bd-123-3w2",
+      "Value": 12
+    },
+    {
+      "ID": "fpl-bd-156-3sm",
+      "Value": 12
+    }
+  ],
+  "Orphans": null,
+  "Cycles": null,
+  "ClusterDensity": 0.012343096234309623,
+  "Velocity": {
+    "closed_last_7_days": 0,
+    "closed_last_30_days": 0,
+    "avg_days_to_close": 0,
+    "weekly": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "Stats": {
+    "OutDegree": {
+      "fpl-bd-001-gvy": 0,
+      "fpl-bd-002-2v7": 1,
+      "fpl-bd-003-sws": 2,
+      "fpl-bd-004-1sv": 1,
+      "fpl-bd-005-hpc": 1,
+      "fpl-bd-006-axm": 1,
+      "fpl-bd-007-t7t": 1,
+      "fpl-bd-008-2wz": 5,
+      "fpl-bd-009-w8h": 1,
+      "fpl-bd-011-a2z": 1,
+      "fpl-bd-012-odd": 2,
+      "fpl-bd-013-u8u": 2,
+      "fpl-bd-014-gxf": 1,
+      "fpl-bd-015-xhz": 1,
+      "fpl-bd-016-0fw": 2,
+      "fpl-bd-017-1c4": 1,
+      "fpl-bd-018-5jv": 2,
+      "fpl-bd-019-dn2": 2,
+      "fpl-bd-020-mnt": 2,
+      "fpl-bd-022-dwq": 2,
+      "fpl-bd-023-nk5": 3,
+      "fpl-bd-024-zi9": 2,
+      "fpl-bd-025-qce": 3,
+      "fpl-bd-026-r6j": 3,
+      "fpl-bd-027-vlm": 2,
+      "fpl-bd-028-lkv": 2,
+      "fpl-bd-029-6f7": 1,
+      "fpl-bd-032-fqv": 2,
+      "fpl-bd-033-6sc": 3,
+      "fpl-bd-034-iy7": 2,
+      "fpl-bd-035-7qu": 1,
+      "fpl-bd-036-013": 1,
+      "fpl-bd-037-gz7": 1,
+      "fpl-bd-038-o2f": 3,
+      "fpl-bd-041-4ep": 2,
+      "fpl-bd-042-c2s": 4,
+      "fpl-bd-043-odk": 2,
+      "fpl-bd-044-osi": 2,
+      "fpl-bd-045-q8j": 3,
+      "fpl-bd-046-k82": 4,
+      "fpl-bd-047-rdx": 4,
+      "fpl-bd-048-qc4": 3,
+      "fpl-bd-049-aun": 1,
+      "fpl-bd-050-laj": 5,
+      "fpl-bd-051-d7l": 4,
+      "fpl-bd-052-oai": 2,
+      "fpl-bd-053-tyr": 2,
+      "fpl-bd-054-bnq": 1,
+      "fpl-bd-055-v6n": 6,
+      "fpl-bd-056-4a2": 1,
+      "fpl-bd-057-r63": 2,
+      "fpl-bd-058-ykt": 2,
+      "fpl-bd-059-mve": 4,
+      "fpl-bd-060-s6r": 2,
+      "fpl-bd-061-5qs": 2,
+      "fpl-bd-062-9v1": 1,
+      "fpl-bd-063-g42": 2,
+      "fpl-bd-064-fsi": 1,
+      "fpl-bd-065-8of": 2,
+      "fpl-bd-066-x6l": 3,
+      "fpl-bd-067-96w": 1,
+      "fpl-bd-068-ehb": 2,
+      "fpl-bd-069-zjv": 1,
+      "fpl-bd-070-j2r": 1,
+      "fpl-bd-072-ytt": 3,
+      "fpl-bd-074-e1v": 3,
+      "fpl-bd-075-wvx": 4,
+      "fpl-bd-077-19a": 2,
+      "fpl-bd-079-stz": 3,
+      "fpl-bd-081-k9r": 3,
+      "fpl-bd-084-94j": 4,
+      "fpl-bd-085-7kg": 2,
+      "fpl-bd-087-lx3": 3,
+      "fpl-bd-088-5fg": 4,
+      "fpl-bd-089-cyw": 2,
+      "fpl-bd-090-iwe": 3,
+      "fpl-bd-091-cig": 3,
+      "fpl-bd-092-ypt": 7,
+      "fpl-bd-093-pu8": 3,
+      "fpl-bd-094-jr5": 1,
+      "fpl-bd-095-brv": 4,
+      "fpl-bd-096-bwn": 3,
+      "fpl-bd-097-en2": 5,
+      "fpl-bd-107-tuvw": 16,
+      "fpl-bd-108-k320": 2,
+      "fpl-bd-110-wzs": 1,
+      "fpl-bd-111-0lz": 4,
+      "fpl-bd-112-ouz": 4,
+      "fpl-bd-113-mbh": 3,
+      "fpl-bd-114-8uq": 2,
+      "fpl-bd-115-5nd": 3,
+      "fpl-bd-116-f0a": 3,
+      "fpl-bd-121-s6p": 3,
+      "fpl-bd-123-3w2": 5,
+      "fpl-bd-124-ykn": 2,
+      "fpl-bd-126-nsk": 4,
+      "fpl-bd-127-dzt": 3,
+      "fpl-bd-128-9en": 3,
+      "fpl-bd-130-5us": 7,
+      "fpl-bd-131-j1c": 3,
+      "fpl-bd-132-y3q": 7,
+      "fpl-bd-135-hax": 3,
+      "fpl-bd-136-a77": 5,
+      "fpl-bd-137-zht": 2,
+      "fpl-bd-138-zfv": 5,
+      "fpl-bd-139-0b7": 2,
+      "fpl-bd-142-mhb": 2,
+      "fpl-bd-145-0e5": 1,
+      "fpl-bd-146-v18": 2,
+      "fpl-bd-147-ckh": 3,
+      "fpl-bd-148-6tr": 2,
+      "fpl-bd-149-e8u": 4,
+      "fpl-bd-156-3sm": 3,
+      "fpl-bd-157-ls1": 2,
+      "fpl-bd-158-mcb": 5,
+      "fpl-bd-160-fm1": 6,
+      "fpl-bd-161-vp9": 4,
+      "fpl-bd-162-im07": 4,
+      "fpl-bd-163-l6u": 2,
+      "fpl-bd-165-21kj": 2,
+      "fpl-bd-166-p62e": 3,
+      "fpl-bd-167-ae3e": 2,
+      "fpl-bd-169-38g": 3,
+      "fpl-bd-170-gbt": 3,
+      "fpl-bd-171-1nj7": 11,
+      "fpl-bd-173-wr0g": 2,
+      "fpl-bd-175-bw3": 1,
+      "fpl-bd-177-i089": 2,
+      "fpl-bd-178-3xg8": 4,
+      "fpl-bd-184-v6sm": 12,
+      "fpl-bd-185-ib1t": 3,
+      "fpl-bd-186-hvb8": 2,
+      "fpl-bd-187-n2oa": 2,
+      "fpl-bd-188-vffb": 4,
+      "fpl-bd-189-y1xq": 4,
+      "fpl-bd-190-gdbe": 5,
+      "fpl-bd-191-jz1z": 1,
+      "fpl-bd-192-bafa": 2,
+      "fpl-bd-193-8giq": 5,
+      "fpl-bd-194-zg2z": 2,
+      "fpl-bd-195-7sed": 3,
+      "fpl-bd-196-jpy": 3,
+      "fpl-bd-197-d3ga": 3,
+      "fpl-bd-198-wnqu": 3,
+      "fpl-bd-199-xhxg": 3,
+      "fpl-bd-200-rzlr": 3,
+      "fpl-bd-201-gr9q": 7,
+      "fpl-bd-202-0e4a": 4,
+      "fpl-bd-203-pmx9": 5,
+      "fpl-bd-204-7v22": 16,
+      "fpl-bd-205-auk8": 2,
+      "fpl-bd-206-mrcx": 2,
+      "fpl-bd-207-9iv8": 2,
+      "fpl-bd-208-d7zw": 2,
+      "fpl-bd-209-1hqm": 3,
+      "fpl-bd-210-79bq": 1,
+      "fpl-bd-211-xvb0": 2,
+      "fpl-bd-212-tma2": 3,
+      "fpl-bd-213-i1xj": 3,
+      "fpl-bd-214-mbqa": 4,
+      "fpl-bd-215-24on": 7,
+      "fpl-bd-216-hdyq": 1,
+      "fpl-bd-217-rgc4": 2,
+      "fpl-bd-218-3ci8": 2,
+      "fpl-bd-219-514n": 2,
+      "fpl-bd-220-ukce": 3,
+      "fpl-bd-221-s9bd": 2,
+      "fpl-bd-222-0n26": 2,
+      "fpl-bd-223-5nd4": 8,
+      "fpl-bd-224-24ci": 4,
+      "fpl-bd-225-zzsu": 1,
+      "fpl-bd-226-keq3": 1,
+      "fpl-bd-227-084j": 2,
+      "fpl-bd-228-z7fi": 1,
+      "fpl-bd-229-446w": 1,
+      "fpl-bd-230-i1gm": 5,
+      "fpl-bd-231-3i9t": 3,
+      "fpl-bd-232-ze8": 1,
+      "fpl-bd-233-fzuy": 5,
+      "fpl-bd-234-ounh": 2,
+      "fpl-bd-235-4ik6": 1,
+      "fpl-bd-236-e76h": 1,
+      "fpl-bd-240-tse3": 7,
+      "fpl-bd-242-xpdl": 3,
+      "fpl-bd-243-2u82": 2,
+      "fpl-bd-244-xu8x": 5,
+      "fpl-bd-245-0b8p": 3,
+      "fpl-bd-246-ku2f": 1,
+      "fpl-bd-247-evqx": 2,
+      "fpl-bd-248-eorr": 4,
+      "fpl-bd-249-76sf": 3,
+      "fpl-bd-250-9xm0": 2,
+      "fpl-bd-251-lei8": 2,
+      "fpl-bd-252-vptx": 3,
+      "fpl-bd-253-qo73": 3,
+      "fpl-bd-254-qanl": 2,
+      "fpl-bd-255-5s0n": 1,
+      "fpl-bd-256-vky5": 3,
+      "fpl-bd-257-c8b1": 3,
+      "fpl-bd-258-yujq": 2,
+      "fpl-bd-259-bs6y": 2,
+      "fpl-bd-260-tz7j": 2,
+      "fpl-bd-261-yq9r": 3,
+      "fpl-bd-262-mqd7": 2,
+      "fpl-bd-263-sgx6": 3,
+      "fpl-bd-264-qcwp": 1,
+      "fpl-bd-265-a1zx": 1,
+      "fpl-bd-283-4ikn": 2,
+      "fpl-bd-284-cqvv": 2,
+      "fpl-bd-285-3cpm": 2,
+      "fpl-bd-288-5ao4": 1,
+      "fpl-bd-300-cadm": 4,
+      "fpl-bd-302-e4v0": 3,
+      "fpl-bd-303-jbrm": 2,
+      "fpl-bd-308-xz5n": 6,
+      "fpl-bd-310-orpr": 4,
+      "fpl-bd-312-cbyq": 4,
+      "fpl-bd-313-mkhp": 4,
+      "fpl-bd-314-3rkl": 3,
+      "fpl-bd-315-mzc4": 4,
+      "fpl-bd-316-pefm": 5,
+      "fpl-bd-317-wsuc": 3,
+      "fpl-bd-318-olc9": 3,
+      "fpl-bd-319-pou2": 4,
+      "fpl-bd-320-q345": 2,
+      "fpl-bd-321-u9e3": 3,
+      "fpl-bd-324-ewwj": 3,
+      "fpl-bd-325-izo3": 4,
+      "fpl-bd-326-p3hr": 2,
+      "fpl-bd-327-lo3d": 3,
+      "fpl-bd-329-3d17": 4,
+      "fpl-bd-330-cty4": 3,
+      "fpl-bd-331-livt": 3,
+      "fpl-bd-336-wh4h": 5,
+      "fpl-bd-337-9jla": 2,
+      "fpl-bd-338-zltm": 5,
+      "fpl-bd-348-yxmb": 5,
+      "fpl-bd-358-rfr3": 4,
+      "fpl-bd-359-amu7": 5,
+      "fpl-bd-363-onaq": 2
+    },
+    "InDegree": {
+      "fpl-bd-001-gvy": 5,
+      "fpl-bd-002-2v7": 2,
+      "fpl-bd-003-sws": 2,
+      "fpl-bd-004-1sv": 3,
+      "fpl-bd-005-hpc": 4,
+      "fpl-bd-006-axm": 2,
+      "fpl-bd-007-t7t": 3,
+      "fpl-bd-008-2wz": 3,
+      "fpl-bd-009-w8h": 3,
+      "fpl-bd-011-a2z": 2,
+      "fpl-bd-012-odd": 4,
+      "fpl-bd-013-u8u": 4,
+      "fpl-bd-014-gxf": 5,
+      "fpl-bd-015-xhz": 3,
+      "fpl-bd-016-0fw": 7,
+      "fpl-bd-017-1c4": 4,
+      "fpl-bd-018-5jv": 9,
+      "fpl-bd-019-dn2": 6,
+      "fpl-bd-020-mnt": 3,
+      "fpl-bd-022-dwq": 4,
+      "fpl-bd-023-nk5": 5,
+      "fpl-bd-024-zi9": 5,
+      "fpl-bd-025-qce": 2,
+      "fpl-bd-026-r6j": 9,
+      "fpl-bd-027-vlm": 2,
+      "fpl-bd-028-lkv": 3,
+      "fpl-bd-029-6f7": 2,
+      "fpl-bd-032-fqv": 1,
+      "fpl-bd-033-6sc": 12,
+      "fpl-bd-034-iy7": 5,
+      "fpl-bd-035-7qu": 2,
+      "fpl-bd-036-013": 3,
+      "fpl-bd-037-gz7": 5,
+      "fpl-bd-038-o2f": 14,
+      "fpl-bd-041-4ep": 13,
+      "fpl-bd-042-c2s": 55,
+      "fpl-bd-043-odk": 0,
+      "fpl-bd-044-osi": 4,
+      "fpl-bd-045-q8j": 12,
+      "fpl-bd-046-k82": 6,
+      "fpl-bd-047-rdx": 2,
+      "fpl-bd-048-qc4": 2,
+      "fpl-bd-049-aun": 3,
+      "fpl-bd-050-laj": 18,
+      "fpl-bd-051-d7l": 2,
+      "fpl-bd-052-oai": 3,
+      "fpl-bd-053-tyr": 2,
+      "fpl-bd-054-bnq": 2,
+      "fpl-bd-055-v6n": 13,
+      "fpl-bd-056-4a2": 0,
+      "fpl-bd-057-r63": 4,
+      "fpl-bd-058-ykt": 8,
+      "fpl-bd-059-mve": 4,
+      "fpl-bd-060-s6r": 2,
+      "fpl-bd-061-5qs": 0,
+      "fpl-bd-062-9v1": 1,
+      "fpl-bd-063-g42": 15,
+      "fpl-bd-064-fsi": 1,
+      "fpl-bd-065-8of": 0,
+      "fpl-bd-066-x6l": 3,
+      "fpl-bd-067-96w": 2,
+      "fpl-bd-068-ehb": 1,
+      "fpl-bd-069-zjv": 0,
+      "fpl-bd-070-j2r": 0,
+      "fpl-bd-072-ytt": 5,
+      "fpl-bd-074-e1v": 6,
+      "fpl-bd-075-wvx": 1,
+      "fpl-bd-077-19a": 2,
+      "fpl-bd-079-stz": 8,
+      "fpl-bd-081-k9r": 3,
+      "fpl-bd-084-94j": 2,
+      "fpl-bd-085-7kg": 3,
+      "fpl-bd-087-lx3": 2,
+      "fpl-bd-088-5fg": 6,
+      "fpl-bd-089-cyw": 10,
+      "fpl-bd-090-iwe": 4,
+      "fpl-bd-091-cig": 2,
+      "fpl-bd-092-ypt": 3,
+      "fpl-bd-093-pu8": 1,
+      "fpl-bd-094-jr5": 1,
+      "fpl-bd-095-brv": 2,
+      "fpl-bd-096-bwn": 3,
+      "fpl-bd-097-en2": 8,
+      "fpl-bd-107-tuvw": 1,
+      "fpl-bd-108-k320": 1,
+      "fpl-bd-110-wzs": 4,
+      "fpl-bd-111-0lz": 2,
+      "fpl-bd-112-ouz": 3,
+      "fpl-bd-113-mbh": 1,
+      "fpl-bd-114-8uq": 1,
+      "fpl-bd-115-5nd": 2,
+      "fpl-bd-116-f0a": 3,
+      "fpl-bd-121-s6p": 3,
+      "fpl-bd-123-3w2": 2,
+      "fpl-bd-124-ykn": 5,
+      "fpl-bd-126-nsk": 4,
+      "fpl-bd-127-dzt": 3,
+      "fpl-bd-128-9en": 1,
+      "fpl-bd-130-5us": 3,
+      "fpl-bd-131-j1c": 2,
+      "fpl-bd-132-y3q": 1,
+      "fpl-bd-135-hax": 1,
+      "fpl-bd-136-a77": 2,
+      "fpl-bd-137-zht": 2,
+      "fpl-bd-138-zfv": 3,
+      "fpl-bd-139-0b7": 3,
+      "fpl-bd-142-mhb": 4,
+      "fpl-bd-145-0e5": 2,
+      "fpl-bd-146-v18": 3,
+      "fpl-bd-147-ckh": 5,
+      "fpl-bd-148-6tr": 4,
+      "fpl-bd-149-e8u": 9,
+      "fpl-bd-156-3sm": 2,
+      "fpl-bd-157-ls1": 3,
+      "fpl-bd-158-mcb": 2,
+      "fpl-bd-160-fm1": 2,
+      "fpl-bd-161-vp9": 3,
+      "fpl-bd-162-im07": 3,
+      "fpl-bd-163-l6u": 1,
+      "fpl-bd-165-21kj": 5,
+      "fpl-bd-166-p62e": 4,
+      "fpl-bd-167-ae3e": 3,
+      "fpl-bd-169-38g": 2,
+      "fpl-bd-170-gbt": 1,
+      "fpl-bd-171-1nj7": 5,
+      "fpl-bd-173-wr0g": 3,
+      "fpl-bd-175-bw3": 2,
+      "fpl-bd-177-i089": 4,
+      "fpl-bd-178-3xg8": 1,
+      "fpl-bd-184-v6sm": 1,
+      "fpl-bd-185-ib1t": 5,
+      "fpl-bd-186-hvb8": 2,
+      "fpl-bd-187-n2oa": 3,
+      "fpl-bd-188-vffb": 2,
+      "fpl-bd-189-y1xq": 4,
+      "fpl-bd-190-gdbe": 1,
+      "fpl-bd-191-jz1z": 3,
+      "fpl-bd-192-bafa": 2,
+      "fpl-bd-193-8giq": 4,
+      "fpl-bd-194-zg2z": 1,
+      "fpl-bd-195-7sed": 1,
+      "fpl-bd-196-jpy": 1,
+      "fpl-bd-197-d3ga": 2,
+      "fpl-bd-198-wnqu": 5,
+      "fpl-bd-199-xhxg": 3,
+      "fpl-bd-200-rzlr": 1,
+      "fpl-bd-201-gr9q": 1,
+      "fpl-bd-202-0e4a": 1,
+      "fpl-bd-203-pmx9": 1,
+      "fpl-bd-204-7v22": 4,
+      "fpl-bd-205-auk8": 3,
+      "fpl-bd-206-mrcx": 7,
+      "fpl-bd-207-9iv8": 2,
+      "fpl-bd-208-d7zw": 1,
+      "fpl-bd-209-1hqm": 6,
+      "fpl-bd-210-79bq": 2,
+      "fpl-bd-211-xvb0": 2,
+      "fpl-bd-212-tma2": 4,
+      "fpl-bd-213-i1xj": 5,
+      "fpl-bd-214-mbqa": 2,
+      "fpl-bd-215-24on": 6,
+      "fpl-bd-216-hdyq": 5,
+      "fpl-bd-217-rgc4": 2,
+      "fpl-bd-218-3ci8": 6,
+      "fpl-bd-219-514n": 5,
+      "fpl-bd-220-ukce": 1,
+      "fpl-bd-221-s9bd": 2,
+      "fpl-bd-222-0n26": 4,
+      "fpl-bd-223-5nd4": 3,
+      "fpl-bd-224-24ci": 1,
+      "fpl-bd-225-zzsu": 1,
+      "fpl-bd-226-keq3": 2,
+      "fpl-bd-227-084j": 3,
+      "fpl-bd-228-z7fi": 0,
+      "fpl-bd-229-446w": 1,
+      "fpl-bd-230-i1gm": 1,
+      "fpl-bd-231-3i9t": 0,
+      "fpl-bd-232-ze8": 2,
+      "fpl-bd-233-fzuy": 1,
+      "fpl-bd-234-ounh": 4,
+      "fpl-bd-235-4ik6": 1,
+      "fpl-bd-236-e76h": 3,
+      "fpl-bd-240-tse3": 1,
+      "fpl-bd-242-xpdl": 2,
+      "fpl-bd-243-2u82": 2,
+      "fpl-bd-244-xu8x": 1,
+      "fpl-bd-245-0b8p": 0,
+      "fpl-bd-246-ku2f": 2,
+      "fpl-bd-247-evqx": 3,
+      "fpl-bd-248-eorr": 1,
+      "fpl-bd-249-76sf": 1,
+      "fpl-bd-250-9xm0": 0,
+      "fpl-bd-251-lei8": 1,
+      "fpl-bd-252-vptx": 1,
+      "fpl-bd-253-qo73": 0,
+      "fpl-bd-254-qanl": 0,
+      "fpl-bd-255-5s0n": 0,
+      "fpl-bd-256-vky5": 0,
+      "fpl-bd-257-c8b1": 0,
+      "fpl-bd-258-yujq": 1,
+      "fpl-bd-259-bs6y": 0,
+      "fpl-bd-260-tz7j": 0,
+      "fpl-bd-261-yq9r": 0,
+      "fpl-bd-262-mqd7": 0,
+      "fpl-bd-263-sgx6": 0,
+      "fpl-bd-264-qcwp": 1,
+      "fpl-bd-265-a1zx": 1,
+      "fpl-bd-283-4ikn": 1,
+      "fpl-bd-284-cqvv": 1,
+      "fpl-bd-285-3cpm": 1,
+      "fpl-bd-288-5ao4": 1,
+      "fpl-bd-300-cadm": 1,
+      "fpl-bd-302-e4v0": 1,
+      "fpl-bd-303-jbrm": 1,
+      "fpl-bd-308-xz5n": 0,
+      "fpl-bd-310-orpr": 1,
+      "fpl-bd-312-cbyq": 1,
+      "fpl-bd-313-mkhp": 2,
+      "fpl-bd-314-3rkl": 1,
+      "fpl-bd-315-mzc4": 0,
+      "fpl-bd-316-pefm": 1,
+      "fpl-bd-317-wsuc": 1,
+      "fpl-bd-318-olc9": 1,
+      "fpl-bd-319-pou2": 1,
+      "fpl-bd-320-q345": 2,
+      "fpl-bd-321-u9e3": 1,
+      "fpl-bd-324-ewwj": 1,
+      "fpl-bd-325-izo3": 1,
+      "fpl-bd-326-p3hr": 1,
+      "fpl-bd-327-lo3d": 0,
+      "fpl-bd-329-3d17": 0,
+      "fpl-bd-330-cty4": 0,
+      "fpl-bd-331-livt": 2,
+      "fpl-bd-336-wh4h": 0,
+      "fpl-bd-337-9jla": 0,
+      "fpl-bd-338-zltm": 1,
+      "fpl-bd-348-yxmb": 1,
+      "fpl-bd-358-rfr3": 2,
+      "fpl-bd-359-amu7": 1,
+      "fpl-bd-363-onaq": 1
+    },
+    "TopologicalOrder": [
+      "fpl-bd-001-gvy",
+      "fpl-bd-002-2v7",
+      "fpl-bd-006-axm",
+      "fpl-bd-003-sws",
+      "fpl-bd-004-1sv",
+      "fpl-bd-005-hpc",
+      "fpl-bd-007-t7t",
+      "fpl-bd-008-2wz",
+      "fpl-bd-012-odd",
+      "fpl-bd-265-a1zx",
+      "fpl-bd-016-0fw",
+      "fpl-bd-014-gxf",
+      "fpl-bd-015-xhz",
+      "fpl-bd-011-a2z",
+      "fpl-bd-013-u8u",
+      "fpl-bd-022-dwq",
+      "fpl-bd-023-nk5",
+      "fpl-bd-024-zi9",
+      "fpl-bd-009-w8h",
+      "fpl-bd-017-1c4",
+      "fpl-bd-018-5jv",
+      "fpl-bd-036-013",
+      "fpl-bd-041-4ep",
+      "fpl-bd-020-mnt",
+      "fpl-bd-029-6f7",
+      "fpl-bd-032-fqv",
+      "fpl-bd-033-6sc",
+      "fpl-bd-037-gz7",
+      "fpl-bd-042-c2s",
+      "fpl-bd-303-jbrm",
+      "fpl-bd-090-iwe",
+      "fpl-bd-035-7qu",
+      "fpl-bd-034-iy7",
+      "fpl-bd-044-osi",
+      "fpl-bd-264-qcwp",
+      "fpl-bd-019-dn2",
+      "fpl-bd-045-q8j",
+      "fpl-bd-026-r6j",
+      "fpl-bd-025-qce",
+      "fpl-bd-046-k82",
+      "fpl-bd-049-aun",
+      "fpl-bd-232-ze8",
+      "fpl-bd-283-4ikn",
+      "fpl-bd-050-laj",
+      "fpl-bd-284-cqvv",
+      "fpl-bd-051-d7l",
+      "fpl-bd-052-oai",
+      "fpl-bd-053-tyr",
+      "fpl-bd-054-bnq",
+      "fpl-bd-285-3cpm",
+      "fpl-bd-055-v6n",
+      "fpl-bd-074-e1v",
+      "fpl-bd-060-s6r",
+      "fpl-bd-062-9v1",
+      "fpl-bd-063-g42",
+      "fpl-bd-079-stz",
+      "fpl-bd-089-cyw",
+      "fpl-bd-110-wzs",
+      "fpl-bd-112-ouz",
+      "fpl-bd-038-o2f",
+      "fpl-bd-146-v18",
+      "fpl-bd-148-6tr",
+      "fpl-bd-147-ckh",
+      "fpl-bd-149-e8u",
+      "fpl-bd-320-q345",
+      "fpl-bd-126-nsk",
+      "fpl-bd-142-mhb",
+      "fpl-bd-047-rdx",
+      "fpl-bd-057-r63",
+      "fpl-bd-058-ykt",
+      "fpl-bd-059-mve",
+      "fpl-bd-087-lx3",
+      "fpl-bd-093-pu8",
+      "fpl-bd-094-jr5",
+      "fpl-bd-095-brv",
+      "fpl-bd-027-vlm",
+      "fpl-bd-028-lkv",
+      "fpl-bd-312-cbyq",
+      "fpl-bd-111-0lz",
+      "fpl-bd-135-hax",
+      "fpl-bd-324-ewwj",
+      "fpl-bd-325-izo3",
+      "fpl-bd-136-a77",
+      "fpl-bd-137-zht",
+      "fpl-bd-192-bafa",
+      "fpl-bd-193-8giq",
+      "fpl-bd-169-38g",
+      "fpl-bd-048-qc4",
+      "fpl-bd-081-k9r",
+      "fpl-bd-300-cadm",
+      "fpl-bd-084-94j",
+      "fpl-bd-085-7kg",
+      "fpl-bd-092-ypt",
+      "fpl-bd-097-en2",
+      "fpl-bd-096-bwn",
+      "fpl-bd-116-f0a",
+      "fpl-bd-113-mbh",
+      "fpl-bd-114-8uq",
+      "fpl-bd-302-e4v0",
+      "fpl-bd-088-5fg",
+      "fpl-bd-326-p3hr",
+      "fpl-bd-138-zfv",
+      "fpl-bd-139-0b7",
+      "fpl-bd-338-zltm",
+      "fpl-bd-160-fm1",
+      "fpl-bd-127-dzt",
+      "fpl-bd-115-5nd",
+      "fpl-bd-313-mkhp",
+      "fpl-bd-316-pefm",
+      "fpl-bd-128-9en",
+      "fpl-bd-130-5us",
+      "fpl-bd-161-vp9",
+      "fpl-bd-314-3rkl",
+      "fpl-bd-121-s6p",
+      "fpl-bd-162-im07",
+      "fpl-bd-163-l6u",
+      "fpl-bd-124-ykn",
+      "fpl-bd-171-1nj7",
+      "fpl-bd-178-3xg8",
+      "fpl-bd-173-wr0g",
+      "fpl-bd-177-i089",
+      "fpl-bd-066-x6l",
+      "fpl-bd-165-21kj",
+      "fpl-bd-166-p62e",
+      "fpl-bd-167-ae3e",
+      "fpl-bd-348-yxmb",
+      "fpl-bd-185-ib1t",
+      "fpl-bd-188-vffb",
+      "fpl-bd-198-wnqu",
+      "fpl-bd-358-rfr3",
+      "fpl-bd-359-amu7",
+      "fpl-bd-201-gr9q",
+      "fpl-bd-235-4ik6",
+      "fpl-bd-075-wvx",
+      "fpl-bd-288-5ao4",
+      "fpl-bd-072-ytt",
+      "fpl-bd-077-19a",
+      "fpl-bd-236-e76h",
+      "fpl-bd-240-tse3",
+      "fpl-bd-091-cig",
+      "fpl-bd-107-tuvw",
+      "fpl-bd-310-orpr",
+      "fpl-bd-108-k320",
+      "fpl-bd-123-3w2",
+      "fpl-bd-157-ls1",
+      "fpl-bd-331-livt",
+      "fpl-bd-156-3sm",
+      "fpl-bd-158-mcb",
+      "fpl-bd-175-bw3",
+      "fpl-bd-233-fzuy",
+      "fpl-bd-184-v6sm",
+      "fpl-bd-186-hvb8",
+      "fpl-bd-131-j1c",
+      "fpl-bd-194-zg2z",
+      "fpl-bd-199-xhxg",
+      "fpl-bd-195-7sed",
+      "fpl-bd-197-d3ga",
+      "fpl-bd-200-rzlr",
+      "fpl-bd-187-n2oa",
+      "fpl-bd-321-u9e3",
+      "fpl-bd-317-wsuc",
+      "fpl-bd-318-olc9",
+      "fpl-bd-319-pou2",
+      "fpl-bd-132-y3q",
+      "fpl-bd-189-y1xq",
+      "fpl-bd-190-gdbe",
+      "fpl-bd-191-jz1z",
+      "fpl-bd-234-ounh",
+      "fpl-bd-202-0e4a",
+      "fpl-bd-203-pmx9",
+      "fpl-bd-204-7v22",
+      "fpl-bd-206-mrcx",
+      "fpl-bd-208-d7zw",
+      "fpl-bd-170-gbt",
+      "fpl-bd-205-auk8",
+      "fpl-bd-209-1hqm",
+      "fpl-bd-210-79bq",
+      "fpl-bd-211-xvb0",
+      "fpl-bd-212-tma2",
+      "fpl-bd-213-i1xj",
+      "fpl-bd-221-s9bd",
+      "fpl-bd-067-96w",
+      "fpl-bd-070-j2r",
+      "fpl-bd-207-9iv8",
+      "fpl-bd-145-0e5",
+      "fpl-bd-196-jpy",
+      "fpl-bd-214-mbqa",
+      "fpl-bd-215-24on",
+      "fpl-bd-217-rgc4",
+      "fpl-bd-222-0n26",
+      "fpl-bd-064-fsi",
+      "fpl-bd-315-mzc4",
+      "fpl-bd-216-hdyq",
+      "fpl-bd-249-76sf",
+      "fpl-bd-242-xpdl",
+      "fpl-bd-218-3ci8",
+      "fpl-bd-219-514n",
+      "fpl-bd-220-ukce",
+      "fpl-bd-223-5nd4",
+      "fpl-bd-225-zzsu",
+      "fpl-bd-251-lei8",
+      "fpl-bd-262-mqd7",
+      "fpl-bd-043-odk",
+      "fpl-bd-261-yq9r",
+      "fpl-bd-256-vky5",
+      "fpl-bd-258-yujq",
+      "fpl-bd-250-9xm0",
+      "fpl-bd-224-24ci",
+      "fpl-bd-226-keq3",
+      "fpl-bd-227-084j",
+      "fpl-bd-229-446w",
+      "fpl-bd-363-onaq",
+      "fpl-bd-230-i1gm",
+      "fpl-bd-061-5qs",
+      "fpl-bd-252-vptx",
+      "fpl-bd-246-ku2f",
+      "fpl-bd-247-evqx",
+      "fpl-bd-248-eorr",
+      "fpl-bd-263-sgx6",
+      "fpl-bd-337-9jla",
+      "fpl-bd-259-bs6y",
+      "fpl-bd-336-wh4h",
+      "fpl-bd-254-qanl",
+      "fpl-bd-068-ehb",
+      "fpl-bd-255-5s0n",
+      "fpl-bd-308-xz5n",
+      "fpl-bd-069-zjv",
+      "fpl-bd-243-2u82",
+      "fpl-bd-056-4a2",
+      "fpl-bd-231-3i9t",
+      "fpl-bd-329-3d17",
+      "fpl-bd-244-xu8x",
+      "fpl-bd-330-cty4",
+      "fpl-bd-327-lo3d",
+      "fpl-bd-245-0b8p",
+      "fpl-bd-065-8of",
+      "fpl-bd-260-tz7j",
+      "fpl-bd-228-z7fi",
+      "fpl-bd-253-qo73",
+      "fpl-bd-257-c8b1"
+    ],
+    "Density": 0.012343096234309623,
+    "NodeCount": 240,
+    "EdgeCount": 708,
+    "Config": {
+      "ComputeBetweenness": true,
+      "BetweennessTimeout": 500000000,
+      "BetweennessSkipReason": "",
+      "BetweennessMode": "exact",
+      "BetweennessSampleSize": 0,
+      "BetweennessIsApproximate": false,
+      "ComputePageRank": true,
+      "PageRankTimeout": 500000000,
+      "PageRankSkipReason": "",
+      "ComputeHITS": true,
+      "HITSTimeout": 500000000,
+      "HITSSkipReason": "",
+      "ComputeCycles": true,
+      "CyclesTimeout": 500000000,
+      "MaxCyclesToStore": 100,
+      "CyclesSkipReason": "",
+      "ComputeEigenvector": true,
+      "ComputeCriticalPath": true
+    }
+  },
+  "full_stats": {
+    "pagerank": {
+      "fpl-bd-001-gvy": 0.05972739963931942,
+      "fpl-bd-002-2v7": 0.02758421474363904,
+      "fpl-bd-003-sws": 0.016729842214551923,
+      "fpl-bd-004-1sv": 0.022221715230236347,
+      "fpl-bd-005-hpc": 0.016916863294763298,
+      "fpl-bd-006-axm": 0.023103135528194423,
+      "fpl-bd-007-t7t": 0.011387445633348457,
+      "fpl-bd-008-2wz": 0.03655313172317582,
+      "fpl-bd-009-w8h": 0.008894377571796027,
+      "fpl-bd-011-a2z": 0.014239701401659723,
+      "fpl-bd-012-odd": 0.03777072174682789,
+      "fpl-bd-013-u8u": 0.029332806670564465,
+      "fpl-bd-014-gxf": 0.014398332048023085,
+      "fpl-bd-015-xhz": 0.008525836173505637,
+      "fpl-bd-016-0fw": 0.010725439365428002,
+      "fpl-bd-017-1c4": 0.021261064994967736,
+      "fpl-bd-018-5jv": 0.01727409774855704,
+      "fpl-bd-019-dn2": 0.0037326376780827558,
+      "fpl-bd-020-mnt": 0.009445229359932542,
+      "fpl-bd-022-dwq": 0.018048685662950665,
+      "fpl-bd-023-nk5": 0.010722813595396194,
+      "fpl-bd-024-zi9": 0.015175135681995952,
+      "fpl-bd-025-qce": 0.002311817446817985,
+      "fpl-bd-026-r6j": 0.007943933957515916,
+      "fpl-bd-027-vlm": 0.0011770928489983547,
+      "fpl-bd-028-lkv": 0.0027267555900171076,
+      "fpl-bd-029-6f7": 0.007491459939921049,
+      "fpl-bd-032-fqv": 0.005909370107926656,
+      "fpl-bd-033-6sc": 0.017904047132803576,
+      "fpl-bd-034-iy7": 0.003985267562807101,
+      "fpl-bd-035-7qu": 0.0025941066772537827,
+      "fpl-bd-036-013": 0.00977676831031828,
+      "fpl-bd-037-gz7": 0.009757634814335905,
+      "fpl-bd-038-o2f": 0.005411691381043278,
+      "fpl-bd-041-4ep": 0.015819331178510993,
+      "fpl-bd-042-c2s": 0.027046485855682766,
+      "fpl-bd-044-osi": 0.0036605255064225324,
+      "fpl-bd-045-q8j": 0.005866642883940855,
+      "fpl-bd-046-k82": 0.006384812511834644,
+      "fpl-bd-047-rdx": 0.0013551466027023364,
+      "fpl-bd-048-qc4": 0.0013101431737760666,
+      "fpl-bd-049-aun": 0.0059967836001285565,
+      "fpl-bd-050-laj": 0.0186837352508355,
+      "fpl-bd-051-d7l": 0.0029515417370327116,
+      "fpl-bd-052-oai": 0.0025804044971732103,
+      "fpl-bd-053-tyr": 0.0022039193118097997,
+      "fpl-bd-054-bnq": 0.0021585303177620056,
+      "fpl-bd-055-v6n": 0.007979067620339621,
+      "fpl-bd-057-r63": 0.002316797147618959,
+      "fpl-bd-058-ykt": 0.003969855615922511,
+      "fpl-bd-059-mve": 0.0020250194670557676,
+      "fpl-bd-060-s6r": 0.003906452775484147,
+      "fpl-bd-062-9v1": 0.0025973721089386885,
+      "fpl-bd-063-g42": 0.00934464932312157,
+      "fpl-bd-066-x6l": 0.0031223993520418324,
+      "fpl-bd-067-96w": 0.0022053031775000373,
+      "fpl-bd-068-ehb": 0.0015475820961756398,
+      "fpl-bd-072-ytt": 0.0033483955096336566,
+      "fpl-bd-074-e1v": 0.006591861752050882,
+      "fpl-bd-079-stz": 0.00621471235283669,
+      "fpl-bd-081-k9r": 0.0014319776817789136,
+      "fpl-bd-084-94j": 0.0013667298160900162,
+      "fpl-bd-085-7kg": 0.001579180675433577,
+      "fpl-bd-087-lx3": 0.001600117516842836,
+      "fpl-bd-088-5fg": 0.0024258340046614943,
+      "fpl-bd-089-cyw": 0.005654872610782552,
+      "fpl-bd-090-iwe": 0.0026427007508537286,
+      "fpl-bd-091-cig": 0.001138796568590208,
+      "fpl-bd-092-ypt": 0.0016424905825199914,
+      "fpl-bd-093-pu8": 0.0018741041228285162,
+      "fpl-bd-094-jr5": 0.0012206745392446656,
+      "fpl-bd-095-brv": 0.0018077300746561758,
+      "fpl-bd-096-bwn": 0.0011570597300471926,
+      "fpl-bd-097-en2": 0.005185771483105991,
+      "fpl-bd-107-tuvw": 0.0012281978969010945,
+      "fpl-bd-110-wzs": 0.0026991198842734082,
+      "fpl-bd-111-0lz": 0.0012955922450402742,
+      "fpl-bd-112-ouz": 0.0018180323634262824,
+      "fpl-bd-113-mbh": 0.0010452723964687637,
+      "fpl-bd-114-8uq": 0.0010452723964687637,
+      "fpl-bd-115-5nd": 0.0019580413969737783,
+      "fpl-bd-116-f0a": 0.0014872104771367963,
+      "fpl-bd-121-s6p": 0.002635888448978355,
+      "fpl-bd-123-3w2": 0.002232010167773129,
+      "fpl-bd-124-ykn": 0.002040690956977978,
+      "fpl-bd-126-nsk": 0.002790429009161246,
+      "fpl-bd-127-dzt": 0.0019018844768325556,
+      "fpl-bd-128-9en": 0.0011672846804546568,
+      "fpl-bd-130-5us": 0.0027238435982273415,
+      "fpl-bd-131-j1c": 0.0016869055031821139,
+      "fpl-bd-132-y3q": 0.0012136626190660446,
+      "fpl-bd-135-hax": 0.001320081504168536,
+      "fpl-bd-136-a77": 0.0014051188538603328,
+      "fpl-bd-137-zht": 0.0014051188538603328,
+      "fpl-bd-138-zfv": 0.002003933400400905,
+      "fpl-bd-139-0b7": 0.0015721426143829756,
+      "fpl-bd-142-mhb": 0.0020912747600904864,
+      "fpl-bd-145-0e5": 0.0016514390556396478,
+      "fpl-bd-146-v18": 0.0030719444303740537,
+      "fpl-bd-147-ckh": 0.0032030642888860902,
+      "fpl-bd-148-6tr": 0.002706144805029438,
+      "fpl-bd-149-e8u": 0.004850377001469211,
+      "fpl-bd-156-3sm": 0.001753835154831822,
+      "fpl-bd-157-ls1": 0.0023907074525456903,
+      "fpl-bd-158-mcb": 0.0012986999687578415,
+      "fpl-bd-160-fm1": 0.0014861168330708309,
+      "fpl-bd-161-vp9": 0.0025462199010411047,
+      "fpl-bd-162-im07": 0.002136975887386233,
+      "fpl-bd-163-l6u": 0.0011791067124867975,
+      "fpl-bd-165-21kj": 0.0033044122507414338,
+      "fpl-bd-166-p62e": 0.002880851245090095,
+      "fpl-bd-167-ae3e": 0.0022326498363897675,
+      "fpl-bd-169-38g": 0.004119665805073994,
+      "fpl-bd-170-gbt": 0.0027947921805172044,
+      "fpl-bd-171-1nj7": 0.0044333133382595934,
+      "fpl-bd-173-wr0g": 0.0025100722290849636,
+      "fpl-bd-175-bw3": 0.0011256589952162552,
+      "fpl-bd-177-i089": 0.0029373008546440768,
+      "fpl-bd-184-v6sm": 0.0012005284830037414,
+      "fpl-bd-185-ib1t": 0.0028075301385792222,
+      "fpl-bd-186-hvb8": 0.0018970530256638449,
+      "fpl-bd-187-n2oa": 0.001638883795621672,
+      "fpl-bd-188-vffb": 0.0014447547153724602,
+      "fpl-bd-189-y1xq": 0.002089439195613292,
+      "fpl-bd-190-gdbe": 0.002218417949710454,
+      "fpl-bd-191-jz1z": 0.0016257496595593688,
+      "fpl-bd-192-bafa": 0.0016840779809081312,
+      "fpl-bd-193-8giq": 0.002844407224773187,
+      "fpl-bd-194-zg2z": 0.0012005284830037414,
+      "fpl-bd-195-7sed": 0.0012005284830037414,
+      "fpl-bd-196-jpy": 0.0012868356072124256,
+      "fpl-bd-197-d3ga": 0.001650832083952021,
+      "fpl-bd-198-wnqu": 0.002544185276893883,
+      "fpl-bd-199-xhxg": 0.0021095509495093214,
+      "fpl-bd-200-rzlr": 0.0012005284830037414,
+      "fpl-bd-201-gr9q": 0.0012005284830037414,
+      "fpl-bd-202-0e4a": 0.0010406216455244584,
+      "fpl-bd-203-pmx9": 0.0012005284830037414,
+      "fpl-bd-204-7v22": 0.006851667795932182,
+      "fpl-bd-205-auk8": 0.004607647742060942,
+      "fpl-bd-206-mrcx": 0.005746286313785575,
+      "fpl-bd-207-9iv8": 0.0019787062984629824,
+      "fpl-bd-208-d7zw": 0.0027397315206915767,
+      "fpl-bd-209-1hqm": 0.006717139227097117,
+      "fpl-bd-210-79bq": 0.0030833768213768668,
+      "fpl-bd-211-xvb0": 0.0030833768213768668,
+      "fpl-bd-212-tma2": 0.003624564889399785,
+      "fpl-bd-213-i1xj": 0.004542955434532015,
+      "fpl-bd-214-mbqa": 0.0021190698965521657,
+      "fpl-bd-215-24on": 0.007903148653224825,
+      "fpl-bd-216-hdyq": 0.003088498420214392,
+      "fpl-bd-217-rgc4": 0.0021560301343331078,
+      "fpl-bd-218-3ci8": 0.0025527416054451487,
+      "fpl-bd-219-514n": 0.0024320935523127734,
+      "fpl-bd-220-ukce": 0.0011395295937200105,
+      "fpl-bd-221-s9bd": 0.0014950546386757572,
+      "fpl-bd-222-0n26": 0.0023917677516544227,
+      "fpl-bd-223-5nd4": 0.002851739961682796,
+      "fpl-bd-224-24ci": 0.002677043315572763,
+      "fpl-bd-225-zzsu": 0.001192057051219893,
+      "fpl-bd-226-keq3": 0.00216530650476471,
+      "fpl-bd-227-084j": 0.0026971129069700652,
+      "fpl-bd-229-446w": 0.0010735487029013108,
+      "fpl-bd-230-i1gm": 0.0010735487029013108,
+      "fpl-bd-232-ze8": 0.005718212184525226,
+      "fpl-bd-234-ounh": 0.0018627663561965335,
+      "fpl-bd-235-4ik6": 0.0012005284830037414,
+      "fpl-bd-236-e76h": 0.0012722728790454155,
+      "fpl-bd-242-xpdl": 0.001376546290357175,
+      "fpl-bd-243-2u82": 0.0012560515257327629,
+      "fpl-bd-244-xu8x": 0.0010735487029013108,
+      "fpl-bd-246-ku2f": 0.0014290737478570576,
+      "fpl-bd-247-evqx": 0.0016572022763963726,
+      "fpl-bd-248-eorr": 0.0010735487029013108,
+      "fpl-bd-249-76sf": 0.0010735487029013108,
+      "fpl-bd-251-lei8": 0.001192057051219893,
+      "fpl-bd-252-vptx": 0.0010735487029013108,
+      "fpl-bd-258-yujq": 0.0010735487029013108,
+      "fpl-bd-264-qcwp": 0.0024229063174284362,
+      "fpl-bd-265-a1zx": 0.005394861564875588,
+      "fpl-bd-283-4ikn": 0.004012776219214787,
+      "fpl-bd-284-cqvv": 0.0014637360683452938,
+      "fpl-bd-285-3cpm": 0.001966902615172635,
+      "fpl-bd-288-5ao4": 0.0017852449969864577,
+      "fpl-bd-300-cadm": 0.0011269618930194068,
+      "fpl-bd-302-e4v0": 0.0013520218075272394,
+      "fpl-bd-303-jbrm": 0.0015852974620193959,
+      "fpl-bd-310-orpr": 0.0012281978969010945,
+      "fpl-bd-312-cbyq": 0.0011118449833094576,
+      "fpl-bd-313-mkhp": 0.0014835871217650492,
+      "fpl-bd-314-3rkl": 0.0015833674410445106,
+      "fpl-bd-316-pefm": 0.001167262274440851,
+      "fpl-bd-320-q345": 0.0019683658808632857,
+      "fpl-bd-324-ewwj": 0.0010754020779872257,
+      "fpl-bd-325-izo3": 0.0010754020779872257,
+      "fpl-bd-326-p3hr": 0.0011772007555307222,
+      "fpl-bd-331-livt": 0.0015542300960283708,
+      "fpl-bd-338-zltm": 0.0010470650853288722,
+      "fpl-bd-348-yxmb": 0.0016319986709150234,
+      "fpl-bd-358-rfr3": 0.0011493026321852061
+    },
+    "betweenness": {
+      "fpl-bd-003-sws": 154.64955044955056,
+      "fpl-bd-004-1sv": 46.95225885225884,
+      "fpl-bd-005-hpc": 133.95761868850101,
+      "fpl-bd-006-axm": 130.6219696969697,
+      "fpl-bd-007-t7t": 266.4147990897991,
+      "fpl-bd-008-2wz": 334.90572629984393,
+      "fpl-bd-009-w8h": 162.98320274496743,
+      "fpl-bd-011-a2z": 101.96652236652241,
+      "fpl-bd-012-odd": 597.4464773788305,
+      "fpl-bd-013-u8u": 348.2113802863803,
+      "fpl-bd-014-gxf": 232.02357446475096,
+      "fpl-bd-015-xhz": 94.94889832389833,
+      "fpl-bd-016-0fw": 453.2529159565924,
+      "fpl-bd-017-1c4": 184.96449677773205,
+      "fpl-bd-018-5jv": 389.6836547439488,
+      "fpl-bd-019-dn2": 237.54124013241665,
+      "fpl-bd-020-mnt": 543.8260576841457,
+      "fpl-bd-022-dwq": 506.30925732763967,
+      "fpl-bd-023-nk5": 295.47269968593497,
+      "fpl-bd-024-zi9": 372.65102650617337,
+      "fpl-bd-025-qce": 124.59682539682538,
+      "fpl-bd-026-r6j": 304.24641657362247,
+      "fpl-bd-027-vlm": 17.85713436889907,
+      "fpl-bd-028-lkv": 115.80897199206022,
+      "fpl-bd-029-6f7": 311.2710377857437,
+      "fpl-bd-032-fqv": 101.21274281274282,
+      "fpl-bd-033-6sc": 711.7714966406144,
+      "fpl-bd-034-iy7": 166.94301613419265,
+      "fpl-bd-035-7qu": 39.56074660633484,
+      "fpl-bd-036-013": 207.37784992784995,
+      "fpl-bd-037-gz7": 259.73135761297533,
+      "fpl-bd-038-o2f": 297.37213072874835,
+      "fpl-bd-041-4ep": 525.853524988084,
+      "fpl-bd-042-c2s": 1781.311600572631,
+      "fpl-bd-044-osi": 114.39243534243539,
+      "fpl-bd-045-q8j": 591.156646131646,
+      "fpl-bd-046-k82": 1004.8656408134351,
+      "fpl-bd-047-rdx": 71.76210635769459,
+      "fpl-bd-048-qc4": 85.31136388121683,
+      "fpl-bd-049-aun": 52.3346532552415,
+      "fpl-bd-050-laj": 1536.506626869863,
+      "fpl-bd-051-d7l": 247.06203404438693,
+      "fpl-bd-052-oai": 104.48191514367986,
+      "fpl-bd-053-tyr": 129.44823020117138,
+      "fpl-bd-054-bnq": 36.078636069812546,
+      "fpl-bd-055-v6n": 1128.0391265597148,
+      "fpl-bd-057-r63": 61.90476190476189,
+      "fpl-bd-058-ykt": 316.2103704302234,
+      "fpl-bd-059-mve": 216.97310924369754,
+      "fpl-bd-060-s6r": 83.44642857142857,
+      "fpl-bd-062-9v1": 112.75,
+      "fpl-bd-063-g42": 647.4736014802195,
+      "fpl-bd-066-x6l": 127.46501358119008,
+      "fpl-bd-067-96w": 15,
+      "fpl-bd-068-ehb": 40,
+      "fpl-bd-072-ytt": 358.6741469314998,
+      "fpl-bd-074-e1v": 408.26077256077247,
+      "fpl-bd-075-wvx": 7.758823529411766,
+      "fpl-bd-077-19a": 21.77549019607843,
+      "fpl-bd-079-stz": 421.016378066378,
+      "fpl-bd-081-k9r": 27.501810117986576,
+      "fpl-bd-084-94j": 171.41349206349201,
+      "fpl-bd-085-7kg": 82.96878023936847,
+      "fpl-bd-087-lx3": 121.39444444444446,
+      "fpl-bd-088-5fg": 215.49986206603853,
+      "fpl-bd-089-cyw": 352.6392718392718,
+      "fpl-bd-090-iwe": 196.5073133565781,
+      "fpl-bd-091-cig": 31.433333333333337,
+      "fpl-bd-092-ypt": 261.66781914920386,
+      "fpl-bd-093-pu8": 68.26666666666667,
+      "fpl-bd-094-jr5": 69.26666666666667,
+      "fpl-bd-095-brv": 165.75,
+      "fpl-bd-096-bwn": 115.65199012528673,
+      "fpl-bd-097-en2": 367.2789501348325,
+      "fpl-bd-107-tuvw": 298.5120912442115,
+      "fpl-bd-108-k320": 354.2928993250197,
+      "fpl-bd-110-wzs": 48.350989288489295,
+      "fpl-bd-111-0lz": 201.03809523809525,
+      "fpl-bd-112-ouz": 110.91122708990355,
+      "fpl-bd-114-8uq": 9.817460317460316,
+      "fpl-bd-115-5nd": 72.89949494949497,
+      "fpl-bd-116-f0a": 53.1487021148786,
+      "fpl-bd-121-s6p": 289.2737484737485,
+      "fpl-bd-123-3w2": 476.0439411895294,
+      "fpl-bd-124-ykn": 114.73412698412696,
+      "fpl-bd-126-nsk": 317.5666008827773,
+      "fpl-bd-127-dzt": 95.08888888888887,
+      "fpl-bd-128-9en": 89.08660130718954,
+      "fpl-bd-130-5us": 561.9022165482703,
+      "fpl-bd-131-j1c": 318.96136012560027,
+      "fpl-bd-132-y3q": 338.7515873015873,
+      "fpl-bd-135-hax": 215.59307359307363,
+      "fpl-bd-136-a77": 352.8046489458254,
+      "fpl-bd-137-zht": 137.54848484848483,
+      "fpl-bd-138-zfv": 384.72489814107456,
+      "fpl-bd-139-0b7": 81.12500000000001,
+      "fpl-bd-142-mhb": 140.40546161354985,
+      "fpl-bd-145-0e5": 30.227380952380948,
+      "fpl-bd-146-v18": 83.35198412698414,
+      "fpl-bd-147-ckh": 141.53880286380289,
+      "fpl-bd-148-6tr": 245.7118409368409,
+      "fpl-bd-149-e8u": 421.83698801198796,
+      "fpl-bd-156-3sm": 41.425,
+      "fpl-bd-157-ls1": 232.4303502053502,
+      "fpl-bd-158-mcb": 180.84437229437228,
+      "fpl-bd-160-fm1": 266.2462282815225,
+      "fpl-bd-161-vp9": 364.956895555425,
+      "fpl-bd-162-im07": 265.9114755342696,
+      "fpl-bd-163-l6u": 13.527426005367182,
+      "fpl-bd-165-21kj": 163.54676434676435,
+      "fpl-bd-166-p62e": 240.0765984015984,
+      "fpl-bd-167-ae3e": 167.569920765509,
+      "fpl-bd-169-38g": 228.04737345987346,
+      "fpl-bd-170-gbt": 85.95099206349207,
+      "fpl-bd-171-1nj7": 1005.4636930933157,
+      "fpl-bd-173-wr0g": 236.15644308923177,
+      "fpl-bd-175-bw3": 7.655988455988455,
+      "fpl-bd-177-i089": 215.10256714611555,
+      "fpl-bd-178-3xg8": 117.79711045859055,
+      "fpl-bd-184-v6sm": 1340.3325406589968,
+      "fpl-bd-185-ib1t": 600.4803317466716,
+      "fpl-bd-186-hvb8": 252.52118034295455,
+      "fpl-bd-187-n2oa": 145.0388888888889,
+      "fpl-bd-188-vffb": 252.65270793669745,
+      "fpl-bd-189-y1xq": 186.79601661779077,
+      "fpl-bd-190-gdbe": 482.28212772890197,
+      "fpl-bd-191-jz1z": 414.28212772890197,
+      "fpl-bd-192-bafa": 202.66905080213903,
+      "fpl-bd-193-8giq": 830.1792553035199,
+      "fpl-bd-194-zg2z": 147.55911494491156,
+      "fpl-bd-195-7sed": 230.5603015963161,
+      "fpl-bd-196-jpy": 57.2064504939505,
+      "fpl-bd-197-d3ga": 350.2842454036452,
+      "fpl-bd-198-wnqu": 403.6895241723277,
+      "fpl-bd-199-xhxg": 345.46985179852834,
+      "fpl-bd-200-rzlr": 94.25846579890697,
+      "fpl-bd-201-gr9q": 556.0612741656189,
+      "fpl-bd-203-pmx9": 138,
+      "fpl-bd-204-7v22": 4441.205920528882,
+      "fpl-bd-205-auk8": 1290.4785440790108,
+      "fpl-bd-206-mrcx": 1926.4314030880455,
+      "fpl-bd-207-9iv8": 72.37300616050616,
+      "fpl-bd-208-d7zw": 366.3421074892849,
+      "fpl-bd-209-1hqm": 802.5993022658344,
+      "fpl-bd-210-79bq": 24.421969696969697,
+      "fpl-bd-211-xvb0": 427.8661421911423,
+      "fpl-bd-212-tma2": 1056.4868542276438,
+      "fpl-bd-213-i1xj": 704.7657409111357,
+      "fpl-bd-214-mbqa": 1153.7666308248438,
+      "fpl-bd-215-24on": 1633.5752499850335,
+      "fpl-bd-216-hdyq": 66.57362879056427,
+      "fpl-bd-217-rgc4": 319.2234455846298,
+      "fpl-bd-218-3ci8": 131.5831305268805,
+      "fpl-bd-219-514n": 518.3699664370718,
+      "fpl-bd-220-ukce": 374.279898464109,
+      "fpl-bd-221-s9bd": 390.309188034188,
+      "fpl-bd-222-0n26": 274.6883091445591,
+      "fpl-bd-223-5nd4": 852.0393082064135,
+      "fpl-bd-224-24ci": 679.0333333333333,
+      "fpl-bd-225-zzsu": 105.22264153974679,
+      "fpl-bd-226-keq3": 490.0333333333333,
+      "fpl-bd-227-084j": 415.3452380952381,
+      "fpl-bd-230-i1gm": 173.65476190476187,
+      "fpl-bd-232-ze8": 75.64761904761906,
+      "fpl-bd-233-fzuy": 211.32520159578982,
+      "fpl-bd-234-ounh": 92.23148167192286,
+      "fpl-bd-235-4ik6": 31.0897906015553,
+      "fpl-bd-242-xpdl": 124.72469197469198,
+      "fpl-bd-243-2u82": 21.833333333333332,
+      "fpl-bd-244-xu8x": 43.46904761904762,
+      "fpl-bd-246-ku2f": 86.07142857142857,
+      "fpl-bd-247-evqx": 205.67402597402597,
+      "fpl-bd-248-eorr": 102.96666666666667,
+      "fpl-bd-249-76sf": 87.97633656665914,
+      "fpl-bd-251-lei8": 88.7773584602532,
+      "fpl-bd-252-vptx": 52.83291401580874,
+      "fpl-bd-258-yujq": 14.130952380952381,
+      "fpl-bd-265-a1zx": 56.12860195360195,
+      "fpl-bd-283-4ikn": 24.21666666666667,
+      "fpl-bd-285-3cpm": 52.08223981900452,
+      "fpl-bd-288-5ao4": 36.36183897801545,
+      "fpl-bd-300-cadm": 16.666666666666668,
+      "fpl-bd-302-e4v0": 41.83452380952381,
+      "fpl-bd-303-jbrm": 25.94404761904762,
+      "fpl-bd-310-orpr": 40.780808080808086,
+      "fpl-bd-312-cbyq": 51.11262626262627,
+      "fpl-bd-313-mkhp": 56.08333333333333,
+      "fpl-bd-314-3rkl": 120.016341991342,
+      "fpl-bd-316-pefm": 42.65714285714286,
+      "fpl-bd-318-olc9": 8.431746031746032,
+      "fpl-bd-319-pou2": 31.531746031746035,
+      "fpl-bd-320-q345": 20.754477466977466,
+      "fpl-bd-325-izo3": 97.25952380952381,
+      "fpl-bd-326-p3hr": 27.485714285714288,
+      "fpl-bd-331-livt": 9.73333333333333,
+      "fpl-bd-338-zltm": 10.151190476190475,
+      "fpl-bd-348-yxmb": 74.51046176046175,
+      "fpl-bd-358-rfr3": 27.609168282697695,
+      "fpl-bd-359-amu7": 28.198911872441304,
+      "fpl-bd-363-onaq": 37.775
+    },
+    "eigenvector": {
+      "fpl-bd-001-gvy": 1,
+      "fpl-bd-002-2v7": 0,
+      "fpl-bd-003-sws": 0,
+      "fpl-bd-004-1sv": 0,
+      "fpl-bd-005-hpc": 0,
+      "fpl-bd-006-axm": 0,
+      "fpl-bd-007-t7t": 0,
+      "fpl-bd-008-2wz": 0,
+      "fpl-bd-009-w8h": 0,
+      "fpl-bd-011-a2z": 0,
+      "fpl-bd-012-odd": 0,
+      "fpl-bd-013-u8u": 0,
+      "fpl-bd-014-gxf": 0,
+      "fpl-bd-015-xhz": 0,
+      "fpl-bd-016-0fw": 0,
+      "fpl-bd-017-1c4": 0,
+      "fpl-bd-018-5jv": 0,
+      "fpl-bd-019-dn2": 0,
+      "fpl-bd-020-mnt": 0,
+      "fpl-bd-022-dwq": 0,
+      "fpl-bd-023-nk5": 0,
+      "fpl-bd-024-zi9": 0,
+      "fpl-bd-025-qce": 0,
+      "fpl-bd-026-r6j": 0,
+      "fpl-bd-027-vlm": 0,
+      "fpl-bd-028-lkv": 0,
+      "fpl-bd-029-6f7": 0,
+      "fpl-bd-032-fqv": 0,
+      "fpl-bd-033-6sc": 0,
+      "fpl-bd-034-iy7": 0,
+      "fpl-bd-035-7qu": 0,
+      "fpl-bd-036-013": 0,
+      "fpl-bd-037-gz7": 0,
+      "fpl-bd-038-o2f": 0,
+      "fpl-bd-041-4ep": 0,
+      "fpl-bd-042-c2s": 0,
+      "fpl-bd-043-odk": 0,
+      "fpl-bd-044-osi": 0,
+      "fpl-bd-045-q8j": 0,
+      "fpl-bd-046-k82": 0,
+      "fpl-bd-047-rdx": 0,
+      "fpl-bd-048-qc4": 0,
+      "fpl-bd-049-aun": 0,
+      "fpl-bd-050-laj": 0,
+      "fpl-bd-051-d7l": 0,
+      "fpl-bd-052-oai": 0,
+      "fpl-bd-053-tyr": 0,
+      "fpl-bd-054-bnq": 0,
+      "fpl-bd-055-v6n": 0,
+      "fpl-bd-056-4a2": 0,
+      "fpl-bd-057-r63": 0,
+      "fpl-bd-058-ykt": 0,
+      "fpl-bd-059-mve": 0,
+      "fpl-bd-060-s6r": 0,
+      "fpl-bd-061-5qs": 0,
+      "fpl-bd-062-9v1": 0,
+      "fpl-bd-063-g42": 0,
+      "fpl-bd-064-fsi": 0,
+      "fpl-bd-065-8of": 0,
+      "fpl-bd-066-x6l": 0,
+      "fpl-bd-067-96w": 0,
+      "fpl-bd-068-ehb": 0,
+      "fpl-bd-069-zjv": 0,
+      "fpl-bd-070-j2r": 0,
+      "fpl-bd-072-ytt": 0,
+      "fpl-bd-074-e1v": 0,
+      "fpl-bd-075-wvx": 0,
+      "fpl-bd-077-19a": 0,
+      "fpl-bd-079-stz": 0,
+      "fpl-bd-081-k9r": 0,
+      "fpl-bd-084-94j": 0,
+      "fpl-bd-085-7kg": 0,
+      "fpl-bd-087-lx3": 0,
+      "fpl-bd-088-5fg": 0,
+      "fpl-bd-089-cyw": 0,
+      "fpl-bd-090-iwe": 0,
+      "fpl-bd-091-cig": 0,
+      "fpl-bd-092-ypt": 0,
+      "fpl-bd-093-pu8": 0,
+      "fpl-bd-094-jr5": 0,
+      "fpl-bd-095-brv": 0,
+      "fpl-bd-096-bwn": 0,
+      "fpl-bd-097-en2": 0,
+      "fpl-bd-107-tuvw": 0,
+      "fpl-bd-108-k320": 0,
+      "fpl-bd-110-wzs": 0,
+      "fpl-bd-111-0lz": 0,
+      "fpl-bd-112-ouz": 0,
+      "fpl-bd-113-mbh": 0,
+      "fpl-bd-114-8uq": 0,
+      "fpl-bd-115-5nd": 0,
+      "fpl-bd-116-f0a": 0,
+      "fpl-bd-121-s6p": 0,
+      "fpl-bd-123-3w2": 0,
+      "fpl-bd-124-ykn": 0,
+      "fpl-bd-126-nsk": 0,
+      "fpl-bd-127-dzt": 0,
+      "fpl-bd-128-9en": 0,
+      "fpl-bd-130-5us": 0,
+      "fpl-bd-131-j1c": 0,
+      "fpl-bd-132-y3q": 0,
+      "fpl-bd-135-hax": 0,
+      "fpl-bd-136-a77": 0,
+      "fpl-bd-137-zht": 0,
+      "fpl-bd-138-zfv": 0,
+      "fpl-bd-139-0b7": 0,
+      "fpl-bd-142-mhb": 0,
+      "fpl-bd-145-0e5": 0,
+      "fpl-bd-146-v18": 0,
+      "fpl-bd-147-ckh": 0,
+      "fpl-bd-148-6tr": 0,
+      "fpl-bd-149-e8u": 0,
+      "fpl-bd-156-3sm": 0,
+      "fpl-bd-157-ls1": 0,
+      "fpl-bd-158-mcb": 0,
+      "fpl-bd-160-fm1": 0,
+      "fpl-bd-161-vp9": 0,
+      "fpl-bd-162-im07": 0,
+      "fpl-bd-163-l6u": 0,
+      "fpl-bd-165-21kj": 0,
+      "fpl-bd-166-p62e": 0,
+      "fpl-bd-167-ae3e": 0,
+      "fpl-bd-169-38g": 0,
+      "fpl-bd-170-gbt": 0,
+      "fpl-bd-171-1nj7": 0,
+      "fpl-bd-173-wr0g": 0,
+      "fpl-bd-175-bw3": 0,
+      "fpl-bd-177-i089": 0,
+      "fpl-bd-178-3xg8": 0,
+      "fpl-bd-184-v6sm": 0,
+      "fpl-bd-185-ib1t": 0,
+      "fpl-bd-186-hvb8": 0,
+      "fpl-bd-187-n2oa": 0,
+      "fpl-bd-188-vffb": 0,
+      "fpl-bd-189-y1xq": 0,
+      "fpl-bd-190-gdbe": 0,
+      "fpl-bd-191-jz1z": 0,
+      "fpl-bd-192-bafa": 0,
+      "fpl-bd-193-8giq": 0,
+      "fpl-bd-194-zg2z": 0,
+      "fpl-bd-195-7sed": 0,
+      "fpl-bd-196-jpy": 0,
+      "fpl-bd-197-d3ga": 0,
+      "fpl-bd-198-wnqu": 0,
+      "fpl-bd-199-xhxg": 0,
+      "fpl-bd-200-rzlr": 0,
+      "fpl-bd-201-gr9q": 0,
+      "fpl-bd-202-0e4a": 0,
+      "fpl-bd-203-pmx9": 0,
+      "fpl-bd-204-7v22": 0,
+      "fpl-bd-205-auk8": 0,
+      "fpl-bd-206-mrcx": 0,
+      "fpl-bd-207-9iv8": 0,
+      "fpl-bd-208-d7zw": 0,
+      "fpl-bd-209-1hqm": 0,
+      "fpl-bd-210-79bq": 0,
+      "fpl-bd-211-xvb0": 0,
+      "fpl-bd-212-tma2": 0,
+      "fpl-bd-213-i1xj": 0,
+      "fpl-bd-214-mbqa": 0,
+      "fpl-bd-215-24on": 0,
+      "fpl-bd-216-hdyq": 0,
+      "fpl-bd-217-rgc4": 0,
+      "fpl-bd-218-3ci8": 0,
+      "fpl-bd-219-514n": 0,
+      "fpl-bd-220-ukce": 0,
+      "fpl-bd-221-s9bd": 0,
+      "fpl-bd-222-0n26": 0,
+      "fpl-bd-223-5nd4": 0,
+      "fpl-bd-224-24ci": 0,
+      "fpl-bd-225-zzsu": 0,
+      "fpl-bd-226-keq3": 0,
+      "fpl-bd-227-084j": 0,
+      "fpl-bd-228-z7fi": 0,
+      "fpl-bd-229-446w": 0,
+      "fpl-bd-230-i1gm": 0,
+      "fpl-bd-231-3i9t": 0,
+      "fpl-bd-232-ze8": 0,
+      "fpl-bd-233-fzuy": 0,
+      "fpl-bd-234-ounh": 0,
+      "fpl-bd-235-4ik6": 0,
+      "fpl-bd-236-e76h": 0,
+      "fpl-bd-240-tse3": 0,
+      "fpl-bd-242-xpdl": 0,
+      "fpl-bd-243-2u82": 0,
+      "fpl-bd-244-xu8x": 0,
+      "fpl-bd-245-0b8p": 0,
+      "fpl-bd-246-ku2f": 0,
+      "fpl-bd-247-evqx": 0,
+      "fpl-bd-248-eorr": 0,
+      "fpl-bd-249-76sf": 0,
+      "fpl-bd-250-9xm0": 0,
+      "fpl-bd-251-lei8": 0,
+      "fpl-bd-252-vptx": 0,
+      "fpl-bd-253-qo73": 0,
+      "fpl-bd-254-qanl": 0,
+      "fpl-bd-255-5s0n": 0,
+      "fpl-bd-256-vky5": 0,
+      "fpl-bd-257-c8b1": 0,
+      "fpl-bd-258-yujq": 0
+    },
+    "hubs": {
+      "fpl-bd-005-hpc": 0.0018976520380044187,
+      "fpl-bd-008-2wz": 0.004185586039675887,
+      "fpl-bd-015-xhz": 0.00257375903929018,
+      "fpl-bd-018-5jv": 0.0021849569792026504,
+      "fpl-bd-019-dn2": 0.005636337441575574,
+      "fpl-bd-020-mnt": 0.000485082298227287,
+      "fpl-bd-022-dwq": 0.0019605204500166788,
+      "fpl-bd-023-nk5": 0.005596229913006862,
+      "fpl-bd-024-zi9": 0.00039269834288698164,
+      "fpl-bd-025-qce": 0.009300381061839167,
+      "fpl-bd-026-r6j": 0.006314732322179207,
+      "fpl-bd-027-vlm": 0.013737648901548447,
+      "fpl-bd-028-lkv": 0.005614073672657997,
+      "fpl-bd-029-6f7": 0.0002963942329507294,
+      "fpl-bd-032-fqv": 0.007777290609410061,
+      "fpl-bd-033-6sc": 0.0025739531090322814,
+      "fpl-bd-034-iy7": 0.014513321839783698,
+      "fpl-bd-035-7qu": 0.012849766249147394,
+      "fpl-bd-036-013": 0.005548468591768606,
+      "fpl-bd-037-gz7": 0.012849766249147394,
+      "fpl-bd-038-o2f": 0.021739605208448445,
+      "fpl-bd-041-4ep": 0.002889630433711412,
+      "fpl-bd-042-c2s": 0.01996681947692611,
+      "fpl-bd-043-odk": 0.12774189145673898,
+      "fpl-bd-044-osi": 0.006222384740672953,
+      "fpl-bd-045-q8j": 0.010707460661543683,
+      "fpl-bd-046-k82": 0.012687200963362582,
+      "fpl-bd-047-rdx": 0.018483231368432197,
+      "fpl-bd-048-qc4": 0.015515109262032018,
+      "fpl-bd-049-aun": 0.00025773223645252666,
+      "fpl-bd-050-laj": 0.004750600701926008,
+      "fpl-bd-051-d7l": 0.022322657116325487,
+      "fpl-bd-052-oai": 0.12561236015004354,
+      "fpl-bd-054-bnq": 0.013351821352421592,
+      "fpl-bd-055-v6n": 0.005520724904169826,
+      "fpl-bd-056-4a2": 0.013351821352421592,
+      "fpl-bd-057-r63": 0.017501058293054803,
+      "fpl-bd-058-ykt": 0.015925580391711772,
+      "fpl-bd-059-mve": 0.14210420458141582,
+      "fpl-bd-060-s6r": 0.02883317401153863,
+      "fpl-bd-061-5qs": 0.02883317401153863,
+      "fpl-bd-063-g42": 0.01360955358887412,
+      "fpl-bd-065-8of": 0.02883317401153863,
+      "fpl-bd-066-x6l": 0.13586946843796752,
+      "fpl-bd-067-96w": 0.002335749969940341,
+      "fpl-bd-068-ehb": 0.013566661914754993,
+      "fpl-bd-070-j2r": 0.00021484056233340092,
+      "fpl-bd-072-ytt": 0.026459116875260924,
+      "fpl-bd-074-e1v": 0.13152702567165847,
+      "fpl-bd-075-wvx": 0.13505896863043945,
+      "fpl-bd-077-19a": 0.024242073014621755,
+      "fpl-bd-079-stz": 0.02187181922276849,
+      "fpl-bd-081-k9r": 0.027786342470955787,
+      "fpl-bd-084-94j": 0.018669873661598876,
+      "fpl-bd-085-7kg": 0.020614306711970846,
+      "fpl-bd-087-lx3": 0.013400384654093043,
+      "fpl-bd-088-5fg": 0.03604796945290942,
+      "fpl-bd-089-cyw": 0.008048284610385608,
+      "fpl-bd-090-iwe": 0.0025739531090322814,
+      "fpl-bd-091-cig": 0.009953231484153587,
+      "fpl-bd-092-ypt": 0.05020051048293323,
+      "fpl-bd-093-pu8": 0.0373265258643315,
+      "fpl-bd-095-brv": 0.015966261833560313,
+      "fpl-bd-096-bwn": 0.00873271066536622,
+      "fpl-bd-097-en2": 0.15012643463752834,
+      "fpl-bd-107-tuvw": 0.18892470202031972,
+      "fpl-bd-110-wzs": 0.00818918030977984,
+      "fpl-bd-111-0lz": 0.006695264132006761,
+      "fpl-bd-112-ouz": 0.1462027558737088,
+      "fpl-bd-113-mbh": 0.008163398824643777,
+      "fpl-bd-114-8uq": 0.0035835619608288885,
+      "fpl-bd-115-5nd": 0.12729927683095957,
+      "fpl-bd-116-f0a": 0.12317124864666927,
+      "fpl-bd-121-s6p": 0.02142563343435371,
+      "fpl-bd-123-3w2": 0.14435774071071925,
+      "fpl-bd-124-ykn": 0.01220222420960089,
+      "fpl-bd-126-nsk": 0.020721537103436646,
+      "fpl-bd-127-dzt": 0.02129287486464994,
+      "fpl-bd-128-9en": 0.03014074727807668,
+      "fpl-bd-130-5us": 0.02183476815551589,
+      "fpl-bd-131-j1c": 0.004987349475987716,
+      "fpl-bd-132-y3q": 0.024423027395936815,
+      "fpl-bd-135-hax": 0.00263159959181871,
+      "fpl-bd-136-a77": 0.035031531033861675,
+      "fpl-bd-137-zht": 0.0046911555612587945,
+      "fpl-bd-138-zfv": 0.05397534261055672,
+      "fpl-bd-139-0b7": 0.012912629406847813,
+      "fpl-bd-142-mhb": 0.00660293144981051,
+      "fpl-bd-145-0e5": 0.0019285619293216698,
+      "fpl-bd-146-v18": 0.017061258974462354,
+      "fpl-bd-147-ckh": 0.11826719334161659,
+      "fpl-bd-148-6tr": 0.005178405856748703,
+      "fpl-bd-149-e8u": 0.01345717589093815,
+      "fpl-bd-156-3sm": 0.012170384105283134,
+      "fpl-bd-157-ls1": 0.11778963492643597,
+      "fpl-bd-158-mcb": 0.12520000991860158,
+      "fpl-bd-160-fm1": 0.022807053601759962,
+      "fpl-bd-161-vp9": 0.14192535499596268,
+      "fpl-bd-162-im07": 0.02079983158642814,
+      "fpl-bd-163-l6u": 0.12511030504676934,
+      "fpl-bd-165-21kj": 0.003888608220712708,
+      "fpl-bd-166-p62e": 0.023990520694131885,
+      "fpl-bd-167-ae3e": 0.00901308265442419,
+      "fpl-bd-169-38g": 0.13031565049602917,
+      "fpl-bd-170-gbt": 0.11608675276494805,
+      "fpl-bd-171-1nj7": 0.030777955846521994,
+      "fpl-bd-173-wr0g": 0.002829374099645316,
+      "fpl-bd-175-bw3": 0.11226053879762195,
+      "fpl-bd-177-i089": 0.0024968228229595604,
+      "fpl-bd-178-3xg8": 0.0026827999991198997,
+      "fpl-bd-184-v6sm": 0.012296189634459359,
+      "fpl-bd-185-ib1t": 0.008276216366370553,
+      "fpl-bd-186-hvb8": 0.006705991414483294,
+      "fpl-bd-187-n2oa": 0.002267606931359802,
+      "fpl-bd-188-vffb": 0.1249306981581343,
+      "fpl-bd-189-y1xq": 0.1234973599386342,
+      "fpl-bd-190-gdbe": 0.12229309993866214,
+      "fpl-bd-192-bafa": 0.022637537544130823,
+      "fpl-bd-193-8giq": 0.12037434530741006,
+      "fpl-bd-194-zg2z": 0.11407049839144871,
+      "fpl-bd-195-7sed": 0.0024449519279336096,
+      "fpl-bd-196-jpy": 0.11637998755992222,
+      "fpl-bd-197-d3ga": 0.011220047669687266,
+      "fpl-bd-198-wnqu": 0.1206192390487334,
+      "fpl-bd-199-xhxg": 0.12579883683023863,
+      "fpl-bd-200-rzlr": 0.1236048317920669,
+      "fpl-bd-201-gr9q": 0.012991990063871518,
+      "fpl-bd-202-0e4a": 0.12074812629679277,
+      "fpl-bd-203-pmx9": 0.008957019952075589,
+      "fpl-bd-204-7v22": 0.01620099766121598,
+      "fpl-bd-205-auk8": 0.00015601480321514194,
+      "fpl-bd-206-mrcx": 0.00015675548254603632,
+      "fpl-bd-208-d7zw": 0.007252565395900022,
+      "fpl-bd-211-xvb0": 0.00033086441756083877,
+      "fpl-bd-212-tma2": 0.0026170050728900863,
+      "fpl-bd-214-mbqa": 0.0023220134882451686,
+      "fpl-bd-215-24on": 0.0002918675625895362,
+      "fpl-bd-219-514n": 0.002247569757527965,
+      "fpl-bd-220-ukce": 0.0002268505548347484,
+      "fpl-bd-221-s9bd": 0.0005777563393057719,
+      "fpl-bd-223-5nd4": 0.0004359227360199897,
+      "fpl-bd-224-24ci": 0.004935117702858906,
+      "fpl-bd-225-zzsu": 0.0018789843175108167,
+      "fpl-bd-227-084j": 0.00020385470788030266,
+      "fpl-bd-230-i1gm": 0.00016219202637227767,
+      "fpl-bd-233-fzuy": 0.03991004941897668,
+      "fpl-bd-234-ounh": 0.11979869388220389,
+      "fpl-bd-235-4ik6": 0.007538155084581933,
+      "fpl-bd-236-e76h": 0.007538155084581933,
+      "fpl-bd-240-tse3": 0.1432147727994229,
+      "fpl-bd-242-xpdl": 0.00041644577960378186,
+      "fpl-bd-243-2u82": 0.11418776354037208,
+      "fpl-bd-244-xu8x": 0.007689777992673193,
+      "fpl-bd-246-ku2f": 0.00023633281506469134,
+      "fpl-bd-247-evqx": 0.004632496933427019,
+      "fpl-bd-248-eorr": 0.00462255580672924,
+      "fpl-bd-249-76sf": 0.000496468677356106,
+      "fpl-bd-250-9xm0": 0.005623839494462033,
+      "fpl-bd-251-lei8": 0.013588154167486283,
+      "fpl-bd-252-vptx": 0.00018644835714078215,
+      "fpl-bd-253-qo73": 0.002472751304948788,
+      "fpl-bd-256-vky5": 0.0022970911001356127,
+      "fpl-bd-257-c8b1": 0.00015079600444256163,
+      "fpl-bd-258-yujq": 0.004688339276163731,
+      "fpl-bd-259-bs6y": 0.00013967416356706184,
+      "fpl-bd-260-tz7j": 0.00013967416356706184,
+      "fpl-bd-264-qcwp": 0.005548468591768606,
+      "fpl-bd-283-4ikn": 0.01580152136558031,
+      "fpl-bd-284-cqvv": 0.02883317401153863,
+      "fpl-bd-285-3cpm": 0.02883317401153863,
+      "fpl-bd-288-5ao4": 0.013351821352421592,
+      "fpl-bd-300-cadm": 0.1389319518001385,
+      "fpl-bd-302-e4v0": 0.14109371280916058,
+      "fpl-bd-303-jbrm": 0.12774189145673898,
+      "fpl-bd-308-xz5n": 0.03698250974100832,
+      "fpl-bd-310-orpr": 0.13525049832329047,
+      "fpl-bd-312-cbyq": 0.12894693734261597,
+      "fpl-bd-313-mkhp": 0.14604666964712132,
+      "fpl-bd-314-3rkl": 0.13503901304224034,
+      "fpl-bd-315-mzc4": 0.13865666689612355,
+      "fpl-bd-316-pefm": 0.16856945446493746,
+      "fpl-bd-317-wsuc": 0.13430352188439657,
+      "fpl-bd-318-olc9": 0.1256372375032104,
+      "fpl-bd-319-pou2": 0.15102750319544733,
+      "fpl-bd-320-q345": 0.12387205717669542,
+      "fpl-bd-321-u9e3": 0.13430352188439657,
+      "fpl-bd-324-ewwj": 0.03393871984981929,
+      "fpl-bd-325-izo3": 0.045973420143572426,
+      "fpl-bd-326-p3hr": 0.031412282400998554,
+      "fpl-bd-327-lo3d": 0.005637009220002252,
+      "fpl-bd-329-3d17": 0.12494469645724984,
+      "fpl-bd-330-cty4": 0.01714411251445512,
+      "fpl-bd-331-livt": 0.014354594322715693,
+      "fpl-bd-336-wh4h": 0.16100239647595466,
+      "fpl-bd-337-9jla": 0.11869986241275596,
+      "fpl-bd-338-zltm": 0.14485272132578114,
+      "fpl-bd-348-yxmb": 0.12722272772871956,
+      "fpl-bd-358-rfr3": 0.12304749618740202,
+      "fpl-bd-359-amu7": 0.1276763990705797,
+      "fpl-bd-363-onaq": 0.11413952311513277
+    },
+    "authorities": {
+      "fpl-bd-001-gvy": 2.2360011145959013e-8,
+      "fpl-bd-003-sws": 0.0005294900943267638,
+      "fpl-bd-004-1sv": 0.015223493535519562,
+      "fpl-bd-005-hpc": 0.015471461298432843,
+      "fpl-bd-006-axm": 0.0005296272698075721,
+      "fpl-bd-007-t7t": 0.0018238655593402198,
+      "fpl-bd-008-2wz": 0.00000861761057816952,
+      "fpl-bd-009-w8h": 0.015460734015074236,
+      "fpl-bd-011-a2z": 0.000016616139009699186,
+      "fpl-bd-012-odd": 0.0002563801600407562,
+      "fpl-bd-013-u8u": 0.0007725784104235697,
+      "fpl-bd-014-gxf": 0.0206474123347833,
+      "fpl-bd-015-xhz": 0.017034412557920355,
+      "fpl-bd-016-0fw": 0.041744180509982146,
+      "fpl-bd-017-1c4": 0.0020675998322938604,
+      "fpl-bd-018-5jv": 0.044511361433600204,
+      "fpl-bd-019-dn2": 0.05017673248693239,
+      "fpl-bd-020-mnt": 0.005406343170856729,
+      "fpl-bd-022-dwq": 0.0023777571435254887,
+      "fpl-bd-023-nk5": 0.0032934831670299483,
+      "fpl-bd-024-zi9": 0.0056208789640955145,
+      "fpl-bd-025-qce": 0.006223606363027344,
+      "fpl-bd-026-r6j": 0.06569588681718433,
+      "fpl-bd-027-vlm": 0.024388370719475905,
+      "fpl-bd-028-lkv": 0.004164376925941717,
+      "fpl-bd-029-6f7": 0.017231815176577205,
+      "fpl-bd-032-fqv": 0.00032107349139249446,
+      "fpl-bd-033-6sc": 0.10308440615516959,
+      "fpl-bd-034-iy7": 0.023811102770417706,
+      "fpl-bd-035-7qu": 0.0034796818847798775,
+      "fpl-bd-036-013": 0.017560541731927705,
+      "fpl-bd-037-gz7": 0.013345506590692585,
+      "fpl-bd-038-o2f": 0.13146383139428028,
+      "fpl-bd-041-4ep": 0.12419572577436773,
+      "fpl-bd-042-c2s": 0.900585329898906,
+      "fpl-bd-044-osi": 0.018160959439538715,
+      "fpl-bd-045-q8j": 0.06936779584774366,
+      "fpl-bd-046-k82": 0.010587373369769164,
+      "fpl-bd-047-rdx": 0.025226551507489668,
+      "fpl-bd-048-qc4": 0.002709246188011972,
+      "fpl-bd-049-aun": 0.018738037245948455,
+      "fpl-bd-050-laj": 0.10711203211930936,
+      "fpl-bd-051-d7l": 0.0028716524460826905,
+      "fpl-bd-052-oai": 0.018335540497953245,
+      "fpl-bd-053-tyr": 0.0013915687426447774,
+      "fpl-bd-054-bnq": 0.01752164440323507,
+      "fpl-bd-055-v6n": 0.13752671482742818,
+      "fpl-bd-057-r63": 0.03045324738157972,
+      "fpl-bd-058-ykt": 0.07143424231162832,
+      "fpl-bd-059-mve": 0.045556485647557765,
+      "fpl-bd-062-9v1": 0.0027287785779819477,
+      "fpl-bd-063-g42": 0.14488605208710767,
+      "fpl-bd-064-fsi": 0.01728043023055082,
+      "fpl-bd-066-x6l": 0.027031121998319075,
+      "fpl-bd-067-96w": 0.0017235108683514616,
+      "fpl-bd-072-ytt": 0.056949951302460174,
+      "fpl-bd-074-e1v": 0.027846998943049147,
+      "fpl-bd-075-wvx": 0.02355331052411374,
+      "fpl-bd-077-19a": 0.041404199409420764,
+      "fpl-bd-079-stz": 0.036718583305144645,
+      "fpl-bd-081-k9r": 0.0325600276481386,
+      "fpl-bd-084-94j": 0.009006717124024857,
+      "fpl-bd-085-7kg": 0.03045469431412772,
+      "fpl-bd-087-lx3": 0.019999201365548055,
+      "fpl-bd-088-5fg": 0.0724235294639746,
+      "fpl-bd-089-cyw": 0.09315083663456104,
+      "fpl-bd-090-iwe": 0.018255190341501266,
+      "fpl-bd-091-cig": 0.024256173402098312,
+      "fpl-bd-092-ypt": 0.006873811610620156,
+      "fpl-bd-094-jr5": 0.0020002218003194903,
+      "fpl-bd-095-brv": 0.0009151740595833665,
+      "fpl-bd-096-bwn": 0.04302314492297456,
+      "fpl-bd-097-en2": 0.06047318101613409,
+      "fpl-bd-108-k320": 0.0015324483509943645,
+      "fpl-bd-110-wzs": 0.02432346703519069,
+      "fpl-bd-111-0lz": 0.0018607108101285886,
+      "fpl-bd-112-ouz": 0.023484148571807563,
+      "fpl-bd-113-mbh": 0.0003341985562702585,
+      "fpl-bd-114-8uq": 0.0003341985562702585,
+      "fpl-bd-115-5nd": 0.019043673859227936,
+      "fpl-bd-116-f0a": 0.0029721509818738485,
+      "fpl-bd-121-s6p": 0.004738806805637932,
+      "fpl-bd-123-3w2": 0.0015741797713897524,
+      "fpl-bd-124-ykn": 0.04537112243527893,
+      "fpl-bd-126-nsk": 0.03471536602423593,
+      "fpl-bd-127-dzt": 0.03488807571590219,
+      "fpl-bd-128-9en": 0.0027286191437480476,
+      "fpl-bd-130-5us": 0.00481640637988265,
+      "fpl-bd-131-j1c": 0.01452000030793264,
+      "fpl-bd-132-y3q": 0.015239190956873563,
+      "fpl-bd-135-hax": 0.015000508206558518,
+      "fpl-bd-136-a77": 0.01653295655755288,
+      "fpl-bd-137-zht": 0.01653295655755288,
+      "fpl-bd-138-zfv": 0.010437875292008587,
+      "fpl-bd-139-0b7": 0.007643268223284191,
+      "fpl-bd-142-mhb": 0.037001500890677365,
+      "fpl-bd-145-0e5": 0.014792175743975044,
+      "fpl-bd-146-v18": 0.030955241664867104,
+      "fpl-bd-147-ckh": 0.03615912157787393,
+      "fpl-bd-148-6tr": 0.03464148465122695,
+      "fpl-bd-149-e8u": 0.044355950136560574,
+      "fpl-bd-156-3sm": 0.01588429587427049,
+      "fpl-bd-157-ls1": 0.0015873382982352323,
+      "fpl-bd-158-mcb": 0.016771639307867924,
+      "fpl-bd-160-fm1": 0.01940798522312645,
+      "fpl-bd-161-vp9": 0.01957283781017555,
+      "fpl-bd-162-im07": 0.019573916885334917,
+      "fpl-bd-163-l6u": 0.0038404008036785993,
+      "fpl-bd-165-21kj": 0.020541469220398664,
+      "fpl-bd-166-p62e": 0.05165804871750824,
+      "fpl-bd-167-ae3e": 0.017665821405695375,
+      "fpl-bd-169-38g": 0.000025386534085873892,
+      "fpl-bd-170-gbt": 0.000019444598061806505,
+      "fpl-bd-171-1nj7": 0.01788162121047196,
+      "fpl-bd-173-wr0g": 0.002148587354336622,
+      "fpl-bd-175-bw3": 0.0026491831608741736,
+      "fpl-bd-177-i089": 0.04748190614740405,
+      "fpl-bd-178-3xg8": 0.0016189455135538014,
+      "fpl-bd-184-v6sm": 0.0020242876583120096,
+      "fpl-bd-185-ib1t": 0.034753658266525246,
+      "fpl-bd-186-hvb8": 0.00230707892432413,
+      "fpl-bd-187-n2oa": 0.03140347622137909,
+      "fpl-bd-188-vffb": 0.017358133466406536,
+      "fpl-bd-189-y1xq": 0.01706969512038173,
+      "fpl-bd-191-jz1z": 0.018188572922817534,
+      "fpl-bd-192-bafa": 0.017024795864870528,
+      "fpl-bd-193-8giq": 0.0027389946681817823,
+      "fpl-bd-194-zg2z": 0.0020242876583120096,
+      "fpl-bd-195-7sed": 0.0020242876583120096,
+      "fpl-bd-196-jpy": 0.0002896131617516642,
+      "fpl-bd-197-d3ga": 0.002313900820063674,
+      "fpl-bd-198-wnqu": 0.034424186835579344,
+      "fpl-bd-199-xhxg": 0.0029454981259213375,
+      "fpl-bd-200-rzlr": 0.0020242876583120096,
+      "fpl-bd-201-gr9q": 0.0020242876583120096,
+      "fpl-bd-202-0e4a": 0.0011167348098798094,
+      "fpl-bd-203-pmx9": 0.0020242876583120096,
+      "fpl-bd-204-7v22": 0.0012321496355621449,
+      "fpl-bd-205-auk8": 0.00034139945894825764,
+      "fpl-bd-206-mrcx": 0.00013862691552045595,
+      "fpl-bd-207-9iv8": 0.00006196248369292076,
+      "fpl-bd-208-d7zw": 0.00000864626974123136,
+      "fpl-bd-209-1hqm": 0.0010801068001187518,
+      "fpl-bd-210-79bq": 0.00004344593450050525,
+      "fpl-bd-211-xvb0": 0.00004344593450050525,
+      "fpl-bd-212-tma2": 0.00008922250722492773,
+      "fpl-bd-213-i1xj": 0.001895927709777577,
+      "fpl-bd-214-mbqa": 0.0000688114470617761,
+      "fpl-bd-215-24on": 0.000364809599943483,
+      "fpl-bd-216-hdyq": 0.00016370863015494923,
+      "fpl-bd-217-rgc4": 0.00006500189304227241,
+      "fpl-bd-218-3ci8": 0.00098187815261539,
+      "fpl-bd-219-514n": 0.0010301864330726212,
+      "fpl-bd-220-ukce": 0.000057755135154974864,
+      "fpl-bd-221-s9bd": 0.0007600576847547763,
+      "fpl-bd-222-0n26": 0.0003763317449261825,
+      "fpl-bd-223-5nd4": 0.015073735878917728,
+      "fpl-bd-226-keq3": 0.00004804098387201254,
+      "fpl-bd-232-ze8": 0.0025684825961269963,
+      "fpl-bd-233-fzuy": 0.0015324483509943645,
+      "fpl-bd-234-ounh": 0.01849774331409958,
+      "fpl-bd-235-4ik6": 0.0020242876583120096,
+      "fpl-bd-236-e76h": 0.058262794916882965,
+      "fpl-bd-240-tse3": 0.02355331052411374,
+      "fpl-bd-242-xpdl": 0.00006217400883037632,
+      "fpl-bd-243-2u82": 0.0009743756638887519,
+      "fpl-bd-244-xu8x": 0.00001566830976133324,
+      "fpl-bd-246-ku2f": 0.000019636931762200266,
+      "fpl-bd-247-evqx": 0.0005972592264282919,
+      "fpl-bd-248-eorr": 0.000009901222306533127,
+      "fpl-bd-249-76sf": 0.000004418873675401453,
+      "fpl-bd-252-vptx": 0.00030917039128204414,
+      "fpl-bd-258-yujq": 0.00001566830976133324,
+      "fpl-bd-264-qcwp": 0.0007049084027104363,
+      "fpl-bd-265-a1zx": 0.000004038219383958996,
+      "fpl-bd-283-4ikn": 0.0005958706749263374,
+      "fpl-bd-284-cqvv": 0.002790976020119674,
+      "fpl-bd-285-3cpm": 0.0006887058646602034,
+      "fpl-bd-288-5ao4": 0.0033014527438839578,
+      "fpl-bd-300-cadm": 0.0023309545748395363,
+      "fpl-bd-302-e4v0": 0.0044978161823381905,
+      "fpl-bd-303-jbrm": 0.00032107349139249446,
+      "fpl-bd-312-cbyq": 0.0008350601953621676,
+      "fpl-bd-313-mkhp": 0.037849216796333046,
+      "fpl-bd-314-3rkl": 0.0026728837366055114,
+      "fpl-bd-316-pefm": 0.003760586344442805,
+      "fpl-bd-317-wsuc": 0.0030548917924139367,
+      "fpl-bd-318-olc9": 0.0030548917924139367,
+      "fpl-bd-319-pou2": 0.0030548917924139367,
+      "fpl-bd-320-q345": 0.005243010513619892,
+      "fpl-bd-321-u9e3": 0.0030548917924139367,
+      "fpl-bd-324-ewwj": 0.004383417945607045,
+      "fpl-bd-325-izo3": 0.004383417945607045,
+      "fpl-bd-326-p3hr": 0.00673470297332285,
+      "fpl-bd-331-livt": 0.017119141534905357,
+      "fpl-bd-338-zltm": 0.002844160065478173,
+      "fpl-bd-348-yxmb": 0.0010305869627336697,
+      "fpl-bd-358-rfr3": 0.017529273848996742,
+      "fpl-bd-359-amu7": 0.0016189455135538014,
+      "fpl-bd-363-onaq": 0.000022332823260466718
+    },
+    "critical_path_score": {
+      "fpl-bd-001-gvy": 48,
+      "fpl-bd-002-2v7": 47,
+      "fpl-bd-003-sws": 46,
+      "fpl-bd-004-1sv": 46,
+      "fpl-bd-005-hpc": 45,
+      "fpl-bd-006-axm": 45,
+      "fpl-bd-007-t7t": 45,
+      "fpl-bd-008-2wz": 44,
+      "fpl-bd-009-w8h": 41,
+      "fpl-bd-011-a2z": 43,
+      "fpl-bd-012-odd": 43,
+      "fpl-bd-013-u8u": 42,
+      "fpl-bd-014-gxf": 41,
+      "fpl-bd-015-xhz": 40,
+      "fpl-bd-016-0fw": 41,
+      "fpl-bd-017-1c4": 41,
+      "fpl-bd-018-5jv": 40,
+      "fpl-bd-019-dn2": 38,
+      "fpl-bd-020-mnt": 39,
+      "fpl-bd-022-dwq": 41,
+      "fpl-bd-023-nk5": 40,
+      "fpl-bd-024-zi9": 39,
+      "fpl-bd-025-qce": 37,
+      "fpl-bd-026-r6j": 38,
+      "fpl-bd-027-vlm": 18,
+      "fpl-bd-028-lkv": 27,
+      "fpl-bd-029-6f7": 35,
+      "fpl-bd-032-fqv": 40,
+      "fpl-bd-033-6sc": 39,
+      "fpl-bd-034-iy7": 37,
+      "fpl-bd-035-7qu": 34,
+      "fpl-bd-036-013": 38,
+      "fpl-bd-037-gz7": 38,
+      "fpl-bd-038-o2f": 31,
+      "fpl-bd-041-4ep": 37,
+      "fpl-bd-042-c2s": 34,
+      "fpl-bd-044-osi": 38,
+      "fpl-bd-045-q8j": 37,
+      "fpl-bd-046-k82": 36,
+      "fpl-bd-047-rdx": 19,
+      "fpl-bd-048-qc4": 20,
+      "fpl-bd-049-aun": 36,
+      "fpl-bd-050-laj": 35,
+      "fpl-bd-051-d7l": 33,
+      "fpl-bd-052-oai": 33,
+      "fpl-bd-053-tyr": 33,
+      "fpl-bd-054-bnq": 33,
+      "fpl-bd-055-v6n": 32,
+      "fpl-bd-057-r63": 30,
+      "fpl-bd-058-ykt": 30,
+      "fpl-bd-059-mve": 29,
+      "fpl-bd-060-s6r": 32,
+      "fpl-bd-062-9v1": 31,
+      "fpl-bd-063-g42": 31,
+      "fpl-bd-066-x6l": 26,
+      "fpl-bd-067-96w": 3,
+      "fpl-bd-072-ytt": 20,
+      "fpl-bd-074-e1v": 31,
+      "fpl-bd-075-wvx": 18,
+      "fpl-bd-077-19a": 19,
+      "fpl-bd-079-stz": 30,
+      "fpl-bd-081-k9r": 28,
+      "fpl-bd-084-94j": 28,
+      "fpl-bd-085-7kg": 28,
+      "fpl-bd-087-lx3": 18,
+      "fpl-bd-088-5fg": 29,
+      "fpl-bd-089-cyw": 29,
+      "fpl-bd-090-iwe": 27,
+      "fpl-bd-091-cig": 18,
+      "fpl-bd-092-ypt": 27,
+      "fpl-bd-093-pu8": 19,
+      "fpl-bd-094-jr5": 18,
+      "fpl-bd-095-brv": 17,
+      "fpl-bd-096-bwn": 19,
+      "fpl-bd-097-en2": 27,
+      "fpl-bd-107-tuvw": 17,
+      "fpl-bd-108-k320": 16,
+      "fpl-bd-110-wzs": 29,
+      "fpl-bd-111-0lz": 17,
+      "fpl-bd-112-ouz": 28,
+      "fpl-bd-113-mbh": 17,
+      "fpl-bd-114-8uq": 17,
+      "fpl-bd-115-5nd": 30,
+      "fpl-bd-116-f0a": 18,
+      "fpl-bd-121-s6p": 27,
+      "fpl-bd-123-3w2": 16,
+      "fpl-bd-124-ykn": 26,
+      "fpl-bd-126-nsk": 27,
+      "fpl-bd-127-dzt": 26,
+      "fpl-bd-128-9en": 27,
+      "fpl-bd-130-5us": 26,
+      "fpl-bd-131-j1c": 16,
+      "fpl-bd-132-y3q": 19,
+      "fpl-bd-135-hax": 16,
+      "fpl-bd-136-a77": 16,
+      "fpl-bd-137-zht": 16,
+      "fpl-bd-138-zfv": 28,
+      "fpl-bd-139-0b7": 27,
+      "fpl-bd-142-mhb": 26,
+      "fpl-bd-145-0e5": 12,
+      "fpl-bd-146-v18": 30,
+      "fpl-bd-147-ckh": 29,
+      "fpl-bd-148-6tr": 29,
+      "fpl-bd-149-e8u": 28,
+      "fpl-bd-156-3sm": 20,
+      "fpl-bd-157-ls1": 16,
+      "fpl-bd-158-mcb": 19,
+      "fpl-bd-160-fm1": 26,
+      "fpl-bd-161-vp9": 26,
+      "fpl-bd-162-im07": 26,
+      "fpl-bd-163-l6u": 26,
+      "fpl-bd-165-21kj": 25,
+      "fpl-bd-166-p62e": 24,
+      "fpl-bd-167-ae3e": 23,
+      "fpl-bd-169-38g": 14,
+      "fpl-bd-170-gbt": 14,
+      "fpl-bd-171-1nj7": 25,
+      "fpl-bd-173-wr0g": 24,
+      "fpl-bd-175-bw3": 16,
+      "fpl-bd-177-i089": 23,
+      "fpl-bd-178-3xg8": 16,
+      "fpl-bd-184-v6sm": 15,
+      "fpl-bd-185-ib1t": 21,
+      "fpl-bd-186-hvb8": 20,
+      "fpl-bd-187-n2oa": 19,
+      "fpl-bd-188-vffb": 18,
+      "fpl-bd-189-y1xq": 19,
+      "fpl-bd-190-gdbe": 18,
+      "fpl-bd-191-jz1z": 17,
+      "fpl-bd-192-bafa": 16,
+      "fpl-bd-193-8giq": 15,
+      "fpl-bd-194-zg2z": 15,
+      "fpl-bd-195-7sed": 15,
+      "fpl-bd-196-jpy": 11,
+      "fpl-bd-197-d3ga": 15,
+      "fpl-bd-198-wnqu": 18,
+      "fpl-bd-199-xhxg": 16,
+      "fpl-bd-200-rzlr": 15,
+      "fpl-bd-201-gr9q": 15,
+      "fpl-bd-202-0e4a": 16,
+      "fpl-bd-203-pmx9": 15,
+      "fpl-bd-204-7v22": 14,
+      "fpl-bd-205-auk8": 13,
+      "fpl-bd-206-mrcx": 13,
+      "fpl-bd-207-9iv8": 10,
+      "fpl-bd-208-d7zw": 13,
+      "fpl-bd-209-1hqm": 12,
+      "fpl-bd-210-79bq": 11,
+      "fpl-bd-211-xvb0": 11,
+      "fpl-bd-212-tma2": 11,
+      "fpl-bd-213-i1xj": 10,
+      "fpl-bd-214-mbqa": 10,
+      "fpl-bd-215-24on": 9,
+      "fpl-bd-216-hdyq": 8,
+      "fpl-bd-217-rgc4": 8,
+      "fpl-bd-218-3ci8": 7,
+      "fpl-bd-219-514n": 7,
+      "fpl-bd-220-ukce": 7,
+      "fpl-bd-221-s9bd": 7,
+      "fpl-bd-222-0n26": 7,
+      "fpl-bd-223-5nd4": 6,
+      "fpl-bd-224-24ci": 5,
+      "fpl-bd-226-keq3": 4,
+      "fpl-bd-227-084j": 3,
+      "fpl-bd-232-ze8": 37,
+      "fpl-bd-233-fzuy": 16,
+      "fpl-bd-234-ounh": 17,
+      "fpl-bd-235-4ik6": 15,
+      "fpl-bd-236-e76h": 19,
+      "fpl-bd-240-tse3": 18,
+      "fpl-bd-242-xpdl": 7,
+      "fpl-bd-243-2u82": 3,
+      "fpl-bd-247-evqx": 3,
+      "fpl-bd-264-qcwp": 39,
+      "fpl-bd-265-a1zx": 42,
+      "fpl-bd-283-4ikn": 36,
+      "fpl-bd-284-cqvv": 34,
+      "fpl-bd-285-3cpm": 33,
+      "fpl-bd-288-5ao4": 21,
+      "fpl-bd-300-cadm": 29,
+      "fpl-bd-302-e4v0": 30,
+      "fpl-bd-303-jbrm": 28,
+      "fpl-bd-310-orpr": 17,
+      "fpl-bd-312-cbyq": 18,
+      "fpl-bd-313-mkhp": 29,
+      "fpl-bd-314-3rkl": 28,
+      "fpl-bd-316-pefm": 28,
+      "fpl-bd-317-wsuc": 20,
+      "fpl-bd-318-olc9": 20,
+      "fpl-bd-319-pou2": 20,
+      "fpl-bd-320-q345": 28,
+      "fpl-bd-321-u9e3": 20,
+      "fpl-bd-324-ewwj": 17,
+      "fpl-bd-325-izo3": 17,
+      "fpl-bd-326-p3hr": 29,
+      "fpl-bd-331-livt": 21,
+      "fpl-bd-338-zltm": 27,
+      "fpl-bd-348-yxmb": 22,
+      "fpl-bd-358-rfr3": 17,
+      "fpl-bd-359-amu7": 16
+    },
+    "core_number": {
+      "fpl-bd-004-1sv": 3,
+      "fpl-bd-005-hpc": 3,
+      "fpl-bd-006-axm": 3,
+      "fpl-bd-007-t7t": 3,
+      "fpl-bd-008-2wz": 3,
+      "fpl-bd-009-w8h": 3,
+      "fpl-bd-011-a2z": 3,
+      "fpl-bd-013-u8u": 4,
+      "fpl-bd-014-gxf": 4,
+      "fpl-bd-015-xhz": 4,
+      "fpl-bd-016-0fw": 4,
+      "fpl-bd-017-1c4": 4,
+      "fpl-bd-018-5jv": 4,
+      "fpl-bd-019-dn2": 4,
+      "fpl-bd-020-mnt": 4,
+      "fpl-bd-022-dwq": 4,
+      "fpl-bd-024-zi9": 4,
+      "fpl-bd-025-qce": 4,
+      "fpl-bd-026-r6j": 4,
+      "fpl-bd-027-vlm": 4,
+      "fpl-bd-029-6f7": 3,
+      "fpl-bd-032-fqv": 3,
+      "fpl-bd-033-6sc": 4,
+      "fpl-bd-035-7qu": 3,
+      "fpl-bd-036-013": 4,
+      "fpl-bd-037-gz7": 4,
+      "fpl-bd-038-o2f": 4,
+      "fpl-bd-041-4ep": 4,
+      "fpl-bd-042-c2s": 4,
+      "fpl-bd-044-osi": 4,
+      "fpl-bd-046-k82": 4,
+      "fpl-bd-047-rdx": 4,
+      "fpl-bd-049-aun": 3,
+      "fpl-bd-050-laj": 4,
+      "fpl-bd-051-d7l": 4,
+      "fpl-bd-052-oai": 4,
+      "fpl-bd-053-tyr": 3,
+      "fpl-bd-054-bnq": 3,
+      "fpl-bd-055-v6n": 4,
+      "fpl-bd-056-4a2": 1,
+      "fpl-bd-057-r63": 4,
+      "fpl-bd-058-ykt": 4,
+      "fpl-bd-060-s6r": 2,
+      "fpl-bd-061-5qs": 2,
+      "fpl-bd-062-9v1": 2,
+      "fpl-bd-063-g42": 4,
+      "fpl-bd-064-fsi": 2,
+      "fpl-bd-065-8of": 2,
+      "fpl-bd-067-96w": 2,
+      "fpl-bd-068-ehb": 2,
+      "fpl-bd-069-zjv": 1,
+      "fpl-bd-070-j2r": 1,
+      "fpl-bd-072-ytt": 4,
+      "fpl-bd-074-e1v": 4,
+      "fpl-bd-075-wvx": 4,
+      "fpl-bd-077-19a": 4,
+      "fpl-bd-081-k9r": 4,
+      "fpl-bd-084-94j": 4,
+      "fpl-bd-085-7kg": 4,
+      "fpl-bd-087-lx3": 4,
+      "fpl-bd-088-5fg": 4,
+      "fpl-bd-089-cyw": 4,
+      "fpl-bd-090-iwe": 4,
+      "fpl-bd-091-cig": 3,
+      "fpl-bd-092-ypt": 4,
+      "fpl-bd-093-pu8": 3,
+      "fpl-bd-094-jr5": 2,
+      "fpl-bd-095-brv": 4,
+      "fpl-bd-096-bwn": 4,
+      "fpl-bd-097-en2": 4,
+      "fpl-bd-107-tuvw": 4,
+      "fpl-bd-108-k320": 3,
+      "fpl-bd-110-wzs": 4,
+      "fpl-bd-111-0lz": 4,
+      "fpl-bd-112-ouz": 4,
+      "fpl-bd-113-mbh": 4,
+      "fpl-bd-114-8uq": 3,
+      "fpl-bd-115-5nd": 4,
+      "fpl-bd-121-s6p": 4,
+      "fpl-bd-123-3w2": 4,
+      "fpl-bd-124-ykn": 4,
+      "fpl-bd-126-nsk": 4,
+      "fpl-bd-127-dzt": 4,
+      "fpl-bd-128-9en": 4,
+      "fpl-bd-130-5us": 4,
+      "fpl-bd-131-j1c": 4,
+      "fpl-bd-132-y3q": 4,
+      "fpl-bd-135-hax": 4,
+      "fpl-bd-136-a77": 4,
+      "fpl-bd-138-zfv": 4,
+      "fpl-bd-139-0b7": 4,
+      "fpl-bd-142-mhb": 4,
+      "fpl-bd-146-v18": 4,
+      "fpl-bd-147-ckh": 4,
+      "fpl-bd-148-6tr": 4,
+      "fpl-bd-156-3sm": 4,
+      "fpl-bd-161-vp9": 4,
+      "fpl-bd-162-im07": 4,
+      "fpl-bd-163-l6u": 3,
+      "fpl-bd-166-p62e": 4,
+      "fpl-bd-167-ae3e": 4,
+      "fpl-bd-169-38g": 3,
+      "fpl-bd-171-1nj7": 4,
+      "fpl-bd-173-wr0g": 4,
+      "fpl-bd-175-bw3": 3,
+      "fpl-bd-178-3xg8": 4,
+      "fpl-bd-184-v6sm": 4,
+      "fpl-bd-185-ib1t": 4,
+      "fpl-bd-187-n2oa": 4,
+      "fpl-bd-188-vffb": 4,
+      "fpl-bd-189-y1xq": 4,
+      "fpl-bd-190-gdbe": 4,
+      "fpl-bd-191-jz1z": 4,
+      "fpl-bd-192-bafa": 4,
+      "fpl-bd-193-8giq": 4,
+      "fpl-bd-194-zg2z": 3,
+      "fpl-bd-195-7sed": 4,
+      "fpl-bd-196-jpy": 3,
+      "fpl-bd-197-d3ga": 4,
+      "fpl-bd-198-wnqu": 4,
+      "fpl-bd-200-rzlr": 4,
+      "fpl-bd-202-0e4a": 4,
+      "fpl-bd-203-pmx9": 4,
+      "fpl-bd-204-7v22": 4,
+      "fpl-bd-205-auk8": 3,
+      "fpl-bd-206-mrcx": 3,
+      "fpl-bd-207-9iv8": 3,
+      "fpl-bd-208-d7zw": 3,
+      "fpl-bd-209-1hqm": 3,
+      "fpl-bd-211-xvb0": 3,
+      "fpl-bd-213-i1xj": 3,
+      "fpl-bd-214-mbqa": 3,
+      "fpl-bd-215-24on": 3,
+      "fpl-bd-216-hdyq": 3,
+      "fpl-bd-217-rgc4": 3,
+      "fpl-bd-218-3ci8": 3,
+      "fpl-bd-219-514n": 3,
+      "fpl-bd-220-ukce": 3,
+      "fpl-bd-221-s9bd": 3,
+      "fpl-bd-222-0n26": 3,
+      "fpl-bd-223-5nd4": 3,
+      "fpl-bd-224-24ci": 3,
+      "fpl-bd-225-zzsu": 2,
+      "fpl-bd-226-keq3": 2,
+      "fpl-bd-228-z7fi": 1,
+      "fpl-bd-229-446w": 2,
+      "fpl-bd-230-i1gm": 3,
+      "fpl-bd-232-ze8": 3,
+      "fpl-bd-234-ounh": 4,
+      "fpl-bd-235-4ik6": 2,
+      "fpl-bd-240-tse3": 4,
+      "fpl-bd-242-xpdl": 3,
+      "fpl-bd-243-2u82": 3,
+      "fpl-bd-244-xu8x": 3,
+      "fpl-bd-245-0b8p": 3,
+      "fpl-bd-246-ku2f": 2,
+      "fpl-bd-247-evqx": 3,
+      "fpl-bd-248-eorr": 3,
+      "fpl-bd-251-lei8": 2,
+      "fpl-bd-253-qo73": 3,
+      "fpl-bd-254-qanl": 2,
+      "fpl-bd-255-5s0n": 1,
+      "fpl-bd-256-vky5": 3,
+      "fpl-bd-257-c8b1": 3,
+      "fpl-bd-258-yujq": 3,
+      "fpl-bd-259-bs6y": 2,
+      "fpl-bd-260-tz7j": 2,
+      "fpl-bd-261-yq9r": 3,
+      "fpl-bd-263-sgx6": 2,
+      "fpl-bd-264-qcwp": 2,
+      "fpl-bd-265-a1zx": 2,
+      "fpl-bd-283-4ikn": 3,
+      "fpl-bd-284-cqvv": 3,
+      "fpl-bd-285-3cpm": 3,
+      "fpl-bd-288-5ao4": 2,
+      "fpl-bd-300-cadm": 4,
+      "fpl-bd-302-e4v0": 4,
+      "fpl-bd-303-jbrm": 3,
+      "fpl-bd-308-xz5n": 4,
+      "fpl-bd-310-orpr": 4,
+      "fpl-bd-312-cbyq": 4,
+      "fpl-bd-313-mkhp": 4,
+      "fpl-bd-314-3rkl": 4,
+      "fpl-bd-315-mzc4": 3,
+      "fpl-bd-316-pefm": 4,
+      "fpl-bd-317-wsuc": 4,
+      "fpl-bd-318-olc9": 4,
+      "fpl-bd-319-pou2": 4,
+      "fpl-bd-320-q345": 4,
+      "fpl-bd-324-ewwj": 4,
+      "fpl-bd-325-izo3": 4,
+      "fpl-bd-326-p3hr": 3,
+      "fpl-bd-327-lo3d": 3,
+      "fpl-bd-329-3d17": 4,
+      "fpl-bd-330-cty4": 3,
+      "fpl-bd-331-livt": 4,
+      "fpl-bd-336-wh4h": 4,
+      "fpl-bd-337-9jla": 2,
+      "fpl-bd-338-zltm": 4,
+      "fpl-bd-358-rfr3": 4
+    },
+    "slack": {
+      "fpl-bd-001-gvy": 0,
+      "fpl-bd-002-2v7": 0,
+      "fpl-bd-003-sws": 0,
+      "fpl-bd-004-1sv": 1,
+      "fpl-bd-005-hpc": 1,
+      "fpl-bd-006-axm": 1,
+      "fpl-bd-007-t7t": 0,
+      "fpl-bd-008-2wz": 0,
+      "fpl-bd-009-w8h": 2,
+      "fpl-bd-011-a2z": 0,
+      "fpl-bd-012-odd": 0,
+      "fpl-bd-013-u8u": 0,
+      "fpl-bd-014-gxf": 1,
+      "fpl-bd-015-xhz": 1,
+      "fpl-bd-016-0fw": 1,
+      "fpl-bd-017-1c4": 0,
+      "fpl-bd-018-5jv": 0,
+      "fpl-bd-019-dn2": 0,
+      "fpl-bd-020-mnt": 1,
+      "fpl-bd-022-dwq": 1,
+      "fpl-bd-023-nk5": 1,
+      "fpl-bd-024-zi9": 2,
+      "fpl-bd-025-qce": 2,
+      "fpl-bd-026-r6j": 2,
+      "fpl-bd-027-vlm": 21,
+      "fpl-bd-028-lkv": 13,
+      "fpl-bd-029-6f7": 6,
+      "fpl-bd-032-fqv": 1,
+      "fpl-bd-033-6sc": 1,
+      "fpl-bd-034-iy7": 1,
+      "fpl-bd-035-7qu": 5,
+      "fpl-bd-036-013": 1,
+      "fpl-bd-037-gz7": 1,
+      "fpl-bd-038-o2f": 8,
+      "fpl-bd-041-4ep": 1,
+      "fpl-bd-042-c2s": 3,
+      "fpl-bd-043-odk": 35,
+      "fpl-bd-044-osi": 1,
+      "fpl-bd-045-q8j": 0,
+      "fpl-bd-046-k82": 0,
+      "fpl-bd-047-rdx": 16,
+      "fpl-bd-048-qc4": 15,
+      "fpl-bd-049-aun": 4,
+      "fpl-bd-050-laj": 0,
+      "fpl-bd-051-d7l": 0,
+      "fpl-bd-052-oai": 1,
+      "fpl-bd-053-tyr": 8,
+      "fpl-bd-054-bnq": 1,
+      "fpl-bd-055-v6n": 0,
+      "fpl-bd-056-4a2": 33,
+      "fpl-bd-057-r63": 1,
+      "fpl-bd-058-ykt": 4,
+      "fpl-bd-059-mve": 1,
+      "fpl-bd-060-s6r": 2,
+      "fpl-bd-061-5qs": 33,
+      "fpl-bd-062-9v1": 2,
+      "fpl-bd-063-g42": 3,
+      "fpl-bd-064-fsi": 31,
+      "fpl-bd-065-8of": 33,
+      "fpl-bd-066-x6l": 7,
+      "fpl-bd-067-96w": 36,
+      "fpl-bd-068-ehb": 32,
+      "fpl-bd-069-zjv": 32,
+      "fpl-bd-070-j2r": 37,
+      "fpl-bd-072-ytt": 11,
+      "fpl-bd-074-e1v": 0,
+      "fpl-bd-075-wvx": 12,
+      "fpl-bd-077-19a": 11,
+      "fpl-bd-079-stz": 0,
+      "fpl-bd-081-k9r": 2,
+      "fpl-bd-084-94j": 1,
+      "fpl-bd-085-7kg": 2,
+      "fpl-bd-087-lx3": 11,
+      "fpl-bd-088-5fg": 0,
+      "fpl-bd-089-cyw": 0,
+      "fpl-bd-090-iwe": 8,
+      "fpl-bd-091-cig": 12,
+      "fpl-bd-092-ypt": 1,
+      "fpl-bd-093-pu8": 11,
+      "fpl-bd-094-jr5": 11,
+      "fpl-bd-095-brv": 11,
+      "fpl-bd-096-bwn": 8,
+      "fpl-bd-097-en2": 9,
+      "fpl-bd-107-tuvw": 8,
+      "fpl-bd-108-k320": 8,
+      "fpl-bd-110-wzs": 10,
+      "fpl-bd-111-0lz": 15,
+      "fpl-bd-112-ouz": 5,
+      "fpl-bd-113-mbh": 16,
+      "fpl-bd-114-8uq": 18,
+      "fpl-bd-115-5nd": 6,
+      "fpl-bd-116-f0a": 18,
+      "fpl-bd-121-s6p": 4,
+      "fpl-bd-123-3w2": 12,
+      "fpl-bd-124-ykn": 2,
+      "fpl-bd-126-nsk": 0,
+      "fpl-bd-127-dzt": 1,
+      "fpl-bd-128-9en": 1,
+      "fpl-bd-130-5us": 1,
+      "fpl-bd-131-j1c": 10,
+      "fpl-bd-132-y3q": 6,
+      "fpl-bd-135-hax": 11,
+      "fpl-bd-136-a77": 13,
+      "fpl-bd-137-zht": 11,
+      "fpl-bd-145-0e5": 33,
+      "fpl-bd-146-v18": 8,
+      "fpl-bd-147-ckh": 7,
+      "fpl-bd-148-6tr": 6,
+      "fpl-bd-149-e8u": 6,
+      "fpl-bd-156-3sm": 12,
+      "fpl-bd-157-ls1": 17,
+      "fpl-bd-158-mcb": 12,
+      "fpl-bd-161-vp9": 2,
+      "fpl-bd-163-l6u": 10,
+      "fpl-bd-165-21kj": 7,
+      "fpl-bd-166-p62e": 7,
+      "fpl-bd-167-ae3e": 7,
+      "fpl-bd-169-38g": 22,
+      "fpl-bd-170-gbt": 22,
+      "fpl-bd-175-bw3": 20,
+      "fpl-bd-178-3xg8": 8,
+      "fpl-bd-184-v6sm": 8,
+      "fpl-bd-188-vffb": 2,
+      "fpl-bd-189-y1xq": 7,
+      "fpl-bd-192-bafa": 13,
+      "fpl-bd-193-8giq": 11,
+      "fpl-bd-194-zg2z": 10,
+      "fpl-bd-195-7sed": 8,
+      "fpl-bd-196-jpy": 23,
+      "fpl-bd-197-d3ga": 5,
+      "fpl-bd-198-wnqu": 4,
+      "fpl-bd-199-xhxg": 14,
+      "fpl-bd-200-rzlr": 12,
+      "fpl-bd-201-gr9q": 2,
+      "fpl-bd-207-9iv8": 2,
+      "fpl-bd-214-mbqa": 3,
+      "fpl-bd-219-514n": 1,
+      "fpl-bd-221-s9bd": 2,
+      "fpl-bd-225-zzsu": 3,
+      "fpl-bd-228-z7fi": 1,
+      "fpl-bd-230-i1gm": 1,
+      "fpl-bd-232-ze8": 10,
+      "fpl-bd-233-fzuy": 11,
+      "fpl-bd-234-ounh": 18,
+      "fpl-bd-235-4ik6": 20,
+      "fpl-bd-236-e76h": 16,
+      "fpl-bd-240-tse3": 8,
+      "fpl-bd-242-xpdl": 1,
+      "fpl-bd-243-2u82": 33,
+      "fpl-bd-244-xu8x": 23,
+      "fpl-bd-245-0b8p": 23,
+      "fpl-bd-246-ku2f": 7,
+      "fpl-bd-247-evqx": 18,
+      "fpl-bd-248-eorr": 4,
+      "fpl-bd-249-76sf": 5,
+      "fpl-bd-250-9xm0": 7,
+      "fpl-bd-251-lei8": 7,
+      "fpl-bd-252-vptx": 4,
+      "fpl-bd-253-qo73": 4,
+      "fpl-bd-254-qanl": 7,
+      "fpl-bd-255-5s0n": 5,
+      "fpl-bd-256-vky5": 5,
+      "fpl-bd-257-c8b1": 5,
+      "fpl-bd-258-yujq": 23,
+      "fpl-bd-259-bs6y": 5,
+      "fpl-bd-260-tz7j": 5,
+      "fpl-bd-261-yq9r": 5,
+      "fpl-bd-262-mqd7": 3,
+      "fpl-bd-263-sgx6": 4,
+      "fpl-bd-265-a1zx": 5,
+      "fpl-bd-283-4ikn": 1,
+      "fpl-bd-285-3cpm": 1,
+      "fpl-bd-288-5ao4": 13,
+      "fpl-bd-300-cadm": 4,
+      "fpl-bd-302-e4v0": 4,
+      "fpl-bd-303-jbrm": 8,
+      "fpl-bd-308-xz5n": 34,
+      "fpl-bd-310-orpr": 17,
+      "fpl-bd-312-cbyq": 15,
+      "fpl-bd-313-mkhp": 4,
+      "fpl-bd-314-3rkl": 4,
+      "fpl-bd-315-mzc4": 29,
+      "fpl-bd-316-pefm": 3,
+      "fpl-bd-317-wsuc": 7,
+      "fpl-bd-318-olc9": 6,
+      "fpl-bd-319-pou2": 8,
+      "fpl-bd-321-u9e3": 7,
+      "fpl-bd-324-ewwj": 16,
+      "fpl-bd-325-izo3": 13,
+      "fpl-bd-326-p3hr": 4,
+      "fpl-bd-327-lo3d": 24,
+      "fpl-bd-329-3d17": 33,
+      "fpl-bd-330-cty4": 32,
+      "fpl-bd-331-livt": 12,
+      "fpl-bd-336-wh4h": 29,
+      "fpl-bd-337-9jla": 29,
+      "fpl-bd-338-zltm": 1,
+      "fpl-bd-358-rfr3": 2,
+      "fpl-bd-359-amu7": 2,
+      "fpl-bd-363-onaq": 2
+    },
+    "articulation_points": [
+      "fpl-bd-050-laj",
+      "fpl-bd-067-96w",
+      "fpl-bd-068-ehb",
+      "fpl-bd-222-0n26",
+      "fpl-bd-227-084j"
+    ]
+  },
+  "top_what_ifs": [
+    {
+      "issue_id": "fpl-bd-001-gvy",
+      "title": "BD-001 · Workspace skeleton: Cargo workspace, rust-toolchain.toml = nightly-2026-08-31 (FD-RUST-00), empty franken-stack.lock (FMT-LOCK-1, schema 1), publish…",
+      "delta": {
+        "direct_unblocks": 4,
+        "transitive_unblocks": 239,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.5,
+        "unblocked_issue_ids": [
+          "fpl-bd-002-2v7",
+          "fpl-bd-004-1sv",
+          "fpl-bd-232-ze8",
+          "fpl-bd-265-a1zx"
+        ],
+        "parallelization_gain": 3,
+        "explanation": "Completing this directly unblocks 4 items (239 total including cascades), enabling ~0.5 days of work"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-013-u8u",
+      "title": "BD-013 · fpline-formats: codec kit (magic FPLN, little-endian, CRC32C, canonical order), FMT-QTY-1, N and N−1 readers, fuzz targets",
+      "delta": {
+        "direct_unblocks": 1,
+        "transitive_unblocks": 4,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.125,
+        "unblocked_issue_ids": [
+          "fpl-bd-017-1c4"
+        ],
+        "parallelization_gain": 0,
+        "explanation": "Completing this directly unblocks 1 item (4 total including cascades)"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-050-laj",
+      "title": "BD-050 · fpline-harvest: request plans and the politeness governor (per-host budgets, robots, backoff), HarvestRun receipts, RawObjects in CAS",
+      "delta": {
+        "direct_unblocks": 3,
+        "transitive_unblocks": 3,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.375,
+        "unblocked_issue_ids": [
+          "fpl-bd-054-bnq",
+          "fpl-bd-056-4a2",
+          "fpl-bd-288-5ao4"
+        ],
+        "parallelization_gain": 2,
+        "explanation": "Completing this directly unblocks 3 items"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-018-5jv",
+      "title": "BD-018 · registries/refusals.toml, verbs.toml, ids.toml, flags.toml and gates.toml compiled from REGISTRIES.md and Part VII §52 (IW-01)",
+      "delta": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 3,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-036-013",
+          "fpl-bd-264-qcwp"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items (3 total including cascades)"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-033-6sc",
+      "title": "BD-033 · Claim (canonical body, BLAKE3 id, supersession) and LegalFact with the legal-status lattice and status_history",
+      "delta": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 3,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-035-7qu",
+          "fpl-bd-037-gz7"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items (3 total including cascades)"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-017-1c4",
+      "title": "BD-017 · fpline-registry loader and the first registries: units and bases (§38), gas-day calendars (§9), tolerances (§43.5), source schema (§47.2) and empty r…",
+      "delta": {
+        "direct_unblocks": 1,
+        "transitive_unblocks": 3,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.125,
+        "unblocked_issue_ids": [
+          "fpl-bd-049-aun"
+        ],
+        "parallelization_gain": 0,
+        "explanation": "Completing this directly unblocks 1 item (3 total including cascades)"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-008-2wz",
+      "title": "BD-008 · CI lanes on x86_64-linux and aarch64-darwin, debug and release; docs/delivery/ and docs/adr/ with the naming ADR, ADR-RNG-01 and ADR-LEAD-01 to ADR-L…",
+      "delta": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 2,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-009-w8h",
+          "fpl-bd-011-a2z"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-060-s6r",
+      "title": "BD-060 · Freeze the RM26-6 workpapers: NOPR eLibrary 20251120-3018 ('Exhibit 1'!C11) and final 20260424-4000 (Attachment A, Exh1!D12): workbook hashes and the…",
+      "delta": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 2,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-062-9v1",
+          "fpl-bd-064-fsi"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-097-en2",
+      "title": "BD-097 · Gate records as authority objects (IW-07): GateRecord (gtr_) in CELL-GATE, registries/gates.toml, fpline gate list [--milestone M]\\|show\\|check --mil…",
+      "delta": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 2,
+        "blocked_reduction": 0,
+        "depth_reduction": 1,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-235-4ik6",
+          "fpl-bd-236-e76h"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items"
+      }
+    },
+    {
+      "issue_id": "fpl-bd-227-084j",
+      "title": "BD-227 · End-to-end company gym, TRK-CEO-01 and multi-system campaigns, GATE-CORE-05 and GATE-CEO-E2E-01",
+      "delta": {
+        "direct_unblocks": 2,
+        "transitive_unblocks": 2,
+        "blocked_reduction": 0,
+        "depth_reduction": 0.3,
+        "estimated_days_saved": 0.25,
+        "unblocked_issue_ids": [
+          "fpl-bd-228-z7fi",
+          "fpl-bd-229-446w"
+        ],
+        "parallelization_gain": 1,
+        "explanation": "Completing this directly unblocks 2 items"
+      }
+    }
+  ],
+  "advanced_insights": {
+    "topk_set": {
+      "status": {
+        "state": "available",
+        "capped": true,
+        "count": 5,
+        "limited": 240
+      },
+      "items": [
+        {
+          "id": "fpl-bd-001-gvy",
+          "title": "BD-001 · Workspace skeleton: Cargo workspace, rust-toolchain.toml = nightly-2026-08-31 (FD-RUST-00), empty franken-stack.lock (FMT-LOCK-1, schema 1), publish…",
+          "marginal_gain": 4,
+          "unblocks": [
+            "fpl-bd-002-2v7",
+            "fpl-bd-004-1sv",
+            "fpl-bd-232-ze8",
+            "fpl-bd-265-a1zx"
+          ]
+        },
+        {
+          "id": "fpl-bd-050-laj",
+          "title": "BD-050 · fpline-harvest: request plans and the politeness governor (per-host budgets, robots, backoff), HarvestRun receipts, RawObjects in CAS",
+          "marginal_gain": 3,
+          "unblocks": [
+            "fpl-bd-054-bnq",
+            "fpl-bd-056-4a2",
+            "fpl-bd-288-5ao4"
+          ]
+        },
+        {
+          "id": "fpl-bd-041-4ep",
+          "title": "BD-041 · fpline-coupon: KA runner, pinned oracle store in CAS (oracles never regenerated from the candidate), gate-record writer to docs/delivery/",
+          "marginal_gain": 5,
+          "unblocks": [
+            "fpl-bd-060-s6r",
+            "fpl-bd-061-5qs",
+            "fpl-bd-065-8of",
+            "fpl-bd-284-cqvv",
+            "fpl-bd-285-3cpm"
+          ]
+        },
+        {
+          "id": "fpl-bd-042-c2s",
+          "title": "BD-042 · E2E harness and the §57.2 log contract (NDJSON per step, stored in CAS, cited by the gate record)",
+          "marginal_gain": 5,
+          "unblocks": [
+            "fpl-bd-043-odk",
+            "fpl-bd-052-oai",
+            "fpl-bd-175-bw3",
+            "fpl-bd-302-e4v0",
+            "fpl-bd-303-jbrm"
+          ]
+        },
+        {
+          "id": "fpl-bd-014-gxf",
+          "title": "BD-014 · fpline-units: kinds, bases and ExactQty for Dth, MMBtu, Mcf, bbl, bbl-mi, 10³m³ and GJ; heat content is a Claim, never a constant",
+          "marginal_gain": 3,
+          "unblocks": [
+            "fpl-bd-015-xhz",
+            "fpl-bd-058-ykt",
+            "fpl-bd-169-38g"
+          ]
+        }
+      ],
+      "total_gain": 20,
+      "marginal_gain": [
+        4,
+        3,
+        5,
+        5,
+        3
+      ],
+      "how_to_use": "Best k issues to complete for max downstream unlock. Work these in order."
+    },
+    "coverage_set": {
+      "status": {
+        "state": "available",
+        "capped": true,
+        "count": 5,
+        "limited": 708
+      },
+      "items": [
+        {
+          "id": "fpl-bd-042-c2s",
+          "title": "BD-042 · E2E harness and the §57.2 log contract (NDJSON per step, stored in CAS, cited by the gate record)",
+          "edges_added": 59,
+          "total_degree": 59,
+          "selection_seq": 1
+        },
+        {
+          "id": "fpl-bd-050-laj",
+          "title": "BD-050 · fpline-harvest: request plans and the politeness governor (per-host budgets, robots, backoff), HarvestRun receipts, RawObjects in CAS",
+          "edges_added": 23,
+          "total_degree": 23,
+          "selection_seq": 2
+        },
+        {
+          "id": "fpl-bd-204-7v22",
+          "title": "BD-204 · GATE-DLV-02: the M2 acceptance record",
+          "edges_added": 20,
+          "total_degree": 20,
+          "selection_seq": 3
+        },
+        {
+          "id": "fpl-bd-055-v6n",
+          "title": "BD-055 · fpline-filing: FilingFact extraction for Form 6 Page 700 (COS, revenue, line 11 barrels, barrel-miles) and Form 2 p.520 (lines 16, 30, 32, 34), p.508…",
+          "edges_added": 19,
+          "total_degree": 19,
+          "selection_seq": 4
+        },
+        {
+          "id": "fpl-bd-038-o2f",
+          "title": "BD-038 · fpline-forecast ledger: freeze the canonical record; commit to it with a digest blinded by a fresh high-entropy nonce; obtain an RFC 3161 token or a…",
+          "edges_added": 17,
+          "total_degree": 17,
+          "selection_seq": 5
+        }
+      ],
+      "edges_covered": 138,
+      "total_edges": 708,
+      "coverage_ratio": 0.19491525423728814,
+      "rationale": "Greedy vertex cover (2-approx): iteratively pick highest uncovered degree until edges are covered or cap is reached.",
+      "how_to_use": "Small vertex cover touching all dependency edges. Use for breadth coverage."
+    },
+    "k_paths": {
+      "status": {
+        "state": "available",
+        "count": 1,
+        "limited": 239
+      },
+      "paths": [
+        {
+          "rank": 1,
+          "length": 48,
+          "issue_ids": [
+            "fpl-bd-001-gvy",
+            "fpl-bd-002-2v7",
+            "fpl-bd-003-sws",
+            "fpl-bd-007-t7t",
+            "fpl-bd-008-2wz",
+            "fpl-bd-011-a2z",
+            "fpl-bd-013-u8u",
+            "fpl-bd-017-1c4",
+            "fpl-bd-018-5jv",
+            "fpl-bd-264-qcwp",
+            "fpl-bd-019-dn2",
+            "fpl-bd-045-q8j",
+            "fpl-bd-046-k82",
+            "fpl-bd-050-laj",
+            "fpl-bd-284-cqvv",
+            "fpl-bd-051-d7l",
+            "fpl-bd-055-v6n",
+            "fpl-bd-074-e1v",
+            "fpl-bd-079-stz",
+            "fpl-bd-089-cyw",
+            "fpl-bd-320-q345",
+            "fpl-bd-126-nsk",
+            "fpl-bd-142-mhb",
+            "fpl-bd-171-1nj7",
+            "fpl-bd-173-wr0g",
+            "fpl-bd-177-i089",
+            "fpl-bd-348-yxmb",
+            "fpl-bd-185-ib1t",
+            "fpl-bd-186-hvb8",
+            "fpl-bd-187-n2oa",
+            "fpl-bd-190-gdbe",
+            "fpl-bd-191-jz1z",
+            "fpl-bd-202-0e4a",
+            "fpl-bd-203-pmx9",
+            "fpl-bd-204-7v22",
+            "fpl-bd-205-auk8",
+            "fpl-bd-209-1hqm",
+            "fpl-bd-210-79bq",
+            "fpl-bd-213-i1xj",
+            "fpl-bd-215-24on",
+            "fpl-bd-216-hdyq",
+            "fpl-bd-218-3ci8",
+            "fpl-bd-223-5nd4",
+            "fpl-bd-224-24ci",
+            "fpl-bd-226-keq3",
+            "fpl-bd-227-084j",
+            "fpl-bd-229-446w",
+            "fpl-bd-231-3i9t"
+          ]
+        }
+      ],
+      "how_to_use": "K-shortest critical paths. Focus on issues appearing in multiple paths."
+    },
+    "parallel_cut": {
+      "status": {
+        "state": "available",
+        "capped": true,
+        "count": 5,
+        "limited": 5
+      },
+      "suggestions": [
+        {
+          "id": "fpl-bd-001-gvy",
+          "title": "BD-001 · Workspace skeleton: Cargo workspace, rust-toolchain.toml = nightly-2026-08-31 (FD-RUST-00), empty franken-stack.lock (FMT-LOCK-1, schema 1), publish…",
+          "parallel_gain": 3,
+          "enabled_tracks": [
+            "fpl-bd-002-2v7",
+            "fpl-bd-004-1sv",
+            "fpl-bd-232-ze8",
+            "fpl-bd-265-a1zx"
+          ]
+        },
+        {
+          "id": "fpl-bd-050-laj",
+          "title": "BD-050 · fpline-harvest: request plans and the politeness governor (per-host budgets, robots, backoff), HarvestRun receipts, RawObjects in CAS",
+          "parallel_gain": 2,
+          "enabled_tracks": [
+            "fpl-bd-054-bnq",
+            "fpl-bd-056-4a2",
+            "fpl-bd-288-5ao4"
+          ]
+        },
+        {
+          "id": "fpl-bd-008-2wz",
+          "title": "BD-008 · CI lanes on x86_64-linux and aarch64-darwin, debug and release; docs/delivery/ and docs/adr/ with the naming ADR, ADR-RNG-01 and ADR-LEAD-01 to ADR-L…",
+          "parallel_gain": 1,
+          "enabled_tracks": [
+            "fpl-bd-009-w8h",
+            "fpl-bd-011-a2z"
+          ]
+        },
+        {
+          "id": "fpl-bd-018-5jv",
+          "title": "BD-018 · registries/refusals.toml, verbs.toml, ids.toml, flags.toml and gates.toml compiled from REGISTRIES.md and Part VII §52 (IW-01)",
+          "parallel_gain": 1,
+          "enabled_tracks": [
+            "fpl-bd-036-013",
+            "fpl-bd-264-qcwp"
+          ]
+        },
+        {
+          "id": "fpl-bd-033-6sc",
+          "title": "BD-033 · Claim (canonical body, BLAKE3 id, supersession) and LegalFact with the legal-status lattice and status_history",
+          "parallel_gain": 1,
+          "enabled_tracks": [
+            "fpl-bd-035-7qu",
+            "fpl-bd-037-gz7"
+          ]
+        }
+      ],
+      "max_parallel": 9,
+      "how_to_use": "Issues that enable parallel work. Complete to maximize team throughput."
+    },
+    "parallel_gain": {
+      "status": {
+        "state": "pending",
+        "reason": "Awaiting implementation (bv-129)"
+      },
+      "how_to_use": "Parallelization improvement from completing each issue."
+    },
+    "cycle_break": {
+      "status": {
+        "state": "available"
+      },
+      "cycle_count": 0,
+      "how_to_use": "Structural fix suggestions. Apply BEFORE working on cycle members.",
+      "advisory": "No cycles detected - dependency graph is a proper DAG."
+    },
+    "config": {
+      "topk_set_limit": 5,
+      "coverage_set_limit": 5,
+      "k_paths_limit": 5,
+      "path_length_cap": 50,
+      "cycle_break_limit": 5,
+      "parallel_cut_limit": 5
+    },
+    "usage_hints": {
+      "coverage_set": "Small vertex cover touching all dependency edges. Use for breadth coverage.",
+      "cycle_break": "Structural fix suggestions. Apply BEFORE working on cycle members.",
+      "k_paths": "K-shortest critical paths. Focus on issues appearing in multiple paths.",
+      "parallel_cut": "Issues that enable parallel work. Complete to maximize team throughput.",
+      "parallel_gain": "Parallelization improvement from completing each issue.",
+      "topk_set": "Best k issues to complete for max downstream unlock. Work these in order."
+    }
+  },
+  "usage_hints": [
+    "jq '.Bottlenecks[:5] | map(.ID)' - Top 5 bottleneck IDs",
+    "jq '.CriticalPath[:3]' - Top 3 critical path items",
+    "jq '.top_what_ifs[] | select(.delta.direct_unblocks \u003e 2)' - High-impact items",
+    "jq '.full_stats.pagerank | to_entries | sort_by(-.value)[:5]' - Top PageRank",
+    "jq '.full_stats.core_number | to_entries | sort_by(-.value)[:5]' - Strongly embedded nodes (k-core)",
+    "jq '.full_stats.articulation_points' - Structural cut points",
+    "jq '.Slack[:5]' - Nodes with slack (good parallel work candidates)",
+    "jq '.Cycles | length' - Count of detected cycles",
+    "jq '.advanced_insights.cycle_break' - Cycle break suggestions (bv-181)",
+    "BV_INSIGHTS_MAP_LIMIT=50 bv --robot-insights - Reduce map sizes"
+  ]
+}

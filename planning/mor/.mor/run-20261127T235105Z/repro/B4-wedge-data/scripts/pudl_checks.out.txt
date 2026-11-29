@@ -1,0 +1,53 @@
+== Form 2 filers in identification (distinct entity_id by report_year)
+2021 form2-named: 104 all: 104
+2022 form2-named: 106 all: 106
+2023 form2-named: 105 all: 105
+2024 form2-named: 107 all: 107
+2025 form2-named: 107 all: 107
+== p.520 annual coverage
+2021 any annual row: 104 recv not null: 104 recv>0: 104 LAUF not null: 97
+2022 any annual row: 106 recv not null: 106 recv>0: 106 LAUF not null: 100
+2023 any annual row: 105 recv not null: 105 recv>0: 104 LAUF not null: 100
+2024 any annual row: 107 recv not null: 107 recv>0: 107 LAUF not null: 102
+2025 any annual row: 107 recv not null: 105 recv>0: 105 LAUF not null: 99
+== p.508 2021-2025 station rows with certificated HP
+2021 entities with station rows: 81 with HP>0: 79
+2022 entities with station rows: 84 with HP>0: 82
+2023 entities with station rows: 84 with HP>0: 82
+2024 entities with station rows: 84 with HP>0: 82
+2025 entities with station rows: 83 with HP>0: 80
+== monthly coverage of p.520 / p.299 (distinct month starts)
+gas_account_natural_gas_520_duration [('10', 513), ('11', 514), ('12', 508)]
+monthly_quantity_revenue_data_by_rate_schedule_transportation_299_duration [('10', 3367), ('11', 3408), ('12', 3420)]
+== avg (p.520 annual deliveries / days) vs p.518 single-day peak total
+transported_for_others 2021 matched: 96 n>1 (/365): 10 n>1 (/days): 10 selected: {'C000118': 0.852, 'C000516': 0.983, 'C000626': 0.969, 'C000640': 0.758}
+transported_for_others 2022 matched: 99 n>1 (/365): 11 n>1 (/days): 11 selected: {'C000118': 0.905, 'C000516': 0.997, 'C000626': 0.999, 'C000640': 0.83}
+transported_for_others 2023 matched: 97 n>1 (/365): 14 n>1 (/days): 14 selected: {'C000118': 0.889, 'C000516': 1.032, 'C000626': 1.079, 'C000640': 0.868}
+transported_for_others 2024 matched: 100 n>1 (/365): 11 n>1 (/days): 11 selected: {'C000118': 0.909, 'C000516': 1.035, 'C000626': 1.042, 'C000640': 0.923}
+transported_for_others 2025 matched: 95 n>1 (/365): 10 n>1 (/days): 10 selected: {'C000118': 0.916, 'C000516': 1.068, 'C000626': 1.051, 'C000640': 0.924}
+total_deliveries 2021 matched: 96 n>1 (/365): 23 n>1 (/days): 23 selected: {'C000118': 0.864, 'C000516': 1.003, 'C000626': 0.987, 'C000640': 0.824}
+total_deliveries 2022 matched: 99 n>1 (/365): 23 n>1 (/days): 23 selected: {'C000118': 0.921, 'C000516': 1.019, 'C000626': 1.019, 'C000640': 0.901}
+total_deliveries 2023 matched: 97 n>1 (/365): 27 n>1 (/days): 27 selected: {'C000118': 0.903, 'C000516': 1.056, 'C000626': 1.098, 'C000640': 0.936}
+total_deliveries 2024 matched: 100 n>1 (/365): 21 n>1 (/days): 21 selected: {'C000118': 0.924, 'C000516': 1.057, 'C000626': 1.064, 'C000640': 0.996}
+total_deliveries 2025 matched: 95 n>1 (/365): 21 n>1 (/days): 21 selected: {'C000118': 0.932, 'C000516': 1.093, 'C000626': 1.074, 'C000640': 0.996}
+== four-pipeline balance ratios (annual, original filings deduplicated by max publication_time)
+C000626 2021 CERshare=20.44% CERshare_vs_recv_for_transmission=20.91% LAUF%=0.3935 fuel%=1.558 retfuel-(fuel+LAUF)=197574.0 (retfuel+retLAUF)-(fuel+LAUF)=197574.0 pub 2022-04-06 21:06:10
+C000626 2022 CERshare=22.18% CERshare_vs_recv_for_transmission=22.66% LAUF%=0.1813 fuel%=1.566 retfuel-(fuel+LAUF)=213298.0 (retfuel+retLAUF)-(fuel+LAUF)=213298.0 pub 2023-04-14 14:42:54
+C000626 2023 CERshare=13.88% CERshare_vs_recv_for_transmission=14.17% LAUF%=0.2376 fuel%=1.486 retfuel-(fuel+LAUF)=463999.0 (retfuel+retLAUF)-(fuel+LAUF)=463999.0 pub 2024-04-08 22:41:48
+C000626 2024 CERshare=13.00% CERshare_vs_recv_for_transmission=13.29% LAUF%=0.2024 fuel%=1.508 retfuel-(fuel+LAUF)=-626584.0 (retfuel+retLAUF)-(fuel+LAUF)=-626584.0 pub 2025-04-14 20:52:59
+C000626 2025 CERshare=13.75% CERshare_vs_recv_for_transmission=14.11% LAUF%=0.3368 fuel%=1.499 retfuel-(fuel+LAUF)=520956.0 (retfuel+retLAUF)-(fuel+LAUF)=520956.0 pub 2026-04-09 18:40:38
+C000516 2021 CERshare=81.46% CERshare_vs_recv_for_transmission=83.12% LAUF%=-0.0367 fuel%=1.596 retfuel-(fuel+LAUF)=260285.0 (retfuel+retLAUF)-(fuel+LAUF)=260285.0 pub 2022-03-22 23:20:57
+C000516 2022 CERshare=82.47% CERshare_vs_recv_for_transmission=84.38% LAUF%=0.1185 fuel%=1.806 retfuel-(fuel+LAUF)=294556.0 (retfuel+retLAUF)-(fuel+LAUF)=294556.0 pub 2023-03-17 02:04:37
+C000516 2023 CERshare=80.26% CERshare_vs_recv_for_transmission=82.19% LAUF%=0.0311 fuel%=1.837 retfuel-(fuel+LAUF)=626643.0 (retfuel+retLAUF)-(fuel+LAUF)=626643.0 pub 2024-04-01 23:09:24
+C000516 2024 CERshare=78.38% CERshare_vs_recv_for_transmission=80.06% LAUF%=-0.0372 fuel%=1.759 retfuel-(fuel+LAUF)=-363203.0 (retfuel+retLAUF)-(fuel+LAUF)=-363203.0 pub 2025-04-02 20:22:24
+C000516 2025 CERshare=79.26% CERshare_vs_recv_for_transmission=81.08% LAUF%=-0.0246 fuel%=1.899 retfuel-(fuel+LAUF)=117146.0 (retfuel+retLAUF)-(fuel+LAUF)=117146.0 pub 2026-03-19 22:52:15
+C000118 2021 CERshare=87.31%  LAUF%=0.2968 fuel%=1.547 retfuel-(fuel+LAUF)=None (retfuel+retLAUF)-(fuel+LAUF)=-729189.0 pub 2022-04-15 19:12:40
+C000118 2022 CERshare=89.75% CERshare_vs_recv_for_transmission=91.54% LAUF%=0.1851 fuel%=1.648 retfuel-(fuel+LAUF)=531900.0 (retfuel+retLAUF)-(fuel+LAUF)=531900.0 pub 2023-04-17 20:44:11
+C000118 2023 CERshare=88.97% CERshare_vs_recv_for_transmission=90.67% LAUF%=0.2014 fuel%=1.586 retfuel-(fuel+LAUF)=646772.0 (retfuel+retLAUF)-(fuel+LAUF)=646772.0 pub 2024-04-18 14:32:49
+C000118 2024 CERshare=88.82% CERshare_vs_recv_for_transmission=90.41% LAUF%=0.1908 fuel%=1.587 retfuel-(fuel+LAUF)=-324604.0 (retfuel+retLAUF)-(fuel+LAUF)=-324604.0 pub 2025-04-17 17:21:17
+C000118 2025 CERshare=88.89% CERshare_vs_recv_for_transmission=90.65% LAUF%=0.2739 fuel%=1.627 retfuel-(fuel+LAUF)=212134.0 (retfuel+retLAUF)-(fuel+LAUF)=212134.0 pub 2026-04-16 18:24:15
+C000640 2021 CERshare=42.75% CERshare_vs_recv_for_transmission=46.38% LAUF%=-0.1194 fuel%=0.958 retfuel-(fuel+LAUF)=766149.0 (retfuel+retLAUF)-(fuel+LAUF)=-201270.0 pub 2022-04-08 23:20:29
+C000640 2022 CERshare=43.87% CERshare_vs_recv_for_transmission=47.61% LAUF%=-0.0147 fuel%=0.983 retfuel-(fuel+LAUF)=174371.0 (retfuel+retLAUF)-(fuel+LAUF)=-451396.0 pub 2023-04-12 22:07:30
+C000640 2023 CERshare=45.69% CERshare_vs_recv_for_transmission=49.13% LAUF%=-0.2297 fuel%=1.014 retfuel-(fuel+LAUF)=2943463.0 (retfuel+retLAUF)-(fuel+LAUF)=2013013.0 pub 2026-08-20 03:34:21
+C000640 2024 CERshare=48.27% CERshare_vs_recv_for_transmission=52.10% LAUF%=-0.0169 fuel%=1.064 retfuel-(fuel+LAUF)=310804.0 (retfuel+retLAUF)-(fuel+LAUF)=-1641958.0 pub 2026-08-20 03:06:46
+C000640 2025 CERshare=47.48% CERshare_vs_recv_for_transmission=51.16% LAUF%=-0.0399 fuel%=0.993 retfuel-(fuel+LAUF)=2523554.0 (retfuel+retLAUF)-(fuel+LAUF)=2181205.0 pub 2026-04-17 21:31:08

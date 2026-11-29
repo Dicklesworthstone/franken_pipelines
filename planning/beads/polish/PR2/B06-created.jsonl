@@ -1,0 +1,1 @@
+{"plan": "BD-444", "br": "fpl-bd-444-v296", "serves": "BD-136", "why": "BDF-120 requires a bounded early M0 producer for Q1 3-Q/6-Q and calendar-2027 Page 700/p.520, with separate D-26 calendars and missed-cut handling."}

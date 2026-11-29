@@ -1,0 +1,8 @@
+(a) profitable, more harmful (hazard LCB above delta): EconomicSuperiority; Pareto-margin status {'E_hazard': ['worse'], 'P_severe': ['noninferior']}
+(b) economic gain, harm noninferior on the registered constraint only: ConstrainedEconomicImprovement; Pareto-margin status {'E_hazard': ['unresolved'], 'P_severe': ['unresolved']}
+(c) economic gain, full roster noninferior at Pareto margins: ParetoDominance; Pareto-margin status {'E_hazard': ['noninferior'], 'P_severe': ['noninferior']}
+(d) uncertain rare harm (P_severe bound straddles its margin): ConstrainedEconomicImprovement; Pareto-margin status {'E_hazard': ['noninferior'], 'P_severe': ['unresolved']}
+(e) §37.5 A vs N-LP: hazard model not qualified on this ensemble (D-33): EconomicSuperiority; Pareto-margin status {'E_hazard': ['unqualified'], 'P_severe': ['unqualified']}
+tail fixture: E[harm] a = 0.020, b = 0.020 (equal); P(severity >= 5): a = 0, b = 0.002
+   -> an expected-hazard predicate alone calls b noninferior; the named P_severe predicate does not
+wording guard and gate consume the same claim type: G-GYM-WORD renders only the template of the returned type

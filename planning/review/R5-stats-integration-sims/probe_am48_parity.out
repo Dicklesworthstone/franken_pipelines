@@ -1,0 +1,6 @@
+Exact binomial n=27: max marginal miss=0.002410; zero-event interval=[0,0.219311]
+Exact binomial n=51: max marginal miss=0.002396; zero-event interval=[0,0.122844]
+Asymmetric zero-event interval: symmetric radius=0.06142, upper radius=0.12284; symmetric widening misses overlap and false-passes precision cap=0.08800
+Both data sources × both observable families: joint mismatch bound 0.050000 for B=1, 5, 9; Gemini's per-source allocation only gives a 0.100000 union bound.
+Zero denominators and failed precision are under-evidenced, separate from an interval mismatch.
+Q1-shaped fixtures: matched large count=pass; wrong large count=mismatch; N=60 with/without all bins=under-evidenced.

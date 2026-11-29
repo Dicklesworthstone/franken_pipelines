@@ -1,0 +1,11 @@
+A. same 20 events, two ontologies
+   v1: N = 20, n1 = 6, n1/N = 0.30
+   v2: N = 20, n1 = 11, n1/N = 0.55  (no change in physical risk)
+B. Zipf(1.1) on 200 mechanisms, n = 50 IID draws, 20000 samples
+   mean M0 = 0.3887, mean n1/N = 0.3915, RMSE = 0.0875
+   share of samples with n1/N < M0: 0.495  (an estimator, not a guaranteed floor)
+C.    10 exposure-years: all-exposure n1/N = 0.0323; detected-only n1/N = 0.2857; mass of never-detected mechanisms = 0.3064
+C.   100 exposure-years: all-exposure n1/N = 0.0187; detected-only n1/N = 0.0290; mass of never-detected mechanisms = 0.3064
+C.  1000 exposure-years: all-exposure n1/N = 0.0000; detected-only n1/N = 0.0000; mass of never-detected mechanisms = 0.3064
+   the detected-only estimate goes to 0 with exposure while the never-detected mass stays fixed
+OK

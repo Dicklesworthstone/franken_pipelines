@@ -1,0 +1,5 @@
+Endpoints included; old minimum=-6.209646486e-08; inward endpoint minima=5.786939239e-08, 3.251726305e-07
+Independent Gaussian quadrature: centered scores means=(+0.00e+00, +3.76e-18)
+Bernoulli conditional randomized PIT: max CDF error on deciles=0.00137
+mixed atom/continuous conditional randomized PIT: max CDF error on deciles=0.00133
+Rounded PIT: mean=-0.094846; nominal E[factor]=1.085361098; bias-budgeted E[factor]=1.000000000

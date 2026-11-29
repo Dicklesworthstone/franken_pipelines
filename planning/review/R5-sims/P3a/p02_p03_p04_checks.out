@@ -1,0 +1,14 @@
+P-02 hoop stress = 86400.0 psi = 86.4 ksi; hoop/SMYS = 1.6615
+P-02 Barlow design pressure, Class 1 (F=0.72), E=T=1: 624.0 psig
+P-02 Barlow design pressure, Class 3 (F=0.5), E=T=1: 433.3 psig
+P-02 Barlow burst estimate on SMTS 66000 psi [HYP]: 1100 psi; 1,440 psi / burst = 1.309
+P-02 modest excursion: 110% of a 624 psig Class 1 MAOP = 686.4 psig, hoop = 79.2% of SMYS (elastic; legally an excursion, physically intact)
+P-03a rejected construction: jump at zero = 2.267573e-04; 2*16*pi*D*mu*eps/2 ... expected 2*8*pi*D*mu*eps = 1.133786e-04
+P-03a one-sided limits: +1.133786e-04, -1.133786e-04; 16*pi*D*mu*eps = 1.133786e-04
+P-03b K.2 prior P(lambda<0) = 25.25%; posterior P(lambda<0) = 19.04%
+P-04 u=+1.5: u^2 form dp=808350.0 Pa, dissipation Q*dp=+771375.1 W; u|u| form dp=808350.0 Pa, dissipation=+771375.1 W
+P-04 u=-1.5: u^2 form dp=808350.0 Pa, dissipation Q*dp=-771375.1 W; u|u| form dp=-808350.0 Pa, dissipation=+771375.1 W
+P-04 Taylor K with u*=u sqrt(f/8) at u=-1.5: -0.2952 m^2/s; with |u|: 0.2952 m^2/s
+P-04 interface variance after 10 h forward + 10 h reverse: 42509.7 m^2 (sigma 206.2 m)
+P-04 1%-99% mixed length = 6.5799 sqrt(K t)  (plan states ~6.6)
+P-02/P-03/P-04 checks PASS

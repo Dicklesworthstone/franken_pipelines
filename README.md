@@ -1,0 +1,140 @@
+# franken_pipelines
+
+<div align="center">
+
+[![Status](https://img.shields.io/badge/status-plan%20and%20task%20graph%20%C2%B7%20no%20code%20yet-orange)](#honest-status)
+[![Plan](https://img.shields.io/badge/plan-24%2C467%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
+[![Beads](https://img.shields.io/badge/beads-361%20%C2%B7%201%2C541%20edges-1f6feb)](.beads/issues.jsonl)
+[![Runtime](https://img.shields.io/badge/runtime-asupersync%20%2B%20fsqlite-6f42c1)](#built-on)
+[![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
+
+</div>
+
+**franken_pipelines is the plan and task graph for a bottom-up simulator and agent gym for US and Canadian oil
+and gas pipelines. Every number carries its evidence, its uncertainty and the public filing it came from.**
+
+A pipeline company runs on a chain of capable systems: SCADA and historians, measurement and allocation,
+nominations and scheduling, tariffs and rate cases, integrity models, contracts and finance. Each hands the next a
+single number and drops how it knows that number. Form 2 balances close by construction, and "not inspected"
+looks the same as "inspected, nothing found". Nothing lets you test an agent's management of a pipeline on a sealed
+world and score it against a null policy.
+
+The plan describes a system that keeps the evidence attached, end to end:
+
+- **a typed claim and authority core.** Planes, modes and evidence classes. Every output is a claim with its
+  evidence, and a refusal is a typed result with a registered code (272 of them), not an error string;
+- **the pipeline, end to end:** network and identifiers, fluids, a hydraulic twin with a fidelity ladder,
+  measurement and LAUF, markets, capacity contracts, nominations and scheduling, liquids batching, tariffs and cost
+  of service, storage, integrity, risk, the control room, emissions, and accounting;
+- **Hydrotest, the gym.** Sealed worlds where agents run the company and are scored against null policies, with
+  pre-registered forecasts;
+- **Survey, the public-data lane.** Free US and Canadian government data from FERC (Forms 2, 2-A, 3-Q, 6 and 6-Q,
+  eTariff, eLibrary), CER, PHMSA, EIA and eCFR, each source with its own capture and provenance rules.
+
+## Honest status
+
+- **This is planning only.** There is no code yet. The deliverable so far is the plan and the beads, the work
+  orders an implementation swarm would pick up.
+- **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
+  reassembles cleanly: its lint reports 0 errors, the 22-warning baseline and 272 registered refusal codes. It is
+  not at steady state.
+- **The beads number 361:** 185 tasks, 106 tests and 70 epics, with 1,541 dependency edges. The graph has no cycles,
+  BD-001 is its only root, and the delivery firewalls hold. They are not at steady state either: PR4, the last full
+  polishing round, still found material defects in every batch.
+- **The statistics rules (D-21, D-24) are frozen but not converged.** No gym rank or interval is published until
+  GATE-GYM-STATREV-01 closes.
+- **Some decisions are reserved for the owner, and each runs on a default until then.** They include whether real
+  pipelines are named (OPEN-NAMING-PUBLIC), whether EBB postings are collected (OPEN-EBB-HARVEST, default no), and
+  who the first external reader is (OPEN-RB-ADOPTION).
+
+[CHANGELOG.md](CHANGELOG.md) has the dated history, and Appendix H of the plan has the full review record.
+
+## Reading the plan
+
+[`COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md`](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md) is assembled from the
+Part drafts in [`planning/draft/`](planning/draft/).
+
+| Part | Contents |
+|---|---|
+| 0 | Document control: evidence labels, identifier prefixes, subsystem names, binding sources and precedence (§0.8) |
+| I | Thesis: what pipeline software gets wrong, bets with falsifiers, readers, goals and anti-goals, North-Star scenarios |
+| II | Plumb, the epistemic and authority core: claims, evidence classes, time and the gas day, the forecast ledger |
+| III | The pipeline end to end: Alignment, Assay, Linepack, Prover, Hub, Firm, Gasday, Batch, Tariff, Cushion and Cryo, Pigtrap and Girth, Hoop, Console and Tailboard, Blowdown, Ledger |
+| IV | Hydrotest, the gym |
+| V | Substrate, suite and engineering |
+| VI | Survey, the public-data lane |
+| VII | Verification, gates, risks and open questions |
+| VIII | Delivery: milestones M0–M6 (December 2026 to November 2029) and the bead table |
+| A–K | Glossary, verdict registers, EV matrices, mathematics, upstream asks, evidence index, review record, reasoning-audit findings, regulatory reference card, worked examples |
+
+Every statement carries a label: **FACT** (sourced), **DESIGN** (a decision of this plan), **HYP** (a hypothesis
+with a falsifier), **TARGET** (a goal, not a measurement) or **OPEN** (an open question with an owner and a
+default).
+
+When sources disagree, §0.8 decides, highest first: `planning/PLAN_SPINE_D_R5_EXT.md`, `PLAN_SPINE_D_R2_STATS.md`,
+`PLAN_SPINE_D_R1_STATS.md`, `PLAN_SPINE_D_B7_FINAL.md` (never edited), then the ADRs and lead rulings,
+`PLAN_SPINE.md` §D, and the Parts.
+
+## Working with the beads
+
+The beads live in [`.beads/`](.beads/) (prefix `fpl`), managed with
+[`br`](https://github.com/Dicklesworthstone/beads_rust) and read with `bv`. Each bead is a self-contained work order:
+background, design, binding constraints, acceptance criteria, and unit, property, golden, end-to-end and negative
+tests with structured logs.
+
+```bash
+br ready --json                 # work that is unblocked
+br show fpl-bd-001-... --json   # one work order
+bv --robot-triage               # graph-aware triage (always --robot-*; bare bv opens a TUI)
+bv --robot-plan                 # parallel execution tracks
+```
+
+[`planning/beads/README.md`](planning/beads/README.md) describes the pipeline from plan to beads, the polishing
+protocol, the steady-state test and the round-by-round record.
+
+## Tools
+
+Everything is plain Python 3 with no dependencies:
+
+```bash
+python3 planning/tools/assemble_plan.py                          # rebuild the plan from planning/draft/P*.md
+python3 planning/tools/plan_lint.py planning/draft/P*.md --quiet # labels, registries, refusal codes
+python3 planning/tools/beads_check.py --quiet                    # bead quality gate: sections, ids, cycles
+python3 planning/tools/beads_diff.py diff <a> <b>                # change between two bead snapshots
+```
+
+## Built on
+
+- **[asupersync](https://github.com/Dicklesworthstone/asupersync)**: the structured-concurrency runtime;
+- **fsqlite ([frankensqlite](https://github.com/Dicklesworthstone/frankensqlite))**: storage;
+- **[franken_accounting](https://github.com/Dicklesworthstone/franken_accounting)**: the ledger. It pins a different
+  asupersync version, so it is reached through a subprocess bridge (§25);
+- **[franken_mining](https://github.com/Dicklesworthstone/franken_mining)**: the worked example the plan borrows
+  patterns from.
+
+frankensim stays out of milestones M0 to M2.
+
+## Repository layout
+
+```
+COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md   the assembled plan
+planning/
+  draft/        Part drafts P0–P9 and REGISTRIES.md (the source the plan is assembled from)
+  PLAN_SPINE*.md  binding decision spines (§0.8)
+  research/     the initial research: frankensim, the suite, franken_mining transplants, public data
+  brenner/      Brenner-method hypothesis sessions B1–B7
+  idea_wizard/  idea generation, 30 → 5 → 15
+  mor/          the modes-of-reasoning audit: case file, claims ledger, report, reproductions
+  review/       every review round's register, lead decisions, dispositions and bead actions
+  beads/        batches, enrichment and polishing records, the beads README
+  tools/        assembly, lint and bead tools
+.beads/issues.jsonl   the task graph (br export)
+```
+
+To keep the repository small, these are left out: the per-round bead snapshots (`planning/beads/snapshots/`), the
+assembly backups (`planning/draft/.assembly*/`) and the public datasets downloaded for the reasoning-audit
+reproductions. The scripts that fetch those datasets are included.
+
+## License
+
+MIT with an OpenAI/Anthropic rider. See [LICENSE](LICENSE).

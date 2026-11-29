@@ -1,0 +1,24 @@
+== 1. Confirm AM-41 valid cases (unconstrained Delta(X), maximin vs dominance)
+   Unconstrained finite Delta(X): point-mass closed form = 2.860000
+
+== 2. DEFECT A: Finite domain X with moment constraint E_Q[g(X)] <= 10
+   X = {x1, x2, x3}, P = [0.8, 0.19, 0.01], d = Va-Vb = [5.0, 4.0, -100.0], g = [0.0, 10.0, 100.0], E_Q[g] <= 10.0, eps = 0.2
+   E_P[Va - Vb] = +3.7600
+   AM-41 printed point-mass formula:  -16.9920  (uses INFEASIBLE delta_x3 with E_Q[g] = 100 > 10! -> FALSE REJECT)
+   Best feasible point mass in Q:     +3.8080  (misses worse 2-point mixture -> ANTI-CONSERVATIVE!)
+   TRUE exact LP infimum over Q:      +1.9080  at 2-point q* = [0.9, 0.0, 0.1] (E_q*[g]=10.0)
+   Dense 500-step simplex grid check: +1.9080  (|err| = 0.00e+00)
+
+   Second counterexample (d2=[2.0, 1.0, -100.0], P2=[0.9, 0.095, 0.005], E_Q[g]<=10.0, eps=0.2):
+     Feasible point masses alone give: +1.3160 > 0 (FALSELY CERTIFIES DOMINANCE!)
+     TRUE 2-point LP infimum gives:    -0.5240 < 0 at q*=[0.9, 0.0, 0.1] (dominance FAILS!)
+
+== 3. DEFECT B: Nonlinear functional (CVaR_0.8 of loss) does NOT decompose linearly
+   CVaR_0.8(P) = 15.00; linear combination (1-eps)CVaR(P)+eps*max(L) = 16.00 (UNDERSTATES RISK!)
+   TRUE sup_Q CVaR_0.8((1-eps)P + eps Q) = 20.00 (gap = +4.00!)
+
+== 4. Verify proposed fix: scoped formula + exact LP solver on constrained finite Q
+   - Unconstrained Delta(X), expectation objective -> point mass exact (verified: 2.860000)
+   - Linearly constrained finite Q, expectation objective -> exact LP extreme point (verified vs 500-step grid to 0.00e+00)
+   - Nonlinear objective (CVaR/quantile/ratio) -> optimize functional directly on (1-eps)P + eps Q
+AUDIT AM-41 COMPLETE: DEFECT CONFIRMED AND FIX VERIFIED

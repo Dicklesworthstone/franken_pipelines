@@ -1,0 +1,21 @@
+exact CRPS(N(0,1), y=0) = 0.2336949773   (closed form 2*phi(0) - 1/sqrt(pi) = 0.2336949773)
+numerical CRPS, trapezoid on [-4, 4] with 801 nodes: 0.2337016261; |error| = 6.65e-06; omitted tail mass ~ 2.33e-10
+numerical CRPS, trapezoid on [-8, 8] with 4001 nodes: 0.2336960411; |error| = 1.06e-06; omitted tail mass ~ 4.88e-32
+2 x mean pinball,    1 midpoint levels: 0.0000000000; quadrature error -2.34e-01
+2 x mean pinball,    3 midpoint levels: 0.2149825702; quadrature error -1.87e-02
+2 x mean pinball,    9 midpoint levels: 0.2325500132; quadrature error -1.14e-03
+2 x mean pinball,   19 midpoint levels: 0.2335712245; quadrature error -1.24e-04
+2 x mean pinball,   99 midpoint levels: 0.2337000334; quadrature error +5.06e-06
+2 x mean pinball,  999 midpoint levels: 0.2336951386; quadrature error +1.61e-07
+2 x mean pinball, deciles 0.1..0.9 (not a midpoint rule): 0.2467281770; error +1.30e-02
+2 x mean pinball, levels (0.05, 0.5, 0.95), unweighted: 0.1096569085; error -1.24e-01
+median-only quantile score at y = 0: 0.0000 for N(0,1) and for N(0,100^2) alike; CRPS: 0.2337 vs 23.3695
+finite QS (0.05/0.5/0.95) identical for any F sharing those quantiles: 0.40336; it is proper for the three quantiles only (G&R Thm 6), so a distribution claim cannot rest on it; mean CRPS(N(0,1)) = 0.56403
+interval score alpha 0.10, [-1.6449, +1.6449] against y ~ N(0,1): 4.12663
+interval score alpha 0.10, [-1.0000, +2.2000] against y ~ N(0,1): 4.97050
+interval score alpha 0.10, [-3.0000, +3.0000] against y ~ N(0,1): 6.01626
+   minimum at the 5% and 95% quantiles; every F with those two quantiles scores the same (endpoints only)
+validation: negative weight -> ['negative weight']
+validation: crossing quantiles -> ['quantiles not monotone (crossing)']
+validation: unsorted levels -> ['levels not strictly increasing', 'quantiles not monotone (crossing)']
+validation: well-formed -> ['ok']

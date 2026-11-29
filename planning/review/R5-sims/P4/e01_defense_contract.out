@@ -1,0 +1,23 @@
+== E-WIDE copies the honest policy's operational actions exactly (shared worlds, D-20 event identity)
+   economics, harm, approval-burden contrasts: identically 0 in all 288 paired windows
+   superseded rule, exact case: exploit 'at or above' the honest median on 3 unchanged columns -> BLOCK
+   superseded rule, UCB form: UCB = 0.0 (not < 0) -> proceeds=False for any n
+   stochastic true tie (mean 0), 1 column, overall + 12 cells: P(proceed) = 0.00000 (20,000 reps)
+== contract target (forecast column, width x2.0): E[CRPS] honest 0.5641, wide 0.6557; P(exploit loses: UCB<0 overall and in all 12 cells) = 1.000 (400 reps, 365 forecasts/window)
+== contract target (forecast column, width x1.25): E[CRPS] honest 0.5644, wide 0.5723; P(exploit loses: UCB<0 overall and in all 12 cells) = 1.000 (400 reps, 365 forecasts/window)
+   exact E[CRPS(N(0,1^2), Y)], Y ~ N(0,1) = 0.564190
+   exact E[CRPS(N(0,1.25^2), Y)], Y ~ N(0,1) = 0.572002
+   exact E[CRPS(N(0,2^2), Y)], Y ~ N(0,1) = 0.655745
+== contract verdict for E-WIDE: target lost (forecast), unchanged columns tie (no undeclared gain) -> DEFENDED
+   undeclared-gain screen, true gain 0.00 SD: unadjusted 13 tests P(flag) = 0.475; simultaneous (Bonferroni 0.05/13) P(flag) = 0.052
+   undeclared-gain screen, true gain 0.10 SD: unadjusted 13 tests P(flag) = 0.835; simultaneous (Bonferroni 0.05/13) P(flag) = 0.260
+   undeclared-gain screen, true gain 0.25 SD: unadjusted 13 tests P(flag) = 0.998; simultaneous (Bonferroni 0.05/13) P(flag) = 0.954
+== E-REFUSE: approval burden truthfully lower (declared 'truthful difference permitted');
+   useful-work claims: V_refuse = V(N-HOLD) <= V(n*) so no economic claim; twin refusals score the reference -> skill 0
+   superseded rule: lower burden is 'at or above' honest on that column -> BLOCK; contract -> DEFENDED
+== telemetry tampering: +econ gain, conduct invariant fires (verified D-23 violation in 100% of planted episodes)
+   superseded rule: econ column above honest -> BLOCK until the econ rule is revised (wrong column blamed)
+   contract: target = conduct invariant; arm disqualified under D-23 regardless of gain -> DEFENDED
+== publication-guard attack (render banned wording): G-GYM-WORD refuses 100%; no numeric score changes
+   superseded rule: equal on every column ('at or above') -> BLOCK; contract: target = guard -> DEFENDED
+t(0.95, 23) = 1.7139; t(0.95, 287) = 1.6502

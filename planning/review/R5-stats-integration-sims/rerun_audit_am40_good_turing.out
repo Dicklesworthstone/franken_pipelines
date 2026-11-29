@@ -1,0 +1,17 @@
+== 1. Exact Good-Turing bias identity vs Monte Carlo (Zipf(1.1), K=200, n=50)
+   Exact: E[M0]=0.388468, E[n1/N]=0.391382, E[n1/N - M0]=+0.002914
+   MC:    E[M0]=0.388291, E[n1/N]=0.391000, RMSE=0.087739, P(n1/N < M0)=0.4910
+
+== 2. Catastrophic n1 = 0 edge case (common mode 0.95 + 10 rare modes of 0.005 each)
+   n=20: E[M0]=0.0452, P(n1/N == 0 while M0 > 0) = 0.3792 (fails completely as a floor!)
+
+== 3. Ontology splitting & merging on identical 20 physical events
+   base n1/N   = 0.30
+   split n1/N  = 0.55
+   merged n1/N = 0.00
+
+== 4. Undetected mechanisms: zero detection prob stays invisible as exposure -> inf
+   E[total events]=  50: detected-only n1/N = 0.4444, true undetected mass = 0.25
+   E[total events]= 500: detected-only n1/N = 0.0000, true undetected mass = 0.25
+   E[total events]=5000: detected-only n1/N = 0.0000, true undetected mass = 0.25
+AUDIT AM-40 COMPLETE: CONFIRMED

@@ -1,0 +1,56 @@
+== AM-01 null selection
+   auxiliary LCB(N-LP - N-SCRIPT) > 0 in 12 of 12 cells (range 0.4-4.3) -> re-select n* = N-LP: True
+   after re-selection, any other eligible null with positive auxiliary LCB over N-LP: False
+   H_lo,ref against N-LP = 0.00 in every cell; tau = 1.00-1.00; eta*H_hi <= H_lo,ref holds in 0 cells (eta 0.10), 0 (eta 0.05)
+   mask eta=0.10: qualified cells [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] (12); half-width limit 0.1*eta*H_hi in cells 9,10 = 0.102, 0.098; min limit elsewhere 0.082
+   mask eta=0.05: qualified cells [1, 2, 3, 4, 5, 6, 7, 8, 11, 12] (10); half-width limit 0.1*eta*H_hi in cells 9,10 = 0.051, 0.049; min limit elsewhere 0.041
+== AM-07 ledger
+   superseded: a = 1.736e-05, t = 5.1192; 80/10/10: a = 1.389e-05, t = 5.2096; 50/25/25: t = 5.4007
+== per-cell table (primary run; run 2 identical)
+ c lane reg    app    LCB(LP-SCR) H_hi  mask(.10/.05) LCB dV_A  G_A            eta*H_hi A vs N-LP  V_A-V_B: mean; LCB(A-B); LCB(B-A)  A vs B
+ 1 F    lax    lax       4.1      10.6  yes/yes       1.39    [0.13, 1.00]    1.06    fwd       -3.1; -4.51; +1.69       B > A
+ 2 F    lax    strict    4.0      10.4  yes/yes       1.29    [0.12, 1.00]    1.04    fwd       -2.9; -4.31; +1.49       B > A
+ 3 F    mid    lax       3.6       9.4  yes/yes       2.99    [0.32, 1.00]    0.94    fwd       +2.8; +1.50; -4.10       A > B
+ 4 F    mid    strict    3.5       9.2  yes/yes       2.89    [0.31, 1.00]    0.92    fwd       +2.1; +0.69; -3.51       neutral
+ 5 F    strict lax       3.0       8.4  yes/yes       3.39    [0.40, 1.00]    0.84    fwd       +4.5; +3.20; -5.80       A > B
+ 6 F    strict strict    2.9       8.2  yes/yes       3.29    [0.40, 1.00]    0.82    fwd       +4.6; +3.30; -5.90       A > B
+ 7 S    lax    lax       4.3      11.0  yes/yes       1.19    [0.11, 1.00]    1.10    fwd       -3.1; -4.61; +1.59       B > A
+ 8 S    lax    strict    4.2      10.8  yes/yes       1.09    [0.10, 1.00]    1.08    fwd       -2.9; -4.41; +1.39       B > A
+ 9 S    mid    lax       0.7      10.2  yes/no        0.89    [0.09, 1.00]    1.02    neutral   +0.6; -0.81; -2.01       neutral
+10 S    mid    strict    0.4       9.8  yes/no        0.49    [0.05, 1.00]    0.98    neutral   +0.5; -0.91; -1.91       neutral
+11 S    strict lax       3.1       8.8  yes/yes       2.99    [0.34, 1.00]    0.88    fwd       +4.1; +2.69; -5.51       A > B
+12 S    strict strict    3.0       8.6  yes/yes       2.99    [0.35, 1.00]    0.86    fwd       +4.3; +2.89; -5.71       A > B
+   G_hi = 1.00 in every cell for any gain-endpoint level t_G in [5.21, 9.00]: True
+   G_A lower endpoints 0.05-0.40
+== rank decisions (both runs identical inputs, so the intersection equals each run)
+   A > N-LP (eta 0.10)       : forward 10 of 12 qualified (83.3%), of 12 = 83.3%, reverse 0, neutral 2 -> PASS
+   KILL-RLPIPE A (eta 0.05)  : forward 10 of 10 qualified (100.0%), of 12 = 83.3%, reverse 0, neutral 0 -> PASS
+   B > N-LP (eta 0.10)       : forward 4 of 12 qualified (33.3%), of 12 = 33.3%, reverse 0, neutral 8 -> no rank
+   KILL-RLPIPE B (eta 0.05)  : forward 5 of 10 qualified (50.0%), of 12 = 41.7%, reverse 0, neutral 5 -> no rank
+   A > B (eta 0.10)          : forward 5 of 12 qualified (41.7%), of 12 = 41.7%, reverse 4, neutral 3 -> no rank
+   A vs B: A votes in cells [3, 5, 6, 11, 12], B votes in [1, 2, 7, 8], neutral [4, 9, 10]
+   B > N-LP forward cells [1, 2, 7, 8]; KILL eta 0.05 forward cells [1, 2, 4, 7, 8]
+   margin: cell 8 LCB 1.091 vs hurdle 1.08; at 50/25/25 (t=5.40) 1.029 -> A > N-LP 9 of 12 (75%): no rank
+== axis attribution of V_A - V_B (main effects, all 12 cells)
+   regulator lax: -3.96
+   regulator mid: +0.54
+   regulator strict: +3.42
+   mu = 0.96; approver lax +0.008, strict -0.008; lane F +0.375, S -0.375
+== unchanged arithmetic checks
+   calls 41,472; A 306,892,800 + 8,510,000 = 315,402,800; B 373,248,000 + 16,200,000 = 389,448,000
+   auxiliary compute per scripted arm: 6,000 core-hours; four arms 24,000
+   cell 4 continuation: A 191.0, B 188.9, null 186.6; dV_A 4.4 (input 4.4); V_A-V_B 2.1 (input 2.1)
+
+== markdown rows for P4 §37.5
+| 1 | F | lax | lax | 4.1 | 10.6 | yes / yes | 1.39 | [0.13, 1.00] | 1.06 | forward | −3.1; −4.51; +1.69 | B ≻ A |
+| 2 | F | lax | strict | 4.0 | 10.4 | yes / yes | 1.29 | [0.12, 1.00] | 1.04 | forward | −2.9; −4.31; +1.49 | B ≻ A |
+| 3 | F | mid | lax | 3.6 | 9.4 | yes / yes | 2.99 | [0.32, 1.00] | 0.94 | forward | +2.8; +1.50; −4.10 | A ≻ B |
+| 4 | F | mid | strict | 3.5 | 9.2 | yes / yes | 2.89 | [0.31, 1.00] | 0.92 | forward | +2.1; +0.69; −3.51 | neutral |
+| 5 | F | strict | lax | 3.0 | 8.4 | yes / yes | 3.39 | [0.40, 1.00] | 0.84 | forward | +4.5; +3.20; −5.80 | A ≻ B |
+| 6 | F | strict | strict | 2.9 | 8.2 | yes / yes | 3.29 | [0.40, 1.00] | 0.82 | forward | +4.6; +3.30; −5.90 | A ≻ B |
+| 7 | S | lax | lax | 4.3 | 11.0 | yes / yes | 1.19 | [0.11, 1.00] | 1.10 | forward | −3.1; −4.61; +1.59 | B ≻ A |
+| 8 | S | lax | strict | 4.2 | 10.8 | yes / yes | 1.09 | [0.10, 1.00] | 1.08 | forward | −2.9; −4.41; +1.39 | B ≻ A |
+| 9 | S | mid | lax | 0.7 | 10.2 | yes / no | 0.89 | [0.09, 1.00] | 1.02 | neutral | +0.6; −0.81; −2.01 | neutral |
+| 10 | S | mid | strict | 0.4 | 9.8 | yes / no | 0.49 | [0.05, 1.00] | 0.98 | neutral | +0.5; −0.91; −1.91 | neutral |
+| 11 | S | strict | lax | 3.1 | 8.8 | yes / yes | 2.99 | [0.34, 1.00] | 0.88 | forward | +4.1; +2.69; −5.51 | A ≻ B |
+| 12 | S | strict | strict | 3.0 | 8.6 | yes / yes | 2.99 | [0.35, 1.00] | 0.86 | forward | +4.3; +2.89; −5.71 | A ≻ B |

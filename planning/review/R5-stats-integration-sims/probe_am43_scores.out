@@ -1,0 +1,3 @@
+Schema refuses 9/9 malformed arrays; tied quantiles accepted; finite weight sum overflows and normalization can erase a positive weight
+Flat discrete interval optima=[4.0, 4.0, 4.0]; mixed-law tied median losses=[0, 0], exact CRPS=0.026667/0.266667
+CRPS comparison: nominal gap=0.0105, errors each=0.001, certified lower gap=0.0085, threshold=0.01; withhold

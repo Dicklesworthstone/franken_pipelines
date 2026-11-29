@@ -1,0 +1,8 @@
+P-06a 1 MPa x 10 K bilinear table, methane PR stand-in: max |density error| = 0.419%, max |isothermal wave-speed error| = 1.631%
+P-06a jump in (d rho/d p)_T across the 6 MPa cell edge at 290 K: +3.309%
+P-06b parcel at 5.99% -> 6.01% ethane, 7 MPa, 288.15 K: true density change +0.0255%; two-cluster table change +2.7161%; artificial step +2.6907% vs 0.2% loss signal
+P-07a equal Q/N = 0.03: surge margins 50.0% (unit 1) and 15.4% (unit 2)
+P-07a equal surge margin needs Q/N = 0.0261, 0.0339: margins 30.4%, 30.4%
+P-07b historical 50/50 fuel: model A 1.802155e+07, model B 1.802155e+07 (relative diff 0.0e+00)
+P-07b shift 30.0 kg/s to unit 1: model A fuel change -0.3659%, model B +0.8146%
+P-06/P-07 checks PASS

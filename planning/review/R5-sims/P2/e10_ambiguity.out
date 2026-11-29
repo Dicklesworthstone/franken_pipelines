@@ -1,0 +1,15 @@
+A. finite support, eps = 0.1
+   inf_Q E[Va - Vb]: closed form 2.860000, exhaustive grid 2.860000
+B. eps = 0.1: maximin values a = 4.500, b = 2.650 (maximin margin +1.850); shared-world inf E[Va - Vb] = +0.150 (grid +0.150)
+B. eps = 0.2: maximin values a = 4.000, b = 1.800 (maximin margin +2.200); shared-world inf E[Va - Vb] = -1.200 (grid -1.200)
+   at eps = 0.2 the admissible law [0.4 0.6] gives E[Va] = 4.00 < E[Vb] = 5.20:
+   'a is the maximin choice' is true; 'a dominates b in every admissible world' is false
+C. loss on [0, inf), model P = Exp(1) (E_P L = 1), eps = 0.01, Q a point mass at M
+   M = 1e+02: worst E[L] = 1.99
+   M = 1e+04: worst E[L] = 100.99
+   M = 1e+06: worst E[L] = 10001
+   M = 1e+08: worst E[L] = 1e+06
+   sup over M is infinite: the contract reports Unbounded{cause: loss unbounded on the declared domain}
+   a bounded domain [0, 1e4] gives a finite worst case: 100.99; a moment bound E_Q L <= 50 gives 1.49
+D. a mechanism with outcome outside X cannot be represented by any Q on X: StructuralExpansionRequired
+OK

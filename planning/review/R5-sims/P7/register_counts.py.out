@@ -1,0 +1,14 @@
+§52.3 records: 334; malformed rows: none; distinct ids: 372; duplicate ids: none
+by prefix: GATE 214, KA 137, KILL 21
+kill fallbacks (✖): 54
+by kind: K 248, R 54, D 14, P 10, F 5, composite 3
+by first milestone: M0 58, M1 84, M2 49, M3 64, M4 46, M5 6, M6 8, post-M6 frontier 1, assembly/cadence/trigger 18
+composite rows: [('KA-RB-GAS', 'K → R'), ('GATE-STORE-01', 'K ∧ F'), ('GATE-PIN-BUMP', 'K ∧ F')]
+§52.4 INT rows: 9
+§52.5 conflicts: 41; resolved 39, Part VII 2
+§54.2 OPEN rows: 15
+§54.3 OPEN rows: 21
+§54.4 OPEN rows: 107
+   §54.4 first word of Status: open 102, resolved 5
+§53.1 risks: 63 (last RISK-63)
+numeric OPEN ids used: highest 24; count 24

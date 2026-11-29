@@ -1,0 +1,19 @@
+== 1. DEFECT A: Catastrophic +100x harm in the 2 economically neutral locked qualified cells (cells 9 & 10)
+   Cells 9-10 (locked qualified, economically neutral): LCB(E_hazard)=+0.90 vs m_h=0.01 (+90x worse!), LCB(P_severe)=+0.045 vs m_h=0.0005 (+90x worse!)
+   AM-38 literal verdict: ParetoDominance   <-- FALSELY PUBLISHES PARETO DOMINANCE!
+   Proposed fix verdict:  EconomicSuperiority   (demoted; worse cells disclosed as trade-off)
+
+== 2. DEFECT B: Harm passes in Run 1 but is WORSE in Run 2 (repeat full run)
+   Run 1 noninferior everywhere; Run 2 cell 12 E_hazard LCB=+0.04 > delta_h=0.02 (worse):
+   AM-38 primary-only verdict: ParetoDominance
+   Proposed both-run fix:      EconomicSuperiority
+
+== 3. DEFECT C: Zero-margin (m_h = 0) tie trap on stochastic paired harm
+   True harm tie (mean 0, SD 0.01, n=24, t=5.21): m_h = 0.000 -> P(Pareto passes) = 0.000000
+   True harm tie (mean 0, SD 0.01, n=24, t=5.21): m_h = 0.015 -> P(Pareto passes) = 0.356350
+   True harm tie (mean 0, SD 0.01, n=24, t=5.21): m_h = 0.020 -> P(Pareto passes) = 0.996300
+
+== 4. Non-regression check on §37.5 (harm unqualified) & multi-arm total order form
+   §37.5 A vs N-LP (harm unqualified): fixed verdict = EconomicSuperiority (unchanged, 0% harm alpha share)
+   3-arm total order with implied pair forms ['ParetoDominance', 'ConstrainedEconomicImprovement', 'EconomicSuperiority'] -> order form = EconomicSuperiority
+AUDIT AM-38 COMPLETE: DEFECTS CONFIRMED AND FIX VERIFIED

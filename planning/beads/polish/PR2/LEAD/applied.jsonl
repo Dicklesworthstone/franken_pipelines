@@ -1,0 +1,52 @@
+{"bead": "BD-036", "updated_fields": ["title"]}
+{"bead": "BD-044", "updated_fields": ["description"]}
+{"bead": "BD-046", "updated_fields": ["description"]}
+{"bead": "BD-053", "updated_fields": ["title"]}
+{"bead": "BD-056", "updated_fields": ["title"]}
+{"bead": "BD-063", "updated_fields": ["title"]}
+{"bead": "BD-082", "updated_fields": ["description"]}
+{"bead": "BD-089", "updated_fields": ["description", "title"]}
+{"bead": "BD-095", "updated_fields": ["title"]}
+{"bead": "BD-097", "updated_fields": ["description"]}
+{"bead": "BD-098", "updated_fields": ["description"]}
+{"bead": "BD-100", "updated_fields": ["description"]}
+{"bead": "BD-102", "updated_fields": ["description"]}
+{"bead": "BD-107", "updated_fields": ["description"]}
+{"bead": "BD-111", "updated_fields": ["description", "notes"]}
+{"bead": "BD-135", "updated_fields": ["description"]}
+{"bead": "BD-138", "updated_fields": ["title"]}
+{"bead": "BD-142", "updated_fields": ["description"]}
+{"bead": "BD-147", "updated_fields": ["description"]}
+{"bead": "BD-189", "updated_fields": ["description"]}
+{"bead": "BD-192", "updated_fields": ["description"]}
+{"bead": "BD-195", "updated_fields": ["acceptance_criteria", "description", "notes", "title"]}
+{"bead": "BD-201", "updated_fields": ["description"]}
+{"bead": "BD-204", "updated_fields": ["description"]}
+{"bead": "BD-206", "updated_fields": ["description", "title"]}
+{"bead": "BD-207", "updated_fields": ["title"]}
+{"bead": "BD-211", "updated_fields": ["description"]}
+{"bead": "BD-229", "updated_fields": ["description"]}
+{"bead": "BD-237", "updated_fields": ["description"]}
+{"bead": "BD-240", "updated_fields": ["description"]}
+{"bead": "BD-243", "updated_fields": ["description"]}
+{"bead": "BD-245", "updated_fields": ["description"]}
+{"bead": "BD-246", "updated_fields": ["description"]}
+{"bead": "BD-263", "updated_fields": ["description"]}
+{"bead": "BD-363", "updated_fields": ["title"]}
+{"bead": "BD-432", "updated_fields": ["description", "notes"]}
+{"bead": "BD-097", "edge_add": "BD-010"}
+{"bead": "BD-147", "edge_add": "BD-110"}
+{"bead": "BD-204", "edge_add": "BD-457"}
+{"bead": "BD-111", "edge_remove": "BD-152"}
+{"bead": "BD-238", "updated_fields": ["description"]}
+{"bead": "BD-195", "updated_fields": ["description"]}
+{"bead": "BD-206", "updated_fields": ["description"]}
+{"bead": "BD-256", "updated_fields": ["notes"]}
+{"bead": "BD-258", "updated_fields": ["acceptance_criteria"]}
+{"bead": "BD-063", "updated_fields": ["description"]}
+{"bead": "BD-410", "updated_fields": ["description"]}
+{"bead": "BD-098", "updated_fields": ["description"]}
+{"bead": "BD-084", "updated_fields": ["description", "acceptance_criteria"]}
+{"bead": "BD-300", "updated_fields": ["description"]}
+{"bead": "BD-131", "updated_fields": ["description"]}
+{"bead": "BD-063", "updated_fields": ["description"]}

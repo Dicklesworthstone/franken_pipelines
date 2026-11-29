@@ -1,0 +1,1 @@
+python toy: enumerated 65536 seeds in 0.95s (1.45e-05 s/candidate, 1 thread); hits=[4242]; extrapolated 1-thread python time: 2^32=0.7 days, 2^64=8.48e+06 years

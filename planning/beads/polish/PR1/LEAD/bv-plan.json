@@ -1,0 +1,94 @@
+{
+  "generated_at": "2026-11-29T05:00:37Z",
+  "data_hash": "5386b61f33f5a887",
+  "analysis_config": {
+    "ComputeBetweenness": false,
+    "BetweennessTimeout": 500000000,
+    "BetweennessSkipReason": "not computed for --robot-plan",
+    "BetweennessMode": "skip",
+    "BetweennessSampleSize": 0,
+    "BetweennessIsApproximate": false,
+    "ComputePageRank": false,
+    "PageRankTimeout": 500000000,
+    "PageRankSkipReason": "not computed for --robot-plan",
+    "ComputeHITS": false,
+    "HITSTimeout": 500000000,
+    "HITSSkipReason": "not computed for --robot-plan",
+    "ComputeCycles": false,
+    "CyclesTimeout": 500000000,
+    "MaxCyclesToStore": 100,
+    "CyclesSkipReason": "not computed for --robot-plan",
+    "ComputeEigenvector": false,
+    "ComputeCriticalPath": false
+  },
+  "status": {
+    "PageRank": {
+      "state": "skipped"
+    },
+    "Betweenness": {
+      "state": "skipped",
+      "reason": "not computed for --robot-plan"
+    },
+    "Eigenvector": {
+      "state": "skipped"
+    },
+    "HITS": {
+      "state": "skipped",
+      "reason": "not computed for --robot-plan"
+    },
+    "Critical": {
+      "state": "skipped"
+    },
+    "Cycles": {
+      "state": "skipped",
+      "reason": "not computed for --robot-plan"
+    },
+    "KCore": {
+      "state": "computed",
+      "ms": 9239500
+    },
+    "Articulation": {
+      "state": "computed"
+    },
+    "Slack": {
+      "state": "computed",
+      "ms": 327209
+    }
+  },
+  "plan": {
+    "tracks": [
+      {
+        "track_id": "track-A",
+        "items": [
+          {
+            "id": "fpl-bd-001-gvy",
+            "title": "BD-001 · Workspace skeleton: Cargo workspace, rust-toolchain.toml = nightly-2026-08-31 (FD-RUST-00), empty franken-stack.lock (FMT-LOCK-1, schema 1), publish…",
+            "priority": 0,
+            "status": "open",
+            "unblocks": [
+              "fpl-bd-002-2v7",
+              "fpl-bd-004-1sv",
+              "fpl-bd-232-ze8",
+              "fpl-bd-265-a1zx"
+            ]
+          }
+        ],
+        "reason": "Single actionable item"
+      }
+    ],
+    "total_actionable": 1,
+    "total_blocked": 239,
+    "summary": {
+      "highest_impact": "fpl-bd-001-gvy",
+      "impact_reason": "Unblocks multiple tasks",
+      "unblocks_count": 4
+    }
+  },
+  "usage_hints": [
+    "jq '.plan.tracks | length' - Number of parallel execution tracks",
+    "jq '.plan.tracks[0].items | map(.id)' - First track item IDs",
+    "jq '.plan.tracks[].items[] | select(.unblocks | length \u003e 0)' - Items that unblock others",
+    "jq '.plan.summary' - High-level execution summary",
+    "jq '[.plan.tracks[].items[]] | length' - Total items across all tracks"
+  ]
+}

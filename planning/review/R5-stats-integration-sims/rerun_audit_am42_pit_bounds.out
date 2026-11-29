@@ -1,0 +1,33 @@
+== 1. High-precision independent check of c0
+   35-digit Decimal trapezoid (h=0.005, L=11): -0.074848061759276625353457944041345440
+   35-digit Decimal trapezoid (h=0.0025,L=12): -0.074848061759276625353457943659119922
+   Refinement diff: 3.82e-28
+   Float64 GL(300x32): -0.07484806175927661
+   Float64 GH(150):    -0.07484806174992557
+   Exact rounded to 17 decimals: -0.074848061759276625
+
+== 2. Exact 30-digit support & stake bounds
+   psi_min = -0.38726909550073313314886
+   psi_sup = 1.074848061759276625353457
+   lam_lo  = -0.93036405383960247089332
+   lam_hi  = 2.582183839655511358588892
+
+== 3. DEFECT A: AM-42 printed upper stake bound 2.582184 violates 1 + lam*psi >= 0!
+   AM-42 lower stake -0.930364 at |z|->inf: 1 + lam*psi_sup = +5.786939e-8 (> 0, rounded inward)
+   AM-42 upper stake +2.582184 at z = 0:    1 + lam*psi_min = -6.209647e-8 (< 0!! NEGATIVE FACTOR!!)
+
+== 4. DEFECT B: Stakes derived from AM-42 printed support [-0.387269, 1.074848] BOTH fail!
+   Derived lam_lo = -1/1.074848   = -0.930364107297 -> factor at sup = -5.745861e-8 (< 0!!)
+   Derived lam_hi = -1/(-0.387269)= 2.5821844764233 -> factor at z=0 = -2.466005e-7 (< 0!!)
+
+== 5. PROPOSED FIX: Outward score enclosure [-0.387270, 1.074849] & inward stakes [-0.930364, 2.582183]
+   Inward stakes [-0.930364, 2.582183]: min factors = +5.786939e-8 (lower), +3.251726e-7 (upper) (BOTH > 0!)
+   Stakes derived from outward score enclosure [-0.387270, 1.074849]: [-0.93036324, 2.58217780] -> min factors +8.729047e-7, +2.335578e-6 (BOTH > 0!)
+
+== 6. Exact IEEE 754 binary64 tanh saturation threshold & u in {0, 1} check
+   Exact binary64 saturation: tanh((z^2-1)/2) == 1.0 first at |z| = 6.2434511455 (tail prob u = 2.140e-10)
+   At u=0 or u=1, psi_disp = 1 - c0 = 1.0748480617592766 IS attained -> closed range on [0,1]
+
+== 7. Randomized discrete-jump PIT (AM-25 interaction) zero-mean check
+   Bernoulli(0.3) randomized PIT (200k draws): E[psi_loc]=-4.2960e-04 (SE 9.31e-04), E[psi_disp]=-6.7557e-04 (SE 9.72e-04)
+AUDIT AM-42 COMPLETE: DEFECT CONFIRMED AND FIX VERIFIED

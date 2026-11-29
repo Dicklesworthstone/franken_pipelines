@@ -1,0 +1,48 @@
+{"bead": "BD-097", "br": "fpl-bd-097-en2", "updated_fields": ["description"], "body_file": "LEAD/BD-097.md", "edits": 4}
+{"bead": "BD-103", "br": "fpl-bd-103-x22", "updated_fields": ["description"], "body_file": "LEAD/BD-103.md", "edits": 4}
+{"bead": "BD-099", "br": "fpl-bd-099-fge", "updated_fields": ["description"], "body_file": "LEAD/BD-099.md", "edits": 2}
+{"bead": "BD-288", "br": "fpl-bd-288-5ao4", "updated_fields": ["description"], "body_file": "LEAD/BD-288.md", "edits": 1}
+{"bead": "BD-090", "br": "fpl-bd-090-iwe", "updated_fields": ["description"], "body_file": "LEAD/BD-090.md", "edits": 1}
+{"bead": "BD-091", "br": "fpl-bd-091-cig", "updated_fields": ["description"], "body_file": "LEAD/BD-091.md", "edits": 1}
+{"bead": "BD-098", "br": "fpl-bd-098-re3", "updated_fields": ["description"], "body_file": "LEAD/BD-098.md", "edits": 1}
+{"bead": "BD-104", "br": "fpl-bd-104-srz", "updated_fields": ["description"], "body_file": "LEAD/BD-104.md", "edits": 1}
+{"bead": "BD-140", "br": "fpl-bd-140-e7g", "updated_fields": ["description"], "body_file": "LEAD/BD-140.md", "edits": 1}
+{"bead": "BD-150", "br": "fpl-bd-150-ote", "updated_fields": ["description"], "body_file": "LEAD/BD-150.md", "edits": 1}
+{"bead": "BD-151", "br": "fpl-bd-151-r9gg", "updated_fields": ["description"], "body_file": "LEAD/BD-151.md", "edits": 1}
+{"bead": "BD-152", "br": "fpl-bd-152-bee", "updated_fields": ["description"], "body_file": "LEAD/BD-152.md", "edits": 1}
+{"bead": "BD-153", "br": "fpl-bd-153-rxk", "updated_fields": ["description"], "body_file": "LEAD/BD-153.md", "edits": 1}
+{"bead": "BD-154", "br": "fpl-bd-154-1d4", "updated_fields": ["description"], "body_file": "LEAD/BD-154.md", "edits": 1}
+{"bead": "BD-158", "br": "fpl-bd-158-mcb", "updated_fields": ["description"], "body_file": "LEAD/BD-158.md", "edits": 1}
+{"bead": "BD-328", "br": "fpl-bd-328-y3ck", "updated_fields": ["description"], "body_file": "LEAD/BD-328.md", "edits": 1}
+{"bead": "BD-192", "br": "fpl-bd-192-bafa", "updated_fields": ["description"], "body_file": "LEAD/BD-192.md", "edits": 1}
+{"bead": "BD-076", "br": "fpl-bd-076-ff8", "updated_fields": ["description"], "body_file": "LEAD/BD-076.md", "edits": 1}
+{"bead": "BD-035", "br": "fpl-bd-035-7qu", "updated_fields": ["description"], "body_file": "LEAD/BD-035.md", "edits": 1}
+{"bead": "BD-012", "br": "fpl-bd-012-odd", "updated_fields": ["description", "acceptance_criteria"], "body_file": "LEAD/BD-012.md", "edits": 4}
+{"bead": "BD-034", "br": "fpl-bd-034-iy7", "updated_fields": ["description", "notes"], "body_file": "LEAD/BD-034.md", "edits": 3}
+{"bead": "BD-009", "br": "fpl-bd-009-w8h", "updated_fields": ["description", "acceptance_criteria", "notes"], "body_file": "LEAD/BD-009.md", "edits": 12}
+{"bead": "BD-018", "br": "fpl-bd-018-5jv", "updated_fields": ["description", "acceptance_criteria", "notes"], "body_file": "LEAD/BD-018.md", "edits": 10}
+{"bead": "BD-036", "br": "fpl-bd-036-013", "updated_fields": ["description", "acceptance_criteria"], "body_file": "LEAD/BD-036.md", "edits": 4}
+{"bead": "BD-046", "br": "fpl-bd-046-k82", "updated_fields": ["description"], "body_file": "LEAD/BD-046.md", "edits": 1}
+{"bead": "BD-100", "br": "fpl-bd-100-gl9", "updated_fields": ["description"], "body_file": "LEAD/BD-100.md", "edits": 1}
+{"bead": "BD-102", "br": "fpl-bd-102-3rw", "updated_fields": ["description"], "body_file": "LEAD/BD-102.md", "edits": 1}
+{"bead": "BD-096", "br": "fpl-bd-096-bwn", "updated_fields": ["description"], "body_file": "LEAD/BD-096.md", "edits": 1}
+{"bead": "BD-326", "br": "fpl-bd-326-p3hr", "updated_fields": ["description"], "body_file": "LEAD/BD-326.md", "edits": 1}
+{"bead": "BD-193", "br": "fpl-bd-193-8giq", "updated_fields": ["description"], "body_file": "LEAD/BD-193.md", "edits": 1}
+{"edge": ["BD-103", "BD-288"], "br": ["fpl-bd-103-x22", "fpl-bd-288-5ao4"], "status": "added", "why": "B03 proposal 1: GATE-SEC-01 fuzzes every reader linked in the M0 profile; BD-288 registers three"}
+{"edge": ["BD-099", "BD-288"], "br": ["fpl-bd-099-fge", "fpl-bd-288-5ao4"], "status": "added", "why": "B03 proposal 2: GATE-DATA-02 traces every M0 fact; BD-288 rows are M0 facts with ProvenanceRecords"}
+{"edge": ["BD-076", "BD-035"], "br": ["fpl-bd-076-ff8", "fpl-bd-035-7qu"], "status": "added", "why": "B02 proposal 5: KA-RB-01 replays BD-035 AsUsedBy(order) selection; BD-060 does not reach BD-035"}
+{"edge": ["BD-090", "BD-097"], "br": ["fpl-bd-090-iwe", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-098", "BD-097"], "br": ["fpl-bd-098-re3", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-103", "BD-097"], "br": ["fpl-bd-103-x22", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-099", "BD-097"], "br": ["fpl-bd-099-fge", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-091", "BD-097"], "br": ["fpl-bd-091-cig", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-150", "BD-097"], "br": ["fpl-bd-150-ote", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-153", "BD-097"], "br": ["fpl-bd-153-rxk", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-154", "BD-097"], "br": ["fpl-bd-154-1d4", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-328", "BD-097"], "br": ["fpl-bd-328-y3ck", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-158", "BD-097"], "br": ["fpl-bd-158-mcb", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-192", "BD-097"], "br": ["fpl-bd-192-bafa", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-104", "BD-097"], "br": ["fpl-bd-104-srz", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-140", "BD-097"], "br": ["fpl-bd-140-e7g", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-152", "BD-097"], "br": ["fpl-bd-152-bee", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}
+{"edge": ["BD-151", "BD-097"], "br": ["fpl-bd-151-r9gg", "fpl-bd-097-en2"], "status": "added", "why": "B07 proposal 1: writes a gate record and had no path to BD-097"}

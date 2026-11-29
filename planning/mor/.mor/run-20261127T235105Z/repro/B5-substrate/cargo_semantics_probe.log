@@ -1,0 +1,12 @@
+=== CASE git_leaf
+exit=0
+    Updating git repository `file:///Volumes/SANDISK_SSD/tmp/claude-501/-Users-jemanuel-projects-franken-pipelines/5c9fdd00-2fd9-405c-b900-e7fcdbe94fbf/scratchpad/mor_audit/cargo_probe/sim`
+     Locking 1 package to highest compatible version
+packages: [('consumer_git_leaf', '0.1.0', 'path'), ('leaf', '0.0.1', 'git+file:///Volumes/SANDISK_SSD/tmp/clau')]
+=== CASE git_exec
+exit=101
+    Updating git repository `file:///Volumes/SANDISK_SSD/tmp/claude-501/-Users-jemanuel-projects-franken-pipelines/5c9fdd00-2fd9-405c-b900-e7fcdbe94fbf/scratchpad/mor_audit/cargo_probe/sim`
+error: no matching package named `rt` found
+location searched: Git repository file:///Volumes/SANDISK_SSD/tmp/claude-501/-Users-jemanuel-projects-franken-pipelines/5c9fdd00-2fd9-405c-b900-e7fcdbe94fbf/scratchpad/mor_audit/cargo_probe/sim?rev=51d39a4ef571113d8d839b12780ad82a81120261
+required by package `exec v0.0.1 (file:///Volumes/SANDISK_SSD/tmp/claude-501/-Users-jemanuel-projects-franken-pipelines/5c9fdd00-2fd9-405c-b900-e7fcdbe94fbf/scratchpad/mor_audit/cargo_probe/sim?rev=51d39a4ef571113d8d839b12780ad82a81120261#51d39a4e)`
+    ... which satisfies git dependency `exec` of package `consumer_git_exec v0.1.0 (/Volumes/SANDISK_SSD/tmp/claude-501/-Users-jemanuel-projects-franken-pipelines/5c9fdd00-2fd9-405c-b900-e7fcdbe94fbf/scratchpad/mor_audit/cargo_probe/consumer_git_exec)`

@@ -1,0 +1,19 @@
+== 1. Confirm P-18 policy dependence on fixed latent defect population
+   remove<0.00, op_mean=0.90: fail/1e6= 17160.0, acc_P/MOP med=0.876
+   remove<1.20, op_mean=0.90: fail/1e6=  2516.0, acc_P/MOP med=0.874
+   remove<0.00, op_mean=0.80: fail/1e6=  4998.0, acc_P/MOP med=0.789
+   remove<1.20, op_mean=0.80: fail/1e6=   786.0, acc_P/MOP med=0.784
+
+== 2. DEFECT A: 4 materially different GEN-01-compatible (latent x policy) models where A > B reverses!
+   M1 (high-corr latent, moderate-dig history)     GEN-01=True (exc=0.247, rep=0.138, imm=0.0031, med=0.835) | A gain vs B = +21.63%
+   M2 (med-corr latent, strict-corr history)       GEN-01=True (exc=0.247, rep=0.138, imm=0.0031, med=0.825) | A gain vs B = +13.74%
+   M3 (med-crack latent, strict-crack history)     GEN-01=True (exc=0.247, rep=0.138, imm=0.0031, med=0.825) | A gain vs B = -7.49%
+   M4 (high-crack latent, moderate-dig history)    GEN-01=True (exc=0.247, rep=0.138, imm=0.0031, med=0.835) | A gain vs B = -15.38%
+
+   Compatible models passing gain >= 10%: 2 of 4; REVERSING (A worse than B): 2 of 4
+   AM-49 literal ('at least two compatible'): publishes rank = True  <-- CHERRY-PICKING FAILURE!
+   Proposed fix  ('ALL preregistered compatible, >=2'): publishes rank = False (withheld; partition returned)
+
+== 3. Verify proposed fix PASSES for genuinely dominant policy A* (reduces both corrosion & crack hazard by 35%)
+   A* relative gain across M1..M4: ['+18.75%', '+18.75%', '+18.75%', '+18.75%'] -> fixed rule publishes = True
+AUDIT AM-49 COMPLETE: DEFECT CONFIRMED AND FIX VERIFIED

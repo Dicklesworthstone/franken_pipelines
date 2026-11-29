@@ -1,0 +1,14 @@
+P-09 CH4-N2 T_r pair term: ordered 0.125023625060; swapped with 1/beta 0.125023625060; swapped reusing beta 0.124690984211 (rel diff -2.661e-03)
+A-01 case 1: physical U = 0.0, title closure = 0.0, G = U - r_U R = -10.0 -> band rule rejects; physical balance passes
+A-01 case 2: physical U = 10.0 (beyond band 3.0), retention 10 -> G = 0.0: band rule accepts although the physical residual needs investigation
+A-02a at 7 MPa, 288.15 K: d rho/d p FD = 8.991858457e-06, formula = 8.991858457e-06, constant-Z coefficient = 7.885119771e-06 (off by -12.31%)
+A-02b closed-form flow = 234.1036448713422 kg/s
+A-02b n=   1: box flow 234.10364487134217, rel diff -1.1e-16, max box residual 4.7e-10 Pa
+A-02b n=   2: box flow 234.10364487134217, rel diff -1.1e-16, max box residual 5.8e-10 Pa
+A-02b n=  16: box flow 234.10364487134206, rel diff -5.6e-16, max box residual 7.6e-10 Pa
+A-02b n= 128: box flow 234.10364487134376, rel diff +6.7e-15, max box residual 8.2e-10 Pa
+A-02b inventory: continuum 3125855.63 kg, box(16) 3125796.45 kg, rel -1.89e-05
+P-23 constant 50/50: rank of 2 bias columns over 24 months = 1
+P-23 doubling the identical months: rank = 1
+P-23 one anchor on meter 1: rank = 2
+P-09/A-01/A-02/P-23 checks PASS

@@ -1,0 +1,12 @@
+{"plan": "BD-468", "br": "fpl-bd-468-ws4m", "serves": "BD-186", "why": "Provide the pre-arm factor-design artifact consumed by ensemble validation, calibration and admission."}
+{"plan": "BD-469", "br": "fpl-bd-469-kui3", "serves": "BD-203", "why": "Separate the pre-seed admission and null-pilot `record` from actual confirmation and ranking."}
+{"plan": "BD-470", "br": "fpl-bd-470-psa4", "serves": "BD-203", "why": "Verify a separate rank-only witness before any leaderboard admission or eligible private ranked release."}
+{"plan": "BD-471", "br": "fpl-bd-471-q73n", "serves": "BD-192", "why": "Supply the pinned four-case arithmetic oracle and separate replay witness for proposed reproducibility assurance."}
+{"plan": "BD-472", "br": "fpl-bd-472-jt88", "serves": "BD-201", "why": "Put the expected artifacts, prohibited transitions and budgets in reviewer custody before BD-201 sees held-out results."}
+{"plan": "BD-473", "br": "fpl-bd-473-dyya", "serves": "BD-194", "why": "Verify the named internal packet on a clean checkout and independently verify its unnamed public projection."}
+{"plan": "BD-474", "br": "fpl-bd-474-jiev", "serves": "BD-197", "why": "Provide the independent KA-FA-05 expected lines used in the FA-independent RegCo filing draft gate."}
+{"plan": "BD-475", "br": "fpl-bd-475-0wsd", "serves": "BD-185", "why": "Give RegCo's contract, customer response and credit events a concrete producer while keeping the decision surface shared."}
+{"plan": "BD-476", "br": "fpl-bd-476-kudb", "serves": "BD-188", "why": "Supply a candidate scheduler with exact cycle and settlement interfaces for the independent BD-350 oracle."}
+{"plan": "BD-477", "br": "fpl-bd-477-c0v8", "serves": "BD-191", "why": "Compute the eligible sealed continuation from actual arm state, then compare it with BD-351's independent expected result."}
+{"plan": "BD-478", "br": "fpl-bd-478-yn8m", "serves": "BD-200", "why": "Freeze a compliant public source panel and hand-derived expected comparisons for the M2 KA-LIQ-01 record."}
+{"plan": "BD-479", "br": "fpl-bd-479-ejoj", "serves": "BD-202", "why": "Give the independent complete-rule error audit a separate producer before any confirmation attempt."}

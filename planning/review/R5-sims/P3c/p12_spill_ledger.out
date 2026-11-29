@@ -1,0 +1,12 @@
+== 1. Stipulated small leak (review example)
+   shortcut Q_pump*(t_detect+t_shutdown) = 100 m3; outward-flow integral = 1 m3 before shutdown (+ post-isolation drain)
+== 2. One trajectory reconciled by the ledger
+   start 5000 + inflow 75.00 = retained 4993.94 + delivered 61.50 + released 19.56  (residual 4.0e-13)
+   shortcut Q_pump*(t_detect + t_shutdown) + V_drain = 100*0.75 + 4.81 = 79.81 m3 against the outward-flow integral 19.56 m3
+== 3. Two-sided supply: the single-upstream-pump shortcut underestimates
+   full-bore break fed 100 m3/h from upstream and 40 m3/h back from downstream for 0.5 h: 70 m3 versus shortcut 50 m3
+== 4. Detection latency changes the released volume through the trajectory
+   detection at 0.25 h -> released 15.6 m3
+   detection at 0.50 h -> released 19.6 m3
+   detection at 1.00 h -> released 27.6 m3
+   detection at 2.00 h -> released 43.6 m3

@@ -1,0 +1,306 @@
+{
+ "B01": {
+  "members_existing": 35,
+  "created": [],
+  "changed": 14,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0205,
+  "max_change": [
+   "BD-009",
+   0.0442
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [
+   "BD-027->BD-028"
+  ],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-001": 0.0338,
+   "BD-007": 0.0257,
+   "BD-009": 0.0442,
+   "BD-016": 0.0099,
+   "BD-018": 0.0241,
+   "BD-022": 0.0111,
+   "BD-024": 0.0174,
+   "BD-027": 0.013,
+   "BD-028": 0.0237,
+   "BD-029": 0.0149,
+   "BD-030": 0.0062,
+   "BD-264": 0.0254,
+   "BD-384": 0.0099,
+   "BD-385": 0.0305
+  }
+ },
+ "B02": {
+  "members_existing": 35,
+  "created": [],
+  "changed": 13,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.028,
+  "max_change": [
+   "BD-285",
+   0.0612
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [
+   "BD-046->BD-043",
+   "BD-053->BD-285"
+  ],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-032": 0.005,
+   "BD-038": 0.0227,
+   "BD-041": 0.0284,
+   "BD-042": 0.0234,
+   "BD-043": 0.0555,
+   "BD-044": 0.0074,
+   "BD-046": 0.0183,
+   "BD-048": 0.028,
+   "BD-053": 0.0239,
+   "BD-281": 0.0397,
+   "BD-282": 0.0377,
+   "BD-284": 0.0386,
+   "BD-285": 0.0612
+  }
+ },
+ "B03": {
+  "members_existing": 30,
+  "created": [],
+  "changed": 8,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0472,
+  "max_change": [
+   "BD-410",
+   0.1475
+  ],
+  "over_10pct": [
+   "BD-410"
+  ],
+  "field_changes": {},
+  "edges_added": [],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-059": 0.0408,
+   "BD-060": 0.0471,
+   "BD-063": 0.0553,
+   "BD-066": 0.0473,
+   "BD-071": 0.0145,
+   "BD-076": 0.0191,
+   "BD-078": 0.0643,
+   "BD-410": 0.1475
+  }
+ },
+ "B04": {
+  "members_existing": 39,
+  "created": [],
+  "changed": 14,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0249,
+  "max_change": [
+   "BD-302",
+   0.091
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-084": 0.0252,
+   "BD-088": 0.0084,
+   "BD-089": 0.0299,
+   "BD-090": 0.0037,
+   "BD-095": 0.0085,
+   "BD-096": 0.0662,
+   "BD-097": 0.0246,
+   "BD-098": 0.0069,
+   "BD-105": 0.0227,
+   "BD-236": 0.0505,
+   "BD-240": 0.0335,
+   "BD-300": 0.0318,
+   "BD-302": 0.091,
+   "BD-310": 0.0198
+  }
+ },
+ "B05": {
+  "members_existing": 39,
+  "created": [],
+  "changed": 13,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0214,
+  "max_change": [
+   "BD-131",
+   0.0562
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-111": 0.0238,
+   "BD-112": 0.012,
+   "BD-115": 0.0214,
+   "BD-117": 0.0076,
+   "BD-118": 0.0186,
+   "BD-119": 0.0399,
+   "BD-120": 0.0234,
+   "BD-123": 0.0079,
+   "BD-128": 0.009,
+   "BD-129": 0.0295,
+   "BD-130": 0.0242,
+   "BD-131": 0.0562,
+   "BD-315": 0.0158
+  }
+ },
+ "B06": {
+  "members_existing": 34,
+  "created": [
+   "BD-564"
+  ],
+  "changed": 5,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0229,
+  "max_change": [
+   "BD-444",
+   0.0578
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [
+   "BD-564->BD-042",
+   "BD-564->BD-045",
+   "BD-564->BD-048",
+   "BD-564->BD-124",
+   "BD-564->BD-138",
+   "BD-564->BD-139"
+  ],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-138": 0.0124,
+   "BD-139": 0.0178,
+   "BD-141": 0.0229,
+   "BD-148": 0.0253,
+   "BD-444": 0.0578
+  }
+ },
+ "B07": {
+  "members_existing": 32,
+  "created": [],
+  "changed": 9,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0466,
+  "max_change": [
+   "BD-457",
+   0.0778
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [
+   "BD-165->BD-097"
+  ],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-165": 0.0711,
+   "BD-170": 0.0159,
+   "BD-171": 0.014,
+   "BD-174": 0.0089,
+   "BD-176": 0.0298,
+   "BD-177": 0.0563,
+   "BD-182": 0.058,
+   "BD-183": 0.0466,
+   "BD-457": 0.0778
+  }
+ },
+ "B08": {
+  "members_existing": 47,
+  "created": [
+   "BD-588"
+  ],
+  "changed": 7,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0339,
+  "max_change": [
+   "BD-469",
+   0.0745
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [
+   "BD-203->BD-588",
+   "BD-470->BD-588",
+   "BD-588->BD-042",
+   "BD-588->BD-148",
+   "BD-588->BD-202",
+   "BD-588->BD-234",
+   "BD-588->BD-469"
+  ],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-185": 0.0297,
+   "BD-189": 0.0339,
+   "BD-193": 0.022,
+   "BD-199": 0.0332,
+   "BD-203": 0.0548,
+   "BD-469": 0.0745,
+   "BD-470": 0.073
+  }
+ },
+ "B09": {
+  "members_existing": 32,
+  "created": [],
+  "changed": 14,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0094,
+  "max_change": [
+   "BD-216",
+   0.0437
+  ],
+  "over_10pct": [],
+  "field_changes": {},
+  "edges_added": [],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-206": 0.0066,
+   "BD-216": 0.0437,
+   "BD-218": 0.0007,
+   "BD-219": 0.0342,
+   "BD-220": 0.0009,
+   "BD-221": 0.0008,
+   "BD-222": 0.0026,
+   "BD-223": 0.0141,
+   "BD-224": 0.0076,
+   "BD-225": 0.0281,
+   "BD-230": 0.0114,
+   "BD-242": 0.0007,
+   "BD-362": 0.0315,
+   "BD-363": 0.0111
+  }
+ },
+ "B10": {
+  "members_existing": 32,
+  "created": [],
+  "changed": 6,
+  "median_change_all": 0.0,
+  "median_change_of_changed": 0.0312,
+  "max_change": [
+   "BD-373",
+   0.1288
+  ],
+  "over_10pct": [
+   "BD-258",
+   "BD-373"
+  ],
+  "field_changes": {},
+  "edges_added": [],
+  "edges_removed": [],
+  "changed_beads": {
+   "BD-251": 0.0132,
+   "BD-258": 0.1006,
+   "BD-259": 0.0181,
+   "BD-262": 0.0393,
+   "BD-373": 0.1288,
+   "BD-380": 0.0232
+  }
+ }
+}

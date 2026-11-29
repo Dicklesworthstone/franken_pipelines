@@ -1,0 +1,1 @@
+{"beads_a": 358, "beads_b": 358, "new_beads": [], "removed_beads": [], "edges_added": 18, "edges_removed": 0, "changed_beads": 30, "changed_over_10pct": 0, "median_change": 0.0, "mean_change": 0.0012, "words_a": 997158, "words_b": 999135}

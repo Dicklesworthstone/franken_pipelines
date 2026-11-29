@@ -1,0 +1,58 @@
+# franken_pipelines .gitignore
+#
+# What the repo holds: the plan, its Part drafts and registries, the review records, the beads
+# (.beads/issues.jsonl), the planning tools and the reasoning-audit evidence. What it leaves out:
+# local agent state, large reproducible downloads, and local backups and snapshots.
+
+# --- beads -------------------------------------------------------------------
+# br's own .beads/.gitignore already excludes the SQLite database, WAL files, locks
+# and history; .beads/issues.jsonl is the committed export.
+.bv/
+
+# --- local agent and orchestration state ------------------------------------
+.ntm/
+.ee/
+**/.ee/
+.claude/settings.local.json
+.mor/**/STATE.lock
+
+# --- large public-data downloads (re-fetchable; the scripts that fetch them stay) ---
+planning/mor/.mor/run-*/repro/**/dl_*/
+planning/mor/.mor/run-*/repro/**/downloads/
+*.sqlite
+*.sqlite.zip
+*.parquet
+
+# --- local backups and snapshots --------------------------------------------
+# Assembly backups taken before each plan round (the drafts and the assembled plan are committed).
+planning/draft/.assembly*/
+# Per-round bead snapshots (about 7 MB each); .beads/issues.jsonl is the live graph.
+planning/beads/snapshots/
+*.bak
+*.pre-r[0-9]*
+*.pre-*
+*.orig
+*.rej
+
+# --- secrets (none are expected; this is a guard) ---------------------------
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+
+# --- OS, editor and tooling noise -------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+target/
+node_modules/
+*.log.tmp

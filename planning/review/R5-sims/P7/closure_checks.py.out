@@ -1,0 +1,5 @@
+closure BD-240 (GATE-RB-05): 68 beads; Ledger/shadow/FA/gym hits: none
+BD-090 in BD-107 closure: False; in BD-184 closure: True
+program-lane beads (WP-31): 17 (BD-244..BD-260); in a GATE-DLV closure: none
+program-lane dependencies on unknown beads: none
+all round-5 closure checks pass

@@ -1,0 +1,8 @@
+attempt1:
+[RCH] remote required; refusing local fallback (selection error: queue_timeout) — retryable
+
+[exited with code 0]
+attempt2:
+[RCH] remote required; refusing local fallback (selection error: queue_timeout) — retryable
+attempt3:
+[RCH] remote required; refusing local fallback (no admissible workers: insufficient_total_slots=5,hard_preflight=10,os_gate_excluded=1) — retryable

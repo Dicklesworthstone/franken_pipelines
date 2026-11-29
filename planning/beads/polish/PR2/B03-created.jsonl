@@ -1,0 +1,4 @@
+{"plan": "BD-408", "br": "fpl-bd-408-z5hw", "serves": "BD-063", "why": "PHMSA public M1 source capture and versioned Survey handoff"}
+{"plan": "BD-409", "br": "fpl-bd-409-oifk", "serves": "BD-079", "why": "Neutral M0 RateBasis kind and movement evidence handoff"}
+{"plan": "BD-410", "br": "fpl-bd-410-3j8d", "serves": "BD-063", "why": "[KA] Recorded eCFR byte, tariff span and named-notice verification on the M0 candidate"}
+{"plan": "BD-411", "br": "fpl-bd-411-spqw", "serves": "BD-058", "why": "[KA] Recorded CER energy-basis replay on the M0 candidate"}

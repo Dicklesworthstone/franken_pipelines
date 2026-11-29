@@ -1,0 +1,39 @@
+auditor-A4, batch B4-wedge-data, run 20261127T235105Z. Provenance for downloads and executions (all on 2026-11-27 local / 2026-11-28 UTC).
+
+Downloads (dl_cer/, dl_pudl/, dl_web/):
+- CER: curl https://www.cer-rec.gc.ca/open/energy/throughput-capacity/{foothills,alliance,westcoast}-throughput-and-capacity.csv
+  sha256 foothills 492a69b2c2729184c1a9958d27fc6df17754058956d8884d7daf8ce6a79e1dff
+         alliance  1655814fca7794a66d56c761433aa923e7836b2db506d7f267d9131c405768b1
+         westcoast 2955ca834257224dc23628335ba3055221428732f72707f2fd12bec1879977dc
+- PUDL: curl https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/nightly/ferc2_xbrl.sqlite.zip
+  (HTTP Last-Modified Fri, 27 Nov 2026 18:33:20 GMT; ETag fd2ffd21d4d59dc379569866b14aed8b; 37,495,296 bytes)
+  sha256 zip cb0e590c89e4fe6b9c18eb94a0775f7f115aeff62385886ec1ac839de41017a0; unzipped ferc2_xbrl.sqlite (216 MB)
+- GTN EBB: https://www.tcplus.com/GTN , /GTN/HistoricalOperationalCapacity , /GTN/OperationalCapacity , /GTN/LegalNotice ,
+  /GTN/IndexOfCustomers , /Scripts/View/HistoricalOperationalCapacity/ganesha.historicalOperationalCapacity.js
+  JSON: GET https://www.tcplus.com/GTN/HistoricalOperationalCapacity/Generate?filter.GasDay=MM/DD/YY&filter.ToGasDay=MM/DD/YY
+        &filter.LocationName=3498 (KINGSGATE)&filter.CycleType=1 (Timely)&filter.PageRow=25&page=1
+        dates: 01/01/06, 01/01/11, 01/01/13, 01/01/15 (empty); 01/01/16, 01/01/21, 11/01/23, 11/01/24, 01/15/25, 06/01/25, 11/01/25 (rows)
+        2 s pause between requests; 11 requests total.
+- TC eConnects: https://ebb.tceconnects.com/infopost/ ; TCeConnects.aspx?v=1.1&SID=67&info=Y&assetid=3029 ;
+  webmethods/Scenario_ListCapabilitiesTreeView.aspx?SID=67 (menu tree lists NBPL "HIstorical OAC" =
+  ReportViewer.aspx?/InfoPost/OperationallyAvailableCapacityByDateRange&pAssetNbr=3029);
+  that ReportViewer URL returned an F5 "requested URL was rejected" / 504 page (tce_nbpl_hoac.html).
+- FERC eCollection RSS: https://ecollection.ferc.gov/api/rssfeed (650 items; 413 Form 3Q)
+  GTN 2026 Q3 Form 3-Q XBRL: https://eCollection.ferc.gov/api/DownloadDocument/495447/1?filename=392448-C000516-Form_3Q_Gas-2026-Q3.xbrl
+- GTN XPress order: https://aglaw.psu.edu/wp-content/uploads/2023/10/20231023-FERC-Certificate-Gas-Transmission-Northwest-XPress-Project.pdf
+  (FERC accession 20231023-3042; 185 FERC 61,035); pdftotext -layout -> gtnxp_order_aglaw.txt
+- Federal Register API: documents 2022-01544, 2021-03120, 2021-27787, 2025-21901 (json + raw text)
+- FERC news release 2016-01-21 via Wayback id_ capture (20250421203315)
+- Web searches (not saved): GTN XPress in-service (OGJ 2025-04-01 via WebFetch), REX ALJ fuel tracker, GTN MAOP.
+
+Executions (scripts/, all run as python3 -I from the batch directory):
+- scripts/cer_summary.py dl_cer > scripts/cer_summary.out.json
+- scripts/pudl_checks.py dl_pudl/ferc2_xbrl.sqlite scripts/cer_summary.out.json > scripts/pudl_checks.out.txt
+- scripts/resubmission_diff.py dl_pudl/ferc2_xbrl.sqlite > scripts/resubmission_diff.out.txt
+- scripts/identity_probe.py dl_pudl/ferc2_xbrl.sqlite > scripts/identity_probe.out.txt
+- scripts/xbrl_3q_peek.py dl_web/gtn_3q_2026q3.xbrl > scripts/xbrl_3q_peek.out.txt
+- scripts/misc_checks.py dl_cer dl_web > scripts/misc_checks.out.txt
+- inline: python3 -I CER heating-value check > scripts/cer_hv_check.out.txt
+- inline: sqlite3 -readonly queries of compressor_stations_508_duration (2025, C000626/C000516/C000118),
+  transmission_system_peak_deliveries_single_day_peak_deliveries_518_duration, gas_account_natural_gas_520_duration,
+  monthly_quantity_revenue_data_by_rate_schedule_transportation_299_duration (GTN Q4 2025), transmission_lines_514_* columns.

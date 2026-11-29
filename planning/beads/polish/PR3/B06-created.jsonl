@@ -1,0 +1,1 @@
+{"plan": "BD-564", "br": "fpl-bd-564-95j7", "serves": "BD-139", "why": "BDF7-26 (L7-01): separate M1 WP-15 producer owning the shared fpline firm renewal-value run compute handler (CLI and scoped MCP), Q-CAP-01 registry binding, and GATE-VERBS-01 replay over BD-138/BD-139/BD-124 while preserving BD-141's scoped pilot and M1 firewalls."}

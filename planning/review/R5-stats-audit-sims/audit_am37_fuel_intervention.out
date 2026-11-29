@@ -1,0 +1,15 @@
+== 1. Stationary station: N0 persistence vs D-14 battery
+   100 stationary stations x 3 holdout years: max |rel err| = 0.7032%, pass rate (<=15%) = 1.0000
+
+== 2. Observational equivalence on passive s=0.5, opposite gradients on intervention
+   Passive s=0.5: |truth - swapped| = 0.00e+00 MMcf/d
+   Intervention s=0.5 -> 0.6111: true saving = +0.2000 MMcf/d, swapped model predicts = -0.6000 MMcf/d
+
+== 3. N2 post-treatment bias: dispatch alters unit run hours
+   True counterfactual saving = +450.0 MMcf; N2 post-treatment residual = +150.0 MMcf (absorbs 66.7% of true saving)
+
+== 4. Boundary-constrained 95% LR confidence set coverage (Chernoff boundary check)
+   95% LR set (chi2_1 = 3.8415, 100,000 reps):
+     At boundary d = -0.004: coverage = 0.9743 (Chernoff exact 0.5 + 0.5*0.95 = 0.9750 -> conservative)
+     At interior d =  0.000: coverage = 0.9494 (nominal 0.9500)
+AUDIT AM-37 COMPLETE: CORE MATH CONFIRMED (NITS DOCUMENTED IN REPORT)

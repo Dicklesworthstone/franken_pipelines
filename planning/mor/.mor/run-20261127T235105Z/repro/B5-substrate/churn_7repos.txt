@@ -1,0 +1,21 @@
+repo=/Users/jemanuel/projects/frankensqlite rev=HEAD paths=ALL total=11577
+   7d 11-21..11-27: 577 | 8d 11-20..11-27: 604 | 14d 11-14..11-27: 976 | since 10-28..11-27: 1455 | since 11-13..11-27: 1080 | 11-28: 0
+repo=/Users/jemanuel/projects/asupersync rev=HEAD paths=ALL total=25743
+   7d 11-21..11-27: 207 | 8d 11-20..11-27: 231 | 14d 11-14..11-27: 293 | since 10-28..11-27: 690 | since 11-13..11-27: 307 | 11-28: 0
+repo=/Users/jemanuel/projects/franken_accounting rev=HEAD paths=ALL total=3402
+   7d 11-21..11-27: 192 | 8d 11-20..11-27: 200 | 14d 11-14..11-27: 225 | since 10-28..11-27: 1137 | since 11-13..11-27: 229 | 11-28: 0
+repo=/Users/jemanuel/projects/frankensim rev=HEAD paths=ALL total=20961
+   7d 11-21..11-27: 168 | 8d 11-20..11-27: 180 | 14d 11-14..11-27: 309 | since 10-28..11-27: 10731 | since 11-13..11-27: 409 | 11-28: 0
+repo=/Users/jemanuel/projects/franken_networkx rev=HEAD paths=ALL total=9588
+   7d 11-21..11-27: 135 | 8d 11-20..11-27: 143 | 14d 11-14..11-27: 160 | since 10-28..11-27: 354 | since 11-13..11-27: 172 | 11-28: 0
+repo=/Users/jemanuel/projects/frankenscipy rev=HEAD paths=ALL total=10152
+   7d 11-21..11-27: 121 | 8d 11-20..11-27: 124 | 14d 11-14..11-27: 141 | since 10-28..11-27: 186 | since 11-13..11-27: 142 | 11-28: 0
+repo=/Users/jemanuel/projects/frankentui rev=HEAD paths=ALL total=4429
+   7d 11-21..11-27: 36 | 8d 11-20..11-27: 36 | 14d 11-14..11-27: 39 | since 10-28..11-27: 55 | since 11-13..11-27: 39 | 11-28: 0
+frankensqlite rolling-168h-before-2026-11-28T00:00Z:      594 | to-23:51Z-run-start:      594
+asupersync rolling-168h-before-2026-11-28T00:00Z:      216 | to-23:51Z-run-start:      216
+franken_accounting rolling-168h-before-2026-11-28T00:00Z:      193 | to-23:51Z-run-start:      192
+frankensim rolling-168h-before-2026-11-28T00:00Z:      170 | to-23:51Z-run-start:      170
+franken_networkx rolling-168h-before-2026-11-28T00:00Z:      138 | to-23:51Z-run-start:      138
+frankenscipy rolling-168h-before-2026-11-28T00:00Z:      124 | to-23:51Z-run-start:      124
+frankentui rolling-168h-before-2026-11-28T00:00Z:       36 | to-23:51Z-run-start:       36

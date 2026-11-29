@@ -1,0 +1,8 @@
+R2 = 2 R1 (nonconstant, equivalent)       : hackable policy pairs         0 of 4,498,500 unordered pairs; J2 range 1.9542
+R2 = 3 R1 + 5 (positive affine)           : hackable policy pairs         0 of 4,498,500 unordered pairs; J2 range 2.9312
+R2 = R1 + potential shaping               : hackable policy pairs         0 of 4,498,500 unordered pairs; J2 range 0.9771
+R2 = constant (trivial)                   : hackable policy pairs         0 of 4,498,500 unordered pairs; J2 range 0.0000
+R2 = R1 + small perturbation (proxy)      : hackable policy pairs    61,150 of 4,498,500 unordered pairs; J2 range 0.9584
+R2 = R1 with one (s, a) entry dropped     : hackable policy pairs   272,640 of 4,498,500 unordered pairs; J2 range 0.8759
+-> 'unhackable' fails for every non-equivalent nontrivial proxy here; it never fails for equivalent ones.
+   The correct statement is 'unhackable and nontrivial on an open policy set => equivalent', not '=> constant'.

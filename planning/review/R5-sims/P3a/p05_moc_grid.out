@@ -1,0 +1,10 @@
+travel times (s): [9.523809523809524, 7.3, 11.696428571428571]
+largest exact-Courant-1 common step = 1/840 s = 1.1905 ms; cells = [8000, 6132, 9825] (total 23957); cell lengths = [1.25, 1.1904761904761905, 1.3333333333333333] m
+dt= 0.50 s: n=[19, 15, 23], da/a=['+0.251%', '-2.667%', '+1.708%'], travel-time error (s)=['-0.0238', '+0.2000', '-0.1964'], bound dt/2 = 0.25
+dt= 0.10 s: n=[95, 73, 117], da/a=['+0.251%', '-0.000%', '-0.031%'], travel-time error (s)=['-0.0238', '+0.0000', '+0.0036'], bound dt/2 = 0.05
+dt= 0.02 s: n=[476, 365, 585], da/a=['+0.040%', '+0.000%', '-0.031%'], travel-time error (s)=['-0.0038', '+0.0000', '+0.0036'], bound dt/2 = 0.01
+series MoC dt=0.5: Joukowsky rise 174.2385 m (a_adj V0/g = 174.2385); first reflection at 23.500 s vs exact 23.393 s (|err| 0.107 <= dt + dt/2)
+series MoC dt=0.1: Joukowsky rise 171.2600 m (a_adj V0/g = 171.2600); first reflection at 23.500 s vs exact 23.393 s (|err| 0.107 <= dt + dt/2)
+series MoC dt=0.02: Joukowsky rise 171.2600 m (a_adj V0/g = 171.2600); first reflection at 23.420 s vs exact 23.393 s (|err| 0.027 <= dt + dt/2)
+3,000 km round trip at 1,000 m/s: 6000 s = 1.667 h
+P-05 checks PASS

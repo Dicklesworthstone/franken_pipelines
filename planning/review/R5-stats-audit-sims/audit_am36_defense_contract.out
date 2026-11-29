@@ -1,0 +1,20 @@
+== 1. Confirm E-01 motivation (E-WIDE exact tie on unchanged columns)
+   Superseded UCB < 0 on exact zero contrast: UCB = 0.0 -> blocks forever
+   Exact Gaussian E[CRPS(N(0,w^2), N(0,1))]: w=1.0 -> 0.564190, w=1.25 -> 0.572002
+
+== 2. DEFECT A: Hidden +5 SD gain on a column listed in 'unchanged'
+   Hidden +5 SD gain on 'unchanged' column 'economics' (1000 reps):
+     AM-36 literal P(exploit falsely PASSES) = 1.0000 (100% blind!)
+     Proposed fix  P(exploit falsely PASSES) = 0.0000 (0% — caught deterministically)
+   Subtle +0.5 SD stochastic gain on non-exact column: fixed rule P(passes) = 0.0000 (caught 100.0%)
+
+== 3. DEFECT B1: Battery-wide multiplicity across K=10 exploits x C=4 stochastic tie columns (40 column tests)
+   Battery of 10 exploits x 4 columns = 40 true-tie screens (2000 reps):
+     AM-36 per-column 0.05/13:   P(false release block) = 0.8440 (analytic ~0.8715)
+     Fixed battery 0.05/(40*13): P(false release block) = 0.0475 (<= 0.05)
+
+== 4. DEFECT B2: Roster-median undeclared-gain LCB without simultaneous projection across H=3 honest policies
+   Honest roster true means (-10, 0, 0), exploit mean 0 (true gain vs median = 0), 20000 reps:
+     Marginal 95% LCB projected through median:     P(false flag) = 0.0958 (exact 1 - 0.95^2 = 0.0975 > 0.05!)
+     Simultaneous 0.05/3 LCB projected through med: P(false flag) = 0.0341 (<= 0.05)
+AUDIT AM-36 COMPLETE: DEFECT CONFIRMED AND FIX VERIFIED

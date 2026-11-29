@@ -1,0 +1,12 @@
+{"bead": "BD-183", "br": "fpl-bd-183-66z8", "updated_fields": ["description"], "body_file": "LEAD/BD-183.md", "why": "GR3-01: name the new upstream BD-564 and what it provides"}
+{"bead": "BD-185", "br": "fpl-bd-185-ib1t", "updated_fields": ["description"], "body_file": "LEAD/BD-185.md", "why": "GR3-02 and GR3-05: name the new upstreams BD-564 and BD-140 and what they provide"}
+{"bead": "BD-216", "br": "fpl-bd-216-hdyq", "updated_fields": ["description"], "body_file": "LEAD/BD-216.md", "why": "GR3-03: name the new upstream BD-564 in §8 and what it provides"}
+{"bead": "BD-110", "br": "fpl-bd-110-wzs", "updated_fields": ["description"], "body_file": "LEAD/BD-110.md", "why": "GR3-04: correct the false transitive claim and name BD-025 and what it provides"}
+{"bead": "BD-096", "br": "fpl-bd-096-bwn", "updated_fields": ["description"], "body_file": "LEAD/BD-096.md", "why": "B01 handoff: cite the GATE-WORD-01 corpus and scoped denominators the plan assigns to BD-096 (§6.5 row)"}
+{"bead": "BD-564", "br": "fpl-bd-564-95j7", "updated_fields": ["description"], "body_file": "LEAD/BD-564.md", "why": "Downstream list names the new direct consumer BD-183"}
+{"bead": "BD-183", "br": "fpl-bd-183-66z8", "edge_add": "BD-564", "edge_add_br": "fpl-bd-564-95j7", "finding": "GR3-01", "provides": "registered M1 firm.renewal-value.run handler and examples for the GATE-VERBS-01 M1 transport stage"}
+{"bead": "BD-185", "br": "fpl-bd-185-ib1t", "edge_add": "BD-564", "edge_add_br": "fpl-bd-564-95j7", "finding": "GR3-02", "provides": "the same handler for the RegCo Q-MKT-02 M2 composition"}
+{"bead": "BD-216", "br": "fpl-bd-216-hdyq", "edge_add": "BD-564", "edge_add_br": "fpl-bd-564-95j7", "finding": "GR3-03", "provides": "the same handler for the M4 full-ladder renewal alternatives"}
+{"bead": "BD-110", "br": "fpl-bd-110-wzs", "edge_add": "BD-025", "edge_add_br": "fpl-bd-025-qce", "finding": "GR3-04", "provides": "fpline-projection fsqlite projector framework"}
+{"bead": "BD-185", "br": "fpl-bd-185-ib1t", "edge_add": "BD-140", "edge_add_br": "fpl-bd-140-e7g", "finding": "GR3-05", "provides": "GATE-CAP-02 property harness reused by the rights-conservation test"}
+{"bead": "BD-396", "br": "fpl-bd-396-25l9", "updated_fields": ["priority"], "priority_before": 1, "priority_after": 0, "why": "GR3-06: M0 lane-base bead at P1; import rule M0 -> P0 (beads_import.PRIO)"}

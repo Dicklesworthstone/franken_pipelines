@@ -1,0 +1,12 @@
+{"plan": "BD-348", "br": "fpl-bd-348-yxmb", "serves": "BD-185", "why": "Assign the RegCo-only regulatory milestone slice and its conduct replay a producer."}
+{"plan": "BD-349", "br": "fpl-bd-349-b01o", "serves": "BD-187", "why": "Give GATE-GYM-BOUND-01 an independent M2 producer and keep confirmation out of pre-admission testing."}
+{"plan": "BD-350", "br": "fpl-bd-350-ofym", "serves": "BD-188", "why": "Name the M2 KA-SCHED-03 producer and pair it with the separate signed settlement oracle record."}
+{"plan": "BD-351", "br": "fpl-bd-351-63xa", "serves": "BD-191", "why": "Turn the continuation oracle into a separately owned fixture before the candidate can select a demonstration case."}
+{"plan": "BD-352", "br": "fpl-bd-352-28i2", "serves": "BD-193", "why": "Add the otherwise unassigned KA-MKT-01 producer and independently replay the eligibility denominator."}
+{"plan": "BD-353", "br": "fpl-bd-353-1i9z", "serves": "BD-199", "why": "Assign the M2 GATE-GIRTH-REPRO-01 oracle to a separate producer."}
+{"plan": "BD-354", "br": "fpl-bd-354-1i1t", "serves": "BD-197", "why": "Give GATE-WORK-01’s filing-stage record an explicit producer outside the renderer’s acceptance logic."}
+{"plan": "BD-355", "br": "fpl-bd-355-svhu", "serves": "BD-201", "why": "Assign GATE-AGENDA-01 its own §55.5 producer for returned actions and authority-safe recovery."}
+{"plan": "BD-356", "br": "fpl-bd-356-kch0", "serves": "BD-201", "why": "Materialize the explicit GATE-WF-01 class-pass producer and its domain dependency matrix."}
+{"plan": "BD-357", "br": "fpl-bd-357-3dm6", "serves": "BD-201", "why": "Assign GATE-CEO-PLAY-01’s record-stage producer independently of the public-workbench acceptance tally."}
+{"plan": "BD-358", "br": "fpl-bd-358-rfr3", "serves": "BD-201", "why": "Name the M2 domain producer of the due applied cycle and settlement outputs independently of card replay."}
+{"plan": "BD-359", "br": "fpl-bd-359-amu7", "serves": "BD-201", "why": "Give each due accounting result and the post-close adjustment its own receipt producer."}

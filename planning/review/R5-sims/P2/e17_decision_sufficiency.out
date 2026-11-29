@@ -1,0 +1,11 @@
+Value table ($k):
+   a0 do nothing                           0.0   -300.0      0.0
+   a1 verify, then targeted survey       500.0   -150.0   -190.0
+   a2 untargeted survey                 -150.0   -250.0   -150.0
+W1 = {bias, leak}: certified 'a1 verify, then targeted survey', lower bound on advantage = 100.0 over every alternative and world
+   identifying bias vs leak: entropy reduction 1.000 bit at 50/50, EVPI = 0.0 (no decision value)
+W2 = W1 + timing: no certificate; optimal-action set = ['a0 do nothing', 'a1 verify, then targeted survey']
+   separating partition: timing versus {bias, leak}
+   uniform prior: max_a E V = 53.33, EVPI = 63.33, EVSI(timing test) = 63.33, EVSI(bias test) = 13.33
+W1 with 'no survey crew': certificate becomes none; set ['a0 do nothing', 'a1 verify, then targeted survey']
+OK

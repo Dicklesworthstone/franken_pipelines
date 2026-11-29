@@ -1,0 +1,33 @@
+ROOT crates/fs-matdb-store: 40 nodes
+  nodes: fs-ad, fs-alloc, fs-blake3, fs-casebook, fs-evidence, fs-exec, fs-feec, fs-fft, fs-ga, fs-geom, fs-iface, fs-ivl, fs-la, fs-matdb, fs-matdb-store, fs-material, fs-math, fs-mesh, fs-modal, fs-obs, fs-phs, fs-ports, fs-qty, fs-query, fs-rand, fs-rep-frep, fs-rep-mesh, fs-rep-sdf, fs-simd, fs-soa, fs-soa-derive, fs-solver, fs-sparse, fs-spectral, fs-substrate, fs-thermal, fs-thermochem, fs-tilelang, fs-tilelang-macros, fs-time
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-fft', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-matdb-store', 'fsqlite', 'path-outside-repo', '../../../frankensqlite/crates/fsqlite')]
+ROOT crates/fs-la: 11 nodes
+  nodes: fs-alloc, fs-blake3, fs-exec, fs-la, fs-math, fs-obs, fs-rand, fs-simd, fs-soa, fs-soa-derive, fs-substrate
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-gas: 35 nodes
+  nodes: fs-ad, fs-alloc, fs-blake3, fs-evidence, fs-exec, fs-feec, fs-fft, fs-ga, fs-gas, fs-geom, fs-ivl, fs-la, fs-matdb, fs-math, fs-mesh, fs-modal, fs-obs, fs-phs, fs-qty, fs-query, fs-rand, fs-rep-frep, fs-rep-mesh, fs-rep-sdf, fs-simd, fs-soa, fs-soa-derive, fs-solver, fs-sparse, fs-spectral, fs-substrate, fs-thermochem, fs-tilelang, fs-tilelang-macros, fs-time
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-fft', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-airflow: 69 nodes
+  nodes: fs-ad, fs-adjoint, fs-aeroac, fs-airflow, fs-alloc, fs-bem, fs-blake3, fs-casebook, fs-cheb, fs-conduction, fs-contact, fs-convection, fs-couple, fs-cutfem, fs-dcontact, fs-duct, fs-em, fs-evidence, fs-exec, fs-feec, fs-fft, fs-fmm, fs-ga, fs-geom, fs-iface, fs-ivl, fs-la, fs-ladder, fs-lbm, fs-matdb, fs-material, fs-math, fs-mbd, fs-mbd-material, fs-mesh, fs-modal, fs-motion, fs-nlmodal, fs-obs, fs-orbit, fs-phs, fs-plate, fs-plate-transient, fs-ports, fs-qty, fs-query, fs-rand, fs-regime, fs-rep-frep, fs-rep-mesh, fs-rep-nurbs, fs-rep-sdf, fs-scenario, fs-simd, fs-soa, fs-soa-derive, fs-solid, fs-solver, fs-sparse, fs-spectral, fs-substrate, fs-thermal, fs-thermochem, fs-tilelang, fs-tilelang-macros, fs-time, fs-tribo, fs-vfit, fs-vpm
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-fft', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-time: 32 nodes
+  nodes: fs-ad, fs-alloc, fs-blake3, fs-evidence, fs-exec, fs-feec, fs-fft, fs-ga, fs-geom, fs-ivl, fs-la, fs-math, fs-mesh, fs-modal, fs-obs, fs-phs, fs-qty, fs-query, fs-rand, fs-rep-frep, fs-rep-mesh, fs-rep-sdf, fs-simd, fs-soa, fs-soa-derive, fs-solver, fs-sparse, fs-spectral, fs-substrate, fs-tilelang, fs-tilelang-macros, fs-time
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-fft', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-material: 39 nodes
+  nodes: fs-ad, fs-alloc, fs-blake3, fs-casebook, fs-evidence, fs-exec, fs-feec, fs-fft, fs-ga, fs-geom, fs-iface, fs-ivl, fs-la, fs-matdb, fs-material, fs-math, fs-mesh, fs-modal, fs-obs, fs-phs, fs-ports, fs-qty, fs-query, fs-rand, fs-rep-frep, fs-rep-mesh, fs-rep-sdf, fs-simd, fs-soa, fs-soa-derive, fs-solver, fs-sparse, fs-spectral, fs-substrate, fs-thermal, fs-thermochem, fs-tilelang, fs-tilelang-macros, fs-time
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-fft', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-ports: 8 nodes
+  nodes: fs-alloc, fs-blake3, fs-exec, fs-iface, fs-obs, fs-ports, fs-qty, fs-substrate
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-system: 10 nodes
+  nodes: fs-alloc, fs-blake3, fs-exec, fs-iface, fs-math, fs-obs, fs-ports, fs-qty, fs-substrate, fs-system
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT crates/fs-cli: 106 nodes
+  nodes: fs-ad, fs-adjoint, fs-aeroac, fs-airflow, fs-alloc, fs-archive, fs-ascent, fs-assimilate, fs-bem, fs-blake3, fs-bo, fs-casebook, fs-cheb, fs-checker, fs-cli, fs-conduction, fs-contact, fs-convection, fs-couple, fs-crosswalk, fs-cutfem, fs-dcontact, fs-dfo, fs-duct, fs-dwr, fs-em, fs-eproc, fs-euler-disc-e2e, fs-evidence, fs-exec, fs-feec, fs-fft, fs-flux, fs-fmm, fs-ga, fs-gas, fs-geom, fs-govern, fs-iface, fs-img, fs-io, fs-ir, fs-ivl, fs-la, fs-ladder, fs-lbm, fs-ledger, fs-marquee, fs-matdb, fs-matdb-store, fs-material, fs-math, fs-mbd, fs-mbd-material, fs-mesh, fs-modal, fs-motion, fs-nlmodal, fs-obs, fs-opt, fs-orbit, fs-package, fs-phs, fs-plan, fs-plate, fs-plate-transient, fs-ports, fs-project, fs-qty, fs-query, fs-rand, fs-regime, fs-render, fs-rep-frep, fs-rep-mesh, fs-rep-nurbs, fs-rep-sdf, fs-report, fs-robust, fs-scenario, fs-session, fs-simd, fs-soa, fs-soa-derive, fs-solid, fs-solver, fs-sparse, fs-spectral, fs-substrate, fs-surrogate, fs-system, fs-thermal, fs-thermochem, fs-tilelang, fs-tilelang-macros, fs-time, fs-toleralloc, fs-topols, fs-tribo, fs-uq, fs-vfit, fs-viz, fs-voi, fs-vpm, fs-vvreg, fs-wedge
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-fft', 'asupersync', 'path-outside-repo', '../../../asupersync'), ('crates/fs-ledger', 'fsqlite', 'path-outside-repo', '../../../frankensqlite/crates/fsqlite'), ('crates/fs-ledger', 'fsqlite-ext-json', 'path-outside-repo', '../../../frankensqlite/crates/fsqlite-ext-json'), ('crates/fs-matdb-store', 'fsqlite', 'path-outside-repo', '../../../frankensqlite/crates/fsqlite')]
+ROOT crates/fs-exec: 5 nodes
+  nodes: fs-alloc, fs-blake3, fs-exec, fs-obs, fs-substrate
+  external: [('crates/fs-exec', 'asupersync', 'path-outside-repo', '../../../asupersync')]
+ROOT xtask: 12 nodes
+  nodes: fs-blake3, fs-evidence, fs-govern, fs-ivl, fs-matdb, fs-math, fs-obs, fs-qty, fs-tropical, fs-vvreg, fs-wedge, xtask
+  external: NONE

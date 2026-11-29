@@ -1,0 +1,11 @@
+persistence MAPE on the latest three years (D-14 screen: 1-day > 3% or 30-day > 10%)
+   full-history (lag 1):   1-day 4.72%, 30-day 17.94%
+   as-of, publication lag 50 d: next-day target 22.77% (target age 50 d), 30-day target 30.77% (target age 79 d)
+   as-of, publication lag 57 d: next-day target 24.47% (target age 57 d), 30-day target 32.65% (target age 86 d)
+   -> the same series gives a different headroom figure under the as-of operator; the screen is recomputed under
+      the operator the forecaster faces, and lead time (registration -> target day) is reported apart from
+      target age (last published day -> target day)
+   24-month window, lag  1, horizon  1: resolvable registered questions 728 of 730
+   24-month window, lag  1, horizon 30: resolvable registered questions 699 of 730
+   24-month window, lag 57, horizon  1: resolvable registered questions 672 of 730
+   24-month window, lag 57, horizon 30: resolvable registered questions 643 of 730

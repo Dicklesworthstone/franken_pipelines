@@ -1,0 +1,23 @@
+== 1. DEFECT A1: All-zero weights [0, 0, 0] pass AM-43 literal validation
+   AM-43 literal validate(w=[0,0,0]): ['ok']  <-- ACCEPTED!
+   Proposed fix  validate(w=[0,0,0]): ['non-positive weight (must be strictly positive)']
+   Weighted mean with w=[0,0,0] produces: nan (NaN!)
+
+== 2. DEFECT A2: Zero-weight tails [0, 1, 0] pass AM-43 and let E-WIDE tail exploit tie honest!
+   AM-43 literal validate(q_ewide, w=[0,1,0]): ['ok']  <-- ACCEPTED!
+   Proposed fix  validate(q_ewide, w=[0,1,0]): ['non-positive weight (must be strictly positive)']
+   Mean quantile score with w=[0,1,0]: honest=0.398134, E-WIDE([-1e12, 0, +1e12])=0.398134 (EXACT TIE!)
+   Mean quantile score with w=[1,1,1]: honest=0.201449, E-WIDE=3.333e+10 (defeated!)
+
+== 3. Edge case B: Non-strictness of Winkler interval score on discrete / flat-CDF law
+   Discrete law P(-2,0,+2)=(0.05,0.90,0.05), alpha=0.10, interval [+0.0, +0.0]: E[IS] = 4.000000
+   Discrete law P(-2,0,+2)=(0.05,0.90,0.05), alpha=0.10, interval [-1.0, +1.0]: E[IS] = 4.000000
+   Discrete law P(-2,0,+2)=(0.05,0.90,0.05), alpha=0.10, interval [-2.0, +2.0]: E[IS] = 4.000000
+   Discrete law P(-2,0,+2)=(0.05,0.90,0.05), alpha=0.10, interval [-2.0, +0.0]: E[IS] = 4.000000
+   -> ALL intervals [l, u] with l in [-2, 0], u in [0, 2] tie at E[IS]=4.0! Strict propriety requires unique quantiles.
+
+== 4. Edge case C: Heavy-tailed Student-t_2 numerical CRPS truncation error
+   Student-t_2 at y=0: exact CRPS = 0.303493; trapezoid on [-4, 4] = 0.301153 (error = -0.002339)
+   Student-t_2 at y=0: exact CRPS = 0.303493; trapezoid on [-8, 8] = 0.303177 (error = -0.000316)
+   Student-t_2 at y=0: exact CRPS = 0.303493; trapezoid on [-20, 20] = 0.303478 (error = -0.000015)
+AUDIT AM-43 COMPLETE: DEFECT CONFIRMED AND FIX VERIFIED

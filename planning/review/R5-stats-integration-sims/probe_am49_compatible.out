@@ -1,0 +1,2 @@
+Preregistered extreme points=[0.18, 0.18] pass; compatible interior min=-0.16; certificate lower bound=-0.16; withhold
+Covered grid with known Lipschitz bound: certified minimum=0.139; rank eligible if the independent holdout and other gates pass

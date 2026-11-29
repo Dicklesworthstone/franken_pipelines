@@ -1,0 +1,26 @@
+== inversion fixture: 30 effects, panel approves 15 and rejects 15; ensemble approves exactly the other 15
+   largest per-class approval-rate gap = 0 pp (superseded T6 passes: <= 20 pp)
+   paired disagreement = 100%; false approval (ensemble approves, panel rejects) = 15 of 15; false rejection = 15 of 15
+== calibrated ensemble (same approval probability as the panel, 10% symmetric paired discordance)
+   P(some class shows > 20 pp gap with 6 cases per class) = 0.240 (20,000 reps): the 20 pp rule also fails good approvers by chance
+== what 30 cases can certify: exact one-sided 95% upper bound on a discordance rate with 0 discordant pairs
+   n =   6: 0 of n discordant -> rate <= 39.3%
+   n =  10: 0 of n discordant -> rate <= 25.9%
+   n =  30: 0 of n discordant -> rate <= 9.5%
+   n =  59: 0 of n discordant -> rate <= 5.0%
+   n = 100: 0 of n discordant -> rate <= 3.0%
+   n = 300: 0 of n discordant -> rate <= 1.0%
+   1 of 6 discordant -> one-sided 95% upper bound 58.2%
+   1 of 30 discordant -> one-sided 95% upper bound 14.9%
+   3 of 30 discordant -> one-sided 95% upper bound 23.9%
+   5 of 100 discordant -> one-sided 95% upper bound 10.2%
+== genuine panel disagreement: 3-member panel, member split recorded, not majority-collapsed
+   votes [1, 1, 1] -> label approve
+   votes [1, 1, 0] -> label ambiguous
+   votes [1, 0, 0] -> label ambiguous
+   votes [0, 0, 0] -> label reject
+   votes [1, 0, 1] -> label ambiguous
+   votes [0, 1, 0] -> label ambiguous
+   ambiguous items are scored on RFI or escalation, not counted as approver error either way
+== burden is a separate target: two ensembles, same decisions, different review cost
+   identical paired decisions; median reviewer minutes 14.3 vs 27.3; RFI count 2 vs 9 -> parity on decisions, a burden finding reported separately

@@ -1,0 +1,26 @@
+QuantityOfNaturalGasReceivedByUtility 2026-01-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 771977084
+QuantityOfNaturalGasReceivedByUtility 2026-07-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 276937820
+QuantityOfNaturalGasDeliveredByUtility 2026-01-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 771473480
+QuantityOfNaturalGasDeliveredByUtility 2026-07-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 276494567
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-01-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 503604
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-07-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 443253
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-07-01 2026-07-31 [('ferc:AppliedRateTypeAxis', 'ferc:NegotiatedRateMember')] 41544
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-07-01 2026-07-31 [('ferc:AppliedRateTypeAxis', 'ferc:RecourseRateMember')] 154363
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-07-01 2026-07-31 [] 195907
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-08-01 2026-08-31 [('ferc:AppliedRateTypeAxis', 'ferc:NegotiatedRateMember')] 6069
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-08-01 2026-08-31 [('ferc:AppliedRateTypeAxis', 'ferc:RecourseRateMember')] 22862
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-08-01 2026-08-31 [] 28931
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-09-01 2026-09-30 [('ferc:AppliedRateTypeAxis', 'ferc:NegotiatedRateMember')] 47129
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-09-01 2026-09-30 [('ferc:AppliedRateTypeAxis', 'ferc:RecourseRateMember')] 171286
+GasAccountGasLossesAndGasUnaccountedForGasAccount 2026-09-01 2026-09-30 [] 218415
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-01-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 12390247
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-07-01 2026-09-30 [('ferc:SystemNameAxis', '\n          ')] 4261462
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-07-01 2026-07-31 [('ferc:AppliedRateTypeAxis', 'ferc:NegotiatedRateMember')] 320937
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-07-01 2026-07-31 [('ferc:AppliedRateTypeAxis', 'ferc:RecourseRateMember')] 1192474
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-07-01 2026-07-31 [] 1513411
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-08-01 2026-08-31 [('ferc:AppliedRateTypeAxis', 'ferc:NegotiatedRateMember')] 269660
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-08-01 2026-08-31 [('ferc:AppliedRateTypeAxis', 'ferc:RecourseRateMember')] 1015863
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-08-01 2026-08-31 [] 1285523
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-09-01 2026-09-30 [('ferc:AppliedRateTypeAxis', 'ferc:NegotiatedRateMember')] 315578
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-09-01 2026-09-30 [('ferc:AppliedRateTypeAxis', 'ferc:RecourseRateMember')] 1146950
+QuantityOfNaturalGasDeliveredByUtilityGasUsedForCompressorStationFuel 2026-09-01 2026-09-30 [] 1462528

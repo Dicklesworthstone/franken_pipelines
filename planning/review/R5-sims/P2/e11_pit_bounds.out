@@ -1,0 +1,38 @@
+A. c0
+   Gauss-Legendre  60 panels x 20 nodes on [0,12]: -0.07484806175927659
+   Gauss-Legendre 120 panels x 20 nodes on [0,12]: -0.07484806175927666
+   Gauss-Legendre 240 panels x 30 nodes on [0,12]: -0.07484806175927664
+   Simpson [-12,12], h=6e-5: -0.07484806175865900
+   c0 = -0.07484806175927664; Gauss-Legendre refinement spread = 4.2e-17; Simpson cross-check differs by 6.2e-13
+   review value -0.07484806175927668
+B. psi_disp support
+   min (z = 0)            = -0.3872690955007331
+   sup (|z| -> inf)       = 1.0748480617592766  (not attained; binary64 tanh saturates beyond |z| ~ 6.26)
+   support = [-0.387269, 1.074848)
+   psi_loc support = (-1, 1); limits -1 and +1 as z -> -inf, +inf
+C. stake interval for 1 + lambda*psi_disp >= 0
+   lambda in [-0.9303640538396025, 2.5821838396555119]  (closed at both ends)
+   rounded: [-0.930364, 2.582184]; location: [-1, 1]; common: [-0.930364, 1]
+D. boundary factors over z in [-12, 12] (2.4M points)
+   lambda = -0.930364: min factor on |z| <= 6 = 9.992e-16 (> 0); over |z| <= 12 = 0.000e+00
+      mathematically > 0 for every finite z, -> 0 as |z| -> inf; in binary64 it rounds to exactly 0 once tanh
+      saturates (|z| > ~6.26), so a stake at the closed endpoint zeroes the e-process: use an inward margin
+   lambda = 2.582184: min factor = 0.000e+00 (= 0 exactly at z = 0: the e-process would stop)
+   lambda = -0.930364984 (just outside): worst factor = -1.000e-06 (< 0)
+   lambda = 2.582186422 (just outside): worst factor = -1.000e-06 (< 0)
+   with an inward margin of 0.001: [-0.929364, 2.581184]; min factors 0.001075, 0.000387
+E. clip [-0.9, 0.9]
+   lambda = -0.9: min factor on true support = 0.032637
+   lambda = +0.9: min factor on true support = 0.651458
+   location lambda = -0.9: min factor on [-1, 1] (u = 0, 1 limits included) = 0.100000
+   location lambda = +0.9: min factor on [-1, 1] (u = 0, 1 limits included) = 0.100000
+   if [-0.93, 2.582] were the support: lambda = -0.9 gives 1 + (-0.9)(2.582) = -1.3238 (< 0);
+   the derived 'stake interval' would be [-0.3873, 1.0753], which excludes -0.9 (contradiction)
+F. null means
+   quadrature: E psi_loc = 0.0e+00, E psi_disp = 4.2e-18
+   Monte Carlo (4e6 draws): E psi_loc = -1.73e-04 (s.e. 2.1e-04), E psi_disp = +3.43e-04 (s.e. 2.2e-04)
+G. limits: u -> 0 gives z -> -inf, u -> 1 gives z -> +inf
+   psi_loc -> -1, +1; psi_disp -> 1 - c0 = 1.0748480617592766 at both ends
+   at lambda_disp in the clip, factor at the limit = 1 + 0.9*1.074848 = 1.967363, 1 - 0.9*1.074848 = 0.032637
+   at the closed endpoints the limit factors are 0.0e+00 (dispersion, lambda = -0.930364) and 0.0e+00 (location, lambda = 1 at psi_loc = -1): an inward margin is required
+OK

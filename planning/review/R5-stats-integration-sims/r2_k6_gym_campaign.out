@@ -1,0 +1,43 @@
+re-select n* = N-LP: positive auxiliary LCB(N-LP - S) in 11 cells; S above N-LP in any cell: False (max LCB(S - N-LP) -0.20)
+qualified (eta 0.05 mask): [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]; unqualified [11]; cell 11 half-width 0.6 vs limit 0.280; tightness holds in 0 cells; tau = 1.00
+cell LCB(LP-S) H_hi'  eta*H_hi' qual  dV_A' run1        G_A                 A vs N-LP r1/r2   A-B r1          A-B r2          A vs B r1/r2   B lcb' r1/r2
+  1     40    30.00   1.500   yes   [-18.20,  -6.00]  (-inf, -0.200]         N-LP / N-LP     [  2.5,  12.0]  [  4.1,  13.0]        A / A       -25.20 / -26.20
+  2     38    28.00   1.400   yes   [-18.20,  -7.00]  (-inf, -0.250]         N-LP / N-LP     [ -3.0,   9.0]  [ -2.0,  10.0]  neutral / neutral -22.20 / -23.20
+  3     45    35.00   1.750   yes   [-19.20,  -7.00]  (-inf, -0.200]         N-LP / N-LP     [  8.0,  19.0]  [  7.0,  18.0]        A / A       -33.20 / -32.20
+  4     42    33.00   1.650   yes   [-18.20,  -6.00]  (-inf, -0.182]         N-LP / N-LP     [  7.0,  18.0]  [  3.2,  14.0]        A / A       -31.20 / -32.20
+  5     50    40.00   2.000   yes   [-20.20,  -6.00]  (-inf, -0.150]         N-LP / N-LP     [ 13.0,  27.0]  [ 12.0,  26.0]        A / A       -40.20 / -46.10
+  6     48    40.00   2.000   yes   [-19.20,  -6.00]  (-inf, -0.150]         N-LP / N-LP     [ 13.0,  26.0]  [ 14.0,  27.0]        A / A       -39.20 / -44.30
+  7      2    58.00   2.900   yes   [  7.80,  18.00]  [0.134, 1.00]             A / A        [ -2.0,   9.0]  [ -1.5,   9.5]  neutral / neutral   1.80 /   2.30
+  8     36    28.00   1.400   yes   [-17.20,  -6.00]  (-inf, -0.214]         N-LP / N-LP     [ -5.5,   6.5]  [ -7.0,   5.0]  neutral / neutral -19.20 / -20.20
+  9     44    35.00   1.750   yes   [-19.20,  -7.00]  (-inf, -0.200]         N-LP / N-LP     [  6.0,  18.0]  [  5.0,  17.0]        A / A       -32.20 / -33.20
+ 10     41    33.00   1.650   yes   [-18.20,  -6.00]  (-inf, -0.182]         N-LP / N-LP     [  4.5,  16.0]  [  5.2,  16.0]        A / A       -29.20 / -29.20
+ 11     -1    56.00   2.800   no    -- (half-width 0.6 > 0.280)
+ 12     47    38.00   1.900   yes   [-19.20,  -6.00]  (-inf, -0.158]         N-LP / N-LP     [ -8.5,  -4.4]  [ -7.9,  -4.6]        B / B       -21.20 / -23.20
+A > N-LP (KILL-RLPIPE for A): forward 1 / 1; intersection 1 [7]; 9.1% of 11 qualified; 8.3% of all 12; reverse 10 -> fails
+   cells with a reverse vote (N-LP > A) in either run: [1, 2, 3, 4, 5, 6, 8, 9, 10, 12]
+B > N-LP (KILL-RLPIPE for B): forward 0 / 0; intersection 0 []; 0.0% of 11 qualified; 0.0% of all 12; reverse 8 -> fails
+   cells with a certified reverse against B: [1, 2, 3, 4, 5, 6, 9, 10]
+   B's largest lower bound against N-LP in a qualified cell: 2.30
+A > B: forward 7 / 7; intersection 7 [1, 3, 4, 5, 6, 9, 10]; 63.6% of 11 qualified; 58.3% of all 12; reverse 1 -> fails
+   A > B reverse (B > A) cells: [12]
+run 1: rank sums (N-LP, A, B, S) = (13, 22, 31, 44), m = 11, across-member W = 0.868
+run 2: rank sums (N-LP, A, B, S) = (13, 23, 30, 44), m = 11, across-member W = 0.841
+   one adjacent swap 0.90; two disjoint 0.80; two overlapping 0.70
+   release=WITHHELD while either statistics prerequisite is open; all values are diagnostic
+   reseed W in cell 8 = 0.900
+   A not second in run 1 cells [7, 12], run 2 cells [7, 8, 12]; N-LP not first in cells [7]
+superseded K.6 for comparison: n* = S, mask 10 cells (7 and 11 excluded), A passes both KILL-RLPIPE legs (10/10, 83.3%), B fails the all-cell leg (8, 66.7%), A > B 5 cells, W = 0.964 / 0.936
+
+== markdown rows for P9 K.6
+| 1 | 40 | 30.0 | 1.500 | yes | [−18.2, −6.0] | (−∞, −0.200] | [−19.2, −7.0] | −25.2 / −26.2 | [2.5, 12] | [4.1, 13] | N-LP / N-LP | A / A |
+| 2 | 38 | 28.0 | 1.400 | yes | [−18.2, −7.0] | (−∞, −0.250] | [−19.2, −8.0] | −22.2 / −23.2 | [−3, 9] | [−2, 10] | N-LP / N-LP | neutral / neutral |
+| 3 | 45 | 35.0 | 1.750 | yes | [−19.2, −7.0] | (−∞, −0.200] | [−18.2, −6.0] | −33.2 / −32.2 | [8, 19] | [7, 18] | N-LP / N-LP | A / A |
+| 4 | 42 | 33.0 | 1.650 | yes | [−18.2, −6.0] | (−∞, −0.182] | [−19.2, −7.0] | −31.2 / −32.2 | [7, 18] | [3.2, 14] | N-LP / N-LP | A / A |
+| 5 | 50 | 40.0 | 2.000 | yes | [−20.2, −6.0] | (−∞, −0.150] | [−19.2, −5.0] | −40.2 / −46.1 | [13, 27] | [12, 26] | N-LP / N-LP | A / A |
+| 6 | 48 | 40.0 | 2.000 | yes | [−19.2, −6.0] | (−∞, −0.150] | [−20.2, −7.0] | −39.2 / −44.3 | [13, 26] | [14, 27] | N-LP / N-LP | A / A |
+| 7 | 2 | 58.0 | 2.900 | yes | [7.8, 18.0] | [0.134, 1.00] | [6.8, 17.0] | 1.8 / 2.3 | [−2, 9] | [−1.5, 9.5] | A / A | neutral / neutral |
+| 8 | 36 | 28.0 | 1.400 | yes | [−17.2, −6.0] | (−∞, −0.214] | [−18.2, −7.0] | −19.2 / −20.2 | [−5.5, 6.5] | [−7, 5] | N-LP / N-LP | neutral / neutral |
+| 9 | 44 | 35.0 | 1.750 | yes | [−19.2, −7.0] | (−∞, −0.200] | [−20.2, −8.0] | −32.2 / −33.2 | [6, 18] | [5, 17] | N-LP / N-LP | A / A |
+| 10 | 41 | 33.0 | 1.650 | yes | [−18.2, −6.0] | (−∞, −0.182] | [−19.2, −7.0] | −29.2 / −29.2 | [4.5, 16] | [5.2, 16] | N-LP / N-LP | A / A |
+| 11 | −1 | 56.0 | 2.800 | no: auxiliary half-width 0.6 > 0.280 | [8.8, 20.0] | — | — | — | — | — | — | excluded |
+| 12 | 47 | 38.0 | 1.900 | yes | [−19.2, −6.0] | (−∞, −0.158] | [−20.2, −7.0] | −21.2 / −23.2 | [−8.5, −4.4] | [−7.9, −4.6] | N-LP / N-LP | B / B |

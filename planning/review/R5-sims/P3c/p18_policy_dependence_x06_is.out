@@ -1,0 +1,8 @@
+== P-18. One latent population, four policies
+   no removal, operate at 0.90 MOP            failures per 1e6 features  17191.0;  accident-pressure/MOP median 0.882
+   remove seen R < 1.25, operate at 0.90 MOP  failures per 1e6 features   1724.5;  accident-pressure/MOP median 0.880
+   no removal, operate at 0.80 MOP            failures per 1e6 features   5384.5;  accident-pressure/MOP median 0.796
+   remove seen R < 1.25, operate at 0.80 MOP  failures per 1e6 features    549.0;  accident-pressure/MOP median 0.795
+   (the latent population is identical in every row; the public summaries move with the policy)
+== X-06. Tail probability under importance sampling, with and without the likelihood ratio
+   exact P(S > 50) = 0.000046; plain MC (2e5) = 0.000015; IS with LR = 0.000045 (s.e. 2.92e-07); proposal frequency without LR = 0.1802

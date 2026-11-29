@@ -1,0 +1,11 @@
+== K.5 tariff evaluation (unchanged by AM-03)
+   X: 3 yr at $0.40, evaluated $0.40: PV/Dth-d 383.15; 200,000 Dth/d $76.63M
+   Y: 10 yr at $0.34, evaluated $0.34: PV/Dth-d 871.63; 200,000 Dth/d $174.33M
+   Z: 5 yr at $0.42, evaluated $0.40: PV/Dth-d 598.63; 200,000 Dth/d $119.73M
+   term-for-discount alternative: $119.73M + 0.6 x $64.02M = $119.73M + $38.41M = $158.14M vs $174.33M
+== gym scoring of X vs Y with U = 3, renewal law m = $0.40, q = 0.95 (X - Y, $M)
+   truncate    : +11.49
+   binding_only: -97.70
+   symmetric   : +29.24
+   pinned Monte Carlo symmetric: +29.25
+   (symmetric is the AM-03 rule; it equals the full-horizon reference in this law)

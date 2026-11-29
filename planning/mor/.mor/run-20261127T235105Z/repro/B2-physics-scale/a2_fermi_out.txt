@@ -1,0 +1,145 @@
+
+==============================================================================
+0. Scale inputs (km)
+==============================================================================
+S1 NBPL mainline 2272 km = 1412 mi
+S3 gas km range 346,009 - 480,954
+S3 liquids km range 181,564 - 363,128
+MAX_EULER_CELLS 1,048,576 -> min dx at S3 upper gas length = 0.459 km; at lower = 0.330 km
+
+==============================================================================
+1. Physical timescales, Northern Border-like section (C056)
+==============================================================================
+rho_std 0.678: mdot = 533 kg/s
+rho_std 0.735: mdot = 578 kg/s
+A = 0.833 m2; Re = 5.95e+07; Re=1e8 at mdot = 971 kg/s -> 4.03 Bcf/d
+Colebrook lambda at Re 6e+07, eps 1e-05: 0.0082
+Colebrook lambda at Re 6e+07, eps 4.6e-05: 0.0104
+rho   40: u 17.34 m/s, Mach 0.043; K_secant 2.00e+06, K_tangent 1.00e+06; tau L2/K_sec 2.20 h, L2/K_tan 4.41 h, mode L2/(pi2 K_tan) 0.45 h
+rho   60: u 11.56 m/s, Mach 0.029; K_secant 3.00e+06, K_tangent 1.50e+06; tau L2/K_sec 1.47 h, L2/K_tan 2.94 h, mode L2/(pi2 K_tan) 0.30 h
+rho   80: u  8.67 m/s, Mach 0.022; K_secant 4.00e+06, K_tangent 2.00e+06; tau L2/K_sec 1.10 h, L2/K_tan 2.20 h, mode L2/(pi2 K_tan) 0.22 h
+acoustic transit: whole line 1.58 h; 126-km section 315 s
+inventory at mean rho 40.0: 1.52 days of throughput
+inventory at mean rho 60.0: 2.27 days of throughput
+inventory at mean rho 80.0: 3.03 days of throughput
+explicit acoustic dt at dx 1 km, CFL 0.4: 0.97 s; 5 min/dt = 309, 15 min/dt = 926
+p 40 bar, Z 0.92: rho 31.6 kg/m3 (ideal-gas would give 29.1, understating by 8%)
+p 70 bar, Z 0.86: rho 59.1 kg/m3 (ideal-gas would give 50.8, understating by 14%)
+p 100 bar, Z 0.82: rho 88.6 kg/m3 (ideal-gas would give 72.6, understating by 18%)
+
+==============================================================================
+2. L-c explicit HLLC/MUSCL, SSP-RK2 (2 stages), CFL 0.4 (C055)
+==============================================================================
+S1 L=2272 dx= 1.0 km cells=  2272 -> 0.05us:178  0.1us:89  0.5us:18  1us:9  3us:3
+S1 L=2272 dx= 5.0 km cells=   454 -> 0.05us:4,440  0.1us:2,220  0.5us:444  1us:222  3us:74
+S1 L=2272 dx=15.0 km cells=   151 -> 0.05us:39,964  0.1us:19,982  0.5us:3,996  1us:1,998  3us:666
+S1 L=3200 dx= 1.0 km cells=  3200 -> 0.05us:126  0.1us:63  0.5us:13  1us:6  3us:2
+S1 L=3200 dx= 5.0 km cells=   640 -> 0.05us:3,153  0.1us:1,576  0.5us:315  1us:158  3us:53
+S1 L=3200 dx=15.0 km cells=   213 -> 0.05us:28,375  0.1us:14,187  0.5us:2,837  1us:1,419  3us:473
+L=2272: c_cell for 3650/h at dx 1 km = 2.43 ns; at dx 5 km = 60.8 ns; dx needed at 0.5 us = 14.3 km
+   2-h event window at dx 1 km, 0.5 us: 16.9 s wall
+L=3200: c_cell for 3650/h at dx 1 km = 1.73 ns; at dx 5 km = 43.2 ns; dx needed at 0.5 us = 17.0 km
+   2-h event window at dx 1 km, 0.5 us: 23.8 s wall
+L=40,000 km dx 1 km 0.5us: 1.009 sim days/h (cells 40,000)
+L=480,954 km dx 1 km 0.5us: 0.084 sim days/h (cells 480,954)
+
+==============================================================================
+3. L-b implicit method of lines (C057)
+==============================================================================
+geometric-mean lengths: S2 34,641 km, S3 gas 407,939 km
+-- operational dx5 dt15m 3var
+   S1 L2272   unknowns     1,363  N2/0.1us:137,544  N2/0.5us:27,509  N3/0.5us:18,339  N3/2us:4,585  N5/10us:550
+   S1 L3200   unknowns     1,920  N2/0.1us:97,656  N2/0.5us:19,531  N3/0.5us:13,021  N3/2us:3,255  N5/10us:391
+   S2 L40000  unknowns    24,000  N2/0.1us:7,812  N2/0.5us:1,563  N3/0.5us:1,042  N3/2us:260  N5/10us:31
+   S2 Lgm     unknowns    20,785  N2/0.1us:9,021  N2/0.5us:1,804  N3/0.5us:1,203  N3/2us:301  N5/10us:36
+   S3 L346k   unknowns   207,605  N2/0.1us:903  N2/0.5us:181  N3/0.5us:120  N3/2us:30  N5/10us:4
+   S3 Lgm     unknowns   244,764  N2/0.1us:766  N2/0.5us:153  N3/0.5us:102  N3/2us:26  N5/10us:3
+   S3 L481k   unknowns   288,572  N2/0.1us:650  N2/0.5us:130  N3/0.5us:87  N3/2us:22  N5/10us:3
+-- coarse dx10 dt1h 2var
+   S1 L2272   unknowns       454  N2/0.1us:1,650,528  N2/0.5us:330,106  N3/0.5us:220,070  N3/2us:55,018  N5/10us:6,602
+   S1 L3200   unknowns       640  N2/0.1us:1,171,875  N2/0.5us:234,375  N3/0.5us:156,250  N3/2us:39,062  N5/10us:4,688
+   S2 L40000  unknowns     8,000  N2/0.1us:93,750  N2/0.5us:18,750  N3/0.5us:12,500  N3/2us:3,125  N5/10us:375
+   S2 Lgm     unknowns     6,928  N2/0.1us:108,253  N2/0.5us:21,651  N3/0.5us:14,434  N3/2us:3,608  N5/10us:433
+   S3 L346k   unknowns    69,202  N2/0.1us:10,838  N2/0.5us:2,168  N3/0.5us:1,445  N3/2us:361  N5/10us:43
+   S3 Lgm     unknowns    81,588  N2/0.1us:9,193  N2/0.5us:1,839  N3/0.5us:1,226  N3/2us:306  N5/10us:37
+   S3 L481k   unknowns    96,191  N2/0.1us:7,797  N2/0.5us:1,559  N3/0.5us:1,040  N3/2us:260  N5/10us:31
+Implied N_newton*c_u from claimant's central rates (dx5, dt15m, 3 vars):
+   S1 L=2,272: N*c_u = 6.88 us
+   S1 L=3,200: N*c_u = 4.88 us
+   S2 L=40,000: N*c_u = 6.01 us
+   S3 L=400,000: N*c_u = 6.01 us
+
+==============================================================================
+3b. C007 arithmetic (P00: dx 1 km, 2 vars, dt 5 min, 3 Newton, 1e5-1e6 flop/iter, 1e9 flop/s)
+==============================================================================
+steps per year 105,120
+flop/iter 1e+05: 0.53 min/sim-year; 30 y 0.26 h; 10 y 5.3 min; implied c_u 22 ns/unknown-iter
+flop/iter 1e+06: 5.26 min/sim-year; 30 y 2.63 h; 10 y 52.6 min; implied c_u 220 ns/unknown-iter
+same grid with c_u 0.1 us: 2.4 min/sim-year; 10 y 0.40 h; 30 y 1.2 h
+same grid with c_u 0.5 us: 11.9 min/sim-year; 10 y 1.99 h; 30 y 6.0 h
+same grid with c_u 2 us: 47.8 min/sim-year; 10 y 7.96 h; 30 y 23.9 h
+daily quasi-steady campaign 30 y = 10,950 solves:
+   nodes 100, 5 it, 1 us: 5.47 s
+   nodes 1000, 10 it, 2 us: 219.00 s
+   nodes 1000, 30 it, 5 us: 1642.50 s
+
+==============================================================================
+4. L-a steady nodal, one solve per gas day (C058)
+==============================================================================
+S1: n60/N5/1us:12,000,000  n60/N10/2us:3,000,000  n60/N30/5us:400,000  n155/N5/1us:4,645,161  n155/N10/2us:1,161,290  n155/N30/5us:154,839  n400/N5/1us:1,800,000  n400/N10/2us:450,000  n400/N30/5us:60,000
+S2: n1,000/N5/1us:720,000  n1,000/N10/2us:180,000  n1,000/N30/5us:24,000  n3,162/N5/1us:227,704  n3,162/N10/2us:56,926  n3,162/N30/5us:7,590  n10,000/N5/1us:72,000  n10,000/N10/2us:18,000  n10,000/N30/5us:2,400
+S3: n20,000/N5/1us:36,000  n20,000/N10/2us:9,000  n20,000/N30/5us:1,200  n63,246/N5/1us:11,384  n63,246/N10/2us:2,846  n63,246/N30/5us:379  n200,000/N5/1us:3,600  n200,000/N10/2us:900  n200,000/N30/5us:120
+claimant central (10 it, 2 us, geometric-mean nodes): S1 1.16e+06  S2 5.69e+04  S3 2846 ; S3 hourly 119
+
+==============================================================================
+5. Gym throughput requirements (C059)
+==============================================================================
+one 10-y episode per 1-h run: 3650 /h (with leap days 3652); 20 y: 7300
+central campaign sim days 2,190,000; per run-hour over 24 runs 91,250; over 168 runs 13,036
+RL 1e7 hourly steps = 416,667 sim days
+campaign range (5-20 agents, 20-100 seeds, 2 arms, 5-20 y): 365,000 - 29,200,000 sim days
+
+==============================================================================
+5b. Memory (C059) and storage (C065)
+==============================================================================
+claimant L-b S3 slow corner: unknowns 960,000; Jacobian+LU+work ~ 0.56 GiB
+S3 481k km dx1 3var: unknowns 1,443,000; Jacobian+LU+work ~ 0.84 GiB
+L-c at MAX_EULER_CELLS: ~0.28 GiB for 12 state-sized arrays
+L-e S3 POD basis 240,000 x 100: 0.18 GiB; dense snapshot matrix 1e+04 snapshots: 17.9 GiB (training, excluded by claim)
+S3 checkpoint 7 MiB: snapshot 7.00 MiB; hourly 10 y 0.585 TiB (598.8 GiB); x600 episodes 350.9 TiB
+S3 gas dx5 3var: snapshot 1.83 MiB; hourly 10 y 0.153 TiB (156.6 GiB); x600 episodes 91.8 TiB
+S2 gas dx5 3var: snapshot 0.18 MiB; hourly 10 y 0.015 TiB (15.7 GiB); x600 episodes 9.2 TiB
+hourly log 2e4 points 10 y: 13.05 GiB/episode; x600: 7.65 TiB (8.41 TB)
+daily checkpoints at 7 MiB over 10 y: 25.0 GiB/episode
+
+==============================================================================
+6. Agent decision latency (C060)
+==============================================================================
+daily                decisions   3650: 1 s   1.01 h | 5 s   5.07 h | 20 s  20.28 h | 60 s  60.83 h
+5 NAESB cycles/day   decisions  18250: 1 s   5.07 h | 5 s  25.35 h | 20 s 101.39 h | 60 s 304.17 h
+weekly               decisions    520: 1 s   0.14 h | 5 s   0.72 h | 20 s   2.89 h | 60 s   8.67 h
+monthly              decisions    120: 1 s   0.03 h | 5 s   0.17 h | 20 s   0.67 h | 60 s   2.00 h
+S1 L-b physics, 10 y at 4,000/h: 0.91 h; at 10^3/h: 3.65 h; at 10^4/h: 0.36 h
+   daily @ 5s: agent-only ceiling 720 sim days/h
+   daily @ 60s: agent-only ceiling 60 sim days/h
+   monthly @ 5s: agent-only ceiling 21,900 sim days/h
+   monthly @ 60s: agent-only ceiling 1,825 sim days/h
+
+==============================================================================
+7. Surrogate escalation fractions at S3 (C063)
+==============================================================================
+S3 F2 central 1 core (26/h): 3650: full 0.71% sub1% 70.5% | camp24: full 0.02% sub1% 2.2% | camp168: full 0.19% sub1% 19.3%
+S3 F2 central 8 cores (~104/h): 3650: full 2.82% sub1% 282.2% | camp24: full 0.09% sub1% 8.6% | camp168: full 0.77% sub1% 77.0%
+S3 F2 with fast LA (c_u 0.2 us, 1 core): 3650: full 7.05% sub1% 705.4% | camp24: full 0.22% sub1% 21.6% | camp168: full 1.93% sub1% 192.5%
+
+==============================================================================
+8. Liquids MoC and batch tracking plausibility (C062)
+==============================================================================
+surge transit 1,000 km: 14.5 min; 150 km: 2.2 min
+MoC window L 1000 km dx 1000 m 2 h at 0.2 us/node-step: 2 s
+MoC window L 1000 km dx 500 m 2 h at 0.2 us/node-step: 7 s
+MoC window L 1000 km dx 500 m 2 h at 0.8 us/node-step: 26 s
+MoC window L 2000 km dx 100 m 6 h at 0.2 us/node-step: 994 s
+MoC window L 2000 km dx 100 m 6 h at 1.2 us/node-step: 5,962 s
+continuous MoC all S3 liquids L 270,000 dx 1000 m 0.2 us: 0.671 sim days/h
+continuous MoC all S3 liquids L 270,000 dx 500 m 0.8 us: 0.042 sim days/h

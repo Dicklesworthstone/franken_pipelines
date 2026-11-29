@@ -1,0 +1,23 @@
+== 1. E-13: Approver parity (P4 §37.1 T6)
+   0/6 -> 39.3038% (39.3%); 0/30 -> 9.5034% (9.5%); 0/59 -> 4.9508% (5.0%); 1/30 -> 14.8596% (14.9%)
+   Subtlety (a): 30 total cases at 80% approval -> only n_rej=6 -> 0/6 false-approval UCB = 39.3% (not 9.5%!)
+   Subtlety (b): 5 classes x 2 rates = 10 simultaneous bounds (Bonferroni 0.05/10): 0/59 -> 8.6%; reaching <=5% needs n >= 104 per conditional denominator!
+
+== 2. C-18 / C-19: Exact VOI rational arithmetic & nested-MC Jensen bias check
+   D.5 exact: EV0=13.400, EVSI=793/250=3.172, net=43/250=+0.172; C-19 EV_adv=-0.10
+   Nested-MC subtlety (true EVSI = 0, cost = 0, 20 bins x 25 inner draws): mean naive EVSI = +0.0864, P(naive |est| > 2*SE calls 'Positive') = 0.701!
+
+== 3. P-13: Detection power, imbalance covariance, equicorrelation, NPW localization
+   z_0.999=3.0902, z_0.99=2.3263, z_0.999+z_0.95=4.7351, z_0.99+z_0.95=3.9712
+   sigma_I OK (109.5/173.2/200.0); equicorr SD=0.3302; NPW sigma_x=830.1 ft, flow bias=+239.7 ft
+
+== 4. P-15: Clopper-Pearson lower bounds & clustered run effect
+   Clopper-Pearson bounds 25/25=0.8871, 24/25=0.8239, 23/25=0.7690, 1/1=0.0500: ALL EXACT
+
+== 5. P-16 & P-17: Dependent union & first-passage vs pointwise
+   P-16: exact 1 - E_Z[prod(1-p_i(Z))] = 0.09291 vs wrong 1 - prod(1-E p_i) = 0.11452
+   P-17: adaptive compensator = 0.5000 == exact failure prob 0.5000
+
+== 6. E-16: Skalse et al. (2022) reward equivalence / unhackability
+   Inversions vs R1: positive affine = 0, potential shaping = 0, perturbed proxy = 83,848
+AUDIT SUPPLEMENTARY R5 STATS COMPLETE: ALL CHECKS PASSED

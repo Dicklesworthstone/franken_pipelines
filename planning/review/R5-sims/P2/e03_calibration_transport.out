@@ -1,0 +1,12 @@
+A. exact affine psi -> kPa
+   max |PIT_Z - PIT_Y| = 9.9e-15; hits identical: True; coverage 0.7977
+   max |CRPS_Z / CRPS_Y - a| = 2.0e-13; round-trip max |dPIT| = 9.0e-15
+B. exact strictly increasing g = log
+   max |PIT_logZ - PIT_Y| = 3.5e-14
+   CRPS_log / CRPS_Y ranges over [1.00e-03, 1.26e-03]: no constant factor, recompute the score
+C. energy from a calibrated volume x an uncertain heating value treated as exact
+   nominal 80% interval coverage = 0.599; PIT share in the outer 10% tails = 0.401 (0.200 if calibrated)
+D. true corr +0.8: nominal 80% sum interval covers 0.657 (exact 0.661); each marginal covers 0.798
+D. true corr +0.0: nominal 80% sum interval covers 0.803 (exact 0.800); each marginal covers 0.802
+D. true corr -0.5: nominal 80% sum interval covers 0.930 (exact 0.930); each marginal covers 0.796
+OK

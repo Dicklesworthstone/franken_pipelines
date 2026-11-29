@@ -1,0 +1,17 @@
+== 1. Lag-1 vs constant-lag-57 as-of persistence MAPE & optimal-AR forecast error n_eff
+   lag= 1, h= 1 (target age= 1d): pers MAPE= 4.95%; signed-err n_eff/yr=365.0; sq-loss n_eff/yr=351.9
+   lag= 1, h=30 (target age=30d): pers MAPE=17.62%; signed-err n_eff/yr= 22.5; sq-loss n_eff/yr= 22.3
+   lag=57, h= 1 (target age=57d): pers MAPE=25.83%; signed-err n_eff/yr= 20.8; sq-loss n_eff/yr= 23.1
+   lag=57, h=30 (target age=86d): pers MAPE=33.92%; signed-err n_eff/yr= 20.7; sq-loss n_eff/yr= 23.1
+
+== 2. Analytic AR(1) phi=0.90 n_eff per 365 daily questions under 57-day lag:
+   Signed error n_eff/yr ~ 365 / 19.0  = 19.2 (< 35 GATE-RQ-01 floor!)
+   Squared loss n_eff/yr ~ 365 / 9.53  = 38.3 (marginal; drops below 35 for phi >= 0.91 or non-overlapping 57d blocks = 6.4/yr!)
+   At phi=0.93: squared-loss n_eff/yr  = 26.4 (< 35 -> AM-34 demotes RQ-CER to descriptive!)
+
+== 3. NIT 2: Quarterly batch publication (every 91 days, 57 days late) -> sawtooth target age
+   Quarterly batch release (57d after quarter end), lead=1d:
+     Target age range = [58 d, 148 d], mean = 103.0 d (vs constant 57 d in e15!)
+     As-of persistence MAPE under quarterly batch = 43.92%
+   In a 6-month (182d) T8 window: constant-57d lag resolves 125 days; quarterly batch resolves 91 days (1 quarterly batch at day 148!)
+AUDIT AM-45 COMPLETE: CONFIRMED-WITH-NITS

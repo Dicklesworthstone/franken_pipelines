@@ -1,0 +1,10 @@
+max |T_A - T_B| at datum 0 (K): 6.821210263296962e-13
+form A: max |T(z+1000 m) - T(z)| (K) = 8.527e-13
+form B: max |T(z+1000 m) - T(z)| (K) = 0.000e+00
+form X: max |T(z+1000 m) - T(z)| (K) = 2.075e-01
+form A per-step energy budget residual, max relative: 4.172421771457741e-17
+form B per-step budget residual incl. gravity source, max relative: 5.895874142153056e-17
+form X: one-step temperature error per 1% cell-inventory change at c = 1000 m: 0.0538 K
+max relative cell-inventory change during the run: 0.05943688667931968
+hydrostatic zero-flow: max |T - 288.15| (K): 0.0
+P-01 checks PASS

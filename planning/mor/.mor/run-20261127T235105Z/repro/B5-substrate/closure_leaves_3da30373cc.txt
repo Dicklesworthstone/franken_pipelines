@@ -1,0 +1,24 @@
+ROOT crates/fs-matdb: 7 nodes
+  nodes: fs-blake3, fs-evidence, fs-ivl, fs-matdb, fs-math, fs-obs, fs-qty
+  external: NONE
+ROOT crates/fs-thermochem: 8 nodes
+  nodes: fs-blake3, fs-evidence, fs-ivl, fs-matdb, fs-math, fs-obs, fs-qty, fs-thermochem
+  external: NONE
+ROOT crates/fs-evidence: 4 nodes
+  nodes: fs-blake3, fs-evidence, fs-obs, fs-qty
+  external: NONE
+ROOT crates/fs-voi: 6 nodes
+  nodes: fs-blake3, fs-evidence, fs-math, fs-obs, fs-qty, fs-voi
+  external: NONE
+ROOT crates/fs-robust: 5 nodes
+  nodes: fs-blake3, fs-evidence, fs-obs, fs-qty, fs-robust
+  external: NONE
+ROOT crates/fs-eproc: 2 nodes
+  nodes: fs-eproc, fs-math
+  external: NONE
+ROOT crates/fs-sparse: 1 nodes
+  nodes: fs-sparse
+  external: NONE
+ROOT crates/fs-surrogate: 1 nodes
+  nodes: fs-surrogate
+  external: NONE

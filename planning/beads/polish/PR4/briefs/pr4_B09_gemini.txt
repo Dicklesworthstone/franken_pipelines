@@ -1,0 +1,28 @@
+You are a bead-polishing worker for the franken_pipelines project. It is planning-only, at /Users/jemanuel/projects/franken_pipelines, and not a git repo. The plan is COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md, just reassembled after review round 8. The beads are in .beads/ (prefix fpl) and are changed only with the br CLI. This is round PR4, batch B09.
+
+First read /Users/jemanuel/projects/AGENTS.md. Its hard rules: never delete any file, no destructive commands, never run cargo, no git. Then read planning/beads/POLISH_BRIEF.md and follow it exactly with n=4; it contains the beads-workflow standard polish prompt, which is your core instruction.
+
+Your beads are listed in planning/beads/batches/B09.md, including the sections for beads created in PR1, PR2 and PR3. Act on:
+1. The '## B09' section of planning/review/R8-bead-actions.md, and the rulings in planning/review/R8_LEAD_DECISIONS.md (L8-01..L8-07; L8-07 makes the registry 272 codes). Those rulings keep L6-02..L6-06 and L7-01..L7-05: statistics frozen, owner-gated, additive M0-M2, firewalls intact, registry reuse.
+2. planning/beads/polish/PR3/B09-notes.md and planning/beads/polish/PR3/LEAD.md, where they leave work for PR4.
+3. Every failure from python3 planning/tools/beads_check.py <the BD ids of your batch>, run on your beads.
+4. Your own careful review of each bead against the plan and the section 0.8 binding files.
+
+Model families: Codex and Gemini workers did PR2 and PR3. The last pass on this batch was by a Codex worker. You are Gemini, a different family from the last pass, working alongside Claude workers in this cross-model round. Read critically for anything they share as a blind spot:
+- whether the bead is self-contained;
+- whether its acceptance criteria are testable;
+- whether its unit, property, golden, e2e and negative tests, and their structured JSONL logging, are concrete enough to implement mechanically;
+- whether it serves its users and agents.
+
+The beads are near steady state. Change only what is wrong, missing, unclear or improvable for users, and do not rewrite correct text. A 'marginal' or 'none' verdict is a valid, valued result. Never thin a bead or drop a feature, check, fixture or constraint.
+
+Your new plan ids are BD-720..BD-731. Write outputs to planning/beads/polish/PR4/: B09/<plan-id>.md (the body files you applied), B09-notes.md (in the POLISH_BRIEF notes format, including section 6 'plan defects' and section 7 verdict), and B09-created.jsonl.
+
+Rules:
+- Never run bare bv; use only --robot-*.
+- Use --lock-timeout 60000 on every br call, and pass long text through a Python subprocess argument list.
+- Touch only your batch's beads and beads you create; other workers are editing other batches in parallel.
+- Be careful with shell redirects: a bare > followed by a number creates a file.
+- Do not edit the plan.
+
+When done, reply in one line: DONE BEADS-POLISH-PR4-B09 <beads changed> <beads created> <edges added> <verdict>.

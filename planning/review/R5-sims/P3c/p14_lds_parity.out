@@ -1,0 +1,11 @@
+== 1. Q1 bins: point fraction, +/-10 pp band, and 99% Clopper-Pearson (family 95% over 5 bins)
+   <5 bbl       7/469 = 0.015;  +/-10 pp: [0.000, 0.115];  99% CP: [0.004, 0.036] (width 0.032)
+   5-50        22/227 = 0.097;  +/-10 pp: [0.000, 0.197];  99% CP: [0.053, 0.158] (width 0.105)
+   50-500      55/169 = 0.325;  +/-10 pp: [0.225, 0.425];  99% CP: [0.236, 0.425] (width 0.189)
+   500-5,000   71/120 = 0.592;  +/-10 pp: [0.492, 0.692];  99% CP: [0.470, 0.706] (width 0.236)
+   >=5,000     16/27  = 0.593;  +/-10 pp: [0.493, 0.693];  99% CP: [0.333, 0.819] (width 0.486)
+== 2. Toy joint sequence: fixed leak population, detector, response, release, reporting
+   baseline latency, report >= 0.12 bbl (5 gal)   intrinsic P(CPM alarms) 0.281 | pooled reported CPM share 0.265 | per bin n:CPM-share   11642:0.020  148303:0.219  205837:0.316   33746:0.234     472:0.305
+   latency halved, same threshold                 intrinsic P(CPM alarms) 0.281 | pooled reported CPM share 0.273 | per bin n:CPM-share   11739:0.028  155752:0.262  201223:0.311   30891:0.173     395:0.190
+   baseline latency, report >= 20 bbl             intrinsic P(CPM alarms) 0.281 | pooled reported CPM share 0.299 | per bin n:CPM-share       0:  -     84135:0.283  205837:0.316   33746:0.234     472:0.305
+   (latency changes bin membership and counts; the threshold changes the pooled share and the share in the bin it cuts; intrinsic sensitivity is the same in every row)

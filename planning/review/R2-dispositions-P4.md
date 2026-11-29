@@ -1,0 +1,77 @@
+# Round 2 dispositions: P4 (§29–§37, Hydrotest gym)
+
+Integrator: Claude subagent (P1 + P4). Bundle: `planning/review/R2_bundle_P4.md` (15 items: R2-cod2-05 to -16, -18,
+-19 and -23).
+
+Binding sources applied: the §0.8 order (R1_STATS AM-01 to AM-14, then B7 FINAL, then ADRs, then PLAN_SPINE §D) and
+R2_LEAD_DECISIONS. Under L2-04 I applied no item that changes a D-21 to D-26 or D-33 rule or AM-nn text as P4 states
+it; those items are marked LEAD-STATS. I applied the non-statistical gym fixes: episode lifecycle, crash and commit,
+observation leaks, debrief, custody, workflows and null-arm plumbing. Before each change I grepped P4, and P1 where
+the rule is shared, for every other statement of it. Each copy I changed is listed in its row.
+
+Sources I re-read myself: B7 FINAL D-12 M2, M3 and M6 (l. 87–91), D-14 BoundaryCoverage and station fuel
+(l. 103–105), D-20 (reveal after the release decision, F37), D-21's separate-columns rule (l. 184) and D-26's floor
+(l. 266); R1 AM-04 and AM-08; P2 §6.2 (a failed witness refuses, exit 6), §6.4 (automaton), GATE-CORE-04, and the
+roles table; P3a and P3b KA-RB-03 (Keystone Haskett vs Form 6); P3d §26.9 and GATE-DEC-03; P7 §51.10 and the gym gate
+rows; P8 §55.5 and BD-203. No new FACT was added. §37.5 holds no number any applied change touches, so it is unchanged
+and no simulation was rerun.
+
+| Item | Verdict | What changed (§, lines) | Reason |
+|---|---|---|---|
+| R2-cod2-05 | agree | §30.4 (l. 202–209):<br>- controllers come from a fixed roster for the episode's lane and enabled consequence channels, frozen in the `EpisodeSpec`;<br>- on RegCo's fitted lane, DC-O1 schedules against declared corridor capacity, DC-L1 applies the represented duties and dated obligations under D-03, and DC-L2 holds committed capital;<br>- DC-O2, DC-O3 and DC-O5 do not run there, and an effect needing a missing channel refuses with FPLINE-REF-607.<br>**Copies changed:** the §34.2 `N-SCRIPT` row (l. 998, roster wording; terminal-value successor "where that roster is feasible under the continuation contract", which restates §33.4's existing "frozen, feasible" requirement) and the §37.4 smoke-run bullet (l. 1440–1441). | The M2 smoke contract delegated O to DC-O1–O5, which need pressure, linepack and the control layer that the fitted lane lacks by design (§30.3). No statistical rule changes: the null stays a candidate under the same rules, and only its constituent controllers are made feasible. |
+| R2-cod2-06 | agree | §30.6 checkpoint row (l. 288): one durable cut holding time, state digest, queues, obligations, approver queue and log position; the gateway rebuilds from it. §30.7 steps 2–6 (l. 317–334):<br>- a deterministic envelope order with a witness recheck against the state the earlier envelopes left (§6.2);<br>- holds go to a durable queue; a release commits the token use with the dispatch intent (§6.4);<br>- due events are taken in frozen order;<br>- commit happens before observations are emitted, and a reissued step returns the committed result.<br>GATE-GYM-RESUME-01 (l. 434) adds three step-internal crash points and "zero lost or doubled effects". | The old order (observe, then log) let a crash split released effects from the log. This reuses §6.2 and §6.4 and teaches the normal recovery path. I kept GYM-E13 untouched (seed identity is R2-cod2-07's) and kept step 3's physics detail. |
+| R2-cod2-07 | LEAD-STATS | None. | Named in L2-04, it changes the D-20/D-21 seed and panel draw and edits §37.5's counted roots. Notes for the stats integrator:<br>- GYM-E7 ("Seeds are per episode", l. 305), §35.3 steps 3–5 and §35.4 `seed_commitment` are the copies to move together.<br>- R2-cod2-10's step 7 was written so it does not presuppose a window-level panel. |
+| R2-cod2-08 | LEAD-STATS | None. | It rewrites §36.3, §36.4 and §36.7, which apply D-26 as amended by AM-11 (fallback, common cutoff, scoring). That is a D-26/AM-11 rule as P4 states it. |
+| R2-cod2-09 | LEAD-STATS | None. | Named in L2-04: it replaces GYM-E4's "weight zero" with §33.6 withholding. The §30.2 Episode row (l. 161) and GYM-E4 (l. 302) stay as they were, for the stats pass. |
+| R2-cod2-10 | agree | §35.3 step 7 (l. 1160–1163) becomes "retire, then reveal": the release decision is recorded and every run sharing the release's ensemble is retired atomically; only then is replay material opened to authorized recipients; a closed episode in an open release keeps its seal. §35.8 replay bundle (l. 1240): the signed release manifest and retirement receipt bind every reconstruction input, as canonical bytes or content-addressed references. `gym verify` (l. 1241):<br>- a sealed cold check, cache off, before a rank is published;<br>- offline after retirement;<br>- it checks cross-arm and cross-run joins, the receipts and the recorded D-21 disposition;<br>- a missing input is FPLINE-REF-614;<br>- GATE-GYM-REPLAY-01 now includes a completed episode whose sibling is open.<br>§35.10 (l. 1261–1263): debriefs only for a retired release and an authorized caller.<br>**Copies changed:** §35.4 `revealed_seed` (l. 1179); ScoreRecord `member` and `seeds` (l. 959, 968); INV-GYM-11 (l. 1574); the §30.9 debrief row (l. 416) and verify row (l. 415); the §29.8 crate row (l. 143); GATE-DEBRIEF-02 (l. 1280); P1 §1.6 item 4 and GOAL-024. | Confirmation parameters live outside git (§35.3), so seeds plus digests could not reconstruct a run, and a per-episode reveal broke custody for sibling runs. This stays inside D-20's "reveal after the release decision" and changes no statistic. I replaced the item's "sealed panel" with "the release's confirmation ensemble" so it does not depend on R2-cod2-07. **Left unchanged:** §37.5's closing sentence (l. 1554), "After the release decision the seeds and nonces are revealed". It is still true in substance, and the brief says to leave §37.5 alone unless a number changes; it is flagged for the stats pass. |
+| R2-cod2-11 | somewhat | §37.4 header (l. 1430): "Gate records, each closed by its acceptance class (§51.10)". M2 row (l. 1433): "first ModelConditional orderings" became "the first ModelConditional decisions on `TRK-RATES-01` under the D-21 rank gate, recorded whether ranked, withheld or unranked (expected unranked; class `record`)". This matches P8 BD-203 and P7 §51.10. M6 row (l. 1436): a leaderboard is outside acceptance; KILL-RLPIPE and the D-21 scoring and cost gates apply only to a ranked comparison (D-12 M6). | It was a real defect: D-12 M2 promises no ordering, and D-12 M6 puts the leaderboard outside acceptance. I did not adopt two parts of the item:<br>- the M2 rewrite, which drops deliverables and turns "M ≥ 12" into "12 registered cells" (that is a statistics text change);<br>- "rank publication needs closure of OPEN-GYM-STAT-1", which would add a new statistical prerequisite that no binding text states.<br>The M3 row is in R2-cod2-13. |
+| R2-cod2-12 | agree | P4 side: the GATE-CEO-PLAY-01 bullets (l. 1447–1452). Every due card reaches its declared fixture disposition. At M2 the run includes the WF-04 → WF-02 handoff (NS-06). At M4 it replays one uninterrupted chain in which a refund or turnback cuts financing before a mandatory integrity action and an elective FID compete for capital (§25, §27.8), with the floor and its clock held, the cash and credit constraints binding, recovery uncertainty carried forward, and the books closed from the same receipts. | Isolated card fixtures cannot show that contract, capital and integrity choices compete for the same cash. There is no ranking requirement. At M4 the agent holds C, R and L, so the chain is in scope. |
+| R2-cod2-13 | agree | §29.3 Parity row (l. 61): `Parity{reference, observed_grain}`, and the sample sentence names point or system, quantity, cadence and holdout. GATE-GYM-PARITY-01 (l. 550):<br>- each series is qualified at its own grain and on frozen vintages;<br>- daily border energy is summed to the p.520 receipt periods (BoundaryCoverage, annual and quarterly);<br>- Keystone monthly Haskett against Form 6 is a KA-RB-03 volume reconciliation;<br>- SYS-GAS-2 fuel uses annual station data;<br>- a daily point claim needs its own daily holdout;<br>- each series reports its status, and only passing series earn `Parity` wording.<br>§37.4 M3 row (l. 1434): lanes reported at their grain, and SYS-GAS-2 may stay unfilled. | D-14 defines BoundaryCoverage as daily energy summed to the filed periods, not daily parity. D-12 M3 says "report their pass, fail, provisional or refused status", "named hydraulic … claims require separate, cadence-matched independent evidence" and "Keystone's monthly parity remains a volume-reconciliation result". I kept the Alliance, Viking and fallback text. |
+| R2-cod2-14 | agree | P4 side. §32.2 intro (l. 564): "Apart from the trusted world and deployment context the adapter binds (§6.4)". GATE-GYM-VERB-01 (l. 573–577) is the gym alias of GATE-CORE-04, with identical normalized arguments and result or refusal schemas once trusted fields are bound, and "only the minter, actuation and clock … change". §32.3 (l. 581–586) uses §6.4's automaton, including the Shadow counterfactual branch and `reconcile`. **Copies changed:** P1 §3 and GOAL-005 (R2-dispositions-P1). | "Byte-identical verb calls" was false, because the adapter binds world-specific keys (P2 l. 197–198), and "every effect is released" was false in Shadow. The text now matches GATE-CORE-04 verbatim (P2 l. 540; P7 already aliases it). It does not touch gym statistics, so the L2-04 caveat does not apply. |
+| R2-cod2-15 | agree | §32.7 (l. 698–708):<br>- the actor transcript carries only declared observations and released outcome fields;<br>- `check` and guards derive status, code, `also_failing[]`, fixes and `next_actions` from BeliefWorld;<br>- approver updates reach the actor only through a declared outcome observation;<br>- GATE-GYM-OBS-01 compares full normalized transcripts (briefs, agendas, refusals, resume records) across worlds with the same allowed view;<br>- the forbidden-token scan stays a smoke test, and AM-08's reference is cited.<br>**Copies changed:** INV-GYM-09 (l. 1572) and the CompanyBrief row's GATE-CBR-02 sentence (l. 425). | A refusal's code or repair list can leak a sealed quantity even when its reason cites only actor-visible facts. The AM-08 text is cited, not changed. |
+| R2-cod2-16 | somewhat | §35.10 (l. 1261–1276):<br>- Δ_k is in dollars;<br>- each deferred anomaly's contribution goes to the safety hazard integral in its own units, never added to V_T (§33.2);<br>- each Δ_k forks from the authorized pre-action view, with later decisions following a registered feasible fallback policy when the null choice removes their basis, never hindsight;<br>- full, sampled and unsupported interventions are shown, and the debrief is labelled model-conditional.<br>GATE-DEBRIEF-01 (l. 1277–1280): planted Δ_k on a single-event oracle and on a two-event fixture where an earlier right changes the later feasible action, with an exact reconciliation to the independently replayed paired delta. | Agree on feasibility and units. "Contribution to V_T" contradicted D-21's separate-columns rule (FINAL l. 184), and this brings the diagnostic into line without changing that rule. Somewhat because the item overstates the gate gap: GATE-DEC-03, which DEBRIEF-01 reuses, already recovers planted values (P3d l. 946). I changed the example to an expansion the null does not build, because P3d's null renews at expiring terms. |
+| R2-cod2-18 | LEAD-STATS | None. | Named in L2-04. It changes the correctly specified control, the factorial design and the GATE-GYM-ENS-01 pass rule (§31.2–§31.3, §31.8). |
+| R2-cod2-19 | LEAD-STATS | None. | GATE-RQ-01 restates D-26's resolution floor, and the item changes how that floor applies (candidate or descriptive classes, T8 entry). For the stats pass: §36.4 (l. 1317) says "per agent per year" and GATE-RQ-01 (l. 1373) "per participant-year". FINAL D-26 says a family "with fewer than 35 independent eligible resolutions per year", with no per-agent unit and with "eligible". |
+| R2-cod2-23 | agree | §30.8 CampaignManifest (l. 374): `lane`, `purpose`. The purpose is `evaluation`, or `training` only in an owner-enabled discovery campaign, binding the observation and signal contract and the learner lineage. StepResult `training_signal` (l. 398): present only for purpose `training`. §37.2 (l. 1391–1396): signal and critic records go only to that purpose; the learner updates only its own walled artifact; a trained policy is frozen as an arm commitment before the draw; a parity test checks that evaluation emits no training-only field. **Copy changed:** the §29.5 INV-GYM-01 paragraph (l. 86), "if a training lane exists". | The manifest had no way to tell a training run from a scored discovery run. This keeps D-12's evaluation-only default (`OPEN-RL-TRAINING` still gates it) and keeps confirmation untouched. |
+
+## Registry requests
+
+None. Every refusal code used already exists in REGISTRIES (FPLINE-REF-305, -560, -601, -607, -614). The new fields
+(`purpose`, `Parity.observed_grain`) live in P4's own schemas. I added no new gate, invariant, OPEN or bead id.
+
+## Cross-Part notes
+
+- **P7 §52.3** (cited by id, because lines shift while P7 is edited):
+  - **GATE-GYM-PARITY-01:** observed-grain wording; Keystone as a KA-RB-03 volume reconciliation; per-series status.
+    Its class at M3 should be `record` under §51.10's rule for rows that "binding text says are reported", which D-12
+    M3 does.
+  - **GATE-GYM-RESUME-01:** the three step-internal crash points; "zero lost or doubled effects or obligations".
+  - **GATE-GYM-OBS-01 and GATE-CBR-02:** full normalized transcript comparison. The P7 mirror and P5 l. 1429 still
+    read as a substring check.
+  - **GATE-GYM-REPLAY-01:** a sealed pre-publication verifier; the retired-release bundle; the open-sibling case.
+  - **GATE-DEBRIEF-01:** the planted single-event and two-event fixtures; reconciliation to the replayed paired delta.
+  - **GATE-DEBRIEF-02:** "an unretired release".
+  - **GATE-CEO-PLAY-01:** "declared fixture disposition", the M2 handoff and the M4 shared-capital chain; O and L run
+    by the fitted-lane roster at M2.
+- **P3d §26.9** (not mine):
+  - the debrief paragraph says "after their release closes and seeds are revealed" and "hazard-integral contribution";
+    align it to §35.10;
+  - GATE-DEBRIEF-01's text there should match.
+- **P5:**
+  - §44.3 debrief verb row (l. 1386), "confirmation episodes only after release": change to "a retired release, for an
+    authorized caller";
+  - the CompanyBrief/GATE-CBR-02 mirror (l. 1423–1429).
+- **P8:**
+  - BD-158 (debrief) acceptance should name the two DEBRIEF-01 fixtures;
+  - WP-19's "commit-then-reveal seeds" should read retire-then-reveal;
+  - a training-purpose bead stays conditional on `OPEN-RL-TRAINING`; no new bead is needed while the default holds.
+- **For the stats integration (L2-04):**
+  - R2-cod2-07, -08, -09, -18 and -19 are unapplied;
+  - the §37.5 closing reveal sentence (l. 1554) is unchanged;
+  - the §36.4 and GATE-RQ-01 floor units differ from FINAL D-26 ("per agent", "per participant-year", no "eligible").
+
+## Lines before → after
+
+`planning/draft/P4_hydrotest_gym.md`: 1600 → 1645 (+45, +2.8%; limit 1728). Nothing deferred for length.
+`python3 planning/tools/plan_lint.py planning/draft/P4_hydrotest_gym.md`: 0 errors. The warnings are XREF-NOT-IN-SET
+and NUM-UNLABELLED only.

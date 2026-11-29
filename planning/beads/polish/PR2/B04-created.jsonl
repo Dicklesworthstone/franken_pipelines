@@ -1,0 +1,2 @@
+{"plan": "BD-420", "br": "fpl-bd-420-nbfc", "serves": "BD-102", "why": "Isolate BDF-059 candidate-cut parity proof, retaining early runner and original CLI evidence."}
+{"plan": "BD-421", "br": "fpl-bd-421-bp7e", "serves": "BD-243", "why": "Independently freeze the early G.1 owner links and negatives for BDF-157 and BDF-159; defer M3 compiler implementation."}

@@ -1,0 +1,21 @@
+== P-16.1 Two feature-failure events with marginal 0.1 each
+   perfectly dependent (same latent event): union MC 0.1003; product formula 1-(0.9)^2 = 0.1900
+   independent: union MC 0.1902; product 0.1900
+   mutually exclusive: union MC 0.2002; product 0.1900
+== P-16.2 Conditional independence given a shared latent state Z (expectation outside the product)
+   1 - E_Z[prod(1 - p_i(Z))] = 0.09291; MC union 0.09305
+   1 - prod(1 - E_Z p_i) = 0.11452 (marginal p = 0.059)
+== P-16.3 Duplicate reporting of one physical feature
+   one feature p = 0.1 reported twice: product formula 0.1900; event-level union 0.1000
+== P-17.1 Same endpoint, different prior maximum (fixed path, eps ~ U[0,1], failure iff P_op/P_card >= eps)
+   history A (excursion to 0.9): first-passage P(tau <= T) = 0.8998; pointwise P(P_f(T) <= P_op(T)) = 0.5995
+   history B (flat 0.6): first-passage P(tau <= T) = 0.5995; pointwise P(P_f(T) <= P_op(T)) = 0.5995
+== P-17.2 Pointwise equals first-passage when P_op stays at its maximum and capacity cannot fall
+   constant ratio 0.8, no growth: first-passage 0.7998, pointwise 0.7998
+== P-17.3 Timing of a dig: benefit counts only failures it can still prevent
+   dig before epoch 0: avoided expected loss 44.99 $M (no dig: loss 44.99)
+   dig before epoch 1: avoided expected loss 15.01 $M (no dig: loss 44.99)
+   dig before epoch 2: avoided expected loss 10.01 $M (no dig: loss 44.99)
+   dig before epoch 3: avoided expected loss 5.00 $M (no dig: loss 44.99)
+   the exact two-epoch oracle (P3c §22.13 control case) gives 0.5; the recommendation must use the same event
+   control case MC: 0.5001; increments 0.2 + 0.8*0.375 = 0.5000
