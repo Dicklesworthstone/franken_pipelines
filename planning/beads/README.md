@@ -44,8 +44,9 @@ it into the plan's next review round, as H.11 says, and never edits it silently 
 
 ## Round record
 
-The snapshots behind these numbers are in `snapshots/`; `beads_diff.py` measures each round against the previous
-snapshot.
+The snapshots behind these numbers are in `snapshots/`. They stay local: at about 7 MB each they are git-ignored,
+and `beads_diff.py snapshot <tag>` recreates one from the live graph. `beads_diff.py` measures each round against
+the previous snapshot.
 
 | Round | Families (batches) | Beads | Edges added and removed | Median text change | Changed over 10% | Words | Batch verdicts |
 |---|---|---|---|---|---|---|---|
