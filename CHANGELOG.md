@@ -153,7 +153,7 @@ is its review register and lead decisions, linked in each section above.
 
 ## Representative commits
 
-- COMMIT_PLACEHOLDER
+- [`10ec1fa`](https://github.com/Dicklesworthstone/franken_pipelines/commit/10ec1fabaa68503e4dc727359c7ef6a77f7da664): the publication commit. It carries the whole history above as files, because the project had no git history before it.
 
 ## Notes for agents
 
