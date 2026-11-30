@@ -80,6 +80,7 @@ pub enum ContractError {
     OutOfOrderHeading { heading: &'static str, expected_before: &'static str, line: usize },
     EmptySection { heading: &'static str, line: usize },
     InvalidDeterminismClass { line: usize },
+    UnfilledPlaceholder { line: usize, placeholder: String },
     Io { path: String, message: String },
 }
 
@@ -97,6 +98,9 @@ impl fmt::Display for ContractError {
             Self::InvalidDeterminismClass { line } => write!(
                 f, "\"determinism class\" section at line {line} does not name any §43.1 class ({})",
                 VALID_DETERMINISM_CLASSES.join(", ")
+            ),
+            Self::UnfilledPlaceholder { line, placeholder } => write!(
+                f, "unfilled template placeholder `{placeholder}` at line {line}"
             ),
             Self::Io { path, message } => write!(f, "failed to read contract `{path}`: {message}"),
         }
@@ -225,11 +229,65 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
     })
 }
 
-/// Validates headings and additionally checks that every section is non-empty and
-/// `## Determinism class` names at least one §43.1 determinism class.
+fn find_unfilled_placeholders(markdown: &str) -> Vec<(usize, String)> {
+    const LITERAL_MARKERS: &[&str] = &[
+        "<crate-name>", "<fpline-", "<S0 |", "<S2 subsystem",
+        "<N.0>", "<M0..M6>", "<BD-nnn>", "<TBD>", "<TODO>", "<placeholder>",
+    ];
+    let mut found = Vec::new();
+    let mut in_fence: Option<(char, usize)> = None;
+    for (idx, raw_line) in markdown.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim_start();
+        if let Some((fc, flen)) = in_fence {
+            let count = trimmed.chars().take_while(|&c| c == fc).count();
+            if count >= flen && trimmed[count..].trim().is_empty() { in_fence = None; }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let fc = if trimmed.starts_with("```") { '`' } else { '~' };
+            let flen = trimmed.chars().take_while(|&c| c == fc).count();
+            in_fence = Some((fc, flen));
+            continue;
+        }
+        let mut line_hits: Vec<String> = Vec::new();
+        let mut rest = line;
+        while let Some(open) = rest.find('`') {
+            rest = &rest[open + 1..];
+            let Some(close) = rest.find('`') else { break; };
+            let span = rest[..close].trim();
+            if span.len() >= 3 && span.starts_with('<') && span.ends_with('>') {
+                line_hits.push(span.to_string());
+            }
+            rest = &rest[close + 1..];
+        }
+        for marker in LITERAL_MARKERS {
+            if line.contains(marker) && !line_hits.iter().any(|h| h.contains(marker)) {
+                line_hits.push((*marker).to_string());
+            }
+        }
+        for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if matches!(word, "TBD" | "TODO" | "FIXME") && !line_hits.iter().any(|h| h == word) {
+                line_hits.push(word.to_string());
+            }
+        }
+        for h in line_hits {
+            found.push((line_no, h));
+        }
+    }
+    found
+}
+
+/// Validates headings and additionally checks that every section is non-empty,
+/// `## Determinism class` names at least one §43.1 determinism class, and no
+/// unfilled template placeholders remain.
 pub fn validate_contract_filled(markdown: &str) -> Result<ValidatedContract, Vec<ContractError>> {
     let contract = validate_contract_headings(markdown)?;
     let mut errors = Vec::new();
+    for (line, placeholder) in find_unfilled_placeholders(markdown) {
+        errors.push(ContractError::UnfilledPlaceholder { line, placeholder });
+    }
     for sec in &contract.sections {
         if sec.body.trim().is_empty() {
             errors.push(ContractError::EmptySection { heading: sec.heading, line: sec.line });
@@ -543,7 +601,10 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
             errors.push(BudgetError::new("[targets]", "expected `[targets]` table"));
             None
         }
-        None => None,
+        None => {
+            errors.push(BudgetError::new("[targets]", "missing required `[targets]` table"));
+            None
+        }
     };
 
     const CKEYS: &[&str] = &[
@@ -842,7 +903,49 @@ fn check_f(errs: &mut Vec<String>, label: &str, act: f64, exp: Option<f64>) {
     }
 }
 
-/// Verifies recomputed `ComputedTotals` (and optional `[targets]` metadata + golden BLAKE3 pin)
+/// Parses a `blake3:<64-hex>  <rel-path>` manifest (e.g. `data/golden/bd-002/digests.blake3`)
+/// and verifies every pinned file under `repo_root` against its BLAKE3 digest.
+pub fn verify_digests_manifest(repo_root: &Path, digests_path: &Path) -> Result<usize, Vec<String>> {
+    let text = fs::read_to_string(digests_path)
+        .map_err(|e| vec![format!("failed to read digests manifest `{}`: {e}", digests_path.display())])?;
+    let mut errs = Vec::new();
+    let mut count = 0usize;
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let Some((digest_field, rel_raw)) = line.split_once(char::is_whitespace) else {
+            errs.push(format!("{}:{}: malformed digest line `{line}`", digests_path.display(), idx + 1));
+            continue;
+        };
+        let rel = rel_raw.trim();
+        let Some(exp_hex) = digest_field.strip_prefix("blake3:") else {
+            errs.push(format!("{}:{}: expected `blake3:` prefix, got `{digest_field}`", digests_path.display(), idx + 1));
+            continue;
+        };
+        if exp_hex.len() != 64 || !exp_hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) || rel.is_empty() {
+            errs.push(format!("{}:{}: invalid digest/path entry `{line}`", digests_path.display(), idx + 1));
+            continue;
+        }
+        count += 1;
+        match fs::read(repo_root.join(rel)) {
+            Ok(bytes) => {
+                let got_hex = blake3_hex(&bytes);
+                if got_hex != exp_hex {
+                    errs.push(format!(
+                        "digests pin mismatch for `{rel}`: expected `blake3:{exp_hex}`, observed `blake3:{got_hex}`"
+                    ));
+                }
+            }
+            Err(e) => errs.push(format!("failed to read pinned file `{rel}`: {e}")),
+        }
+    }
+    if count == 0 && errs.is_empty() {
+        errs.push(format!("digests manifest `{}` contains zero entries", digests_path.display()));
+    }
+    if errs.is_empty() { Ok(count) } else { Err(errs) }
+}
+
+/// Verifies recomputed `ComputedTotals` (and required `[targets]` metadata + golden BLAKE3 pin)
 /// against `data/golden/bd-002/totals-42.4.json`.
 pub fn verify_totals_against_golden(
     totals: &ComputedTotals,
@@ -913,9 +1016,16 @@ pub fn verify_totals_against_golden(
             check_f(&mut errs, "[targets].cx_kloc_target", rt.cx_kloc_target, to.get("cx_kloc_target").and_then(Json::as_f64));
             if let Some(arr) = to.get("cx_crates").and_then(Json::as_array) {
                 let exp_cx: Vec<&str> = arr.iter().filter_map(Json::as_str).collect();
+                if exp_cx.len() != arr.len() {
+                    errs.push("totals-42.4.json `targets.cx_crates` must contain only strings".to_string());
+                }
                 let got_cx: Vec<&str> = rt.cx_crates.iter().map(String::as_str).collect();
                 if got_cx != exp_cx { errs.push(format!("[targets].cx_crates mismatch: expected {exp_cx:?}, got {got_cx:?}")); }
+            } else {
+                errs.push("totals-42.4.json missing required `targets.cx_crates` array".to_string());
             }
+        } else {
+            errs.push("registries/budgets.toml missing required `[targets]` table".to_string());
         }
     } else { errs.push("totals-42.4.json missing `targets`".to_string()); }
 
@@ -926,29 +1036,65 @@ pub fn verify_totals_against_golden(
 // CLI subcommands: `check-contract` and `check-budgets`
 // ---------------------------------------------------------------------------
 
+/// Resolves default targets for no-argument `xtask check-contract`: the template plus every
+/// active crate's `CONTRACT.md` from `budgets_path`. Fails closed if `budgets_path` cannot be
+/// loaded or validated, or if any active crate lacks a `contract` path.
+pub fn resolve_default_contract_targets(
+    budgets_path: &Path,
+    template_path: &Path,
+    require_filled: bool,
+) -> Result<Vec<(PathBuf, bool)>, Vec<String>> {
+    let reg = load_budgets_from_path(budgets_path, None)
+        .map_err(|errs| errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
+    let mut list = vec![(template_path.to_path_buf(), require_filled)];
+    for row in reg.active_crates() {
+        match &row.contract {
+            Some(c) => list.push((PathBuf::from(c), true)),
+            None => return Err(vec![format!("active crate `{}` is missing required `contract` path", row.crate_name)]),
+        }
+    }
+    Ok(list)
+}
+
 pub fn run_check_contract(args: &[String]) -> ExitCode {
     let (mut require_filled, mut json_out) = (false, false);
+    let mut budgets_path = PathBuf::from("registries/budgets.toml");
+    let mut template_path = PathBuf::from("docs/templates/CONTRACT.md");
     let mut paths: Vec<PathBuf> = Vec::new();
-    for arg in args {
-        match arg.as_str() {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--filled" | "--strict" => require_filled = true,
             "--json" => json_out = true,
+            "--budgets" => match next_arg_path("check-contract", args, &mut i, "--budgets") { Ok(p) => budgets_path = p, Err(c) => return c },
+            "--template" => match next_arg_path("check-contract", args, &mut i, "--template") { Ok(p) => template_path = p, Err(c) => return c },
             "-h" | "--help" => {
-                eprintln!("Usage: cargo run -p xtask -- check-contract [--filled] [--json] [<path>...]");
+                eprintln!("Usage: cargo run -p xtask -- check-contract [--filled] [--json] [--budgets <p>] [--template <p>] [<path>...]");
                 return ExitCode::SUCCESS;
             }
             f if f.starts_with('-') => { eprintln!("check-contract: unknown option `{f}`"); return ExitCode::from(2); }
             p => paths.push(PathBuf::from(p)),
         }
+        i += 1;
     }
     let targets: Vec<(PathBuf, bool)> = if paths.is_empty() {
-        let mut list = vec![(PathBuf::from("docs/templates/CONTRACT.md"), require_filled)];
-        if let Ok(reg) = load_budgets_from_path(Path::new("registries/budgets.toml"), None) {
-            for row in reg.active_crates() {
-                if let Some(c) = &row.contract { list.push((PathBuf::from(c), true)); }
+        match resolve_default_contract_targets(&budgets_path, &template_path, require_filled) {
+            Ok(list) => list,
+            Err(errs) => {
+                if json_out {
+                    let es: Vec<String> = errs.iter().map(|e| json_escape(e)).collect();
+                    println!(
+                        "{{\"check\":\"check-contract\",\"verdict\":\"FAIL\",\"files\":[{{\"path\":{},\"verdict\":\"FAIL\",\"sections\":0,\"errors\":[{}]}}]}}",
+                        json_escape(&budgets_path.display().to_string()),
+                        es.join(",")
+                    );
+                } else {
+                    eprintln!("FAIL check-contract: failed to load budgets `{}`", budgets_path.display());
+                    for e in errs { eprintln!("  - {e}"); }
+                }
+                return ExitCode::from(1);
             }
         }
-        list
     } else {
         paths.into_iter().map(|p| (p, require_filled)).collect()
     };
@@ -990,10 +1136,10 @@ pub fn run_check_contract(args: &[String]) -> ExitCode {
     if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
-fn next_arg_path(args: &[String], i: &mut usize, flag: &str) -> Result<PathBuf, ExitCode> {
+fn next_arg_path(cmd: &str, args: &[String], i: &mut usize, flag: &str) -> Result<PathBuf, ExitCode> {
     *i += 1;
     args.get(*i).map(PathBuf::from).ok_or_else(|| {
-        eprintln!("check-budgets: {flag} requires a path");
+        eprintln!("{cmd}: {flag} requires a path");
         ExitCode::from(2)
     })
 }
@@ -1002,20 +1148,22 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
     let mut budgets_path = PathBuf::from("registries/budgets.toml");
     let mut golden_map_path = PathBuf::from("data/golden/bd-002/crate-map-42.3.md");
     let mut golden_totals_path = PathBuf::from("data/golden/bd-002/totals-42.4.json");
+    let mut digests_path = PathBuf::from("data/golden/bd-002/digests.blake3");
     let mut repo_root = PathBuf::from(".");
     let (mut json_out, mut verify_pin, mut check_active) = (false, true, true);
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--budgets" => match next_arg_path(args, &mut i, "--budgets") { Ok(p) => budgets_path = p, Err(c) => return c },
-            "--golden-map" => match next_arg_path(args, &mut i, "--golden-map") { Ok(p) => golden_map_path = p, Err(c) => return c },
-            "--golden-totals" => match next_arg_path(args, &mut i, "--golden-totals") { Ok(p) => golden_totals_path = p, Err(c) => return c },
-            "--repo-root" => match next_arg_path(args, &mut i, "--repo-root") { Ok(p) => repo_root = p, Err(c) => return c },
+            "--budgets" => match next_arg_path("check-budgets", args, &mut i, "--budgets") { Ok(p) => budgets_path = p, Err(c) => return c },
+            "--golden-map" => match next_arg_path("check-budgets", args, &mut i, "--golden-map") { Ok(p) => golden_map_path = p, Err(c) => return c },
+            "--golden-totals" => match next_arg_path("check-budgets", args, &mut i, "--golden-totals") { Ok(p) => golden_totals_path = p, Err(c) => return c },
+            "--digests" => match next_arg_path("check-budgets", args, &mut i, "--digests") { Ok(p) => digests_path = p, Err(c) => return c },
+            "--repo-root" => match next_arg_path("check-budgets", args, &mut i, "--repo-root") { Ok(p) => repo_root = p, Err(c) => return c },
             "--no-pin-check" => verify_pin = false,
             "--no-contract-files" => check_active = false,
             "--json" => json_out = true,
-            "--hash" => match next_arg_path(args, &mut i, "--hash") {
+            "--hash" => match next_arg_path("check-budgets", args, &mut i, "--hash") {
                 Ok(p) => match fs::read(&p) {
                     Ok(b) => { println!("blake3:{}", blake3_hex(&b)); return ExitCode::SUCCESS; }
                     Err(e) => { eprintln!("check-budgets: failed to read `{}`: {e}", p.display()); return ExitCode::from(1); }
@@ -1023,7 +1171,7 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
                 Err(c) => return c,
             },
             "-h" | "--help" => {
-                eprintln!("Usage: cargo run -p xtask -- check-budgets [--budgets <p>] [--golden-map <p>] [--golden-totals <p>] [--repo-root <p>] [--no-pin-check] [--no-contract-files] [--json] [--hash <p>]");
+                eprintln!("Usage: cargo run -p xtask -- check-budgets [--budgets <p>] [--golden-map <p>] [--golden-totals <p>] [--digests <p>] [--repo-root <p>] [--no-pin-check] [--no-contract-files] [--json] [--hash <p>]");
                 return ExitCode::SUCCESS;
             }
             other => { eprintln!("check-budgets: unknown argument `{other}`"); return ExitCode::from(2); }
@@ -1039,6 +1187,12 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
             return emit_budgets_result(json_out, &budgets_path, None, &errors);
         }
     };
+
+    if verify_pin {
+        if let Err(dig_errs) = verify_digests_manifest(&repo_root, &digests_path) {
+            errors.extend(dig_errs);
+        }
+    }
 
     let map_bytes = match fs::read(&golden_map_path) {
         Ok(b) => b,
@@ -1159,6 +1313,18 @@ mod tests {
         }
     }
 
+    const MIN_TARGETS: &str = "\
+        [targets]\n\
+        total_crates = 1\n\
+        total_kloc_target = 8.0\n\
+        ceiling_multiplier = 1.15\n\
+        ceiling_kloc_target = 9.2\n\
+        m0_first_ship_crates = 1\n\
+        m0_full_budget_kloc_target = 8.0\n\
+        m0_slice_kloc_target = 8.0\n\
+        cx_crates = [\"fpline-cli\"]\n\
+        cx_kloc_target = 8.0\n";
+
     #[test]
     fn contract_headings_ok() {
         let minimal = minimal_ten_section_template();
@@ -1167,9 +1333,48 @@ mod tests {
         for (sec, &expected) in validated.sections.iter().zip(&REQUIRED_CONTRACT_HEADINGS) {
             assert_eq!(sec.heading, expected);
         }
-        let tpl = validate_contract_file(&repo_root().join("docs/templates/CONTRACT.md"), true)
-            .expect("docs/templates/CONTRACT.md must validate");
+        let tpl = validate_contract_file(&repo_root().join("docs/templates/CONTRACT.md"), false)
+            .expect("docs/templates/CONTRACT.md must pass heading-only check");
         assert_eq!(tpl.sections.len(), 10);
+    }
+
+    #[test]
+    fn neg_contract_empty_section() {
+        let doc = minimal_ten_section_template().replace("## known gaps\n\nFilled content.\n\n", "## known gaps\n\n   \n\n");
+        let errs = validate_contract_filled(&doc).expect_err("empty 'known gaps' section must fail --filled");
+        assert!(
+            errs.iter().any(|e| matches!(e, ContractError::EmptySection { heading: "known gaps", .. })),
+            "expected EmptySection for 'known gaps', got: {errs:?}"
+        );
+    }
+
+    #[test]
+    fn neg_contract_invalid_determinism_class() {
+        let doc = minimal_ten_section_template().replace("## determinism class\n\nExact\n\n", "## determinism class\n\nBestEffortOnly\n\n");
+        let errs = validate_contract_filled(&doc).expect_err("unknown determinism class must fail --filled");
+        assert!(
+            errs.iter().any(|e| matches!(e, ContractError::InvalidDeterminismClass { .. })),
+            "expected InvalidDeterminismClass, got: {errs:?}"
+        );
+    }
+
+    #[test]
+    fn neg_contract_template_fails_filled_with_placeholders() {
+        let tpl_path = repo_root().join("docs/templates/CONTRACT.md");
+        validate_contract_file(&tpl_path, false).expect("template passes heading-only check");
+        let errs = validate_contract_file(&tpl_path, true)
+            .expect_err("docs/templates/CONTRACT.md must fail --filled while placeholders remain");
+        let placeholders: Vec<&str> = errs.iter().filter_map(|e| match e {
+            ContractError::UnfilledPlaceholder { placeholder, .. } => Some(placeholder.as_str()),
+            _ => None,
+        }).collect();
+        assert!(placeholders.contains(&"<crate-name>"), "missing <crate-name> placeholder error: {errs:?}");
+        assert!(placeholders.contains(&"<BD-nnn>"), "missing <BD-nnn> placeholder error: {errs:?}");
+        assert!(placeholders.len() >= 8, "expected all 8 template placeholders flagged, got: {placeholders:?}");
+
+        let body_todo = minimal_ten_section_template().replace("Filled content.", "TODO fill this in.");
+        let errs2 = validate_contract_filled(&body_todo).expect_err("TODO in filled contract must fail");
+        assert!(errs2.iter().any(|e| matches!(e, ContractError::UnfilledPlaceholder { placeholder, .. } if placeholder == "TODO")));
     }
 
     #[test]
@@ -1237,36 +1442,36 @@ mod tests {
 
     #[test]
     fn budget_row_duplicate() {
-        let sample = "schema = 1\n\
+        let sample = format!("schema = 1\n{MIN_TARGETS}\
             [[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
             main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n\
             [[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
-            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n";
-        let errs = load_budgets_from_str(sample).expect_err("duplicate fpline-core must fail");
+            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n");
+        let errs = load_budgets_from_str(&sample).expect_err("duplicate fpline-core must fail");
         assert!(errs.iter().any(|e| e.context == "fpline-core" && e.message.contains("duplicate")));
     }
 
     #[test]
     fn budget_row_no_milestone() {
-        let sample = "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
-            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n";
-        let errs = load_budgets_from_str(sample).expect_err("missing first_ship must fail");
+        let sample = format!("schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
+            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n");
+        let errs = load_budgets_from_str(&sample).expect_err("missing first_ship must fail");
         assert!(errs.iter().any(|e| e.message.contains("first_ship")));
     }
 
     #[test]
     fn budget_row_bad_layer() {
-        let sample = "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"Q\"\nsubsystem = \"Trench\"\n\
-            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n";
-        let errs = load_budgets_from_str(sample).expect_err("layer = Q must fail");
+        let sample = format!("schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"Q\"\nsubsystem = \"Trench\"\n\
+            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n");
+        let errs = load_budgets_from_str(&sample).expect_err("layer = Q must fail");
         assert!(errs.iter().any(|e| e.message.contains("layer") && e.message.contains("\"Q\"")));
     }
 
     #[test]
     fn budget_active_without_contract() {
-        let sample = "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
-            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"active\"\n";
-        let errs = load_budgets_from_str(sample).expect_err("active without contract must fail");
+        let sample = format!("schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
+            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"active\"\n");
+        let errs = load_budgets_from_str(&sample).expect_err("active without contract must fail");
         assert!(errs.iter().any(|e| e.context == "fpline-core" && e.message.contains("contract")));
     }
 
@@ -1274,13 +1479,42 @@ mod tests {
     fn budget_rejects_path_traversal_in_contract() {
         for bad in ["../etc/passwd", "/etc/passwd"] {
             let sample = format!(
-                "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
+                "schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
                  main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\n\
                  status = \"active\"\ncontract = \"{bad}\"\n"
             );
             let errs = load_budgets_from_str(&sample).expect_err("unsafe contract path must fail");
             assert!(errs.iter().any(|e| e.message.contains("contract")));
         }
+    }
+
+    #[test]
+    fn neg_missing_targets_table_rejected() {
+        let sample = "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
+            main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n";
+        let errs = load_budgets_from_str(sample).expect_err("missing [targets] table must fail load_budgets_from_str");
+        assert!(
+            errs.iter().any(|e| e.context == "[targets]" && e.message.contains("missing required")),
+            "expected [targets] error, got: {errs:?}"
+        );
+        let root = repo_root();
+        let totals_json = fs::read_to_string(root.join("data/golden/bd-002/totals-42.4.json")).expect("read totals");
+        let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("load real budgets");
+        let errs2 = verify_totals_against_golden(&reg.compute_totals(), None, None, &totals_json)
+            .expect_err("verify_totals_against_golden must fail when targets is None");
+        assert!(errs2.iter().any(|e| e.contains("[targets]")), "expected [targets] error, got: {errs2:?}");
+    }
+
+    #[test]
+    fn neg_missing_cx_crates_in_golden_rejected() {
+        let root = repo_root();
+        let totals_json = fs::read_to_string(root.join("data/golden/bd-002/totals-42.4.json")).expect("read totals");
+        let mutated_json = totals_json.replace("\"cx_crates\"", "\"cx_crates_omitted\"");
+        assert_ne!(mutated_json, totals_json, "totals-42.4.json must contain cx_crates key");
+        let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("load budgets");
+        let errs = verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), None, &mutated_json)
+            .expect_err("missing targets.cx_crates in golden JSON must fail");
+        assert!(errs.iter().any(|e| e.contains("cx_crates")), "expected cx_crates error, got: {errs:?}");
     }
 
     #[test]
@@ -1498,20 +1732,76 @@ mod tests {
     #[test]
     fn neg_active_crate_missing_contract_file_on_disk() {
         let root = repo_root();
-        let reg_missing = load_budgets_from_str(
-            "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
+        let reg_missing = load_budgets_from_str(&format!(
+            "schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
              main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\n\
-             status = \"active\"\ncontract = \"crates/fpline-core/DOES_NOT_EXIST_CONTRACT.md\"\n",
-        ).expect("parses syntactically");
+             status = \"active\"\ncontract = \"crates/fpline-core/DOES_NOT_EXIST_CONTRACT.md\"\n"
+        )).expect("parses syntactically");
         let errs = verify_active_contracts(&reg_missing, &root).expect_err("missing on-disk contract must fail");
         assert!(errs.iter().any(|e| e.context.contains("fpline-core")));
 
-        let reg_incomplete = load_budgets_from_str(
-            "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
+        let reg_incomplete = load_budgets_from_str(&format!(
+            "schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
              main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\n\
-             status = \"active\"\ncontract = \"data/fixtures/bd-002/contract-omitted-known-gaps.md\"\n",
-        ).expect("parses syntactically");
+             status = \"active\"\ncontract = \"data/fixtures/bd-002/contract-omitted-known-gaps.md\"\n"
+        )).expect("parses syntactically");
         let errs2 = verify_active_contracts(&reg_incomplete, &root).expect_err("9-section on-disk contract must fail");
         assert!(errs2.iter().any(|e| e.context.contains("fpline-core") && e.message.contains("known gaps")));
+    }
+
+    #[test]
+    fn golden_digests_blake3_all_eight_pins_and_negative() {
+        let root = repo_root();
+        let digests_path = root.join("data/golden/bd-002/digests.blake3");
+        let verified = verify_digests_manifest(&root, &digests_path)
+            .expect("all 8 pins in data/golden/bd-002/digests.blake3 must match disk");
+        assert_eq!(verified, 8, "digests.blake3 must pin all 8 golden/fixture files");
+
+        let raw = fs::read_to_string(&digests_path).expect("read digests.blake3");
+        let tampered = raw.replacen("155a76af", "00000000", 1);
+        assert_ne!(tampered, raw, "expected budgets-76th-crate digest prefix in digests.blake3");
+        let tmp = std::env::temp_dir().join(format!("fpline-bd002-tampered-digests-{}.blake3", std::process::id()));
+        fs::write(&tmp, &tampered).expect("write tampered digests");
+        let errs = verify_digests_manifest(&root, &tmp)
+            .expect_err("tampered pin in digests.blake3 must fail verification");
+        let cli_args: Vec<String> = vec![
+            "--budgets", root.join("registries/budgets.toml").to_str().unwrap(),
+            "--golden-map", root.join("data/golden/bd-002/crate-map-42.3.md").to_str().unwrap(),
+            "--golden-totals", root.join("data/golden/bd-002/totals-42.4.json").to_str().unwrap(),
+            "--digests", tmp.to_str().unwrap(),
+            "--repo-root", root.to_str().unwrap(),
+            "--json",
+        ].into_iter().map(String::from).collect();
+        let exit = run_check_budgets(&cli_args);
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            errs.iter().any(|e| e.contains("budgets-76th-crate.toml")),
+            "expected pin mismatch naming budgets-76th-crate.toml, got: {errs:?}"
+        );
+        assert_ne!(exit, ExitCode::SUCCESS, "check-budgets CLI must fail when any digests.blake3 pin mismatches");
+    }
+
+    #[test]
+    fn neg_check_contract_no_args_fails_closed_on_bad_budgets() {
+        let root = repo_root();
+        let tpl = root.join("docs/templates/CONTRACT.md");
+        let missing = std::env::temp_dir().join(format!("fpline-bd002-no-such-budgets-{}.toml", std::process::id()));
+        let errs_missing = resolve_default_contract_targets(&missing, &tpl, false)
+            .expect_err("missing budgets.toml must fail closed");
+        assert!(!errs_missing.is_empty());
+
+        let bad_toml = std::env::temp_dir().join(format!("fpline-bd002-bad-budgets-{}.toml", std::process::id()));
+        fs::write(&bad_toml, "schema = 1\n[[crate]]\ncrate = \"fpline-core\"\n").expect("write bad budgets");
+        let errs_bad = resolve_default_contract_targets(&bad_toml, &tpl, false)
+            .expect_err("malformed budgets.toml must fail closed");
+        let cli_args: Vec<String> = vec![
+            "--budgets", bad_toml.to_str().unwrap(),
+            "--template", tpl.to_str().unwrap(),
+            "--json",
+        ].into_iter().map(String::from).collect();
+        let exit = run_check_contract(&cli_args);
+        let _ = fs::remove_file(&bad_toml);
+        assert!(!errs_bad.is_empty());
+        assert_ne!(exit, ExitCode::SUCCESS, "no-arg check-contract must exit non-zero on bad budgets.toml");
     }
 }
