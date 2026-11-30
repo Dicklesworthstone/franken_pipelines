@@ -1,27 +1,31 @@
 #![forbid(unsafe_code)]
 
-//! BD-007: `xtask check-claims` — static enforcement of INV-CORE-13 / P5 §38.11 / GATE-UNITS-01.
+//! BD-007: `xtask check-claims` — static enforcement of INV-CORE-13 / P5 §38.11 / GATE-UNITS-01
+//! (REVIEW-falsepass-9 F7.4–F7.5).
 //!
-//! Denies by default any bare `f64` or `f32` crossing a public boundary (`pub fn`, `pub` struct
-//! fields, `pub enum` variants, `pub trait` methods, `pub type`, `pub const`/`static`) in any
-//! K (domain kernel) or E (engine) crate identified from BD-003's `check_layers` map.
-//! Dimensionless positions pass only behind a named newtype or an explicit in-source exemption
-//! naming the item and its dimensionless meaning, which `check-claims --json` always lists.
+//! Denies by default any bare `f64` or `f32` (or transitively tainted `type` / `use ... as` alias)
+//! crossing a public boundary (`pub fn`, generic/where bounds, `pub` struct/tuple fields, `pub enum`
+//! variants, `pub trait` methods/consts/associated types, `pub type`, `pub use`, `pub const`/`static`,
+//! public trait `impl` headers/members) as well as `as f64`/`as f32` casts inside K/E bodies.
+//! Dimensionless positions pass only behind a named newtype or an explicit in-comment exemption
+//! naming the item, each exempted parameter/return slot, and a meaningful >= 20-char reason.
 //!
-//! Std-only; reuses `crate::check_budgets`, `crate::check_layers`, `crate::check_flags::lex_rust`,
-//! `crate::check_cx::{jnum, jobj, jstr, jstr_arr}`, and `crate::hash`. CI diagnostics only.
+//! Std-only; reuses `crate::rust_scan` (single shared `cfg(test)` stripper + Cargo target walker),
+//! `crate::check_budgets`, `crate::check_layers`, `crate::check_flags::{lex_rust, find_matching,
+//! discover_crate_roots}`, `crate::check_cx`, and `crate::hash`. CI diagnostics only.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::fs;
 
 use crate::check_budgets::{Layer, load_budgets_from_path};
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
-use crate::check_flags::{Tok, TokKind, collect_rs_files, discover_crate_dirs, find_matching, lex_rust};
+use crate::check_flags::{Tok, TokKind, discover_crate_roots, find_matching, lex_rust};
 use crate::check_layers::{crate_layer_map, crates_in_layers};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::Json;
+use crate::rust_scan::{collect_crate_non_test_sources, strip_cfg_test_preserving_lines};
 
 // ============================================================================
 // Data Structures
@@ -63,6 +67,7 @@ pub struct ClaimExemption {
     pub file: String,
     pub line: usize,
     pub item: String,
+    pub params: Vec<String>,
     pub reason: String,
 }
 
@@ -74,6 +79,7 @@ impl ClaimExemption {
             ("item", jstr(&self.item)),
             ("layer", jstr(&self.layer)),
             ("line", jnum(self.line)),
+            ("params", jstr_arr(&self.params)),
             ("reason", jstr(&self.reason)),
         ])
     }
@@ -107,164 +113,405 @@ impl ClaimsReport {
 }
 
 // ============================================================================
-// In-Source Dimensionless Exemption Parser
+// Comment-Only In-Source Dimensionless Exemption Parser (F7.5)
 // ============================================================================
 
 #[derive(Debug, Clone)]
 struct ParsedExemption {
     line: usize,
     item: String,
+    params: Vec<String>,
     reason: String,
 }
 
-/// Parses `fpline-claims-exempt(item = "...", reason = "...")` directives from line comments or
-/// `#[doc = "..."]` attributes, returning exemptions indexed by their directive line (1-based).
-fn parse_exemptions_from_src(src: &str) -> Vec<ParsedExemption> {
+/// Extracts only actual Rust comments (`//`, `///`, `//!`, and nested `/* ... */`) with their
+/// 1-based ending line number, skipping strings, raw strings, and char literals so directives
+/// inside string literals or `#[doc = "..."]` attributes are NEVER accepted as exemptions.
+fn extract_comments_with_lines(src: &str) -> Vec<(usize, String)> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let (mut i, mut line) = (0usize, 1usize);
     let mut out = Vec::new();
-    for (idx, raw_line) in src.lines().enumerate() {
-        let line_no = idx + 1;
-        let line = raw_line.trim();
-        let Some(pos) = line.find("fpline-claims-exempt(") else { continue };
-        let body = &line[pos + "fpline-claims-exempt(".len()..];
-        let normalized = body.replace("\\\"", "\"");
-        let Some(end) = normalized.rfind(')') else { continue };
-        let inner = &normalized[..end];
-        let item = extract_kv_str(inner, "item");
-        let reason = extract_kv_str(inner, "reason");
-        if let (Some(it), Some(rs)) = (item, reason)
-            && !it.trim().is_empty()
-            && rs.trim().len() >= 8
-        {
-            out.push(ParsedExemption { line: line_no, item: it.trim().to_owned(), reason: rs.trim().to_owned() });
+    while i < len {
+        let b = bytes[i];
+        if b == b'\n' { line += 1; i += 1; continue; }
+        // Line comment (`//`, `///`, `//!`)
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            let start = i + 2;
+            i += 2;
+            while i < len && bytes[i] != b'\n' { i += 1; }
+            out.push((line, src[start..i].to_owned()));
+            continue;
         }
-    }
-    out
-}
-
-fn extract_kv_str(s: &str, key: &str) -> Option<String> {
-    let mut rest = s;
-    while let Some(pos) = rest.find(key) {
-        let before_ok = pos == 0 || !rest.as_bytes()[pos - 1].is_ascii_alphanumeric();
-        let after = rest[pos + key.len()..].trim_start();
-        if before_ok && let Some(after_eq) = after.strip_prefix('=') {
-            let v = after_eq.trim_start();
-            if let Some(q) = v.strip_prefix('"')
-                && let Some(end_q) = q.find('"')
-            {
-                return Some(q[..end_q].to_owned());
+        // Nested block comment (`/* ... */`)
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let start = i + 2;
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'\n' { line += 1; i += 1; }
+                else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') { depth += 1; i += 2; }
+                else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') { depth -= 1; i += 2; }
+                else { i += 1; }
             }
+            let body_end = if depth == 0 { i.saturating_sub(2) } else { i };
+            out.push((line, src[start..body_end].to_owned()));
+            continue;
         }
-        rest = &rest[pos + key.len()..];
-    }
-    None
-}
-
-fn match_exemption<'a>(exemptions: &'a [ParsedExemption], item_line: usize, symbol: &str) -> Option<&'a ParsedExemption> {
-    exemptions.iter().rev().find(|e| {
-        e.line < item_line && item_line.saturating_sub(e.line) <= 6 && e.item == symbol
-    })
-}
-
-// ============================================================================
-// Token Helpers & Crate-Wide Type Alias Float Taint Propagation
-// ============================================================================
-
-fn is_bare_pub(lex: &[Tok], pub_idx: usize) -> bool {
-    matches!(&lex[pub_idx].kind, TokKind::Ident(id) if id == "pub")
-        && lex.get(pub_idx + 1).is_none_or(|t| t.kind != TokKind::Punct('('))
-}
-
-fn is_test_attr(attr_toks: &[Tok]) -> bool {
-    if attr_toks.len() == 1 && matches!(&attr_toks[0].kind, TokKind::Ident(id) if id == "test") {
-        return true;
-    }
-    if matches!(attr_toks.first().map(|t| &t.kind), Some(TokKind::Ident(id)) if id == "cfg") {
-        let mut saw_test = false;
-        let mut saw_not_test = false;
-        for (idx, t) in attr_toks.iter().enumerate() {
-            if matches!(&t.kind, TokKind::Ident(id) if id == "not")
-                && attr_toks.get(idx + 1).is_some_and(|n| n.kind == TokKind::Punct('('))
-                && attr_toks.get(idx + 2).is_some_and(|n| matches!(&n.kind, TokKind::Ident(x) if x == "test"))
-            {
-                saw_not_test = true;
-            } else if matches!(&t.kind, TokKind::Ident(id) if id == "test") {
-                saw_test = true;
-            }
-        }
-        return saw_test && !saw_not_test;
-    }
-    false
-}
-
-/// Strips `#[cfg(test)]` / `#[test]` items from a token slice so test-only code inside K/E
-/// crates does not trigger public boundary diagnostics.
-fn strip_test_items(toks: &[Tok]) -> Vec<Tok> {
-    let mut out = Vec::with_capacity(toks.len());
-    let mut i = 0usize;
-    while i < toks.len() {
-        if toks[i].kind == TokKind::Punct('#') {
-            if toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('!'))
-                && toks.get(i + 2).is_some_and(|t| t.kind == TokKind::Punct('['))
-            {
-                let close = find_matching(toks, i + 2, '[', ']');
-                if is_test_attr(&toks[i + 3..close]) { return Vec::new(); }
-                out.extend_from_slice(&toks[i..=close]);
-                i = close + 1;
-                continue;
-            }
-            if toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
-                let close = find_matching(toks, i + 1, '[', ']');
-                if is_test_attr(&toks[i + 2..close]) {
-                    // Skip chained attributes then skip the annotated item ({...} or ...;)
-                    let mut j = close + 1;
-                    while j < toks.len() {
-                        if toks[j].kind == TokKind::Punct('#') && toks.get(j + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
-                            j = find_matching(toks, j + 1, '[', ']') + 1;
-                            continue;
-                        }
-                        if toks[j].kind == TokKind::Punct('{') {
-                            j = find_matching(toks, j, '{', '}') + 1;
-                            break;
-                        }
-                        if toks[j].kind == TokKind::Punct(';') {
-                            j += 1;
-                            break;
-                        }
-                        j += 1;
+        // Raw string (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`)
+        let raw_off = if b == b'r' {
+            Some(i)
+        } else if matches!(b, b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(ri) = raw_off {
+            let mut j = ri + 1;
+            let mut hashes = 0usize;
+            while j < len && bytes[j] == b'#' { hashes += 1; j += 1; }
+            if j < len && bytes[j] == b'"' {
+                j += 1;
+                while j < len {
+                    if bytes[j] == b'\n' { line += 1; j += 1; continue; }
+                    if bytes[j] == b'"' {
+                        let mut k = 0usize;
+                        while k < hashes && bytes.get(j + 1 + k) == Some(&b'#') { k += 1; }
+                        if k == hashes { j += 1 + hashes; break; }
                     }
-                    i = j;
-                    continue;
+                    j += 1;
                 }
-                out.extend_from_slice(&toks[i..=close]);
-                i = close + 1;
+                i = j;
                 continue;
             }
         }
-        out.push(toks[i].clone());
+        // Quoted string (`"..."`, `b"..."`, `c"..."`)
+        if b == b'"' || (matches!(b, b'b' | b'c') && bytes.get(i + 1) == Some(&b'"')) {
+            i += if b == b'"' { 1 } else { 2 };
+            while i < len {
+                if bytes[i] == b'\\' {
+                    if bytes.get(i + 1) == Some(&b'\n') { line += 1; }
+                    i = (i + 2).min(len);
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    if bytes[i] == b'\n' { line += 1; }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Char literal (avoiding `'a` lifetimes)
+        if (b == b'b' && bytes.get(i + 1) == Some(&b'\'')) || b == b'\'' {
+            let q = if b == b'b' { i + 1 } else { i };
+            if bytes.get(q + 1) == Some(&b'\\') {
+                i = q + 2;
+                while i < len && bytes[i] != b'\'' && bytes[i] != b'\n' { i += 1; }
+                if i < len && bytes[i] == b'\'' { i += 1; }
+                continue;
+            }
+            if let Some(&ch) = bytes.get(q + 1)
+                && ch != b'\'' && ch != b'\n' && ch != b'\r'
+                && bytes.get(q + 2) == Some(&b'\'')
+            {
+                i = q + 3;
+                continue;
+            }
+        }
         i += 1;
     }
     out
 }
 
+/// Validates that an exemption reason is genuine human rationale: >= 20 chars, >= 6 distinct
+/// alphabetic characters, no single non-whitespace character dominating > 66%, and >= 2 words
+/// of length >= 2 containing alphabetic characters.
+fn is_meaningful_reason(reason: &str) -> bool {
+    let trimmed = reason.trim();
+    if trimmed.chars().count() < 20 { return false; }
+    let mut distinct_alpha = BTreeSet::new();
+    let mut char_counts: BTreeMap<char, usize> = BTreeMap::new();
+    let mut non_ws = 0usize;
+    for ch in trimmed.chars() {
+        if !ch.is_whitespace() {
+            let lc = ch.to_ascii_lowercase();
+            non_ws += 1;
+            *char_counts.entry(lc).or_insert(0) += 1;
+            if lc.is_alphabetic() {
+                distinct_alpha.insert(lc);
+            }
+        }
+    }
+    if distinct_alpha.len() < 6 || non_ws == 0 { return false; }
+    let max_freq = char_counts.values().copied().max().unwrap_or(0);
+    if max_freq * 3 > non_ws * 2 { return false; }
+    let alpha_words = trimmed
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|w| w.chars().count() >= 2 && w.chars().any(char::is_alphabetic))
+        .count();
+    alpha_words >= 2
+}
+
+/// Parses `fpline-claims-exempt(item = "...", params = ["...", ...], reason = "...")` directives
+/// strictly from Rust comments. Missing `params`, empty `params`, short/degenerate `reason`, or
+/// directives embedded in strings/attributes are rejected.
+fn parse_exemptions_from_src(src: &str) -> Vec<ParsedExemption> {
+    let mut out = Vec::new();
+    for (line_no, comment) in extract_comments_with_lines(src) {
+        let mut rest = comment.as_str();
+        while let Some(pos) = rest.find("fpline-claims-exempt(") {
+            let after = &rest[pos + "fpline-claims-exempt(".len()..];
+            let Some(end) = find_balanced_paren_end(after) else { break };
+            let inner = &after[..end];
+            let item = extract_kv_str(inner, "item");
+            let params = extract_kv_str_list(inner, "params")
+                .or_else(|| extract_kv_str(inner, "param").map(|p| vec![p]));
+            let reason = extract_kv_str(inner, "reason");
+            if let (Some(it), Some(ps), Some(rs)) = (item, params, reason) {
+                let it = it.trim().to_owned();
+                let ps: Vec<String> = ps
+                    .into_iter()
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                let rs = rs.trim().to_owned();
+                if !it.is_empty() && !ps.is_empty() && is_meaningful_reason(&rs) {
+                    out.push(ParsedExemption { line: line_no, item: it, params: ps, reason: rs });
+                }
+            }
+            rest = &after[end + 1..];
+        }
+    }
+    out
+}
+
+fn find_balanced_paren_end(s: &str) -> Option<usize> {
+    let mut in_str = false;
+    let mut esc = false;
+    let mut depth = 1usize;
+    for (idx, ch) in s.char_indices() {
+        if in_str {
+            if esc { esc = false; }
+            else if ch == '\\' { esc = true; }
+            else if ch == '"' { in_str = false; }
+        } else {
+            match ch {
+                '"' => in_str = true,
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 { return Some(idx); }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn find_kv_value<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_str = false;
+    let mut esc = false;
+    let bytes = s.as_bytes();
+    let key_bytes = key.as_bytes();
+    for (i, ch) in s.char_indices() {
+        if in_str {
+            if esc { esc = false; }
+            else if ch == '\\' { esc = true; }
+            else if ch == '"' { in_str = false; }
+            continue;
+        }
+        if ch == '"' { in_str = true; continue; }
+        if bytes[i..].starts_with(key_bytes) {
+            let before_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let after_key = i + key_bytes.len();
+            let after_ok = after_key == bytes.len()
+                || !(bytes[after_key].is_ascii_alphanumeric() || bytes[after_key] == b'_');
+            if before_ok && after_ok {
+                let tail = s[after_key..].trim_start();
+                if let Some(after_eq) = tail.strip_prefix('=') {
+                    return Some(after_eq.trim_start());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
+    let rest = s.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut esc = false;
+    for (idx, ch) in rest.char_indices() {
+        if esc { out.push(ch); esc = false; }
+        else if ch == '\\' { esc = true; }
+        else if ch == '"' { return Some((out, &rest[idx + 1..])); }
+        else { out.push(ch); }
+    }
+    None
+}
+
+fn extract_kv_str(s: &str, key: &str) -> Option<String> {
+    let val = find_kv_value(s, key)?;
+    parse_quoted_prefix(val).map(|(v, _)| v)
+}
+
+fn extract_kv_str_list(s: &str, key: &str) -> Option<Vec<String>> {
+    let val = find_kv_value(s, key)?;
+    let mut rest = val.strip_prefix('[')?.trim_start();
+    let mut items = Vec::new();
+    while !rest.is_empty() {
+        if rest.starts_with(']') { return Some(items); }
+        let (elem, after) = parse_quoted_prefix(rest)?;
+        items.push(elem);
+        rest = after.trim_start();
+        if let Some(r) = rest.strip_prefix(',') {
+            rest = r.trim_start();
+        } else if rest.starts_with(']') {
+            return Some(items);
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn match_exemption<'a>(
+    exemptions: &'a [ParsedExemption],
+    item_line: usize,
+    item_names: &[&str],
+    slot_names: &[&str],
+) -> Option<&'a ParsedExemption> {
+    exemptions.iter().rev().find(|e| {
+        e.line < item_line
+            && item_line.saturating_sub(e.line) <= 6
+            && item_names.iter().any(|n| e.item == *n)
+            && e.params.iter().any(|p| slot_names.iter().any(|s| p == *s))
+    })
+}
+
+// ============================================================================
+// Depth-Aware Token Helpers & Crate-Wide Type/Use Alias Taint Propagation
+// ============================================================================
+
+fn is_bare_pub(lex: &[Tok], pub_idx: usize) -> bool {
+    if !matches!(&lex[pub_idx].kind, TokKind::Ident(id) if id == "pub") {
+        return false;
+    }
+    if lex.get(pub_idx + 1).is_some_and(|t| t.kind == TokKind::Punct('('))
+        && let Some(Tok { kind: TokKind::Ident(vis), .. }) = lex.get(pub_idx + 2)
+        && matches!(vis.as_str(), "crate" | "super" | "self" | "in")
+    {
+        return false;
+    }
+    true
+}
+
+/// Depth-aware scan until a top-level punctuation character in `stop_on` (never stopping on `;`
+/// inside `[u8; 4]`, `,` inside `(...)`/`<...>`, or `(` inside `<F: Fn(u32)>`).
+fn scan_top_level(toks: &[Tok], start: usize, limit: usize, stop_on: &[char], track_angles: bool) -> usize {
+    let (mut dp, mut db, mut dc, mut da) = (0usize, 0usize, 0usize, 0usize);
+    let mut k = start;
+    while k < limit {
+        if dp == 0 && db == 0 && dc == 0 && (!track_angles || da == 0)
+            && let TokKind::Punct(c) = toks[k].kind
+            && stop_on.contains(&c)
+        {
+            return k;
+        }
+        match toks[k].kind {
+            TokKind::Punct('(') => dp += 1,
+            TokKind::Punct(')') => dp = dp.saturating_sub(1),
+            TokKind::Punct('[') => db += 1,
+            TokKind::Punct(']') => db = db.saturating_sub(1),
+            TokKind::Punct('{') => dc += 1,
+            TokKind::Punct('}') => dc = dc.saturating_sub(1),
+            TokKind::Punct('<') if track_angles && dp == 0 && db == 0 && dc == 0 => da += 1,
+            TokKind::Punct('>') if track_angles && dp == 0 && db == 0 && dc == 0 => da = da.saturating_sub(1),
+            _ => {}
+        }
+        k += 1;
+    }
+    limit
+}
+
+fn find_matching_angles(toks: &[Tok], open_idx: usize, limit: usize) -> usize {
+    let (mut da, mut dp, mut db, mut dc) = (0usize, 0usize, 0usize, 0usize);
+    let mut k = open_idx;
+    while k < limit {
+        match toks[k].kind {
+            TokKind::Punct('(') => dp += 1,
+            TokKind::Punct(')') => dp = dp.saturating_sub(1),
+            TokKind::Punct('[') => db += 1,
+            TokKind::Punct(']') => db = db.saturating_sub(1),
+            TokKind::Punct('{') => dc += 1,
+            TokKind::Punct('}') => dc = dc.saturating_sub(1),
+            TokKind::Punct('<') if dp == 0 && db == 0 && dc == 0 => da += 1,
+            TokKind::Punct('>') if dp == 0 && db == 0 && dc == 0 => {
+                da = da.saturating_sub(1);
+                if da == 0 { return k; }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    limit.saturating_sub(1)
+}
+
+fn scan_field_end(toks: &[Tok], start: usize, limit: usize) -> usize {
+    scan_top_level(toks, start, limit, &[','], true)
+}
+
+fn skip_leading_attrs(toks: &[Tok], mut k: usize, limit: usize) -> usize {
+    while k < limit && toks[k].kind == TokKind::Punct('#')
+        && toks.get(k + 1).is_some_and(|t| t.kind == TokKind::Punct('['))
+    {
+        k = (find_matching(toks, k + 1, '[', ']') + 1).min(limit);
+    }
+    k
+}
+
+/// Collects both `type Alias = ...;` (depth-aware across `[u8; 4]`) and `use ... as Alias;`
+/// relationships crate-wide so float taint propagates through every alias chain (F7.5).
 fn collect_type_aliases(toks: &[Tok], aliases: &mut BTreeMap<String, BTreeSet<String>>) {
     let mut i = 0usize;
     while i < toks.len() {
         if matches!(&toks[i].kind, TokKind::Ident(id) if id == "type")
             && let Some(Tok { kind: TokKind::Ident(name), .. }) = toks.get(i + 1)
         {
-            let mut j = i + 2;
-            while j < toks.len() && toks[j].kind != TokKind::Punct('=') && toks[j].kind != TokKind::Punct(';') {
-                j += 1;
-            }
-            if j < toks.len() && toks[j].kind == TokKind::Punct('=') {
-                let rhs_start = j + 1;
-                while j < toks.len() && toks[j].kind != TokKind::Punct(';') { j += 1; }
+            let eq_or_semi = scan_top_level(toks, i + 2, toks.len(), &['=', ';'], true);
+            if eq_or_semi < toks.len() && toks[eq_or_semi].kind == TokKind::Punct('=') {
+                let rhs_end = scan_top_level(toks, eq_or_semi + 1, toks.len(), &[';'], false);
                 let entry = aliases.entry(name.clone()).or_default();
-                for t in &toks[rhs_start..j] {
+                for t in &toks[eq_or_semi + 1..rhs_end] {
                     if let TokKind::Ident(id) = &t.kind { entry.insert(id.clone()); }
                 }
+                i = (rhs_end + 1).min(toks.len());
+            } else {
+                i = (eq_or_semi + 1).min(toks.len());
             }
-            i = j + 1;
+            continue;
+        }
+        if matches!(&toks[i].kind, TokKind::Ident(id) if id == "use") {
+            let semi = scan_top_level(toks, i + 1, toks.len(), &[';'], false);
+            let mut k = i + 1;
+            while k + 2 < semi {
+                if let (
+                    TokKind::Ident(src),
+                    TokKind::Ident(as_kw),
+                    TokKind::Ident(dst),
+                ) = (&toks[k].kind, &toks[k + 1].kind, &toks[k + 2].kind)
+                    && as_kw == "as"
+                    && dst != "_"
+                {
+                    aliases.entry(dst.clone()).or_default().insert(src.clone());
+                    k += 3;
+                    continue;
+                }
+                k += 1;
+            }
+            i = (semi + 1).min(toks.len());
             continue;
         }
         i += 1;
@@ -285,17 +532,60 @@ fn compute_tainted_types(aliases: &BTreeMap<String, BTreeSet<String>>) -> BTreeS
     tainted
 }
 
-fn find_tainted_float(slice: &[Tok], tainted: &BTreeSet<String>) -> Option<(String, usize, usize)> {
-    for t in slice {
-        if let TokKind::Ident(id) = &t.kind && tainted.contains(id) {
-            return Some((id.clone(), t.line, t.col));
+/// Returns EVERY tainted float identifier occurrence in `slice` (skipping `#[...]` attributes).
+fn find_all_tainted_floats(slice: &[Tok], tainted: &BTreeSet<String>) -> Vec<(String, usize, usize)> {
+    let mut hits = Vec::new();
+    let mut i = 0usize;
+    while i < slice.len() {
+        if slice[i].kind == TokKind::Punct('#')
+            && slice.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('['))
+        {
+            i = (find_matching(slice, i + 1, '[', ']') + 1).min(slice.len());
+            continue;
         }
+        if let TokKind::Ident(id) = &slice[i].kind && tainted.contains(id) {
+            hits.push((id.clone(), slice[i].line, slice[i].col));
+        }
+        i += 1;
     }
-    None
+    hits
+}
+
+fn extract_param_name(pat: &[Tok], fallback_idx: usize) -> String {
+    let mut k = skip_leading_attrs(pat, 0, pat.len());
+    while k < pat.len()
+        && matches!(&pat[k].kind, TokKind::Ident(id) if matches!(id.as_str(), "mut" | "ref"))
+    {
+        k += 1;
+    }
+    if k + 1 == pat.len()
+        && let TokKind::Ident(id) = &pat[k].kind
+    {
+        return id.clone();
+    }
+    format!("param_{fallback_idx}")
+}
+
+fn extract_head_type_ident(slice: &[Tok]) -> String {
+    let mut last = String::new();
+    let mut i = 0usize;
+    while i < slice.len() {
+        if slice[i].kind == TokKind::Punct('<') {
+            i = find_matching_angles(slice, i, slice.len()) + 1;
+            continue;
+        }
+        if let TokKind::Ident(id) = &slice[i].kind
+            && !matches!(id.as_str(), "dyn" | "impl" | "const" | "mut" | "unsafe")
+        {
+            last = id.clone();
+        }
+        i += 1;
+    }
+    if last.is_empty() { "unknown".to_owned() } else { last }
 }
 
 // ============================================================================
-// Public Boundary Inspector (K and E Crates)
+// Public Boundary & K/E Cast Inspector (F7.4 & F7.5)
 // ============================================================================
 
 struct ScanCtx<'a> {
@@ -309,159 +599,489 @@ struct ScanCtx<'a> {
 }
 
 impl<'a> ScanCtx<'a> {
-    fn record_type_check(&mut self, code: &str, symbol: &str, item_line: usize, ty_slice: &[Tok], context: &str) {
-        let Some((float_ref, fline, fcol)) = find_tainted_float(ty_slice, self.tainted) else { return };
-        if let Some(ex) = match_exemption(self.exemptions_src, item_line, symbol) {
+    #[allow(clippy::too_many_arguments)]
+    fn record_slot_checks(
+        &mut self,
+        code: &str,
+        symbol: &str,
+        item_names: &[&str],
+        slot_label: &str,
+        slot_names: &[&str],
+        item_line: usize,
+        ty_slice: &[Tok],
+        context: &str,
+    ) {
+        let hits = find_all_tainted_floats(ty_slice, self.tainted);
+        if hits.is_empty() { return; }
+        if let Some(ex) = match_exemption(self.exemptions_src, item_line, item_names, slot_names) {
             self.active_exemptions.push(ClaimExemption {
-                crate_name: self.crate_name.to_owned(), layer: self.layer.to_owned(),
-                file: self.file.to_owned(), line: ex.line,
-                item: ex.item.clone(), reason: ex.reason.clone(),
+                crate_name: self.crate_name.to_owned(),
+                layer: self.layer.to_owned(),
+                file: self.file.to_owned(),
+                line: ex.line,
+                item: ex.item.clone(),
+                params: ex.params.clone(),
+                reason: ex.reason.clone(),
             });
             return;
         }
-        self.violations.push(ClaimViolation {
-            crate_name: self.crate_name.to_owned(), layer: self.layer.to_owned(),
-            file: self.file.to_owned(), line: fline, col: fcol,
-            code: code.to_owned(), symbol: symbol.to_owned(), float_ref: float_ref.clone(),
-            detail: format!("{context} `{symbol}` exposes bare float `{float_ref}` at public {} boundary (INV-CORE-13)", self.layer),
-        });
-    }
-
-    fn inspect_fn_sig(&mut self, lex: &[Tok], fn_idx: usize) -> usize {
-        let Some(Tok { kind: TokKind::Ident(name), line: item_line, .. }) = lex.get(fn_idx + 1) else {
-            return fn_idx + 1;
-        };
-        let mut j = fn_idx + 2;
-        if lex.get(j).is_some_and(|t| t.kind == TokKind::Punct('<')) {
-            j = find_matching(lex, j, '<', '>') + 1;
-        }
-        if !lex.get(j).is_some_and(|t| t.kind == TokKind::Punct('(')) { return j; }
-        let params_end = find_matching(lex, j, '(', ')');
-        let mut hdr_end = params_end + 1;
-        while hdr_end < lex.len() && !matches!(lex[hdr_end].kind, TokKind::Punct('{') | TokKind::Punct(';')) {
-            hdr_end += 1;
-        }
-        // Inspect both argument list `( ... )` and return type (`-> ...` before `where` / `{` / `;`).
-        self.record_type_check("bare_float_signature", name, *item_line, &lex[j + 1..hdr_end], "public fn");
-        if lex.get(hdr_end).is_some_and(|t| t.kind == TokKind::Punct('{')) {
-            find_matching(lex, hdr_end, '{', '}') + 1
-        } else {
-            hdr_end + 1
+        for (float_ref, fline, fcol) in hits {
+            self.violations.push(ClaimViolation {
+                crate_name: self.crate_name.to_owned(),
+                layer: self.layer.to_owned(),
+                file: self.file.to_owned(),
+                line: fline,
+                col: fcol,
+                code: code.to_owned(),
+                symbol: symbol.to_owned(),
+                float_ref: float_ref.clone(),
+                detail: format!(
+                    "{context} `{symbol}` ({slot_label}) exposes bare float `{float_ref}` at public {} boundary (INV-CORE-13)",
+                    self.layer
+                ),
+            });
         }
     }
 
-    fn inspect_struct_body(&mut self, toks: &[Tok], struct_name: &str, open_idx: usize) -> usize {
-        if toks[open_idx].kind == TokKind::Punct('{') {
-            let close = find_matching(toks, open_idx, '{', '}');
-            let mut k = open_idx + 1;
-            while k < close {
-                if toks[k].kind == TokKind::Punct('#') && toks.get(k + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
-                    k = find_matching(toks, k + 1, '[', ']') + 1;
+    fn inspect_generic_params(&mut self, code: &str, symbol: &str, item_line: usize, gen_slice: &[Tok], context: &str) {
+        let mut k = 0usize;
+        while k < gen_slice.len() {
+            let entry_end = scan_field_end(gen_slice, k, gen_slice.len());
+            let entry = &gen_slice[k..entry_end];
+            let s = skip_leading_attrs(entry, 0, entry.len());
+            if s < entry.len() {
+                let bound_sep = scan_top_level(entry, s, entry.len(), &[':', '='], true);
+                if bound_sep < entry.len() {
+                    let pname = match &entry[s].kind {
+                        TokKind::Ident(id) if id == "const" => match entry.get(s + 1).map(|t| &t.kind) {
+                            Some(TokKind::Ident(cid)) => cid.as_str(),
+                            _ => "const",
+                        },
+                        TokKind::Ident(id) => id.as_str(),
+                        _ => "generic",
+                    };
+                    let gslot = format!("generic:{pname}");
+                    self.record_slot_checks(
+                        code,
+                        symbol,
+                        &[symbol],
+                        &gslot,
+                        &[&gslot, pname, "generic"],
+                        item_line,
+                        &entry[bound_sep + 1..],
+                        context,
+                    );
+                }
+            }
+            k = entry_end + 1;
+        }
+    }
+
+    fn scan_body_for_float_casts(&mut self, toks: &[Tok], start: usize, end: usize, symbol: &str, item_line: usize) {
+        let mut i = start;
+        while i < end {
+            if matches!(&toks[i].kind, TokKind::Ident(id) if id == "use") {
+                i = (scan_top_level(toks, i + 1, end, &[';'], false) + 1).min(end);
+                continue;
+            }
+            if matches!(&toks[i].kind, TokKind::Ident(id) if id == "extern")
+                && toks.get(i + 1).is_some_and(|t| matches!(&t.kind, TokKind::Ident(c) if c == "crate"))
+            {
+                i = (scan_top_level(toks, i + 2, end, &[';'], false) + 1).min(end);
+                continue;
+            }
+            if matches!(&toks[i].kind, TokKind::Ident(id) if id == "as") {
+                let mut j = i + 1;
+                while j < end && toks[j].kind == TokKind::Punct('*') {
+                    j += 1;
+                    if j < end && matches!(&toks[j].kind, TokKind::Ident(m) if m == "const" || m == "mut") {
+                        j += 1;
+                    }
+                }
+                if j < end && toks[j].kind == TokKind::PathSep { j += 1; }
+                while j + 1 < end
+                    && matches!(toks[j].kind, TokKind::Ident(_))
+                    && toks[j + 1].kind == TokKind::PathSep
+                {
+                    j += 2;
+                }
+                if j < end && let TokKind::Ident(ty) = &toks[j].kind && self.tainted.contains(ty) {
+                    if let Some(ex) = match_exemption(self.exemptions_src, item_line, &[symbol], &["cast"]) {
+                        self.active_exemptions.push(ClaimExemption {
+                            crate_name: self.crate_name.to_owned(),
+                            layer: self.layer.to_owned(),
+                            file: self.file.to_owned(),
+                            line: ex.line,
+                            item: ex.item.clone(),
+                            params: ex.params.clone(),
+                            reason: ex.reason.clone(),
+                        });
+                    } else {
+                        self.violations.push(ClaimViolation {
+                            crate_name: self.crate_name.to_owned(),
+                            layer: self.layer.to_owned(),
+                            file: self.file.to_owned(),
+                            line: toks[j].line,
+                            col: toks[j].col,
+                            code: "bare_float_cast".to_owned(),
+                            symbol: symbol.to_owned(),
+                            float_ref: ty.clone(),
+                            detail: format!(
+                                "K/E body `{symbol}` performs bare float cast `as {ty}` in {} crate (INV-CORE-13)",
+                                self.layer
+                            ),
+                        });
+                    }
+                    i = j + 1;
                     continue;
                 }
+            }
+            i += 1;
+        }
+    }
+
+    fn inspect_fn_sig(&mut self, lex: &[Tok], fn_idx: usize, limit: usize, context: &str) -> usize {
+        let Some(Tok { kind: TokKind::Ident(name), line: item_line, .. }) = lex.get(fn_idx + 1) else {
+            return (fn_idx + 1).min(limit);
+        };
+        let mut j = fn_idx + 2;
+        if j < limit && lex[j].kind == TokKind::Punct('<') {
+            let gen_close = find_matching_angles(lex, j, limit);
+            self.inspect_generic_params("bare_float_signature", name, *item_line, &lex[j + 1..gen_close], context);
+            j = (gen_close + 1).min(limit);
+        }
+        if j >= limit || lex[j].kind != TokKind::Punct('(') { return j; }
+        let params_end = find_matching(lex, j, '(', ')').min(limit.saturating_sub(1));
+
+        // 1. Inspect every parameter individually by slot name.
+        let mut pk = j + 1;
+        let mut p_idx = 0usize;
+        while pk < params_end {
+            let end = scan_field_end(lex, pk, params_end);
+            let pslice = &lex[pk..end];
+            let s = skip_leading_attrs(pslice, 0, pslice.len());
+            if s < pslice.len() {
+                let colon = scan_top_level(pslice, s, pslice.len(), &[':'], true);
+                if colon < pslice.len() {
+                    let pname = extract_param_name(&pslice[s..colon], p_idx);
+                    let pslot_label = format!("param `{pname}`");
+                    self.record_slot_checks(
+                        "bare_float_signature",
+                        name,
+                        &[name],
+                        &pslot_label,
+                        &[pname.as_str()],
+                        *item_line,
+                        &pslice[colon + 1..],
+                        context,
+                    );
+                }
+            }
+            p_idx += 1;
+            pk = end + 1;
+        }
+
+        // 2. Scan return type and optional `where` clause up to top-level `{` or `;`
+        //    (depth-aware so `;` inside `[u8; 4]` NEVER truncates the return type).
+        let hdr_start = (params_end + 1).min(limit);
+        let hdr_end = scan_top_level(lex, hdr_start, limit, &['{', ';'], false);
+        let mut where_idx = hdr_end;
+        let mut scan_k = hdr_start;
+        let (mut dp, mut db, mut dc) = (0usize, 0usize, 0usize);
+        while scan_k < hdr_end {
+            match &lex[scan_k].kind {
+                TokKind::Punct('(') => dp += 1,
+                TokKind::Punct(')') => dp = dp.saturating_sub(1),
+                TokKind::Punct('[') => db += 1,
+                TokKind::Punct(']') => db = db.saturating_sub(1),
+                TokKind::Punct('{') => dc += 1,
+                TokKind::Punct('}') => dc = dc.saturating_sub(1),
+                TokKind::Ident(w) if w == "where" && dp == 0 && db == 0 && dc == 0 => {
+                    where_idx = scan_k;
+                    break;
+                }
+                _ => {}
+            }
+            scan_k += 1;
+        }
+        // Return type between `->` and `where_idx`
+        if let Some(arrow_rel) = lex[hdr_start..where_idx].iter().position(|t| t.kind == TokKind::Arrow) {
+            let ret_start = hdr_start + arrow_rel + 1;
+            self.record_slot_checks(
+                "bare_float_signature",
+                name,
+                &[name],
+                "return",
+                &["return"],
+                *item_line,
+                &lex[ret_start..where_idx],
+                context,
+            );
+        }
+        // Where bounds between `where` and `hdr_end`
+        if where_idx < hdr_end {
+            self.record_slot_checks(
+                "bare_float_signature",
+                name,
+                &[name],
+                "where",
+                &["where", "generic"],
+                *item_line,
+                &lex[where_idx + 1..hdr_end],
+                context,
+            );
+        }
+
+        // 3. Scan body for `as f64`/`as f32` casts.
+        if hdr_end < limit && lex[hdr_end].kind == TokKind::Punct('{') {
+            let body_close = find_matching(lex, hdr_end, '{', '}').min(limit.saturating_sub(1));
+            self.scan_body_for_float_casts(lex, hdr_end + 1, body_close, name, *item_line);
+            (body_close + 1).min(limit)
+        } else {
+            (hdr_end + 1).min(limit)
+        }
+    }
+
+    fn inspect_struct_body(&mut self, toks: &[Tok], struct_name: &str, open_idx: usize, limit: usize) -> usize {
+        if toks[open_idx].kind == TokKind::Punct('{') {
+            let close = find_matching(toks, open_idx, '{', '}').min(limit.saturating_sub(1));
+            let mut k = open_idx + 1;
+            while k < close {
+                k = skip_leading_attrs(toks, k, close);
+                if k >= close { break; }
+                let end = scan_field_end(toks, k, close);
                 if is_bare_pub(toks, k)
                     && let Some(Tok { kind: TokKind::Ident(fname), line: fline, .. }) = toks.get(k + 1)
                     && toks.get(k + 2).is_some_and(|t| t.kind == TokKind::Punct(':'))
                 {
-                    let ty_start = k + 3;
-                    let ty_end = scan_field_end(toks, ty_start, close);
                     let qualified = format!("{struct_name}::{fname}");
-                    let sym = if match_exemption(self.exemptions_src, *fline, &qualified).is_some() {
-                        qualified.as_str()
-                    } else {
-                        fname.as_str()
-                    };
-                    self.record_type_check("bare_float_field", sym, *fline, &toks[ty_start..ty_end], "public struct field");
-                    k = ty_end + 1;
-                    continue;
+                    let fslot = format!("field `{fname}`");
+                    self.record_slot_checks(
+                        "bare_float_field",
+                        fname,
+                        &[struct_name, qualified.as_str(), fname.as_str()],
+                        &fslot,
+                        &[fname.as_str(), "field"],
+                        *fline,
+                        &toks[k + 3..end],
+                        "public struct field",
+                    );
                 }
-                k += 1;
+                k = end + 1;
             }
-            close + 1
+            (close + 1).min(limit)
         } else if toks[open_idx].kind == TokKind::Punct('(') {
-            let close = find_matching(toks, open_idx, '(', ')');
+            let close = find_matching(toks, open_idx, '(', ')').min(limit.saturating_sub(1));
             let (mut k, mut field_idx) = (open_idx + 1, 0usize);
             while k < close {
                 let end = scan_field_end(toks, k, close);
-                if k < end && is_bare_pub(toks, k) {
+                let fk = skip_leading_attrs(toks, k, end);
+                if fk < end && is_bare_pub(toks, fk) {
                     let sym = format!("{struct_name}.{field_idx}");
-                    self.record_type_check("bare_float_field", &sym, toks[k].line, &toks[k + 1..end], "public tuple field");
+                    let idx_str = field_idx.to_string();
+                    let fslot = format!("tuple field {field_idx}");
+                    self.record_slot_checks(
+                        "bare_float_field",
+                        &sym,
+                        &[struct_name, sym.as_str()],
+                        &fslot,
+                        &[idx_str.as_str(), "field"],
+                        toks[fk].line,
+                        &toks[fk + 1..end],
+                        "public tuple field",
+                    );
                 }
                 field_idx += 1;
                 k = end + 1;
             }
-            close + 1
+            (close + 1).min(limit)
         } else {
-            open_idx + 1
+            (open_idx + 1).min(limit)
         }
     }
 
-    fn inspect_enum_body(&mut self, toks: &[Tok], enum_name: &str, open_idx: usize) -> usize {
-        let close = find_matching(toks, open_idx, '{', '}');
+    fn inspect_enum_body(&mut self, toks: &[Tok], enum_name: &str, open_idx: usize, limit: usize) -> usize {
+        let close = find_matching(toks, open_idx, '{', '}').min(limit.saturating_sub(1));
         let mut k = open_idx + 1;
         while k < close {
-            if toks[k].kind == TokKind::Punct('#') && toks.get(k + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
-                k = find_matching(toks, k + 1, '[', ']') + 1;
-                continue;
-            }
+            k = skip_leading_attrs(toks, k, close);
+            if k >= close { break; }
             if let TokKind::Ident(vname) = &toks[k].kind {
                 let vline = toks[k].line;
+                let sym = format!("{enum_name}::{vname}");
                 if toks.get(k + 1).is_some_and(|t| t.kind == TokKind::Punct('(')) {
-                    let c = find_matching(toks, k + 1, '(', ')');
-                    let sym = format!("{enum_name}::{vname}");
-                    self.record_type_check("bare_float_field", &sym, vline, &toks[k + 2..c], "public enum variant");
+                    let c = find_matching(toks, k + 1, '(', ')').min(close);
+                    let (mut ek, mut eidx) = (k + 2, 0usize);
+                    while ek < c {
+                        let eend = scan_field_end(toks, ek, c);
+                        let idx_s = eidx.to_string();
+                        self.record_slot_checks(
+                            "bare_float_field",
+                            &sym,
+                            &[enum_name, sym.as_str(), vname.as_str()],
+                            &format!("variant `{vname}.{eidx}`"),
+                            &[idx_s.as_str(), vname.as_str()],
+                            vline,
+                            &toks[ek..eend],
+                            "public enum variant",
+                        );
+                        eidx += 1;
+                        ek = eend + 1;
+                    }
                     k = c + 1;
                     continue;
                 } else if toks.get(k + 1).is_some_and(|t| t.kind == TokKind::Punct('{')) {
-                    let c = find_matching(toks, k + 1, '{', '}');
-                    let sym = format!("{enum_name}::{vname}");
-                    self.record_type_check("bare_float_field", &sym, vline, &toks[k + 2..c], "public enum variant");
+                    let c = find_matching(toks, k + 1, '{', '}').min(close);
+                    let mut ek = k + 2;
+                    while ek < c {
+                        ek = skip_leading_attrs(toks, ek, c);
+                        if ek >= c { break; }
+                        let eend = scan_field_end(toks, ek, c);
+                        if let Some(Tok { kind: TokKind::Ident(fname), .. }) = toks.get(ek)
+                            && toks.get(ek + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
+                        {
+                            self.record_slot_checks(
+                                "bare_float_field",
+                                &sym,
+                                &[enum_name, sym.as_str(), vname.as_str()],
+                                &format!("variant `{vname}.{fname}`"),
+                                &[fname.as_str(), vname.as_str()],
+                                vline,
+                                &toks[ek + 2..eend],
+                                "public enum variant",
+                            );
+                        }
+                        ek = eend + 1;
+                    }
                     k = c + 1;
                     continue;
                 }
             }
             k += 1;
         }
-        close + 1
+        (close + 1).min(limit)
     }
 
-    fn inspect_trait_body(&mut self, lex: &[Tok], open_idx: usize) -> usize {
-        let close = find_matching(lex, open_idx, '{', '}');
+    fn inspect_trait_or_impl_members(&mut self, lex: &[Tok], open_idx: usize, limit: usize, context: &str) -> usize {
+        let close = find_matching(lex, open_idx, '{', '}').min(limit.saturating_sub(1));
         let mut k = open_idx + 1;
         while k < close {
+            k = skip_leading_attrs(lex, k, close);
+            if k >= close { break; }
             if let TokKind::Ident(id) = &lex[k].kind {
-                if id.as_str() == "fn" {
-                    k = self.inspect_fn_sig(lex, k);
+                if id == "fn" {
+                    k = self.inspect_fn_sig(lex, k, close, context);
                     continue;
                 }
-                if id.as_str() == "const"
+                if id == "const"
                     && let Some(Tok { kind: TokKind::Ident(cname), line: cline, .. }) = lex.get(k + 1)
-                    && matches!(lex.get(k + 2).map(|t| &t.kind), Some(TokKind::Punct(':')))
+                    && lex.get(k + 2).is_some_and(|t| t.kind == TokKind::Punct(':'))
                 {
-                    let mut end = k + 3;
-                    while end < close && !matches!(lex[end].kind, TokKind::Punct('=') | TokKind::Punct(';')) { end += 1; }
-                    self.record_type_check("bare_float_const", cname, *cline, &lex[k + 3..end], "public trait const");
-                    k = end + 1;
+                    let ty_end = scan_top_level(lex, k + 3, close, &['=', ';'], false);
+                    self.record_slot_checks(
+                        "bare_float_const",
+                        cname,
+                        &[cname],
+                        "const",
+                        &["const", "value", cname.as_str()],
+                        *cline,
+                        &lex[k + 3..ty_end],
+                        context,
+                    );
+                    let semi = if ty_end < close && lex[ty_end].kind == TokKind::Punct('=') {
+                        let s = scan_top_level(lex, ty_end + 1, close, &[';'], false);
+                        self.scan_body_for_float_casts(lex, ty_end + 1, s, cname, *cline);
+                        s
+                    } else {
+                        ty_end
+                    };
+                    k = (semi + 1).min(close);
+                    continue;
+                }
+                if id == "type"
+                    && let Some(Tok { kind: TokKind::Ident(tname), line: tline, .. }) = lex.get(k + 1)
+                {
+                    let semi = scan_top_level(lex, k + 2, close, &[';'], false);
+                    self.record_slot_checks(
+                        "bare_float_type_alias",
+                        tname,
+                        &[tname],
+                        "type",
+                        &["type", "alias", tname.as_str()],
+                        *tline,
+                        &lex[k + 2..semi],
+                        context,
+                    );
+                    k = (semi + 1).min(close);
                     continue;
                 }
             }
             k += 1;
         }
-        close + 1
+        (close + 1).min(limit)
+    }
+
+    fn inspect_pub_use(&mut self, toks: &[Tok], use_idx: usize, limit: usize) -> usize {
+        let semi = scan_top_level(toks, use_idx + 1, limit, &[';'], false);
+        let mut k = use_idx + 1;
+        while k < semi {
+            // `... f64 as Psi`
+            if k + 2 < semi
+                && let (TokKind::Ident(src), TokKind::Ident(as_kw), TokKind::Ident(dst)) =
+                    (&toks[k].kind, &toks[k + 1].kind, &toks[k + 2].kind)
+                && as_kw == "as"
+            {
+                if self.tainted.contains(src) {
+                    let sym = if dst == "_" { src.as_str() } else { dst.as_str() };
+                    self.record_slot_checks(
+                        "bare_float_type_alias",
+                        sym,
+                        &[sym],
+                        "alias",
+                        &["alias", "type", sym],
+                        toks[k].line,
+                        &toks[k..=k],
+                        "public use alias",
+                    );
+                }
+                k += 3;
+                continue;
+            }
+            // Bare re-export `pub use f64;` or `pub use crate::Psi;`
+            if let TokKind::Ident(id) = &toks[k].kind
+                && !matches!(id.as_str(), "self" | "super" | "crate")
+                && toks.get(k + 1).is_none_or(|n| {
+                    n.kind != TokKind::PathSep && !matches!(&n.kind, TokKind::Ident(a) if a == "as")
+                })
+                && self.tainted.contains(id)
+            {
+                self.record_slot_checks(
+                    "bare_float_type_alias",
+                    id,
+                    &[id],
+                    "alias",
+                    &["alias", "type", id.as_str()],
+                    toks[k].line,
+                    &toks[k..=k],
+                    "public use re-export",
+                );
+            }
+            k += 1;
+        }
+        (semi + 1).min(limit)
     }
 
     fn inspect_items(&mut self, toks: &[Tok], start: usize, end: usize) {
         let mut i = start;
         while i < end {
             if toks[i].kind == TokKind::Punct('#') && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
-                i = find_matching(toks, i + 1, '[', ']') + 1;
+                i = (find_matching(toks, i + 1, '[', ']') + 1).min(end);
                 continue;
             }
             // Bare `pub` item
             if is_bare_pub(toks, i) {
                 let mut j = i + 1;
                 while j < end && matches!(&toks[j].kind, TokKind::Ident(id) if matches!(id.as_str(), "async" | "unsafe" | "const" | "extern")) {
-                    // `pub const NAME: Type = ...;` vs `pub const fn ...`
                     if matches!(&toks[j].kind, TokKind::Ident(id) if id == "const")
                         && toks.get(j + 1).is_some_and(|n| !matches!(&n.kind, TokKind::Ident(x) if x == "fn"))
                     {
@@ -477,100 +1097,302 @@ impl<'a> ScanCtx<'a> {
                 }
                 if j >= end { break; }
                 match &toks[j].kind {
-                    TokKind::Ident(kw) if kw == "fn" => { i = self.inspect_fn_sig(toks, j); continue; }
+                    TokKind::Ident(kw) if kw == "fn" => {
+                        i = self.inspect_fn_sig(toks, j, end, "public fn");
+                        continue;
+                    }
+                    TokKind::Ident(kw) if kw == "use" => {
+                        i = self.inspect_pub_use(toks, j, end);
+                        continue;
+                    }
                     TokKind::Ident(kw) if kw == "type" => {
                         if let Some(Tok { kind: TokKind::Ident(name), line: tline, .. }) = toks.get(j + 1) {
                             let mut k = j + 2;
-                            while k < end && !matches!(toks[k].kind, TokKind::Punct('=') | TokKind::Punct(';')) { k += 1; }
-                            if k < end && toks[k].kind == TokKind::Punct('=') {
-                                let rhs_start = k + 1;
-                                while k < end && toks[k].kind != TokKind::Punct(';') { k += 1; }
-                                self.record_type_check("bare_float_type_alias", name, *tline, &toks[rhs_start..k], "public type alias");
+                            if k < end && toks[k].kind == TokKind::Punct('<') {
+                                let gc = find_matching_angles(toks, k, end);
+                                self.inspect_generic_params("bare_float_type_alias", name, *tline, &toks[k + 1..gc], "public type alias");
+                                k = (gc + 1).min(end);
                             }
-                            i = k + 1;
+                            let eq_or_semi = scan_top_level(toks, k, end, &['=', ';'], false);
+                            if eq_or_semi < end && toks[eq_or_semi].kind == TokKind::Punct('=') {
+                                let semi = scan_top_level(toks, eq_or_semi + 1, end, &[';'], false);
+                                self.record_slot_checks(
+                                    "bare_float_type_alias",
+                                    name,
+                                    &[name],
+                                    "type",
+                                    &["type", "alias", name.as_str()],
+                                    *tline,
+                                    &toks[eq_or_semi + 1..semi],
+                                    "public type alias",
+                                );
+                                i = (semi + 1).min(end);
+                            } else {
+                                i = (eq_or_semi + 1).min(end);
+                            }
                             continue;
                         }
                     }
                     TokKind::Ident(kw) if kw == "struct" => {
-                        if let Some(Tok { kind: TokKind::Ident(sname), .. }) = toks.get(j + 1) {
+                        if let Some(Tok { kind: TokKind::Ident(sname), line: sline, .. }) = toks.get(j + 1) {
                             let mut k = j + 2;
-                            while k < end && !matches!(toks[k].kind, TokKind::Punct('{') | TokKind::Punct('(') | TokKind::Punct(';')) { k += 1; }
-                            i = if k < end && matches!(toks[k].kind, TokKind::Punct('{') | TokKind::Punct('(')) {
-                                self.inspect_struct_body(toks, sname, k)
-                            } else { k + 1 };
+                            if k < end && toks[k].kind == TokKind::Punct('<') {
+                                let gc = find_matching_angles(toks, k, end);
+                                self.inspect_generic_params("bare_float_field", sname, *sline, &toks[k + 1..gc], "public struct generic");
+                                k = (gc + 1).min(end);
+                            }
+                            if k < end && toks[k].kind == TokKind::Punct('(') {
+                                // Tuple struct: `pub struct S<...>(...) where ...;`
+                                k = self.inspect_struct_body(toks, sname, k, end);
+                                let semi = scan_top_level(toks, k, end, &[';'], false);
+                                if k < semi && matches!(&toks[k].kind, TokKind::Ident(w) if w == "where") {
+                                    self.record_slot_checks("bare_float_field", sname, &[sname], "where", &["where", "generic"], *sline, &toks[k + 1..semi], "public struct where");
+                                }
+                                i = (semi + 1).min(end);
+                                continue;
+                            }
+                            // Named or unit struct: scan to top-level `{` or `;` (NEVER stopping on `(` inside `where F: Fn(u32)`!)
+                            let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
+                            if k < body_start && matches!(&toks[k].kind, TokKind::Ident(w) if w == "where") {
+                                self.record_slot_checks("bare_float_field", sname, &[sname], "where", &["where", "generic"], *sline, &toks[k + 1..body_start], "public struct where");
+                            }
+                            i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
+                                self.inspect_struct_body(toks, sname, body_start, end)
+                            } else {
+                                (body_start + 1).min(end)
+                            };
                             continue;
                         }
                     }
                     TokKind::Ident(kw) if kw == "enum" => {
-                        if let Some(Tok { kind: TokKind::Ident(ename), .. }) = toks.get(j + 1) {
+                        if let Some(Tok { kind: TokKind::Ident(ename), line: eline, .. }) = toks.get(j + 1) {
                             let mut k = j + 2;
-                            while k < end && toks[k].kind != TokKind::Punct('{') && toks[k].kind != TokKind::Punct(';') { k += 1; }
-                            i = if k < end && toks[k].kind == TokKind::Punct('{') {
-                                self.inspect_enum_body(toks, ename, k)
-                            } else { k + 1 };
+                            if k < end && toks[k].kind == TokKind::Punct('<') {
+                                let gc = find_matching_angles(toks, k, end);
+                                self.inspect_generic_params("bare_float_field", ename, *eline, &toks[k + 1..gc], "public enum generic");
+                                k = (gc + 1).min(end);
+                            }
+                            let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
+                            if k < body_start && matches!(&toks[k].kind, TokKind::Ident(w) if w == "where") {
+                                self.record_slot_checks("bare_float_field", ename, &[ename], "where", &["where", "generic"], *eline, &toks[k + 1..body_start], "public enum where");
+                            }
+                            i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
+                                self.inspect_enum_body(toks, ename, body_start, end)
+                            } else {
+                                (body_start + 1).min(end)
+                            };
                             continue;
                         }
                     }
                     TokKind::Ident(kw) if kw == "trait" => {
-                        let mut k = j + 1;
-                        while k < end && toks[k].kind != TokKind::Punct('{') && toks[k].kind != TokKind::Punct(';') { k += 1; }
-                        i = if k < end && toks[k].kind == TokKind::Punct('{') {
-                            self.inspect_trait_body(toks, k)
-                        } else { k + 1 };
-                        continue;
+                        if let Some(Tok { kind: TokKind::Ident(tname), line: tline, .. }) = toks.get(j + 1) {
+                            let mut k = j + 2;
+                            if k < end && toks[k].kind == TokKind::Punct('<') {
+                                let gc = find_matching_angles(toks, k, end);
+                                self.inspect_generic_params("bare_float_signature", tname, *tline, &toks[k + 1..gc], "public trait generic");
+                                k = (gc + 1).min(end);
+                            }
+                            let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
+                            if k < body_start {
+                                self.record_slot_checks("bare_float_signature", tname, &[tname], "where", &["where", "generic"], *tline, &toks[k..body_start], "public trait bound");
+                            }
+                            i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
+                                self.inspect_trait_or_impl_members(toks, body_start, end, "public trait member")
+                            } else {
+                                (body_start + 1).min(end)
+                            };
+                            continue;
+                        }
                     }
                     TokKind::Ident(kw) if kw == "const" || kw == "static" => {
-                        let name_idx = if kw == "static" && toks.get(j + 1).is_some_and(|t| matches!(&t.kind, TokKind::Ident(m) if m == "mut")) {
+                        let name_idx = if kw == "static"
+                            && toks.get(j + 1).is_some_and(|t| matches!(&t.kind, TokKind::Ident(m) if m == "mut"))
+                        {
                             j + 2
-                        } else { j + 1 };
+                        } else {
+                            j + 1
+                        };
                         if let Some(Tok { kind: TokKind::Ident(cname), line: cline, .. }) = toks.get(name_idx)
                             && toks.get(name_idx + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
                         {
-                            let mut k = name_idx + 2;
-                            while k < end && !matches!(toks[k].kind, TokKind::Punct('=') | TokKind::Punct(';')) { k += 1; }
-                            self.record_type_check("bare_float_const", cname, *cline, &toks[name_idx + 2..k], "public const/static");
-                            while k < end && toks[k].kind != TokKind::Punct(';') { k += 1; }
-                            i = k + 1;
+                            let ty_end = scan_top_level(toks, name_idx + 2, end, &['=', ';'], false);
+                            self.record_slot_checks(
+                                "bare_float_const",
+                                cname,
+                                &[cname],
+                                "const",
+                                &["const", "value", cname.as_str()],
+                                *cline,
+                                &toks[name_idx + 2..ty_end],
+                                "public const/static",
+                            );
+                            let semi = if ty_end < end && toks[ty_end].kind == TokKind::Punct('=') {
+                                let s = scan_top_level(toks, ty_end + 1, end, &[';'], false);
+                                self.scan_body_for_float_casts(toks, ty_end + 1, s, cname, *cline);
+                                s
+                            } else {
+                                ty_end
+                            };
+                            i = (semi + 1).min(end);
                             continue;
                         }
                     }
                     TokKind::Ident(kw) if kw == "mod" => {
-                        let mut k = j + 1;
-                        while k < end && toks[k].kind != TokKind::Punct('{') && toks[k].kind != TokKind::Punct(';') { k += 1; }
-                        if k < end && toks[k].kind == TokKind::Punct('{') {
-                            let close = find_matching(toks, k, '{', '}');
-                            self.inspect_items(toks, k + 1, close);
-                            i = close + 1;
+                        let body_start = scan_top_level(toks, j + 1, end, &['{', ';'], false);
+                        if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
+                            let close = find_matching(toks, body_start, '{', '}').min(end.saturating_sub(1));
+                            self.inspect_items(toks, body_start + 1, close);
+                            i = (close + 1).min(end);
                             continue;
                         }
                     }
                     _ => {}
                 }
             }
-            // Inherent `impl` block (may contain `pub fn` methods) — skip trait impls and function bodies.
+
+            // `impl` block (both inherent and public trait impls, including `unsafe impl`).
             if matches!(&toks[i].kind, TokKind::Ident(id) if id == "impl") {
+                let impl_line = toks[i].line;
                 let mut k = i + 1;
-                let mut is_trait_impl = false;
-                while k < end && toks[k].kind != TokKind::Punct('{') && toks[k].kind != TokKind::Punct(';') {
-                    if matches!(&toks[k].kind, TokKind::Ident(id) if id == "for") { is_trait_impl = true; }
-                    k += 1;
+                let mut gen_range: Option<(usize, usize)> = None;
+                if k < end && toks[k].kind == TokKind::Punct('<') {
+                    let gc = find_matching_angles(toks, k, end);
+                    gen_range = Some((k + 1, gc));
+                    k = (gc + 1).min(end);
                 }
-                if k < end && toks[k].kind == TokKind::Punct('{') {
-                    let close = find_matching(toks, k, '{', '}');
-                    if !is_trait_impl {
-                        self.inspect_items(toks, k + 1, close);
+                let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
+                // Locate top-level `for` (before `where`) and top-level `where`.
+                let (mut for_idx, mut where_idx) = (None, body_start);
+                let (mut dp, mut db, mut dc, mut da) = (0usize, 0usize, 0usize, 0usize);
+                let mut scan_k = k;
+                while scan_k < body_start {
+                    match &toks[scan_k].kind {
+                        TokKind::Punct('(') => dp += 1,
+                        TokKind::Punct(')') => dp = dp.saturating_sub(1),
+                        TokKind::Punct('[') => db += 1,
+                        TokKind::Punct(']') => db = db.saturating_sub(1),
+                        TokKind::Punct('{') => dc += 1,
+                        TokKind::Punct('}') => dc = dc.saturating_sub(1),
+                        TokKind::Punct('<') if dp == 0 && db == 0 && dc == 0 => da += 1,
+                        TokKind::Punct('>') if dp == 0 && db == 0 && dc == 0 => da = da.saturating_sub(1),
+                        TokKind::Ident(w) if w == "where" && dp == 0 && db == 0 && dc == 0 && da == 0 => {
+                            where_idx = scan_k;
+                            break;
+                        }
+                        TokKind::Ident(f)
+                            if f == "for"
+                                && dp == 0 && db == 0 && dc == 0 && da == 0
+                                && for_idx.is_none()
+                                && toks.get(scan_k + 1).is_none_or(|n| n.kind != TokKind::Punct('<')) =>
+                        {
+                            for_idx = Some(scan_k);
+                        }
+                        _ => {}
                     }
-                    i = close + 1;
+                    scan_k += 1;
+                }
+
+                if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
+                    let close = find_matching(toks, body_start, '{', '}').min(end.saturating_sub(1));
+                    if let Some(fi) = for_idx {
+                        // Trait impl: inspect generics, trait args (`From<f64>`/`Into<f64>`), where bounds,
+                        // AND every member (`fn`, `type Target = f64;`, `const`) inside the impl body!
+                        let trait_name = extract_head_type_ident(&toks[k..fi]);
+                        let target_name = extract_head_type_ident(&toks[fi + 1..where_idx]);
+                        let sym = format!("impl {trait_name} for {target_name}");
+                        if let Some((gs, ge)) = gen_range {
+                            self.inspect_generic_params("bare_float_trait_impl", &sym, impl_line, &toks[gs..ge], "public trait impl generic");
+                        }
+                        self.record_slot_checks(
+                            "bare_float_trait_impl",
+                            &sym,
+                            &[sym.as_str(), trait_name.as_str(), target_name.as_str()],
+                            "trait",
+                            &["trait", "impl", trait_name.as_str()],
+                            impl_line,
+                            &toks[k..fi],
+                            "public trait impl",
+                        );
+                        if where_idx < body_start {
+                            self.record_slot_checks(
+                                "bare_float_trait_impl",
+                                &sym,
+                                &[sym.as_str(), trait_name.as_str(), target_name.as_str()],
+                                "where",
+                                &["where", "generic"],
+                                impl_line,
+                                &toks[where_idx + 1..body_start],
+                                "public trait impl where",
+                            );
+                        }
+                        self.inspect_trait_or_impl_members(toks, body_start, end, "public trait impl member");
+                    } else {
+                        // Inherent impl: check generics/where if it exposes any `pub` item, then inspect body.
+                        let has_pub = (body_start + 1..close).any(|idx| is_bare_pub(toks, idx));
+                        if has_pub {
+                            let target_name = extract_head_type_ident(&toks[k..where_idx]);
+                            if let Some((gs, ge)) = gen_range {
+                                self.inspect_generic_params("bare_float_signature", &target_name, impl_line, &toks[gs..ge], "public impl generic");
+                            }
+                            if where_idx < body_start {
+                                self.record_slot_checks(
+                                    "bare_float_signature",
+                                    &target_name,
+                                    &[target_name.as_str()],
+                                    "where",
+                                    &["where", "generic"],
+                                    impl_line,
+                                    &toks[where_idx + 1..body_start],
+                                    "public impl where",
+                                );
+                            }
+                        }
+                        self.inspect_items(toks, body_start + 1, close);
+                    }
+                    i = (close + 1).min(end);
                     continue;
                 }
             }
-            // Skip private `fn` bodies so nested `pub` items inside functions don't trigger false positives.
+
+            // Private `const`/`static` initializer: scan initializer expression for `as f64`/`as f32` casts.
+            if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "const" || kw == "static") {
+                let name_idx = if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "static")
+                    && toks.get(i + 1).is_some_and(|t| matches!(&t.kind, TokKind::Ident(m) if m == "mut"))
+                {
+                    i + 2
+                } else {
+                    i + 1
+                };
+                if let Some(Tok { kind: TokKind::Ident(cname), line: cline, .. }) = toks.get(name_idx)
+                    && toks.get(name_idx + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
+                {
+                    let eq_or_semi = scan_top_level(toks, name_idx + 2, end, &['=', ';'], false);
+                    let semi = if eq_or_semi < end && toks[eq_or_semi].kind == TokKind::Punct('=') {
+                        let s = scan_top_level(toks, eq_or_semi + 1, end, &[';'], false);
+                        self.scan_body_for_float_casts(toks, eq_or_semi + 1, s, cname, *cline);
+                        s
+                    } else {
+                        eq_or_semi
+                    };
+                    i = (semi + 1).min(end);
+                    continue;
+                }
+            }
+
+            // Private `fn`: skip signature for public boundary checks, but scan body for `as f64`/`as f32` casts.
             if matches!(&toks[i].kind, TokKind::Ident(id) if id == "fn") {
-                let mut k = i + 1;
-                while k < end && toks[k].kind != TokKind::Punct('{') && toks[k].kind != TokKind::Punct(';') { k += 1; }
-                i = if k < end && toks[k].kind == TokKind::Punct('{') {
-                    find_matching(toks, k, '{', '}') + 1
-                } else { k + 1 };
+                let (fname, fline) = match toks.get(i + 1) {
+                    Some(Tok { kind: TokKind::Ident(n), line, .. }) => (n.as_str(), *line),
+                    _ => ("<fn>", toks[i].line),
+                };
+                let body_start = scan_top_level(toks, i + 1, end, &['{', ';'], false);
+                i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
+                    let close = find_matching(toks, body_start, '{', '}').min(end.saturating_sub(1));
+                    self.scan_body_for_float_casts(toks, body_start + 1, close, fname, fline);
+                    (close + 1).min(end)
+                } else {
+                    (body_start + 1).min(end)
+                };
                 continue;
             }
             i += 1;
@@ -578,25 +1400,8 @@ impl<'a> ScanCtx<'a> {
     }
 }
 
-fn scan_field_end(toks: &[Tok], start: usize, limit: usize) -> usize {
-    let (mut depth_a, mut depth_p, mut depth_b, mut k) = (0usize, 0usize, 0usize, start);
-    while k < limit {
-        match toks[k].kind {
-            TokKind::Punct('<') => depth_a += 1,
-            TokKind::Punct('>') => depth_a = depth_a.saturating_sub(1),
-            TokKind::Punct('(') => depth_p += 1,
-            TokKind::Punct(')') => depth_p = depth_p.saturating_sub(1),
-            TokKind::Punct('[') => depth_b += 1,
-            TokKind::Punct(']') => depth_b = depth_b.saturating_sub(1),
-            TokKind::Punct(',') if depth_a == 0 && depth_p == 0 && depth_b == 0 => return k,
-            _ => {}
-        }
-        k += 1;
-    }
-    limit
-}
-
-/// Scans a single K/E crate's `(file_label, source_text)` entries for bare float boundaries.
+/// Scans a single K/E crate's `(file_label, source_text)` entries for bare float boundaries and
+/// `as f64`/`as f32` casts, stripping `cfg(test)` items via the shared `rust_scan` analyzer (F7.4).
 pub fn scan_crate_sources_for_claims(
     crate_name: &str,
     layer: Layer,
@@ -608,8 +1413,8 @@ pub fn scan_crate_sources_for_claims(
     let tokenized: Vec<(&str, Vec<Tok>, Vec<ParsedExemption>)> = files
         .iter()
         .map(|(label, src)| {
-            let stripped = strip_test_items(&lex_rust(src));
-            (label.as_str(), stripped, parse_exemptions_from_src(src))
+            let stripped = strip_cfg_test_preserving_lines(src);
+            (label.as_str(), lex_rust(&stripped), parse_exemptions_from_src(&stripped))
         })
         .collect();
 
@@ -622,9 +1427,13 @@ pub fn scan_crate_sources_for_claims(
     let (mut violations, mut exemptions) = (Vec::new(), Vec::new());
     for (file_label, toks, ex_src) in &tokenized {
         let mut ctx = ScanCtx {
-            crate_name, layer: layer.as_str(), file: file_label,
-            tainted: &tainted, exemptions_src: ex_src,
-            violations: Vec::new(), active_exemptions: Vec::new(),
+            crate_name,
+            layer: layer.as_str(),
+            file: file_label,
+            tainted: &tainted,
+            exemptions_src: ex_src,
+            violations: Vec::new(),
+            active_exemptions: Vec::new(),
         };
         ctx.inspect_items(toks, 0, toks.len());
         violations.extend(ctx.violations);
@@ -652,7 +1461,7 @@ pub fn check_workspace_claims(
     let registered_ke_crates = crates_in_layers(&registry, &[Layer::K, Layer::E]);
     let ke_set: BTreeSet<String> = registered_ke_crates.iter().cloned().collect();
 
-    let mut targets = discover_crate_dirs(root, false);
+    let mut targets = discover_crate_roots(root);
     for (name, dir) in extra_crates {
         targets.push((name.clone(), dir.clone()));
     }
@@ -664,15 +1473,14 @@ pub fn check_workspace_claims(
     let mut violations = Vec::new();
     let mut exemptions = Vec::new();
 
-    for (crate_name, scan_dir) in &targets {
+    for (crate_name, crate_root) in &targets {
         if !ke_set.contains(crate_name) { continue; }
         let Some(&layer) = layer_map.get(crate_name) else { continue };
-        let mut file_pairs = Vec::new();
-        for rs in collect_rs_files(scan_dir) {
-            let src = fs::read_to_string(&rs)
-                .map_err(|e| format!("failed to read `{}`: {e}", rs.display()))?;
+        let non_test_sources = collect_crate_non_test_sources(crate_root)?;
+        let mut file_pairs = Vec::with_capacity(non_test_sources.len());
+        for (rs, stripped_src) in non_test_sources {
             let rel = rs.strip_prefix(root).unwrap_or(&rs).display().to_string();
-            file_pairs.push((rel, src));
+            file_pairs.push((rel, stripped_src));
             scanned_files += 1;
         }
         scanned_ke_crates.push(crate_name.clone());
@@ -749,7 +1557,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 // ============================================================================
-// Tests: Unit, Boundary, Exemption, and Seeded Fixture Verification (BD-007)
+// Tests: Unit, Boundary, Exemption, F7.4 cfg(test), F7.5 Shapes, Seeded Fixtures
 // ============================================================================
 
 #[cfg(test)]
@@ -765,7 +1573,9 @@ mod tests {
     fn claim_boundary_f64() {
         let src = "pub fn line_pack(p: f64) -> f64 { p * 1.0 }".to_owned();
         let (v, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), src)]);
-        assert!(v.iter().any(|d| d.code == "bare_float_signature" && d.symbol == "line_pack" && d.float_ref == "f64"), "{v:?}");
+        // Must report BOTH the parameter `p: f64` AND the return `-> f64` (F7.5 multi-float).
+        assert_eq!(v.len(), 2, "expected violations for both param and return: {v:?}");
+        assert!(v.iter().all(|d| d.code == "bare_float_signature" && d.symbol == "line_pack" && d.float_ref == "f64"), "{v:?}");
     }
 
     #[test]
@@ -810,14 +1620,14 @@ pub fn g(v: &[f64]) -> Option<f64> {
 }
 "#;
         let (v, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), src.to_owned())]);
-        assert!(v.iter().any(|d| d.code == "bare_float_field" && d.symbol == "bounds"), "{v:?}");
-        assert!(v.iter().any(|d| d.code == "bare_float_signature" && d.symbol == "g"), "{v:?}");
+        assert_eq!(v.iter().filter(|d| d.code == "bare_float_field" && d.symbol == "bounds").count(), 2, "{v:?}");
+        assert_eq!(v.iter().filter(|d| d.code == "bare_float_signature" && d.symbol == "g").count(), 2, "{v:?}");
     }
 
     #[test]
     fn claim_exempt_ratio() {
         let src = r#"
-// fpline-claims-exempt(item = "compression_ratio", reason = "dimensionless ratio: outlet pressure over inlet pressure")
+// fpline-claims-exempt(item = "compression_ratio", params = ["return"], reason = "dimensionless ratio: outlet pressure over inlet pressure")
 pub fn compression_ratio(p_out: ExactQty, p_in: ExactQty) -> f64 {
     p_out.ratio(&p_in)
 }
@@ -826,15 +1636,256 @@ pub fn compression_ratio(p_out: ExactQty, p_in: ExactQty) -> f64 {
         assert!(v.is_empty(), "exempt dimensionless ratio must pass: {v:?}");
         assert_eq!(ex.len(), 1);
         assert_eq!(ex[0].item, "compression_ratio");
+        assert_eq!(ex[0].params, vec!["return".to_owned()]);
         assert!(ex[0].reason.contains("dimensionless ratio"));
+
+        // Block comment exemption also accepted when valid.
+        let blk = r#"
+/* fpline-claims-exempt(item = "friction_factor", params = ["reynolds", "return"], reason = "dimensionless Darcy friction factor over Reynolds number") */
+pub fn friction_factor(reynolds: f64) -> f64 { reynolds }
+"#;
+        let (vb, exb) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), blk.to_owned())]);
+        assert!(vb.is_empty(), "valid block-comment exemption must pass: {vb:?}");
+        assert_eq!(exb.len(), 1);
 
         // Exemption naming a different item must NOT exempt `other_fn`.
         let mismatch = r#"
-// fpline-claims-exempt(item = "wrong_name", reason = "dimensionless ratio: mismatched item name")
+// fpline-claims-exempt(item = "wrong_name", params = ["x", "return"], reason = "dimensionless ratio: mismatched item name")
 pub fn other_fn(x: f64) -> f64 { x }
 "#;
         let (vm, exm) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), mismatch.to_owned())]);
-        assert!(!vm.is_empty() && exm.is_empty(), "mismatched exemption item must not suppress violation");
+        assert_eq!(vm.len(), 2, "mismatched exemption item must report both x and return: {vm:?}");
+        assert!(exm.is_empty());
+    }
+
+    #[test]
+    fn f7_4_shared_cfg_test_stripping_negatives() {
+        // 1. Nested `#![cfg(test)]` inside `mod tests` must NOT blank the rest of the file!
+        let nested_inner = r#"
+mod tests {
+    #![cfg(test)]
+    pub fn test_only(x: f64) -> f64 { x }
+}
+pub fn prod_leak(psi: f64) -> ExactQty { ExactQty::from_bits(psi.to_bits()) }
+"#;
+        let (v1, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), nested_inner.to_owned())]);
+        assert_eq!(v1.len(), 1, "nested #![cfg(test)] must keep prod_leak and skip test_only: {v1:?}");
+        assert_eq!(v1[0].symbol, "prod_leak");
+
+        // 2. `#[cfg(any(test, all()))]` is live in non-test builds and MUST NOT be stripped!
+        let cfg_any = r#"
+#[cfg(any(test, all()))]
+pub fn live_leak(psi: f64) {}
+"#;
+        let (v2, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), cfg_any.to_owned())]);
+        assert!(v2.iter().any(|d| d.symbol == "live_leak"), "cfg(any(test, all())) must be scanned: {v2:?}");
+
+        // 3. Comma-separated `#[cfg(test)]` struct field must NOT eat the next live pub field!
+        let comma_field = r#"
+pub struct Meter {
+    #[cfg(test)]
+    pub debug_f64: f64,
+    pub real_psi: f64,
+}
+"#;
+        let (v3, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), comma_field.to_owned())]);
+        assert_eq!(v3.len(), 1, "comma-separated #[cfg(test)] field must leave real_psi intact: {v3:?}");
+        assert_eq!(v3[0].symbol, "real_psi");
+
+        // 4. `#[cfg(not(test))]` is live and MUST be scanned.
+        let cfg_not = "#[cfg(not(test))]\npub fn prod_only(p: f64) {}\n";
+        let (v4, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), cfg_not.to_owned())]);
+        assert!(v4.iter().any(|d| d.symbol == "prod_only"), "{v4:?}");
+    }
+
+    #[test]
+    fn f7_5_every_bare_float_shape_negative() {
+        // Every shape listed in REVIEW-falsepass-9 F7.5 must fail cleanly:
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "array_semi_in_return",
+                "pub fn f() -> ([u8; 4], f64) { ([0; 4], 1.0) }",
+                "bare_float_signature",
+                "f",
+            ),
+            (
+                "array_semi_in_type_alias",
+                "pub type Row = ([u8; 4], f64);",
+                "bare_float_type_alias",
+                "Row",
+            ),
+            (
+                "array_semi_in_const",
+                "pub const ROW: ([u8; 4], f64) = ([0; 4], 1.0);",
+                "bare_float_const",
+                "ROW",
+            ),
+            (
+                "array_semi_in_trait_const",
+                "pub trait T { const K: ([u8; 4], f64); }",
+                "bare_float_const",
+                "K",
+            ),
+            (
+                "generic_bound_into_f64",
+                "pub fn ingest<T: Into<f64>>(x: T) {}",
+                "bare_float_signature",
+                "ingest",
+            ),
+            (
+                "generic_bound_fn_f64",
+                "pub fn map_flow<F: Fn(f64) -> f64>(f: F) {}",
+                "bare_float_signature",
+                "map_flow",
+            ),
+            (
+                "pub_use_f64_as_psi",
+                "pub use f64 as Psi;\npub fn gauge(p: Psi) {}",
+                "bare_float_type_alias",
+                "Psi",
+            ),
+            (
+                "trait_impl_from_f64",
+                "pub struct Pressure(ExactQty);\nimpl From<f64> for Pressure { fn from(_v: f64) -> Self { loop {} } }",
+                "bare_float_trait_impl",
+                "impl From for Pressure",
+            ),
+            (
+                "trait_impl_into_f64",
+                "pub struct Pressure(ExactQty);\nimpl Into<f64> for Pressure { fn into(self) -> f64 { 0.0 } }",
+                "bare_float_trait_impl",
+                "impl Into for Pressure",
+            ),
+            (
+                "trait_impl_deref_target_f64",
+                "pub struct Pressure(f64);\nimpl core::ops::Deref for Pressure { type Target = f64; fn deref(&self) -> &Self::Target { &self.0 } }",
+                "bare_float_type_alias",
+                "Target",
+            ),
+            (
+                "trait_associated_type_default_f64",
+                "pub trait Engine { type Reading = f64; }",
+                "bare_float_type_alias",
+                "Reading",
+            ),
+            (
+                "trait_associated_type_bound_f64",
+                "pub trait Engine { type Reading: Into<f64>; }",
+                "bare_float_type_alias",
+                "Reading",
+            ),
+            (
+                "cast_as_f64_in_pub_body",
+                "pub fn compute(n: u64) -> u64 { (n as f64).to_bits() }",
+                "bare_float_cast",
+                "compute",
+            ),
+            (
+                "cast_as_f32_in_private_body",
+                "fn helper(n: u32) -> u32 { (n as f32).to_bits() }",
+                "bare_float_cast",
+                "helper",
+            ),
+            (
+                "attributed_tuple_struct_field",
+                "pub struct Pressure(#[doc = \"psi\"] pub f64);",
+                "bare_float_field",
+                "Pressure.0",
+            ),
+            (
+                "pub_tuple_of_floats_field",
+                "pub struct Band(pub (f64, u32));",
+                "bare_float_field",
+                "Band.0",
+            ),
+            (
+                "fn_bounded_struct_generic",
+                "pub struct Flow<F: Fn(u32)> { pub p: f64, f: F }",
+                "bare_float_field",
+                "p",
+            ),
+            (
+                "fn_bounded_struct_where",
+                "pub struct Flow<F> where F: Fn(u32) { pub p: f64, f: F }",
+                "bare_float_field",
+                "p",
+            ),
+        ];
+
+        for (label, src, want_code, want_sym) in cases {
+            let (v, _) = scan_crate_sources_for_claims(
+                "fpline-hydro",
+                Layer::E,
+                &[("src/lib.rs".to_owned(), (*src).to_owned())],
+            );
+            assert!(
+                v.iter().any(|d| d.code == *want_code && d.symbol == *want_sym),
+                "F7.5 case `{label}` must fail with ({want_code}, {want_sym}); got {v:?}"
+            );
+        }
+
+        // Also confirm `pub use f64 as Psi; pub fn gauge(p: Psi)` flags BOTH Psi and gauge!
+        let (vu, _) = scan_crate_sources_for_claims(
+            "fpline-ratebase",
+            Layer::K,
+            &[("src/lib.rs".to_owned(), "pub use f64 as Psi;\npub fn gauge(p: Psi) {}".to_owned())],
+        );
+        assert!(vu.iter().any(|d| d.code == "bare_float_type_alias" && d.symbol == "Psi"), "{vu:?}");
+        assert!(vu.iter().any(|d| d.code == "bare_float_signature" && d.symbol == "gauge" && d.float_ref == "Psi"), "{vu:?}");
+    }
+
+    #[test]
+    fn f7_5_exemption_spoofing_and_partial_param_negatives() {
+        // 1. Directive inside a string literal is NOT a comment -> rejected.
+        let in_string = r#"
+const SPOOF: &str = "// fpline-claims-exempt(item = \"leak\", params = [\"return\"], reason = \"dimensionless ratio smuggled inside a string literal\")";
+pub fn leak() -> f64 { 1.0 }
+"#;
+        let (v1, e1) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), in_string.to_owned())]);
+        assert!(!v1.is_empty() && e1.is_empty(), "string-literal exemption must be ignored: v={v1:?} e={e1:?}");
+
+        // 2. Directive inside `#[doc = "..."]` attribute is NOT a comment -> rejected.
+        let in_attr = r#"
+#[doc = "fpline-claims-exempt(item = \"leak\", params = [\"return\"], reason = \"dimensionless ratio smuggled inside doc attribute\")"]
+pub fn leak() -> f64 { 1.0 }
+"#;
+        let (v2, e2) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), in_attr.to_owned())]);
+        assert!(!v2.is_empty() && e2.is_empty(), "attribute-string exemption must be ignored: v={v2:?} e={e2:?}");
+
+        // 3. Reason shorter than 20 chars -> rejected.
+        let short_reason = r#"
+// fpline-claims-exempt(item = "ratio", params = ["return"], reason = "short ratio")
+pub fn ratio() -> f64 { 1.0 }
+"#;
+        let (v3, e3) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), short_reason.to_owned())]);
+        assert!(!v3.is_empty() && e3.is_empty(), "reason < 20 chars must be ignored: v={v3:?} e={e3:?}");
+
+        // 4. Degenerate repeated-char 20-char reason -> rejected.
+        let repeated = r#"
+// fpline-claims-exempt(item = "ratio", params = ["return"], reason = "aaaaaaaaaaaaaaaaaaaa")
+pub fn ratio() -> f64 { 1.0 }
+"#;
+        let (v4, e4) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), repeated.to_owned())]);
+        assert!(!v4.is_empty() && e4.is_empty(), "repeated-char reason must be ignored: v={v4:?} e={e4:?}");
+
+        // 5. Missing `params = [...]` -> rejected.
+        let no_params = r#"
+// fpline-claims-exempt(item = "ratio", reason = "dimensionless ratio missing required params list")
+pub fn ratio() -> f64 { 1.0 }
+"#;
+        let (v5, e5) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), no_params.to_owned())]);
+        assert!(!v5.is_empty() && e5.is_empty(), "exemption without params must be ignored: v={v5:?} e={e5:?}");
+
+        // 6. Partial-param exemption (`params = ["ratio"]`) MUST still fail on unexempted `pressure_psi` AND `return`!
+        let partial = r#"
+// fpline-claims-exempt(item = "mixed", params = ["ratio"], reason = "dimensionless ratio: outlet over inlet pressure")
+pub fn mixed(ratio: f64, pressure_psi: f64) -> f64 { ratio * pressure_psi }
+"#;
+        let (v6, e6) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), partial.to_owned())]);
+        assert_eq!(e6.len(), 1, "exempted `ratio` slot should be recorded: {e6:?}");
+        assert_eq!(v6.len(), 2, "unexempted `pressure_psi` and `return` must BOTH fail: {v6:?}");
+        assert!(v6.iter().any(|d| d.detail.contains("pressure_psi")), "{v6:?}");
+        assert!(v6.iter().any(|d| d.detail.contains("(return)")), "{v6:?}");
     }
 
     #[test]
@@ -854,7 +1905,7 @@ pub fn other_fn(x: f64) -> f64 { x }
         // `pub trait` method and `pub enum` variant in K/E are rejected.
         let trait_src = "pub trait Solver { fn step(&self, dt: f64) -> f64; }\npub enum Reading { Raw(f64) }\n".to_owned();
         let (vt, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), trait_src)]);
-        assert!(vt.iter().any(|d| d.code == "bare_float_signature" && d.symbol == "step"), "{vt:?}");
+        assert_eq!(vt.iter().filter(|d| d.code == "bare_float_signature" && d.symbol == "step").count(), 2, "{vt:?}");
         assert!(vt.iter().any(|d| d.code == "bare_float_field" && d.symbol == "Reading::Raw"), "{vt:?}");
 
         // Verify all `check-claims` fixtures in manifest.toml.

@@ -44,8 +44,9 @@ fn e2e_bd_007_flags_claims() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "BD-007 e2e script failed ({}):\nstdout: {stdout}\nstderr: {stderr}",
-        output.status
+        "BD-007 e2e script failed ({}):\nnon-PASS steps:\n{}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status,
+        common::format_non_pass_steps(&log_path)
     );
     assert!(
         stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
@@ -53,10 +54,11 @@ fn e2e_bd_007_flags_claims() {
     );
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
-    // run.start + 5 clean/pin/positive + 10 manifest mutations + 2 ten-flag/drift + 4 stage checks + run.end = 23 records
+    // run.start + 5 clean/pin/positive + 10 manifest mutations + 2 ten-flag/drift
+    // + 4 F7.1/F7.3/F7.4/F7.5 checks + 5 stage checks + run.end = 28 records
     assert!(
-        pass_count >= 21 && total_lines >= 23,
-        "expected >= 21 passed BD-007 steps (>= 23 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 26 && total_lines >= 28,
+        "expected >= 26 passed BD-007 steps (>= 28 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)

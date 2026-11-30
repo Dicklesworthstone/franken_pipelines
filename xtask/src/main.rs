@@ -19,6 +19,7 @@ mod check_security;
 mod check_stack_lock;
 mod hash;
 mod json;
+mod rust_scan;
 mod toml_lite;
 
 struct Command {

@@ -5,18 +5,18 @@
 #   tests/e2e/bd-007-flags-claims.sh [LOG_OUT_PATH]
 #
 # Environment:
-#   XTASK_BIN     Optional path to a prebuilt xtask executable (passed by
-#                 xtask/tests/e2e_bd_007.rs via CARGO_BIN_EXE_xtask). When set,
-#                 this script never invokes `cargo build`.
-#   BIG_SCRATCH   Default parent directory for the emitted FMT-TESTLOG-1 NDJSON log
-#                 when LOG_OUT_PATH is omitted.
+#   XTASK_BIN          Optional path to a prebuilt xtask executable (passed by
+#                      xtask/tests/e2e_bd_007.rs via CARGO_BIN_EXE_xtask). When set,
+#                      this script never invokes `cargo build`.
+#   FPLINE_TESTLOG_OUT Optional path for the emitted FMT-TESTLOG-1 NDJSON log
+#                      when LOG_OUT_PATH is omitted.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
-DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+DEFAULT_LOG_DIR="${TMPDIR:-/tmp}/fpline-e2e"
 LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-007-flags-claims.ndjson}}"
 mkdir -p "$(dirname -- "$LOG_PATH")"
 
@@ -261,7 +261,7 @@ writer.emit(
 # ---------------------------------------------------------------------------
 # 5. Isolated temp workspace for positive + seeded mutation + revert checks
 # ---------------------------------------------------------------------------
-tmp_root = tempfile.mkdtemp(prefix="fpline-bd007-e2e-")
+tmp_root = tempfile.mkdtemp(prefix="fpline-bd007-e2e-", dir=os.path.dirname(os.path.abspath(LOG_PATH)))
 try:
     os.makedirs(os.path.join(tmp_root, "crates"), exist_ok=True)
     os.makedirs(os.path.join(tmp_root, "registries"), exist_ok=True)
@@ -270,10 +270,9 @@ try:
     shutil.copy2(fpath("registries/build_profiles.toml"), os.path.join(tmp_root, "registries/build_profiles.toml"))
     shutil.copy2(fpath("planning/draft/REGISTRIES.md"), os.path.join(tmp_root, "planning/draft/REGISTRIES.md"))
 
-    def seed_crate_file(crate_name: str, src_text: str) -> str:
-        cdir = os.path.join(tmp_root, "crates", crate_name, "src")
-        os.makedirs(cdir, exist_ok=True)
-        fp = os.path.join(cdir, "lib.rs")
+    def seed_crate_file(crate_name: str, src_text: str, rel_path: str = "src/lib.rs") -> str:
+        fp = os.path.join(tmp_root, "crates", crate_name, rel_path)
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
         with open(fp, "w", encoding="utf-8") as out:
             out.write(src_text)
         return fp
@@ -294,7 +293,12 @@ try:
         "xtask", XTASK_BIN, bin_digest, ["check-claims", "--root", tmp_root, "--json"], REPO_ROOT
     )
     pf_j, pc_j = parse_json_out(p_f), parse_json_out(p_c)
-    exempt_items = [e.get("item") for e in pc_j.get("exemptions", [])]
+    exempt_rows = pc_j.get("exemptions", [])
+    exempt_items = [e.get("item") for e in exempt_rows]
+    load_factor_params_ok = any(
+        e.get("item") == "load_factor" and e.get("params") == ["return"]
+        for e in exempt_rows
+    )
     pos_ok = (
         p_f.returncode == 0
         and p_c.returncode == 0
@@ -302,7 +306,7 @@ try:
         and no_refusal_leak(p_c)
         and pf_j.get("verdict") == "PASS"
         and pc_j.get("verdict") == "PASS"
-        and "load_factor" in exempt_items
+        and load_factor_params_ok
     )
     writer.emit(
         step="positive.envelope_hardfalse_and_exempt_ratio",
@@ -496,8 +500,278 @@ try:
         elapsed_ms=dt_d,
     )
 
+    # 5e. F7.1/F7.2 inverted deny-by-default bypasses & config routes
+    f71_cases = [
+        ("env_var_route", "fpline-claim", "src/lib.rs", 'pub fn f() -> bool { std::env::var("FPLINE_EXECUTION_AUTHORIZED").is_ok() }\n'),
+        ("config_toml_route", "fpline-claim", "config.toml", "execution_authorized = true\n"),
+        ("cli_kebab_flag", "fpline-claim", "src/lib.rs", 'pub fn cli(a: &str) -> bool { a == "--return-to-service" }\n'),
+        ("cfg_attr_serde", "fpline-claim", "src/lib.rs", 'pub struct S { #[cfg_attr(all(), serde(rename = "hca_designation"))] pub x: bool }\n'),
+        ("turbofish_struct_lit", "fpline-claim", "src/lib.rs", 'pub fn f() -> Envelope { Envelope::<V1> { execution_authorized: true } }\n'),
+        ("envelope_spoof_hardfalse", "fpline-envelope", "src/spoof.rs", 'pub struct HardFalse(pub bool);\npub struct S { pub execution_authorized: HardFalse }\n'),
+        ("k_crate_read_forbidden", "fpline-claim", "src/lib.rs", 'pub fn r(e: &Envelope) -> bool { e.flags().filing_claim() }\n'),
+    ]
+    f71_caught = 0
+    f71_missed = []
+    f71_ms = 0.0
+    f71_ex = None
+    for label, cname, relp, body in f71_cases:
+        seed_crate_file(cname, body, relp)
+        pm, f71_ex, dtm = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest, ["check-flags", "--root", tmp_root, "--json"], REPO_ROOT
+        )
+        f71_ms += dtm
+        jm = parse_json_out(pm)
+        if cname == "fpline-envelope":
+            os.remove(os.path.join(tmp_root, "crates", cname, relp))
+        else:
+            clear_crate(cname)
+        pr, _, dtr = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest, ["check-flags", "--root", tmp_root, "--json"], REPO_ROOT
+        )
+        f71_ms += dtr
+        if pm.returncode != 0 and no_refusal_leak(pm) and jm.get("verdict") == "FAIL" and len(jm.get("violations", [])) >= 1 and pr.returncode == 0:
+            f71_caught += 1
+        else:
+            f71_missed.append(label)
+    f71_ok = f71_caught == len(f71_cases)
+    writer.emit(
+        step="f7_1.inverted_bypasses_and_config_routes",
+        inputs={"golden_flags": golden_digest},
+        expected={"t": "int", "v": str(len(f71_cases)), "src": "spec:BD-007"},
+        observed={"t": "int", "v": str(f71_caught)},
+        cmp_op="eq",
+        verdict="PASS" if f71_ok else "FAIL",
+        decision="caught" if f71_ok else "missed",
+        reason=None if f71_ok else f"missed F7.1/F7.2 bypasses: {f71_missed}",
+        refusal=None,
+        fault={
+            "class": "check-flags.f7_1_bypasses",
+            "library": golden_digest,
+            "trial": trial + 3,
+            "control": "xtask.check-flags" if f71_ok else "missed",
+        },
+        exec_rec=f71_ex,
+        elapsed_ms=f71_ms,
+    )
+
+    # 5f. F7.3 per-profile resolved-closure isolation (`--metadata` + `--fixture-root`)
+    f73_root = os.path.join(tmp_root, "f73-fixture")
+    for cname, src_body in [
+        ("fpline-service", "pub fn ok() -> u32 { 1 }\n"),
+        ("fpline-cli", "pub fn cli_ok() -> u32 { 2 }\n"),
+        ("fpline-fsql-only", 'pub fn leak() -> bool { std::env::var("EXECUTION_AUTHORIZED").is_ok() }\n'),
+    ]:
+        os.makedirs(os.path.join(f73_root, "crates", cname, "src"), exist_ok=True)
+        with open(os.path.join(f73_root, "crates", cname, "Cargo.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[package]\nname = "{cname}"\nversion = "0.0.1"\nedition = "2024"\n')
+        with open(os.path.join(f73_root, "crates", cname, "src", "lib.rs"), "w", encoding="utf-8") as fh:
+            fh.write(src_body)
+
+    def mk_meta(with_fsql_edge: bool) -> dict:
+        pkgs = [
+            {
+                "id": f"path+file://${{FIXTURE_ROOT}}/crates/{n}#0.0.1",
+                "name": n,
+                "version": "0.0.1",
+                "source": None,
+                "manifest_path": f"${{FIXTURE_ROOT}}/crates/{n}/Cargo.toml",
+                "dependencies": [],
+                "targets": [{"kind": ["lib"], "name": n}],
+                "features": {},
+            }
+            for n in ("fpline-service", "fpline-cli", "fpline-fsql-only")
+        ]
+        svc_deps = (
+            [{"pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-fsql-only#0.0.1", "name": "fpline_fsql_only", "dep_kinds": [{"kind": None}]}]
+            if with_fsql_edge else []
+        )
+        return {
+            "packages": pkgs,
+            "workspace_members": [p["id"] for p in pkgs],
+            "resolve": {
+                "root": None,
+                "nodes": [
+                    {"id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#0.0.1", "deps": svc_deps, "features": ["m0"]},
+                    {"id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#0.0.1", "deps": [], "features": ["m0"]},
+                    {"id": "path+file://${FIXTURE_ROOT}/crates/fpline-fsql-only#0.0.1", "deps": [], "features": []},
+                ],
+            },
+        }
+
+    m0_meta_path = os.path.join(f73_root, "m0.json")
+    kf_meta_path = os.path.join(f73_root, "m0-kill-fsql.json")
+    with open(m0_meta_path, "w", encoding="utf-8") as fh:
+        json.dump(mk_meta(True), fh)
+    with open(kf_meta_path, "w", encoding="utf-8") as fh:
+        json.dump(mk_meta(False), fh)
+
+    p73, ex73, dt73 = tl.run_binary(
+        "xtask",
+        XTASK_BIN,
+        bin_digest,
+        [
+            "check-flags",
+            "--root", tmp_root,
+            "--metadata", f"m0={m0_meta_path}",
+            "--metadata", f"m0-kill-fsql={kf_meta_path}",
+            "--fixture-root", f73_root,
+            "--anchor", "e2e-f73",
+            "--json",
+        ],
+        REPO_ROOT,
+    )
+    j73 = parse_json_out(p73)
+    profs73 = {p.get("profile_id"): p for p in (j73.get("witness") or {}).get("shipped_profiles", [])}
+    m0_r = profs73.get("m0") or {}
+    kf_r = profs73.get("m0-kill-fsql") or {}
+    f73_ok = (
+        p73.returncode != 0
+        and no_refusal_leak(p73)
+        and j73.get("verdict") == "FAIL"
+        and m0_r.get("resolution_mode") == "resolved_closure"
+        and kf_r.get("resolution_mode") == "resolved_closure"
+        and m0_r.get("verdict") == "FAIL"
+        and m0_r.get("eligible") is False
+        and kf_r.get("verdict") == "PASS"
+        and kf_r.get("eligible") is True
+        and bool(m0_r.get("closure_digest"))
+        and m0_r.get("closure_digest") != kf_r.get("closure_digest")
+    )
+    writer.emit(
+        step="f7_3.per_profile_resolved_closure_isolation",
+        inputs={"m0_meta": tl.blake3_file(m0_meta_path), "m0_kill_fsql_meta": tl.blake3_file(kf_meta_path)},
+        expected={"t": "str", "v": "m0=FAIL,m0-kill-fsql=PASS", "src": "spec:BD-007"},
+        observed={"t": "str", "v": f"m0={m0_r.get('verdict', 'none')},m0-kill-fsql={kf_r.get('verdict', 'none')}"},
+        cmp_op="eq",
+        verdict="PASS" if f73_ok else "FAIL",
+        decision="caught" if f73_ok else "missed",
+        reason=None if f73_ok else f"per-profile closure isolation failed: {p73.stdout[:400]}",
+        refusal=None,
+        fault={
+            "class": "check-flags.per_profile_closure",
+            "library": profiles_digest,
+            "trial": trial + 4,
+            "control": "xtask.check-flags" if f73_ok else "missed",
+        },
+        exec_rec=ex73,
+        elapsed_ms=dt73,
+    )
+
+    # 5g. F7.4 shared cfg(test) stripping in check-claims
+    f74_src = (
+        "mod tests {\n"
+        "    #![cfg(test)]\n"
+        "    pub fn test_only(x: f64) -> f64 { x }\n"
+        "}\n"
+        "#[cfg(any(test, all()))]\n"
+        "pub fn live_leak(psi: f64) {}\n"
+        "pub struct Meter {\n"
+        "    #[cfg(test)]\n"
+        "    pub debug_only: f64,\n"
+        "    pub real_psi: f64,\n"
+        "}\n"
+    )
+    f74_fp = seed_crate_file("fpline-hydro", f74_src)
+    f74_dig = tl.blake3_file(f74_fp)
+    p74, ex74, dt74 = tl.run_binary(
+        "xtask", XTASK_BIN, bin_digest, ["check-claims", "--root", tmp_root, "--json"], REPO_ROOT
+    )
+    j74 = parse_json_out(p74)
+    syms74 = sorted({v.get("symbol", "") for v in j74.get("violations", [])})
+    clear_crate("fpline-hydro")
+    f74_ok = (
+        p74.returncode != 0
+        and no_refusal_leak(p74)
+        and syms74 == ["live_leak", "real_psi"]
+    )
+    writer.emit(
+        step="f7_4.cfg_test_shared_stripping",
+        inputs={"f74_src": f74_dig},
+        expected={"t": "str", "v": "live_leak,real_psi", "src": "spec:BD-007"},
+        observed={"t": "str", "v": ",".join(syms74) if syms74 else "none"},
+        cmp_op="eq",
+        verdict="PASS" if f74_ok else "FAIL",
+        decision="caught" if f74_ok else "missed",
+        reason=None if f74_ok else f"F7.4 cfg(test) check failed: {p74.stdout[:400]}",
+        refusal=None,
+        fault={
+            "class": "check-claims.f7_4_cfg_test",
+            "library": budgets_digest,
+            "trial": trial + 5,
+            "control": "xtask.check-claims" if f74_ok else "missed",
+        },
+        exec_rec=ex74,
+        elapsed_ms=dt74,
+    )
+
+    # 5h. F7.5 bare-float shapes + comment-only / param-named / non-degenerate exemptions
+    f75_src = (
+        "pub fn arr_ret() -> ([u8; 4], f64) { ([0; 4], 1.0) }\n"
+        "pub fn gen_b<T: Into<f64>>(x: T) {}\n"
+        "pub use f64 as Psi;\n"
+        "pub struct Pressure(#[doc = \"psi\"] pub f64);\n"
+        "impl From<f64> for Pressure { fn from(v: f64) -> Self { Self(v as f64) } }\n"
+        "pub struct Flow<F: Fn(u32)> { pub p: f64, f: F }\n"
+        "const SPOOF: &str = \"// fpline-claims-exempt(item = \\\"spoofed\\\", params = [\\\"return\\\"], reason = \\\"dimensionless ratio smuggled inside string literal\\\")\";\n"
+        "pub fn spoofed() -> f64 { 1.0 }\n"
+        "// fpline-claims-exempt(item = \"degen\", params = [\"return\"], reason = \"aaaaaaaaaaaaaaaaaaaa\")\n"
+        "pub fn degen() -> f64 { 1.0 }\n"
+        "// fpline-claims-exempt(item = \"partial\", params = [\"ratio\"], reason = \"dimensionless ratio: outlet pressure over inlet pressure\")\n"
+        "pub fn partial(ratio: f64, pressure_psi: f64) -> f64 { ratio * pressure_psi }\n"
+    )
+    f75_fp = seed_crate_file("fpline-hydro", f75_src)
+    f75_dig = tl.blake3_file(f75_fp)
+    p75, ex75, dt75 = tl.run_binary(
+        "xtask", XTASK_BIN, bin_digest, ["check-claims", "--root", tmp_root, "--json"], REPO_ROOT
+    )
+    j75 = parse_json_out(p75)
+    v75 = j75.get("violations", [])
+    clear_crate("fpline-hydro")
+    want_pairs = [
+        ("bare_float_signature", "arr_ret"),
+        ("bare_float_signature", "gen_b"),
+        ("bare_float_type_alias", "Psi"),
+        ("bare_float_field", "Pressure.0"),
+        ("bare_float_trait_impl", "impl From for Pressure"),
+        ("bare_float_cast", "from"),
+        ("bare_float_field", "p"),
+        ("bare_float_signature", "spoofed"),
+        ("bare_float_signature", "degen"),
+        ("bare_float_signature", "partial"),
+    ]
+    missing75 = [
+        f"{c}:{s}" for (c, s) in want_pairs
+        if not any(v.get("code") == c and v.get("symbol") == s for v in v75)
+    ]
+    partial_hits = [v for v in v75 if v.get("symbol") == "partial"]
+    f75_ok = (
+        p75.returncode != 0
+        and no_refusal_leak(p75)
+        and len(missing75) == 0
+        and len(partial_hits) == 2
+    )
+    writer.emit(
+        step="f7_5.bare_float_shapes_and_strict_exemptions",
+        inputs={"f75_src": f75_dig},
+        expected={"t": "str", "v": "missing=0,partial_hits=2", "src": "spec:BD-007"},
+        observed={"t": "str", "v": f"missing={len(missing75)},partial_hits={len(partial_hits)}"},
+        cmp_op="eq",
+        verdict="PASS" if f75_ok else "FAIL",
+        decision="caught" if f75_ok else "missed",
+        reason=None if f75_ok else f"F7.5 missing={missing75}, partial_hits={len(partial_hits)}: {p75.stdout[:400]}",
+        refusal=None,
+        fault={
+            "class": "check-claims.f7_5_shapes_exemptions",
+            "library": budgets_digest,
+            "trial": trial + 6,
+            "control": "xtask.check-claims" if f75_ok else "missed",
+        },
+        exec_rec=ex75,
+        elapsed_ms=dt75,
+    )
+
     # ---------------------------------------------------------------------------
-    # 6. PR2 Stage Conjunction: positive + 3 required stage negative controls
+    # 6. PR2 Stage Conjunction: positive + 4 required stage negative controls
     # ---------------------------------------------------------------------------
     zero_dig = "blake3:" + "0" * 64
     cut = {
@@ -523,11 +797,11 @@ try:
         "verdict": "PASS",
     }
 
-    def run_conj(name: str, w_static_mod: dict, expect_ok: bool, want_code: str | None, trial_idx: int) -> None:
+    def run_conj(name: str, witnesses_list: list, expect_ok: bool, want_code: str | None, trial_idx: int) -> None:
         payload = {
             "cut": cut,
             "required_profiles": ["m0", "m0-kill-fsql"],
-            "witnesses": [w_static_mod, w_golden, w_fuzz],
+            "witnesses": witnesses_list,
         }
         cpath = os.path.join(tmp_root, f"conj-{name}.json")
         with open(cpath, "w", encoding="utf-8") as fh:
@@ -575,21 +849,32 @@ try:
                 elapsed_ms=dtc,
             )
 
-    run_conj("conjunction_positive", copy.deepcopy(witness_static), True, None, 0)
+    run_conj("conjunction_positive", [copy.deepcopy(witness_static), w_golden, w_fuzz], True, None, 0)
 
     w_miss = copy.deepcopy(witness_static)
     w_miss["shipped_profiles"] = [
         p for p in w_miss.get("shipped_profiles", []) if p.get("profile_id") != "m0-kill-fsql"
     ]
-    run_conj("neg_missing_shipped_profile", w_miss, False, "missing_shipped_profile", 1)
+    run_conj("neg_missing_shipped_profile", [w_miss, w_golden, w_fuzz], False, "missing_shipped_profile", 1)
 
     w_stale = copy.deepcopy(witness_static)
     w_stale["candidate_digest"] = "blake3:" + "0" * 64
-    run_conj("neg_stale_static_witness", w_stale, False, "stale_static_witness", 2)
+    run_conj("neg_stale_static_witness", [w_stale, w_golden, w_fuzz], False, "stale_static_witness", 2)
 
     w_subst = copy.deepcopy(witness_static)
     w_subst["stage_kind"] = "golden"
-    run_conj("neg_golden_substituted_for_static", w_subst, False, "substituted_stage_kind", 3)
+    run_conj("neg_golden_substituted_for_static", [w_subst, w_golden, w_fuzz], False, "substituted_stage_kind", 3)
+
+    w_dup_fail = copy.deepcopy(witness_static)
+    w_dup_fail["verdict"] = "FAIL"
+    w_dup_fail["eligible"] = False
+    run_conj(
+        "neg_duplicate_conflicting_static_witness",
+        [copy.deepcopy(witness_static), w_dup_fail, w_golden, w_fuzz],
+        False,
+        "ineligible_stage_witness",
+        4,
+    )
 
 finally:
     shutil.rmtree(tmp_root, ignore_errors=True)
@@ -597,5 +882,11 @@ finally:
 receipt = writer.finish_and_write(LOG_PATH)
 print(tl.canonical_json(receipt))
 if receipt["verdict"] != "PASS":
+    for rec in writer.records:
+        if rec.get("verdict") != "PASS":
+            print(
+                f"NON-PASS seq={rec.get('seq')} step={rec.get('step')} verdict={rec.get('verdict')} reason={rec.get('reason')}",
+                file=sys.stderr,
+            )
     sys.exit(1)
 PY

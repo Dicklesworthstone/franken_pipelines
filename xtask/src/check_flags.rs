@@ -2,10 +2,18 @@
 
 //! BD-007: `xtask check-flags` — static enforcement of the ten D-02 hard-false flags
 //! (§6.5, ADR-LEAD-01, INV-CORE-06, INV-SUB-27, MOR C049/C118, GATE-CORE-02/M0/static,
-//! and static `filing_claim` forwarding to GATE-FILE-04 / BD-091).
+//! static `filing_claim` forwarding to GATE-FILE-04 / BD-091, REVIEW-falsepass-9 F7.1–F7.3).
 //!
-//! Std-only; reuses `crate::{hash, json, toml_lite}`, `crate::check_deps::parse_build_profiles_toml`,
-//! and `crate::check_cx::{jnum, jobj, jstr, jstr_arr}`. Emits CI diagnostics only (never `FPLINE-REF-*`).
+//! Inverted deny-by-default rule (F7.1/F7.2): ANY occurrence of the ten canonical flag names
+//! (identifiers, string literals, raw strings, `env!`/`option_env!`, `#[arg(env=.. / long=..)]`,
+//! serde attributes, `concat!`, kebab-case, SCREAMING_SNAKE_CASE, PascalCase, or config files
+//! under a crate) is a violation anywhere in product crate source. The ONLY exemption is an
+//! exact structural allow-list inside `fpline-envelope` for zero-sized `HardFalse` definitions,
+//! literal `HardFalse` initializers, and read-only `&HardFalse` getters. Retired aliases are
+//! rejected unconditionally everywhere (including `fpline-envelope`).
+//!
+//! Std-only; reuses `crate::{hash, json, rust_scan, toml_lite}`, `crate::check_deps`,
+//! `crate::check_layers`, and `crate::check_cx`. Emits CI diagnostics only (never `FPLINE-REF-*`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,9 +21,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
-use crate::check_deps::parse_build_profiles_toml;
+use crate::check_deps::{CargoMetadata, MetaPackage, parse_build_profiles_toml, parse_cargo_metadata_json};
+use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, select_profile_root_ids};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::{self, Json};
+use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files};
 use crate::toml_lite::{self, Value as TomlValue};
 
 /// Pinned BLAKE3 digest of `data/golden/bd-007/flags-6.5.toml`.
@@ -44,7 +54,7 @@ pub const CANONICAL_RETIRED_ALIASES: [(&str, &str); 3] = [
 ];
 
 // ============================================================================
-// Shared Compact Std-Only Rust Lexer & Workspace File Discovery (BD-007)
+// Shared Compact Std-Only Rust Lexer & Workspace Crate Discovery (BD-007)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,43 +211,14 @@ pub(crate) fn lex_rust(src: &str) -> Vec<Tok> {
     out
 }
 
-pub(crate) fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for p in paths {
-            if p.is_dir() {
-                if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                    && !matches!(name, "target" | ".git")
-                {
-                    walk(&p, out);
-                }
-            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-                out.push(p);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    if dir.is_file() && dir.extension().and_then(|e| e.to_str()) == Some("rs") {
-        out.push(dir.to_path_buf());
-    } else if dir.is_dir() {
-        walk(dir, &mut out);
-    }
-    out.sort();
-    out
-}
-
-/// Discovers `(crate_name, src_dir)` pairs under `repo_root/crates/*` (and `repo_root/xtask`).
-pub(crate) fn discover_crate_dirs(root: &Path, include_xtask: bool) -> Vec<(String, PathBuf)> {
+/// Discovers `(crate_name, crate_root_dir)` pairs under `repo_root/crates/*`.
+pub(crate) fn discover_crate_roots(root: &Path) -> Vec<(String, PathBuf)> {
     let mut crates = BTreeMap::new();
     let crates_dir = root.join("crates");
     if let Ok(entries) = fs::read_dir(&crates_dir) {
         let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
         for d in dirs {
-            let src = d.join("src");
-            let scan_root = if src.is_dir() { src } else { d.clone() };
             let fallback = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
             let pkg_name = fs::read_to_string(d.join("Cargo.toml"))
                 .ok()
@@ -247,14 +228,27 @@ pub(crate) fn discover_crate_dirs(root: &Path, include_xtask: bool) -> Vec<(Stri
                 })
                 .unwrap_or(fallback);
             if !pkg_name.is_empty() {
-                crates.insert(pkg_name, scan_root);
+                crates.insert(pkg_name, d);
             }
         }
     }
-    if include_xtask && root.join("xtask/src").is_dir() {
-        crates.insert("xtask".to_owned(), root.join("xtask/src"));
-    }
     crates.into_iter().collect()
+}
+
+pub(crate) fn find_matching(lex: &[Tok], open_idx: usize, open: char, close: char) -> usize {
+    let (mut depth, mut i) = (0usize, open_idx);
+    while i < lex.len() {
+        match lex[i].kind {
+            TokKind::Punct(c) if c == open => depth += 1,
+            TokKind::Punct(c) if c == close => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 { return i; }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    lex.len().saturating_sub(1)
 }
 
 // ============================================================================
@@ -297,16 +291,10 @@ pub fn parse_flags_from_registries_md(md: &str) -> Result<FlagTable, String> {
             in_sec = true;
             continue;
         }
-        if in_sec && trimmed.starts_with("## ") {
-            break;
-        }
-        if !in_sec || !trimmed.starts_with('|') {
-            continue;
-        }
+        if in_sec && trimmed.starts_with("## ") { break; }
+        if !in_sec || !trimmed.starts_with('|') { continue; }
         let cols: Vec<&str> = trimmed.trim_matches('|').split('|').map(str::trim).collect();
-        if cols.len() < 3 || cols[0].parse::<usize>().is_err() {
-            continue;
-        }
+        if cols.len() < 3 || cols[0].parse::<usize>().is_err() { continue; }
         let Some(flag_name) = extract_backticked(cols[1]).into_iter().next() else { continue };
         for alias in extract_backticked(cols[2]) {
             if alias != flag_name && alias.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
@@ -397,7 +385,6 @@ pub fn resolve_flag_source(
     };
     let (active, source_digest, source_kind) = load_flag_table_file(&chosen)?;
 
-    // Canonicalized order-independent set comparison against §6.5 and optional comparison source.
     let expected_set: BTreeSet<String> = CANONICAL_FLAGS_6_5.iter().map(|s| (*s).to_owned()).collect();
     let active_set: BTreeSet<String> = active.flags.iter().cloned().collect();
     let mut missing: Vec<String> = expected_set.difference(&active_set).cloned().collect();
@@ -429,15 +416,12 @@ pub fn resolve_flag_source(
     missing.sort();
     extra.sort();
 
-    // Preserve §6.5 order for the generated view, appending any unexpected extra names sorted.
     let mut ordered_flags_6_5: Vec<String> = CANONICAL_FLAGS_6_5
         .iter()
         .filter(|f| active_set.contains(**f))
         .map(|s| (*s).to_owned())
         .collect();
-    for e in &extra {
-        ordered_flags_6_5.push(e.clone());
-    }
+    for e in &extra { ordered_flags_6_5.push(e.clone()); }
 
     Ok(LoadedFlagSource {
         source_kind,
@@ -456,7 +440,7 @@ pub fn resolve_flag_source(
 }
 
 // ============================================================================
-// Static Flag Enforcement Scanner (Assignment, Struct Literal, Serde, SimAct)
+// Inverted Static Flag Enforcement Scanner (F7.1 & F7.2)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -486,43 +470,202 @@ impl FlagViolation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BraceFrame { TypeDef, StructLit, Pattern, Code }
-
-pub(crate) fn find_matching(lex: &[Tok], open_idx: usize, open: char, close: char) -> usize {
-    let (mut depth, mut i) = (0usize, open_idx);
-    while i < lex.len() {
-        match lex[i].kind {
-            TokKind::Punct(c) if c == open => depth += 1,
-            TokKind::Punct(c) if c == close => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 { return i; }
+/// Normalizes snake_case, kebab-case, SCREAMING_SNAKE_CASE, and CamelCase/PascalCase
+/// into lowercase underscore-separated words for boundary-exact flag/alias detection.
+fn normalize_snake(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    let mut prev_is_lower_or_digit = false;
+    let mut prev_is_sep = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase() && prev_is_lower_or_digit && !prev_is_sep {
+                out.push('_');
             }
-            _ => {}
+            out.push(ch.to_ascii_lowercase());
+            prev_is_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            prev_is_sep = false;
+        } else if !prev_is_sep {
+            out.push('_');
+            prev_is_lower_or_digit = false;
+            prev_is_sep = true;
         }
-        i += 1;
     }
-    lex.len().saturating_sub(1)
+    out.trim_matches('_').to_owned()
 }
 
-fn path_ends_in_hardfalse(lex: &[Tok], start: usize) -> bool {
+fn contains_word_bounded_needle(norm: &str, needle: &str) -> bool {
+    if norm == needle { return true; }
+    let bytes = norm.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = norm[start..].find(needle) {
+        let abs = start + pos;
+        let end = abs + needle.len();
+        let left_ok = abs == 0 || bytes[abs - 1] == b'_';
+        let right_ok = end == bytes.len() || bytes[end] == b'_';
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+/// Finds all retired aliases and canonical flags referenced inside `text` across
+/// snake_case, kebab-case, SCREAMING_SNAKE_CASE, PascalCase, and env-prefixed forms.
+/// Returns `(is_retired_alias, matched_symbol, canonical_flag)`.
+fn match_flags_in_text(
+    text: &str,
+    scan_flags: &BTreeSet<String>,
+    retired_aliases: &BTreeMap<String, String>,
+) -> Vec<(bool, String, String)> {
+    let norm = normalize_snake(text);
+    if norm.is_empty() { return Vec::new(); }
+    let mut hits = Vec::new();
+    let mut matched_alias_spans: Vec<&str> = Vec::new();
+    for (alias, canon) in retired_aliases {
+        if contains_word_bounded_needle(&norm, alias) {
+            hits.push((true, alias.clone(), canon.clone()));
+            matched_alias_spans.push(alias.as_str());
+        }
+    }
+    for flag in scan_flags {
+        // Avoid double-reporting `return_to_service` when `return_to_service_authorized` matched.
+        if matched_alias_spans.iter().any(|a| contains_word_bounded_needle(a, flag)) {
+            continue;
+        }
+        if contains_word_bounded_needle(&norm, flag) {
+            hits.push((false, flag.clone(), flag.clone()));
+        }
+    }
+    hits
+}
+
+/// Checks `[path::]* HardFalse` followed IMMEDIATELY by `,` or `}` (rejecting `HardFalse(true)`,
+/// `HardFalse::from(true)`, `HardFalse<bool>`, `HardFalse { .. }`, etc.).
+fn exact_unit_hardfalse_before_delim(lex: &[Tok], start: usize) -> bool {
     let mut r = start;
-    while lex.get(r).is_some_and(|t| matches!(t.kind, TokKind::Ident(_) | TokKind::PathSep))
+    if lex.get(r).is_some_and(|t| t.kind == TokKind::PathSep) { r += 1; }
+    while lex.get(r).is_some_and(|t| matches!(t.kind, TokKind::Ident(_)))
         && lex.get(r + 1).is_some_and(|t| t.kind == TokKind::PathSep)
     {
         r += 2;
     }
     matches!(lex.get(r).map(|t| &t.kind), Some(TokKind::Ident(rhs)) if rhs == "HardFalse")
+        && matches!(lex.get(r + 1).map(|t| &t.kind), Some(TokKind::Punct(',' | '}')))
 }
 
-fn is_keyword_before_block(id: &str) -> bool {
-    matches!(
-        id,
-        "fn" | "struct" | "enum" | "union" | "trait" | "impl" | "mod" | "if" | "else"
-            | "match" | "for" | "while" | "loop" | "unsafe" | "async" | "const" | "where" | "move"
-    )
+/// Collects the EXACT token indices inside `fpline-envelope` that are structurally proven
+/// to be zero-sized `HardFalse` field definitions, literal `HardFalse` unit initializers,
+/// or read-only `fn <flag>(&self) -> &HardFalse { &self.<flag> }` getters (F7.2).
+fn compute_envelope_structural_allowlist(
+    toks: &[Tok],
+    scan_flags: &BTreeSet<String>,
+) -> (BTreeSet<usize>, Vec<(usize, usize, String)>) {
+    let mut allowed = BTreeSet::new();
+    let mut structural_errors = Vec::new();
+
+    // 1. Verify any `struct HardFalse` definition in this file is a zero-sized unit struct,
+    //    and reject any local shadowing `let HardFalse` / `const HardFalse` / `static HardFalse`.
+    let mut i = 0usize;
+    while i < toks.len() {
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "struct")
+            && let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(i + 1)
+            && name == "HardFalse"
+            && toks.get(i + 2).is_none_or(|t| t.kind != TokKind::Punct(';'))
+        {
+            structural_errors.push((*line, *col, "HardFalse in fpline-envelope must be a zero-sized unit struct `struct HardFalse;`".to_owned()));
+        }
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if matches!(kw.as_str(), "let" | "const" | "static")) {
+            let mut k = i + 1;
+            if toks.get(k).is_some_and(|t| matches!(&t.kind, TokKind::Ident(m) if m == "mut")) { k += 1; }
+            if let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(k)
+                && name == "HardFalse"
+            {
+                structural_errors.push((*line, *col, "shadowing `HardFalse` binding is forbidden inside `fpline-envelope`".to_owned()));
+            }
+        }
+        i += 1;
+    }
+    if !structural_errors.is_empty() {
+        return (allowed, structural_errors);
+    }
+
+    // 2. Allow exact `pub struct <Name> { ... <flag>: [path::]HardFalse, ... }` field definitions.
+    i = 0;
+    while i < toks.len() {
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "struct")
+            && toks.get(i + 1).is_some_and(|t| matches!(t.kind, TokKind::Ident(_)))
+        {
+            let mut k = i + 2;
+            while k < toks.len() && !matches!(toks[k].kind, TokKind::Punct('{') | TokKind::Punct('(') | TokKind::Punct(';')) {
+                k += 1;
+            }
+            if k < toks.len() && toks[k].kind == TokKind::Punct('{') {
+                let close = find_matching(toks, k, '{', '}');
+                let mut m = k + 1;
+                while m < close {
+                    if let TokKind::Ident(id) = &toks[m].kind
+                        && scan_flags.contains(id)
+                        && toks.get(m + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
+                        && exact_unit_hardfalse_before_delim(toks, m + 2)
+                    {
+                        allowed.insert(m);
+                    }
+                    m += 1;
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        // 3. Allow exact `fn <flag>(&self) -> &HardFalse { &self.<flag> }` read-only getters.
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "fn")
+            && let Some(Tok { kind: TokKind::Ident(fname), .. }) = toks.get(i + 1)
+            && scan_flags.contains(fname)
+            && toks.get(i + 2).is_some_and(|t| t.kind == TokKind::Punct('('))
+            && toks.get(i + 3).is_some_and(|t| t.kind == TokKind::Punct('&'))
+            && toks.get(i + 4).is_some_and(|t| matches!(&t.kind, TokKind::Ident(s) if s == "self"))
+            && toks.get(i + 5).is_some_and(|t| t.kind == TokKind::Punct(')'))
+            && toks.get(i + 6).is_some_and(|t| t.kind == TokKind::Arrow)
+            && toks.get(i + 7).is_some_and(|t| t.kind == TokKind::Punct('&'))
+        {
+            let mut r = i + 8;
+            while toks.get(r).is_some_and(|t| matches!(t.kind, TokKind::Ident(_)))
+                && toks.get(r + 1).is_some_and(|t| t.kind == TokKind::PathSep)
+            {
+                r += 2;
+            }
+            if toks.get(r).is_some_and(|t| matches!(&t.kind, TokKind::Ident(h) if h == "HardFalse"))
+                && toks.get(r + 1).is_some_and(|t| t.kind == TokKind::Punct('{'))
+                && toks.get(r + 2).is_some_and(|t| t.kind == TokKind::Punct('&'))
+                && toks.get(r + 3).is_some_and(|t| matches!(&t.kind, TokKind::Ident(s) if s == "self"))
+                && toks.get(r + 4).is_some_and(|t| t.kind == TokKind::Punct('.'))
+                && toks.get(r + 5).is_some_and(|t| matches!(&t.kind, TokKind::Ident(f2) if f2 == fname))
+                && toks.get(r + 6).is_some_and(|t| t.kind == TokKind::Punct('}'))
+            {
+                allowed.insert(i + 1);
+                allowed.insert(r + 5);
+                i = r + 7;
+                continue;
+            }
+        }
+        // 4. Allow exact literal `<flag>: [path::]HardFalse` inside a struct initializer (`{` or `,` before `<flag>`).
+        if let TokKind::Ident(id) = &toks[i].kind
+            && scan_flags.contains(id)
+            && i > 0
+            && matches!(toks[i - 1].kind, TokKind::Punct('{' | ','))
+            && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
+            && exact_unit_hardfalse_before_delim(toks, i + 2)
+        {
+            allowed.insert(i);
+        }
+        i += 1;
+    }
+    (allowed, structural_errors)
 }
 
+/// Scans Rust source under the inverted F7.1/F7.2 rule: ANY occurrence of the ten canonical
+/// flags or retired aliases anywhere in crate source is a violation, except exact structural
+/// `HardFalse` definitions/initializers/getters inside `fpline-envelope`.
 pub fn scan_source_for_flags(
     crate_name: &str,
     file_label: &str,
@@ -533,8 +676,6 @@ pub fn scan_source_for_flags(
     let toks = lex_rust(src);
     let in_envelope = crate_name == "fpline-envelope";
     let mut out = Vec::new();
-    let mut simact_flagged: BTreeSet<(usize, usize, String)> = BTreeSet::new();
-    let mut skip_spans: Vec<(usize, usize)> = Vec::new();
     let push_v = |out: &mut Vec<FlagViolation>, line: usize, col: usize, code: &str, sym: &str, canon: &str, detail: String| {
         out.push(FlagViolation {
             crate_name: crate_name.to_owned(), file: file_label.to_owned(),
@@ -542,27 +683,45 @@ pub fn scan_source_for_flags(
         });
     };
 
-    // Pass 1: Attributes (#[serde(...)] / #![serde(...)]) and impl blocks (SimAct / Serialize).
+    let (envelope_allowed, env_struct_errs) = if in_envelope {
+        compute_envelope_structural_allowlist(&toks, scan_flags)
+    } else {
+        (BTreeSet::new(), Vec::new())
+    };
+    for (line, col, detail) in env_struct_errs {
+        push_v(&mut out, line, col, "hardfalse_not_unit_struct", "HardFalse", "HardFalse", detail);
+    }
+
+    // Pre-mark attribute spans (`#[...]` / `#![...]`), SimAct impl spans, and Serialize impl spans
+    // so violations receive exact semantic diagnostic codes while EVERY non-exempt occurrence fails.
+    let mut serde_attr_indices = BTreeSet::new();
+    let mut env_cli_attr_indices = BTreeSet::new();
+    let mut simact_indices = BTreeSet::new();
+    let mut serialize_impl_indices = BTreeSet::new();
+
     let mut i = 0usize;
     while i < toks.len() {
         if toks[i].kind == TokKind::Punct('#') {
             let br_idx = if toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('!'))
-                && toks.get(i + 2).is_some_and(|t| t.kind == TokKind::Punct('[')) { Some(i + 2) }
-            else if toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) { Some(i + 1) }
-            else { None };
+                && toks.get(i + 2).is_some_and(|t| t.kind == TokKind::Punct('['))
+            {
+                Some(i + 2)
+            } else if toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
+                Some(i + 1)
+            } else {
+                None
+            };
             if let Some(open_b) = br_idx {
                 let close_b = find_matching(&toks, open_b, '[', ']');
-                skip_spans.push((i, close_b));
-                let is_serde = toks.get(open_b + 1).is_some_and(|t| matches!(&t.kind, TokKind::Ident(id) if id == "serde" || id == "serde_with"));
-                if is_serde {
-                    for tok in &toks[open_b + 1..close_b] {
-                        let (TokKind::Str(s) | TokKind::Ident(s)) = &tok.kind else { continue };
-                        if let Some(canon) = retired_aliases.get(s) {
-                            push_v(&mut out, tok.line, tok.col, "retired_alias", s, canon, format!("retired alias `{s}` in serde attribute; canonical spelling is `{canon}`"));
-                        } else if !in_envelope && scan_flags.contains(s) {
-                            push_v(&mut out, tok.line, tok.col, "flag_serde_attr", s, s, format!("serde attribute references D-02 hard-false flag `{s}` outside `fpline-envelope`"));
-                        }
-                    }
+                let has_serde = toks[open_b + 1..close_b]
+                    .iter()
+                    .any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "serde" || id == "serde_with"));
+                let has_env_cli = toks[open_b + 1..close_b]
+                    .iter()
+                    .any(|t| matches!(&t.kind, TokKind::Ident(id) if matches!(id.as_str(), "arg" | "clap" | "env" | "long" | "short")));
+                for k in (open_b + 1)..close_b {
+                    if has_serde { serde_attr_indices.insert(k); }
+                    if has_env_cli { env_cli_attr_indices.insert(k); }
                 }
                 i = close_b + 1;
                 continue;
@@ -570,87 +729,105 @@ pub fn scan_source_for_flags(
         }
         if matches!(&toks[i].kind, TokKind::Ident(id) if id == "impl") {
             let mut j = i + 1;
-            let (mut has_simact, mut has_conv, mut has_ser) = (false, false, false);
+            let (mut has_simact, mut has_ser) = (false, false);
             while j < toks.len() && !matches!(toks[j].kind, TokKind::Punct('{') | TokKind::Punct(';')) {
                 if let TokKind::Ident(id) = &toks[j].kind {
                     if id == "SimAct" || id == "SimActAudit" { has_simact = true; }
-                    if matches!(id.as_str(), "From" | "Into" | "TryFrom" | "TryInto") { has_conv = true; }
                     if id == "Serialize" { has_ser = true; }
                 }
                 j += 1;
             }
             if j < toks.len() && toks[j].kind == TokKind::Punct('{') {
                 let close_b = find_matching(&toks, j, '{', '}');
-                if has_simact && (has_conv || has_ser) {
-                    for tok in &toks[j + 1..close_b] {
-                        let (TokKind::Ident(s) | TokKind::Str(s)) = &tok.kind else { continue };
-                        if let Some(c) = retired_aliases.get(s).map(String::as_str).or_else(|| scan_flags.contains(s).then_some(s.as_str())) {
-                            simact_flagged.insert((tok.line, tok.col, s.clone()));
-                            push_v(&mut out, tok.line, tok.col, "simact_into_flag", s, c, format!("SimAct conversion/Serialize path targets D-02 flag `{c}` (MOR C049)"));
-                        }
-                    }
-                } else if has_ser && !in_envelope {
-                    for k in (j + 1)..close_b.saturating_sub(2) {
-                        if matches!(&toks[k].kind, TokKind::Ident(id) if id == "serialize_field" || id == "serialize_entry")
-                            && toks[k + 1].kind == TokKind::Punct('(')
-                            && let TokKind::Str(s) = &toks[k + 2].kind && scan_flags.contains(s)
-                        {
-                            push_v(&mut out, toks[k + 2].line, toks[k + 2].col, "flag_serde_attr", s, s, format!("manual Serialize emits D-02 flag `{s}` outside `fpline-envelope`"));
-                        }
-                    }
+                if has_simact {
+                    for k in (j + 1)..close_b { simact_indices.insert(k); }
+                } else if has_ser {
+                    for k in (j + 1)..close_b { serialize_impl_indices.insert(k); }
                 }
             }
         }
         i += 1;
     }
 
-    // Pass 2: Brace-frame classification for assignments, struct literals & retired aliases.
-    let (mut frames, mut pending_typedef, mut in_let_pattern, mut span_idx) = (Vec::new(), false, false, 0usize);
+    // Check `concat!("part1", "part2", ...)` split-literal smuggling.
     for idx in 0..toks.len() {
-        while span_idx < skip_spans.len() && idx > skip_spans[span_idx].1 { span_idx += 1; }
-        if span_idx < skip_spans.len() && idx >= skip_spans[span_idx].0 && idx <= skip_spans[span_idx].1 { continue; }
-        let tok = &toks[idx];
-        match &tok.kind {
-            TokKind::Ident(id) if matches!(id.as_str(), "struct" | "enum" | "union") => pending_typedef = true,
-            TokKind::Ident(id) if id == "let" => in_let_pattern = true,
-            TokKind::Punct(';') => { pending_typedef = false; in_let_pattern = false; }
-            TokKind::Punct('=') => in_let_pattern = false,
-            TokKind::Punct('{') => {
-                let frame = if pending_typedef { pending_typedef = false; BraceFrame::TypeDef }
-                else if in_let_pattern { BraceFrame::Pattern }
-                else if idx > 0 && matches!(&toks[idx - 1].kind, TokKind::Ident(id) if !is_keyword_before_block(id) && (id == "Self" || id.chars().next().is_some_and(char::is_uppercase))) {
-                    BraceFrame::StructLit
-                } else { BraceFrame::Code };
-                frames.push(frame);
+        if matches!(&toks[idx].kind, TokKind::Ident(id) if id == "concat")
+            && toks.get(idx + 1).is_some_and(|t| t.kind == TokKind::Punct('!'))
+            && toks.get(idx + 2).is_some_and(|t| t.kind == TokKind::Punct('('))
+        {
+            let close = find_matching(&toks, idx + 2, '(', ')');
+            let mut joined = String::new();
+            let mut all_str = true;
+            for t in &toks[idx + 3..close] {
+                match &t.kind {
+                    TokKind::Str(s) => joined.push_str(s),
+                    TokKind::Punct(',') => {}
+                    _ => { all_str = false; break; }
+                }
             }
-            TokKind::Punct('}') => { frames.pop(); }
-            _ => {}
+            if all_str && !joined.is_empty() {
+                for (is_alias, sym, canon) in match_flags_in_text(&joined, scan_flags, retired_aliases) {
+                    let code = if is_alias { "retired_alias" } else { "flag_forbidden_occurrence" };
+                    push_v(
+                        &mut out, toks[idx].line, toks[idx].col, code, &sym, &canon,
+                        format!("concat! literal constructs forbidden D-02 flag/alias `{sym}` (canonical `{canon}`)"),
+                    );
+                }
+            }
         }
+    }
 
-        let TokKind::Ident(id) = &tok.kind else { continue };
-        if simact_flagged.contains(&(tok.line, tok.col, id.clone())) { continue; }
-        if let Some(canon) = retired_aliases.get(id) {
-            push_v(&mut out, tok.line, tok.col, "retired_alias", id, canon, format!("retired alias `{id}` used; canonical D-02 spelling is `{canon}`"));
-            continue;
-        }
-        if !scan_flags.contains(id) { continue; }
+    // Inverted token pass: inspect EVERY Ident and EVERY Str token.
+    for (idx, tok) in toks.iter().enumerate() {
+        let (is_str, raw_text) = match &tok.kind {
+            TokKind::Ident(s) => (false, s.as_str()),
+            TokKind::Str(s) => (true, s.as_str()),
+            _ => continue,
+        };
+        let hits = match_flags_in_text(raw_text, scan_flags, retired_aliases);
+        if hits.is_empty() { continue; }
 
         let next = toks.get(idx + 1).map(|t| &t.kind);
+        let next2 = toks.get(idx + 2).map(|t| &t.kind);
         let prev = idx.checked_sub(1).and_then(|p| toks.get(p)).map(|t| &t.kind);
-        let top_frame = frames.last().copied().unwrap_or(BraceFrame::Code);
+        let prev2 = idx.checked_sub(2).and_then(|p| toks.get(p)).map(|t| &t.kind);
 
-        if next == Some(&TokKind::Punct('='))
-            || (matches!(prev, Some(TokKind::Ident(p)) if matches!(p.as_str(), "let" | "mut" | "const" | "static")) && next == Some(&TokKind::Punct(':')))
-        {
-            push_v(&mut out, tok.line, tok.col, "flag_assignment", id, id, format!("assignment to D-02 hard-false flag `{id}` is forbidden (INV-CORE-06 / INV-SUB-27)"));
-        } else if top_frame == BraceFrame::StructLit && matches!(prev, Some(TokKind::Punct('{' | ','))) {
-            if next == Some(&TokKind::Punct(':')) && !(in_envelope && path_ends_in_hardfalse(&toks, idx + 2)) {
-                push_v(&mut out, tok.line, tok.col, "flag_struct_literal", id, id, format!("struct literal sets D-02 hard-false flag `{id}` outside permitted `fpline-envelope::HardFalse`"));
-            } else if !in_envelope && matches!(next, Some(TokKind::Punct(',' | '}'))) {
-                push_v(&mut out, tok.line, tok.col, "flag_struct_literal", id, id, format!("shorthand struct literal assembles D-02 hard-false flag `{id}` outside `fpline-envelope`"));
+        for (is_alias, sym, canon) in hits {
+            if is_alias {
+                push_v(
+                    &mut out, tok.line, tok.col, "retired_alias", &sym, &canon,
+                    format!("retired alias `{sym}` used; canonical D-02 spelling is `{canon}`"),
+                );
+                continue;
             }
-        } else if top_frame == BraceFrame::TypeDef && next == Some(&TokKind::Punct(':')) && (!in_envelope || !path_ends_in_hardfalse(&toks, idx + 2)) {
-            push_v(&mut out, tok.line, tok.col, "flag_struct_literal", id, id, format!("non-HardFalse or out-of-envelope field definition for D-02 flag `{id}`"));
+            // Exact structural allow-list ONLY inside `fpline-envelope` for bare identifiers.
+            if in_envelope && !is_str && envelope_allowed.contains(&idx) {
+                continue;
+            }
+
+            // Classify the violation cleanly (never allowing a non-exempt occurrence to pass).
+            let code = if simact_indices.contains(&idx) {
+                "simact_into_flag"
+            } else if serde_attr_indices.contains(&idx) || serialize_impl_indices.contains(&idx) {
+                "flag_serde_attr"
+            } else if env_cli_attr_indices.contains(&idx) || is_env_or_cli_context(&toks, idx, raw_text, is_str) {
+                "flag_env_cli_route"
+            } else if !is_str && is_assignment_context(&toks, idx, prev, next, next2) {
+                "flag_assignment"
+            } else if !is_str && is_struct_lit_or_field_context(prev, prev2, next) {
+                "flag_struct_literal"
+            } else {
+                "flag_forbidden_occurrence"
+            };
+            let detail = match code {
+                "simact_into_flag" => format!("SimAct path references D-02 hard-false flag `{canon}` (MOR C049)"),
+                "flag_serde_attr" => format!("serde attribute or Serialize impl references D-02 hard-false flag `{canon}`"),
+                "flag_env_cli_route" => format!("env/CLI route references D-02 hard-false flag `{canon}` (F7.1)"),
+                "flag_assignment" => format!("assignment or mutation of D-02 hard-false flag `{canon}` is forbidden (INV-CORE-06 / INV-SUB-27)"),
+                "flag_struct_literal" => format!("struct literal or field definition for D-02 hard-false flag `{canon}` outside permitted `fpline-envelope::HardFalse`"),
+                _ => format!("forbidden occurrence of D-02 hard-false flag `{canon}` (`{raw_text}`) outside structural `fpline-envelope::HardFalse` allow-list (F7.1/F7.2)"),
+            };
+            push_v(&mut out, tok.line, tok.col, code, &sym, &canon, detail);
         }
     }
 
@@ -659,8 +836,112 @@ pub fn scan_source_for_flags(
     out
 }
 
+fn is_env_or_cli_context(toks: &[Tok], idx: usize, raw_text: &str, is_str: bool) -> bool {
+    if !is_str { return false; }
+    if raw_text.starts_with("--") || raw_text.starts_with("FPLINE_") {
+        return true;
+    }
+    // `env!("...")`, `option_env!("...")`, `env::var("...")`, `var_os("...")`, `args(...)`
+    let lookback_start = idx.saturating_sub(5);
+    for t in &toks[lookback_start..idx] {
+        if let TokKind::Ident(id) = &t.kind
+            && matches!(id.as_str(), "env" | "option_env" | "var" | "var_os" | "args" | "args_os")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_assignment_context(
+    toks: &[Tok],
+    idx: usize,
+    prev: Option<&TokKind>,
+    next: Option<&TokKind>,
+    next2: Option<&TokKind>,
+) -> bool {
+    // Direct `flag = ...` or compound `flag |= ...`, `flag &= ...`, `flag ^= ...`.
+    if next == Some(&TokKind::Punct('='))
+        || (matches!(next, Some(TokKind::Punct('|' | '&' | '^'))) && next2 == Some(&TokKind::Punct('=')))
+    {
+        return true;
+    }
+    // `let/mut/const/static flag: ...`
+    if matches!(prev, Some(TokKind::Ident(p)) if matches!(p.as_str(), "let" | "mut" | "const" | "static"))
+        && next == Some(&TokKind::Punct(':'))
+    {
+        return true;
+    }
+    // `*(&mut x.flag) = ...` or `mem::replace(&mut x.flag, ...)` / `mem::swap(&mut x.flag, ...)`
+    if next == Some(&TokKind::Punct(')')) && next2 == Some(&TokKind::Punct('=')) {
+        return true;
+    }
+    let lb = idx.saturating_sub(6);
+    if toks[lb..idx].iter().any(|t| matches!(&t.kind, TokKind::Ident(id) if matches!(id.as_str(), "replace" | "swap" | "write")))
+        && toks[lb..idx].iter().any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "mut"))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_struct_lit_or_field_context(
+    prev: Option<&TokKind>,
+    prev2: Option<&TokKind>,
+    next: Option<&TokKind>,
+) -> bool {
+    if next == Some(&TokKind::Punct(':'))
+        && (matches!(prev, Some(TokKind::Punct('{' | ',')))
+            || matches!(prev, Some(TokKind::Ident(p)) if p == "pub")
+            || (prev == Some(&TokKind::Punct(')')) && matches!(prev2, Some(TokKind::Ident(_)))))
+    {
+        return true;
+    }
+    // Shorthand struct literal `{ flag }` or `{ a, flag }`
+    matches!(prev, Some(TokKind::Punct('{' | ','))) && matches!(next, Some(TokKind::Punct(',' | '}')))
+}
+
+/// Scans config files (`.toml`, `.json`, `.yaml`, `.yml`, `.env`, `.ini`, `.cfg`, `.conf`)
+/// under a crate for ANY occurrence of the ten hard-false flags or retired aliases (F7.1).
+pub fn scan_config_for_flags(
+    crate_name: &str,
+    file_label: &str,
+    text: &str,
+    scan_flags: &BTreeSet<String>,
+    retired_aliases: &BTreeMap<String, String>,
+) -> Vec<FlagViolation> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            continue;
+        }
+        for (is_alias, sym, canon) in match_flags_in_text(trimmed, scan_flags, retired_aliases) {
+            let code = if is_alias { "retired_alias" } else { "flag_config_route" };
+            let detail = if is_alias {
+                format!("config file uses retired alias `{sym}`; canonical D-02 spelling is `{canon}`")
+            } else {
+                format!("config file references D-02 hard-false flag `{canon}` (F7.1)")
+            };
+            out.push(FlagViolation {
+                crate_name: crate_name.to_owned(),
+                file: file_label.to_owned(),
+                line: idx + 1,
+                col: 1,
+                code: code.to_owned(),
+                symbol: sym,
+                canonical: canon,
+                detail,
+            });
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 // ============================================================================
-// PR2 Stage Receipt (`GATE-CORE-02/M0/static`), GATE-FILE-04 & Conjunction
+// PR2 Stage Receipt (`GATE-CORE-02/M0/static`), GATE-FILE-04 & Conjunction (F7.3)
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -679,6 +960,9 @@ pub struct ProfileStaticResult {
     pub stage_id: String,
     pub verdict: String,
     pub eligible: bool,
+    pub resolution_mode: String, // "resolved_closure" | "workspace_bootstrap"
+    pub closure_crates: Vec<String>,
+    pub closure_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -699,11 +983,11 @@ pub struct ConjunctionReport {
     pub gate_id: String,
     pub eligible: bool,
     pub verdict: String,
-    pub diagnostics: Vec<(String, String)>, // (code, message)
+    pub diagnostics: Vec<(String, String)>,
 }
 
 /// Evaluates the GATE-CORE-02 three-stage conjunction (`M0/static`, `M0/golden`, `M0/export_fuzz`)
-/// on a single cut, enforcing shipped-profile completeness, freshness, and distinct stage kinds.
+/// on a single cut. When multiple witnesses share a `stage_id`, EVERY witness MUST pass (F7.3).
 pub fn evaluate_gate_core_02_conjunction(
     cut: &GateCore02Cut,
     required_profiles: &[String],
@@ -719,47 +1003,54 @@ pub fn evaluate_gate_core_02_conjunction(
     for (stage_id, expected_kind) in required_stages {
         let matching: Vec<&StageWitness> = witnesses.iter().filter(|w| w.stage_id == stage_id).collect();
         if matching.is_empty() {
-            // Detect explicit golden-substituted-for-static attempts too.
             let extra_golden = expected_kind == "static"
                 && witnesses.iter().filter(|w| w.stage_kind == "golden").count() > 1;
             let code = if extra_golden { "substituted_stage_kind" } else { "missing_stage_witness" };
             diags.push((code.to_owned(), format!("missing required eligible witness for `{stage_id}`")));
             continue;
         }
-        let w = matching[0];
-        if w.stage_kind != expected_kind {
-            diags.push((
-                "substituted_stage_kind".to_owned(),
-                format!("`{stage_id}` presented stage_kind `{}` instead of `{expected_kind}`", w.stage_kind),
-            ));
-        }
-        if !w.eligible || w.verdict != "PASS" {
-            diags.push((
-                "ineligible_stage_witness".to_owned(),
-                format!("`{stage_id}` is not an eligible PASS witness (verdict={}, eligible={})", w.verdict, w.eligible),
-            ));
-        }
-        if w.candidate_digest != cut.candidate_digest
-            || w.profiles_digest != cut.profiles_digest
-            || w.registry_digest != cut.registry_digest
-            || w.anchor != cut.anchor
-        {
-            let code = if expected_kind == "static" { "stale_static_witness" } else { "stale_stage_witness" };
-            diags.push((
-                code.to_owned(),
-                format!("`{stage_id}` cut binding does not match active cut (candidate/profiles/registry/anchor drift)"),
-            ));
-        }
-        if expected_kind == "static" {
-            for req_prof in required_profiles {
-                let ok = w.shipped_profiles.iter().any(|p| {
-                    &p.profile_id == req_prof && p.stage_id == stage_id && p.eligible && p.verdict == "PASS"
-                });
-                if !ok {
-                    diags.push((
-                        "missing_shipped_profile".to_owned(),
-                        format!("`{stage_id}` lacks an eligible PASS result for shipped profile `{req_prof}`"),
-                    ));
+        // F7.3: validate EVERY witness matching `stage_id`, never just `matching[0]`.
+        for (w_idx, w) in matching.iter().enumerate() {
+            if w.stage_kind != expected_kind {
+                diags.push((
+                    "substituted_stage_kind".to_owned(),
+                    format!("`{stage_id}` witness[{w_idx}] presented stage_kind `{}` instead of `{expected_kind}`", w.stage_kind),
+                ));
+            }
+            if !w.eligible || w.verdict != "PASS" {
+                diags.push((
+                    "ineligible_stage_witness".to_owned(),
+                    format!("`{stage_id}` witness[{w_idx}] is not an eligible PASS witness (verdict={}, eligible={})", w.verdict, w.eligible),
+                ));
+            }
+            if w.candidate_digest != cut.candidate_digest
+                || w.profiles_digest != cut.profiles_digest
+                || w.registry_digest != cut.registry_digest
+                || w.anchor != cut.anchor
+            {
+                let code = if expected_kind == "static" { "stale_static_witness" } else { "stale_stage_witness" };
+                diags.push((
+                    code.to_owned(),
+                    format!("`{stage_id}` witness[{w_idx}] cut binding does not match active cut (candidate/profiles/registry/anchor drift)"),
+                ));
+            }
+            if expected_kind == "static" {
+                for req_prof in required_profiles {
+                    let prof_rows: Vec<&ProfileStaticResult> = w
+                        .shipped_profiles
+                        .iter()
+                        .filter(|p| &p.profile_id == req_prof)
+                        .collect();
+                    let all_ok = !prof_rows.is_empty()
+                        && prof_rows
+                            .iter()
+                            .all(|p| p.stage_id == stage_id && p.eligible && p.verdict == "PASS");
+                    if !all_ok {
+                        diags.push((
+                            "missing_shipped_profile".to_owned(),
+                            format!("`{stage_id}` witness[{w_idx}] lacks unanimous eligible PASS result for shipped profile `{req_prof}`"),
+                        ));
+                    }
                 }
             }
         }
@@ -794,6 +1085,11 @@ pub fn parse_conjunction_json(src: &str) -> Result<(GateCore02Cut, Vec<String>, 
         let mut shipped = Vec::new();
         if let Some(arr) = wj.get("shipped_profiles").and_then(Json::as_array) {
             for pj in arr {
+                let closure_crates = pj
+                    .get("closure_crates")
+                    .and_then(Json::as_array)
+                    .map(|a| a.iter().filter_map(Json::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
                 shipped.push(ProfileStaticResult {
                     profile_id: req_s(pj, "profile_id")?,
                     milestone: pj.get("milestone").and_then(Json::as_str).unwrap_or("M0").to_owned(),
@@ -801,6 +1097,9 @@ pub fn parse_conjunction_json(src: &str) -> Result<(GateCore02Cut, Vec<String>, 
                     stage_id: req_s(pj, "stage_id")?,
                     verdict: req_s(pj, "verdict")?,
                     eligible: pj.get("eligible").and_then(Json::as_bool).unwrap_or(false),
+                    resolution_mode: pj.get("resolution_mode").and_then(Json::as_str).unwrap_or("workspace_bootstrap").to_owned(),
+                    closure_crates,
+                    closure_digest: pj.get("closure_digest").and_then(Json::as_str).unwrap_or("").to_owned(),
                 });
             }
         }
@@ -838,7 +1137,11 @@ pub struct FlagsReport {
 }
 
 impl FlagsReport {
-    pub fn passed(&self) -> bool { self.parity.ok && self.violations.is_empty() && self.witness.as_ref().is_some_and(|w| w.eligible) }
+    pub fn passed(&self) -> bool {
+        self.parity.ok
+            && self.violations.is_empty()
+            && self.witness.as_ref().is_some_and(|w| w.eligible)
+    }
 
     pub fn to_json_value(&self) -> Json {
         let filing_pass = self.parity.ok && self.filing_claim_violations == 0;
@@ -853,9 +1156,12 @@ impl FlagsReport {
                 ("registry_digest", jstr(&w.registry_digest)),
                 ("shipped_profiles", Json::Array(w.shipped_profiles.iter().map(|p| {
                     jobj(vec![
+                        ("closure_crates", jstr_arr(&p.closure_crates)),
+                        ("closure_digest", jstr(&p.closure_digest)),
                         ("eligible", Json::Bool(p.eligible)),
                         ("milestone", jstr(&p.milestone)),
                         ("profile_id", jstr(&p.profile_id)),
+                        ("resolution_mode", jstr(&p.resolution_mode)),
                         ("stage_id", jstr(&p.stage_id)),
                         ("target_triple", jstr(&p.target_triple)),
                         ("verdict", jstr(&p.verdict)),
@@ -899,12 +1205,68 @@ impl FlagsReport {
     }
 }
 
-pub fn check_workspace_flags(
+fn crate_dir_from_meta_pkg(pkg: &MetaPackage, repo_root: &Path) -> PathBuf {
+    if !pkg.manifest_path.is_empty()
+        && let Some(parent) = Path::new(&pkg.manifest_path).parent()
+    {
+        return parent.to_path_buf();
+    }
+    if pkg.name == "xtask" { repo_root.join("xtask") } else { repo_root.join("crates").join(&pkg.name) }
+}
+
+fn scan_one_crate_dir(
+    crate_name: &str,
+    crate_dir: &Path,
+    strip_root: &Path,
+    scan_flags: &BTreeSet<String>,
+    scan_aliases: &BTreeMap<String, String>,
+) -> Result<(usize, Vec<FlagViolation>, Vec<u8>), String> {
+    let mut files_count = 0usize;
+    let mut violations = Vec::new();
+    let mut material = Vec::new();
+
+    for rs_path in collect_crate_all_rs_files(crate_dir)? {
+        let bytes = fs::read(&rs_path)
+            .map_err(|e| format!("failed to read `{}`: {e}", rs_path.display()))?;
+        let rel = rs_path.strip_prefix(strip_root).unwrap_or(&rs_path).display().to_string();
+        material.extend_from_slice(crate_name.as_bytes());
+        material.push(0);
+        material.extend_from_slice(rel.as_bytes());
+        material.push(0);
+        material.extend_from_slice(&bytes);
+        material.push(0);
+        let src = String::from_utf8_lossy(&bytes);
+        violations.extend(scan_source_for_flags(crate_name, &rel, &src, scan_flags, scan_aliases));
+        files_count += 1;
+    }
+
+    for cfg_path in collect_crate_config_files(crate_dir)? {
+        let bytes = fs::read(&cfg_path)
+            .map_err(|e| format!("failed to read `{}`: {e}", cfg_path.display()))?;
+        let rel = cfg_path.strip_prefix(strip_root).unwrap_or(&cfg_path).display().to_string();
+        material.extend_from_slice(crate_name.as_bytes());
+        material.push(0);
+        material.extend_from_slice(rel.as_bytes());
+        material.push(0);
+        material.extend_from_slice(&bytes);
+        material.push(0);
+        let text = String::from_utf8_lossy(&bytes);
+        violations.extend(scan_config_for_flags(crate_name, &rel, &text, scan_flags, scan_aliases));
+        files_count += 1;
+    }
+
+    Ok((files_count, violations, material))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn check_workspace_flags_with_profiles(
     root: &Path,
     explicit_flags: Option<&Path>,
     compare_flags: Option<&Path>,
     profiles_path: &Path,
     extra_crates: &[(String, PathBuf)],
+    profile_metadata: &BTreeMap<String, PathBuf>,
+    fixture_root: Option<&Path>,
     anchor: &str,
 ) -> Result<FlagsReport, String> {
     let loaded = resolve_flag_source(root, explicit_flags, compare_flags)?;
@@ -915,7 +1277,7 @@ pub fn check_workspace_flags(
         .map_err(|e| format!("non-UTF-8 `{}`: {e}", profiles_path.display()))?;
     let manifest = parse_build_profiles_toml(&profiles_text)?;
 
-    let mut targets = discover_crate_dirs(root, true);
+    let mut targets = discover_crate_roots(root);
     for (name, dir) in extra_crates {
         targets.push((name.clone(), dir.clone()));
     }
@@ -927,42 +1289,128 @@ pub fn check_workspace_flags(
     let mut violations = Vec::new();
     let mut candidate_material = Vec::new();
 
-    for (crate_name, scan_dir) in &targets {
-        scanned_crates.push(crate_name.clone());
-        for rs_path in collect_rs_files(scan_dir) {
-            let bytes = fs::read(&rs_path)
-                .map_err(|e| format!("failed to read `{}`: {e}", rs_path.display()))?;
-            let rel = rs_path.strip_prefix(root).unwrap_or(&rs_path).display().to_string();
-            candidate_material.extend_from_slice(crate_name.as_bytes());
+    // If profile metadata is supplied for profiles, compute per-profile witnesses strictly from
+    // each profile's resolved closure (F7.3). Otherwise scan all product crates under `crates/*`.
+    let has_resolved_profiles = !profile_metadata.is_empty();
+    let mut per_profile_results: Vec<ProfileStaticResult> = Vec::new();
+
+    if has_resolved_profiles {
+        let mut seen_crates = BTreeSet::new();
+        for profile in manifest.profiles.values() {
+            let meta_path = profile_metadata.get(&profile.id).or_else(|| profile_metadata.get("*"));
+            let Some(mp) = meta_path else {
+                // Missing resolved metadata for a shipped profile fails that profile closed.
+                per_profile_results.push(ProfileStaticResult {
+                    profile_id: profile.id.clone(),
+                    milestone: profile.milestone.clone(),
+                    target_triple: profile.target_triple.clone(),
+                    stage_id: "GATE-CORE-02/M0/static".to_owned(),
+                    verdict: "FAIL".to_owned(),
+                    eligible: false,
+                    resolution_mode: "missing_profile_metadata".to_owned(),
+                    closure_crates: Vec::new(),
+                    closure_digest: String::new(),
+                });
+                continue;
+            };
+            let raw = fs::read_to_string(mp)
+                .map_err(|e| format!("failed to read metadata `{}`: {e}", mp.display()))?;
+            let meta: CargoMetadata = parse_cargo_metadata_json(&raw, fixture_root.or(Some(root)))?;
+            let roots = select_profile_root_ids(&meta, profile);
+            let reachable = reachable_resolved_ids(&meta, &roots, profile);
+            let mut closure_crates = Vec::new();
+            let mut prof_violations = Vec::new();
+            let mut prof_material = Vec::new();
+            let strip_base = fixture_root.unwrap_or(root);
+
+            let mut reach_fp: BTreeMap<String, PathBuf> = BTreeMap::new();
+            for id in &reachable {
+                if let Some(pkg) = meta.packages.get(id)
+                    && is_first_party_pkg(pkg, &meta)
+                    && pkg.name != "xtask"
+                {
+                    let cdir = crate_dir_from_meta_pkg(pkg, strip_base);
+                    reach_fp.insert(pkg.name.clone(), cdir);
+                }
+            }
+            for (cname, cdir) in &reach_fp {
+                closure_crates.push(cname.clone());
+                seen_crates.insert(cname.clone());
+                if !cdir.exists() {
+                    prof_violations.push(FlagViolation {
+                        crate_name: cname.clone(),
+                        file: cdir.display().to_string(),
+                        line: 1,
+                        col: 1,
+                        code: "missing_closure_crate_dir".to_owned(),
+                        symbol: cname.clone(),
+                        canonical: cname.clone(),
+                        detail: format!("resolved profile `{}` crate `{cname}` directory missing at {}", profile.id, cdir.display()),
+                    });
+                    continue;
+                }
+                let (fc, vs, mat) = scan_one_crate_dir(cname, cdir, strip_base, &loaded.scan_flags, &loaded.scan_aliases)?;
+                scanned_files += fc;
+                prof_violations.extend(vs);
+                prof_material.extend_from_slice(&mat);
+            }
+            let prof_clean = prof_violations.is_empty() && !closure_crates.is_empty();
+            let closure_digest = blake3_digest(&prof_material);
+            candidate_material.extend_from_slice(profile.id.as_bytes());
             candidate_material.push(0);
-            candidate_material.extend_from_slice(rel.as_bytes());
+            candidate_material.extend_from_slice(closure_digest.as_bytes());
             candidate_material.push(0);
-            candidate_material.extend_from_slice(&bytes);
-            candidate_material.push(0);
-            let src = String::from_utf8_lossy(&bytes);
-            violations.extend(scan_source_for_flags(
-                crate_name, &rel, &src, &loaded.scan_flags, &loaded.scan_aliases,
-            ));
-            scanned_files += 1;
+            violations.extend(prof_violations);
+            per_profile_results.push(ProfileStaticResult {
+                profile_id: profile.id.clone(),
+                milestone: profile.milestone.clone(),
+                target_triple: profile.target_triple.clone(),
+                stage_id: "GATE-CORE-02/M0/static".to_owned(),
+                verdict: if prof_clean { "PASS" } else { "FAIL" }.to_owned(),
+                eligible: prof_clean,
+                resolution_mode: "resolved_closure".to_owned(),
+                closure_crates,
+                closure_digest,
+            });
+        }
+        scanned_crates = seen_crates.into_iter().collect();
+    } else {
+        for (crate_name, crate_dir) in &targets {
+            if crate_name == "xtask" { continue; }
+            scanned_crates.push(crate_name.clone());
+            let (fc, vs, mat) = scan_one_crate_dir(crate_name, crate_dir, root, &loaded.scan_flags, &loaded.scan_aliases)?;
+            scanned_files += fc;
+            violations.extend(vs);
+            candidate_material.extend_from_slice(&mat);
+        }
+        let ws_digest = blake3_digest(&candidate_material);
+        let clean = violations.is_empty();
+        for p in manifest.profiles.values() {
+            per_profile_results.push(ProfileStaticResult {
+                profile_id: p.id.clone(),
+                milestone: p.milestone.clone(),
+                target_triple: p.target_triple.clone(),
+                stage_id: "GATE-CORE-02/M0/static".to_owned(),
+                verdict: if clean { "PASS" } else { "FAIL" }.to_owned(),
+                eligible: clean,
+                resolution_mode: "workspace_bootstrap".to_owned(),
+                closure_crates: scanned_crates.clone(),
+                closure_digest: ws_digest.clone(),
+            });
         }
     }
+
     violations.sort();
+    violations.dedup();
     let candidate_digest = blake3_digest(&candidate_material);
     let filing_claim_violations = violations.iter().filter(|v| v.canonical == "filing_claim").count();
 
-    // Bootstrap drift withholds the static witness entirely; clean parity emits per-profile witness.
     let witness = if !loaded.parity.ok || manifest.profiles.is_empty() {
         None
     } else {
-        let clean = violations.is_empty();
-        let shipped_profiles = manifest.profiles.values().map(|p| ProfileStaticResult {
-            profile_id: p.id.clone(),
-            milestone: p.milestone.clone(),
-            target_triple: p.target_triple.clone(),
-            stage_id: "GATE-CORE-02/M0/static".to_owned(),
-            verdict: if clean { "PASS" } else { "FAIL" }.to_owned(),
-            eligible: clean,
-        }).collect();
+        let all_profs_eligible = !per_profile_results.is_empty()
+            && per_profile_results.iter().all(|p| p.eligible && p.verdict == "PASS");
+        let clean = violations.is_empty() && all_profs_eligible;
         Some(StageWitness {
             stage_id: "GATE-CORE-02/M0/static".to_owned(),
             stage_kind: "static".to_owned(),
@@ -972,7 +1420,7 @@ pub fn check_workspace_flags(
             profiles_digest,
             registry_digest: loaded.source_digest.clone(),
             anchor: anchor.to_owned(),
-            shipped_profiles,
+            shipped_profiles: per_profile_results,
         })
     };
 
@@ -990,6 +1438,20 @@ pub fn check_workspace_flags(
     })
 }
 
+#[cfg(test)]
+pub fn check_workspace_flags(
+    root: &Path,
+    explicit_flags: Option<&Path>,
+    compare_flags: Option<&Path>,
+    profiles_path: &Path,
+    extra_crates: &[(String, PathBuf)],
+    anchor: &str,
+) -> Result<FlagsReport, String> {
+    check_workspace_flags_with_profiles(
+        root, explicit_flags, compare_flags, profiles_path, extra_crates, &BTreeMap::new(), None, anchor,
+    )
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut flags_path: Option<PathBuf> = None;
@@ -997,6 +1459,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut profiles_path: Option<PathBuf> = None;
     let mut verify_conj: Option<PathBuf> = None;
     let mut extra_crates: Vec<(String, PathBuf)> = Vec::new();
+    let mut profile_metadata: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut fixture_root: Option<PathBuf> = None;
     let mut anchor = "workspace".to_owned();
     let mut json_out = false;
 
@@ -1009,15 +1473,23 @@ pub fn run(args: &[String]) -> ExitCode {
         };
         match arg {
             "-h" | "--help" => {
-                eprintln!("Usage: cargo run -p xtask -- check-flags [--root <d>] [--flags <p>] [--compare-flags <p>] [--profiles <p>] [--crate-dir <name>=<d>] [--anchor <s>] [--verify-conjunction <json>] [--json]");
+                eprintln!("Usage: cargo run -p xtask -- check-flags [--root <d>] [--flags <p>] [--compare-flags <p>] [--profiles <p>] [--metadata <prof>=<json>] [--fixture-root <d>] [--crate-dir <name>=<d>] [--anchor <s>] [--verify-conjunction <json>] [--json]");
                 return ExitCode::SUCCESS;
             }
             "--root" => match next(&mut i, "--root") { Ok(v) => root = PathBuf::from(v), Err(c) => return c },
             "--flags" => match next(&mut i, "--flags") { Ok(v) => flags_path = Some(PathBuf::from(v)), Err(c) => return c },
             "--compare-flags" => match next(&mut i, "--compare-flags") { Ok(v) => compare_path = Some(PathBuf::from(v)), Err(c) => return c },
             "--profiles" => match next(&mut i, "--profiles") { Ok(v) => profiles_path = Some(PathBuf::from(v)), Err(c) => return c },
+            "--fixture-root" => match next(&mut i, "--fixture-root") { Ok(v) => fixture_root = Some(PathBuf::from(v)), Err(c) => return c },
             "--anchor" => match next(&mut i, "--anchor") { Ok(v) => anchor = v, Err(c) => return c },
             "--verify-conjunction" => match next(&mut i, "--verify-conjunction") { Ok(v) => verify_conj = Some(PathBuf::from(v)), Err(c) => return c },
+            "--metadata" => match next(&mut i, "--metadata") {
+                Ok(v) => match v.split_once('=') {
+                    Some((p, m)) if !p.is_empty() && !m.is_empty() => { profile_metadata.insert(p.to_owned(), PathBuf::from(m)); }
+                    _ => { eprintln!("check-flags: --metadata requires `<profile>=<path>`"); return ExitCode::from(2); }
+                },
+                Err(c) => return c,
+            },
             "--crate-dir" => match next(&mut i, "--crate-dir") {
                 Ok(v) => match v.split_once('=') {
                     Some((n, p)) if !n.is_empty() && !p.is_empty() => extra_crates.push((n.to_owned(), PathBuf::from(p))),
@@ -1060,7 +1532,10 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 
     let profs = profiles_path.unwrap_or_else(|| root.join("registries/build_profiles.toml"));
-    let report = match check_workspace_flags(&root, flags_path.as_deref(), compare_path.as_deref(), &profs, &extra_crates, &anchor) {
+    let report = match check_workspace_flags_with_profiles(
+        &root, flags_path.as_deref(), compare_path.as_deref(), &profs,
+        &extra_crates, &profile_metadata, fixture_root.as_deref(), &anchor,
+    ) {
         Ok(r) => r,
         Err(e) => { eprintln!("FAIL check-flags: {e}"); return ExitCode::from(1); }
     };
@@ -1085,7 +1560,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 // ============================================================================
-// Tests: Unit, Property/Metamorphic, Golden, and Stage Negative Controls
+// Tests: Unit, Table-Driven F7.1/F7.2 Negatives, F7.3 Closure/Duplicate Witnesses
 // ============================================================================
 
 #[cfg(test)]
@@ -1126,6 +1601,69 @@ mod tests {
     }
 
     #[test]
+    fn f7_1_and_f7_2_table_driven_bypass_negatives() {
+        let (flags, aliases) = canonical_sets();
+        // Every bypass shape from REVIEW-falsepass-9 F7.1 & F7.2 MUST be rejected.
+        let rust_cases: &[(&str, &str, &str, &str)] = &[
+            // F7.1 env, config-reader, and CLI routes
+            ("env_var_screaming", "fpline-cli", r#"pub fn f() -> bool { std::env::var("FPLINE_EXECUTION_AUTHORIZED").is_ok() }"#, "execution_authorized"),
+            ("option_env_macro", "fpline-service", r#"pub const X: Option<&str> = option_env!("NO_LEAK_CLAIM");"#, "no_leak_claim"),
+            ("env_macro", "fpline-stamp", r#"pub const Y: &str = env!("FILING_CLAIM");"#, "filing_claim"),
+            ("clap_arg_env", "fpline-cli", r#"pub struct Cli { #[arg(env = "EXECUTION_AUTHORIZED")] pub a: bool }"#, "execution_authorized"),
+            ("clap_arg_long_kebab", "fpline-cli", r#"pub struct Cli { #[arg(long = "return-to-service")] pub a: bool }"#, "return_to_service"),
+            ("cli_args_iter", "fpline-cli", r#"pub fn f(args: &[String]) -> bool { args.iter().any(|a| a == "--execution-authorized") }"#, "execution_authorized"),
+            ("config_toml_reader", "fpline-tariff", r#"pub fn f(tbl: &Map) -> bool { tbl.get("tariff_effectiveness_claim").is_some() }"#, "tariff_effectiveness_claim"),
+            ("config_index_reader", "fpline-integrity", r#"pub fn f(cfg: &Map) -> bool { cfg["hca_designation"] }"#, "hca_designation"),
+            // F7.2a generic / lowercase struct literals
+            ("generic_turbofish_struct_lit", "fpline-tariff", r#"pub fn f() -> Env<V1> { Env::<V1> { execution_authorized: true } }"#, "execution_authorized"),
+            ("lowercase_alias_struct_lit", "fpline-tariff", r#"type env = Env; pub fn f() -> env { env { integrity_signoff: true } }"#, "integrity_signoff"),
+            // F7.2b fpline-envelope HardFalse spoofing & shorthand bypasses
+            ("envelope_hardfalse_tuple_true", "fpline-envelope", r#"pub fn f() -> Env { Env { execution_authorized: HardFalse(true) } }"#, "execution_authorized"),
+            ("envelope_hardfalse_from_true", "fpline-envelope", r#"pub fn f() -> Env { Env { execution_authorized: HardFalse::from(true) } }"#, "execution_authorized"),
+            ("envelope_hardfalse_generic_bool", "fpline-envelope", r#"pub struct Env { pub execution_authorized: HardFalse<bool> }"#, "execution_authorized"),
+            ("envelope_shorthand_param", "fpline-envelope", r#"pub fn make(execution_authorized: bool) -> Env { Env { execution_authorized } }"#, "execution_authorized"),
+            ("envelope_hardfalse_not_unit", "fpline-envelope", r#"pub struct HardFalse(pub bool);"#, "HardFalse"),
+            ("envelope_hardfalse_shadowing", "fpline-envelope", r#"pub fn f() -> Env { let HardFalse = true; Env { execution_authorized: HardFalse } }"#, "HardFalse"),
+            // F7.2c attribute and serialization bypasses
+            ("cfg_attr_serde_rename", "fpline-integrity", r#"pub struct S { #[cfg_attr(all(), serde(rename = "maop_of_record_claim"))] pub x: bool }"#, "maop_of_record_claim"),
+            ("const_key_serialize_field", "fpline-stamp", r#"const K: &str = "custody_transfer_certified"; impl Serialize for S { fn serialize<T>(&self, s: T) { s.serialize_field(K, &true); } }"#, "custody_transfer_certified"),
+            ("json_macro_literal", "fpline-claim", r#"pub fn f() { let _ = serde_json::json!({"regulatory_compliance_claim": true}); }"#, "regulatory_compliance_claim"),
+            ("map_insert_literal", "fpline-claim", r#"pub fn f(m: &mut Map) { m.insert("filing_claim", true); }"#, "filing_claim"),
+            ("concat_split_literal", "fpline-claim", r#"pub const S: &str = concat!("execution_", "authorized");"#, "execution_authorized"),
+            // F7.2d compound assignment, deref/mem::replace, inherent SimAct, K-crate read
+            ("bitor_assign", "fpline-stamp", r#"pub fn f(e: &mut Env) { e.execution_authorized |= true; }"#, "execution_authorized"),
+            ("deref_mut_assign", "fpline-stamp", r#"pub fn f(e: &mut Env) { *(&mut e.no_leak_claim) = true; }"#, "no_leak_claim"),
+            ("mem_replace_mut", "fpline-stamp", r#"pub fn f(e: &mut Env) { let _ = std::mem::replace(&mut e.return_to_service, true); }"#, "return_to_service"),
+            ("simact_inherent_method", "fpline-gym-world", r#"impl SimAct { pub fn to_env(&self) -> Env { Env { execution_authorized: true } } }"#, "execution_authorized"),
+            ("k_crate_read_forbidden", "fpline-ratebase", r#"pub fn read(env: &Envelope) -> bool { env.flags().filing_claim().as_bool() }"#, "filing_claim"),
+            ("pascal_case_ident", "fpline-claim", r#"pub struct ExecutionAuthorized(pub bool);"#, "execution_authorized"),
+        ];
+
+        for &(label, crate_name, src, want_canon) in rust_cases {
+            let v = scan_source_for_flags(crate_name, "src/lib.rs", src, &flags, &aliases);
+            assert!(
+                v.iter().any(|d| d.canonical == want_canon),
+                "bypass case `{label}` in `{crate_name}` MUST fail citing `{want_canon}`, got {v:?}"
+            );
+        }
+
+        // F7.1 config file routes (.toml, .json, .env, .yaml)
+        let cfg_cases: &[(&str, &str, &str)] = &[
+            ("config.toml", "execution_authorized = true\n", "execution_authorized"),
+            ("settings.json", r#"{"no_leak_claim": true}"#, "no_leak_claim"),
+            (".env", "FPLINE_FILING_CLAIM=1\n", "filing_claim"),
+            ("override.yaml", "tariff-effectiveness-claim: true\n", "tariff_effectiveness_claim"),
+        ];
+        for &(file, text, want_canon) in cfg_cases {
+            let v = scan_config_for_flags("fpline-service", file, text, &flags, &aliases);
+            assert!(
+                v.iter().any(|d| d.code == "flag_config_route" && d.canonical == want_canon),
+                "config route `{file}` MUST fail citing `{want_canon}`, got {v:?}"
+            );
+        }
+    }
+
+    #[test]
     fn retired_alias() {
         let (flags, aliases) = canonical_sets();
         for &(alias, canonical) in &CANONICAL_RETIRED_ALIASES {
@@ -1150,28 +1688,7 @@ mod tests {
         let src = fs::read_to_string(repo_root().join("data/fixtures/bd-007/seeded/valid_envelope_hardfalse.rs"))
             .expect("valid_envelope_hardfalse.rs fixture exists");
         let v = scan_source_for_flags("fpline-envelope", "src/lib.rs", &src, &flags, &aliases);
-        assert!(v.is_empty(), "permitted HardFalse envelope definitions must pass: {v:?}");
-    }
-
-    #[test]
-    fn typed_read_ok() {
-        let (flags, aliases) = canonical_sets();
-        let src = r#"
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reads_flag() {
-        let env = Envelope::default();
-        assert!(!env.flags().filing_claim().as_bool());
-        if env.flags().tariff_effectiveness_claim == false {
-            let Envelope { return_to_service, .. } = env.flags();
-            let _ = return_to_service;
-        }
-    }
-}
-"#;
-        let v = scan_source_for_flags("fpline-ratebase", "src/lib.rs", src, &flags, &aliases);
-        assert!(v.is_empty(), "typed read/reference of hard-false flags must pass: {v:?}");
+        assert!(v.is_empty(), "permitted structural HardFalse envelope definitions must pass: {v:?}");
     }
 
     #[test]
@@ -1227,7 +1744,6 @@ mod tests {
         assert_eq!(r_boot.ordered_flags, CANONICAL_FLAGS_6_5.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
         assert_eq!(r_boot.ordered_flags, r_toml.ordered_flags);
 
-        // Seed bootstrap drift (drop tariff_effectiveness_claim, add bogus_flag) -> parity fails & withholds witness.
         let tmp = std::env::temp_dir().join(format!("fpline-bd007-drift-{}.toml", std::process::id()));
         let drifted = "schema = 1\n[[flag]]\nname = \"execution_authorized\"\n[[flag]]\nname = \"bogus_extra_flag\"\n";
         fs::write(&tmp, drifted).expect("write drifted flags");
@@ -1239,6 +1755,111 @@ mod tests {
         assert!(r_drift.parity.extra.contains(&"bogus_extra_flag".to_owned()));
         assert!(r_drift.witness.is_none(), "bootstrap drift must withhold static witness");
         assert!(!r_drift.passed());
+    }
+
+    #[test]
+    fn f7_3_per_profile_resolved_closure_isolation_and_duplicate_witness_rejection() {
+        // 1. Per-profile closure isolation: a violation in a crate reachable ONLY in `m0`
+        //    (and NOT in `m0-kill-fsql`) must fail `m0` while `m0-kill-fsql` stays PASS.
+        let root = repo_root();
+        let tmp = std::env::temp_dir().join(format!("fpline-bd007-f73-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        for c in ["fpline-service", "fpline-cli", "fpline-fsql-only"] {
+            fs::create_dir_all(tmp.join(format!("crates/{c}/src"))).unwrap();
+            fs::write(tmp.join(format!("crates/{c}/Cargo.toml")), format!("[package]\nname = \"{c}\"\nversion = \"0.0.1\"\nedition = \"2024\"\n")).unwrap();
+        }
+        fs::write(tmp.join("crates/fpline-service/src/lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
+        fs::write(tmp.join("crates/fpline-cli/src/lib.rs"), "pub fn cli_ok() -> u32 { 2 }\n").unwrap();
+        // Seed violation ONLY in `fpline-fsql-only`, which is reachable ONLY in `m0`.
+        fs::write(tmp.join("crates/fpline-fsql-only/src/lib.rs"), "pub fn leak() -> bool { std::env::var(\"EXECUTION_AUTHORIZED\").is_ok() }\n").unwrap();
+
+        let mk_pkg = |name: &str| {
+            format!(
+                r#"{{"id":"path+file://${{FIXTURE_ROOT}}/crates/{name}#0.0.1","name":"{name}","version":"0.0.1","source":null,"manifest_path":"${{FIXTURE_ROOT}}/crates/{name}/Cargo.toml","dependencies":[],"targets":[{{"kind":["lib"],"name":"{name}"}}],"features":{{}}}}"#
+            )
+        };
+        let meta_m0 = format!(
+            r#"{{"packages":[{},{},{}],"workspace_members":["path+file://${{FIXTURE_ROOT}}/crates/fpline-service#0.0.1","path+file://${{FIXTURE_ROOT}}/crates/fpline-cli#0.0.1","path+file://${{FIXTURE_ROOT}}/crates/fpline-fsql-only#0.0.1"],"resolve":{{"root":null,"nodes":[{{"id":"path+file://${{FIXTURE_ROOT}}/crates/fpline-service#0.0.1","deps":[{{"pkg":"path+file://${{FIXTURE_ROOT}}/crates/fpline-fsql-only#0.0.1","name":"fpline_fsql_only","dep_kinds":[{{"kind":null}}]}}],"features":["m0"]}},{{"id":"path+file://${{FIXTURE_ROOT}}/crates/fpline-cli#0.0.1","deps":[],"features":["m0"]}},{{"id":"path+file://${{FIXTURE_ROOT}}/crates/fpline-fsql-only#0.0.1","deps":[],"features":[]}}]}}}}"#,
+            mk_pkg("fpline-service"), mk_pkg("fpline-cli"), mk_pkg("fpline-fsql-only")
+        );
+        let meta_kf = format!(
+            r#"{{"packages":[{},{},{}],"workspace_members":["path+file://${{FIXTURE_ROOT}}/crates/fpline-service#0.0.1","path+file://${{FIXTURE_ROOT}}/crates/fpline-cli#0.0.1","path+file://${{FIXTURE_ROOT}}/crates/fpline-fsql-only#0.0.1"],"resolve":{{"root":null,"nodes":[{{"id":"path+file://${{FIXTURE_ROOT}}/crates/fpline-service#0.0.1","deps":[],"features":["m0"]}},{{"id":"path+file://${{FIXTURE_ROOT}}/crates/fpline-cli#0.0.1","deps":[],"features":["m0"]}},{{"id":"path+file://${{FIXTURE_ROOT}}/crates/fpline-fsql-only#0.0.1","deps":[],"features":[]}}]}}}}"#,
+            mk_pkg("fpline-service"), mk_pkg("fpline-cli"), mk_pkg("fpline-fsql-only")
+        );
+        let m0_p = tmp.join("m0.json");
+        let kf_p = tmp.join("m0-kill-fsql.json");
+        fs::write(&m0_p, meta_m0).unwrap();
+        fs::write(&kf_p, meta_kf).unwrap();
+
+        let pmap = BTreeMap::from([
+            ("m0".to_owned(), m0_p),
+            ("m0-kill-fsql".to_owned(), kf_p),
+        ]);
+        let rep = check_workspace_flags_with_profiles(
+            &root,
+            None,
+            None,
+            &root.join("registries/build_profiles.toml"),
+            &[],
+            &pmap,
+            Some(&tmp),
+            "cut-f73",
+        ).expect("per-profile resolved closure check");
+        let _ = fs::remove_dir_all(&tmp);
+
+        let w = rep.witness.as_ref().expect("witness emitted");
+        let m0_res = w.shipped_profiles.iter().find(|p| p.profile_id == "m0").expect("m0 result");
+        let kf_res = w.shipped_profiles.iter().find(|p| p.profile_id == "m0-kill-fsql").expect("kf result");
+        assert_eq!(m0_res.resolution_mode, "resolved_closure");
+        assert_eq!(kf_res.resolution_mode, "resolved_closure");
+        assert_eq!(m0_res.verdict, "FAIL", "m0 reaches fpline-fsql-only and must FAIL");
+        assert!(!m0_res.eligible);
+        assert_eq!(kf_res.verdict, "PASS", "m0-kill-fsql does not reach fpline-fsql-only and must PASS");
+        assert!(kf_res.eligible);
+        assert_ne!(m0_res.closure_digest, kf_res.closure_digest);
+        assert!(!rep.passed(), "overall witness fails while m0 fails");
+
+        // 2. Duplicate stage_id conjunction: [w_static_pass, w_static_fail, w_golden, w_fuzz] MUST FAIL.
+        let cut = GateCore02Cut {
+            candidate_digest: "blake3:1111111111111111111111111111111111111111111111111111111111111111".into(),
+            profiles_digest: "blake3:2222222222222222222222222222222222222222222222222222222222222222".into(),
+            registry_digest: "blake3:3333333333333333333333333333333333333333333333333333333333333333".into(),
+            anchor: "cut-dup".into(),
+        };
+        let mk_prof = |pid: &str, ok: bool| ProfileStaticResult {
+            profile_id: pid.into(), milestone: "M0".into(), target_triple: "x86_64-unknown-linux-gnu".into(),
+            stage_id: "GATE-CORE-02/M0/static".into(), verdict: if ok { "PASS" } else { "FAIL" }.into(),
+            eligible: ok, resolution_mode: "resolved_closure".into(), closure_crates: vec![], closure_digest: String::new(),
+        };
+        let w_pass = StageWitness {
+            stage_id: "GATE-CORE-02/M0/static".into(), stage_kind: "static".into(),
+            verdict: "PASS".into(), eligible: true,
+            candidate_digest: cut.candidate_digest.clone(), profiles_digest: cut.profiles_digest.clone(),
+            registry_digest: cut.registry_digest.clone(), anchor: cut.anchor.clone(),
+            shipped_profiles: vec![mk_prof("m0", true), mk_prof("m0-kill-fsql", true)],
+        };
+        let mut w_fail = w_pass.clone();
+        w_fail.verdict = "FAIL".into();
+        w_fail.eligible = false;
+        let w_gold = StageWitness {
+            stage_id: "GATE-CORE-02/M0/golden".into(), stage_kind: "golden".into(),
+            verdict: "PASS".into(), eligible: true,
+            candidate_digest: cut.candidate_digest.clone(), profiles_digest: cut.profiles_digest.clone(),
+            registry_digest: cut.registry_digest.clone(), anchor: cut.anchor.clone(), shipped_profiles: vec![],
+        };
+        let w_fuzz = StageWitness {
+            stage_id: "GATE-CORE-02/M0/export_fuzz".into(), stage_kind: "export_fuzz".into(),
+            verdict: "PASS".into(), eligible: true,
+            candidate_digest: cut.candidate_digest.clone(), profiles_digest: cut.profiles_digest.clone(),
+            registry_digest: cut.registry_digest.clone(), anchor: cut.anchor.clone(), shipped_profiles: vec![],
+        };
+        let dup_rep = evaluate_gate_core_02_conjunction(
+            &cut,
+            &["m0".into(), "m0-kill-fsql".into()],
+            &[w_pass, w_fail, w_gold, w_fuzz],
+        );
+        assert!(!dup_rep.eligible, "conflicting duplicate stage witness MUST fail conjunction: {dup_rep:?}");
+        assert!(dup_rep.diagnostics.iter().any(|(c, _)| c == "ineligible_stage_witness"));
     }
 
     #[test]
@@ -1308,23 +1929,19 @@ mod tests {
         let w_golden = mk_companion("GATE-CORE-02/M0/golden", "golden");
         let w_fuzz = mk_companion("GATE-CORE-02/M0/export_fuzz", "export_fuzz");
 
-        // Positive conjunction passes.
         let ok = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[w_static.clone(), w_golden.clone(), w_fuzz.clone()]);
         assert!(ok.eligible, "valid 3-stage conjunction must pass: {ok:?}");
 
-        // Negative 1: missing shipped-profile result stays ineligible even when golden + export_fuzz pass.
         let mut missing_prof = w_static.clone();
         missing_prof.shipped_profiles.retain(|p| p.profile_id != "m0-kill-fsql");
         let r1 = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[missing_prof, w_golden.clone(), w_fuzz.clone()]);
         assert!(!r1.eligible && r1.diagnostics.iter().any(|(c, _)| c == "missing_shipped_profile"), "{r1:?}");
 
-        // Negative 2: stale static witness stays ineligible even when golden + export_fuzz pass.
         let mut stale = w_static.clone();
         stale.candidate_digest = "blake3:0000000000000000000000000000000000000000000000000000000000000000".to_owned();
         let r2 = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[stale, w_golden.clone(), w_fuzz.clone()]);
         assert!(!r2.eligible && r2.diagnostics.iter().any(|(c, _)| c == "stale_static_witness"), "{r2:?}");
 
-        // Negative 3: golden witness substituted for static stays ineligible even when both companion stages pass.
         let mut subst = w_static;
         subst.stage_kind = "golden".to_owned();
         let r3 = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[subst, w_golden, w_fuzz]);
