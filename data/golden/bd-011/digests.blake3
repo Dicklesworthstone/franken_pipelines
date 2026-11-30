@@ -1,0 +1,9 @@
+blake3:f4345dc8cbe82eed86bc1dad15f8e18691cde2af194eb620687e6d6a27b67b44  data/golden/bd-011/sbom-m0.json
+blake3:8a4ae4e9cf8af9a0fd706f9fee3647b265bf909ef62894fe683eed04bdc278fb  data/fixtures/bd-011/m0-closure/metadata-m0.json
+blake3:226b5981f326102ebb9aeec3a25169e36f1cd99a4899d805be1d826d60dd08c5  data/fixtures/bd-011/m0-closure/Cargo.lock
+blake3:9b006098f7bf3504b0dcb085cc1d46e9b80102a211573bdba9eea097f57165cd  data/fixtures/bd-011/m0-closure/metadata-m0-kill-fsql.json
+blake3:f21aa4d6b254de2e9804c0dfcc9de81660e4c60f7eb591ae374a98e3d5d5b41b  data/fixtures/bd-011/m0-closure/Cargo-m0-kill-fsql.lock
+blake3:e789b9698806d73ef2283c8dec2e937dad26922c9c66785075e4e72a040e8dad  data/fixtures/bd-011/m0-closure/boundary-manifest.toml
+blake3:67517f14ec3d2df29dd63e7ac58d6caf4e253e54db70560e9288ac6c61d50aa2  data/fixtures/bd-011/m0-closure/bootstrap-client-valid.toml
+blake3:1458c194e41dfd79ffe338ae640616959faec4a16cf1a4d306d4dab8c87c34c5  data/fixtures/bd-011/m0-closure/taxonomy-vintages.toml
+blake3:470b7b12aa562569136c7f3a862784e02e2907705c90b828c147e21ae941a252  data/fixtures/bd-011/planted-secret/README.txt

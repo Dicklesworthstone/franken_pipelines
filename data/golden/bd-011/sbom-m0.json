@@ -1,0 +1,213 @@
+{
+  "dsr_minisign_required": true,
+  "inputs": {
+    "boundary_manifest": {
+      "digest": "blake3:e789b9698806d73ef2283c8dec2e937dad26922c9c66785075e4e72a040e8dad",
+      "path": "data/fixtures/bd-011/m0-closure/boundary-manifest.toml"
+    },
+    "build_profiles": {
+      "digest": "blake3:3abb08347a2c0505117efbce834b47168f9dde14aecf0eada855f7caef5376d9",
+      "path": "registries/build_profiles.toml"
+    },
+    "cargo_lock": {
+      "digest": "blake3:226b5981f326102ebb9aeec3a25169e36f1cd99a4899d805be1d826d60dd08c5",
+      "path": "data/fixtures/bd-011/m0-closure/Cargo.lock"
+    },
+    "cargo_metadata": {
+      "digest": "blake3:8a4ae4e9cf8af9a0fd706f9fee3647b265bf909ef62894fe683eed04bdc278fb",
+      "path": "data/fixtures/bd-011/m0-closure/metadata-m0.json"
+    }
+  },
+  "milestone": "M0",
+  "packages": [
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2",
+      "covered_rider": true,
+      "edge_class": "normal",
+      "features": [
+        "runtime-core"
+      ],
+      "first_party": false,
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "links": null,
+      "name": "asupersync",
+      "native_reasons": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "unsafe_ffi_boundary": "pure-rust-unsafe:runtime-scheduler-io",
+      "version": "0.7.0"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "fd9de9f2205d5ef3fd67e685b0df337994ddd4495e2a28d185500d0e1ed77500",
+      "covered_rider": false,
+      "edge_class": "build",
+      "features": [],
+      "first_party": false,
+      "license": "MIT OR Apache-2.0",
+      "links": null,
+      "name": "cc",
+      "native_reasons": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "unsafe_ffi_boundary": "none",
+      "version": "1.2.1"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "workspace",
+      "covered_rider": false,
+      "edge_class": "normal",
+      "features": [
+        "m0"
+      ],
+      "first_party": true,
+      "license": "workspace-LICENSE",
+      "links": null,
+      "name": "fpline-cli",
+      "native_reasons": [],
+      "source": "workspace",
+      "unsafe_ffi_boundary": "none",
+      "version": "0.0.1"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "workspace",
+      "covered_rider": false,
+      "edge_class": "normal",
+      "features": [
+        "fsqlite"
+      ],
+      "first_party": true,
+      "license": "workspace-LICENSE",
+      "links": null,
+      "name": "fpline-projection",
+      "native_reasons": [],
+      "source": "workspace",
+      "unsafe_ffi_boundary": "none",
+      "version": "0.0.1"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "workspace",
+      "covered_rider": false,
+      "edge_class": "normal",
+      "features": [
+        "m0"
+      ],
+      "first_party": true,
+      "license": "workspace-LICENSE",
+      "links": null,
+      "name": "fpline-runtime",
+      "native_reasons": [],
+      "source": "workspace",
+      "unsafe_ffi_boundary": "none",
+      "version": "0.0.1"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "workspace",
+      "covered_rider": false,
+      "edge_class": "normal",
+      "features": [
+        "m0",
+        "projection-fsqlite"
+      ],
+      "first_party": true,
+      "license": "workspace-LICENSE",
+      "links": null,
+      "name": "fpline-service",
+      "native_reasons": [],
+      "source": "workspace",
+      "unsafe_ffi_boundary": "none",
+      "version": "0.0.1"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "2fd94f0f70000000000000000000000000000001",
+      "covered_rider": true,
+      "edge_class": "normal",
+      "features": [],
+      "first_party": false,
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "links": null,
+      "name": "fsqlite",
+      "native_reasons": [],
+      "source": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#2fd94f0f70000000000000000000000000000001",
+      "unsafe_ffi_boundary": "pure-rust-unsafe:mvcc-pager-wal",
+      "version": "0.5.1"
+    },
+    {
+      "assembly": true,
+      "build_script_compilation": true,
+      "c_compilation": true,
+      "checksum_or_rev": "c17fa4cb658e3583423e915b9f3acc01cceaee1860e33d59ebae66adc3a2dc0d",
+      "covered_rider": false,
+      "edge_class": "normal",
+      "features": [],
+      "first_party": false,
+      "license": "ISC AND MIT AND OpenSSL",
+      "links": "ring_core_0_17_8",
+      "name": "ring",
+      "native_reasons": [
+        "admitted-native-tls-ring:OPEN-SUB-15",
+        "build-script-c-compiler",
+        "custom-build",
+        "links=ring_core_0_17_8"
+      ],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "unsafe_ffi_boundary": "c-asm-ffi:ring-core-tls:OPEN-SUB-15",
+      "version": "0.17.8"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "919d3b74a5dd0ccd15aeb8f93e7006bdc9e14c295087c9b4d8f503cc6f97de25",
+      "covered_rider": false,
+      "edge_class": "build",
+      "features": [],
+      "first_party": false,
+      "license": "MIT OR Apache-2.0",
+      "links": null,
+      "name": "syn",
+      "native_reasons": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "unsafe_ffi_boundary": "none",
+      "version": "2.0.90"
+    },
+    {
+      "assembly": false,
+      "build_script_compilation": false,
+      "c_compilation": false,
+      "checksum_or_rev": "919d3b74a5dd0ccd15aeb8f93e7006bdc9e14c295087c9b4d8f503cc6f97de25",
+      "covered_rider": false,
+      "edge_class": "normal",
+      "features": [],
+      "first_party": false,
+      "license": "MIT OR Apache-2.0",
+      "links": null,
+      "name": "syn",
+      "native_reasons": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "unsafe_ffi_boundary": "none",
+      "version": "2.0.90"
+    }
+  ],
+  "profile_id": "m0",
+  "schema": "fpline.sbom/1",
+  "target_triple": "x86_64-unknown-linux-gnu"
+}

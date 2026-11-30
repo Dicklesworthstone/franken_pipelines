@@ -1,0 +1,226 @@
+{
+  "packages": [
+    {
+      "name": "fpline-service",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "source": null,
+      "dependencies": [
+        {"name": "fpline-runtime", "source": null, "req": "=0.0.1", "kind": null, "optional": false},
+        {"name": "fpline-projection", "source": null, "req": "=0.0.1", "kind": null, "optional": false},
+        {"name": "ring", "source": "registry+https://github.com/rust-lang/crates.io-index", "req": "=0.17.8", "kind": null, "optional": false}
+      ],
+      "targets": [
+        {"kind": ["lib"], "crate_types": ["lib"], "name": "fpline_service", "src_path": "${FIXTURE_ROOT}/crates/fpline-service/src/lib.rs"},
+        {"kind": ["bin"], "crate_types": ["bin"], "name": "fplined", "src_path": "${FIXTURE_ROOT}/crates/fpline-service/src/main.rs"}
+      ],
+      "features": {"m0": [], "projection-fsqlite": [], "projection-segments": []},
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-service/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "fpline-cli",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "source": null,
+      "dependencies": [
+        {"name": "fpline-runtime", "source": null, "req": "=0.0.1", "kind": null, "optional": false}
+      ],
+      "targets": [
+        {"kind": ["lib"], "crate_types": ["lib"], "name": "fpline_cli", "src_path": "${FIXTURE_ROOT}/crates/fpline-cli/src/lib.rs"},
+        {"kind": ["bin"], "crate_types": ["bin"], "name": "fpline", "src_path": "${FIXTURE_ROOT}/crates/fpline-cli/src/main.rs"}
+      ],
+      "features": {"m0": []},
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-cli/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "fpline-runtime",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "source": null,
+      "dependencies": [
+        {"name": "asupersync", "source": "registry+https://github.com/rust-lang/crates.io-index", "req": "=0.7.0", "kind": null, "optional": false},
+        {"name": "syn", "source": "registry+https://github.com/rust-lang/crates.io-index", "req": "=2.0.90", "kind": null, "optional": false}
+      ],
+      "targets": [
+        {"kind": ["lib"], "crate_types": ["lib"], "name": "fpline_runtime", "src_path": "${FIXTURE_ROOT}/crates/fpline-runtime/src/lib.rs"}
+      ],
+      "features": {"m0": []},
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-runtime/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "fpline-projection",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "source": null,
+      "dependencies": [
+        {"name": "fpline-runtime", "source": null, "req": "=0.0.1", "kind": null, "optional": false},
+        {"name": "fsqlite", "source": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001", "req": "=0.5.1", "kind": null, "optional": true}
+      ],
+      "targets": [
+        {"kind": ["lib"], "crate_types": ["lib"], "name": "fpline_projection", "src_path": "${FIXTURE_ROOT}/crates/fpline-projection/src/lib.rs"}
+      ],
+      "features": {"fsqlite": ["dep:fsqlite"], "segments-only": []},
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-projection/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "asupersync",
+      "version": "0.7.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "license_file": null,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [{"kind": ["lib"], "crate_types": ["lib"], "name": "asupersync", "src_path": "/cargo/registry/asupersync-0.7.0/src/lib.rs"}],
+      "features": {"runtime-core": []},
+      "manifest_path": "/cargo/registry/asupersync-0.7.0/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "fsqlite",
+      "version": "0.5.1",
+      "id": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1",
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "license_file": null,
+      "source": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#2fd94f0f70000000000000000000000000000001",
+      "dependencies": [
+        {"name": "asupersync", "source": "registry+https://github.com/rust-lang/crates.io-index", "req": "=0.7.0", "kind": null, "optional": false}
+      ],
+      "targets": [{"kind": ["lib"], "crate_types": ["lib"], "name": "fsqlite", "src_path": "/cargo/git/frankensqlite/src/lib.rs"}],
+      "features": {},
+      "manifest_path": "/cargo/git/frankensqlite/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "ring",
+      "version": "0.17.8",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+      "license": "ISC AND MIT AND OpenSSL",
+      "license_file": null,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [
+        {"name": "cc", "source": "registry+https://github.com/rust-lang/crates.io-index", "req": "=1.2.1", "kind": "build", "optional": false},
+        {"name": "syn", "source": "registry+https://github.com/rust-lang/crates.io-index", "req": "=2.0.90", "kind": "build", "optional": false}
+      ],
+      "targets": [
+        {"kind": ["lib"], "crate_types": ["lib"], "name": "ring", "src_path": "/cargo/registry/ring-0.17.8/src/lib.rs"},
+        {"kind": ["custom-build"], "crate_types": ["bin"], "name": "build-script-build", "src_path": "/cargo/registry/ring-0.17.8/build.rs"}
+      ],
+      "features": {},
+      "manifest_path": "/cargo/registry/ring-0.17.8/Cargo.toml",
+      "links": "ring_core_0_17_8"
+    },
+    {
+      "name": "cc",
+      "version": "1.2.1",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#cc@1.2.1",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [{"kind": ["lib"], "crate_types": ["lib"], "name": "cc", "src_path": "/cargo/registry/cc-1.2.1/src/lib.rs"}],
+      "features": {},
+      "manifest_path": "/cargo/registry/cc-1.2.1/Cargo.toml",
+      "links": null
+    },
+    {
+      "name": "syn",
+      "version": "2.0.90",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#syn@2.0.90",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [{"kind": ["lib"], "crate_types": ["lib"], "name": "syn", "src_path": "/cargo/registry/syn-2.0.90/src/lib.rs"}],
+      "features": {},
+      "manifest_path": "/cargo/registry/syn-2.0.90/Cargo.toml",
+      "links": null
+    }
+  ],
+  "workspace_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1"
+  ],
+  "resolve": {
+    "nodes": [
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+        "deps": [
+          {"name": "fpline_runtime", "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "fpline_projection", "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "ring", "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8", "dep_kinds": [{"kind": null, "target": null}]}
+        ],
+        "features": ["m0", "projection-fsqlite"]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+        "deps": [
+          {"name": "fpline_runtime", "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1", "dep_kinds": [{"kind": null, "target": null}]}
+        ],
+        "features": ["m0"]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+        "deps": [
+          {"name": "asupersync", "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "syn", "pkg": "registry+https://github.com/rust-lang/crates.io-index#syn@2.0.90", "dep_kinds": [{"kind": null, "target": null}]}
+        ],
+        "features": ["m0"]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+        "deps": [
+          {"name": "fpline_runtime", "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1", "dep_kinds": [{"kind": null, "target": null}]},
+          {"name": "fsqlite", "pkg": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1", "dep_kinds": [{"kind": null, "target": null}]}
+        ],
+        "features": ["fsqlite"]
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+        "deps": [],
+        "features": ["runtime-core"]
+      },
+      {
+        "id": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1",
+        "deps": [
+          {"name": "asupersync", "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0", "dep_kinds": [{"kind": null, "target": null}]}
+        ],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+        "deps": [
+          {"name": "cc", "pkg": "registry+https://github.com/rust-lang/crates.io-index#cc@1.2.1", "dep_kinds": [{"kind": "build", "target": null}]},
+          {"name": "syn", "pkg": "registry+https://github.com/rust-lang/crates.io-index#syn@2.0.90", "dep_kinds": [{"kind": "build", "target": null}]}
+        ],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#cc@1.2.1",
+        "deps": [],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#syn@2.0.90",
+        "deps": [],
+        "features": []
+      }
+    ],
+    "root": null
+  },
+  "version": 1,
+  "workspace_root": "${FIXTURE_ROOT}"
+}

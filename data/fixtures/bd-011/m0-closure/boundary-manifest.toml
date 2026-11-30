@@ -1,0 +1,75 @@
+# Per-package native-component (C, assembly, build-script compilation) and unsafe/FFI boundary
+# inventory for the pinned BD-011 M0 BuildProfiles (A-08, INT-AS-001, OPEN-SUB-15).
+schema = 1
+
+[[package]]
+name = "fpline-service"
+version = "0.0.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "none"
+
+[[package]]
+name = "fpline-cli"
+version = "0.0.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "none"
+
+[[package]]
+name = "fpline-runtime"
+version = "0.0.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "none"
+
+[[package]]
+name = "fpline-projection"
+version = "0.0.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "none"
+
+[[package]]
+name = "asupersync"
+version = "0.7.0"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "pure-rust-unsafe:runtime-scheduler-io"
+
+[[package]]
+name = "fsqlite"
+version = "0.5.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "pure-rust-unsafe:mvcc-pager-wal"
+
+[[package]]
+name = "ring"
+version = "0.17.8"
+c_compilation = true
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "c-asm-ffi:ring-core-tls:OPEN-SUB-15"
+
+[[package]]
+name = "cc"
+version = "1.2.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "none"
+
+[[package]]
+name = "syn"
+version = "2.0.90"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "none"

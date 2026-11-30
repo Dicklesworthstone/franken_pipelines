@@ -1,0 +1,31 @@
+# BD-053 Form 2 XBRL taxonomy vintage registration fixture (BD-011, BDF-041).
+# Retains the 2025-01-01 regression vintage distinct from KA-RB-04's pinned 2025-04-01 p.520
+# calculation linkbase and the separate §28.6 2026-04-01 case.
+schema = 1
+target_id = "xbrl_form2"
+owner_bead = "BD-053"
+fixture_only = true
+
+[[filing]]
+file = "fixtures/xbrl/form2-2025-01-01-regression.xml"
+role = "version_regression_2025_01_01"
+declared_taxonomy_vintage = "2025-01-01"
+selected_taxonomy_vintage = "2025-01-01"
+declared_taxonomy_digest = "blake3:aa01010101010101010101010101010101010101010101010101010101010101"
+selected_taxonomy_digest = "blake3:aa01010101010101010101010101010101010101010101010101010101010101"
+
+[[filing]]
+file = "fixtures/xbrl/ka-rb-04-p520-2025-04-01.xml"
+role = "ka_rb_04_p520_calc_linkbase"
+declared_taxonomy_vintage = "2025-04-01"
+selected_taxonomy_vintage = "2025-04-01"
+declared_taxonomy_digest = "blake3:bb04010401040104010401040104010401040104010401040104010401040104"
+selected_taxonomy_digest = "blake3:bb04010401040104010401040104010401040104010401040104010401040104"
+
+[[filing]]
+file = "fixtures/xbrl/sec28-6-2026-04-01.xml"
+role = "sec28_6_separate_2026_04_01"
+declared_taxonomy_vintage = "2026-04-01"
+selected_taxonomy_vintage = "2026-04-01"
+declared_taxonomy_digest = "blake3:cc04010604010604010604010604010604010604010604010604010604010604"
+selected_taxonomy_digest = "blake3:cc04010604010604010604010604010604010604010604010604010604010604"

@@ -1,0 +1,24 @@
+# Synthetic populated BD-232 bootstrap HTTPS client inventory fixture (BDF-034, BD-011).
+# OFFLINE SYNTHETIC TEST FIXTURE ONLY — never a live capture receipt.
+schema = 1
+fixture_only = true
+status = "populated"
+owner_bead = "BD-232"
+handoff_bead = "BD-103"
+client_name = "curl"
+canonical_path = "/usr/bin/curl"
+pinned_version = "curl 8.7.1"
+executable_digest = "blake3:1111111111111111111111111111111111111111111111111111111111111111"
+origin = "os-vendor-package:macos-or-ubuntu-curl"
+native_tls_boundary = "external-process-curl-libcurl-tls"
+source_manifest_digest = "blake3:2222222222222222222222222222222222222222222222222222222222222222"
+terms_manifest_digest = "blake3:3333333333333333333333333333333333333333333333333333333333333333"
+connect_timeout_secs = 15
+max_time_secs = 60
+max_bytes = 16777216
+tls_verify = true
+follow_redirects = false
+request_status = 200
+redirect_status = 0
+captured_at = "2026-11-29T18:00:00Z"
+response_byte_digest = "sha256:176397ddc16ddbc567a31c643ba3e28a06e88b298acea7e9cb95f373f753e542"

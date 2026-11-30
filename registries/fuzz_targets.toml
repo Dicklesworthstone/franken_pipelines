@@ -1,0 +1,253 @@
+# registries/fuzz_targets.toml — Parser Fuzz-Target & Bootstrap HTTPS Client Registry (BD-011, GATE-SEC-01)
+#
+# Schema v1 (§45.6, §52.3, §42.3 BDF-034, BD-011).
+#
+# Honesty rules:
+# - Every parser or codec target owned by a downstream bead stays `status = "planned"` with
+#   `harness = ""` until that owner bead lands the real fuzz harness. Never point at a nonexistent harness.
+# - The 10^3 dry wiring smoke (BD-011), the 24 h codec fuzz run (BD-013), and the 10^6-per-parser
+#   M0 acceptance smoke (BD-103) remain strictly distinct run classes (no pooled denominators).
+# - BD-071 (EBB HTML) stays `planned` and `optional_outside_m0 = true` under OPEN-010 (OPEN-EBB-HARVEST).
+# - BD-232's external `curl` bootstrap client is inventoried separately under `[bootstrap_client]` and
+#   remains `planned` here until BD-232's live capture manifest is published and verified in BD-103.
+
+schema = 1
+gate = "GATE-SEC-01"
+scaffold_bead = "BD-011"
+closure_bead = "BD-103"
+
+[run_classes]
+wiring_smoke_inputs = 1000
+acceptance_per_parser_inputs = 1000000
+codec_soak_hours = 24
+allow_pooled_denominator = false
+
+[bootstrap_client]
+status = "planned"
+owner_bead = "BD-232"
+handoff_bead = "BD-103"
+client_name = "curl"
+allowlisted_paths = ["/usr/bin/curl", "/opt/homebrew/bin/curl", "/usr/local/bin/curl"]
+canonical_path = ""
+pinned_version = ""
+executable_digest = ""
+origin = "system-package-unpopulated"
+native_tls_boundary = "external-process-curl-libcurl-tls"
+tls_verify = true
+follow_redirects = false
+require_source_manifest = true
+require_terms_manifest = true
+require_finite_limits = true
+note = "BD-011 has no graph path to BD-232; schema and checks are tested on synthetic fixtures and populated verification hands off to BD-103 via BD-050 (BDF-034)."
+
+[[target]]
+target_id = "fpln_codec"
+crate = "fpline-formats"
+owner_bead = "BD-013"
+kind = "durable_codec"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = true
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "FPLN magic, little-endian, CRC32C, canonical order, FMT-QTY-1, N and N-1 readers; BD-013 owns separate 24 h codec fuzz receipt."
+
+[[target]]
+target_id = "xbrl_form2"
+crate = "fpline-xbrl"
+owner_bead = "BD-053"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+taxonomy_vintages = ["2025-01-01", "2025-04-01", "2026-04-01"]
+note = "Pure-Rust Form 2 XBRL instance and taxonomy reader; retains 2025-01-01 regression fixture distinct from KA-RB-04 2025-04-01 p.520 linkbase and §28.6 2026-04-01 case (BDF-041)."
+
+[[target]]
+target_id = "vfp_dbf"
+crate = "fpline-xbrl"
+owner_bead = "BD-053"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust legacy Visual FoxPro DBF reader for 2020 and earlier FERC Form 2 filings."
+
+[[target]]
+target_id = "etariff_xml"
+crate = "fpline-filing"
+owner_bead = "BD-063"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust FERC eTariff XML parser across the eight M0 tariff hosts."
+
+[[target]]
+target_id = "cer_csv"
+crate = "fpline-harvest"
+owner_bead = "BD-058"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust CER open-data throughput and capacity CSV parser."
+
+[[target]]
+target_id = "ferc_rss"
+crate = "fpline-harvest"
+owner_bead = "BD-052"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust FERC eCollection RSS feed parser (650-item rolling window; PR2 deployed M0 parser census)."
+
+[[target]]
+target_id = "ecfr_xml_json"
+crate = "fpline-harvest"
+owner_bead = "BD-063"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust eCFR versioner API XML/JSON parser (PR2 deployed M0 parser census)."
+
+[[target]]
+target_id = "bls_ppi_fg"
+crate = "fpline-harvest"
+owner_bead = "BD-065"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust BLS PPI-FG series parser (PR2 deployed M0 parser census)."
+
+[[target]]
+target_id = "eia_bulk"
+crate = "fpline-harvest"
+owner_bead = "BD-058"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Pure-Rust EIA bulk CSV/JSON parser (PR2 deployed M0 parser census)."
+
+[[target]]
+target_id = "ebb_html"
+crate = "fpline-harvest"
+owner_bead = "BD-071"
+kind = "external_parser"
+status = "planned"
+harness = ""
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = false
+optional_outside_m0 = true
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+open_gate = "OPEN-010"
+note = "Optional EBB HTML parser; stays planned and outside M0 acceptance (BD-107) while OPEN-010 (OPEN-EBB-HARVEST) defaults to no collection."
