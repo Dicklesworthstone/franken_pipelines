@@ -1,0 +1,21 @@
+# BD-001 fixture: human-only decision excluding a covered `claude` runner (must be rejected; L2-02).
+
+schema = 1
+
+[[decision]]
+decision_id = "odr_open_001_b_human_only"
+question = "b"
+covered_operators = ["owner"]
+covered_model_families = ["human"]
+covered_scope = ["BD-001", "BD-022"]
+recorded_at = "2026-11-29T19:00:00Z"
+record_digest = "blake3:2222222222222222222222222222222222222222222222222222222222222222"
+
+[[runner]]
+runner_id = "claude-pane-excluded"
+operator = "owner"
+model_family = "claude"
+assigned_scope = ["BD-022"]
+covered = true
+owner_decision_ref = "odr_open_001_b_human_only"
+recorded_at = "2026-11-29T19:05:00Z"

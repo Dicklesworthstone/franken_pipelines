@@ -1,0 +1,10 @@
+# BD-001 retained target scaffold fixture: macOS arm64 lane.
+# BD-008 produces live CI qualification on this target and BD-107 cites it.
+
+schema = 1
+target = "aarch64-apple-darwin"
+determinism_lane = "aarch64-darwin"
+toolchain = "nightly-2026-08-31"
+lock_schema = 1
+profile_shell = "build_profiles.toml"
+qualification_owner = "BD-008"

@@ -1,0 +1,12 @@
+# BD-001 fixture: covered runner citing an unknown `owner_decision_ref` with no [[decision]] row.
+
+schema = 1
+
+[[runner]]
+runner_id = "codex-pane-unknown"
+operator = "owner"
+model_family = "codex-gpt"
+assigned_scope = ["BD-022"]
+covered = true
+owner_decision_ref = "odr_open_001_b_nonexistent"
+recorded_at = "2026-11-29T19:05:00Z"

@@ -2,6 +2,9 @@ use std::process::ExitCode;
 
 // Subcommand modules: each bead owns its own module file under xtask/src/.
 // Keep edits to this file to one-line module + COMMANDS registrations.
+mod check_budgets;
+mod check_roster;
+mod check_scaffold;
 
 struct Command {
     name: &'static str,
@@ -11,6 +14,10 @@ struct Command {
 
 const COMMANDS: &[Command] = &[
     // Register subcommands here, one line per subcommand.
+    Command { name: "check-scaffold", summary: "Verify workspace manifests, toolchain pin, stack lock, and BD-001 fixtures", run: check_scaffold::run },
+    Command { name: "check-roster", summary: "Verify docs/delivery/roster.toml under OPEN-001 (b) / L2-02 (BD-001)", run: check_roster::run },
+    Command { name: "check-contract", summary: "Validate ten-section CONTRACT.md files (§0.2, BD-002)", run: check_budgets::run_check_contract },
+    Command { name: "check-budgets", summary: "Validate and reconcile registries/budgets.toml (§42.3/§42.4, BD-002)", run: check_budgets::run_check_budgets },
 ];
 
 fn print_usage() {

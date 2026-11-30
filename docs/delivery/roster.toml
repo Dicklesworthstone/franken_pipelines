@@ -1,0 +1,65 @@
+# docs/delivery/roster.toml — BD-001 delivery runner roster (OPEN-001 / L2-02)
+#
+# Honest state as of 2026-11-29: the owner has not yet recorded an OPEN-001 question (b)
+# decision. Therefore zero [[decision]] rows are present and every runner is marked
+# `covered = false`. No covered bead (asupersync-, fsqlite-, or frankensim-derived code)
+# may be assigned until the owner records an OPEN-001 question (b) decision and adds its
+# [[decision]] row with `record_digest` checked by a non-transcriber.
+
+schema = 1
+
+[[runner]]
+runner_id = "agy-build-1"
+operator = "owner"
+model_family = "gemini"
+assigned_scope = ["implementation", "uncovered M0 beads"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+
+[[runner]]
+runner_id = "agy-build-2"
+operator = "owner"
+model_family = "gemini"
+assigned_scope = ["implementation", "uncovered M0 beads"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+
+[[runner]]
+runner_id = "agy-build-3"
+operator = "owner"
+model_family = "gemini"
+assigned_scope = ["implementation", "uncovered M0 beads"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+
+[[runner]]
+runner_id = "claude-orchestrator"
+operator = "owner"
+model_family = "claude"
+assigned_scope = ["verification builds of uncovered beads"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+
+[[runner]]
+runner_id = "codex-review-0"
+operator = "owner"
+model_family = "codex-gpt"
+assigned_scope = ["bead polishing only (no code execution)"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+
+[[runner]]
+runner_id = "codex-review-1"
+operator = "owner"
+model_family = "codex-gpt"
+assigned_scope = ["bead polishing only (no code execution)"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+
+[[runner]]
+runner_id = "codex-review-2"
+operator = "owner"
+model_family = "codex-gpt"
+assigned_scope = ["bead polishing only (no code execution)"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"

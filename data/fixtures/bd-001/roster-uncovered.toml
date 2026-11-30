@@ -1,0 +1,11 @@
+# BD-001 fixture: covered runner missing `owner_decision_ref` (must be rejected; L2-02).
+
+schema = 1
+
+[[runner]]
+runner_id = "claude-pane-uncovered"
+operator = "owner"
+model_family = "claude"
+assigned_scope = ["BD-022"]
+covered = true
+recorded_at = "2026-11-29T19:05:00Z"

@@ -1,0 +1,21 @@
+# BD-001 fixture: covered development assignment citing an OPEN-001 question (a) decision (must be rejected).
+
+schema = 1
+
+[[decision]]
+decision_id = "odr_open_001_a_gym_eval"
+question = "a"
+covered_operators = ["owner"]
+covered_model_families = ["claude"]
+covered_scope = ["BD-022"]
+recorded_at = "2026-11-29T19:00:00Z"
+record_digest = "blake3:3333333333333333333333333333333333333333333333333333333333333333"
+
+[[runner]]
+runner_id = "claude-pane-wrong-q"
+operator = "owner"
+model_family = "claude"
+assigned_scope = ["BD-022"]
+covered = true
+owner_decision_ref = "odr_open_001_a_gym_eval"
+recorded_at = "2026-11-29T19:05:00Z"

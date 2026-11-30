@@ -1,0 +1,62 @@
+# BD-001 golden & known-answer fixture BLAKE3 digest manifest.
+# Every fixture is pinned by its exact BLAKE3 digest (`blake3:<64 lowercase hex>`).
+# Review status: pending non-author review at BD-001 verification / gate audit.
+
+schema = 1
+bead = "BD-001"
+review_status = "pending_non_author_review"
+
+[[fixture]]
+path = "build_profiles.toml"
+role = "schema_only_build_profiles_shell"
+blake3 = "blake3:a0cd54612f438793f23ad79195ab91b9f612de5d1e7dbbe0b615ae1de19040f0"
+
+[[fixture]]
+path = "roster-covered.toml"
+role = "roster_covered_admitted"
+blake3 = "blake3:e9f82c10169db9e3f6ac06c83fd4837dac6449e1e1b79196cedcf5782311770b"
+
+[[fixture]]
+path = "roster-excluded.toml"
+role = "roster_excluded_family_rejected"
+blake3 = "blake3:63c12e3b3c1cd299d37cbb0b86b84f3481754238a9a7db5b28a3f98207504976"
+
+[[fixture]]
+path = "roster-scope-outside.toml"
+role = "roster_scope_outside_rejected"
+blake3 = "blake3:3b707e26b647e5f8339c9fccb190219ac8c68b1a5421e8ab42a2e1f3239d4a3c"
+
+[[fixture]]
+path = "roster-uncovered.toml"
+role = "roster_missing_ref_rejected"
+blake3 = "blake3:b23210e9d1cecce4a86f8acaad2fdff6a15c065fd34936ced6fe677b5b2af8d8"
+
+[[fixture]]
+path = "roster-unknown-decision.toml"
+role = "roster_unknown_decision_rejected"
+blake3 = "blake3:3f1c529faadda8964feb1af9de795916310dbccaff25f0bcd5d0b51ce8873c4c"
+
+[[fixture]]
+path = "roster-wrong-question.toml"
+role = "roster_wrong_question_rejected"
+blake3 = "blake3:27892704f810c21e571dfaba0d65cae67703c76466a58c26b7748243a0ca31a8"
+
+[[fixture]]
+path = "stack-lock-empty.toml"
+role = "golden_stack_lock_empty"
+blake3 = "blake3:5a8a15ab5487f9d05559953945aacf5ae94db58519b64f766a0df7100c7a3537"
+
+[[fixture]]
+path = "targets/aarch64-apple-darwin.toml"
+role = "target_scaffold_macos_arm64"
+blake3 = "blake3:4e787bf9b252b527881c3f1dae51347eff1358538ed5e6b6af57f732936a3e5f"
+
+[[fixture]]
+path = "targets/x86_64-unknown-linux-gnu.toml"
+role = "target_scaffold_linux_x86_64"
+blake3 = "blake3:30d61d6aa71fc3ed4996745cf7ed75b95f3f236bb5ca1ef57bfdadc89aeeb6f8"
+
+[[fixture]]
+path = "toolchain.toml"
+role = "golden_toolchain"
+blake3 = "blake3:0c7b20e5dbc23a8313b83d7cfc1d9868a636bca69d41169642e1c1d150109a3e"

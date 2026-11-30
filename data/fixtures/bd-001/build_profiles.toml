@@ -1,0 +1,11 @@
+# Schema-only BuildProfile scaffold fixture (BD-001, L7-05, §40.2, §56.3 WP-00).
+#
+# This fixture intentionally declares zero [[profile]] rows and supplies NO qualifying
+# profile evidence. BD-004 authors the live declared manifest at `registries/build_profiles.toml`,
+# and BD-005 validates the BuildProfile schema and rejects this empty shell with `missing_profile`
+# if presented as a shipped profile manifest.
+#
+# Expected [[profile]] row fields under §40.2 / BD-004 / BD-005:
+#   id, binaries, features, target_triple, milestone, fallbacks, process, edge_classes_allowed
+
+schema = 1

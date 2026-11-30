@@ -1,0 +1,32 @@
+# BD-001 fixture: covered runner admitted by a matching OPEN-001 question (b) decision.
+# Synthetic test fixture only (not a live owner decision).
+
+schema = 1
+
+[[decision]]
+decision_id = "odr_open_001_b_fixture_01"
+question = "b"
+covered_operators = ["owner"]
+covered_model_families = ["claude", "gemini", "human"]
+covered_scope = ["BD-001", "BD-022", "BD-025"]
+recorded_at = "2026-11-29T19:00:00Z"
+record_digest = "blake3:1111111111111111111111111111111111111111111111111111111111111111"
+transcriber = "owner"
+reviewer = "independent-reviewer"
+
+[[runner]]
+runner_id = "claude-pane-3"
+operator = "owner"
+model_family = "claude"
+assigned_scope = ["BD-022"]
+covered = true
+owner_decision_ref = "odr_open_001_b_fixture_01"
+recorded_at = "2026-11-29T19:05:00Z"
+
+[[runner]]
+runner_id = "human-reviewer-1"
+operator = "owner"
+model_family = "human"
+assigned_scope = ["BD-001"]
+covered = false
+recorded_at = "2026-11-29T19:05:00Z"

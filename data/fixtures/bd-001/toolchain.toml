@@ -1,0 +1,4 @@
+[toolchain]
+# FD-RUST-00 (§40.2): pinned suite nightly matching asupersync v0.7.0.
+channel = "nightly-2026-08-31"
+components = ["rustfmt", "clippy"]
