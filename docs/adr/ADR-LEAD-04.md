@@ -7,7 +7,7 @@
 
 ## Context
 
-`REGISTRIES.md` left open which process exit code maps to 6xx (Hydrotest gym) refusals so scripts and agents can distinguish gym-policy refusals from generic validation or operational exit codes (such as exit code 3).
+`REGISTRIES.md` left open which process exit code maps to 6xx (Hydrotest gym) refusals so scripts and agents can reliably distinguish gym-policy refusals from other refusal classes.
 
 ## Decision
 
