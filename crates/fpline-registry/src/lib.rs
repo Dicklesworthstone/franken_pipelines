@@ -173,10 +173,10 @@ impl Registry {
     }
 
     pub fn tolerance(&self, id: &str) -> Result<&ToleranceRow, ToleranceUnavailable> {
-        if let Rows::Tolerances(rows) = &self.rows {
-            if let Some(row) = rows.iter().find(|row| row.id == id) {
-                return Ok(row);
-            }
+        if let Rows::Tolerances(rows) = &self.rows
+            && let Some(row) = rows.iter().find(|row| row.id == id)
+        {
+            return Ok(row);
         }
         Err(ToleranceUnavailable { id: id.into() })
     }
@@ -188,17 +188,16 @@ impl Registry {
         jurisdiction: &str,
         date: &str,
     ) -> Result<&BusinessDayCalendarRow, CalendarUnavailable> {
-        if schema::valid_date(date) {
-            if let Rows::GasDayCalendars { business_days, .. } = &self.rows {
-                if let Some(row) = business_days.iter().find(|row| {
-                    row.scope == scope
-                        && row.jurisdiction == jurisdiction
-                        && row.effective.from.as_str() <= date
-                        && date < row.effective.to.as_str()
-                }) {
-                    return Ok(row);
-                }
-            }
+        if schema::valid_date(date)
+            && let Rows::GasDayCalendars { business_days, .. } = &self.rows
+            && let Some(row) = business_days.iter().find(|row| {
+                row.scope == scope
+                    && row.jurisdiction == jurisdiction
+                    && row.effective.from.as_str() <= date
+                    && date < row.effective.to.as_str()
+            })
+        {
+            return Ok(row);
         }
         Err(CalendarUnavailable {
             scope: scope.into(),

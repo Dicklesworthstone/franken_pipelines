@@ -13,3 +13,6 @@ fpline-formats = { path = "../fpline-formats" }
 [[bin]]
 name = "registry-check"
 path = "src/bin/registry-check.rs"
+
+[lints]
+workspace = true

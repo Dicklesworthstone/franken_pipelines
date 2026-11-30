@@ -10,8 +10,5 @@ description = "Pinned civil, gas-day, commercial and evidence clocks"
 [dependencies]
 fpline-core = { path = "../fpline-core" }
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-disallowed_methods = "deny"
+[lints]
+workspace = true

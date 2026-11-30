@@ -254,12 +254,11 @@ impl Zone {
             let text =
                 std::str::from_utf8(footer).map_err(|_| TimeError::Invalid("TZif footer UTF-8"))?;
             let future = PosixRule::parse(text, first.version)?;
-            if let Some(&(last, index)) = zone.transitions.last() {
-                if future.offset_at(Instant::from_unix_seconds(last))?
+            if let Some(&(last, index)) = zone.transitions.last()
+                && future.offset_at(Instant::from_unix_seconds(last))?
                     != zone.types[usize::from(index)]
-                {
-                    return Err(TimeError::Invalid("TZif footer transition continuity"));
-                }
+            {
+                return Err(TimeError::Invalid("TZif footer transition continuity"));
             }
             zone.future = Some(future);
         }
