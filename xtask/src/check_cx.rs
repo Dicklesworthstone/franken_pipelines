@@ -663,4 +663,26 @@ pub fn clean<'a>(now_ns: u64, _tag: &'a str, ch: char) -> u64 { let _ = '\''; le
 "##;
         assert!(scan_rust_source_for_cx("fpline-tariff", "crates/fpline-tariff/src/lib.rs", src).is_empty());
     }
+
+    #[test]
+    fn check_cx_metadata_second_asupersync_identity_rejected() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("workspace root");
+        let fdir = root.join("data/fixtures/bd-005");
+        let mf = parse_build_profiles_toml(&fs::read_to_string(root.join("registries/build_profiles.toml")).expect("profiles")).expect("parse profiles");
+        let m0 = mf.profiles.get("m0").expect("m0 profile");
+
+        let clean_meta = parse_cargo_metadata_json(&fs::read_to_string(fdir.join("metadata/m0_clean.json")).expect("clean meta"), Some(&fdir)).expect("parse clean");
+        assert!(check_single_asupersync_identity(&clean_meta, Some(m0)).is_empty());
+
+        let bad_meta = parse_cargo_metadata_json(&fs::read_to_string(fdir.join("metadata/second_asupersync_id.json")).expect("bad meta"), Some(&fdir)).expect("parse bad");
+        let ivs = check_single_asupersync_identity(&bad_meta, Some(m0));
+        assert!(!ivs.is_empty(), "check-cx --metadata must reject second asupersync identity");
+        assert!(ivs.iter().all(|v| v.refusal_code == REFUSAL_SECOND_ASUPERSYNC_ID));
+        assert!(ivs.iter().any(|v| v.identities.iter().any(|id| id.contains("0.7.0")) && v.identities.iter().any(|id| id.contains("0.6.2"))));
+
+        let mut rep = scan_cx_directory(&fdir.join("sources/clean_workspace/crates"), false).expect("scan clean");
+        rep.identity_violations = ivs;
+        assert_eq!(rep.exit_code(), 8);
+        assert!(rep.refusal_codes().contains(REFUSAL_SECOND_ASUPERSYNC_ID));
+    }
 }
