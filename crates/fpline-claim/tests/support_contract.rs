@@ -193,3 +193,29 @@ fn pointwise_stipulated_twenty_four_hour_flow_has_eighteen_shared_hours() {
     assert_eq!(output.coverage().domain(), &domain("meter", 6 * 3600, 24 * 3600));
     assert_eq!(output.coverage().domain().seconds().unwrap(), 18 * 3600);
 }
+
+
+#[test]
+fn empty_imputation_rows_do_not_demote_measured_coverage_and_material_rows_need_witnesses() {
+    let whole = domain("meter", 0, DAY);
+    let empty = ImputedSupport {
+        transform: TransformId::parse("transform.pointwise").unwrap(),
+        witness: fpline_units::Digest::from_bytes([0; 32]), support: Support::empty(),
+    };
+    let measured = Coverage::new(whole.clone(), whole.clone(), vec![empty]).unwrap();
+    assert!(measured.imputed().is_empty());
+    assert_eq!(measured.measured_fraction().unwrap(), Rational::ONE);
+    let material = ImputedSupport {
+        transform: TransformId::parse("transform.pointwise").unwrap(),
+        witness: fpline_units::Digest::from_bytes([0; 32]), support: whole.clone(),
+    };
+    assert_eq!(refusal(Coverage::new(whole, Support::empty(), vec![material]).unwrap_err()).code, RefusalCode::Laundering);
+}
+
+#[test]
+fn exact_union_bounds_total_fan_in_before_cloning_cells() {
+    let one = series(&[(0, 1)]);
+    let inputs = vec![&one; MAX_SUPPORT_CELLS + 1];
+    assert!(matches!(additive_union(&inputs), Err(ClaimError::Invalid { .. })));
+}
+
