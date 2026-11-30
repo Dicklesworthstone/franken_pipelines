@@ -1,0 +1,83 @@
+schema = 1
+# Exhaustive CI classification for COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md,
+# planning/**/*.md, docs/**/*.md, and crates/*/CONTRACT.md (BD-009 / 9.4).
+# Every file matching `covered_roots` MUST match either a [[pass]] include glob
+# or an [[exclude]] rule with a non-empty recorded reason. Any unclassified file
+# fails CI with SCOPE-UNCLASSIFIED.
+
+covered_roots = [
+  "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
+  "planning/**/*.md",
+  "docs/**/*.md",
+  "crates/*/CONTRACT.md",
+]
+
+[[pass]]
+id = "assembled_plan_and_docs"
+description = "Pass 1: assembled plan, docs/, and crate contracts"
+require_lmeaning = true
+require_reg_parity = true
+render_manifest = "planning/tools/plan_render_manifest.json"
+globs = [
+  "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
+  "docs/**/*.md",
+  "crates/*/CONTRACT.md",
+]
+
+[[pass]]
+id = "draft_parts_and_spine"
+description = "Pass 2: draft Parts P0..P9 and PLAN_SPINE (separate from assembled plan to avoid P0..P9 vs assembled ID-DUP-DEF)"
+require_lmeaning = true
+require_reg_parity = true
+globs = [
+  "planning/draft/P*.md",
+  "planning/PLAN_SPINE.md",
+]
+
+[[exclude]]
+glob = "planning/draft/REGISTRIES.md"
+reason = "registry source, validated via --registry, REG-PARITY, and REG-DUP-CODE"
+
+[[exclude]]
+glob = "planning/draft/ASSEMBLY_NOTES.md"
+reason = "historical pre-assembly provenance notes recording retired tokens"
+
+[[exclude]]
+glob = "planning/draft/*_BRIEF*.md"
+reason = "historical drafting and harmonization worker briefs"
+
+[[exclude]]
+glob = "planning/PLAN_SPINE_D_*.md"
+reason = "historical pre-assembly spine delta snapshots superseded by planning/PLAN_SPINE.md"
+
+[[exclude]]
+glob = "planning/OWNER_REPORT_*.md"
+reason = "dated historical owner status snapshot"
+
+[[exclude]]
+glob = "planning/REALITY_CHECK_*.md"
+reason = "dated historical reality-check snapshot"
+
+[[exclude]]
+glob = "planning/beads/**"
+reason = "historical archive: bead planning briefs (2,145 files; cite test and retired refusal codes)"
+
+[[exclude]]
+glob = "planning/review/**"
+reason = "historical archive: R1-R9 review transcripts and disposition logs (243 files)"
+
+[[exclude]]
+glob = "planning/brenner/**"
+reason = "historical archive: pre-assembly Brenner design memos (8 files)"
+
+[[exclude]]
+glob = "planning/mor/**"
+reason = "historical archive: pre-assembly Modes-of-Reasoning analyses (15 files)"
+
+[[exclude]]
+glob = "planning/research/**"
+reason = "historical archive: pre-assembly research mining memos (9 files)"
+
+[[exclude]]
+glob = "planning/idea_wizard/**"
+reason = "historical archive: pre-assembly Idea Wizard brainstorm (1 file)"

@@ -97,8 +97,8 @@ fn e2e_bd_009_plan_lint() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
     assert!(
-        pass_count >= 28 && total_lines >= 30,
-        "expected >= 28 passed BD-009 steps (>= 30 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 45 && total_lines >= 47,
+        "expected >= 45 passed BD-009 steps (>= 47 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_out)
@@ -108,6 +108,7 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"fixtures.verify_golden_pins\"",
         "\"step\":\"lint.assembled_plan_bootstrap\"",
         "\"step\":\"lint.live_docs_clean\"",
+        "\"step\":\"lint.live_draft_parts_and_spine_clean\"",
         "\"step\":\"lint.owner_repeat_ok\"",
         "\"step\":\"lint.parity_clean\"",
         "\"step\":\"mutation.bad_refusal\"",
@@ -131,8 +132,24 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"lint.auto_switch_toml_source\"",
         "\"step\":\"mutation.tariff_hazard_missing_221\"",
         "\"step\":\"mutation.tariff_hazard_verb_601\"",
+        "\"step\":\"mutation.sec76_case_heading_625_drift\"",
+        "\"step\":\"mutation.sec76_unparseable_heading\"",
+        "\"step\":\"mutation.bootstrap_tariff_hazard_no_221\"",
+        "\"step\":\"mutation.toml_tariff_hazard_omitted_refusals\"",
+        "\"step\":\"mutation.registry_duplicate_code_625\"",
+        "\"step\":\"mutation.meaning_pair_missing_parents\"",
+        "\"step\":\"mutation.meaning_pair_tbd_undecided\"",
+        "\"step\":\"mutation.meaning_pair_no_decision_verb\"",
+        "\"step\":\"mutation.fence_four_backtick_nested\"",
+        "\"step\":\"mutation.bad_flag_invented_claim\"",
+        "\"step\":\"mutation.bad_verb_bypasses\"",
+        "\"step\":\"mutation.owner_drift_pointer_and_unclosed\"",
+        "\"step\":\"mutation.partial_toml_registry_set\"",
         "\"step\":\"renderer.double_render_and_lint_clean\"",
+        "\"step\":\"lint.scope_classification_clean\"",
+        "\"step\":\"mutation.scope_unclassified_file\"",
         "\"step\":\"ci.workflow_plan_lint_wiring\"",
+        "\"step\":\"mutation.ci_workflow_bypass_guards\"",
     ] {
         assert!(
             log_text.contains(required),

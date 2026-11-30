@@ -290,16 +290,19 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# 2. Lint live assembled plan in bootstrap mode (AC1, AC4, warning baseline)
+# 2. Lint live assembled plan in bootstrap mode (AC1, AC4, warning baseline, 9.2/9.3)
 # ----------------------------------------------------------------------------
 proc, ex, el_ms, finds, summ = invoke_linter([
     "--source", "auto",
+    "--require-lmeaning",
+    "--require-reg-parity",
     "--render-manifest", "planning/tools/plan_render_manifest.json",
     "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
 ])
 errs = [f for f in finds if f.get("severity") == "error"]
 lm = (summ or {}).get("lmeaning_pairs", {})
 wb = (summ or {}).get("warning_baseline_comparison", {})
+ocm = (summ or {}).get("owner_copy_markers", {})
 ok_plan = (
     proc.returncode == 0
     and summ is not None
@@ -311,6 +314,9 @@ ok_plan = (
     and lm.get("decided") == 6
     and lm.get("undecided") == 0
     and wb.get("matches_baseline") is True
+    and ocm.get("owners") == 0
+    and ocm.get("copies") == 0
+    and ocm.get("status") == "none_present_in_linted_files"
 )
 writer.emit(
     step="lint.assembled_plan_bootstrap",
@@ -356,13 +362,18 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# 3. Lint all live docs/**/*.md together with assembled plan (AC3)
+# 3. Pass 1 (plan + docs/**/*.md + crates/*/CONTRACT.md) and Pass 2 (draft/P*.md + PLAN_SPINE.md)
 # ----------------------------------------------------------------------------
 doc_rel_paths = sorted(str(p.relative_to(repo_root)) for p in (repo_root / "docs").rglob("*.md") if p.is_file())
+contract_rel_paths = sorted(str(p.relative_to(repo_root)) for p in (repo_root / "crates").glob("*/CONTRACT.md") if p.is_file())
 proc, ex, el_ms, finds, summ = invoke_linter([
     "--source", "auto",
+    "--require-lmeaning",
+    "--require-reg-parity",
+    "--render-manifest", "planning/tools/plan_render_manifest.json",
     "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
     *doc_rel_paths,
+    *contract_rel_paths,
 ])
 errs = [f for f in finds if f.get("severity") == "error"]
 ok_docs = proc.returncode == 0 and summ is not None and len(errs) == 0
@@ -371,10 +382,11 @@ writer.emit(
     gate=GATE,
     stage=STAGE,
     inputs={"bin:plan_lint": lint_bin_digest, "plan": plan_digest, "registry": reg_digest},
-    expected={"t": "int", "v": 0, "src": "BD-009:AC3"},
+    expected={"t": "int", "v": 0, "src": "BD-009:AC3,9.4"},
     observed={
         "t": "map",
         "v": {
+            "contract_count": {"t": "int", "v": len(contract_rel_paths)},
             "doc_count": {"t": "int", "v": len(doc_rel_paths)},
             "errors": {"t": "int", "v": len(errs)},
             "exit": {"t": "int", "v": proc.returncode},
@@ -384,6 +396,49 @@ writer.emit(
     verdict="PASS" if ok_docs else "FAIL",
     decision="accepted" if ok_docs else "refused",
     reason=None if ok_docs else f"rc={proc.returncode} errs={errs[:3]}",
+    refusal=None,
+    fault=None,
+    exec_rec=ex,
+    elapsed_ms=el_ms,
+)
+
+draft_rel_paths = sorted(str(p.relative_to(repo_root)) for p in (repo_root / "planning/draft").glob("P*.md") if p.is_file())
+proc, ex, el_ms, finds, summ = invoke_linter([
+    "--source", "auto",
+    "--require-lmeaning",
+    "--require-reg-parity",
+    *draft_rel_paths,
+    "planning/PLAN_SPINE.md",
+])
+errs = [f for f in finds if f.get("severity") == "error"]
+lm2 = (summ or {}).get("lmeaning_pairs", {})
+ok_drafts = (
+    proc.returncode == 0
+    and summ is not None
+    and len(errs) == 0
+    and summ.get("sec76_codes") == 272
+    and lm2.get("decided") == 6
+)
+writer.emit(
+    step="lint.live_draft_parts_and_spine_clean",
+    gate=GATE,
+    stage=STAGE,
+    inputs={"bin:plan_lint": lint_bin_digest, "registry": reg_digest},
+    expected={"t": "int", "v": 0, "src": "BD-009:9.4"},
+    observed={
+        "t": "map",
+        "v": {
+            "draft_part_count": {"t": "int", "v": len(draft_rel_paths)},
+            "errors": {"t": "int", "v": len(errs)},
+            "exit": {"t": "int", "v": proc.returncode},
+            "lmeaning_decided": {"t": "int", "v": int(lm2.get("decided") or -1)},
+            "sec76_codes": {"t": "int", "v": int((summ or {}).get("sec76_codes") or -1)},
+        },
+    },
+    cmp_op="eq",
+    verdict="PASS" if ok_drafts else "FAIL",
+    decision="accepted" if ok_drafts else "refused",
+    reason=None if ok_drafts else f"rc={proc.returncode} errs={errs[:3]}",
     refusal=None,
     fault=None,
     exec_rec=ex,
@@ -409,12 +464,18 @@ for case in idx_doc.get("cases", []):
         step_inputs["registry"] = reg_digest
     if case.get("toml_dir"):
         argv += ["--toml-dir", case["toml_dir"]]
-        step_inputs["toml_verbs"] = tl.blake3_file(str(repo_root / case["toml_dir"] / "verbs.toml"))
+        tdir_p = repo_root / case["toml_dir"]
+        if (tdir_p / "verbs.toml").is_file():
+            step_inputs["toml_verbs"] = tl.blake3_file(str(tdir_p / "verbs.toml"))
+        elif (tdir_p / "refusals.toml").is_file():
+            step_inputs["toml_refusals"] = tl.blake3_file(str(tdir_p / "refusals.toml"))
     if case.get("render_manifest"):
         argv += ["--render-manifest", case["render_manifest"]]
         step_inputs["manifest"] = tl.blake3_file(str(repo_root / case["render_manifest"]))
     if case.get("require_lmeaning"):
         argv.append("--require-lmeaning")
+    if case.get("require_reg_parity"):
+        argv.append("--require-reg-parity")
     argv.extend(c_files)
     step_inputs["target"] = tl.blake3_file(str(repo_root / c_files[0]))
 
@@ -430,6 +491,8 @@ for case in idx_doc.get("cases", []):
 
     if kind == "malformed_registry":
         ok = proc.returncode == 2 and any(f.get("check") == "INPUT" for f in finds)
+        if exp_substr is not None:
+            ok = ok and any(exp_substr in str(f.get("msg", "")) for f in finds)
         fault_cls = "MALFORMED_REGISTRY"
         control_id = "plan_lint:INPUT" if ok else "missed"
     else:
@@ -608,27 +671,100 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# 7. Verify CI workflow wiring (.github/workflows/ci.yml)
+# 7. Exhaustive CI scope classification + unclassified-file negative (9.4)
 # ----------------------------------------------------------------------------
+scope_path = repo_root / "planning/tools/plan_lint_scope.toml"
+scope_digest = tl.blake3_file(str(scope_path))
+proc_sc, ex_sc, el_sc, finds_sc, summ_sc = invoke_linter([
+    "--check-scope", "planning/tools/plan_lint_scope.toml",
+    "--root", str(repo_root),
+])
+ok_sc = (
+    proc_sc.returncode == 0
+    and summ_sc is not None
+    and summ_sc.get("unclassified_count") == 0
+    and summ_sc.get("overlapping_count") == 0
+)
+writer.emit(
+    step="lint.scope_classification_clean",
+    gate=GATE,
+    stage=STAGE,
+    inputs={"bin:plan_lint": lint_bin_digest, "scope": scope_digest},
+    expected={"t": "int", "v": 0, "src": "BD-009:9.4"},
+    observed={
+        "t": "map",
+        "v": {
+            "covered_files_total": {"t": "int", "v": int((summ_sc or {}).get("covered_files_total") or -1)},
+            "exit": {"t": "int", "v": proc_sc.returncode},
+            "overlapping_count": {"t": "int", "v": int((summ_sc or {}).get("overlapping_count") or -1)},
+            "unclassified_count": {"t": "int", "v": int((summ_sc or {}).get("unclassified_count") or -1)},
+        },
+    },
+    cmp_op="eq",
+    verdict="PASS" if ok_sc else "FAIL",
+    decision="accepted" if ok_sc else "refused",
+    reason=None if ok_sc else f"rc={proc_sc.returncode} finds={finds_sc[:3]}",
+    refusal=None,
+    fault=None,
+    exec_rec=ex_sc,
+    elapsed_ms=el_sc,
+)
+
+fake_scope_root = work_base / "scope_unclassified_repo"
+(fake_scope_root / "planning").mkdir(parents=True)
+(fake_scope_root / "docs").mkdir(parents=True)
+(fake_scope_root / "crates/fpline-core").mkdir(parents=True)
+(fake_scope_root / "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md").write_text("# Plan\n", encoding="utf-8")
+(fake_scope_root / "planning/unclassified_normative_spec.md").write_text("# Unclassified\n", encoding="utf-8")
+proc_un, ex_un, el_un, finds_un, summ_un = invoke_linter([
+    "--check-scope", str(scope_path),
+    "--root", str(fake_scope_root),
+])
+ok_un = (
+    proc_un.returncode == 1
+    and len(finds_un) == 1
+    and finds_un[0].get("check") == "SCOPE-UNCLASSIFIED"
+    and finds_un[0].get("file") == "planning/unclassified_normative_spec.md"
+)
+trial_num += 1
+writer.emit(
+    step="mutation.scope_unclassified_file",
+    gate=GATE,
+    stage=STAGE,
+    inputs={"bin:plan_lint": lint_bin_digest, "scope": scope_digest},
+    expected={"t": "str", "v": "SCOPE-UNCLASSIFIED", "src": "BD-009:9.4"},
+    observed={
+        "t": "map",
+        "v": {
+            "checks": {"t": "str", "v": ",".join(sorted({str(f.get("check")) for f in finds_un})) or "none"},
+            "error_count": {"t": "int", "v": len(finds_un)},
+            "exit": {"t": "int", "v": proc_un.returncode},
+        },
+    },
+    cmp_op="eq",
+    verdict="PASS" if ok_un else "FAIL",
+    decision="caught" if ok_un else "missed",
+    reason=None if ok_un else f"rc={proc_un.returncode} finds={finds_un[:3]}",
+    refusal=None,
+    fault={
+        "class": "SCOPE-UNCLASSIFIED",
+        "library": scope_digest,
+        "trial": trial_num,
+        "control": "plan_lint:SCOPE-UNCLASSIFIED" if ok_un else "missed",
+    },
+    exec_rec=ex_un,
+    elapsed_ms=el_un,
+)
+
+# ----------------------------------------------------------------------------
+# 8. Verify CI workflow wiring structurally (.github/workflows/ci.yml) + bypass negatives
+# ----------------------------------------------------------------------------
+sys.path.insert(0, str(repo_root / "planning/tools"))
+import plan_lint as pl_mod  # noqa: E402
+
 t0 = time.monotonic_ns()
 wf_text = ci_wf_path.read_text(encoding="utf-8")
-m_job = re.search(r"^  plan_lint:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M | re.S)
-job_body = m_job.group(1) if m_job else ""
-wf_problems: list[str] = []
-if not m_job:
-    wf_problems.append("missing plan_lint job")
-if "contents: read" not in job_body:
-    wf_problems.append("missing contents: read in plan_lint job")
-if "planning/tools/plan_lint.py" not in job_body:
-    wf_problems.append("plan_lint job does not invoke planning/tools/plan_lint.py")
-if "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md" not in job_body or "docs" not in job_body:
-    wf_problems.append("plan_lint job must lint plan and docs/")
-if "bd-009-plan-lint.sh" not in job_body:
-    wf_problems.append("plan_lint job does not invoke bd-009-plan-lint.sh")
-if re.search(r"\b(curl|wget|pip install)\b", job_body):
-    wf_problems.append("plan_lint job must not make unpinned downloads")
-if "pull_request:" not in wf_text or "push:" not in wf_text:
-    wf_problems.append("workflow missing push/pull_request triggers")
+wf_problems = pl_mod.validate_ci_workflow(wf_text)
 ok_wf = len(wf_problems) == 0
 el_wf = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
 writer.emit(
@@ -636,7 +772,7 @@ writer.emit(
     gate=GATE,
     stage=STAGE,
     inputs={"workflow": tl.blake3_file(str(ci_wf_path))},
-    expected={"t": "int", "v": 0, "src": "BD-009:AC3"},
+    expected={"t": "int", "v": 0, "src": "BD-009:AC3,9.4"},
     observed={"t": "int", "v": len(wf_problems)},
     cmp_op="eq",
     verdict="PASS" if ok_wf else "FAIL",
@@ -646,6 +782,43 @@ writer.emit(
     fault=None,
     exec_rec=None,
     elapsed_ms=el_wf,
+)
+
+t0 = time.monotonic_ns()
+wf_muts = [
+    ("or_true", wf_text.replace("plan-lint-live-pass1.ndjson", "plan-lint-live-pass1.ndjson || true", 1)),
+    ("commented_pass1", wf_text.replace("          python3 planning/tools/plan_lint.py \\\n            --source auto \\\n            --require-lmeaning \\\n            --require-reg-parity \\\n            --render-manifest", "          # python3 planning/tools/plan_lint.py \\\n            # --source auto \\\n            # --require-lmeaning \\\n            # --require-reg-parity \\\n            # --render-manifest", 1)),
+    ("missing_require_lmeaning", wf_text.replace("            --require-lmeaning \\\n", "", 1)),
+    ("missing_aggregate_needs", wf_text.replace("needs: [lane, plan_lint]", "needs: [lane]", 1)),
+    ("missing_aggregate_gate", wf_text.replace("needs.plan_lint.result", "needs.other.result")),
+    ("continue_on_error", wf_text.replace("      - name: Run GATE-PLAN-LINT-01 Pass 1", "      - name: Run GATE-PLAN-LINT-01 Pass 1\n        continue-on-error: true", 1)),
+    ("missing_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
+    ("missing_pass2_spine", wf_text.replace("            planning/PLAN_SPINE.md \\\n", "", 1)),
+]
+missed_wf = [mname for mname, mtext in wf_muts if mtext == wf_text or not pl_mod.validate_ci_workflow(mtext)]
+ok_wf_neg = len(missed_wf) == 0
+el_wfn = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
+trial_num += 1
+writer.emit(
+    step="mutation.ci_workflow_bypass_guards",
+    gate=GATE,
+    stage=STAGE,
+    inputs={"workflow": tl.blake3_file(str(ci_wf_path))},
+    expected={"t": "int", "v": len(wf_muts), "src": "BD-009:9.4"},
+    observed={"t": "int", "v": len(wf_muts) - len(missed_wf)},
+    cmp_op="eq",
+    verdict="PASS" if ok_wf_neg else "FAIL",
+    decision="caught" if ok_wf_neg else "missed",
+    reason=None if ok_wf_neg else f"missed workflow bypasses: {missed_wf}",
+    refusal=None,
+    fault={
+        "class": "CI_WORKFLOW_BYPASS",
+        "library": tl.blake3_file(str(ci_wf_path)),
+        "trial": trial_num,
+        "control": "plan_lint:validate_ci_workflow" if ok_wf_neg else "missed",
+    },
+    exec_rec=None,
+    elapsed_ms=el_wfn,
 )
 
 # ----------------------------------------------------------------------------

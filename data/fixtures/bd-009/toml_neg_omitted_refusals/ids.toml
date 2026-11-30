@@ -1,0 +1,319 @@
+# BD-009 canonical TOML crate & retired-synonym registry fixture (75 crates)
+schema = 1
+
+[[crate]]
+name = "fpline-alignment"
+
+[[crate]]
+name = "fpline-assay"
+
+[[crate]]
+name = "fpline-authz"
+
+[[crate]]
+name = "fpline-automata"
+
+[[crate]]
+name = "fpline-batch"
+
+[[crate]]
+name = "fpline-blowdown"
+
+[[crate]]
+name = "fpline-books"
+
+[[crate]]
+name = "fpline-claim"
+
+[[crate]]
+name = "fpline-cli"
+
+[[crate]]
+name = "fpline-console"
+
+[[crate]]
+name = "fpline-core"
+
+[[crate]]
+name = "fpline-cos"
+
+[[crate]]
+name = "fpline-coupon"
+
+[[crate]]
+name = "fpline-crosswalk"
+
+[[crate]]
+name = "fpline-crs"
+
+[[crate]]
+name = "fpline-cryo"
+
+[[crate]]
+name = "fpline-cushion"
+
+[[crate]]
+name = "fpline-dealroom"
+
+[[crate]]
+name = "fpline-decide"
+
+[[crate]]
+name = "fpline-envelope"
+
+[[crate]]
+name = "fpline-eos"
+
+[[crate]]
+name = "fpline-evidence"
+
+[[crate]]
+name = "fpline-fa-bridge"
+
+[[crate]]
+name = "fpline-fa-conformance"
+
+[[crate]]
+name = "fpline-filing"
+
+[[crate]]
+name = "fpline-firm"
+
+[[crate]]
+name = "fpline-forecast"
+
+[[crate]]
+name = "fpline-formats"
+
+[[crate]]
+name = "fpline-gasday"
+
+[[crate]]
+name = "fpline-girth"
+
+[[crate]]
+name = "fpline-gym-battery"
+
+[[crate]]
+name = "fpline-gym-contract"
+
+[[crate]]
+name = "fpline-gym-reallane"
+
+[[crate]]
+name = "fpline-gym-scored"
+
+[[crate]]
+name = "fpline-gym-shadow"
+
+[[crate]]
+name = "fpline-gym-verify"
+
+[[crate]]
+name = "fpline-gym-world"
+
+[[crate]]
+name = "fpline-harvest"
+
+[[crate]]
+name = "fpline-hoop"
+
+[[crate]]
+name = "fpline-hub"
+
+[[crate]]
+name = "fpline-hydro"
+
+[[crate]]
+name = "fpline-integrity"
+
+[[crate]]
+name = "fpline-lab"
+
+[[crate]]
+name = "fpline-ledger"
+
+[[crate]]
+name = "fpline-liquids"
+
+[[crate]]
+name = "fpline-matdb-pack"
+
+[[crate]]
+name = "fpline-materials"
+
+[[crate]]
+name = "fpline-mcp"
+
+[[crate]]
+name = "fpline-money"
+
+[[crate]]
+name = "fpline-numerics"
+
+[[crate]]
+name = "fpline-object"
+
+[[crate]]
+name = "fpline-openseason"
+
+[[crate]]
+name = "fpline-pigtrap"
+
+[[crate]]
+name = "fpline-projection"
+
+[[crate]]
+name = "fpline-prover"
+
+[[crate]]
+name = "fpline-ratebase"
+
+[[crate]]
+name = "fpline-registry"
+
+[[crate]]
+name = "fpline-regscreen"
+
+[[crate]]
+name = "fpline-retrieve"
+
+[[crate]]
+name = "fpline-runtime"
+
+[[crate]]
+name = "fpline-service"
+
+[[crate]]
+name = "fpline-simbridge"
+
+[[crate]]
+name = "fpline-simworker"
+
+[[crate]]
+name = "fpline-stamp"
+
+[[crate]]
+name = "fpline-surrogate"
+
+[[crate]]
+name = "fpline-synth"
+
+[[crate]]
+name = "fpline-tailboard"
+
+[[crate]]
+name = "fpline-tariff"
+
+[[crate]]
+name = "fpline-thermo"
+
+[[crate]]
+name = "fpline-time"
+
+[[crate]]
+name = "fpline-tui"
+
+[[crate]]
+name = "fpline-units"
+
+[[crate]]
+name = "fpline-verbs"
+
+[[crate]]
+name = "fpline-xbrl"
+
+[[crate]]
+name = "xtask"
+
+[[retired_crate]]
+name = "fpline-acct-outbox"
+replacement = "fpline-fa-bridge"
+
+[[retired_crate]]
+name = "fpline-acct-pack"
+replacement = "fpline-books"
+
+[[retired_crate]]
+name = "fpline-acct-shadow"
+replacement = "fpline-fa-bridge"
+
+[[retired_crate]]
+name = "fpline-calib"
+replacement = "fpline-forecast"
+
+[[retired_crate]]
+name = "fpline-capital"
+replacement = "fpline-openseason"
+
+[[retired_crate]]
+name = "fpline-claim::envelope"
+replacement = "fpline-envelope"
+
+[[retired_crate]]
+name = "fpline-effect"
+replacement = "fpline-automata"
+
+[[retired_crate]]
+name = "fpline-fidelity"
+replacement = "fpline-numerics"
+
+[[retired_crate]]
+name = "fpline-linepack"
+replacement = "fpline-hydro"
+
+[[retired_crate]]
+name = "fpline-lrs"
+replacement = "fpline-alignment"
+
+[[retired_crate]]
+name = "fpline-meter"
+replacement = "fpline-prover"
+
+[[retired_crate]]
+name = "fpline-metrics"
+replacement = "fpline-books"
+
+[[retired_crate]]
+name = "fpline-net"
+replacement = "fpline-alignment"
+
+[[retired_crate]]
+name = "fpline-parcel"
+replacement = "fpline-hydro"
+
+[[retired_crate]]
+name = "fpline-service"
+replacement = "fpline-gym-scored"
+
+[[retired_crate]]
+name = "fpline-station"
+replacement = "fpline-hydro"
+
+[[retired_crate]]
+name = "fpline-survey"
+replacement = "fpline-harvest (ADR-LEAD-02)"
+
+[[retired_crate]]
+name = "fpline-survey-calib"
+replacement = "fpline-harvest::calib"
+
+[[retired_crate]]
+name = "fpline-survey-core"
+replacement = "fpline-harvest"
+
+[[retired_crate]]
+name = "fpline-survey-harvest"
+replacement = "fpline-harvest"
+
+[[retired_crate]]
+name = "fpline-survey-synth"
+replacement = "fpline-synth"
+
+[[retired_crate]]
+name = "fpline-survey-xwalk"
+replacement = "fpline-crosswalk"
+
+[[retired_crate]]
+name = "fpline-verify"
+replacement = "fpline-gym-verify"

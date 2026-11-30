@@ -5,8 +5,9 @@ Usage:
     plan_lint.py [--source auto|bootstrap|toml] [--registry PATH] [--toml-dir DIR]
                  [--plan PATH] [--spine PATH] [--no-spine] [--remap-applied KEYS]
                  [--check-remaps] [--render-manifest PATH] [--render-root DIR]
-                 [--render-dest-root DIR] [--require-lmeaning] [--list-lmeaning]
-                 [--all-numbers] [--quiet] FILE [FILE ...]
+                 [--render-dest-root DIR] [--require-lmeaning] [--require-reg-parity]
+                 [--list-lmeaning] [--all-numbers] [--quiet] FILE [FILE ...]
+    plan_lint.py --check-scope SCOPE_TOML [--root DIR] [--json]
     plan_lint.py --self-test [--root DIR] [--json]
 
 Output is NDJSON on stdout. Each finding is one line:
@@ -36,9 +37,11 @@ Checks (severity):
     GEN-HAND-EDIT       error    generated marker block drift/hand-edit via plan_render.py (non-suppressible)
     OWNER-DRIFT         error    restated owning statement diverging from its owner (non-suppressible)
     REG-PARITY          error    per-code number/name/exit mismatch between active source and §7.6 (non-suppressible)
+    REG-DUP-CODE        error    duplicate refusal code row in active registry or §7.6 (non-suppressible)
+    SCOPE-UNCLASSIFIED  error    markdown file under covered roots matched neither include nor exclude (non-suppressible)
 
 Suppression: `<!-- plan-lint: allow CHECK[,CHECK] -->` applies only to legacy checks,
-NEVER to the seven BD-009 error checks above.
+NEVER to the BD-009 error checks above.
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 import tomllib
 from collections import Counter, defaultdict
 from typing import Any
@@ -75,7 +79,11 @@ NON_SUPPRESSIBLE_CHECKS = frozenset({
     "GEN-HAND-EDIT",
     "OWNER-DRIFT",
     "REG-PARITY",
+    "REG-DUP-CODE",
+    "SCOPE-UNCLASSIFIED",
 })
+
+DEFAULT_SCOPE = os.path.normpath(os.path.join(HERE, "plan_lint_scope.toml"))
 
 REQUIRED_TOML_REGISTRIES = ("refusals.toml", "verbs.toml", "ids.toml", "flags.toml", "gates.toml")
 
@@ -98,13 +106,14 @@ def file_digests(path: str) -> dict[str, str]:
     }
 
 
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
+FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 SUPPRESS_RE = re.compile(r"<!--\s*plan-lint:\s*allow\s+([A-Z0-9_,\s-]+?)\s*-->")
 
 
 class Doc:
-    """One markdown file, with per-line flags for fenced code."""
+    """One markdown file, with per-line flags for CommonMark fenced code."""
 
     def __init__(self, path: str):
         self.path = path
@@ -114,13 +123,28 @@ class Doc:
             self.text = fh.read()
         self.lines = self.text.split("\n")
         self.in_fence: list[bool] = []
-        fenced = False
+        open_char: str | None = None
+        open_len = 0
         for line in self.lines:
-            if FENCE_RE.match(line):
+            if open_char is None:
+                m_open = FENCE_OPEN_RE.match(line)
+                if m_open:
+                    delim, info = m_open.group(1), m_open.group(2)
+                    # CommonMark §4.5: backtick fence info strings may not contain backticks.
+                    if not (delim[0] == "`" and "`" in info):
+                        open_char = delim[0]
+                        open_len = len(delim)
+                        self.in_fence.append(True)
+                        continue
+                self.in_fence.append(False)
+            else:
                 self.in_fence.append(True)
-                fenced = not fenced
-                continue
-            self.in_fence.append(fenced)
+                m_close = FENCE_CLOSE_RE.match(line)
+                if m_close:
+                    delim = m_close.group(1)
+                    if delim[0] == open_char and len(delim) >= open_len:
+                        open_char = None
+                        open_len = 0
         self.suppress: dict[int, set[str]] = defaultdict(set)
         for i, line in enumerate(self.lines):
             for m in SUPPRESS_RE.finditer(line):
@@ -341,6 +365,8 @@ class Registry:
         self.flags: set[str] = set()
         self.retired_flags: dict[str, str] = {}
         self.gates_count: int | None = None
+        self.has_verb_table: bool = False
+        self.duplicate_codes: list[dict[str, Any]] = []
 
         if source_mode == "toml":
             if not toml_dir:
@@ -420,7 +446,9 @@ class Registry:
                 continue
             _, header, rows = tab
             hdr = [clean_cell(h).lower() for h in header]
-            for _, cells in rows:
+            code_lines: dict[str, int] = {}
+            for rel_lineno, cells in rows:
+                abs_lineno = start + rel_lineno
                 cells = [clean_cell(c) for c in cells]
                 if name == "refusals":
                     m = CODE_RE.search(cells[0]) if cells else None
@@ -440,6 +468,20 @@ class Registry:
                         if eff_exit is None:
                             eff_exit = exc_exits.get(code) or fam_exits.get(fam, "")
                         row["exit"] = _norm_exit(eff_exit)
+                        if code in self.codes:
+                            prev = self.codes[code]
+                            self.duplicate_codes.append({
+                                "code": code,
+                                "source": self._rel(path),
+                                "first_line": code_lines.get(code, 1),
+                                "first_name": prev.get("name", ""),
+                                "first_exit": prev.get("exit", ""),
+                                "dup_line": abs_lineno,
+                                "dup_name": row.get("name", ""),
+                                "dup_exit": row.get("exit", ""),
+                            })
+                        else:
+                            code_lines[code] = abs_lineno
                         self.codes[code] = row
                 elif name == "tombstones":
                     m = CODE_RE.search(cells[0]) if cells else None
@@ -464,13 +506,15 @@ class Registry:
         for ln in lines:
             if ln.startswith("### 2.2 "):
                 in_22 = True
+                self.has_verb_table = True
                 continue
             if in_22 and ln.startswith("## 3."):
                 break
             if in_22:
                 cells = split_row(ln)
                 if cells and not is_separator(cells) and clean_cell(cells[0]).lower() != "canonical":
-                    self.verbs |= _parse_verb_cell(cells[0])
+                    row_verbs = _parse_verb_cell(cells[0])
+                    self.verbs |= row_verbs
                     if len(cells) >= 6:
                         canon_lbl = clean_cell(cells[0])
                         for old_bt in re.findall(r"`([^`]+)`", cells[5]):
@@ -478,6 +522,12 @@ class Registry:
                             toks = [t for t in s.split() if re.fullmatch(r"[a-z][a-z0-9_-]*", t)]
                             if len(toks) >= 2 and tuple(toks) not in self.verbs:
                                 self.retired_verbs[tuple(toks)] = canon_lbl
+                        # Derive verb-level refusal mirrors from §2.2 notes (e.g. FPLINE-REF-221 on tariff hazard run)
+                        note_refs = list(dict.fromkeys(re.findall(r"\bFPLINE-REF-(\d{3})\b", cells[5])))
+                        if note_refs:
+                            for rv in row_verbs:
+                                if rv:
+                                    self.verb_refusals[rv] = note_refs
         # ADR-LEAD-03 explicitly retires `ledger` as a CLI noun -> `books`
         self.retired_verbs.setdefault(("ledger", "post"), "`fpline books slot prepare` (noun is `books`, ADR-LEAD-03)")
         self.retired_verbs.setdefault(("ledger",), "noun `books` (ADR-LEAD-03)")
@@ -599,9 +649,9 @@ class Registry:
             return doc
 
         ref_doc = load_one("refusals.toml")
-        for r in ref_doc.get("refusal", []):
+        for idx_r, r in enumerate(ref_doc.get("refusal", []), 1):
             code = f"{int(r['code']):03d}"
-            self.codes[code] = {
+            row = {
                 "code": f"FPLINE-REF-{code}",
                 "family": str(r["family"]),
                 "name": str(r["name"]),
@@ -609,6 +659,19 @@ class Registry:
                 "owner": str(r.get("owner", "")),
                 "exit": _norm_exit(r["exit"]),
             }
+            if code in self.codes:
+                prev = self.codes[code]
+                self.duplicate_codes.append({
+                    "code": code,
+                    "source": self._rel(str(tdir / "refusals.toml")),
+                    "first_line": 1,
+                    "first_name": prev.get("name", ""),
+                    "first_exit": prev.get("exit", ""),
+                    "dup_line": idx_r,
+                    "dup_name": row["name"],
+                    "dup_exit": row["exit"],
+                })
+            self.codes[code] = row
         for t in ref_doc.get("tombstone", []):
             code = f"{int(t['code']):03d}"
             self.tombstones[code] = str(t.get("use_instead", ""))
@@ -631,6 +694,7 @@ class Registry:
                 })
 
         verbs_doc = load_one("verbs.toml")
+        self.has_verb_table = True
         for v in verbs_doc.get("verb", []):
             canon = str(v["canonical"]).strip()
             if canon == "fpline":
@@ -676,8 +740,25 @@ def resolve_source_mode(source_arg: str, toml_dir: str) -> str:
     if source_arg in ("bootstrap", "toml"):
         return source_arg
     tdir = pathlib.Path(toml_dir)
-    if all((tdir / fn).is_file() for fn in REQUIRED_TOML_REGISTRIES):
+    present = [fn for fn in REQUIRED_TOML_REGISTRIES if (tdir / fn).is_file()]
+    missing = [fn for fn in REQUIRED_TOML_REGISTRIES if not (tdir / fn).is_file()]
+    if len(present) == len(REQUIRED_TOML_REGISTRIES):
         return "toml"
+    if present:
+        # Partial canonical TOML set: read and validate every present family file, then fail naming missing files.
+        parse_errors: list[str] = []
+        for fn in present:
+            fp = tdir / fn
+            try:
+                doc = tomllib.loads(fp.read_text(encoding="utf-8"))
+                if doc.get("schema") != 1:
+                    parse_errors.append(f"{fn}: must declare schema = 1")
+            except Exception as exc:  # noqa: BLE001
+                parse_errors.append(f"{fn}: malformed TOML ({exc})")
+        detail = f"; parse issues: {'; '.join(parse_errors)}" if parse_errors else ""
+        raise ValueError(
+            f"partial TOML registry set in {tdir}: found {present} but missing {missing}{detail}"
+        )
     return "bootstrap"
 
 
@@ -707,12 +788,14 @@ def spine_sections(path: str | None) -> set[str]:
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def parse_sec76_refusals(docs: list[Doc]) -> tuple[dict[str, dict[str, Any]] | None, Doc | None, int | None, str | None]:
-    """Parse §7.6 codes, canonical names, effective exits, and Parents line from the file set."""
+def parse_sec76_refusals(
+    docs: list[Doc],
+) -> tuple[dict[str, dict[str, Any]] | None, Doc | None, int | None, str | None, list[dict[str, Any]]]:
+    """Parse §7.6 codes, canonical names, effective exits, Parents line, and duplicate rows from the file set."""
     for doc in docs:
         start_idx = None
         for idx, ln in enumerate(doc.lines):
-            if not doc.in_fence[idx] and re.match(r"^###\s+7\.6\s+Refusal codes\b", ln):
+            if not doc.in_fence[idx] and re.match(r"^#{2,4}\s+7\.6\s+Refusal\s+codes\b", ln, re.I):
                 start_idx = idx
                 break
         if start_idx is None:
@@ -749,6 +832,23 @@ def parse_sec76_refusals(docs: list[Doc]) -> tuple[dict[str, dict[str, Any]] | N
                             exc_exits[sc] = ex_v
 
         parsed: dict[str, dict[str, Any]] = {}
+        sec76_dups: list[dict[str, Any]] = []
+
+        def record_76(code_s: str, nm_s: str, ex_s: str, lineno_v: int) -> None:
+            norm_ex = _norm_exit(ex_s)
+            if code_s in parsed:
+                prev = parsed[code_s]
+                sec76_dups.append({
+                    "code": code_s,
+                    "first_line": prev["line"],
+                    "first_name": prev["name"],
+                    "first_exit": prev["exit"],
+                    "dup_line": lineno_v,
+                    "dup_name": nm_s,
+                    "dup_exit": norm_ex,
+                })
+            parsed[code_s] = {"name": nm_s, "exit": norm_ex, "line": lineno_v}
+
         for rel_i, ln in enumerate(sec_lines):
             lineno = start_idx + rel_i + 1
             cells = split_row(ln)
@@ -768,7 +868,7 @@ def parse_sec76_refusals(docs: list[Doc]) -> tuple[dict[str, dict[str, Any]] | N
                     if len(names) == len(codes_list):
                         for c, nm in zip(codes_list, names):
                             ex_v = row_ex_m.group(1) if row_ex_m else exc_exits.get(c, fam_exits.get(f"{c[0]}xx", ""))
-                            parsed[c] = {"name": nm, "exit": _norm_exit(ex_v), "line": lineno}
+                            record_76(c, nm, ex_v, lineno)
             elif len(cells) >= 6:
                 for pi in range(0, len(cells) - 1, 2):
                     ccell = clean_cell(cells[pi])
@@ -782,7 +882,7 @@ def parse_sec76_refusals(docs: list[Doc]) -> tuple[dict[str, dict[str, Any]] | N
                         if m_nm:
                             m_ex = re.search(r"\(exit\s+(\d+)\)", ncell, re.I)
                             ex_v = m_ex.group(1) if m_ex else exc_exits.get(c, fam_exits.get(f"{c[0]}xx", ""))
-                            parsed[c] = {"name": m_nm.group(1), "exit": _norm_exit(ex_v), "line": lineno}
+                            record_76(c, m_nm.group(1), ex_v, lineno)
                     else:
                         # Multi-code cell: split by `;` segments to honor segment-level `(exit 4)` notes
                         for seg in ncell.split(";"):
@@ -793,15 +893,29 @@ def parse_sec76_refusals(docs: list[Doc]) -> tuple[dict[str, dict[str, Any]] | N
                                     if m_seg_ex
                                     else exc_exits.get(c, fam_exits.get(f"{c[0]}xx", ""))
                                 )
-                                parsed[c] = {"name": nm, "exit": _norm_exit(ex_v), "line": lineno}
+                                record_76(c, nm, ex_v, lineno)
 
         parents_line = None
         for ln in sec_lines:
             if ln.startswith("Parents,"):
                 parents_line = ln
                 break
-        return parsed, doc, start_idx + 1, parents_line
-    return None, None, None, None
+        return parsed, doc, start_idx + 1, parents_line, sec76_dups
+    return None, None, None, None, []
+
+
+def _docs_expect_sec76(docs: list[Doc]) -> tuple[bool, Doc | None, int]:
+    """Return True when the linted file set is expected to carry §7.6 Refusal codes."""
+    for doc in docs:
+        for idx, ln in enumerate(doc.lines, 1):
+            if not doc.in_fence[idx - 1] and re.match(r"^#{2,4}\s+7\.6\b", ln):
+                return True, doc, idx
+        for idx, ln in enumerate(doc.lines, 1):
+            if not doc.in_fence[idx - 1] and re.match(r"^#{2,3}\s+7\.[57]\b", ln):
+                return True, doc, idx
+        if doc.name == "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md" or doc.name.startswith("P2_"):
+            return True, doc, 1
+    return False, (docs[0] if docs else None), 1
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -822,6 +936,7 @@ class Linter:
         render_root: str | None = None,
         render_dest_root: str | None = None,
         require_lmeaning: bool = False,
+        require_reg_parity: bool = False,
     ):
         self.docs = docs
         self.remap_applied = set(remap_applied)
@@ -832,9 +947,12 @@ class Linter:
         self.render_root = render_root
         self.render_dest_root = render_dest_root
         self.require_lmeaning = require_lmeaning
+        self.require_reg_parity = require_reg_parity
         self.findings: list[dict[str, Any]] = []
         self.sec76_codes: int | None = None
         self.lmeaning_report: dict[str, Any] = {"checked": False, "total": len(registry.lmeaning_pairs), "pairs": []}
+        self.owner_markers_count: int = 0
+        self.copy_markers_count: int = 0
 
     def add(self, doc: Doc | None, line: int | None, check: str, severity: str, msg: str, **extra: Any) -> None:
         if check not in NON_SUPPRESSIBLE_CHECKS and doc is not None and line and doc.suppressed(line, check):
@@ -858,7 +976,8 @@ class Linter:
         self.check_keys()
         self.check_xrefs()
         self.check_numbers()
-        # Seven new BD-009 checks (all error-class, non-suppressible)
+        # BD-009 checks (all error-class, non-suppressible)
+        self.check_registry_duplicates()
         self.check_reg_parity()
         self.check_verbs()
         self.check_crates()
@@ -1310,12 +1429,56 @@ class Linter:
 
     # -- 1. REG-PARITY (§57.3 per-code number, canonical name, and effective exit vs §7.6) ---------------------
 
+    def check_registry_duplicates(self) -> None:
+        target_doc = self.docs[0] if self.docs else None
+        for dup in self.reg.duplicate_codes:
+            self.add(
+                target_doc,
+                dup.get("dup_line", 1),
+                "REG-DUP-CODE",
+                ERROR,
+                (
+                    f"duplicate refusal code FPLINE-REF-{dup['code']} in {dup['source']}: "
+                    f"first `{dup['first_name']}` (exit {dup['first_exit']}, line {dup['first_line']}), "
+                    f"duplicate `{dup['dup_name']}` (exit {dup['dup_exit']}, line {dup['dup_line']})"
+                ),
+                code=dup["code"],
+                registry_source=dup["source"],
+            )
+
     def check_reg_parity(self) -> None:
-        sec76, sec76_doc, sec76_line, _ = parse_sec76_refusals(self.docs)
-        if sec76 is None:
+        sec76, sec76_doc, sec76_line, _, sec76_dups = parse_sec76_refusals(self.docs)
+        if sec76 is None or len(sec76) == 0:
+            expects_76, hint_doc, hint_line = _docs_expect_sec76(self.docs)
+            if self.require_reg_parity or expects_76:
+                why = (
+                    "§7.6 Refusal codes section is absent or heading drifted"
+                    if sec76 is None
+                    else "§7.6 Refusal codes section parsed 0 refusal rows"
+                )
+                self.add(
+                    sec76_doc or hint_doc,
+                    sec76_line or hint_line,
+                    "REG-PARITY",
+                    ERROR,
+                    f"{why} (REG-PARITY cannot skip; expected `### 7.6 Refusal codes` with formal code rows)",
+                )
             self._check_tariff_hazard_mirror(None, None)
             return
         self.sec76_codes = len(sec76)
+        for dup in sec76_dups:
+            self.add(
+                sec76_doc,
+                dup["dup_line"],
+                "REG-DUP-CODE",
+                ERROR,
+                (
+                    f"duplicate refusal code FPLINE-REF-{dup['code']} in §7.6: "
+                    f"first `{dup['first_name']}` (exit {dup['first_exit']}, line {dup['first_line']}), "
+                    f"duplicate `{dup['dup_name']}` (exit {dup['dup_exit']}, line {dup['dup_line']})"
+                ),
+                code=dup["code"],
+            )
 
         all_codes = sorted(set(self.reg.codes.keys()) | set(sec76.keys()))
         for code in all_codes:
@@ -1387,7 +1550,7 @@ class Linter:
                         sec76_exit=p_exit,
                     )
 
-        # L10-11 verb-refusal mirror parity for `fpline tariff hazard run` when verb refusal metadata is present
+        # L10-11 verb-refusal mirror parity for `fpline tariff hazard run` (active in both bootstrap and TOML)
         self._check_tariff_hazard_mirror(sec76, sec76_doc)
 
     def _check_tariff_hazard_mirror(
@@ -1396,12 +1559,48 @@ class Linter:
         sec76_doc: Doc | None,
     ) -> None:
         key = ("tariff", "hazard", "run")
-        if key not in self.reg.verb_refusals:
-            return
-        refs = self.reg.verb_refusals[key]
         target_doc = sec76_doc or (self.docs[0] if self.docs else None)
         row_221_reg = self.reg.codes.get("221")
         row_221_76 = sec76.get("221") if sec76 else None
+        if not self.reg.has_verb_table:
+            if self.reg.source_mode == "bootstrap" and len(self.reg.codes) < 100:
+                # Minimal synthetic refusal-only fixture (e.g. 5-code parity_clean_reg.md) has no §2.2 verb table.
+                return
+            self.add(
+                target_doc,
+                row_221_76["line"] if row_221_76 else 1,
+                "REG-PARITY",
+                ERROR,
+                (
+                    f"verb refusal mirror for `fpline tariff hazard run` cannot be derived: "
+                    f"active {self.reg.source_mode} registry has no verb table (§2.2 / verbs.toml, L10-11)"
+                ),
+                code="221",
+                verb="fpline tariff hazard run",
+            )
+            return
+        if key not in self.reg.verb_refusals:
+            if key not in self.reg.verbs:
+                detail = f"`fpline tariff hazard run` is absent from active {self.reg.source_mode} verb table"
+            else:
+                detail = (
+                    f"`fpline tariff hazard run` has no refusal metadata in active {self.reg.source_mode} "
+                    f"source (cannot derive verb_refusals)"
+                )
+            self.add(
+                target_doc,
+                row_221_76["line"] if row_221_76 else 1,
+                "REG-PARITY",
+                ERROR,
+                (
+                    f"verb refusal mirror for `fpline tariff hazard run` failed: {detail}; "
+                    f"required FPLINE-REF-221 VintageUnspecified (§44.3 / §7.6 / L10-11)"
+                ),
+                code="221",
+                verb="fpline tariff hazard run",
+            )
+            return
+        refs = self.reg.verb_refusals[key]
         if "221" not in refs:
             self.add(
                 target_doc,
@@ -1447,6 +1646,25 @@ class Linter:
     VERB_BT_RE = re.compile(r"`(fpline\s+[^`]+)`")
     VERB_BARE_RE = re.compile(r"(?<![A-Za-z0-9_/`-])fpline\s+([a-z][a-z0-9_-]*(?:\s+[a-z][a-z0-9_-]*){1,2})")
     VERB_PROVENANCE_HINTS = ("retired", "forbidden", "draft", "renamed", "replaced", "→", "->")
+    VERB_BARE_CLI_CUE_RE = re.compile(r"(?:^|[\s:(])(?:run|invoke|execute|call|command|cli|\$)\s+$", re.I)
+    VERB_BARE_PROSE_WORDS = frozenset({
+        "code", "is", "was", "has", "does", "reads", "writes", "runs", "uses", "never", "always",
+        "must", "may", "can", "will", "shall", "returns", "emits", "exits", "requires", "enforces",
+        "checks", "verifies", "loads", "parses", "logs", "refuses", "keeps", "maps", "tracks",
+        "stores", "takes", "accepts", "rejects", "publishes", "builds", "computes", "provides",
+        "supports", "handles", "evaluates", "validates", "applies", "produces", "treats", "forbids",
+        "allows", "reports", "records", "executes", "starts", "stops", "calls", "sends", "shows",
+        "lists", "defines", "owns", "binds", "pins", "links", "matches", "derives", "replays",
+        "fences", "freezes", "drains", "polls", "proves", "tests", "lints", "renders", "generates",
+        "compares", "and", "or", "to", "in", "on", "of", "for", "with", "from", "at", "by", "as",
+        "that", "which", "when", "if", "not", "only", "cli", "binary", "crate", "repo", "project",
+        "prefix", "workspace", "tool", "plan", "core", "format", "schema", "key", "id", "refusal",
+        "verb", "verbs", "gate", "gates", "mode", "lane", "lanes", "command", "commands", "subcommand",
+    })
+    # Explicit documented literal positional arguments on canonical verbs (e.g. `survey pack-state register all`)
+    VERB_ALLOWED_LITERAL_ARGS = frozenset({
+        ("survey", "pack-state", "register", "all"),
+    })
 
     def _is_canonical_verb_tuple(self, tup: tuple[str, ...]) -> bool:
         if not tup:
@@ -1458,15 +1676,14 @@ class Linter:
         # Top-level commands taking free positional arguments (`explain <id>`, `doctor`, `robot-docs`)
         if tup[0] in ("explain", "doctor", "robot-docs"):
             return True
-        # Valid canonical command followed by a positional argument (e.g. `survey pack-state register all`)
-        for k in range(len(tup) - 1, 1, -1):
-            if tup[:k] in self.reg.verbs:
-                return True
+        # Explicitly documented literal positional arguments (do not allow arbitrary trailing subcommands)
+        if tup in self.VERB_ALLOWED_LITERAL_ARGS:
+            return True
         # Valid noun + sub-noun prefix of a registered 3-token verb (e.g. `tariff ceiling` for `tariff ceiling run`)
         if len(tup) == 2 and any(len(v) >= 3 and v[:2] == tup for v in self.reg.verbs):
             return True
-        # Generic §7.7 precondition guard (`<verb> check` for any registered verb prefix)
-        if len(tup) >= 2 and tup[-1] == "check" and any(v[:len(tup) - 1] == tup[:-1] for v in self.reg.verbs):
+        # Documented §7.7 precondition guard (`fpline effect check`, or `<registered_verb> check`)
+        if tup == ("effect", "check") or (len(tup) >= 3 and tup[-1] == "check" and tup[:-1] in self.reg.verbs):
             return True
         return False
 
@@ -1527,9 +1744,17 @@ class Linter:
                         tup = tuple(m.group(1).split())
                         if tup[0] in self.reg.verb_nouns and self._is_canonical_verb_tuple(tup):
                             continue
-                        # Avoid flagging English prose like "fpline reads the registry" unless it matches a retired noun/verb
                         hint = self._retired_verb_hint(tup)
-                        if hint or tup[:2] in self.reg.retired_verbs or tup[:1] in self.reg.retired_verbs:
+                        prefix_before = line[: m.start()]
+                        looks_cli_cmd = (
+                            bool(hint)
+                            or tup[:2] in self.reg.retired_verbs
+                            or tup[:1] in self.reg.retired_verbs
+                            or tup[0] in self.reg.verb_nouns
+                            or ("_" in tup[0] or "-" in tup[0])
+                            or bool(self.VERB_BARE_CLI_CUE_RE.search(prefix_before))
+                        )
+                        if looks_cli_cmd:
                             extra_msg = f" (use {hint})" if hint else ""
                             self.add(
                                 doc,
@@ -1539,6 +1764,18 @@ class Linter:
                                 f"non-canonical verb `fpline {' '.join(tup)}`{extra_msg}",
                                 verb="fpline " + " ".join(tup),
                                 replacement=hint,
+                            )
+                        elif tup[0] not in self.VERB_BARE_PROSE_WORDS:
+                            self.add(
+                                doc,
+                                i,
+                                "VERB-NONCANON",
+                                WARNING,
+                                (
+                                    f"unbackticked `fpline {' '.join(tup)}` is not a canonical verb and could not "
+                                    f"be proved English prose; backtick CLI commands so VERB-NONCANON checks them"
+                                ),
+                                verb="fpline " + " ".join(tup),
                             )
 
     # -- 3. CRATE-NONCANON -------------------------------------------------------------------------------------
@@ -1586,9 +1823,12 @@ class Linter:
         r"(?:b6 called|only canonical names reach\s+`?flags\.toml`?|retired alias|earlier draft synonym|removed and forbidden|aliases to retire)",
         re.I,
     )
-    FLAG_CONTEXT_RE = re.compile(r"\b(?:hard-false\s+flag|HardFalse|flag\s+spelling|flag\s+name)\b", re.I)
+    FLAG_CONTEXT_RE = re.compile(r"\b(?:hard-false\s+flags?|HardFalse|flag\s+spelling|flag\s+name)\b", re.I)
+    FLAG_CONTEXT_NON_FLAGS = frozenset({"claim_level", "flag_block"})
+    FLAG_SNAKE_BT_RE = re.compile(r"`([a-z][a-z0-9_]+_[a-z0-9_]+)`")
     FLAG_SUSPECT_SUFFIX_RE = re.compile(
-        r"`([a-z][a-z0-9_]+(?:_authorized|_signoff|_of_record_claim|_compliance_claim|_effectiveness_claim|_designation|_leak_claim))`"
+        r"`([a-z][a-z0-9_]+(?:_authorized|_signoff|_of_record_claim|_compliance_claim|_effectiveness_claim|_designation|_leak_claim|_certified|_service_claim)"
+        r"|(?:return_to_service|custody|compliance|effectiveness|safety|authority|operator|engineer|filing|tariff|leak|integrity|commercial|measurement)_[a-z0-9_]*(?:_claim|_ok|_valid|_approved|_granted|_permitted|_cleared|_signed))`"
     )
 
     def check_flags(self) -> None:
@@ -1625,6 +1865,7 @@ class Linter:
                     tok = m.group(1)
                     if tok in self.reg.flags or tok in flagged_here:
                         continue
+                    flagged_here.add(tok)
                     self.add(
                         doc,
                         i,
@@ -1633,8 +1874,37 @@ class Linter:
                         f"non-canonical hard-false flag `{tok}` (not among the {len(self.reg.flags)} canonical D-02 flags)",
                         flag=tok,
                     )
+                # On explicit hard-false flag context lines, reject any non-canonical backticked snake_case identifier
+                if self.FLAG_CONTEXT_RE.search(line):
+                    for m in self.FLAG_SNAKE_BT_RE.finditer(line):
+                        tok = m.group(1)
+                        if tok in self.reg.flags or tok in flagged_here or tok in self.FLAG_CONTEXT_NON_FLAGS:
+                            continue
+                        flagged_here.add(tok)
+                        self.add(
+                            doc,
+                            i,
+                            "FLAG-NONCANON",
+                            ERROR,
+                            (
+                                f"non-canonical hard-false flag `{tok}` in flag context "
+                                f"(not among the {len(self.reg.flags)} canonical D-02 flags)"
+                            ),
+                            flag=tok,
+                        )
 
     # -- 5. LMEANING-UNDECIDED (six dated §0.8 dispositions + §7.6 parent links) -------------------------------
+
+    LMEANING_DECISION_VERB_RE = re.compile(
+        r"\b(?:retain(?:s|ed)?|keep(?:s|ing)?|ratif(?:y|ies|ied)|approv(?:e|es|ed)|"
+        r"preserv(?:e|es|ed)|adopt(?:s|ed)?|distinct|separate|speciali[sz](?:e|es|ed|ation))\b",
+        re.I,
+    )
+    LMEANING_UNDECIDED_MARKER_RE = re.compile(
+        r"\b(?:tbd|tba|undecided|todo|pending|deferred?|unresolved\s+(?:disposition|pair|decision)|"
+        r"reassign(?:ed|ing)?|merged?|wip|placeholder|unknown|open\s+question|do\s+not\s+ship|under\s+review)\b",
+        re.I,
+    )
 
     def check_lmeaning(self) -> None:
         pairs = self.reg.lmeaning_pairs
@@ -1643,6 +1913,7 @@ class Linter:
         # Locate §0.8 disposition block in the file set
         disp_doc: Doc | None = None
         disp_header_line: int | None = None
+        disp_header_text: str = ""
         disp_date: str | None = None
         disp_ruling: str | None = None
         disp_rows: list[tuple[int, str, str]] = []
@@ -1650,11 +1921,12 @@ class Linter:
 
         for doc in self.docs:
             for idx, ln in enumerate(doc.lines):
-                if not doc.in_fence[idx] and re.match(r"^##\s+0\.8\b", ln):
+                if not doc.in_fence[idx] and re.match(r"^#{2,4}\s+0\.8\b", ln):
                     has_sec08 = True
                 if not doc.in_fence[idx] and "L-MEANING dispositions" in ln:
                     disp_doc = doc
                     disp_header_line = idx + 1
+                    disp_header_text = ln
                     m_dt = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", ln)
                     disp_date = m_dt.group(1) if m_dt else None
                     m_ru = re.search(r"\b(L\d+-\d+(?:,\s*L\d+-\d+)*|ADR-LEAD-\d+|DEC-[A-Z0-9-]+)\b", ln)
@@ -1671,7 +1943,8 @@ class Linter:
         if not has_sec08 and disp_doc is None and not self.require_lmeaning:
             return
 
-        _, sec76_doc, _, parents_line = parse_sec76_refusals(self.docs)
+        _, sec76_doc, _, parents_line, _ = parse_sec76_refusals(self.docs)
+        require_parents_line = sec76_doc is not None or (self.require_lmeaning and self.require_reg_parity)
         self.lmeaning_report = {
             "checked": True,
             "total": len(pairs),
@@ -1681,16 +1954,19 @@ class Linter:
             "disposition_line": disp_header_line,
             "disposition_date": disp_date,
             "disposition_ruling": disp_ruling,
+            "parents_line_present": parents_line is not None,
             "pairs": [],
         }
 
-        if disp_doc is None or not disp_date or not disp_ruling:
+        header_undecided = bool(self.LMEANING_UNDECIDED_MARKER_RE.search(disp_header_text))
+        if disp_doc is None or not disp_date or not disp_ruling or header_undecided:
             target_doc = disp_doc or (self.docs[0] if self.docs else None)
-            why = (
-                "no §0.8 L-MEANING disposition table found"
-                if disp_doc is None
-                else f"§0.8 L-MEANING disposition header missing date ({disp_date!r}) or ruling ({disp_ruling!r})"
-            )
+            if disp_doc is None:
+                why = "no §0.8 L-MEANING disposition table found"
+            elif header_undecided:
+                why = f"§0.8 L-MEANING disposition header contains undecided/tentative wording: {disp_header_text.strip()[:120]}"
+            else:
+                why = f"§0.8 L-MEANING disposition header missing date ({disp_date!r}) or ruling ({disp_ruling!r})"
             for pair in pairs:
                 self.lmeaning_report["undecided"] += 1
                 self.lmeaning_report["pairs"].append({**pair, "status": "undecided", "reason": why})
@@ -1698,23 +1974,46 @@ class Linter:
                          f"L-MEANING pair `{pair.get('raw') or pair}` lacks a dated decision: {why}", pair=pair)
             return
 
+        header_has_verb = bool(self.LMEANING_DECISION_VERB_RE.search(disp_header_text))
+
         for pair in pairs:
             if pair["kind"] == "subset":
                 parent = pair["parent"]
                 members = pair["members"]
                 matched_row = None
+                row_reject_reason: str | None = None
                 for ln, c0, c1 in disp_rows:
-                    if re.search(rf"\b{parent}\b", c0):
-                        if all(re.search(rf"\b{m}\b", c1) for m in members) and "merged" not in c1.lower():
-                            matched_row = (ln, c0, c1)
-                            break
+                    if re.search(rf"\b{parent}\b", c0) and all(re.search(rf"\b{m}\b", c1) for m in members):
+                        m_undec = self.LMEANING_UNDECIDED_MARKER_RE.search(f"{c0} {c1}")
+                        if m_undec:
+                            row_reject_reason = (
+                                f"§0.8 disposition row at {disp_doc.name}:{ln} contains non-decisive/undecided "
+                                f"marker `{m_undec.group(0)}`"
+                            )
+                            continue
+                        row_has_verb = bool(self.LMEANING_DECISION_VERB_RE.search(c1))
+                        header_verb_with_scope = header_has_verb and bool(
+                            re.search(r"\b(?:for|as|under|distinct|narrower)\b", c1, re.I)
+                        )
+                        if not (row_has_verb or header_verb_with_scope):
+                            row_reject_reason = (
+                                f"§0.8 disposition row at {disp_doc.name}:{ln} lacks an explicit decision verb "
+                                f"(e.g. retain/keep/ratify/approve/distinct)"
+                            )
+                            continue
+                        matched_row = (ln, c0, c1)
+                        break
                 parent_link_ok = True
+                parents_missing_reason: str | None = None
                 if parents_line is not None:
                     # Verify every member appears in a `... ⊂ <parent>` clause on §7.6's Parents line
                     clauses = [cl.strip() for cl in parents_line.split(";")]
                     for m in members:
                         if not any("⊂" in cl and re.search(rf"\b{m}\b", cl.split("⊂")[0]) and re.search(rf"\b{parent}\b", cl.split("⊂")[1]) for cl in clauses):
                             parent_link_ok = False
+                elif require_parents_line:
+                    parent_link_ok = False
+                    parents_missing_reason = "§7.6 is missing the required `Parents,` relation line"
                 if matched_row and parent_link_ok:
                     self.lmeaning_report["decided"] += 1
                     self.lmeaning_report["pairs"].append({
@@ -1723,11 +2022,14 @@ class Linter:
                         "evidence": f"{disp_doc.name}:{matched_row[0]} ({disp_ruling}, {disp_date})",
                     })
                 else:
-                    reason = (
-                        f"missing §0.8 dated disposition row for parent {parent} covering {members}"
-                        if not matched_row
-                        else f"§7.6 Parents relation missing approved link(s) {members} ⊂ {parent}"
-                    )
+                    if not matched_row:
+                        reason = row_reject_reason or (
+                            f"missing §0.8 dated disposition row for parent {parent} covering {members}"
+                        )
+                    else:
+                        reason = parents_missing_reason or (
+                            f"§7.6 Parents relation missing approved link(s) {members} ⊂ {parent}"
+                        )
                     self.lmeaning_report["undecided"] += 1
                     self.lmeaning_report["pairs"].append({**pair, "status": "undecided", "reason": reason})
                     self.add(disp_doc, disp_header_line, "LMEANING-UNDECIDED", ERROR,
@@ -1736,21 +2038,42 @@ class Linter:
                 # Sibling pair (138 ~ 605): must preserve distinct solver-side and episode-engine-side meanings
                 c1, c2 = pair["codes"][0], pair["codes"][1]
                 matched_row = None
+                sib_reject_reason: str | None = None
                 for ln, c0, c1_col in disp_rows:
-                    combined = f"{c0} {c1_col}".lower()
-                    if (
-                        re.search(rf"\b{c1}\b", combined)
-                        and re.search(rf"\b{c2}\b", combined)
-                        and "solver" in combined
-                        and ("episode-engine" in combined or "episode engine" in combined)
-                        and "merged" not in combined
-                    ):
+                    combined = f"{c0} {c1_col}"
+                    low_comb = combined.lower()
+                    if re.search(rf"\b{c1}\b", combined) and re.search(rf"\b{c2}\b", combined):
+                        m_undec = self.LMEANING_UNDECIDED_MARKER_RE.search(combined)
+                        if m_undec:
+                            sib_reject_reason = (
+                                f"§0.8 sibling disposition at {disp_doc.name}:{ln} contains forbidden/undecided "
+                                f"marker `{m_undec.group(0)}`"
+                            )
+                            continue
+                        if not (
+                            "solver" in low_comb
+                            and ("episode-engine" in low_comb or "episode engine" in low_comb)
+                        ):
+                            sib_reject_reason = (
+                                f"§0.8 sibling disposition at {disp_doc.name}:{ln} missing distinct "
+                                f"solver and episode-engine roles"
+                            )
+                            continue
+                        if not (header_has_verb or self.LMEANING_DECISION_VERB_RE.search(combined)):
+                            sib_reject_reason = (
+                                f"§0.8 sibling disposition at {disp_doc.name}:{ln} lacks an explicit decision verb"
+                            )
+                            continue
                         matched_row = (ln, c0, c1_col)
                         break
                 sib_link_ok = True
+                sib_missing_reason: str | None = None
                 if parents_line is not None:
                     if not re.search(rf"\b{c1}\b\s*~\s*\b{c2}\b", parents_line):
                         sib_link_ok = False
+                elif require_parents_line:
+                    sib_link_ok = False
+                    sib_missing_reason = "§7.6 is missing the required `Parents,` relation line"
                 if matched_row and sib_link_ok:
                     self.lmeaning_report["decided"] += 1
                     self.lmeaning_report["pairs"].append({
@@ -1759,11 +2082,12 @@ class Linter:
                         "evidence": f"{disp_doc.name}:{matched_row[0]} ({disp_ruling}, {disp_date})",
                     })
                 else:
-                    reason = (
-                        f"missing distinct solver/episode-engine §0.8 disposition for {c1} ~ {c2} (merging forbidden)"
-                        if not matched_row
-                        else f"§7.6 Parents relation missing `{c1} ~ {c2}`"
-                    )
+                    if not matched_row:
+                        reason = sib_reject_reason or (
+                            f"missing distinct solver/episode-engine §0.8 disposition for {c1} ~ {c2} (merging forbidden)"
+                        )
+                    else:
+                        reason = sib_missing_reason or f"§7.6 Parents relation missing `{c1} ~ {c2}`"
                     self.lmeaning_report["undecided"] += 1
                     self.lmeaning_report["pairs"].append({**pair, "status": "undecided", "reason": reason})
                     self.add(disp_doc, disp_header_line, "LMEANING-UNDECIDED", ERROR,
@@ -1815,9 +2139,15 @@ class Linter:
     OWNER_CLOSE_RE = re.compile(r"^<!--\s*end\s+owner\s*-->$")
     COPY_OPEN_RE = re.compile(r"^<!--\s*copy:\s*([A-Za-z0-9_.:/-]+)\s*-->$")
     COPY_CLOSE_RE = re.compile(r"^<!--\s*end\s+copy\s*-->$")
+    # Pure pointer only (end-anchored, case-sensitive on UPPERCASE IDs):
+    # prevents `"Per §12.1, <drifted normative prose>"` from bypassing OWNER-DRIFT.
+    _PTR_TARGET = r"(?:§\d+(?:\.\d+)*|[A-Z][A-Z0-9_-]{2,}|`[^`]+`)"
     POINTER_COPY_RE = re.compile(
-        r"^(?:see|owned\s+by|defined\s+in|pointer\s+to|per)\b.*?(?:§\d+(?:\.\d+)*|[A-Z][A-Z0-9-]+)",
-        re.I,
+        rf"^(?:[Ss]ee|[Oo]wned\s+by|[Dd]efined\s+in|[Pp]ointer\s+to|[Pp]er)\s+"
+        rf"(?:the\s+)?(?:owning\s+(?:section|statement|definition)\s+(?:in|at)\s+)?"
+        rf"{_PTR_TARGET}"
+        rf"(?:\s*(?:\(\s*{_PTR_TARGET}(?:\s*[,;]\s*{_PTR_TARGET}|\s+{_PTR_TARGET})*\s*\)|(?:[,;:]|\s+(?:and|in|at|per))?\s+{_PTR_TARGET}))*"
+        rf"\s*\.?$"
     )
 
     @staticmethod
@@ -1841,11 +2171,20 @@ class Linter:
                 s = ln.strip()
                 mo = self.OWNER_OPEN_RE.match(s)
                 mc = self.COPY_OPEN_RE.match(s)
-                if mo:
-                    cur_kind, cur_id, cur_line, cur_buf = "owner", mo.group(1), idx, []
-                    continue
-                if mc:
-                    cur_kind, cur_id, cur_line, cur_buf = "copy", mc.group(1), idx, []
+                if mo or mc:
+                    if cur_kind is not None:
+                        self.add(
+                            doc,
+                            cur_line,
+                            "OWNER-DRIFT",
+                            ERROR,
+                            f"unclosed `<!-- {cur_kind}: {cur_id} -->` block (encountered new marker at {doc.name}:{idx})",
+                            owner_id=cur_id,
+                        )
+                    if mo:
+                        cur_kind, cur_id, cur_line, cur_buf = "owner", mo.group(1), idx, []
+                    elif mc is not None:
+                        cur_kind, cur_id, cur_line, cur_buf = "copy", mc.group(1), idx, []
                     continue
                 if cur_kind == "owner" and self.OWNER_CLOSE_RE.match(s):
                     norm = self._norm_normative_body(cur_buf)
@@ -1872,6 +2211,18 @@ class Linter:
                     continue
                 if cur_kind is not None:
                     cur_buf.append(ln)
+            if cur_kind is not None:
+                self.add(
+                    doc,
+                    cur_line,
+                    "OWNER-DRIFT",
+                    ERROR,
+                    f"unclosed `<!-- {cur_kind}: {cur_id} -->` block reaching EOF at {doc.name}:{cur_line}",
+                    owner_id=cur_id,
+                )
+
+        self.owner_markers_count = len(owners)
+        self.copy_markers_count = len(copies)
 
         for cid, cdoc, cline, cnorm in copies:
             if cid not in owners:
@@ -1906,6 +2257,355 @@ class Linter:
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Checked-in CI scope classification validator (BD-009 / 9.4)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a POSIX path glob supporting `**`, `*`, and `?`."""
+    pat = pattern.replace("\\", "/")
+    out = ["^"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i : i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat[i : i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def _enumerate_root_globs(repo_root: pathlib.Path, patterns: list[str]) -> list[str]:
+    """Return sorted repo-relative POSIX paths matching any pattern in `patterns`."""
+    compiled = [_glob_to_regex(p) for p in patterns]
+    # Walk only the top-level roots referenced by `patterns` so scans stay fast.
+    walk_roots: set[pathlib.Path] = set()
+    literal_files: list[str] = []
+    for pat in patterns:
+        norm = pat.replace("\\", "/").lstrip("./")
+        if not any(ch in norm for ch in "*?"):
+            fp = repo_root / norm
+            if fp.is_file():
+                literal_files.append(norm)
+        else:
+            head = norm.split("/", 1)[0]
+            top = repo_root / head if head and not any(ch in head for ch in "*?") else repo_root
+            if top.is_dir():
+                walk_roots.add(top)
+    found: set[str] = set(literal_files)
+    for root in sorted(walk_roots):
+        for p in root.rglob("*"):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(repo_root).as_posix()
+            if any(rx.match(rel) for rx in compiled):
+                found.add(rel)
+    return sorted(found)
+
+
+def check_scope(scope_path: str, repo_root: pathlib.Path) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
+    """Verify every file under `covered_roots` is classified in `[[pass]]` or `[[exclude]]` with a reason."""
+    sp = pathlib.Path(scope_path)
+    if not sp.is_file():
+        raise ValueError(f"missing scope file {sp}")
+    try:
+        doc = tomllib.loads(sp.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"malformed scope TOML {sp}: {exc}") from exc
+    if doc.get("schema") != 1:
+        raise ValueError(f"scope TOML {sp} must declare schema = 1")
+    covered_roots = list(doc.get("covered_roots", []))
+    passes = list(doc.get("pass", []))
+    excludes = list(doc.get("exclude", []))
+    if not covered_roots or not passes:
+        raise ValueError(f"scope TOML {sp} must declare non-empty `covered_roots` and `[[pass]]`")
+    for ex in excludes:
+        if not str(ex.get("glob", "")).strip() or not str(ex.get("reason", "")).strip():
+            raise ValueError(f"scope TOML {sp}: every [[exclude]] requires non-empty `glob` and `reason`")
+
+    pass_matchers = [
+        (str(p["id"]), [_glob_to_regex(str(g)) for g in p.get("globs", [])])
+        for p in passes
+    ]
+    exclude_matchers = [
+        (str(ex["glob"]), str(ex["reason"]).strip(), _glob_to_regex(str(ex["glob"])))
+        for ex in excludes
+    ]
+
+    discovered = _enumerate_root_globs(repo_root, [str(g) for g in covered_roots])
+    findings: list[dict[str, Any]] = []
+    pass_counts: dict[str, int] = {pid: 0 for pid, _ in pass_matchers}
+    exclude_counts: dict[str, int] = {g: 0 for g, _, _ in exclude_matchers}
+    unclassified: list[str] = []
+    overlapping: list[str] = []
+
+    for rel in discovered:
+        matched_passes = [pid for pid, rxs in pass_matchers if any(rx.match(rel) for rx in rxs)]
+        matched_excludes = [(g, rsn) for g, rsn, rx in exclude_matchers if rx.match(rel)]
+        for pid in matched_passes:
+            pass_counts[pid] += 1
+        for g, _ in matched_excludes:
+            exclude_counts[g] += 1
+        if matched_passes and matched_excludes:
+            overlapping.append(rel)
+            findings.append({
+                "check": "SCOPE-UNCLASSIFIED",
+                "severity": ERROR,
+                "file": rel,
+                "line": 1,
+                "msg": (
+                    f"file `{rel}` matches both include pass(es) {matched_passes} "
+                    f"and exclude rule(s) {[g for g, _ in matched_excludes]}"
+                ),
+            })
+        elif not matched_passes and not matched_excludes:
+            unclassified.append(rel)
+            findings.append({
+                "check": "SCOPE-UNCLASSIFIED",
+                "severity": ERROR,
+                "file": rel,
+                "line": 1,
+                "msg": (
+                    f"unclassified file `{rel}` under covered_roots: add it to a [[pass]] or an [[exclude]] "
+                    f"rule with a reason in {os.path.relpath(str(sp), str(repo_root))}"
+                ),
+            })
+
+    summary = {
+        "check": "plan_lint.scope",
+        "scope_file": os.path.relpath(str(sp), str(repo_root)) if sp.is_relative_to(repo_root) else str(sp),
+        "scope_digest": file_digests(str(sp)),
+        "covered_files_total": len(discovered),
+        "included_by_pass": pass_counts,
+        "excluded_by_rule": exclude_counts,
+        "unclassified_count": len(unclassified),
+        "overlapping_count": len(overlapping),
+        "verdict": "PASS" if not findings else "FAIL",
+    }
+    return (1 if findings else 0), findings, summary
+
+
+def _extract_yaml_job(wf_text: str, job_name: str) -> str | None:
+    m = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M | re.S)
+    return m.group(1) if m else None
+
+
+def _strip_shell_comment(line: str) -> str:
+    in_sq = False
+    in_dq = False
+    for idx, ch in enumerate(line):
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "#" and not in_sq and not in_dq and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx].rstrip()
+    return line.rstrip()
+
+
+def _parse_job_step_commands(job_body: str) -> list[dict[str, Any]]:
+    """Parse each `- name:` step in a GitHub Actions job into active, uncommented logical shell commands."""
+    steps_out: list[dict[str, Any]] = []
+    lines = job_body.splitlines()
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        m_step = re.match(r"^      -\s+name:\s*(.+)$", ln)
+        if not m_step:
+            i += 1
+            continue
+        step_name = m_step.group(1).strip().strip("'\"")
+        step_lines: list[str] = []
+        i += 1
+        while i < len(lines) and not re.match(r"^      -\s+", lines[i]):
+            step_lines.append(lines[i])
+            i += 1
+        continue_on_error = any(
+            re.match(r"^\s*continue-on-error:\s*true\b", sl, re.I)
+            for sl in step_lines
+            if not sl.lstrip().startswith("#")
+        )
+        run_lines: list[str] = []
+        j = 0
+        while j < len(step_lines):
+            sl = step_lines[j]
+            if sl.lstrip().startswith("#"):
+                j += 1
+                continue
+            m_run_block = re.match(r"^(\s*)run:\s*\|[-+]?\s*$", sl)
+            m_run_inline = re.match(r"^(\s*)run:\s*(.+)$", sl)
+            if m_run_block:
+                base_indent = len(m_run_block.group(1))
+                j += 1
+                while j < len(step_lines):
+                    rl = step_lines[j]
+                    if rl.strip() == "":
+                        j += 1
+                        continue
+                    indent = len(rl) - len(rl.lstrip(" "))
+                    if indent <= base_indent:
+                        break
+                    run_lines.append(rl[base_indent + 2 :] if len(rl) >= base_indent + 2 else rl.lstrip())
+                    j += 1
+                continue
+            if m_run_inline and not m_run_inline.group(2).strip().startswith("|"):
+                run_lines.append(m_run_inline.group(2).strip())
+            j += 1
+
+        # Join backslash-continued logical commands after stripping shell comments.
+        cmds: list[str] = []
+        buf = ""
+        for rl in run_lines:
+            cleaned = _strip_shell_comment(rl).strip()
+            if not cleaned:
+                continue
+            if cleaned.endswith("\\"):
+                buf = (buf + " " + cleaned[:-1].rstrip()).strip()
+            else:
+                full = (buf + " " + cleaned).strip() if buf else cleaned
+                cmds.append(full)
+                buf = ""
+        if buf:
+            cmds.append(buf)
+        steps_out.append({
+            "name": step_name,
+            "continue_on_error": continue_on_error,
+            "commands": cmds,
+        })
+    return steps_out
+
+
+def validate_ci_workflow(wf_text: str) -> list[str]:
+    """Parse `.github/workflows/ci.yml` structurally to verify BD-009 / 9.4 CI enforcement."""
+    problems: list[str] = []
+    uncommented_wf = "\n".join(ln for ln in wf_text.splitlines() if not ln.lstrip().startswith("#"))
+    if not re.search(r"^\s*push:\s*$", uncommented_wf, re.M):
+        problems.append("workflow missing uncommented `push:` trigger")
+    if not re.search(r"^\s*pull_request:\s*$", uncommented_wf, re.M):
+        problems.append("workflow missing uncommented `pull_request:` trigger")
+
+    # 1. Check aggregate job depends on plan_lint and fails if plan_lint did not succeed
+    agg_body = _extract_yaml_job(wf_text, "aggregate")
+    if agg_body is None:
+        problems.append("missing `aggregate` job")
+    else:
+        agg_uncommented = "\n".join(ln for ln in agg_body.splitlines() if not ln.lstrip().startswith("#"))
+        m_needs_inline = re.search(r"^\s*needs:\s*\[([^\]]+)\]", agg_uncommented, re.M)
+        needs_items: set[str] = set()
+        if m_needs_inline:
+            needs_items = {x.strip().strip("'\"") for x in m_needs_inline.group(1).split(",") if x.strip()}
+        else:
+            m_needs_blk = re.search(r"^\s*needs:\s*\n((?:\s+-\s+\S+\s*\n?)+)", agg_uncommented, re.M)
+            if m_needs_blk:
+                needs_items = {
+                    re.sub(r"^\s*-\s*", "", ln).strip().strip("'\"")
+                    for ln in m_needs_blk.group(1).splitlines()
+                    if ln.strip()
+                }
+        if "plan_lint" not in needs_items:
+            problems.append("`aggregate.needs` does not include `plan_lint`")
+        if re.search(r"^\s*if:\s*always\(\)", agg_uncommented, re.M):
+            if "needs.plan_lint.result" not in agg_uncommented:
+                problems.append("`aggregate` uses `if: always()` without gating on `needs.plan_lint.result`")
+
+    # 2. Check plan_lint job
+    job_body = _extract_yaml_job(wf_text, "plan_lint")
+    if job_body is None:
+        problems.append("missing `plan_lint` job")
+        return problems
+    job_uncommented = "\n".join(ln for ln in job_body.splitlines() if not ln.lstrip().startswith("#"))
+    if not re.search(r"^\s*contents:\s*read\b", job_uncommented, re.M):
+        problems.append("missing uncommented `contents: read` permission in `plan_lint` job")
+
+    steps = _parse_job_step_commands(job_body)
+    has_scope_cmd = False
+    has_pass1_cmd = False
+    has_pass2_cmd = False
+    has_selftest_cmd = False
+    has_e2e_cmd = False
+
+    swallow_re = re.compile(r"(?:\|\|\s*(?:true|:|exit\s+0)\b|;\s*true\b|\bset\s+\+e\b)")
+    download_re = re.compile(r"\b(?:curl|wget|pip\s+install)\b")
+
+    for st in steps:
+        sname = st["name"]
+        if st["continue_on_error"]:
+            problems.append(f"plan_lint step `{sname}` sets `continue-on-error: true`")
+        cmds = st["commands"]
+        if not cmds:
+            continue
+        has_pipefail = any(
+            re.search(r"\bset\b[^\n]*(?:-[a-zA-Z]*o\s+pipefail|-[a-zA-Z]*e[a-zA-Z]*o\s+pipefail|-euo\s+pipefail)", c)
+            for c in cmds
+        )
+        step_text = "\n".join(cmds)
+        for cmd in cmds:
+            if swallow_re.search(cmd):
+                problems.append(f"plan_lint step `{sname}` swallows errors: `{cmd[:90]}`")
+            if download_re.search(cmd):
+                problems.append(f"plan_lint step `{sname}` makes unpinned download: `{cmd[:90]}`")
+            if "|" in cmd and ("plan_lint.py" in cmd or "bd-009-plan-lint.sh" in cmd) and not has_pipefail:
+                problems.append(f"plan_lint step `{sname}` pipes lint output without `set -euo pipefail`")
+
+            if "planning/tools/plan_lint.py" in cmd:
+                if "--check-scope" in cmd and "planning/tools/plan_lint_scope.toml" in cmd:
+                    has_scope_cmd = True
+                if "--self-test" in cmd:
+                    has_selftest_cmd = True
+                if (
+                    "--source auto" in cmd
+                    and "--require-lmeaning" in cmd
+                    and "--require-reg-parity" in cmd
+                    and "--render-manifest planning/tools/plan_render_manifest.json" in cmd
+                    and "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md" in cmd
+                    and ("doc_files" in cmd and "find docs" in step_text)
+                    and ("contract_files" in cmd and "find crates" in step_text and "CONTRACT.md" in step_text)
+                ):
+                    has_pass1_cmd = True
+                if (
+                    "--source auto" in cmd
+                    and "--require-lmeaning" in cmd
+                    and "--require-reg-parity" in cmd
+                    and ("draft_parts" in cmd and "find planning/draft" in step_text and "P*.md" in step_text)
+                    and "planning/PLAN_SPINE.md" in cmd
+                ):
+                    has_pass2_cmd = True
+            if "tests/e2e/bd-009-plan-lint.sh" in cmd:
+                has_e2e_cmd = True
+
+    if not has_scope_cmd:
+        problems.append("plan_lint job missing active `--check-scope planning/tools/plan_lint_scope.toml` step")
+    if not has_pass1_cmd:
+        problems.append(
+            "plan_lint job missing active Pass 1 command linting COMPREHENSIVE_PLAN, docs/, and crates/*/CONTRACT.md "
+            "with --source auto --require-lmeaning --require-reg-parity --render-manifest"
+        )
+    if not has_pass2_cmd:
+        problems.append(
+            "plan_lint job missing active Pass 2 command linting planning/draft/P*.md and planning/PLAN_SPINE.md "
+            "with --source auto --require-lmeaning --require-reg-parity"
+        )
+    if not has_selftest_cmd:
+        problems.append("plan_lint job missing active `planning/tools/plan_lint.py --self-test` step")
+    if not has_e2e_cmd:
+        problems.append("plan_lint job missing active `tests/e2e/bd-009-plan-lint.sh` step")
+
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Programmatic lint runner (reused by CLI and --self-test)
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -1926,6 +2626,7 @@ def run_lint(
     render_root: str | None = None,
     render_dest_root: str | None = None,
     require_lmeaning: bool = False,
+    require_reg_parity: bool = False,
 ) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
     mode = resolve_source_mode(source, toml_dir)
     docs = [Doc(p) for p in files]
@@ -1962,6 +2663,7 @@ def run_lint(
         render_root=render_root,
         render_dest_root=render_dest_root,
         require_lmeaning=require_lmeaning,
+        require_reg_parity=require_reg_parity,
     )
     findings = linter.run()
 
@@ -1984,6 +2686,15 @@ def run_lint(
         "canonical_codes": len(registry.codes),
         "sec76_codes": linter.sec76_codes,
         "lmeaning_pairs": linter.lmeaning_report,
+        "owner_copy_markers": {
+            "owners": linter.owner_markers_count,
+            "copies": linter.copy_markers_count,
+            "status": (
+                "active"
+                if (linter.owner_markers_count or linter.copy_markers_count)
+                else "none_present_in_linted_files"
+            ),
+        },
         "findings_by_severity": dict(by_sev),
         "findings_by_check": dict(sorted(by_check.items())),
         "findings_by_file": {k: dict(sorted(v.items())) for k, v in sorted(by_file.items())},
@@ -2032,8 +2743,11 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         spine_path=spine_file,
         render_manifest=render_mf,
         render_root=str(repo_root),
+        require_lmeaning=True,
+        require_reg_parity=True,
     )
     errs = [f for f in findings if f["severity"] == ERROR]
+    ocm = summary.get("owner_copy_markers", {})
     check(
         "golden.assembled_plan_zero_errors_and_272_parity",
         rc == 0
@@ -2043,25 +2757,44 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         and summary["sec76_codes"] == 272
         and summary["lmeaning_pairs"]["total"] == 6
         and summary["lmeaning_pairs"]["decided"] == 6
-        and summary["lmeaning_pairs"]["undecided"] == 0,
-        f"rc={rc} errs={errs[:3]} canon={summary['canonical_codes']} sec76={summary['sec76_codes']} lm={summary['lmeaning_pairs']}",
+        and summary["lmeaning_pairs"]["undecided"] == 0
+        and ocm.get("owners") == 0
+        and ocm.get("copies") == 0
+        and ocm.get("status") == "none_present_in_linted_files",
+        f"rc={rc} errs={errs[:3]} canon={summary['canonical_codes']} sec76={summary['sec76_codes']} lm={summary['lmeaning_pairs']} ocm={ocm}",
     )
 
-    # 2. Golden: live docs/ clean under plan_lint
-    doc_files = sorted(
-        str(p)
-        for p in (repo_root / "docs").rglob("*.md")
-        if p.is_file()
-    )
+    # 2. Golden: Pass 1 (plan + docs/ + crates/*/CONTRACT.md) and Pass 2 (planning/draft/P*.md + PLAN_SPINE.md)
+    doc_files = sorted(str(p) for p in (repo_root / "docs").rglob("*.md") if p.is_file())
+    contract_files = sorted(str(p) for p in (repo_root / "crates").glob("*/CONTRACT.md") if p.is_file())
     rc_d, f_d, _ = run_lint(
-        doc_files,
+        [plan_file] + doc_files + contract_files,
         source="bootstrap",
         registry_path=reg_file,
         plan_path=plan_file,
         spine_path=spine_file,
+        require_lmeaning=True,
+        require_reg_parity=True,
     )
     errs_d = [f for f in f_d if f["severity"] == ERROR]
-    check("golden.live_docs_zero_errors", rc_d == 0 and not errs_d, f"errs={errs_d[:5]}")
+    check("golden.live_docs_and_contracts_zero_errors", rc_d == 0 and not errs_d, f"errs={errs_d[:5]}")
+
+    draft_parts = sorted(str(p) for p in (repo_root / "planning/draft").glob("P*.md") if p.is_file())
+    rc_p2, f_p2, s_p2 = run_lint(
+        draft_parts + [spine_file],
+        source="bootstrap",
+        registry_path=reg_file,
+        plan_path=plan_file,
+        spine_path=spine_file,
+        require_lmeaning=True,
+        require_reg_parity=True,
+    )
+    errs_p2 = [f for f in f_p2 if f["severity"] == ERROR]
+    check(
+        "golden.pass2_draft_parts_and_spine_zero_errors",
+        rc_p2 == 0 and not errs_p2 and s_p2["sec76_codes"] == 272 and s_p2["lmeaning_pairs"].get("decided") == 6,
+        f"rc={rc_p2} errs={errs_p2[:5]} sec76={s_p2.get('sec76_codes')}",
+    )
 
     # 3. Property: linting the same snapshot twice gives identical normalized findings
     rc2, findings2, summary2 = run_lint(
@@ -2102,13 +2835,16 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
             c_tdir = str(repo_root / case["toml_dir"]) if case.get("toml_dir") else DEFAULT_TOML_DIR
             c_rmf = str(repo_root / case["render_manifest"]) if case.get("render_manifest") else None
             c_req_lm = bool(case.get("require_lmeaning", False))
+            c_req_rp = bool(case.get("require_reg_parity", False))
 
             if kind == "malformed_registry":
+                exp_substr = case.get("expected_msg_contains")
                 try:
                     run_lint(c_files, source=c_src, registry_path=c_reg, toml_dir=c_tdir, spine_path=spine_file)
                     check(f"case.{cid}", False, "expected malformed registry error (exit 2), got exit 0/1")
-                except (OSError, ValueError):
-                    check(f"case.{cid}", True)
+                except (OSError, ValueError) as exc:
+                    ok_m = (exp_substr is None) or (exp_substr in str(exc))
+                    check(f"case.{cid}", ok_m, f"error `{exc}` missing `{exp_substr}`")
                 continue
 
             crc, cfindings, csum = run_lint(
@@ -2121,6 +2857,7 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 render_manifest=c_rmf,
                 render_root=str(repo_root),
                 require_lmeaning=c_req_lm,
+                require_reg_parity=c_req_rp,
             )
             cerrs = [f for f in cfindings if f["severity"] == ERROR]
             exp_exit = case["expected_exit"]
@@ -2172,6 +2909,55 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                     break
             check("property.bootstrap_vs_toml_source_parity", parity_ok, parity_err)
 
+    # 6. Scope classification (9.4): live repo clean + unclassified new file negative
+    scope_path = repo_root / "planning/tools/plan_lint_scope.toml"
+    if scope_path.is_file():
+        rc_sc, f_sc, s_sc = check_scope(str(scope_path), repo_root)
+        check(
+            "scope.live_classification_clean",
+            rc_sc == 0 and not f_sc and s_sc["unclassified_count"] == 0 and s_sc["overlapping_count"] == 0,
+            f"rc={rc_sc} errs={f_sc[:3]}",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            fake_root = pathlib.Path(td)
+            (fake_root / "planning").mkdir(parents=True)
+            (fake_root / "docs").mkdir(parents=True)
+            (fake_root / "crates/fpline-core").mkdir(parents=True)
+            (fake_root / "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md").write_text("# Plan\n", encoding="utf-8")
+            (fake_root / "planning/unclassified_normative_spec.md").write_text("# Unclassified\n", encoding="utf-8")
+            rc_un, f_un, _ = check_scope(str(scope_path), fake_root)
+            check(
+                "scope.unclassified_file_fails",
+                rc_un == 1
+                and len(f_un) == 1
+                and f_un[0]["check"] == "SCOPE-UNCLASSIFIED"
+                and f_un[0]["file"] == "planning/unclassified_normative_spec.md",
+                f"rc={rc_un} f={f_un}",
+            )
+    else:
+        failures.append(f"scope.missing: {scope_path}")
+
+    # 7. CI workflow structural wiring & bypass-negative guards (9.4)
+    ci_path = repo_root / ".github/workflows/ci.yml"
+    if ci_path.is_file():
+        wf_text = ci_path.read_text(encoding="utf-8")
+        wf_probs = validate_ci_workflow(wf_text)
+        check("ci.workflow_wiring_valid", not wf_probs, f"problems={wf_probs}")
+        wf_muts = [
+            ("or_true", wf_text.replace("plan-lint-live-pass1.ndjson", "plan-lint-live-pass1.ndjson || true", 1)),
+            ("commented_pass1", wf_text.replace("          python3 planning/tools/plan_lint.py \\\n            --source auto \\\n            --require-lmeaning \\\n            --require-reg-parity \\\n            --render-manifest", "          # python3 planning/tools/plan_lint.py \\\n            # --source auto \\\n            # --require-lmeaning \\\n            # --require-reg-parity \\\n            # --render-manifest", 1)),
+            ("missing_require_lmeaning", wf_text.replace("            --require-lmeaning \\\n", "", 1)),
+            ("missing_aggregate_needs", wf_text.replace("needs: [lane, plan_lint]", "needs: [lane]", 1)),
+            ("missing_aggregate_gate", wf_text.replace("needs.plan_lint.result", "needs.other.result")),
+            ("continue_on_error", wf_text.replace("      - name: Run GATE-PLAN-LINT-01 Pass 1", "      - name: Run GATE-PLAN-LINT-01 Pass 1\n        continue-on-error: true", 1)),
+            ("missing_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
+            ("missing_pass2_spine", wf_text.replace("            planning/PLAN_SPINE.md \\\n", "", 1)),
+        ]
+        missed_muts = [mname for mname, mtext in wf_muts if mtext == wf_text or not validate_ci_workflow(mtext)]
+        check("ci.workflow_bypass_negatives", not missed_muts, f"missed={missed_muts}")
+    else:
+        failures.append(f"ci.missing: {ci_path}")
+
     return {
         "check": "plan_lint.self_test",
         "cases_passed": len(passed),
@@ -2204,12 +2990,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--render-root", default=None, help="source root for plan_render manifest")
     ap.add_argument("--render-dest-root", default=None, help="destination root for plan_render manifest")
     ap.add_argument("--require-lmeaning", action="store_true", help="require dated §0.8 L-MEANING dispositions")
+    ap.add_argument("--require-reg-parity", action="store_true", help="require parseable §7.6 refusal table and verb mirror")
+    ap.add_argument("--check-scope", default=None, help="validate checked-in plan_lint_scope.toml coverage and exit")
     ap.add_argument("--list-lmeaning", action="store_true", help="print L-MEANING pair evidence report and exit")
     ap.add_argument("--all-numbers", action="store_true", help="one NUM-UNLABELLED finding per sentence")
     ap.add_argument("--quiet", action="store_true", help="print only the summary line")
     ap.add_argument("--self-test", action="store_true", help="run built-in BD-009 self-test suite")
-    ap.add_argument("--root", default=REPO_ROOT, help="repository root for --self-test")
-    ap.add_argument("--json", action="store_true", help="compact JSON output for --self-test")
+    ap.add_argument("--root", default=REPO_ROOT, help="repository root for --self-test / --check-scope")
+    ap.add_argument("--json", action="store_true", help="compact JSON output for --self-test / --check-scope")
     args = ap.parse_args(argv)
 
     if args.self_test:
@@ -2221,6 +3009,21 @@ def main(argv: list[str] | None = None) -> int:
             for fail in rep["failures"]:
                 print(f"  FAIL: {fail}", file=sys.stderr)
         return 0 if rep["verdict"] == "PASS" else 1
+
+    if args.check_scope:
+        try:
+            rc, findings, summary = check_scope(args.check_scope, pathlib.Path(args.root).resolve())
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"check": "INPUT", "severity": ERROR, "msg": str(exc)}))
+            return 2
+        if args.json:
+            print(json.dumps({"summary": summary, "findings": findings}, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        else:
+            if not args.quiet:
+                for f in findings:
+                    print(json.dumps(f, ensure_ascii=False))
+            print(json.dumps({"summary": summary}, ensure_ascii=False))
+        return rc
 
     if not args.files:
         ap.print_help(sys.stderr)
@@ -2242,6 +3045,7 @@ def main(argv: list[str] | None = None) -> int:
             render_root=args.render_root,
             render_dest_root=args.render_dest_root,
             require_lmeaning=args.require_lmeaning,
+            require_reg_parity=args.require_reg_parity,
         )
     except (OSError, ValueError) as exc:
         print(json.dumps({"check": "INPUT", "severity": ERROR, "msg": str(exc)}))

@@ -263,19 +263,23 @@ jobs:
 
   aggregate:
     name: Aggregate L1-L4 Determinism Receipts (BDF-010)
-    needs: [lane]
+    needs: [lane, plan_lint]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require all matrix lanes to succeed
+      - name: Require all matrix lanes and plan_lint to succeed
         shell: bash
         run: |
           set -euo pipefail
           if [ "${{ needs.lane.result }}" != "success" ]; then
             echo "ERROR: lane matrix job result is '${{ needs.lane.result }}', expected 'success'" >&2
+            exit 1
+          fi
+          if [ "${{ needs.plan_lint.result }}" != "success" ]; then
+            echo "ERROR: plan_lint job result is '${{ needs.plan_lint.result }}', expected 'success'" >&2
             exit 1
           fi
 
@@ -315,8 +319,8 @@ jobs:
   plan_lint:
     name: "Plan & Registry Lint (GATE-PLAN-LINT-01 / BD-009)"
     # Triggered on every push to main, pull_request, and workflow_dispatch,
-    # covering changes to COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md,
-    # planning/, registries/, and docs/ (no unpinned downloads; stdlib Python only).
+    # covering COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md, planning/, registries/,
+    # crates/*/CONTRACT.md, and docs/ (no unpinned downloads; stdlib Python only).
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -324,19 +328,48 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run GATE-PLAN-LINT-01 on assembled plan, registries, and docs/
+      - name: Verify exhaustive CI scope classification (plan_lint_scope.toml)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ci-receipts
           python3 --version
+          python3 planning/tools/plan_lint.py \
+            --check-scope planning/tools/plan_lint_scope.toml \
+            --root . \
+            --json \
+            | tee ci-receipts/plan-lint-scope.json
+
+      - name: Run GATE-PLAN-LINT-01 Pass 1 (assembled plan, docs/, crates/*/CONTRACT.md)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
           mapfile -t doc_files < <(find docs -type f -name '*.md' | LC_ALL=C sort)
+          mapfile -t contract_files < <(find crates -maxdepth 2 -type f -name 'CONTRACT.md' | LC_ALL=C sort)
           python3 planning/tools/plan_lint.py \
             --source auto \
+            --require-lmeaning \
+            --require-reg-parity \
             --render-manifest planning/tools/plan_render_manifest.json \
             COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md \
             "${doc_files[@]}" \
-            | tee ci-receipts/plan-lint-live.ndjson
+            "${contract_files[@]}" \
+            | tee ci-receipts/plan-lint-live-pass1.ndjson
+
+      - name: Run GATE-PLAN-LINT-01 Pass 2 (planning/draft/P*.md and planning/PLAN_SPINE.md)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
+          mapfile -t draft_parts < <(find planning/draft -maxdepth 1 -type f -name 'P*.md' | LC_ALL=C sort)
+          python3 planning/tools/plan_lint.py \
+            --source auto \
+            --require-lmeaning \
+            --require-reg-parity \
+            "${draft_parts[@]}" \
+            planning/PLAN_SPINE.md \
+            | tee ci-receipts/plan-lint-live-pass2.ndjson
 
       - name: Run plan_lint self-test suite (unit, property, golden, isolated negatives)
         shell: bash
@@ -356,7 +389,9 @@ jobs:
         with:
           name: ci-plan-lint-artifacts
           path: |
-            ci-receipts/plan-lint-live.ndjson
+            ci-receipts/plan-lint-scope.json
+            ci-receipts/plan-lint-live-pass1.ndjson
+            ci-receipts/plan-lint-live-pass2.ndjson
             ci-receipts/plan-lint-self-test.json
             ci-receipts/bd-009-plan-lint.ndjson
           if-no-files-found: warn
