@@ -1,0 +1,89 @@
+# BD-385 pinned fixture registry: §54.2–§54.4 OPEN register and queues (IW-11).
+# Rows are deliberately non-sorted in the file so declared `order_key` fixes canonical order.
+schema = 1
+registry = "open"
+version = "0.1.0-fixture"
+
+[[open]]
+ordinal = 5
+id = "OPEN-CORE-13"
+aliases = []
+question = "May any Live family release without a per-effect token, for example by standing approval?"
+owner = "Owner"
+queue = "section"
+section = "§6"
+decided_by = "Owner decision"
+default = "Per-effect tokens only"
+blocks = "GATE-CORE-03"
+needed_by = "2028-11-30"
+status = "Open"
+
+[[open]]
+ordinal = 2
+id = "OPEN-001"
+aliases = ["OPEN-FSIM-LICENSE"]
+question = "Licence rider scope for executing or testing frankensim-, asupersync-, or fsqlite-derived code"
+owner = "Owner, on counsel's advice"
+queue = "owner"
+section = "§54"
+decided_by = "Owner decision (odr_)"
+default = "No covered use by or for a Restricted Party without prior written permission"
+blocks = "BD-001 covered work; GATE-FSIM-LEAF-01"
+needed_by = "2027-02-26"
+status = "Open"
+
+[[open]]
+ordinal = 1
+id = "OPEN-010"
+aliases = ["OPEN-EBB-HARVEST"]
+question = "EBB harvesting posture, collection rate, and archived history purchase terms"
+owner = "Owner"
+queue = "owner"
+section = "§54"
+decided_by = "Owner decision (odr_)"
+default = "No collection, probes included; M0–M2 do not depend on the archive"
+blocks = "GATE-DATA-04; GATE-DATA-05; GATE-SCHED-03"
+needed_by = "2026-12-07"
+status = "Open"
+
+[[open]]
+ordinal = 4
+id = "OPEN-CORE-3"
+aliases = []
+question = "Which regulation anchors custody_transfer_certified?"
+owner = "§14"
+queue = "section"
+section = "§6"
+decided_by = "A primary measurement rule, read"
+default = "Flag kept false (D-02)"
+blocks = "GATE-CORE-02"
+needed_by = "2027-05-28"
+status = "Open"
+
+[[open]]
+ordinal = 3
+id = "OPEN-015"
+aliases = []
+question = "Accept the §52.5 conflict resolutions C-32 and C-33"
+owner = "Lead"
+queue = "lead"
+section = "§54"
+decided_by = "One DEC- record per conflict"
+default = "§52.3 is written to the recommendation"
+blocks = "none"
+needed_by = "2027-02-26"
+status = "Open"
+
+[[open]]
+ordinal = 6
+id = "OPEN-021"
+aliases = []
+question = "The §40.4 example cited an undefined known-answer id"
+owner = "Lead, §12"
+queue = "lead"
+section = "§54"
+decided_by = "Check the portability example against §12"
+default = "Resolved: §40.4 cites KA-FLU-04"
+blocks = "none"
+needed_by = "2026-11-28"
+status = "Resolved"

@@ -1,0 +1,125 @@
+{
+  "schema": "fpline.bd385_negatives/1",
+  "cases": [
+    {
+      "id": "hand_edit_in_generated_block",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/hand_edit.json",
+      "expected_diagnostic": "HAND_EDIT_DRIFT",
+      "expected_destination": "data/fixtures/bd-385/negatives/docs/sec_07_refusals_hand_edit.md",
+      "expected_section": "§7.6",
+      "expected_registry": "refusals",
+      "expected_filter": "live",
+      "expected_row_id": "FPLINE-REF-500",
+      "fault_class": "bd385.marker.hand_edit",
+      "fault_control": "plan_render.check_manifest.hand_edit_drift"
+    },
+    {
+      "id": "missing_required_view",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/missing_required_view.json",
+      "expected_diagnostic": "MISSING_REQUIRED_VIEW",
+      "expected_destination": null,
+      "expected_section": "§52.3.1",
+      "expected_registry": "gates",
+      "expected_filter": "stage:M0",
+      "expected_row_id": null,
+      "fault_class": "bd385.manifest.missing_required_view",
+      "fault_control": "plan_render.check_required_views"
+    },
+    {
+      "id": "ambiguous_marker",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/ambiguous_marker.json",
+      "expected_diagnostic": "MARKER_AMBIGUOUS",
+      "expected_destination": "data/fixtures/bd-385/negatives/docs/sec_52_gates_ambiguous.md",
+      "expected_section": "§52.3",
+      "expected_registry": "gates",
+      "expected_filter": "all",
+      "expected_row_id": null,
+      "fault_class": "bd385.marker.ambiguous_duplicate",
+      "fault_control": "plan_render.check_manifest.marker_ambiguous"
+    },
+    {
+      "id": "mismatched_markers_unclosed",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/mismatched_markers.json",
+      "expected_diagnostic": "MARKER_UNCLOSED",
+      "expected_destination": "data/fixtures/bd-385/negatives/docs/sec_06_flags_unclosed.md",
+      "expected_section": "§6.5",
+      "expected_registry": "flags",
+      "expected_filter": "all",
+      "expected_row_id": null,
+      "fault_class": "bd385.marker.unclosed",
+      "fault_control": "plan_render.parse_markdown_spans.marker_unclosed"
+    },
+    {
+      "id": "wrong_scope_filter",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/wrong_scope_filter.json",
+      "expected_diagnostic": "FILTER_SCOPE_MISMATCH",
+      "expected_destination": "data/fixtures/bd-385/negatives/docs/sec_06_combined_wrong_scope.md",
+      "expected_section": "§6.13",
+      "expected_registry": "gates",
+      "expected_filter": "section:§13",
+      "expected_row_id": null,
+      "fault_class": "bd385.filter.wrong_scope",
+      "fault_control": "plan_render.validate_filter_and_scope"
+    },
+    {
+      "id": "changed_threshold_same_id",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/changed_rule_same_id.json",
+      "expected_diagnostic": "RULE_DRIFT_SAME_ID",
+      "expected_destination": "data/fixtures/bd-385/docs/sec_52_gates.md",
+      "expected_section": "§52.3",
+      "expected_registry": "gates",
+      "expected_filter": "all",
+      "expected_row_id": "GATE-PHYS-THRU",
+      "fault_class": "bd385.semantics.changed_threshold_same_id",
+      "fault_control": "plan_render.check_manifest.rule_drift_same_id"
+    },
+    {
+      "id": "changed_refusal_meaning_same_id",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/changed_refusal_meaning_same_id.json",
+      "expected_diagnostic": "RULE_DRIFT_SAME_ID",
+      "expected_destination": "data/fixtures/bd-385/docs/sec_07_refusals.md",
+      "expected_section": "§7.6",
+      "expected_registry": "refusals",
+      "expected_filter": "live",
+      "expected_row_id": "FPLINE-REF-625",
+      "fault_class": "bd385.semantics.changed_refusal_meaning_same_id",
+      "fault_control": "plan_render.check_manifest.rule_drift_same_id"
+    },
+    {
+      "id": "duplicate_view_target",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/duplicate_view_target.json",
+      "expected_diagnostic": "DUPLICATE_VIEW_TARGET",
+      "expected_destination": "data/fixtures/bd-385/docs/sec_06_flags.md",
+      "expected_section": "§6.5",
+      "expected_registry": "flags",
+      "expected_filter": "all",
+      "expected_row_id": null,
+      "fault_class": "bd385.manifest.duplicate_view_target",
+      "fault_control": "plan_render.render_all_views.duplicate_target"
+    },
+    {
+      "id": "missing_order_key",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/missing_order_key.json",
+      "expected_diagnostic": "ORDER_KEY_MISSING",
+      "expected_destination": "data/fixtures/bd-385/docs/sec_06_flags.md",
+      "expected_section": "§6.5",
+      "expected_registry": "flags",
+      "expected_filter": "all",
+      "expected_row_id": null,
+      "fault_class": "bd385.order_key.missing",
+      "fault_control": "plan_render.render_all_views.order_key_missing"
+    },
+    {
+      "id": "order_key_collision",
+      "manifest": "data/fixtures/bd-385/negatives/manifests/order_key_collision.json",
+      "expected_diagnostic": "ORDER_KEY_COLLISION",
+      "expected_destination": "data/fixtures/bd-385/docs/sec_06_flags.md",
+      "expected_section": "§6.5",
+      "expected_registry": "flags",
+      "expected_filter": "all",
+      "expected_row_id": "tariff_effectiveness_claim",
+      "fault_class": "bd385.order_key.collision",
+      "fault_control": "plan_render.sort_rows_by_order_key.collision"
+    }
+  ]
+}
