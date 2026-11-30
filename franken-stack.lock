@@ -1,0 +1,5 @@
+# franken-stack.lock (FMT-LOCK-1, §40.2)
+# Schema-1 workspace skeleton lock created by BD-001 with no foundation rows.
+# Foundation rows (FD-RUST-00, FD-AS-00, FD-FSQL-00, ...) are authored by BD-005 and later beads.
+
+schema = 1

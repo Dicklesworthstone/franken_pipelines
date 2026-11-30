@@ -1,0 +1,9 @@
+[package]
+name = "xtask"
+version = "0.0.1"
+edition = "2024"
+publish = false
+license-file = "../LICENSE"
+
+# xtask is std-only so pre-product scaffold and roster checks run with zero external dependencies.
+[dependencies]
