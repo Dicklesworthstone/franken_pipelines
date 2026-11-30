@@ -463,3 +463,48 @@ impl Wide {
         (quotient, remainder)
     }
 }
+
+/// Round an entire physical conversion once after cancelling every numerator
+/// against every denominator, including source and target decimal scales.
+/// The normalized aggregate numerator and denominator must fit 256 bits.
+pub(crate) fn round_factor_product(
+    amount: i128,
+    amount_scale: u8,
+    factors: &[Rational],
+    target_scale: u8,
+    mode: RoundingMode,
+) -> Result<ProductRounding, UnitError> {
+    decimal_factor(amount_scale)?;
+    decimal_factor(target_scale)?;
+    let mut numerators = Vec::with_capacity(factors.len() + 2);
+    let mut denominators = Vec::with_capacity(factors.len() + 1);
+    numerators.push(amount.unsigned_abs());
+    let mut negative = amount < 0;
+    for factor in factors {
+        numerators.push(factor.numerator.unsigned_abs());
+        denominators.push(factor.denominator);
+        negative ^= factor.numerator < 0;
+    }
+    if target_scale >= amount_scale {
+        numerators.push(decimal_factor(target_scale - amount_scale)?);
+    } else {
+        denominators.push(decimal_factor(amount_scale - target_scale)?);
+    }
+    if numerators.contains(&0) {
+        return round_product_wide(Wide::from(0), Wide::from(1), negative, mode);
+    }
+    for numerator in &mut numerators {
+        for denominator in &mut denominators {
+            let common = gcd(*numerator, *denominator);
+            *numerator /= common;
+            *denominator /= common;
+        }
+    }
+    let numerator = numerators
+        .into_iter()
+        .try_fold(Wide::from(1), Wide::checked_mul_u128)?;
+    let denominator = denominators
+        .into_iter()
+        .try_fold(Wide::from(1), Wide::checked_mul_u128)?;
+    round_product_wide(numerator, denominator, negative, mode)
+}

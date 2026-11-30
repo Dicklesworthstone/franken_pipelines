@@ -21,7 +21,7 @@ pub struct ConversionReceipt {
     pub claims: Vec<ClaimId>,
     pub rounding_rule: RuleId,
     pub rounding_source: Source,
-    pub rounding: RoundedInteger,
+    pub rounding: ProductRounding,
     pub source_scale: u8,
     pub target_scale: u8,
     pub cap: EvidenceCap,
@@ -42,15 +42,22 @@ struct ConversionInputs {
     cap: EvidenceCap,
     aggregation: &'static str,
 }
-fn finish<K: Kind>(
-    amount: Rational,
-    source_scale: u8,
+fn finish<K: Kind, S: Kind>(
+    quantity: &ExactQty<S>,
     target: BasisRow,
     target_scale: u8,
     rule: &RoundingRule,
     inputs: ConversionInputs,
 ) -> Result<Conversion<K>, UnitError> {
-    let rounding = amount.round_scaled(target_scale, rule.mode())?;
+    let factors: Vec<_> = inputs.factors.iter().map(|factor| factor.value).collect();
+    let rounding = crate::rational::round_factor_product(
+        quantity.mantissa(),
+        quantity.scale(),
+        &factors,
+        target_scale,
+        rule.mode(),
+    )?;
+    let source_scale = quantity.source_scale();
     Ok(Conversion {
         quantity: ExactQty::from_row(
             rounding.value,
@@ -78,11 +85,6 @@ fn factor(name: &'static str, value: Rational, source: &Source) -> Factor {
         value,
         source: source.clone(),
     }
-}
-fn product(initial: Rational, factors: &[Factor]) -> Result<Rational, UnitError> {
-    factors
-        .iter()
-        .try_fold(initial, |value, factor| value.checked_mul(factor.value))
 }
 
 /// Change only a registered unit/Btu definition. Gas rebasing and GSV/NSV
@@ -117,8 +119,7 @@ pub fn convert_basis<K: Kind>(
         ),
     ];
     finish(
-        product(quantity.as_rational()?, &factors)?,
-        quantity.source_scale(),
+        quantity,
         target.clone(),
         target_scale,
         registry.rounding(rounding)?,
@@ -235,8 +236,7 @@ pub fn rebase_gas(
         to_row.source(),
     ));
     finish(
-        product(quantity.as_rational()?, &factors)?,
-        quantity.source_scale(),
+        quantity,
         to_row.clone(),
         target_scale,
         registry.rounding(rounding)?,
@@ -305,8 +305,7 @@ pub fn energy_from_volume(
         &heating.source,
     )];
     finish(
-        product(volume.as_rational()?, &factors)?,
-        volume.source_scale(),
+        volume,
         target.clone(),
         target_scale,
         registry.rounding(rounding)?,
@@ -372,8 +371,7 @@ pub fn net_liquid_volume(
         ),
     ];
     finish(
-        product(gross.as_rational()?, &factors)?,
-        gross.source_scale(),
+        gross,
         target.clone(),
         target_scale,
         registry.rounding(rounding)?,

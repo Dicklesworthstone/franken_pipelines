@@ -37,7 +37,12 @@ Exact for rational arithmetic, filed decimals and conversion receipts. Rational
 numerators are i128 and denominators u128. Private 256-bit workspaces avoid false
 overflow before cancellation, scaling or product rounding. Product witness limbs
 are little-endian base 2^64. Remainders describe truncation before rounding, with
-sign carried separately. HalfUp ties toward positive infinity; HalfDown toward
+sign carried separately. Physical conversions cancel the amount, decimal scales
+and all factors globally before multiplying, then round only the complete result.
+Their normalized aggregate numerator and denominator must each fit 256 bits;
+exceeding that explicit workspace bound is a typed overflow even if a larger
+arbitrary-precision representation could ultimately produce a fitting result.
+Conversion receipts retain the complete ProductRounding witness. HalfUp ties toward positive infinity; HalfDown toward
 negative infinity; HalfAwayFromZero and HalfTowardZero are separate laws.
 
 ## Evidence class of outputs
