@@ -3,13 +3,10 @@ use fpline_units::Digest;
 use fpline_units::Rational;
 use std::cmp::Ordering;
 
-/// Comparison without cross multiplication, retaining the full rational range.
-pub(crate) fn compare(a: Rational, b: Rational) -> Ordering {
-    let sign = a.numerator().signum().cmp(&b.numerator().signum());
-    if !sign.is_eq() { return sign; }
-    let (mut an, mut ad) = (a.numerator().unsigned_abs(), a.denominator());
-    let (mut bn, mut bd) = (b.numerator().unsigned_abs(), b.denominator());
-    let mut reverse = a.numerator() < 0;
+/// Compare nonnegative fractions without cross multiplication. Numerators may
+/// occupy the full u128 range while an intermediate score is being selected.
+fn unsigned_fraction_cmp(mut an: u128, mut ad: u128, mut bn: u128, mut bd: u128) -> Ordering {
+    let mut reverse = false;
     loop {
         let order = (an / ad).cmp(&(bn / bd));
         if !order.is_eq() { return if reverse { order.reverse() } else { order }; }
@@ -18,10 +15,31 @@ pub(crate) fn compare(a: Rational, b: Rational) -> Ordering {
             let order = ar.cmp(&br);
             return if reverse { order.reverse() } else { order };
         }
-        (an, ad) = (ad, ar);
-        (bn, bd) = (bd, br);
+        (an, ad, bn, bd) = (ad, ar, bd, br);
         reverse = !reverse;
     }
+}
+
+/// Comparison without cross multiplication, retaining the full rational range.
+pub(crate) fn compare(a: Rational, b: Rational) -> Ordering {
+    let sign = a.numerator().signum().cmp(&b.numerator().signum());
+    if !sign.is_eq() { return sign; }
+    let order = unsigned_fraction_cmp(a.numerator().unsigned_abs(), a.denominator(),
+        b.numerator().unsigned_abs(), b.denominator());
+    if a.numerator() < 0 { order.reverse() } else { order }
+}
+
+fn unsigned_rational(mut numerator: u128, mut denominator: u128) -> Result<Rational, ClaimError> {
+    // Reduce before converting the numerator: an unreduced numerator can
+    // exceed i128 even when the selected final rational is representable.
+    let (mut a, mut b) = (numerator, denominator);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    numerator /= a;
+    denominator /= a;
+    let numerator = i128::try_from(numerator).map_err(|_| ClaimError::Arithmetic)?;
+    Ok(Rational::new(numerator, denominator)?)
 }
 
 fn probability(field: &str, value: Rational) -> Result<(), ClaimError> {
@@ -62,13 +80,38 @@ impl CalibrationRecord {
     pub const fn observations(&self) -> u64 { self.observations }
     pub const fn cov80(&self) -> Rational { self.cov80 }
     pub const fn ks_pit(&self) -> Rational { self.ks_pit }
+    /// NL-8, evaluated without constructing cov80 - 4/5: that intermediate
+    /// can overflow its denominator even when the final score is representable.
     pub fn score(&self) -> Result<Rational, ClaimError> {
-        let delta = self.cov80.checked_sub(Rational::new(4, 5)?)?;
-        let delta = if delta.numerator() < 0 { delta.checked_neg()? } else { delta };
-        if compare(delta, Rational::new(1, 5)?).is_ge() { return Ok(Rational::ZERO); }
-        let coverage_penalty = delta.checked_mul(Rational::from_integer(5))?;
-        let penalty = if compare(coverage_penalty, self.ks_pit).is_lt() { self.ks_pit } else { coverage_penalty };
-        Ok(Rational::ONE.checked_sub(penalty)?)
+        if self.ks_pit == Rational::ONE || compare(self.cov80, Rational::new(3, 5)?).is_le() {
+            return Ok(Rational::ZERO);
+        }
+        let n = self.cov80.numerator().unsigned_abs();
+        let d = self.cov80.denominator();
+        let complement = d.checked_sub(n).ok_or(ClaimError::Arithmetic)?;
+
+        // max(0, 1 - 5*abs(cov80 - 4/5)) is 5*c-3 below 4/5 and
+        // 5*(1-c) above it. These forms keep all intermediate numerators
+        // within u128: c>3/5 implies 3*(d-n)<2*n, and c>=4/5
+        // implies 5*(d-n)<=d.
+        let coverage_score = if compare(self.cov80, Rational::new(4, 5)?).is_ge() {
+            complement.checked_mul(5).ok_or(ClaimError::Arithmetic)?
+        } else {
+            n.checked_mul(2)
+                .and_then(|twice| complement.checked_mul(3).and_then(|loss| twice.checked_sub(loss)))
+                .ok_or(ClaimError::Arithmetic)?
+        };
+        let ks_denominator = self.ks_pit.denominator();
+        let ks_score = ks_denominator.checked_sub(self.ks_pit.numerator().unsigned_abs())
+            .ok_or(ClaimError::Arithmetic)?;
+
+        // Select min(coverage_score, 1-KS) before constructing a Rational.
+        // An unselected candidate may have a reduced numerator above i128.
+        if unsigned_fraction_cmp(coverage_score, d, ks_score, ks_denominator).is_le() {
+            unsigned_rational(coverage_score, d)
+        } else {
+            unsigned_rational(ks_score, ks_denominator)
+        }
     }
 }
 
@@ -162,7 +205,9 @@ impl CalibrationTransport {
     pub fn output_scope(&self) -> &ScopeId { &self.output_scope }
     pub fn output_support(&self) -> &Support { &self.output_support }
     pub const fn observations(&self) -> u64 { self.original.observations }
-    /// Valid only for dimensional proper scores under this positive affine map.
+    /// Only first-degree location-scale equivariant scores, such as CRPS and
+    /// interval score, scale by a. Dimensionless PIT/coverage stay unchanged;
+    /// squared-error scores require a squared factor and are outside this API.
     pub fn scale_dimensional_score(&self, source_score: Rational) -> Result<Rational, ClaimError> {
         if source_score.numerator() < 0 {
             return Err(ClaimError::invalid("score", "proper-score loss cannot be negative"));
@@ -192,3 +237,4 @@ pub fn transport(
         output_scope: conditions.output_scope, output_support: conditions.output_support,
     })
 }
+
