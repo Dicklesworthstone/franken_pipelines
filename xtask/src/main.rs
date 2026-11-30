@@ -4,8 +4,10 @@ use std::process::ExitCode;
 // Keep edits to this file to one-line module + COMMANDS registrations.
 mod capture;
 mod check_budgets;
+mod check_claims;
 mod check_cx;
 mod check_deps;
+mod check_flags;
 mod check_layers;
 mod check_lifts;
 mod check_names;
@@ -37,6 +39,8 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-cx", summary: "Enforce D-27 / L-2 Cx confinement across crates and runtime process graphs (BD-005)", run: check_cx::run },
     Command { name: "check-names", summary: "Verify GATE-NAME-01 subsystem/crate crosswalk, 21 synonyms, and D-32 rules (BD-006)", run: check_names::run },
     Command { name: "check-lifts", summary: "Verify registries/lifts.toml (schema 2) bidirectional headers and M0 zero-lift rule (BD-006)", run: check_lifts::run },
+    Command { name: "check-flags", summary: "Verify D-02 ten hard-false flags, retired aliases, SimAct boundary, and GATE-CORE-02/M0/static receipt (BD-007)", run: check_flags::run },
+    Command { name: "check-claims", summary: "Verify INV-CORE-13 / GATE-UNITS-01 zero bare f64/f32 at public K/E crate boundaries (BD-007)", run: check_claims::run },
 ];
 
 fn print_usage() {
