@@ -716,7 +716,7 @@ flags, including `tariff_effectiveness_claim` (ADR-LEAD-01).
 | GATE-FA-01 | INT-FA-PL-001 passes (§25.5.4) | — | M2 (integration test; no deliverable depends on it) |
 | GATE-FA-02 | Differential conformance, shadow against FA, on 50 sampled episodes per FA pin bump | — | M3 onward |
 | GATE-FA-03 | A 10-year certified RegCo episode stays inside the [HYP] 2,500-entry cap and 1 hour on a release build | FA-ACC-PL-18 measurement | M3 |
-| GATE-CLOSE-01 | B4 T-7: the period-close claim with vintages opens a case for a physical discrepancy; acceptance blocks only on a `ClosePolicy` component its cited rule marks required (§39.6) | — | M1 |
+| GATE-CLOSE-01 | B4 T-7: the period-close claim with vintages requires complete evidence, closed title and no failed `ClosePolicy` component that its cited rule marks required. A physical discrepancy opens a case. Physical and tracker discrepancies block only where the cited rule requires the component (§39.6) | — | M1 |
 
 ### 25.15 Milestones
 

@@ -574,7 +574,7 @@ arithmetic, single run]**.
 | D.5 `acq_` | Bid lower (1,000) | 13.4 | 5.64 | Diligence: 3.172 − 3.00 = +0.172 | Positive (narrow; sign not stable over its parameter interval, see below) | P(liability) ≥ 0.373 (now 0.15) |
 | D.6 `abn_` | Abandon in place | 9.6 | 4.80 | Removal-cost study: 2.88 − 1.50 = +1.38 | Positive | P(low cost) ≥ 0.818 (now 0.60) |
 | D.7 `igp_` | Floor plus digs on F1, F2 | per feature | 0.197 | ILI re-run: 0.197 − 0.900 | Negative | F3 digs above P(fast growth) = 0.400 |
-| D.8 `stp_` | Discount in band | 0.248 | 0.158 | — | NotApplicable | P(takes at max) ≥ 0.533 (now 0.35) |
+| D.8 `stp_` | Discount in band | 0.248 | 0.158 | — | NotApplicable | P(takes at max) > 8/15 (tie at 8/15 ≈ 0.5333, now 0.35) |
 
 The statuses follow §26.5 (C-18). `NumericalStatus` records the computation method and its error. These finite
 enumerations use `Exact` with numerical SE 0 and stated rounding. `VoiStatus` records the numerical sign under
@@ -768,7 +768,7 @@ max" is the null.
 | No offer | 0 | 0 | 0 | 0 |
 
 EVPI = 0.35·1.35 + 0.45·0.90 − 0.72 = 0.1575, a ceiling with no information option. **Flip.** Post at max wins when
-0.45·P(max) > 0.30·0.80, i.e. P(max) ≥ 0.533. **LegalityCheck.** Posting under 284.13(d), the discount within
+0.45·P(max) > 0.30·0.80 with total take held at 0.80. This gives the strict threshold P(max) > 8/15. Exactly 8/15 is a tie (about 0.5333 at display precision). **LegalityCheck.** Posting under 284.13(d), the discount within
 284.10(c)(5), and the same discount offered to similarly situated shippers (284.7(b)(1)). **CaptureAttribution.**
 Interruptible and short-term revenue crediting in the tariff decides the owner's share; the card assumes 100%.
 
@@ -2372,8 +2372,8 @@ minimum of the twelve quarters) and 88.81% on the transport-only diagnostic. Ann
 
 | Step | Value |
 |---|---:|
-| Border energy implied by 87.57% | 0.8757 × 175,085,891 = 153,322,715 Dth = 161,764,050 GJ |
-| Volume at 40.945 / 42.218 GJ/10³ m³ | 3,950,764 / 3,831,637 × 10³ m³ (1.517 / 1.471 Bcf/d over 92 days) |
+| Border energy implied by 87.57% | 0.8757 × 175,085,891 = 153,322,714.7487 Dth. Applying the exact 1.05505585262 GJ/Dth (KA-SUB-03) gives about 161,764,028 GJ at whole-GJ display precision. |
+| Volume at 40.945 / 42.218 GJ/10³ m³ | 3,950,764 / 3,831,636 × 10³ m³ (1.517 / 1.471 Bcf/d over 92 days), rounded from the unrounded energy |
 | Margin above 80% at the minimum quarter | 7.57 pp |
 | Energy overstatement that would erase it | 1 − 0.80/0.8757 = 8.64% |
 | Coverage change across the full observed heat range (3.11%) | 3.11% × 87.57% = 2.72 pp < 7.57 pp |

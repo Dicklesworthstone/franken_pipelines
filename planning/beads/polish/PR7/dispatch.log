@@ -1,0 +1,37 @@
+2026-11-29 19:05:48 dispatch start PR7 --round=7
+2026-11-29 19:06:21 pane 0 B02 prompt retried
+2026-11-29 19:06:36 pane 0 cod B02 dispatched
+2026-11-29 19:07:09 pane 1 B03 prompt retried
+2026-11-29 19:07:24 pane 1 cod B03 dispatched
+2026-11-29 19:07:56 pane 2 B05 prompt retried
+2026-11-29 19:08:11 pane 2 cod B05 dispatched
+2026-11-29 19:08:28 pane 3 agy B01 dispatched
+2026-11-29 19:16:28 pane 1 cod B03 DONE :: DONE BEADS-POLISH-PR7-B03 7 0 0 material | Added both M0 Ratebase stage records and bound BD-059’s coverage evidence to BD-087’s slot record. | Added regression cases for crosswalk calibration, tariff source substitution, and Epping’s corrected base period. FERC erratum | (https://www.ferc.gov/sites/default/files/2025-06/Index%202025%20errata.PDF) | All 30 beads passed the checker. The dependency graph had zero cycles, and all eight acceptance closures passed their firewall checks.
+2026-11-29 19:18:01 pane 1 B06 prompt retried
+2026-11-29 19:18:16 pane 1 cod B06 dispatched
+2026-11-29 19:18:16 pane 2 cod B05 DONE :: DONE BEADS-POLISH-PR7-B05 30 0 0 material | Corrected the tagged test-log seed, the hazard verb’s 221 fixture, and the separate sealed-data 601 test. | All 40 beads passed the checker. All 30 saved bodies match the live tracker, and the delivery firewalls passed. | Arithmetic findings and remaining plan defects are in B05-notes.md (planning/beads/polish/PR7/B05-notes.md). | I ran one read-only git status before reading the brief’s prohibition. It made no changes.
+2026-11-29 19:19:16 pane 0 cod B02 DONE :: DONE BEADS-POLISH-PR7-B02 17 0 1 material | Added non-slot forecast-key fixtures, updated the CLI and transport stage keys, and wired the authored OPEN digest to BD-421. | All 35 beads passed the checker. The graph has zero cycles and no delivery firewall violations. | One read-only git status ran before the brief returned. Findings are in the B02 notes (planning/beads/polish/PR7/B02-notes.md). | Worked for 11m 44s • 7:17 PM
+2026-11-29 19:19:48 pane 2 B08 prompt retried
+2026-11-29 19:20:03 pane 2 B08 prompt retried
+2026-11-29 19:20:19 pane 2 B08 prompt retried
+2026-11-29 19:20:36 pane 2 B08 prompt retried
+2026-11-29 19:20:36 pane 2 cod B08 dispatched
+2026-11-29 19:22:09 pane 0 B09 prompt retried
+2026-11-29 19:22:25 pane 0 B09 prompt retried
+2026-11-29 19:22:40 pane 0 cod B09 dispatched
+2026-11-29 19:29:41 pane 1 cod B06 DONE :: DONE BEADS-POLISH-PR7-B06 36 0 0 material | Aligned JSONL logging with BD-042 and corrected the Firm refusal tests and CER disclosure cutoff. | Kept the CELL-DEC filing and receipt with BD-145. Writer ownership stays assigned to M1 decomposition. | All 36 beads passed the checker. The graph had zero cycles. B06 notes (planning/beads/polish/PR7/B06-notes.md) | One read-only git status ran before I saw the brief’s prohibition.
+2026-11-29 19:31:14 pane 1 B10 prompt retried
+2026-11-29 19:31:29 pane 1 cod B10 dispatched
+2026-11-29 19:31:29 pane 2 cod B08 DONE :: DONE BEADS-POLISH-PR7-B08 8 0 0 material | Bound the M2 public commitment audit to its exact candidate cut and corrected forecast keys, score-error checks, and terminal-value fixtures. | All 49 beads passed the checker. All seven delivery closures passed the firewall audit. | Plan defects are recorded in the batch notes (planning/beads/polish/PR7/B08-notes.md). | One read-only git status ran before I read the brief’s prohibition.
+2026-11-29 19:33:29 pane 0 cod B09 DONE :: DONE BEADS-POLISH-PR7-B09 32 0 0 material | Aligned all 32 test-log contracts and corrected M5 acceptance, response evidence, campaign close, and token-budget rules. | Verified 32/32 beads, all seven delivery firewalls, and zero active cycles. Batch notes (planning/beads/polish/PR7/B09-notes.md) | One read-only git status ran before I read the brief’s prohibition. | Worked for 11m 3s • 7:33 PM
+2026-11-29 19:33:49 dispatch start PR7 --round=7 --working=0:B09 --working=1:B10 --retire=3 --skip=B02,B03,B05,B06,B08
+2026-11-29 19:33:49 pane 0 cod B09 DONE :: DONE BEADS-POLISH-PR7-B09 32 0 0 material | Aligned all 32 test-log contracts and corrected M5 acceptance, response evidence, campaign close, and token-budget rules. | Verified 32/32 beads, all seven delivery firewalls, and zero active cycles. Batch notes (planning/beads/polish/PR7/B09-notes.md) | One read-only git status ran before I read the brief’s prohibition. | Worked for 11m 3s • 7:33 PM
+2026-11-29 19:33:49 agy retired; moving ['B01', 'B04', 'B07'] to the Codex queue
+2026-11-29 19:36:36 pane 0 cod B01 dispatched
+2026-11-29 19:38:22 pane 2 cod B04 dispatched
+2026-11-29 19:44:23 pane 1 cod B10 DONE :: DONE BEADS-POLISH-PR7-B10 32 0 0 material | Corrected FMT-TESTLOG-1 logging, completed the TimeBasis fixtures, and enforced the synthetic response qualification boundary. | All 32 beads passed the checker and matched the live tracker. All delivery firewalls passed. | The corrected P-03 transcript awaits independent review before replay references change. B10 notes (planning/beads/polish/PR7/B10-notes.md) | I ran one read-only git status before reading the brief’s prohibition.
+2026-11-29 19:46:09 pane 1 cod B07 dispatched
+2026-11-29 19:57:10 pane 1 cod B07 DONE :: DONE BEADS-POLISH-PR7-B07 12 0 1 material | Bound M1 delivery to BD-183’s exact transport receipt with KA-SUB-18 and restored the period-close prerequisites. | Added BD-183 → BD-105 for the shared
+2026-11-29 20:29:11 pane 2 cod B04 DONE :: DONE BEADS-POLISH-PR7-B04 15 0 0 material | Completed the authored OPEN replay handoff, bound the Round 10 evidence stages, and added the unslotted T-1 fixture. | Corrected Epping’s notice binding and restored the crosswalk calibration check. The P-03 capture awaits independent review. | All 39 beads passed the checker. All 15 saved bodies matched the live tracker, and the delivery and release firewalls passed. B04 notes (planning/beads/ | polish/PR7/B04-notes.md) | One read-only git status ran during intake before I read the brief’s prohibition.
+2026-11-29 20:31:12 pane 0 cod B01 DONE :: DONE BEADS-POLISH-PR7-B01 34 0 0 material | • Corrected the test-log wire format in 33 beads and recorded all eight ratified gate stages. | • Aligned the authored OPEN replay handoff and corrected TimeBasis and refusal fixtures. | • All 35 beads passed the checker. The graph has zero cycles and all eight delivery and Ratebase firewalls passed. B01 notes (planning/beads/polish/PR7/B01- | notes.md)
+2026-11-29 20:31:12 dispatch end PR7: 5 done ['B01', 'B04', 'B07', 'B09', 'B10']; not done []; pane states [(0, 'idle'), (1, 'idle'), (2, 'idle'), (3, 'dead')]

@@ -1,0 +1,22 @@
+You are the lead integrator for bead polishing round PR7 of the franken_pipelines project, at /Users/jemanuel/projects/franken_pipelines. It is a git repository, but you must not run any git command, not even read-only ones such as git status: the lead commits.
+
+Implementation has started. An implementation swarm is writing code in xtask/, registries/, docs/, data/ and tests/, under the repository's AGENTS.md. You are a polishing worker, so you follow this brief, not AGENTS.md's implementation loop. Never edit, move or create anything in those code paths. Never change a bead's status or assignee; .beads/policy.yaml governs status and you must not touch it.
+
+First read /Users/jemanuel/projects/AGENTS.md (hard rules: never delete any file, no destructive commands, never run cargo, no git). Then read planning/beads/LEAD_INTEGRATION_BRIEF.md and follow it exactly with n=7, with these overrides:
+- The plan-defect register goes to planning/review/R11-from-beads.md. Number its items BDF11-01, BDF11-02 and so on. The layout of planning/review/R10-from-beads.md is the model: entries, then 'Open rulings' with options and a recommendation for each class-R item, then 'Lead requests'.
+- Write planning/beads/polish/PR7/LEAD.md and LEAD/, the register, and the class-M fixes in planning/draft/P*.md. Write nothing else. You may also edit bead bodies with br where a class-M fix changes text a bead quotes.
+- The starting snapshot is pre-pr7: python3 planning/tools/beads_diff.py diff pre-pr7 live.
+- The standing rulings in planning/review/R6_LEAD_DECISIONS.md to R10_LEAD_DECISIONS.md still apply:
+  - statistics frozen (D-21/D-24; GATE-GYM-STATREV-01 open);
+  - owner decisions owner-gated with defaults;
+  - M0-M2 changes additive only;
+  - the section 57.6 firewalls intact;
+  - existing refusal codes and verb words reused;
+  - the beads as the live task graph;
+  - chain length never a reason to decline a true dependency.
+  A new refusal code, OPEN, gate stage key, FMT id, prefix or verb is a class-R item: request it, do not allocate it.
+- The beads being implemented now are BD-001, BD-002, BD-004, BD-006 and BD-232. LEAD.md must have a section 'Changes to beads under implementation'. For each of these beads, list exactly which acceptance criteria or tests PR7 changed, quoting the new text, so the implementers can re-read them. If nothing changed for a bead, say so.
+- All ten PR7 batches were done by Codex. Verify each worker's plan defect against the plan text yourself; do not take it on trust.
+- Do the work inline; do not spawn subagents.
+
+When done, reply first with one line: DONE LEAD-PR7 <cross-batch fixes> <edges added> <edges removed> <M fixed> <R open> <N>, then at most 7 lines as the brief asks.

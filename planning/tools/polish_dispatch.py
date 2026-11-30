@@ -92,7 +92,7 @@ def start(p, fam, b):
         brief = f'pr{N}_{b}.txt'
         for _ in range(6):
             time.sleep(15)
-            lines = capture(p, 200).splitlines()
+            lines = [x for x in capture(p, 200).splitlines() if x.strip()]  # drop the pane's blank rows
             tail = '\n'.join(lines[-6:])
             if 'Working' in tail or 'esc to interrupt' in tail:
                 break

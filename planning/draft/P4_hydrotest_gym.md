@@ -1058,7 +1058,7 @@ and `fmine-gen/tests/gate_plumb_e5.rs` already scores CRPS and Winkler against a
 | Refusals are scored in pairs (§31.6) | Every submission type has a `Refused(cause)` variant (else `FPLINE-REF-619`). On a probe, a right-cause refusal is satisfied and a number is violated; on a twin, a refusal gets the reference forecast's score, so always-refuse earns skill 0. Refusal precision and recall are reported. |
 
 **AM-43 e12 transcript annotation, version 1 [FACT about the computation; L10-09].** The preserved
-[original e12 transcript](../review/R5-sims/P4/e12_crps_types.out), quoted in the AM-43 spine, prints 4.12663
+[original e12 transcript](planning/review/R5-sims/P4/e12_crps_types.out), quoted in the AM-43 spine, prints 4.12663
 for the central 90% Gaussian interval. That line is the seeded Monte Carlo mean over 400,000 draws
 (seed 20261128). The above closed form gives the analytic comparator, approximately 4.125 at display precision.
 

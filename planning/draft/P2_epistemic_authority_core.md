@@ -1177,8 +1177,8 @@ retention, all `TariffRecord` LegalFacts. The measured receipts Claim (vintage v
   The issued charge cites the operative rate, the MDQ and the simulated or ingested billing act.
 - Usage: 14,880,000 × 0.0100 = $148,800. Fuel in kind: 1.20% × 14,880,000 = 178,560 Dth.
 - In July 2027, inside the correction window, a meter verification finds the receipt meter reading 0.35% high.
-  Vintage v2 is 14,880,000 / 1.0035 = 14,828,102 Dth. A prior-period-adjustment allocation supersedes the March
-  allocation. Usage becomes $148,281.02, fuel in kind 177,937 Dth, and the 51,898 Dth difference flows through the
+  The correction gives 14,880,000 / 1.0035 ≈ 14,828,101.644245 Dth. Round to the nearest whole Dth for the posted
+  vintage v2 of 14,828,102 Dth before the charge comparison. A prior-period-adjustment allocation supersedes March’s. Usage becomes $148,281.02, fuel in kind 177,937 Dth, and the 51,898 Dth difference flows through the
   shipper's imbalance position. It is never plugged into LAUF (D-08).
 - If the operative usage rate carries a refund condition, every calculated and issued usage line above keeps that refund
   condition and links its exposure Claim (rule 1).
