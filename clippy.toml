@@ -1,0 +1,18 @@
+# BD-012 / §43.4. Only fpline-core::det may call the pinned libm boundary.
+disallowed-methods = [
+    { path = "f64::exp", reason = "use fpline_core::det::exp" },
+    { path = "f64::ln", reason = "use fpline_core::det::ln" },
+    { path = "f64::powf", reason = "use fpline_core::det::pow" },
+    { path = "f64::sin", reason = "use fpline_core::det::sin" },
+    { path = "f64::cos", reason = "use fpline_core::det::cos" },
+    { path = "f64::atan2", reason = "use fpline_core::det::atan2" },
+    { path = "f64::cbrt", reason = "use fpline_core::det::cbrt" },
+    { path = "f64::mul_add", reason = "fused operations are confined to det" },
+    { path = "libm::exp", reason = "libm is confined to fpline_core::det" },
+    { path = "libm::log", reason = "libm is confined to fpline_core::det" },
+    { path = "libm::pow", reason = "libm is confined to fpline_core::det" },
+    { path = "libm::sin", reason = "libm is confined to fpline_core::det" },
+    { path = "libm::cos", reason = "libm is confined to fpline_core::det" },
+    { path = "libm::atan2", reason = "libm is confined to fpline_core::det" },
+    { path = "libm::cbrt", reason = "libm is confined to fpline_core::det" },
+]

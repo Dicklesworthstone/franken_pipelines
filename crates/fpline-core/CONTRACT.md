@@ -1,0 +1,79 @@
+# Crate Contract: `fpline-core`
+
+- **Crate:** `fpline-core`
+- **Layer (§42.2):** `S0`
+- **Subsystem (§42.3):** `Trench, Plumb`
+- **kLOC TARGET (§42.3):** `8`
+- **First-ship milestone (§42.3):** `M0`
+- **Earliest consuming bead:** `BD-012` (`fpl-bd-012-odd`)
+
+## Purpose
+
+Supply shared identities, portable content hashes, deterministic arithmetic and determinism classes.
+No runtime, clock, filesystem, network or policy authority lives in this S0 crate.
+
+## Inputs
+
+Canonical identity strings or bytes; finite IEEE-754 values; ordered integer or floating-point sequences;
+arbitrary byte slices; explicit 256-bit keys and static versioned key-derivation contexts.
+FD-CORE-00 pins portable BLAKE3 and software-only libm.
+
+## Outputs
+
+Typed IDs, WorldId, Digest, EffectDigest, checked numerical results and canonical little-endian float bytes.
+Constructors validate syntax, not object existence or authority. Malformed input and failed arithmetic
+return typed errors.
+
+## Invariants
+
+IDs are never normalized, renumbered or case-folded. Tombstones preserve the original identity.
+WorldId has one parser/printer and prints one colon-free key segment.
+BLAKE3 modes stay distinct; streaming preserves the selected mode.
+Canonical floats reject NaN, negative zero and infinity, and preserve subnormals.
+Integer sums check every intermediate. Floating-point sums use a fixed balanced tree over canonical
+indices; duplicate indices refuse. Unsafe Rust, unstable language features and frankensim code are absent.
+
+## Refusals
+
+IdError, DigestError, NumericError and ClassificationError are S0 errors, not new product refusal codes.
+Calling services map them to their registered refusal. Invalid domains, overflow, nonfinite input,
+malformed UTF-8, noncanonical digest hex and malformed worlds never admit a value.
+
+## Determinism class
+
+Identity values and exact sums are Exact. Digests, canonical float bytes and det's contract are
+BitwisePortable. The portable implementation remains a candidate until independent GATE-DET-01 evidence
+qualifies both lanes. Fixed-order reduction is deterministic for its canonical input.
+ClassifiedOutput marks homogeneous output values; Classified<T, C> carries field-level classes.
+The sealed AuthorityClass trait excludes ThreadVariant. A class marker is not a gate certificate.
+
+## Evidence class of outputs
+
+These are neutral S0 primitives, not Claim or LegalFact objects. They assert no physical accuracy,
+operator authority, regulatory qualification or forecasting skill. Domain owners attach that evidence.
+
+## Validity domain
+
+Finite binary64 arithmetic without fast-math, x87 or flush-to-zero on the pinned toolchain.
+IDs are bounded ASCII with explicit prefixes. OPIDs are positive u32 values in canonical decimal;
+seal8 is lowercase hexadecimal. Underflow may produce a retained subnormal or positive zero.
+
+## Oracles
+
+The unchanged official BLAKE3 1.8.2 test_vectors.json under fixtures/blake3 supplies 35 independent
+cases for three modes; registries/fd-core-00.toml pins its SHA-256.
+Exact identities and ln(2^-1074) supply numerical edge answers.
+fixtures/worlds.tsv is the shared valid/malformed grammar corpus.
+Properties cover 4,098 hashing split boundaries, reductions with 1/2/8 workers, immutable tombstones
+and hidden/observable key separation at the actual 64-bit width over one million stream IDs.
+
+## Known gaps
+
+**Partial BD-012 delivery.** No GATE-DET-01 PASS or bead closure is claimed.
+The independently frozen 10,000-input KA-SUB-12 corpus, aarch64-darwin debug/release observations,
+paired-lane collection, FMT-TESTLOG-1 evidence script, negative Clippy fixtures, downstream
+unclassified-field scanner and upstream check-layers closure witness remain outstanding.
+The FD-CORE-00 package pins are recorded separately; per-profile admission of both packages
+through franken-stack.lock and check-stack-lock remains outstanding.
+The full runtime-prefix register belongs to BD-018; core includes the §0.3 selection and shared
+consumer primitives. Syntax never substitutes for a resolved registry entry.

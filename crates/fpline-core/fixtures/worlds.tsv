@@ -1,0 +1,28 @@
+# §6.3 shared grammar corpus; identifiers are synthetic opaque aliases.
+valid	sim.episode-1.0123abcd
+valid	sim.a_9.00000000
+valid	shp.public-1
+valid	sho.operator-1.12345
+valid	live.operator-1.12345
+valid	live.a.4294967295
+invalid	
+invalid	sim.episode-1.0123abc
+invalid	sim.episode-1.0123ABCD
+invalid	sim.episode-1.0123abcd.extra
+invalid	sim..0123abcd
+invalid	sim.a:b.0123abcd
+invalid	sim.a/b.0123abcd
+invalid	shp.
+invalid	shp.a.b
+invalid	sho.a
+invalid	sho.a.0123
+invalid	sho.a.0
+invalid	live.a.+123
+invalid	live.a.-123
+invalid	live.a.4294967296
+invalid	live.a.123.extra
+invalid	live.a.123:effect
+invalid	live.a.１２３
+invalid	live.a. 123
+invalid	live.a.123 
+invalid	LIVE.a.123
