@@ -1,0 +1,5 @@
+# Seeded negative fixture: class 4 (removed_scope) without a scope-change ADR (§42.4).
+[[variance]]
+crate = "fpline-units"
+class = 4
+evidence = "Removed imperial thermal unit conversion promised in CONTRACT.md."

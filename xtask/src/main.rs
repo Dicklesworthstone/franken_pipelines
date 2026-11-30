@@ -6,10 +6,12 @@ mod capture;
 mod check_budgets;
 mod check_cx;
 mod check_deps;
+mod check_layers;
 mod check_lifts;
 mod check_names;
 mod check_roster;
 mod check_scaffold;
+mod check_scope;
 mod check_stack_lock;
 mod hash;
 mod json;
@@ -28,6 +30,8 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-roster", summary: "Verify docs/delivery/roster.toml under OPEN-001 (b) / L2-02 (BD-001)", run: check_roster::run },
     Command { name: "check-contract", summary: "Validate ten-section CONTRACT.md files (§0.2, BD-002)", run: check_budgets::run_check_contract },
     Command { name: "check-budgets", summary: "Validate and reconcile registries/budgets.toml (§42.3/§42.4, BD-002)", run: check_budgets::run_check_budgets },
+    Command { name: "check-layers", summary: "Verify GATE-SCOPE-01 L-1/L-5/L-7 layers, §42.3 boundary edges, and GATE-CORE-14 closure exclusion (BD-003)", run: check_layers::run },
+    Command { name: "check-scope", summary: "Verify GATE-SCOPE-01 non-test Rust LOC thresholds (80%/100%/1.15x), §42.4 variances, and §45.7 closure inspection (BD-003)", run: check_scope::run },
     Command { name: "check-deps", summary: "Verify deny.toml, L-3/L-4 bans, BuildProfiles, and INT-AS-001 one-package-id (BD-004)", run: check_deps::run },
     Command { name: "check-stack-lock", summary: "Verify franken-stack.lock (FMT-LOCK-1), BuildProfiles schema, per-profile inventory, and OB-PIN staleness (BD-005)", run: check_stack_lock::run },
     Command { name: "check-cx", summary: "Enforce D-27 / L-2 Cx confinement across crates and runtime process graphs (BD-005)", run: check_cx::run },

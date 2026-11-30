@@ -1,0 +1,1133 @@
+# BLAKE3 digest pin manifest for BD-003 fixtures (§42.2-§42.4, §45.7, §51.3).
+schema = 1
+file_count = 226
+
+[[file]]
+path = "adrs/BUDGET-AMEND-001.md"
+blake3 = "blake3:e701332bbbea6ea3625b380b4371aa00aba1a481582c9cf4fc030c5d0388257d"
+bytes = 878
+
+[[file]]
+path = "budgets.toml"
+blake3 = "blake3:a99b7bd9b24a984358713a194bcc5d1e1a07de1f9305dcd83007b23ab499958d"
+bytes = 16921
+
+[[file]]
+path = "build_profiles.toml"
+blake3 = "blake3:3abb08347a2c0505117efbce834b47168f9dde14aecf0eada855f7caef5376d9"
+bytes = 1579
+
+[[file]]
+path = "build_profiles_m1_probe.toml"
+blake3 = "blake3:1495fd8cd57b80a102833108b71dbd74308b7426aa926633a69f39517fc3c422"
+bytes = 586
+
+[[file]]
+path = "expected_verdicts.toml"
+blake3 = "blake3:2b48cd21cb9ebcb487e269b8efd745903c030c38b598bc8657f472d454e370b5"
+bytes = 6471
+
+[[file]]
+path = "metadata/m0-kill-fsql.json"
+blake3 = "blake3:6b177c16b6aa57b45286bd7b76a91abd9f09fac0e04a2161c955186fb109d0e1"
+bytes = 24082
+
+[[file]]
+path = "metadata/m0.json"
+blake3 = "blake3:14b822df2bb6b1b4f422933de208408443efcb0370456e48fa349056af843c47"
+bytes = 25350
+
+[[file]]
+path = "seeded/authz_closure_deny.json"
+blake3 = "blake3:0be2030f6dea994e08b08fda01862bfbbf2d30db9e28bcf5a70a50bcd4177bd1"
+bytes = 26952
+
+[[file]]
+path = "seeded/authz_cycle.json"
+blake3 = "blake3:3ef1cdcb3ffea6d7e3af67139d7075a8fcb13895271434eae085ad2fedff75aa"
+bytes = 25741
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-authz/CONTRACT.md"
+blake3 = "blake3:f4dcc2a7d7cc5a5692e9c234a757eb9b1a21e7873dac3319e3fd4ee8ed744beb"
+bytes = 1304
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-authz/Cargo.toml"
+blake3 = "blake3:e5922e644b3d4ed03190c20b21c21fef0354005b3df00ac5facf0f7c352ae9ad"
+bytes = 83
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-authz/src/lib.rs"
+blake3 = "blake3:bb039765685981ec6227fddb90f4d0f27812cff8edd95682ffb66d8a49e19e75"
+bytes = 100
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-claim/CONTRACT.md"
+blake3 = "blake3:32721f4ee1ad5d4ee7d0f1039b5b186d9c9120fe9a1f49c0e880f16787744297"
+bytes = 1305
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-claim/Cargo.toml"
+blake3 = "blake3:cd2404f2f42e32267920193193cd879b9d95e7187b457cdac439f209aa1eba05"
+bytes = 83
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-claim/src/lib.rs"
+blake3 = "blake3:9cc1d3f5f04454deb58d77a50fe30e67200e103725ff5a7119eab2a01c78be25"
+bytes = 100
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-cli/CONTRACT.md"
+blake3 = "blake3:4b469d19bb785134807aeae5803ee9d866555fad4498468fd5c94596322ddf9a"
+bytes = 1300
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-cli/Cargo.toml"
+blake3 = "blake3:4b025108fd82f5ab41e783a23aabc1c26a0a208bd84aaaec06ffe3536c05b6e1"
+bytes = 81
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-cli/src/lib.rs"
+blake3 = "blake3:adeabce0e599629e04e6070547a1c4431b701a11b50640bd82014be48742afa9"
+bytes = 96
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-core/CONTRACT.md"
+blake3 = "blake3:df8ab8972a11c2b3351cc3a798533a2bd7aa58aecd2f88439fd57c38c374864b"
+bytes = 1309
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-core/Cargo.toml"
+blake3 = "blake3:2f36b836563888cd151011bb463542931313a5aec6fade15e8c1076f63fd69f5"
+bytes = 82
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-core/src/lib.rs"
+blake3 = "blake3:f979c8b82d963d95746a7993235c0c8208959a3f4346b820b94d3cad18af9574"
+bytes = 98
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-core/src/lifted_hash.rs"
+blake3 = "blake3:e4d08b795b11cd35ac4c0d957b9fe61645caea5b157c56871a33803edc2773b4"
+bytes = 236
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-envelope/CONTRACT.md"
+blake3 = "blake3:4b60de95627be362f40f858ee052d886c6491c369ad551a605dcef6a96beb876"
+bytes = 1321
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-envelope/Cargo.toml"
+blake3 = "blake3:d089231487bfd9ba5ec707683bf8c90aea7be015fde5f51e24d46bdf9dc0d2a4"
+bytes = 86
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-envelope/src/lib.rs"
+blake3 = "blake3:859ee52b5c9776f483e7383a38cca2a439d9277e88367ab239bc0f7b7c904b4c"
+bytes = 106
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-formats/CONTRACT.md"
+blake3 = "blake3:00ab45bb4484040f829a27b3cc44cc28486e66fc6550e8c5863b05740deb6ac2"
+bytes = 1315
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-formats/Cargo.toml"
+blake3 = "blake3:e42239ceb3a22ea979f2b383d8a907801aef262c18b499da7d9ea33fc94a535c"
+bytes = 85
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-formats/src/lib.rs"
+blake3 = "blake3:ebf4e6e6074220c0811722eff2f1100933bf8a2ce4737ba9a81731ce1149d2df"
+bytes = 104
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-money/CONTRACT.md"
+blake3 = "blake3:f94ee22697ee54e7c8e1cee0be58e4a02ab5681dd123c138194285e5b320fad0"
+bytes = 1312
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-money/Cargo.toml"
+blake3 = "blake3:cd873a93ad99c5d47a1a38a7054ae9cde8c030d22380ddb5feaf58db35c25255"
+bytes = 83
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-money/src/lib.rs"
+blake3 = "blake3:ceb75b071678b214208bdcbc894a600177f8d645d5ed460ba33b9114e955ee66"
+bytes = 100
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-projection/CONTRACT.md"
+blake3 = "blake3:7d2571d5404b4797dd1da46c4f7bfc33b83da53f51dc79a3cb6d048e48ea2387"
+bytes = 1326
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-projection/Cargo.toml"
+blake3 = "blake3:0dff38ddd9c743e42dec62b08e620d0fe9df598a7ad66f80cd464ae1d8aa25f0"
+bytes = 88
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-projection/src/lib.rs"
+blake3 = "blake3:1d7d76bb232a71a929fba166125573d76d59d2dc5e0d36b53d0dbdc5aac3970e"
+bytes = 110
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-registry/CONTRACT.md"
+blake3 = "blake3:55c0eee2dabe01e0fb1e48a78824c7d43977d933c070992d57200e04b4d03f26"
+bytes = 1329
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-registry/Cargo.toml"
+blake3 = "blake3:ef9ca5d18f65f0ae86fcc35e693bcae6d160bd809490ae7e382bc20980cbed1f"
+bytes = 86
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-registry/src/lib.rs"
+blake3 = "blake3:4376053de3bd8d9a980dbe6225f873cf0de222270ba4e8a574f83b25c2e93d93"
+bytes = 106
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-runtime/CONTRACT.md"
+blake3 = "blake3:78a2f0e121c80154a809d083a30bac8ca4307c3eb30f25e1e8d477b7d47341f0"
+bytes = 1313
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-runtime/Cargo.toml"
+blake3 = "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279"
+bytes = 85
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-runtime/src/lib.rs"
+blake3 = "blake3:1e405c9d5d15d8a1845240f229e1e85dac112c640508fcf915baa16770949f17"
+bytes = 104
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-service/CONTRACT.md"
+blake3 = "blake3:a4d0ee6187fb9683415c1f1aab743f22c28167612c792622cac7a114d1e2c1cc"
+bytes = 1325
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-service/Cargo.toml"
+blake3 = "blake3:bd71c1a4e89ee83d7fe2ebdf10fc1787a00f926322f44d7f3b4d5f90a73fb21b"
+bytes = 85
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-service/src/lib.rs"
+blake3 = "blake3:48e3a1d0a78ae71e8af08181653e8a7fbb12d69a70f8e0bcffc641cc5aa62699"
+bytes = 104
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-time/CONTRACT.md"
+blake3 = "blake3:fdd2feb7e84944898e48ddc0c5aadf608c02ffa79a39c99b99367e1055af92a7"
+bytes = 1305
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-time/Cargo.toml"
+blake3 = "blake3:965c7448e37a21722f63594c668bc4edcac499facc5a3cf37fc1a07d9cbccabd"
+bytes = 82
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-time/src/lib.rs"
+blake3 = "blake3:4bb056634976ebaede19c58fb2cf2b833c23780c1c39615735d1d466c6ea302a"
+bytes = 98
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-units/CONTRACT.md"
+blake3 = "blake3:f153c60574318a59ab48848469a1b43c82f2f204543d09a40b5636bd1399b648"
+bytes = 1305
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-units/Cargo.toml"
+blake3 = "blake3:3d88eae1d4d4680ef4f5cfb8edfa5f9e1f04fe4aa1b30a43760110a28aa78f9b"
+bytes = 83
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-units/src/lib.rs"
+blake3 = "blake3:4d41c45f6efdafc5b6836b54950fc6d1705adbdf28f4a9b8807631ff9024bc9e"
+bytes = 100
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-verbs/CONTRACT.md"
+blake3 = "blake3:d6bc698191d35957d164796e068465a775d8a63326002ff90325079290f313d6"
+bytes = 1308
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-verbs/Cargo.toml"
+blake3 = "blake3:41cd65f1f5f4647a4800a35057f3f4f2950915adeb242fd23cf91c253df0401e"
+bytes = 83
+
+[[file]]
+path = "seeded/copied_frankensim/crates/fpline-verbs/src/lib.rs"
+blake3 = "blake3:28b6f27a9c0aa41ba08999565fa2919efb5bc41864d42e914e9de77cabd14a4f"
+bytes = 100
+
+[[file]]
+path = "seeded/cross_pkg_feature.json"
+blake3 = "blake3:eee58eb796f0ca21c6bd8cf51d22c8c7cc954f91fb12bb3c25c7eb3698adb91c"
+bytes = 25367
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-authz/CONTRACT.md"
+blake3 = "blake3:f4dcc2a7d7cc5a5692e9c234a757eb9b1a21e7873dac3319e3fd4ee8ed744beb"
+bytes = 1304
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-authz/Cargo.toml"
+blake3 = "blake3:e5922e644b3d4ed03190c20b21c21fef0354005b3df00ac5facf0f7c352ae9ad"
+bytes = 83
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-authz/src/lib.rs"
+blake3 = "blake3:bb039765685981ec6227fddb90f4d0f27812cff8edd95682ffb66d8a49e19e75"
+bytes = 100
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-claim/CONTRACT.md"
+blake3 = "blake3:32721f4ee1ad5d4ee7d0f1039b5b186d9c9120fe9a1f49c0e880f16787744297"
+bytes = 1305
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-claim/Cargo.toml"
+blake3 = "blake3:cd2404f2f42e32267920193193cd879b9d95e7187b457cdac439f209aa1eba05"
+bytes = 83
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-claim/src/lib.rs"
+blake3 = "blake3:9cc1d3f5f04454deb58d77a50fe30e67200e103725ff5a7119eab2a01c78be25"
+bytes = 100
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-cli/CONTRACT.md"
+blake3 = "blake3:4b469d19bb785134807aeae5803ee9d866555fad4498468fd5c94596322ddf9a"
+bytes = 1300
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-cli/Cargo.toml"
+blake3 = "blake3:4b025108fd82f5ab41e783a23aabc1c26a0a208bd84aaaec06ffe3536c05b6e1"
+bytes = 81
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-cli/src/lib.rs"
+blake3 = "blake3:adeabce0e599629e04e6070547a1c4431b701a11b50640bd82014be48742afa9"
+bytes = 96
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-core/CONTRACT.md"
+blake3 = "blake3:df8ab8972a11c2b3351cc3a798533a2bd7aa58aecd2f88439fd57c38c374864b"
+bytes = 1309
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-core/Cargo.toml"
+blake3 = "blake3:2f36b836563888cd151011bb463542931313a5aec6fade15e8c1076f63fd69f5"
+bytes = 82
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-core/src/lib.rs"
+blake3 = "blake3:f979c8b82d963d95746a7993235c0c8208959a3f4346b820b94d3cad18af9574"
+bytes = 98
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-envelope/CONTRACT.md"
+blake3 = "blake3:4b60de95627be362f40f858ee052d886c6491c369ad551a605dcef6a96beb876"
+bytes = 1321
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-envelope/Cargo.toml"
+blake3 = "blake3:d089231487bfd9ba5ec707683bf8c90aea7be015fde5f51e24d46bdf9dc0d2a4"
+bytes = 86
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-envelope/src/lib.rs"
+blake3 = "blake3:2716a7e32d4d09afda3cd358a450517855f2e29130301aac7ed62957137922a6"
+bytes = 126543
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-formats/CONTRACT.md"
+blake3 = "blake3:00ab45bb4484040f829a27b3cc44cc28486e66fc6550e8c5863b05740deb6ac2"
+bytes = 1315
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-formats/Cargo.toml"
+blake3 = "blake3:e42239ceb3a22ea979f2b383d8a907801aef262c18b499da7d9ea33fc94a535c"
+bytes = 85
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-formats/src/lib.rs"
+blake3 = "blake3:ebf4e6e6074220c0811722eff2f1100933bf8a2ce4737ba9a81731ce1149d2df"
+bytes = 104
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-money/CONTRACT.md"
+blake3 = "blake3:f94ee22697ee54e7c8e1cee0be58e4a02ab5681dd123c138194285e5b320fad0"
+bytes = 1312
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-money/Cargo.toml"
+blake3 = "blake3:cd873a93ad99c5d47a1a38a7054ae9cde8c030d22380ddb5feaf58db35c25255"
+bytes = 83
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-money/src/lib.rs"
+blake3 = "blake3:ceb75b071678b214208bdcbc894a600177f8d645d5ed460ba33b9114e955ee66"
+bytes = 100
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-projection/CONTRACT.md"
+blake3 = "blake3:7d2571d5404b4797dd1da46c4f7bfc33b83da53f51dc79a3cb6d048e48ea2387"
+bytes = 1326
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-projection/Cargo.toml"
+blake3 = "blake3:0dff38ddd9c743e42dec62b08e620d0fe9df598a7ad66f80cd464ae1d8aa25f0"
+bytes = 88
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-projection/src/lib.rs"
+blake3 = "blake3:1d7d76bb232a71a929fba166125573d76d59d2dc5e0d36b53d0dbdc5aac3970e"
+bytes = 110
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-registry/CONTRACT.md"
+blake3 = "blake3:55c0eee2dabe01e0fb1e48a78824c7d43977d933c070992d57200e04b4d03f26"
+bytes = 1329
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-registry/Cargo.toml"
+blake3 = "blake3:ef9ca5d18f65f0ae86fcc35e693bcae6d160bd809490ae7e382bc20980cbed1f"
+bytes = 86
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-registry/src/lib.rs"
+blake3 = "blake3:4376053de3bd8d9a980dbe6225f873cf0de222270ba4e8a574f83b25c2e93d93"
+bytes = 106
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-runtime/CONTRACT.md"
+blake3 = "blake3:78a2f0e121c80154a809d083a30bac8ca4307c3eb30f25e1e8d477b7d47341f0"
+bytes = 1313
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-runtime/Cargo.toml"
+blake3 = "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279"
+bytes = 85
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-runtime/src/lib.rs"
+blake3 = "blake3:1e405c9d5d15d8a1845240f229e1e85dac112c640508fcf915baa16770949f17"
+bytes = 104
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-service/CONTRACT.md"
+blake3 = "blake3:a4d0ee6187fb9683415c1f1aab743f22c28167612c792622cac7a114d1e2c1cc"
+bytes = 1325
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-service/Cargo.toml"
+blake3 = "blake3:bd71c1a4e89ee83d7fe2ebdf10fc1787a00f926322f44d7f3b4d5f90a73fb21b"
+bytes = 85
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-service/src/lib.rs"
+blake3 = "blake3:48e3a1d0a78ae71e8af08181653e8a7fbb12d69a70f8e0bcffc641cc5aa62699"
+bytes = 104
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-time/CONTRACT.md"
+blake3 = "blake3:fdd2feb7e84944898e48ddc0c5aadf608c02ffa79a39c99b99367e1055af92a7"
+bytes = 1305
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-time/Cargo.toml"
+blake3 = "blake3:965c7448e37a21722f63594c668bc4edcac499facc5a3cf37fc1a07d9cbccabd"
+bytes = 82
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-time/src/lib.rs"
+blake3 = "blake3:4bb056634976ebaede19c58fb2cf2b833c23780c1c39615735d1d466c6ea302a"
+bytes = 98
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-units/CONTRACT.md"
+blake3 = "blake3:f153c60574318a59ab48848469a1b43c82f2f204543d09a40b5636bd1399b648"
+bytes = 1305
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-units/Cargo.toml"
+blake3 = "blake3:3d88eae1d4d4680ef4f5cfb8edfa5f9e1f04fe4aa1b30a43760110a28aa78f9b"
+bytes = 83
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-units/src/lib.rs"
+blake3 = "blake3:4d41c45f6efdafc5b6836b54950fc6d1705adbdf28f4a9b8807631ff9024bc9e"
+bytes = 100
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-verbs/CONTRACT.md"
+blake3 = "blake3:d6bc698191d35957d164796e068465a775d8a63326002ff90325079290f313d6"
+bytes = 1308
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-verbs/Cargo.toml"
+blake3 = "blake3:41cd65f1f5f4647a4800a35057f3f4f2950915adeb242fd23cf91c253df0401e"
+bytes = 83
+
+[[file]]
+path = "seeded/exact_115x/crates/fpline-verbs/src/lib.rs"
+blake3 = "blake3:28b6f27a9c0aa41ba08999565fa2919efb5bc41864d42e914e9de77cabd14a4f"
+bytes = 100
+
+[[file]]
+path = "seeded/forbidden_named_edge.json"
+blake3 = "blake3:96f9a643bf491ce93469b7cf0212c59dbe4df487b01d2a35ee1feb44415ea6a8"
+bytes = 25710
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-authz/CONTRACT.md"
+blake3 = "blake3:f4dcc2a7d7cc5a5692e9c234a757eb9b1a21e7873dac3319e3fd4ee8ed744beb"
+bytes = 1304
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-authz/Cargo.toml"
+blake3 = "blake3:e5922e644b3d4ed03190c20b21c21fef0354005b3df00ac5facf0f7c352ae9ad"
+bytes = 83
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-authz/src/lib.rs"
+blake3 = "blake3:bb039765685981ec6227fddb90f4d0f27812cff8edd95682ffb66d8a49e19e75"
+bytes = 100
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-claim/CONTRACT.md"
+blake3 = "blake3:32721f4ee1ad5d4ee7d0f1039b5b186d9c9120fe9a1f49c0e880f16787744297"
+bytes = 1305
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-claim/Cargo.toml"
+blake3 = "blake3:cd2404f2f42e32267920193193cd879b9d95e7187b457cdac439f209aa1eba05"
+bytes = 83
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-claim/src/lib.rs"
+blake3 = "blake3:9cc1d3f5f04454deb58d77a50fe30e67200e103725ff5a7119eab2a01c78be25"
+bytes = 100
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-cli/CONTRACT.md"
+blake3 = "blake3:4b469d19bb785134807aeae5803ee9d866555fad4498468fd5c94596322ddf9a"
+bytes = 1300
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-cli/Cargo.toml"
+blake3 = "blake3:4b025108fd82f5ab41e783a23aabc1c26a0a208bd84aaaec06ffe3536c05b6e1"
+bytes = 81
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-cli/src/lib.rs"
+blake3 = "blake3:adeabce0e599629e04e6070547a1c4431b701a11b50640bd82014be48742afa9"
+bytes = 96
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-core/CONTRACT.md"
+blake3 = "blake3:df8ab8972a11c2b3351cc3a798533a2bd7aa58aecd2f88439fd57c38c374864b"
+bytes = 1309
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-core/Cargo.toml"
+blake3 = "blake3:2f36b836563888cd151011bb463542931313a5aec6fade15e8c1076f63fd69f5"
+bytes = 82
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-core/src/lib.rs"
+blake3 = "blake3:f979c8b82d963d95746a7993235c0c8208959a3f4346b820b94d3cad18af9574"
+bytes = 98
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-envelope/CONTRACT.md"
+blake3 = "blake3:4b60de95627be362f40f858ee052d886c6491c369ad551a605dcef6a96beb876"
+bytes = 1321
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-envelope/Cargo.toml"
+blake3 = "blake3:d089231487bfd9ba5ec707683bf8c90aea7be015fde5f51e24d46bdf9dc0d2a4"
+bytes = 86
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-envelope/src/lib.rs"
+blake3 = "blake3:859ee52b5c9776f483e7383a38cca2a439d9277e88367ab239bc0f7b7c904b4c"
+bytes = 106
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-formats/CONTRACT.md"
+blake3 = "blake3:4848622786c2f10451601cf6f8e8ad091b8c10532a2f5f90f41d5f29b8030746"
+bytes = 1205
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-formats/Cargo.toml"
+blake3 = "blake3:e42239ceb3a22ea979f2b383d8a907801aef262c18b499da7d9ea33fc94a535c"
+bytes = 85
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-formats/src/lib.rs"
+blake3 = "blake3:ebf4e6e6074220c0811722eff2f1100933bf8a2ce4737ba9a81731ce1149d2df"
+bytes = 104
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-money/CONTRACT.md"
+blake3 = "blake3:f94ee22697ee54e7c8e1cee0be58e4a02ab5681dd123c138194285e5b320fad0"
+bytes = 1312
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-money/Cargo.toml"
+blake3 = "blake3:cd873a93ad99c5d47a1a38a7054ae9cde8c030d22380ddb5feaf58db35c25255"
+bytes = 83
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-money/src/lib.rs"
+blake3 = "blake3:ceb75b071678b214208bdcbc894a600177f8d645d5ed460ba33b9114e955ee66"
+bytes = 100
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-projection/CONTRACT.md"
+blake3 = "blake3:7d2571d5404b4797dd1da46c4f7bfc33b83da53f51dc79a3cb6d048e48ea2387"
+bytes = 1326
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-projection/Cargo.toml"
+blake3 = "blake3:0dff38ddd9c743e42dec62b08e620d0fe9df598a7ad66f80cd464ae1d8aa25f0"
+bytes = 88
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-projection/src/lib.rs"
+blake3 = "blake3:1d7d76bb232a71a929fba166125573d76d59d2dc5e0d36b53d0dbdc5aac3970e"
+bytes = 110
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-registry/CONTRACT.md"
+blake3 = "blake3:55c0eee2dabe01e0fb1e48a78824c7d43977d933c070992d57200e04b4d03f26"
+bytes = 1329
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-registry/Cargo.toml"
+blake3 = "blake3:ef9ca5d18f65f0ae86fcc35e693bcae6d160bd809490ae7e382bc20980cbed1f"
+bytes = 86
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-registry/src/lib.rs"
+blake3 = "blake3:4376053de3bd8d9a980dbe6225f873cf0de222270ba4e8a574f83b25c2e93d93"
+bytes = 106
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-runtime/CONTRACT.md"
+blake3 = "blake3:78a2f0e121c80154a809d083a30bac8ca4307c3eb30f25e1e8d477b7d47341f0"
+bytes = 1313
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-runtime/Cargo.toml"
+blake3 = "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279"
+bytes = 85
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-runtime/src/lib.rs"
+blake3 = "blake3:1e405c9d5d15d8a1845240f229e1e85dac112c640508fcf915baa16770949f17"
+bytes = 104
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-service/CONTRACT.md"
+blake3 = "blake3:a4d0ee6187fb9683415c1f1aab743f22c28167612c792622cac7a114d1e2c1cc"
+bytes = 1325
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-service/Cargo.toml"
+blake3 = "blake3:bd71c1a4e89ee83d7fe2ebdf10fc1787a00f926322f44d7f3b4d5f90a73fb21b"
+bytes = 85
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-service/src/lib.rs"
+blake3 = "blake3:48e3a1d0a78ae71e8af08181653e8a7fbb12d69a70f8e0bcffc641cc5aa62699"
+bytes = 104
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-time/CONTRACT.md"
+blake3 = "blake3:fdd2feb7e84944898e48ddc0c5aadf608c02ffa79a39c99b99367e1055af92a7"
+bytes = 1305
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-time/Cargo.toml"
+blake3 = "blake3:965c7448e37a21722f63594c668bc4edcac499facc5a3cf37fc1a07d9cbccabd"
+bytes = 82
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-time/src/lib.rs"
+blake3 = "blake3:4bb056634976ebaede19c58fb2cf2b833c23780c1c39615735d1d466c6ea302a"
+bytes = 98
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-units/Cargo.toml"
+blake3 = "blake3:3d88eae1d4d4680ef4f5cfb8edfa5f9e1f04fe4aa1b30a43760110a28aa78f9b"
+bytes = 83
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-units/src/lib.rs"
+blake3 = "blake3:4d41c45f6efdafc5b6836b54950fc6d1705adbdf28f4a9b8807631ff9024bc9e"
+bytes = 100
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-verbs/CONTRACT.md"
+blake3 = "blake3:d6bc698191d35957d164796e068465a775d8a63326002ff90325079290f313d6"
+bytes = 1308
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-verbs/Cargo.toml"
+blake3 = "blake3:41cd65f1f5f4647a4800a35057f3f4f2950915adeb242fd23cf91c253df0401e"
+bytes = 83
+
+[[file]]
+path = "seeded/missing_contract/crates/fpline-verbs/src/lib.rs"
+blake3 = "blake3:28b6f27a9c0aa41ba08999565fa2919efb5bc41864d42e914e9de77cabd14a4f"
+bytes = 100
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-authz/CONTRACT.md"
+blake3 = "blake3:f4dcc2a7d7cc5a5692e9c234a757eb9b1a21e7873dac3319e3fd4ee8ed744beb"
+bytes = 1304
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-authz/Cargo.toml"
+blake3 = "blake3:e5922e644b3d4ed03190c20b21c21fef0354005b3df00ac5facf0f7c352ae9ad"
+bytes = 83
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-authz/src/lib.rs"
+blake3 = "blake3:bb039765685981ec6227fddb90f4d0f27812cff8edd95682ffb66d8a49e19e75"
+bytes = 100
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-claim/CONTRACT.md"
+blake3 = "blake3:32721f4ee1ad5d4ee7d0f1039b5b186d9c9120fe9a1f49c0e880f16787744297"
+bytes = 1305
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-claim/Cargo.toml"
+blake3 = "blake3:cd2404f2f42e32267920193193cd879b9d95e7187b457cdac439f209aa1eba05"
+bytes = 83
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-claim/src/lib.rs"
+blake3 = "blake3:9cc1d3f5f04454deb58d77a50fe30e67200e103725ff5a7119eab2a01c78be25"
+bytes = 100
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-cli/CONTRACT.md"
+blake3 = "blake3:4b469d19bb785134807aeae5803ee9d866555fad4498468fd5c94596322ddf9a"
+bytes = 1300
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-cli/Cargo.toml"
+blake3 = "blake3:4b025108fd82f5ab41e783a23aabc1c26a0a208bd84aaaec06ffe3536c05b6e1"
+bytes = 81
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-cli/src/lib.rs"
+blake3 = "blake3:adeabce0e599629e04e6070547a1c4431b701a11b50640bd82014be48742afa9"
+bytes = 96
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-core/CONTRACT.md"
+blake3 = "blake3:df8ab8972a11c2b3351cc3a798533a2bd7aa58aecd2f88439fd57c38c374864b"
+bytes = 1309
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-core/Cargo.toml"
+blake3 = "blake3:2f36b836563888cd151011bb463542931313a5aec6fade15e8c1076f63fd69f5"
+bytes = 82
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-core/src/lib.rs"
+blake3 = "blake3:f979c8b82d963d95746a7993235c0c8208959a3f4346b820b94d3cad18af9574"
+bytes = 98
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-envelope/CONTRACT.md"
+blake3 = "blake3:4b60de95627be362f40f858ee052d886c6491c369ad551a605dcef6a96beb876"
+bytes = 1321
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-envelope/Cargo.toml"
+blake3 = "blake3:d089231487bfd9ba5ec707683bf8c90aea7be015fde5f51e24d46bdf9dc0d2a4"
+bytes = 86
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-envelope/src/lib.rs"
+blake3 = "blake3:3d0984845d36a836881bf11287b0902af69cc821e9d99b7b5bc7ac09d8d63bf3"
+bytes = 127653
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-formats/CONTRACT.md"
+blake3 = "blake3:00ab45bb4484040f829a27b3cc44cc28486e66fc6550e8c5863b05740deb6ac2"
+bytes = 1315
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-formats/Cargo.toml"
+blake3 = "blake3:e42239ceb3a22ea979f2b383d8a907801aef262c18b499da7d9ea33fc94a535c"
+bytes = 85
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-formats/src/lib.rs"
+blake3 = "blake3:ebf4e6e6074220c0811722eff2f1100933bf8a2ce4737ba9a81731ce1149d2df"
+bytes = 104
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-money/CONTRACT.md"
+blake3 = "blake3:f94ee22697ee54e7c8e1cee0be58e4a02ab5681dd123c138194285e5b320fad0"
+bytes = 1312
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-money/Cargo.toml"
+blake3 = "blake3:cd873a93ad99c5d47a1a38a7054ae9cde8c030d22380ddb5feaf58db35c25255"
+bytes = 83
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-money/src/lib.rs"
+blake3 = "blake3:ceb75b071678b214208bdcbc894a600177f8d645d5ed460ba33b9114e955ee66"
+bytes = 100
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-projection/CONTRACT.md"
+blake3 = "blake3:7d2571d5404b4797dd1da46c4f7bfc33b83da53f51dc79a3cb6d048e48ea2387"
+bytes = 1326
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-projection/Cargo.toml"
+blake3 = "blake3:0dff38ddd9c743e42dec62b08e620d0fe9df598a7ad66f80cd464ae1d8aa25f0"
+bytes = 88
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-projection/src/lib.rs"
+blake3 = "blake3:1d7d76bb232a71a929fba166125573d76d59d2dc5e0d36b53d0dbdc5aac3970e"
+bytes = 110
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-registry/CONTRACT.md"
+blake3 = "blake3:55c0eee2dabe01e0fb1e48a78824c7d43977d933c070992d57200e04b4d03f26"
+bytes = 1329
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-registry/Cargo.toml"
+blake3 = "blake3:ef9ca5d18f65f0ae86fcc35e693bcae6d160bd809490ae7e382bc20980cbed1f"
+bytes = 86
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-registry/src/lib.rs"
+blake3 = "blake3:4376053de3bd8d9a980dbe6225f873cf0de222270ba4e8a574f83b25c2e93d93"
+bytes = 106
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-runtime/CONTRACT.md"
+blake3 = "blake3:78a2f0e121c80154a809d083a30bac8ca4307c3eb30f25e1e8d477b7d47341f0"
+bytes = 1313
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-runtime/Cargo.toml"
+blake3 = "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279"
+bytes = 85
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-runtime/src/lib.rs"
+blake3 = "blake3:1e405c9d5d15d8a1845240f229e1e85dac112c640508fcf915baa16770949f17"
+bytes = 104
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-service/CONTRACT.md"
+blake3 = "blake3:a4d0ee6187fb9683415c1f1aab743f22c28167612c792622cac7a114d1e2c1cc"
+bytes = 1325
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-service/Cargo.toml"
+blake3 = "blake3:bd71c1a4e89ee83d7fe2ebdf10fc1787a00f926322f44d7f3b4d5f90a73fb21b"
+bytes = 85
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-service/src/lib.rs"
+blake3 = "blake3:48e3a1d0a78ae71e8af08181653e8a7fbb12d69a70f8e0bcffc641cc5aa62699"
+bytes = 104
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-time/CONTRACT.md"
+blake3 = "blake3:fdd2feb7e84944898e48ddc0c5aadf608c02ffa79a39c99b99367e1055af92a7"
+bytes = 1305
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-time/Cargo.toml"
+blake3 = "blake3:965c7448e37a21722f63594c668bc4edcac499facc5a3cf37fc1a07d9cbccabd"
+bytes = 82
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-time/src/lib.rs"
+blake3 = "blake3:4bb056634976ebaede19c58fb2cf2b833c23780c1c39615735d1d466c6ea302a"
+bytes = 98
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-units/CONTRACT.md"
+blake3 = "blake3:f153c60574318a59ab48848469a1b43c82f2f204543d09a40b5636bd1399b648"
+bytes = 1305
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-units/Cargo.toml"
+blake3 = "blake3:3d88eae1d4d4680ef4f5cfb8edfa5f9e1f04fe4aa1b30a43760110a28aa78f9b"
+bytes = 83
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-units/src/lib.rs"
+blake3 = "blake3:4d41c45f6efdafc5b6836b54950fc6d1705adbdf28f4a9b8807631ff9024bc9e"
+bytes = 100
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-verbs/CONTRACT.md"
+blake3 = "blake3:d6bc698191d35957d164796e068465a775d8a63326002ff90325079290f313d6"
+bytes = 1308
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-verbs/Cargo.toml"
+blake3 = "blake3:41cd65f1f5f4647a4800a35057f3f4f2950915adeb242fd23cf91c253df0401e"
+bytes = 83
+
+[[file]]
+path = "seeded/over_116x/crates/fpline-verbs/src/lib.rs"
+blake3 = "blake3:28b6f27a9c0aa41ba08999565fa2919efb5bc41864d42e914e9de77cabd14a4f"
+bytes = 100
+
+[[file]]
+path = "seeded/serde_outside_envelope.json"
+blake3 = "blake3:ad16d5cfcc0529a050583a67f3bcb8f6089e628cb153665692414e2abc5c6d2e"
+bytes = 25728
+
+[[file]]
+path = "seeded/u_to_h_direct.json"
+blake3 = "blake3:0e2b0713d1a0561e958a81dacd7cb3e8f339d9404c628ebdbc9ea85689c76b27"
+bytes = 25749
+
+[[file]]
+path = "seeded/upward_edge.json"
+blake3 = "blake3:a17cb677f291f22e54b4d4efe4c0bb28b9f7e9fecb988181313c6319858d1f04"
+bytes = 25749
+
+[[file]]
+path = "seeded/variances_class4_no_adr.toml"
+blake3 = "blake3:bf839ecba3e7a1f8306b39537d3601b72470fd4873e94a526bd3416c841d19a1"
+bytes = 213
+
+[[file]]
+path = "variances_clean.toml"
+blake3 = "blake3:2f681502702f0e7183fdf66634cc80f2e62c5af35cc6c658d768bbf6c12f0065"
+bytes = 406
+
+[[file]]
+path = "workspace_clean/crates/fpline-authz/CONTRACT.md"
+blake3 = "blake3:f4dcc2a7d7cc5a5692e9c234a757eb9b1a21e7873dac3319e3fd4ee8ed744beb"
+bytes = 1304
+
+[[file]]
+path = "workspace_clean/crates/fpline-authz/Cargo.toml"
+blake3 = "blake3:e5922e644b3d4ed03190c20b21c21fef0354005b3df00ac5facf0f7c352ae9ad"
+bytes = 83
+
+[[file]]
+path = "workspace_clean/crates/fpline-authz/src/lib.rs"
+blake3 = "blake3:bb039765685981ec6227fddb90f4d0f27812cff8edd95682ffb66d8a49e19e75"
+bytes = 100
+
+[[file]]
+path = "workspace_clean/crates/fpline-claim/CONTRACT.md"
+blake3 = "blake3:32721f4ee1ad5d4ee7d0f1039b5b186d9c9120fe9a1f49c0e880f16787744297"
+bytes = 1305
+
+[[file]]
+path = "workspace_clean/crates/fpline-claim/Cargo.toml"
+blake3 = "blake3:cd2404f2f42e32267920193193cd879b9d95e7187b457cdac439f209aa1eba05"
+bytes = 83
+
+[[file]]
+path = "workspace_clean/crates/fpline-claim/src/lib.rs"
+blake3 = "blake3:9cc1d3f5f04454deb58d77a50fe30e67200e103725ff5a7119eab2a01c78be25"
+bytes = 100
+
+[[file]]
+path = "workspace_clean/crates/fpline-cli/CONTRACT.md"
+blake3 = "blake3:4b469d19bb785134807aeae5803ee9d866555fad4498468fd5c94596322ddf9a"
+bytes = 1300
+
+[[file]]
+path = "workspace_clean/crates/fpline-cli/Cargo.toml"
+blake3 = "blake3:4b025108fd82f5ab41e783a23aabc1c26a0a208bd84aaaec06ffe3536c05b6e1"
+bytes = 81
+
+[[file]]
+path = "workspace_clean/crates/fpline-cli/src/lib.rs"
+blake3 = "blake3:adeabce0e599629e04e6070547a1c4431b701a11b50640bd82014be48742afa9"
+bytes = 96
+
+[[file]]
+path = "workspace_clean/crates/fpline-core/CONTRACT.md"
+blake3 = "blake3:df8ab8972a11c2b3351cc3a798533a2bd7aa58aecd2f88439fd57c38c374864b"
+bytes = 1309
+
+[[file]]
+path = "workspace_clean/crates/fpline-core/Cargo.toml"
+blake3 = "blake3:2f36b836563888cd151011bb463542931313a5aec6fade15e8c1076f63fd69f5"
+bytes = 82
+
+[[file]]
+path = "workspace_clean/crates/fpline-core/src/lib.rs"
+blake3 = "blake3:f979c8b82d963d95746a7993235c0c8208959a3f4346b820b94d3cad18af9574"
+bytes = 98
+
+[[file]]
+path = "workspace_clean/crates/fpline-envelope/CONTRACT.md"
+blake3 = "blake3:4b60de95627be362f40f858ee052d886c6491c369ad551a605dcef6a96beb876"
+bytes = 1321
+
+[[file]]
+path = "workspace_clean/crates/fpline-envelope/Cargo.toml"
+blake3 = "blake3:d089231487bfd9ba5ec707683bf8c90aea7be015fde5f51e24d46bdf9dc0d2a4"
+bytes = 86
+
+[[file]]
+path = "workspace_clean/crates/fpline-envelope/src/lib.rs"
+blake3 = "blake3:859ee52b5c9776f483e7383a38cca2a439d9277e88367ab239bc0f7b7c904b4c"
+bytes = 106
+
+[[file]]
+path = "workspace_clean/crates/fpline-formats/CONTRACT.md"
+blake3 = "blake3:00ab45bb4484040f829a27b3cc44cc28486e66fc6550e8c5863b05740deb6ac2"
+bytes = 1315
+
+[[file]]
+path = "workspace_clean/crates/fpline-formats/Cargo.toml"
+blake3 = "blake3:e42239ceb3a22ea979f2b383d8a907801aef262c18b499da7d9ea33fc94a535c"
+bytes = 85
+
+[[file]]
+path = "workspace_clean/crates/fpline-formats/src/lib.rs"
+blake3 = "blake3:ebf4e6e6074220c0811722eff2f1100933bf8a2ce4737ba9a81731ce1149d2df"
+bytes = 104
+
+[[file]]
+path = "workspace_clean/crates/fpline-money/CONTRACT.md"
+blake3 = "blake3:f94ee22697ee54e7c8e1cee0be58e4a02ab5681dd123c138194285e5b320fad0"
+bytes = 1312
+
+[[file]]
+path = "workspace_clean/crates/fpline-money/Cargo.toml"
+blake3 = "blake3:cd873a93ad99c5d47a1a38a7054ae9cde8c030d22380ddb5feaf58db35c25255"
+bytes = 83
+
+[[file]]
+path = "workspace_clean/crates/fpline-money/src/lib.rs"
+blake3 = "blake3:ceb75b071678b214208bdcbc894a600177f8d645d5ed460ba33b9114e955ee66"
+bytes = 100
+
+[[file]]
+path = "workspace_clean/crates/fpline-projection/CONTRACT.md"
+blake3 = "blake3:7d2571d5404b4797dd1da46c4f7bfc33b83da53f51dc79a3cb6d048e48ea2387"
+bytes = 1326
+
+[[file]]
+path = "workspace_clean/crates/fpline-projection/Cargo.toml"
+blake3 = "blake3:0dff38ddd9c743e42dec62b08e620d0fe9df598a7ad66f80cd464ae1d8aa25f0"
+bytes = 88
+
+[[file]]
+path = "workspace_clean/crates/fpline-projection/src/lib.rs"
+blake3 = "blake3:1d7d76bb232a71a929fba166125573d76d59d2dc5e0d36b53d0dbdc5aac3970e"
+bytes = 110
+
+[[file]]
+path = "workspace_clean/crates/fpline-registry/CONTRACT.md"
+blake3 = "blake3:55c0eee2dabe01e0fb1e48a78824c7d43977d933c070992d57200e04b4d03f26"
+bytes = 1329
+
+[[file]]
+path = "workspace_clean/crates/fpline-registry/Cargo.toml"
+blake3 = "blake3:ef9ca5d18f65f0ae86fcc35e693bcae6d160bd809490ae7e382bc20980cbed1f"
+bytes = 86
+
+[[file]]
+path = "workspace_clean/crates/fpline-registry/src/lib.rs"
+blake3 = "blake3:4376053de3bd8d9a980dbe6225f873cf0de222270ba4e8a574f83b25c2e93d93"
+bytes = 106
+
+[[file]]
+path = "workspace_clean/crates/fpline-runtime/CONTRACT.md"
+blake3 = "blake3:78a2f0e121c80154a809d083a30bac8ca4307c3eb30f25e1e8d477b7d47341f0"
+bytes = 1313
+
+[[file]]
+path = "workspace_clean/crates/fpline-runtime/Cargo.toml"
+blake3 = "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279"
+bytes = 85
+
+[[file]]
+path = "workspace_clean/crates/fpline-runtime/src/lib.rs"
+blake3 = "blake3:1e405c9d5d15d8a1845240f229e1e85dac112c640508fcf915baa16770949f17"
+bytes = 104
+
+[[file]]
+path = "workspace_clean/crates/fpline-service/CONTRACT.md"
+blake3 = "blake3:a4d0ee6187fb9683415c1f1aab743f22c28167612c792622cac7a114d1e2c1cc"
+bytes = 1325
+
+[[file]]
+path = "workspace_clean/crates/fpline-service/Cargo.toml"
+blake3 = "blake3:bd71c1a4e89ee83d7fe2ebdf10fc1787a00f926322f44d7f3b4d5f90a73fb21b"
+bytes = 85
+
+[[file]]
+path = "workspace_clean/crates/fpline-service/src/lib.rs"
+blake3 = "blake3:48e3a1d0a78ae71e8af08181653e8a7fbb12d69a70f8e0bcffc641cc5aa62699"
+bytes = 104
+
+[[file]]
+path = "workspace_clean/crates/fpline-time/CONTRACT.md"
+blake3 = "blake3:fdd2feb7e84944898e48ddc0c5aadf608c02ffa79a39c99b99367e1055af92a7"
+bytes = 1305
+
+[[file]]
+path = "workspace_clean/crates/fpline-time/Cargo.toml"
+blake3 = "blake3:965c7448e37a21722f63594c668bc4edcac499facc5a3cf37fc1a07d9cbccabd"
+bytes = 82
+
+[[file]]
+path = "workspace_clean/crates/fpline-time/src/lib.rs"
+blake3 = "blake3:4bb056634976ebaede19c58fb2cf2b833c23780c1c39615735d1d466c6ea302a"
+bytes = 98
+
+[[file]]
+path = "workspace_clean/crates/fpline-units/CONTRACT.md"
+blake3 = "blake3:f153c60574318a59ab48848469a1b43c82f2f204543d09a40b5636bd1399b648"
+bytes = 1305
+
+[[file]]
+path = "workspace_clean/crates/fpline-units/Cargo.toml"
+blake3 = "blake3:3d88eae1d4d4680ef4f5cfb8edfa5f9e1f04fe4aa1b30a43760110a28aa78f9b"
+bytes = 83
+
+[[file]]
+path = "workspace_clean/crates/fpline-units/src/lib.rs"
+blake3 = "blake3:4d41c45f6efdafc5b6836b54950fc6d1705adbdf28f4a9b8807631ff9024bc9e"
+bytes = 100
+
+[[file]]
+path = "workspace_clean/crates/fpline-verbs/CONTRACT.md"
+blake3 = "blake3:d6bc698191d35957d164796e068465a775d8a63326002ff90325079290f313d6"
+bytes = 1308
+
+[[file]]
+path = "workspace_clean/crates/fpline-verbs/Cargo.toml"
+blake3 = "blake3:41cd65f1f5f4647a4800a35057f3f4f2950915adeb242fd23cf91c253df0401e"
+bytes = 83
+
+[[file]]
+path = "workspace_clean/crates/fpline-verbs/src/lib.rs"
+blake3 = "blake3:28b6f27a9c0aa41ba08999565fa2919efb5bc41864d42e914e9de77cabd14a4f"
+bytes = 100

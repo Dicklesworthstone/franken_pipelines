@@ -1,0 +1,11 @@
+# Hand-authored low-LOC variance classifications for BD-003 clean M0 fixture (§42.4).
+[[variance]]
+crate = "fpline-core"
+class = 1
+evidence = "Compact canonical digest and identity types; all 10 CONTRACT.md invariants verified."
+
+[[variance]]
+crate = "fpline-formats"
+class = 3
+evidence = "M0 durable envelope and fact records shipped; later physics parcel records deferred."
+deferred_slice = "M3/BD-209"
