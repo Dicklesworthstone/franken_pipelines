@@ -1,0 +1,67 @@
+# Golden canonical D-02 hard-false flag table (§6.5, ADR-LEAD-01, REGISTRIES.md §5).
+#
+# Extracted from planning/draft/REGISTRIES.md §5 ("Hard-false flags") and ordered in
+# §6.5 order (`tariff_effectiveness_claim` is #8 in §6.5 and #10 in REGISTRIES.md §5;
+# order never changes a verdict). Pinned by BLAKE3 digest in xtask/src/check_flags.rs.
+schema = 1
+source = "planning/draft/REGISTRIES.md#5-hard-false-flags"
+
+[[flag]]
+order_6_5 = 1
+order_registries = 1
+name = "execution_authorized"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 2
+order_registries = 2
+name = "integrity_signoff"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 3
+order_registries = 3
+name = "maop_of_record_claim"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 4
+order_registries = 4
+name = "regulatory_compliance_claim"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 5
+order_registries = 5
+name = "custody_transfer_certified"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 6
+order_registries = 6
+name = "filing_claim"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 7
+order_registries = 7
+name = "return_to_service"
+retired_aliases = ["return_to_service_authorized"]
+
+[[flag]]
+order_6_5 = 8
+order_registries = 10
+name = "tariff_effectiveness_claim"
+retired_aliases = []
+
+[[flag]]
+order_6_5 = 9
+order_registries = 8
+name = "hca_designation"
+retired_aliases = ["hca_designation_of_record"]
+
+[[flag]]
+order_6_5 = 10
+order_registries = 9
+name = "no_leak_claim"
+retired_aliases = ["leak_absence_claim"]

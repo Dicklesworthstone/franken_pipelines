@@ -1,0 +1,127 @@
+# Pinned BD-007 seeded violation and positive fixtures (crate layers from registries/budgets.toml).
+schema = 1
+golden_flags = "data/golden/bd-007/flags-6.5.toml"
+golden_flags_blake3 = "blake3:400b46db4e68234cd718ea50f55e31f596e3a79e6e8b59dc49abb108e57099f2"
+
+[[fixture]]
+file = "flag_assign_filing_claim.rs"
+crate = "fpline-stamp"
+layer = "K"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "flag_assignment"
+expected_symbol = "filing_claim"
+blake3 = "blake3:7dd3c600782e6870a5dec24cfd3cbe8aba5ceecdc235871495937036079e76f1"
+
+[[fixture]]
+file = "flag_struct_tariff_effectiveness.rs"
+crate = "fpline-tariff"
+layer = "K"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "flag_struct_literal"
+expected_symbol = "tariff_effectiveness_claim"
+blake3 = "blake3:54e5da5cca4026fccb5a85d44fc64a8f1f24d3a0723c5b806ebc41cb5a04a51e"
+
+[[fixture]]
+file = "flag_serde_hca_designation.rs"
+crate = "fpline-integrity"
+layer = "K"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "flag_serde_attr"
+expected_symbol = "hca_designation"
+blake3 = "blake3:2d5eb18dc4eb4a68d744ab7915ffed269b298e5f9e9d5b50471ad75d4dad2ce9"
+
+[[fixture]]
+file = "alias_return_to_service_authorized.rs"
+crate = "fpline-integrity"
+layer = "K"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "retired_alias"
+expected_symbol = "return_to_service_authorized"
+expected_canonical = "return_to_service"
+blake3 = "blake3:e95fa6f1ccb28071a1902ce958d0542028d5bcab88c4a48ba08df81a07e01564"
+
+[[fixture]]
+file = "alias_hca_designation_of_record.rs"
+crate = "fpline-integrity"
+layer = "K"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "retired_alias"
+expected_symbol = "hca_designation_of_record"
+expected_canonical = "hca_designation"
+blake3 = "blake3:d77f63058bb5b3daf49f395859c0811149ce0cbbce49bcd52459a77c258f234b"
+
+[[fixture]]
+file = "alias_leak_absence_claim.rs"
+crate = "fpline-integrity"
+layer = "K"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "retired_alias"
+expected_symbol = "leak_absence_claim"
+expected_canonical = "no_leak_claim"
+blake3 = "blake3:b139bfd2510210f40bae8cb5824637c4d4519f8698bd09ebc3d37a95dfe16a0e"
+
+[[fixture]]
+file = "simact_into_flag.rs"
+crate = "fpline-gym-world"
+layer = "E"
+check = "check-flags"
+expect = "FAIL"
+expected_code = "simact_into_flag"
+expected_symbol = "execution_authorized"
+blake3 = "blake3:8768cf98842fa8d5825e53e2de79d5f9cf9dc74837368dd5a394f054295025e5"
+
+[[fixture]]
+file = "claim_f64_hydro.rs"
+crate = "fpline-hydro"
+layer = "E"
+check = "check-claims"
+expect = "FAIL"
+expected_code = "bare_float_signature"
+expected_symbol = "line_pack"
+blake3 = "blake3:989ec1158547ebed8b908b39dbe0630bde6d265bebc1170cb440333856db225a"
+
+[[fixture]]
+file = "claim_alias_f64_ratebase.rs"
+crate = "fpline-ratebase"
+layer = "K"
+check = "check-claims"
+expect = "FAIL"
+expected_code = "bare_float_type_alias"
+expected_symbol = "Psi"
+blake3 = "blake3:8bc9f0daccb26bac578f3687862cf8a5db3d1f90f63fc62f89a5d126622e264c"
+
+[[fixture]]
+file = "claim_wrapped_f64_hydro.rs"
+crate = "fpline-hydro"
+layer = "E"
+check = "check-claims"
+expect = "FAIL"
+expected_code = "bare_float_signature"
+expected_symbol = "profile"
+blake3 = "blake3:20524126ad3e78a53a5267d72d537c0eaa19f31962b5bb42dff549092701129f"
+
+[[fixture]]
+file = "valid_envelope_hardfalse.rs"
+crate = "fpline-envelope"
+layer = "S0"
+check = "check-flags"
+expect = "PASS"
+expected_code = ""
+expected_symbol = "HardFalseFlags"
+blake3 = "blake3:800ac30c5cc829ece5f8f1f0efcd5e7cd53625f52e713d24f1b143b59f944b69"
+
+[[fixture]]
+file = "valid_claim_typed_and_exempt.rs"
+crate = "fpline-ratebase"
+layer = "K"
+check = "check-claims"
+expect = "PASS"
+expected_code = ""
+expected_symbol = "load_factor"
+blake3 = "blake3:1684785b2bc96581228277c95b5065deb510a4afbbbc81c0c9c30ad6db847792"
