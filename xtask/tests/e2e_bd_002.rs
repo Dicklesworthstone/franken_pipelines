@@ -4,7 +4,10 @@
 //!
 //! Runs the BD-002 end-to-end script on the remote build worker with `XTASK_BIN`
 //! pointed at Cargo's freshly built `xtask` executable (`CARGO_BIN_EXE_xtask`),
-//! verifying PR7 FMT-TESTLOG-1 (`fpline.testlog/1`) fields and log/trace digests.
+//! verifying PR7 FMT-TESTLOG-1 (`fpline.testlog/1`) fields and log/trace digests
+//! via the shared `common::assert_testlog_pass` helper.
+
+mod common;
 
 use std::fs;
 use std::path::Path;
@@ -48,17 +51,17 @@ fn e2e_bd_002_contract_budgets() {
         "BD-002 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
 
+    let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
+    assert!(
+        pass_count >= 9 && total_lines >= 11,
+        "expected >= 9 passed BD-002 steps (>= 11 FMT-TESTLOG-1 records), got pass={pass_count}, lines={total_lines}"
+    );
+
     let log_text = fs::read_to_string(&log_path)
         .expect("BD-002 e2e script must emit a readable FMT-TESTLOG-1 NDJSON log");
-    let lines: Vec<&str> = log_text.lines().collect();
-    assert!(
-        lines.len() >= 11,
-        "expected >= 11 FMT-TESTLOG-1 records (run.start + 9 steps + run.end), got {}",
-        lines.len()
-    );
-    for (idx, line) in lines.iter().enumerate() {
+    for (idx, line) in log_text.lines().enumerate() {
         for required_key in [
-            "\"schema\":\"fpline.testlog/1\"",
+            "\"bead\":\"BD-002\"",
             "\"seed\":{\"kind\":",
             "\"inputs\":{",
             "\"inputs_digest\":\"blake3:",
@@ -76,13 +79,5 @@ fn e2e_bd_002_contract_budgets() {
             "seq {idx} must not contain deprecated top-level seed_commitment"
         );
     }
-    assert!(
-        lines[0].contains("\"step\":\"run.start\""),
-        "first NDJSON record must be run.start"
-    );
-    assert!(
-        lines[lines.len() - 1].contains("\"step\":\"run.end\"")
-            && lines[lines.len() - 1].contains("\"verdict\":\"PASS\""),
-        "final NDJSON record must be run.end with PASS verdict"
-    );
+    let _ = fs::remove_file(&log_path);
 }
