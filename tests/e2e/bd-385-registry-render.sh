@@ -370,12 +370,18 @@ for rname, akey, ekey in [
     ("open", "open", None),
 ]:
     sdoc = tomllib.loads((fixture_dir / "registries" / f"{rname}.toml").read_text(encoding="utf-8"))
-    rows = list(sdoc[akey])
+    orig_rows = list(sdoc[akey])
+    rows = list(orig_rows)
     rng.shuffle(rows)
+    if len(rows) > 1 and rows == orig_rows:
+        rows.reverse()
     ext = None
     if ekey:
-        erows = list(sdoc[ekey])
+        orig_erows = list(sdoc[ekey])
+        erows = list(orig_erows)
         rng.shuffle(erows)
+        if len(erows) > 1 and erows == orig_erows:
+            erows.reverse()
         ext = [(ekey, erows)]
     txt = serialize_toml({"schema": sdoc["schema"], "registry": sdoc["registry"], "version": sdoc["version"]}, akey, rows, ext)
     rp = perm_reg_dir / f"{rname}.toml"
@@ -547,7 +553,7 @@ ok_s = (
     and isinstance(reps, dict)
     and reps.get("verdict") == "PASS"
     and reps.get("cases_failed") == 0
-    and int(reps.get("cases_passed", 0)) >= 27
+    and int(reps.get("cases_passed", 0)) >= 36
 )
 writer.emit(
     step="selftest.plan_render_full_suite",

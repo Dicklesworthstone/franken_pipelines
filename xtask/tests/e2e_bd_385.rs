@@ -48,7 +48,7 @@ fn plan_render_self_test_and_fixtures_pass() {
         stdout.contains("\"check\":\"plan_render.self_test\"")
             && stdout.contains("\"verdict\":\"PASS\"")
             && stdout.contains("\"cases_failed\":0")
-            && stdout.contains("\"cases_passed\":27"),
+            && stdout.contains("\"cases_passed\":36"),
         "unexpected plan_render.py --self-test output: {stdout}"
     );
 }

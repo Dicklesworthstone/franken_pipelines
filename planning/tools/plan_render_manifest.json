@@ -3,7 +3,7 @@
   "renderer_version": "1",
   "source_mode": "fixture",
   "bead": "BD-385",
-  "description": "Reviewed pre-freeze registry-table output manifest for BD-385 pinned fixtures covering flags (§6.5), refusals (§7.6 live + tombstones), gates (§52.3 full + M0 stage view + §6 section view), and OPENs (§54.2 owner queue + §54.4 full map + §6 section view). Every expected_digest and golden_blocks/*.md file was authored and b3sum-pinned independently before running plan_render.py.",
+  "description": "Pre-freeze registry-table output manifest for BD-385 pinned fixtures covering flags (§6.5), refusals (§7.6 live + tombstones), gates (§52.3 full + M0 stage view + §6 section view), and OPENs (§54.2 owner queue + §54.4 full map + §6 section view). Fixture-schema golden baselines are co-committed with plan_render.py and protected against post-commit drift by golden_pins.json; see golden_provenance for explicit schema deltas vs live plan tables.",
   "sources": {
     "flags": {
       "path": "data/fixtures/bd-385/registries/flags.toml",
@@ -23,15 +23,51 @@
     }
   },
   "required_views": [
-    { "registry": "flags", "filter": "all", "section": "§6.5" },
-    { "registry": "refusals", "filter": "live", "section": "§7.6" },
-    { "registry": "refusals", "filter": "tombstones", "section": "§7.6" },
-    { "registry": "gates", "filter": "all", "section": "§52.3" },
-    { "registry": "gates", "filter": "stage:M0", "section": "§52.3.1" },
-    { "registry": "gates", "filter": "section:§6", "section": "§6.13" },
-    { "registry": "open", "filter": "queue:owner", "section": "§54.2" },
-    { "registry": "open", "filter": "all", "section": "§54.4" },
-    { "registry": "open", "filter": "section:§6", "section": "§6.14" }
+    {
+      "registry": "flags",
+      "filter": "all",
+      "section": "§6.5"
+    },
+    {
+      "registry": "refusals",
+      "filter": "live",
+      "section": "§7.6"
+    },
+    {
+      "registry": "refusals",
+      "filter": "tombstones",
+      "section": "§7.6"
+    },
+    {
+      "registry": "gates",
+      "filter": "all",
+      "section": "§52.3"
+    },
+    {
+      "registry": "gates",
+      "filter": "stage:M0",
+      "section": "§52.3.1"
+    },
+    {
+      "registry": "gates",
+      "filter": "section:§6",
+      "section": "§6.13"
+    },
+    {
+      "registry": "open",
+      "filter": "queue:owner",
+      "section": "§54.2"
+    },
+    {
+      "registry": "open",
+      "filter": "all",
+      "section": "§54.4"
+    },
+    {
+      "registry": "open",
+      "filter": "section:§6",
+      "section": "§6.14"
+    }
   ],
   "views": [
     {
@@ -124,5 +160,19 @@
       "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/open.sec_6_14.md",
       "expected_digest": "blake3:f6b62d01734d805ed2e5a78ee5847f75d0a208b864fecd7d7f5b600093f037f6"
     }
-  ]
+  ],
+  "golden_provenance": {
+    "status": "fixture_schema_baselines_co_committed",
+    "independent_pre_renderer_authorship_claimed": false,
+    "co_committed_in": "4b8c85d (reworked on integrate-upstream for REVIEW-falsepass-4 §385.1-385.6)",
+    "integrity_control": "post-commit BLAKE3 pin table in data/fixtures/bd-385/golden_pins.json (no external root pin yet; authored-registry goldens arrive with BD-018 registries/*.toml)",
+    "plan_schema_deltas": {
+      "gates.sec_52_3_all": "Adds an 8th `Stages` column absent from hand-authored Plan §52.3 (L19165).",
+      "gates.sec_6_13": "Uses the normalized 8-column gate schema instead of Plan §6.13's 4-column summary table (L2104).",
+      "open.sec_54_4_all_and_sec_6_14": "Normalizes Plan §54.4's `Deadline` header (L19991) to `Needed by`.",
+      "open.sec_54_2_owner": "Uses `ID [alias]` and ISO dates instead of Plan §54.2's bold `**ID · ALIAS**` formatting (L19936).",
+      "refusals.sec_7_6_live": "Uses a 6-column per-code table instead of Plan §7.6's range overview table (L2333).",
+      "flags.sec_6_5": "Condenses verbose prose in the `Anchor` column relative to Plan §6.5 (L1734-1743)."
+    }
+  }
 }

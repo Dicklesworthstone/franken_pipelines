@@ -30,6 +30,7 @@ import argparse
 import copy
 import json
 import pathlib
+import posixpath
 import random
 import re
 import shutil
@@ -52,10 +53,22 @@ VALID_OPEN_QUEUES = frozenset({"owner", "lead", "section"})
 OPEN_MARKER_RE = re.compile(r"^<!--\s*generated:\s*([a-z]+)\s+(\S+)\s*-->$")
 LOOSE_OPEN_RE = re.compile(r"^<!--\s*generated:.*-->$")
 CLOSE_MARKER_RE = re.compile(r"^<!--\s*end\s+generated\s*-->$")
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
+OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING_SECTION_RE = re.compile(r"^#{1,6}\s+(?:§)?(\d+(?:\.\d+)*)\b")
 SECTION_TOKEN_RE = re.compile(r"^§(\d+(?:\.\d+)*)$")
 BLAKE3_RE = re.compile(r"^blake3:[0-9a-f]{64}$")
+
+
+def _norm_rel_path(raw: str) -> str:
+    """Normalize a repo-relative POSIX path (collapsing `./`, `//`, and `a/../b`)."""
+    cleaned = raw.replace("\\", "/").strip()
+    if not cleaned:
+        return ""
+    return posixpath.normpath(cleaned)
+
+
+def _is_valid_rel_path(norm: str) -> bool:
+    return bool(norm) and norm != "." and not norm.startswith("..") and not posixpath.isabs(norm)
 
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT_REPO_ROOT = HERE.parent.parent
@@ -247,18 +260,30 @@ def parse_markdown_spans(
 
     spans: list[MarkerSpan] = []
     diags: list[Diagnostic] = []
-    in_fence = False
+    fence_state: tuple[str, int] | None = None
     active_section: str | None = None
     open_state: tuple[str, str, int, str | None, list[str]] | None = None
 
     for idx, line in enumerate(lines):
         lineno = idx + 1
-        if FENCE_RE.match(line):
-            in_fence = not in_fence
+        if fence_state is None:
+            fm = OPEN_FENCE_RE.match(line)
+            if fm:
+                marker, info = fm.group(1), fm.group(2)
+                # CommonMark: backtick fence info strings may not contain backticks.
+                if marker[0] == "~" or "`" not in info:
+                    fence_state = (marker[0], len(marker))
+                    if open_state is not None:
+                        open_state[4].append(line)
+                    continue
+        else:
+            fchar, flen = fence_state
+            if re.match(rf"^ {{0,3}}{re.escape(fchar)}{{{flen},}}[ \t]*$", line):
+                fence_state = None
             if open_state is not None:
                 open_state[4].append(line)
             continue
-        if not in_fence:
+        if fence_state is None:
             stripped = line.strip()
             hm = HEADING_SECTION_RE.match(line)
             if hm and open_state is None:
@@ -376,6 +401,16 @@ def validate_filter_and_scope(
     registry: str, flt: str, section: str, destination: str
 ) -> Diagnostic | None:
     """Validate filter syntax for `registry` and scope agreement with declared `section`."""
+    if not SECTION_TOKEN_RE.match(section):
+        return Diagnostic(
+            id="FILTER_SCOPE_MISMATCH",
+            destination=destination,
+            section=section,
+            registry=registry,
+            filter=flt,
+            detail=f"malformed destination section {section!r} for {registry} {flt}",
+        )
+
     if registry == "flags":
         if flt != "all":
             return Diagnostic(
@@ -386,26 +421,52 @@ def validate_filter_and_scope(
                 filter=flt,
                 detail=f"flags registry only permits filter 'all', got {flt!r}",
             )
+        if not _section_matches_prefix(section, "§6.5"):
+            return Diagnostic(
+                id="FILTER_SCOPE_MISMATCH",
+                destination=destination,
+                section=section,
+                registry=registry,
+                filter=flt,
+                detail=f"flags filter 'all' requires §6.5 destination section, got {section}",
+            )
         return None
 
     if registry == "refusals":
-        if flt in ("live", "tombstones"):
-            return None
-        if flt.startswith("family:"):
-            fam = flt.split(":", 1)[1]
-            if fam in VALID_REFUSAL_FAMILIES:
-                return None
-        return Diagnostic(
-            id="FILTER_SCOPE_INVALID",
-            destination=destination,
-            section=section,
-            registry=registry,
-            filter=flt,
-            detail=f"invalid refusals filter {flt!r} (expected live, tombstones, or family:1xx..7xx)",
+        valid_ref_flt = flt in ("live", "tombstones") or (
+            flt.startswith("family:") and flt.split(":", 1)[1] in VALID_REFUSAL_FAMILIES
         )
+        if not valid_ref_flt:
+            return Diagnostic(
+                id="FILTER_SCOPE_INVALID",
+                destination=destination,
+                section=section,
+                registry=registry,
+                filter=flt,
+                detail=f"invalid refusals filter {flt!r} (expected live, tombstones, or family:1xx..7xx)",
+            )
+        if not _section_matches_prefix(section, "§7.6"):
+            return Diagnostic(
+                id="FILTER_SCOPE_MISMATCH",
+                destination=destination,
+                section=section,
+                registry=registry,
+                filter=flt,
+                detail=f"refusals filter {flt!r} requires §7.6 destination section, got {section}",
+            )
+        return None
 
     if registry == "gates":
         if flt == "all":
+            if not _section_matches_prefix(section, "§52.3"):
+                return Diagnostic(
+                    id="FILTER_SCOPE_MISMATCH",
+                    destination=destination,
+                    section=section,
+                    registry=registry,
+                    filter=flt,
+                    detail=f"gates filter 'all' requires §52.3 destination section, got {section}",
+                )
             return None
         if flt.startswith("stage:"):
             ms = flt.split(":", 1)[1]
@@ -417,6 +478,15 @@ def validate_filter_and_scope(
                     registry=registry,
                     filter=flt,
                     detail=f"unknown milestone {ms!r} in gates stage filter {flt!r}",
+                )
+            if not _section_matches_prefix(section, "§52.3"):
+                return Diagnostic(
+                    id="FILTER_SCOPE_MISMATCH",
+                    destination=destination,
+                    section=section,
+                    registry=registry,
+                    filter=flt,
+                    detail=f"gates stage filter {flt!r} requires §52.3 destination section, got {section}",
                 )
             return None
         if flt.startswith("milestone:"):
@@ -430,6 +500,15 @@ def validate_filter_and_scope(
                     filter=flt,
                     detail=f"unknown milestone {ms!r} in gates milestone filter {flt!r}",
                 )
+            if not _section_matches_prefix(section, "§52.3"):
+                return Diagnostic(
+                    id="FILTER_SCOPE_MISMATCH",
+                    destination=destination,
+                    section=section,
+                    registry=registry,
+                    filter=flt,
+                    detail=f"gates milestone filter {flt!r} requires §52.3 destination section, got {section}",
+                )
             return None
         if flt.startswith("kind:"):
             kd = flt.split(":", 1)[1]
@@ -441,6 +520,15 @@ def validate_filter_and_scope(
                     registry=registry,
                     filter=flt,
                     detail=f"unknown gate kind {kd!r} in filter {flt!r}",
+                )
+            if not _section_matches_prefix(section, "§52.3"):
+                return Diagnostic(
+                    id="FILTER_SCOPE_MISMATCH",
+                    destination=destination,
+                    section=section,
+                    registry=registry,
+                    filter=flt,
+                    detail=f"gates kind filter {flt!r} requires §52.3 destination section, got {section}",
                 )
             return None
         if flt.startswith("section:"):
@@ -478,6 +566,15 @@ def validate_filter_and_scope(
 
     if registry == "open":
         if flt in ("all", "open_only"):
+            if not _section_matches_prefix(section, "§54.4"):
+                return Diagnostic(
+                    id="FILTER_SCOPE_MISMATCH",
+                    destination=destination,
+                    section=section,
+                    registry=registry,
+                    filter=flt,
+                    detail=f"OPEN filter {flt!r} requires §54.4 destination section, got {section}",
+                )
             return None
         if flt.startswith("queue:"):
             q = flt.split(":", 1)[1]
@@ -869,8 +966,10 @@ def _row_ids_from_table_lines(lines: list[str]) -> list[str]:
 
 def _first_divergence(
     expected_bytes: bytes, observed_bytes: bytes
-) -> tuple[int, str | None, str | None, str | None, bool]:
-    """Return `(1-based data row index or 0 for header, row_id, exp_line, obs_line, same_ids)`."""
+) -> tuple[int | None, int | None, str | None, str | None, str | None, bool]:
+    """Return `(0-based line_offset, 1-based data row or 0 for header/sep, row_id, exp_line, obs_line, same_ids)`."""
+    if expected_bytes == observed_bytes:
+        return None, None, None, None, None, False
     exp_lines = expected_bytes.decode("utf-8").splitlines()
     obs_lines = observed_bytes.decode("utf-8").splitlines()
     same_ids = (
@@ -885,10 +984,10 @@ def _first_divergence(
         el = exp_lines[i] if i < len(exp_lines) else None
         ol = obs_lines[i] if i < len(obs_lines) else None
         if el != ol:
-            data_row = max(0, i - 1) if i >= 2 else 0
+            data_row = (i - 1) if i >= 2 else 0
             rid = _table_first_col(el or ol or "") if i >= 2 else None
-            return data_row, rid, el, ol, same_ids
-    return 0, None, None, None, same_ids
+            return i, data_row, rid, el, ol, same_ids
+    return None, None, None, None, None, False
 
 
 # ---------------------------------------------------------------------------
@@ -952,8 +1051,8 @@ def _check_required_views(
                     detail="§0.7 rule 7 requires flags (§6.5) view in manifest",
                 )
             )
-    if not any(r == "refusals" for r, _ in present_rf):
-        if not any(d.registry == "refusals" for d in diags):
+    if ("refusals", "live") not in present_rf:
+        if not any(d.registry == "refusals" and d.filter == "live" for d in diags):
             diags.append(
                 Diagnostic(
                     id="MISSING_REQUIRED_VIEW",
@@ -961,7 +1060,7 @@ def _check_required_views(
                     section="§7.6",
                     registry="refusals",
                     filter="live",
-                    detail="§0.7 rule 7 requires refusals (§7.6) view in manifest",
+                    detail="§0.7 rule 7 requires live refusals (§7.6) view in manifest",
                 )
             )
     if ("gates", "all") not in present_rf or not any(r == "gates" and f != "all" for r, f in present_rf):
@@ -1082,15 +1181,88 @@ def _load_sources(
     return parsed, digests, diags
 
 
+def _is_fixture_path(norm_path: str) -> bool:
+    return norm_path.startswith("data/fixtures/") or "/fixtures/" in f"/{norm_path}"
+
+
+def _derive_source_mode(
+    manifest: dict[str, Any], parsed_sources: dict[str, dict[str, Any]]
+) -> tuple[str, list[Diagnostic]]:
+    """Derive actual source_mode from source paths, TOML versions, and destinations."""
+    declared = str(manifest.get("source_mode", ""))
+    sources = manifest.get("sources", {})
+    diags: list[Diagnostic] = []
+    if not isinstance(sources, dict) or not sources:
+        return "unknown", diags
+
+    src_kinds: dict[str, str] = {}
+    reasons: list[str] = []
+    for reg, spec in sorted(sources.items()):
+        if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+            src_kinds[reg] = "unknown"
+            reasons.append(f"{reg}:missing-path")
+            continue
+        norm_p = _norm_rel_path(spec["path"])
+        ver = str(parsed_sources.get(reg, {}).get("version", ""))
+        fixture_path = _is_fixture_path(norm_p)
+        fixture_ver = "fixture" in ver.lower()
+        authored_path = norm_p.startswith("registries/") and not fixture_path
+        if fixture_path or fixture_ver:
+            src_kinds[reg] = "fixture"
+            if declared == "authored":
+                reasons.append(f"{reg}:{norm_p} (version={ver!r})")
+        elif authored_path:
+            src_kinds[reg] = "authored"
+            if declared == "fixture":
+                reasons.append(f"{reg}:{norm_p} (version={ver!r})")
+        else:
+            src_kinds[reg] = "unknown"
+            reasons.append(f"{reg}:{norm_p} (unrecognized root; expected data/fixtures/... or registries/...)")
+
+    dest_fixture_paths: list[str] = []
+    for v in manifest.get("views", []):
+        if isinstance(v, dict) and isinstance(v.get("destination"), str):
+            nd = _norm_rel_path(v["destination"])
+            if _is_fixture_path(nd):
+                dest_fixture_paths.append(nd)
+
+    kind_set = set(src_kinds.values())
+    if kind_set == {"authored"} and not dest_fixture_paths:
+        derived = "authored"
+    elif kind_set == {"fixture"}:
+        derived = "fixture"
+    elif kind_set == {"authored"} and dest_fixture_paths:
+        derived = "mixed"
+        reasons.append(f"fixture destinations under authored sources: {sorted(set(dest_fixture_paths))[:3]}")
+    else:
+        derived = "mixed"
+
+    if derived != declared:
+        diags.append(
+            Diagnostic(
+                id="SOURCE_MODE_MISMATCH",
+                destination=None,
+                section=None,
+                registry=None,
+                filter=None,
+                detail=(
+                    f"manifest declares source_mode={declared!r} but actual sources/destinations "
+                    f"derive source_mode={derived!r} ({'; '.join(reasons) or sorted(src_kinds.items())})"
+                ),
+            )
+        )
+    return derived, diags
+
+
 def _render_all_views(
     manifest: dict[str, Any],
     root: pathlib.Path,
-) -> tuple[dict[str, str], list[dict[str, Any]], list[Diagnostic]]:
+) -> tuple[str, dict[str, str], list[dict[str, Any]], list[Diagnostic]]:
     """Validate manifest + sources and render all declared views in memory."""
     diags: list[Diagnostic] = []
     views = manifest.get("views", [])
     if not isinstance(views, list):
-        return {}, [], [
+        return str(manifest.get("source_mode", "unknown")), {}, [], [
             Diagnostic(
                 id="MANIFEST_INVALID",
                 destination=None,
@@ -1104,6 +1276,8 @@ def _render_all_views(
     diags.extend(_check_required_views(manifest, views))
     parsed_sources, source_digests, src_diags = _load_sources(manifest, root)
     diags.extend(src_diags)
+    derived_source_mode, mode_diags = _derive_source_mode(manifest, parsed_sources)
+    diags.extend(mode_diags)
 
     seen_ids: set[str] = set()
     seen_targets: set[tuple[str, str, str]] = set()
@@ -1113,9 +1287,23 @@ def _render_all_views(
         vid = str(v.get("id", ""))
         reg = str(v.get("registry", ""))
         flt = str(v.get("filter", ""))
-        dest = str(v.get("destination", ""))
+        raw_dest = str(v.get("destination", ""))
+        dest = _norm_rel_path(raw_dest)
         sec = str(v.get("section", ""))
         order_key = v.get("order_key")
+
+        if not _is_valid_rel_path(dest):
+            diags.append(
+                Diagnostic(
+                    id="DESTINATION_INVALID",
+                    destination=raw_dest or None,
+                    section=sec,
+                    registry=reg,
+                    filter=flt,
+                    detail=f"manifest view {vid!r} has invalid destination path {raw_dest!r}",
+                )
+            )
+            continue
 
         target_key = (dest, reg, flt)
         if target_key in seen_targets or (vid and vid in seen_ids):
@@ -1190,7 +1378,7 @@ def _render_all_views(
             }
         )
 
-    return source_digests, rendered_entries, diags
+    return derived_source_mode, source_digests, rendered_entries, diags
 
 
 def check_manifest(
@@ -1202,15 +1390,17 @@ def check_manifest(
     """Run check mode against `manifest_path` and return a structured report."""
     effective_dest_root = dest_root if dest_root is not None else root
     manifest, manifest_digest = _load_manifest(manifest_path)
-    source_digests, rendered_entries, diags = _render_all_views(manifest, root)
+    derived_source_mode, source_digests, rendered_entries, diags = _render_all_views(manifest, root)
 
     # Group all declared view targets (including ones that failed earlier validation so we don't
     # spuriously flag MARKER_UNREGISTERED on a marker whose view already reported e.g. FILTER_SCOPE_MISMATCH)
     declared_by_dest: dict[str, set[tuple[str, str]]] = {}
     for v in manifest.get("views", []):
-        declared_by_dest.setdefault(str(v.get("destination", "")), set()).add(
-            (str(v.get("registry", "")), str(v.get("filter", "")))
-        )
+        norm_d = _norm_rel_path(str(v.get("destination", "")))
+        if _is_valid_rel_path(norm_d):
+            declared_by_dest.setdefault(norm_d, set()).add(
+                (str(v.get("registry", "")), str(v.get("filter", "")))
+            )
 
     entries_by_dest: dict[str, list[dict[str, Any]]] = {}
     for ent in rendered_entries:
@@ -1330,10 +1520,29 @@ def check_manifest(
             span_bytes = span.body_bytes
             span_digest = blake3_bytes(span_bytes)
 
+            # Require a valid BLAKE3 expected_digest on every manifest view entry (385.1)
+            exp_digest_ok = isinstance(exp_digest, str) and bool(BLAKE3_RE.match(exp_digest))
+            if not exp_digest_ok:
+                is_missing = exp_digest is None or (isinstance(exp_digest, str) and not exp_digest.strip())
+                diags.append(
+                    Diagnostic(
+                        id="EXPECTED_DIGEST_MISSING" if is_missing else "EXPECTED_DIGEST_INVALID",
+                        destination=dest,
+                        section=sec,
+                        registry=reg,
+                        filter=flt,
+                        line=span.open_line,
+                        detail=(
+                            f"manifest view {ent['id']!r} ({reg} {flt}) must declare a valid "
+                            f"blake3:<64-hex> expected_digest, got {exp_digest!r}"
+                        ),
+                    )
+                )
+
             # Optional independent golden bytes file check
             pinned_golden_bytes: bytes | None = None
             if exp_path_rel:
-                ep = root / exp_path_rel
+                ep = root / _norm_rel_path(exp_path_rel)
                 if not ep.is_file():
                     diags.append(
                         Diagnostic(
@@ -1347,7 +1556,7 @@ def check_manifest(
                     )
                 else:
                     pinned_golden_bytes = ep.read_bytes()
-                    if exp_digest and blake3_bytes(pinned_golden_bytes) != exp_digest:
+                    if exp_digest_ok and blake3_bytes(pinned_golden_bytes) != exp_digest:
                         diags.append(
                             Diagnostic(
                                 id="GOLDEN_BYTES_DIGEST_MISMATCH",
@@ -1362,34 +1571,73 @@ def check_manifest(
                             )
                         )
 
-            # Compare rendered output vs manifest expected_digest AND vs destination span bytes.
-            if exp_digest and rendered_digest != exp_digest:
-                baseline_bytes = pinned_golden_bytes if pinned_golden_bytes is not None else span_bytes
-                drow, rid, eline, oline, same_ids = _first_divergence(baseline_bytes, rendered_bytes)
-                diag_id = "RULE_DRIFT_SAME_ID" if same_ids else "MANIFEST_DIGEST_DRIFT"
-                diags.append(
-                    Diagnostic(
-                        id=diag_id,
-                        destination=dest,
-                        section=sec,
-                        registry=reg,
-                        filter=flt,
-                        line=span.open_line + 1 + (drow + 1 if drow > 0 else 0),
-                        first_divergent_row=drow if drow > 0 else 1,
-                        row_id=rid,
-                        expected_line=eline,
-                        observed_line=oline,
-                        detail=(
-                            f"rendered {reg} {flt} ({rendered_digest}) disagrees with reviewed baseline "
-                            f"({exp_digest}) in {dest} {sec}; "
-                            f"{'same IDs with changed rule text' if same_ids else 'row set/digest changed'} "
-                            f"at row {drow or 1} ({rid or 'header'})"
-                        ),
+            # Compare rendered output vs reviewed baseline (expected_digest and/or expected_bytes_path)
+            baseline_drift = (exp_digest_ok and rendered_digest != exp_digest) or (
+                not exp_digest_ok
+                and pinned_golden_bytes is not None
+                and pinned_golden_bytes != rendered_bytes
+            )
+            if baseline_drift:
+                if pinned_golden_bytes is not None and pinned_golden_bytes != rendered_bytes:
+                    baseline_bytes: bytes | None = pinned_golden_bytes
+                elif span_bytes != rendered_bytes:
+                    baseline_bytes = span_bytes
+                else:
+                    baseline_bytes = None
+
+                if baseline_bytes is not None:
+                    loff, drow, rid, eline, oline, same_ids = _first_divergence(
+                        baseline_bytes, rendered_bytes
                     )
-                )
-            elif span_bytes != rendered_bytes:
-                drow, rid, eline, oline, _ = _first_divergence(rendered_bytes, span_bytes)
-                div_line = span.open_line + 1 + (drow + 1 if drow > 0 else 0)
+                    if loff is None or drow is None:
+                        raise RuntimeError("baseline_bytes != rendered_bytes must yield a divergence")
+                    diag_id = "RULE_DRIFT_SAME_ID" if same_ids else "MANIFEST_DIGEST_DRIFT"
+                    div_line = span.open_line + 1 + loff
+                    row_label = f"row {drow}" if drow > 0 else ("header" if loff == 0 else "separator")
+                    diags.append(
+                        Diagnostic(
+                            id=diag_id,
+                            destination=dest,
+                            section=sec,
+                            registry=reg,
+                            filter=flt,
+                            line=div_line,
+                            first_divergent_row=drow,
+                            row_id=rid,
+                            expected_line=eline,
+                            observed_line=oline,
+                            detail=(
+                                f"rendered {reg} {flt} ({rendered_digest}) disagrees with reviewed baseline "
+                                f"({exp_digest or exp_path_rel}) in {dest} {sec}; "
+                                f"{'same IDs with changed rule text' if same_ids else 'row set/digest changed'} "
+                                f"at {row_label} ({rid or row_label})"
+                            ),
+                        )
+                    )
+                else:
+                    diags.append(
+                        Diagnostic(
+                            id="MANIFEST_DIGEST_DRIFT",
+                            destination=dest,
+                            section=sec,
+                            registry=reg,
+                            filter=flt,
+                            line=span.open_line,
+                            detail=(
+                                f"rendered {reg} {flt} ({rendered_digest}) disagrees with reviewed "
+                                f"expected_digest ({exp_digest}) in {dest} {sec}; no independent "
+                                f"expected_bytes_path baseline was supplied to diff row IDs"
+                            ),
+                        )
+                    )
+
+            # Independent check: destination span bytes MUST match rendered bytes (never masked by elif; 385.3)
+            if span_bytes != rendered_bytes:
+                loff, drow, rid, eline, oline, _ = _first_divergence(rendered_bytes, span_bytes)
+                if loff is None or drow is None:
+                    raise RuntimeError("span_bytes != rendered_bytes must yield a divergence")
+                div_line = span.open_line + 1 + loff
+                row_label = f"row {drow}" if drow > 0 else ("header" if loff == 0 else "separator")
                 diags.append(
                     Diagnostic(
                         id="HAND_EDIT_DRIFT",
@@ -1398,13 +1646,13 @@ def check_manifest(
                         registry=reg,
                         filter=flt,
                         line=div_line,
-                        first_divergent_row=drow if drow > 0 else 1,
+                        first_divergent_row=drow,
                         row_id=rid,
                         expected_line=eline,
                         observed_line=oline,
                         detail=(
                             f"hand edit / drift inside `<!-- generated: {reg} {flt} -->` in {dest} "
-                            f"({sec}, line {div_line}, row {drow or 1}, id={rid or 'header'}): "
+                            f"({sec}, line {div_line}, {row_label}, id={rid or row_label}): "
                             f"span {span_digest} != rendered {rendered_digest}"
                         ),
                     )
@@ -1429,7 +1677,8 @@ def check_manifest(
     return {
         "schema": "fpline.plan_render_report/1",
         "mode": "check",
-        "source_mode": manifest["source_mode"],
+        "source_mode": derived_source_mode,
+        "declared_source_mode": manifest["source_mode"],
         "renderer_version": RENDERER_VERSION,
         "manifest_digest": manifest_digest,
         "sources": source_digests,
@@ -1451,13 +1700,14 @@ def render_manifest(
     effective_template_root = dest_root if dest_root is not None else root
     target_root = out_dir if out_dir is not None else effective_template_root
     manifest, manifest_digest = _load_manifest(manifest_path)
-    source_digests, rendered_entries, diags = _render_all_views(manifest, root)
+    derived_source_mode, source_digests, rendered_entries, diags = _render_all_views(manifest, root)
 
     if diags:
         return {
             "schema": "fpline.plan_render_report/1",
             "mode": "render",
-            "source_mode": manifest["source_mode"],
+            "source_mode": derived_source_mode,
+            "declared_source_mode": manifest["source_mode"],
             "renderer_version": RENDERER_VERSION,
             "manifest_digest": manifest_digest,
             "sources": source_digests,
@@ -1604,7 +1854,8 @@ def render_manifest(
     return {
         "schema": "fpline.plan_render_report/1",
         "mode": "render",
-        "source_mode": manifest["source_mode"],
+        "source_mode": derived_source_mode,
+        "declared_source_mode": manifest["source_mode"],
         "renderer_version": RENDERER_VERSION,
         "manifest_digest": manifest_digest,
         "sources": source_digests,
@@ -1760,7 +2011,10 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         m_stage_mf["sources"]["gates"]["blake3"] = blake3_file(m_stage_reg)
         m_stage_mf_path = m_stage_dir / "manifest.json"
         m_stage_mf_path.write_text(json.dumps(m_stage_mf, indent=2) + "\n", encoding="utf-8")
-        chk_moved = check_manifest(m_stage_mf_path, root=m_stage_dir, dest_root=repo_root)
+        # Re-render destination first so span_bytes == rendered_bytes isolates MANIFEST_DIGEST_DRIFT
+        m_stage_out = td_path / "moved_stage_out"
+        render_manifest(m_stage_mf_path, root=m_stage_dir, dest_root=repo_root, out_dir=m_stage_out)
+        chk_moved = check_manifest(m_stage_mf_path, root=m_stage_dir, dest_root=m_stage_out)
         stage_diags = [d for d in chk_moved["diagnostics"] if d["filter"] == "stage:M0"]
         check(
             "unit.moved_filtered_stage_precise_span",
@@ -1771,6 +2025,14 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
             and stage_diags[0]["first_divergent_row"] == 2
             and stage_diags[0]["row_id"] == "GATE-CORE-12",
             f"stage_diags={stage_diags}",
+        )
+        # On stale un-rendered destination, BOTH MANIFEST_DIGEST_DRIFT and HAND_EDIT_DRIFT must fire (385.3)
+        chk_moved_stale = check_manifest(m_stage_mf_path, root=m_stage_dir, dest_root=repo_root)
+        stale_stage_ids = sorted(d["id"] for d in chk_moved_stale["diagnostics"] if d["filter"] == "stage:M0")
+        check(
+            "unit.no_elif_masking_hand_edit_during_drift",
+            stale_stage_ids == ["HAND_EDIT_DRIFT", "MANIFEST_DIGEST_DRIFT"],
+            f"expected both HAND_EDIT_DRIFT and MANIFEST_DIGEST_DRIFT, got {stale_stage_ids}",
         )
 
         # 6. Property/metamorphic: outside-span prose edits leave check PASS and survive regeneration byte-for-byte
@@ -1792,7 +2054,7 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 "Closing prose UPDATED after both section-filtered generated blocks.",
             )
         )
-        assert edited_comb != orig_comb
+        prose_changed = edited_comb != orig_comb
         comb_edit.write_text(edited_comb, encoding="utf-8")
         chk_prose = check_manifest(manifest_path, root=repo_root, dest_root=prose_dir)
         regen_dir = td_path / "prose_regen"
@@ -1801,7 +2063,8 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         )
         check(
             "property.outside_span_prose_invariance",
-            chk_prose["verdict"] == "PASS"
+            prose_changed
+            and chk_prose["verdict"] == "PASS"
             and rep_regen["verdict"] == "PASS"
             and (regen_dir / comb_rel).read_text(encoding="utf-8") == edited_comb
             and [v["rendered_digest"] for v in chk_prose["views"]]
@@ -1832,18 +2095,24 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 ("open", "open", None),
             ]:
                 src_doc = parsed_base[reg_name]
-                rows = list(src_doc[arr_key])
+                orig_rows = list(src_doc[arr_key])
+                rows = list(orig_rows)
                 if trial == 0:
                     rows.reverse()
                 else:
                     rng.shuffle(rows)
+                    if len(rows) > 1 and rows == orig_rows:
+                        rows.reverse()
                 extra_arrays = None
                 if extra_key:
-                    erows = list(src_doc[extra_key])
+                    orig_erows = list(src_doc[extra_key])
+                    erows = list(orig_erows)
                     if trial == 0:
                         erows.reverse()
                     else:
                         rng.shuffle(erows)
+                        if len(erows) > 1 and erows == orig_erows:
+                            erows.reverse()
                     extra_arrays = [(extra_key, erows)]
                 toml_txt = _serialize_toml_table_array(
                     {
@@ -1949,17 +2218,210 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
             f"got {r_src['diagnostics']}",
         )
 
-        # source_mode authored vs fixture surfaced cleanly in report
-        auth_mf = copy.deepcopy(json.loads(manifest_path.read_text(encoding="utf-8")))
-        auth_mf["source_mode"] = "authored"
-        auth_path = gpath / "authored_manifest.json"
-        auth_path.write_text(json.dumps(auth_mf, indent=2) + "\n", encoding="utf-8")
-        r_auth = check_manifest(auth_path, root=repo_root)
+        # 385.2: fixture manifest claiming source_mode="authored" MUST FAIL with SOURCE_MODE_MISMATCH
+        fake_auth_mf = copy.deepcopy(json.loads(manifest_path.read_text(encoding="utf-8")))
+        fake_auth_mf["source_mode"] = "authored"
+        fake_auth_path = gpath / "fake_authored_manifest.json"
+        fake_auth_path.write_text(json.dumps(fake_auth_mf, indent=2) + "\n", encoding="utf-8")
+        r_fake_auth = check_manifest(fake_auth_path, root=repo_root)
+        check(
+            "unit.source_mode_fixture_masquerade_rejected",
+            r_fake_auth["verdict"] == "FAIL"
+            and r_fake_auth["source_mode"] == "fixture"
+            and r_fake_auth["declared_source_mode"] == "authored"
+            and len(r_fake_auth["diagnostics"]) == 1
+            and r_fake_auth["diagnostics"][0]["id"] == "SOURCE_MODE_MISMATCH",
+            f"got mode={r_fake_auth.get('source_mode')} diags={r_fake_auth.get('diagnostics')}",
+        )
+
+        # 385.2: genuine authored-layout tree (registries/*.toml with non-fixture version, docs/*.md) PASSES as authored
+        auth_root = gpath / "authored_tree"
+        (auth_root / "registries").mkdir(parents=True, exist_ok=True)
+        shutil.copytree(fdir / "docs", auth_root / "docs")
+        shutil.copytree(fdir / "golden_blocks", auth_root / "golden_blocks")
+        real_auth_mf = copy.deepcopy(json.loads(manifest_path.read_text(encoding="utf-8")))
+        real_auth_mf["source_mode"] = "authored"
+        for reg_name in ("flags", "refusals", "gates", "open"):
+            src_txt = (fdir / "registries" / f"{reg_name}.toml").read_text(encoding="utf-8").replace(
+                'version = "0.1.0-fixture"', 'version = "1.0.0"'
+            )
+            dst_reg = auth_root / "registries" / f"{reg_name}.toml"
+            dst_reg.write_text(src_txt, encoding="utf-8")
+            real_auth_mf["sources"][reg_name] = {
+                "path": f"registries/{reg_name}.toml",
+                "blake3": blake3_file(dst_reg),
+            }
+        for v in real_auth_mf["views"]:
+            v["destination"] = v["destination"].replace("data/fixtures/bd-385/docs/", "docs/")
+            v["expected_bytes_path"] = v["expected_bytes_path"].replace(
+                "data/fixtures/bd-385/golden_blocks/", "golden_blocks/"
+            )
+        real_auth_path = auth_root / "manifest.json"
+        real_auth_path.write_text(json.dumps(real_auth_mf, indent=2) + "\n", encoding="utf-8")
+        r_real_auth = check_manifest(real_auth_path, root=auth_root)
         check(
             "unit.source_mode_authored_distinguished",
-            r_auth["verdict"] == "PASS" and r_auth["source_mode"] == "authored",
-            f"got mode={r_auth.get('source_mode')} verdict={r_auth.get('verdict')}",
+            r_real_auth["verdict"] == "PASS"
+            and r_real_auth["source_mode"] == "authored"
+            and r_real_auth["declared_source_mode"] == "authored"
+            and len(r_real_auth["diagnostics"]) == 0,
+            f"got mode={r_real_auth.get('source_mode')} verdict={r_real_auth.get('verdict')} diags={r_real_auth.get('diagnostics')}",
         )
+
+        # 385.1: null/omitted expected_digest MUST FAIL with EXPECTED_DIGEST_MISSING AND still compare expected_bytes_path
+        null_dig_mf = copy.deepcopy(
+            json.loads((fdir / "negatives/manifests/changed_rule_same_id.json").read_text(encoding="utf-8"))
+        )
+        for v in null_dig_mf["views"]:
+            if v["id"] == "gates.sec_52_3_all":
+                v["expected_digest"] = None
+        null_dig_path = gpath / "null_digest_manifest.json"
+        null_dig_path.write_text(json.dumps(null_dig_mf, indent=2) + "\n", encoding="utf-8")
+        null_out = gpath / "null_digest_out"
+        render_manifest(null_dig_path, root=repo_root, out_dir=null_out)
+        r_null = check_manifest(null_dig_path, root=repo_root, dest_root=null_out)
+        null_ids = sorted(d["id"] for d in r_null["diagnostics"])
+        check(
+            "unit.expected_digest_null_rejected_and_golden_compared",
+            r_null["verdict"] == "FAIL"
+            and "EXPECTED_DIGEST_MISSING" in null_ids
+            and "RULE_DRIFT_SAME_ID" in null_ids,
+            f"expected EXPECTED_DIGEST_MISSING + RULE_DRIFT_SAME_ID, got {null_ids}",
+        )
+
+        # 385.3: omitted expected_bytes_path + row deletion + re-render MUST emit MANIFEST_DIGEST_DRIFT (never self-compare to RULE_DRIFT_SAME_ID)
+        del_dir = gpath / "deleted_row"
+        del_reg = del_dir / "data/fixtures/bd-385/registries"
+        del_reg.mkdir(parents=True, exist_ok=True)
+        for name in ("flags.toml", "refusals.toml", "open.toml"):
+            shutil.copy2(fdir / "registries" / name, del_reg / name)
+        g_doc = tomllib.loads((fdir / "registries/gates.toml").read_text(encoding="utf-8"))
+        g_rows = [r for r in g_doc["gate"] if r["id"] != "GATE-PHYS-THRU"]
+        (del_reg / "gates.toml").write_text(
+            _serialize_toml_table_array(
+                {"schema": g_doc["schema"], "registry": g_doc["registry"], "version": g_doc["version"]},
+                "gate",
+                g_rows,
+            ),
+            encoding="utf-8",
+        )
+        shutil.copytree(fdir / "docs", del_dir / "data/fixtures/bd-385/docs")
+        shutil.copytree(fdir / "golden_blocks", del_dir / "data/fixtures/bd-385/golden_blocks")
+        del_mf = copy.deepcopy(json.loads(manifest_path.read_text(encoding="utf-8")))
+        del_mf["sources"]["gates"]["blake3"] = blake3_file(del_reg / "gates.toml")
+        for v in del_mf["views"]:
+            if v["id"] == "gates.sec_52_3_all":
+                v.pop("expected_bytes_path", None)
+        del_mf_path = del_dir / "manifest.json"
+        del_mf_path.write_text(json.dumps(del_mf, indent=2) + "\n", encoding="utf-8")
+        del_out = gpath / "deleted_row_out"
+        render_manifest(del_mf_path, root=del_dir, out_dir=del_out)
+        r_del = check_manifest(del_mf_path, root=del_dir, dest_root=del_out)
+        del_diags = [d for d in r_del["diagnostics"] if d["registry"] == "gates" and d["filter"] == "all"]
+        check(
+            "unit.omitted_expected_bytes_path_no_self_compare",
+            len(del_diags) == 1
+            and del_diags[0]["id"] == "MANIFEST_DIGEST_DRIFT"
+            and del_diags[0].get("first_divergent_row") is None
+            and del_diags[0].get("row_id") is None,
+            f"expected MANIFEST_DIGEST_DRIFT without fake row 1, got {del_diags}",
+        )
+
+        # 385.3: header (offset 0) and separator (offset 1) divergence report row=0 and exact file lines
+        hdr_dir = gpath / "hdr_sep"
+        shutil.copytree(fdir / "docs", hdr_dir / "data/fixtures/bd-385/docs")
+        f_doc = hdr_dir / "data/fixtures/bd-385/docs/sec_06_flags.md"
+        orig_fl = f_doc.read_text(encoding="utf-8")
+        f_doc.write_text(orig_fl.replace("|---|---|---|---|\n", "|---|:---:|---|---|\n", 1), encoding="utf-8")
+        r_sep = check_manifest(manifest_path, root=repo_root, dest_root=hdr_dir)
+        sep_d = r_sep["diagnostics"]
+        check(
+            "unit.header_separator_divergence_row_zero",
+            len(sep_d) == 1
+            and sep_d[0]["id"] == "HAND_EDIT_DRIFT"
+            and sep_d[0]["first_divergent_row"] == 0
+            and sep_d[0]["line"] == 9,
+            f"expected HAND_EDIT_DRIFT row=0 line=9, got {sep_d}",
+        )
+
+        # 385.4: DUPLICATE_VIEW_TARGET catches normalized `./` path prefix
+        dup_dot_mf = copy.deepcopy(json.loads(manifest_path.read_text(encoding="utf-8")))
+        dup_entry = copy.deepcopy(dup_dot_mf["views"][0])
+        dup_entry["id"] = "flags.sec_6_5_dot_alias"
+        dup_entry["destination"] = "./" + dup_entry["destination"]
+        dup_dot_mf["views"].append(dup_entry)
+        dup_dot_path = gpath / "dup_dot_manifest.json"
+        dup_dot_path.write_text(json.dumps(dup_dot_mf, indent=2) + "\n", encoding="utf-8")
+        r_dup_dot = check_manifest(dup_dot_path, root=repo_root)
+        check(
+            "unit.duplicate_view_target_normalized_dot_slash",
+            len(r_dup_dot["diagnostics"]) == 1
+            and r_dup_dot["diagnostics"][0]["id"] == "DUPLICATE_VIEW_TARGET",
+            f"got {r_dup_dot['diagnostics']}",
+        )
+
+        # 385.4: non-`section:` filters must enforce canonical home sections
+        nonsec_ok = True
+        nonsec_err = ""
+        for reg_n, flt_n, bad_sec in [
+            ("flags", "all", "§99.9"),
+            ("refusals", "live", "§99.9"),
+            ("refusals", "tombstones", "§99.9"),
+            ("gates", "all", "§99.9"),
+            ("gates", "stage:M0", "§99.9"),
+            ("open", "all", "§99.9"),
+        ]:
+            d = validate_filter_and_scope(reg_n, flt_n, bad_sec, "mem.md")
+            if d is None or d.id != "FILTER_SCOPE_MISMATCH":
+                nonsec_ok = False
+                nonsec_err = f"({reg_n}, {flt_n}, {bad_sec}) -> {d}"
+                break
+        check("unit.non_section_filters_enforce_home_section", nonsec_ok, nonsec_err)
+
+        # 385.4: normative §0.7 four-family floor fires even when manifest required_views[] is emptied
+        floor_ok = True
+        floor_err = ""
+        base_views = json.loads(manifest_path.read_text(encoding="utf-8"))["views"]
+        for drop_label, keep_pred in [
+            ("drop_flags", lambda v: not (v["registry"] == "flags" and v["filter"] == "all")),
+            ("drop_refusals_live_keep_tombstones", lambda v: not (v["registry"] == "refusals" and v["filter"] == "live")),
+            ("drop_gates_all", lambda v: not (v["registry"] == "gates" and v["filter"] == "all")),
+            ("drop_gates_filtered", lambda v: not (v["registry"] == "gates" and v["filter"] != "all")),
+            ("drop_open_all", lambda v: not (v["registry"] == "open" and v["filter"] == "all")),
+            ("drop_open_filtered", lambda v: not (v["registry"] == "open" and v["filter"] != "all")),
+        ]:
+            f_diags = _check_required_views({"required_views": []}, [v for v in base_views if keep_pred(v)])
+            if not any(d.id == "MISSING_REQUIRED_VIEW" for d in f_diags):
+                floor_ok = False
+                floor_err = f"{drop_label} produced {f_diags}"
+                break
+        check("unit.four_family_floor_without_required_views", floor_ok, floor_err)
+
+        # 385.4: CommonMark fence tracking (odd inner fence inside 4-backtick or tilde outer) never hides markers
+        fence_ok = True
+        fence_err = ""
+        for fname, fpayload in [
+            (
+                "four_backtick_single_three",
+                "\n````markdown\nSingle 3-backtick line inside 4-backtick fence:\n```\n````\n"
+                "\n<!-- generated: open all -->\n| sneaky |\n<!-- end generated -->\n",
+            ),
+            (
+                "tilde_single_backtick",
+                "\n~~~text\nSingle backtick line inside tilde fence:\n```\n~~~\n"
+                "\n<!-- generated: open all -->\n| sneaky |\n<!-- end generated -->\n",
+            ),
+        ]:
+            f_sub = gpath / f"fence_{fname}"
+            shutil.copytree(fdir / "docs", f_sub / "data/fixtures/bd-385/docs")
+            f_doc_p = f_sub / "data/fixtures/bd-385/docs/sec_06_flags.md"
+            f_doc_p.write_text(f_doc_p.read_text(encoding="utf-8") + fpayload, encoding="utf-8")
+            r_fence = check_manifest(manifest_path, root=repo_root, dest_root=f_sub)
+            if not (len(r_fence["diagnostics"]) == 1 and r_fence["diagnostics"][0]["id"] == "MARKER_UNREGISTERED"):
+                fence_ok = False
+                fence_err = f"{fname}: got {r_fence['diagnostics']}"
+                break
+        check("unit.fence_toggle_4_backticks_does_not_hide_marker", fence_ok, fence_err)
 
     # 9. Isolated pinned negative fixtures (each must trip ONLY its exact target diagnostic!)
     neg_manifest_path = fdir / "negatives/index.json"

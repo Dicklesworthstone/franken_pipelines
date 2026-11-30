@@ -9,8 +9,7 @@ Filtered gate view for section `§6` (matches `§6` and `§6.*` owners), ordered
 <!-- generated: gates section:§13 -->
 | ID | Owner | Certifies | Oracle or evidence | Pass rule | Milestone | Stages | Fallback |
 |---|---|---|---|---|---|---|---|
-| GATE-CORE-02 | §6 | K · the ten hard-false flags (D-02; ADR-LEAD-01) | Golden schema tests; check-flags; envelope fuzz | 0 true or missing flags; all three keyed witnesses PASS on the same cut | M0 | `GATE-CORE-02/M0/flags` | Release blocked |
-| GATE-WORD-01 | §6.5 | K · unified wording lint (IW-12) | Golden corpus of 300 banned/allowed sentence pairs (600 sentences) | 0 false negatives; ≤ 2% false positives | M0 | `GATE-WORD-01/M0/wording` | Renders blocked |
+| GATE-PHYS-THRU | §13 | F · simulation throughput (D-19) | SYS-HYD-1 and ≥ 100-node scale fixture on the accuracy-qualified step | One unbroken 10-year episode (3,652.5 sim-days) in ≤ 60 s on one core (≥ 219,150 sim-days/h) | M3 | `GATE-PHYS-THRU/M3/throughput` | Scoped subnetworks; campaigns resized |
 <!-- end generated -->
 
 Bridge prose between the §6 gate view and the §6 OPEN view. Editing this prose must not alter check mode's generated verdict and must survive regeneration byte-for-byte.
