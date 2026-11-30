@@ -713,11 +713,9 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// If `prefix` (text before `=`) ends with a real Rust typed binding
-/// (`[pub[(...)]] (let [mut] | const | static [mut]) IDENT : Type`), returns the byte offset
-/// immediately after `IDENT`. Returns `None` for any other colon-bearing text (YAML `run:`,
-/// timestamps, URLs, comments) so earlier colons on a line never clobber a `KEY=VAL` key.
-fn rust_typed_binding_ident_end(prefix: &str) -> Option<usize> {
+/// Returns `Some(ident_end)` if `prefix` (text before `:`) ends with a Rust binding header
+/// `[pub[(...)]] (let [mut] | const | static [mut]) IDENT` in the current statement.
+fn rust_binding_header_ident_end(prefix: &str) -> Option<usize> {
     let stmt_off = prefix.rfind([';', '{']).map_or(0, |p| p + 1);
     let stmt = &prefix[stmt_off..];
     let trimmed_leading = stmt.trim_start();
@@ -756,27 +754,61 @@ fn rust_typed_binding_ident_end(prefix: &str) -> Option<usize> {
         return None;
     }
     let ident_end = base + (trimmed_leading.len() - rest.len()) + ident_len;
-    let after_ident = rest[ident_len..].trim_start();
+    if rest[ident_len..].trim().is_empty() {
+        Some(ident_end)
+    } else {
+        None
+    }
+}
 
-    let after_colon = after_ident.strip_prefix(':')?;
-    if after_colon.starts_with(':') {
-        return None;
+fn is_valid_rust_type_annotation(ty: &str) -> bool {
+    let ty = ty.trim();
+    !ty.is_empty()
+        && !ty.contains(['"', '=', ';', '{', '}'])
+        && !ty.starts_with("//")
+        && ty.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'_' | b'&' | b'\'' | b'<' | b'>' | b':' | b'[' | b']' | b'(' | b')' | b',' | b'*' | b'+' | b'?')
+        })
+}
+
+/// Returns true if `line[colon_idx]` is the type-annotation `:` of a Rust
+/// `[pub[(...)]] (let [mut] | const | static [mut]) IDENT : Type (= | ;)` binding,
+/// so `extract_assignments` skips it instead of emitting `&str` / `Option<&str>` as a value.
+fn is_rust_type_annotation_colon(line: &str, colon_idx: usize) -> bool {
+    if rust_binding_header_ident_end(&line[..colon_idx]).is_none() {
+        return false;
     }
-    let ty = after_colon.trim();
-    if ty.is_empty()
-        || ty.contains(['"', '=', ';', '{', '}'])
-        || ty.starts_with("//")
-    {
-        return None;
+    let after = &line[colon_idx + 1..];
+    let Some(ty_end) = after.find(['=', ';']) else {
+        return false;
+    };
+    is_valid_rust_type_annotation(&after[..ty_end])
+}
+
+/// If `prefix` (text before `=`) ends with a real Rust typed binding
+/// (`[pub[(...)]] (let [mut] | const | static [mut]) IDENT : Type`), returns the byte offset
+/// immediately after `IDENT`. Returns `None` for any other colon-bearing text (YAML `run:`,
+/// timestamps, URLs, comments) so earlier colons on a line never clobber a `KEY=VAL` key.
+fn rust_typed_binding_ident_end(prefix: &str) -> Option<usize> {
+    let stmt_off = prefix.rfind([';', '{']).map_or(0, |p| p + 1);
+    let stmt = &prefix[stmt_off..];
+    let bytes = stmt.as_bytes();
+    let mut colon_rel = None;
+    for idx in 0..bytes.len() {
+        if bytes[idx] == b':' {
+            let prev_colon = idx > 0 && bytes[idx - 1] == b':';
+            let next_colon = bytes.get(idx + 1) == Some(&b':');
+            if !prev_colon && !next_colon {
+                colon_rel = Some(idx);
+                break;
+            }
+        }
     }
-    if !ty.bytes().all(|b| {
-        b.is_ascii_alphanumeric()
-            || b.is_ascii_whitespace()
-            || matches!(b, b'_' | b'&' | b'\'' | b'<' | b'>' | b':' | b'[' | b']' | b'(' | b')' | b',' | b'*' | b'+' | b'?')
-    }) {
-        return None;
-    }
-    Some(ident_end)
+    let colon_abs = stmt_off + colon_rel?;
+    let ident_end = rust_binding_header_ident_end(&prefix[..colon_abs])?;
+    is_valid_rust_type_annotation(&prefix[colon_abs + 1..]).then_some(ident_end)
 }
 
 /// Extracts all `(KEY_UPPER, value)` assignments on a line across `export KEY=val`,
@@ -806,6 +838,12 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
         // Skip `://` inside URIs.
         if b == b':' && bytes[i..].starts_with(b"://") {
             i += 3;
+            continue;
+        }
+        // Skip the type-annotation `:` in `let`/`const`/`static IDENT: Type =` so `&str` /
+        // `Option<&str>` are never emitted as secret values.
+        if b == b':' && is_rust_type_annotation_colon(line, i) {
+            i += 1;
             continue;
         }
 
@@ -3540,6 +3578,7 @@ mod tests {
             let v7 = ["url_sec_", "223344"].concat();
             let v8 = ["cmt_sec_", "556677"].concat();
             let v9 = ["sta_sec_", "8899aa"].concat();
+            let v10 = ["real", "pass123"].concat();
             for (label, line, val) in [
                 ("export", format!("export {k_env}={v1}\n"), &v1),
                 ("let", format!("let {k_let} = \"{v2}\";\n"), &v2),
@@ -3547,6 +3586,7 @@ mod tests {
                 ("const", format!("const {k_const}: &str = \"{v3}\";\n"), &v3),
                 ("pub_const", format!("pub(crate) const {k_const}: &str = \"{v3}\";\n"), &v3),
                 ("static_typed", format!("pub static {k_static}: &str = \"{v9}\";\n"), &v9),
+                ("const_realpass", format!("const {k_json}: &str = \"{v10}\";\n"), &v10),
                 ("json", format!("{{\"url\":\"https://example.com\",\"{k_json}\":\"{v4}\"}}\n"), &v4),
                 ("yml_run_colon", format!("  run: export {k_env}={v5}\n"), &v5),
                 ("yml_run_direct_colon", format!("  run: {k_env}={v5}\n"), &v5),
@@ -3555,12 +3595,33 @@ mod tests {
                 ("comment_colon", format!("// note: {k_json}={v8}\n"), &v8),
             ] {
                 let f = scan_text_for_secrets(label, &line, "b-salt");
-                assert!(
-                    f.iter().any(|x| x.finding_class == "ot_scada_credential" && x.refusal_code.as_deref() == Some(REFUSAL_OT_HELD)),
-                    "{label} bypass missed: {f:?}"
+                assert_eq!(
+                    f.len(),
+                    1,
+                    "{label} must emit exactly 1 finding (never double-emitting type annotation): {f:?}"
+                );
+                assert_eq!(f[0].finding_class, "ot_scada_credential", "{label}: {f:?}");
+                assert_eq!(f[0].refusal_code.as_deref(), Some(REFUSAL_OT_HELD), "{label}: {f:?}");
+                assert_eq!(
+                    f[0].salted_digest,
+                    salted_match_digest("b-salt", val),
+                    "{label} finding digest must match actual RHS value (not type annotation): {f:?}"
                 );
                 let ser = Json::Array(f.iter().map(SecretFinding::to_json_value).collect()).to_canonical_json();
                 assert!(!ser.contains(val.as_str()), "{label} leaked plaintext");
+            }
+
+            // Negative false-positive guards: safe names and placeholder-initialized Rust typed bindings
+            // MUST produce 0 findings (fails if type-annotation colon skip is deleted).
+            for (label, line) in [
+                ("safe_const_str", "const MY_SAFE_NAME: &str = \"hello\";\n".to_owned()),
+                ("placeholder_redacted", format!("const {k_json}: &str = \"REDACTED\";\n")),
+                ("placeholder_empty", format!("const {k_json}: &str = \"\";\n")),
+                ("placeholder_angle", format!("const {k_json}: &str = \"<from-vault>\";\n")),
+                ("placeholder_option_none", format!("static {k_static}: Option<&str> = None;\n")),
+            ] {
+                let f = scan_text_for_secrets(label, &line, "b-salt");
+                assert!(f.is_empty(), "{label} must yield 0 findings (no false positive on type annotation): {f:?}");
             }
         }
 
