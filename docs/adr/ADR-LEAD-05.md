@@ -7,7 +7,7 @@
 
 ## Context
 
-`REGISTRIES.md` left open whether invoking a gym-only verb outside a Hydrotest gym world should allocate a dedicated refusal code or reuse the existing world-mismatch refusal code.
+`REGISTRIES.md` left open which refusal code applies when a gym-only verb is invoked outside a Hydrotest gym world.
 
 ## Decision
 
