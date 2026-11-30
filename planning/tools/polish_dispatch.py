@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dispatch bead-polishing briefs to the review panes, one batch per fresh agent context.
 
-Usage: polish_dispatch.py --round=N [--working=<pane>:<batch> ...]
+Usage: polish_dispatch.py --round=N [--working=<pane>:<batch> ...] [--retire=<pane> ...] [--skip=Bnn,Bnn]
 
 Briefs are read from planning/beads/polish/PR<N>/briefs/pr<N>_Bnn.txt. Codex panes (0-2) take the shared queue.
 The agy pane (3) takes its own queue and never takes B10. A pane that hits a quota error is retired and its batch
@@ -25,12 +25,18 @@ POLL_S = 60
 
 N = None
 working = []
+retired = []
+skipped = []
 for a in sys.argv[1:]:
     if a.startswith('--round='):
         N = int(a.split('=', 1)[1])
     elif a.startswith('--working='):
         wp, wb = a.split('=', 1)[1].split(':')
         working.append((int(wp), wb))
+    elif a.startswith('--skip='):
+        skipped = a.split('=', 1)[1].split(',')
+    elif a.startswith('--retire='):
+        retired.append(int(a.split('=', 1)[1]))
 if N is None:
     sys.exit('usage: polish_dispatch.py --round=N [--working=<pane>:<batch> ...]')
 TAG = f'PR{N}'
@@ -83,24 +89,32 @@ def start(p, fam, b):
     send(p, prompt(b))
     if fam == 'cod':
         # A prompt typed while a new Codex session is still loading is dropped; confirm it started.
-        for _ in range(4):
+        brief = f'pr{N}_{b}.txt'
+        for _ in range(6):
             time.sleep(15)
-            tail = '\n'.join(capture(p, 30).splitlines()[-6:])
+            lines = capture(p, 200).splitlines()
+            tail = '\n'.join(lines[-6:])
             if 'Working' in tail or 'esc to interrupt' in tail:
                 break
-            if 'Read the file' in tail:
-                keys(p, 'Enter')
+            composer = [x for x in lines[-6:] if x.lstrip().startswith('›')]
+            if composer and brief in composer[-1]:
+                keys(p, 'Enter')  # typed but not submitted
+                log(f'pane {p} {b} prompt submitted with Enter')
+            elif any(brief in x for x in lines):
+                continue  # submitted; the turn is still starting, so never send a second copy
             else:
                 send(p, prompt(b))
-            log(f'pane {p} {b} prompt retried')
+                log(f'pane {p} {b} prompt resent (it was dropped)')
 
 
-state = {p: {'s': 'idle'} for p in PANES}
+state = {p: {'s': 'dead' if p in retired else 'idle'} for p in PANES}
 for wp, wb in working:
     state[wp] = {'s': 'working', 'b': wb, 't': time.time()}
     for q in Q.values():
         if wb in q:
             q.remove(wb)
+for q in Q.values():
+    q[:] = [b for b in q if b not in skipped]  # batches finished by an earlier run
 done = {}
 remaining = []
 log(f'dispatch start {TAG} ' + ' '.join(sys.argv[1:]))
@@ -116,7 +130,8 @@ while True:
                 log(f'pane {p} {fam} {b} DONE :: ' + ' | '.join(x.strip() for x in m.group(0).splitlines() if x.strip()))
                 st.update(s='idle')
                 continue
-            tail = '\n'.join(txt.splitlines()[-25:])
+            # The pane's blank rows would push a quota error out of a raw 25-line window.
+            tail = '\n'.join([x for x in txt.splitlines() if x.strip()][-25:])
             if FATAL.search(tail):
                 log(f'pane {p} {fam} {b} QUOTA: {FATAL.search(tail).group(0)}; requeued, pane retired')
                 st.update(s='dead')

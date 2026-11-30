@@ -1,0 +1,61 @@
+# Closure and workflow policy for the implementation swarm (2026-11-29), adapted from
+# building_trades_data_tool's canaried policy.
+#
+# - Only one path reaches closed: batch_pending -> closed, under the batch_verify gate. The orchestrator
+#   (PeachKite) reports that gate after a central rch test run and cites the run in the close.
+# - must_transition_through_batch_pending is a poison gate. Nobody ever reports it as passing, so every
+#   other path to closed stays shut.
+# - allow_bypass: false removes the --bypass-policy escape hatch.
+# - forbid_self_close_after_in_progress stops an implementer from closing its own bead.
+# - Every mutation carries --actor <AgentMailName>.
+
+allow_bypass: false
+close_policy:
+  require_close_reason:
+    enabled: true
+    min_length: 20
+  forbid_self_close_after_in_progress:
+    enabled: true
+workflow:
+  strict: true
+  statuses: [open, in_progress, batch_pending, rework, blocked, deferred, closed, tombstone]
+  status_groups:
+    ready: [open, rework]
+  transitions:
+    initial: [open, blocked]
+    open: [in_progress, blocked, deferred]
+    in_progress: [batch_pending, blocked, open]
+    batch_pending: [rework, closed]
+    rework: [in_progress, blocked, deferred]
+    blocked: [open, rework]
+    deferred: [open]
+    closed: [open]
+  required_fields:
+    "in_progress -> batch_pending": [acceptance_criteria_present, transition_comment]
+    "batch_pending -> rework": [transition_comment]
+    "batch_pending -> closed": [transition_comment]
+  gates:
+    "open -> closed":
+      require_all: [must_transition_through_batch_pending]
+    "in_progress -> closed":
+      require_all: [must_transition_through_batch_pending]
+    "rework -> closed":
+      require_all: [must_transition_through_batch_pending]
+    "blocked -> closed":
+      require_all: [must_transition_through_batch_pending]
+    "deferred -> closed":
+      require_all: [must_transition_through_batch_pending]
+    "batch_pending -> closed":
+      require_all: [batch_verify]
+  capacity:
+    counting:
+      hierarchy: leaf_work
+    statuses:
+      in_progress:
+        soft: 6
+        hard: 8
+    groups:
+      verification_debt:
+        statuses: [in_progress, batch_pending]
+        soft: 12
+        hard: 16
