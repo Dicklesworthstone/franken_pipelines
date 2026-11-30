@@ -17,6 +17,11 @@ pub(crate) const REQUIRED_SCAFFOLD_TARGETS: &[&str] = &[
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
 ];
+pub(crate) const REQUIRED_M0_FOUNDATION_IDS: &[&str] = &[
+    "FD-AS-00",
+    "FD-FSQL-00",
+    "FD-RUST-00",
+];
 const RESERVED_BINARIES: &[&str] = &[
     "fpline",
     "fplined",
@@ -87,6 +92,7 @@ pub(crate) fn validate_stack_lock_str(
     }
 
     let mut row_count = 0usize;
+    let mut row_ids: Vec<&str> = Vec::new();
     for (k, v) in &doc.root {
         if k == "schema" {
             continue;
@@ -98,6 +104,15 @@ pub(crate) fn validate_stack_lock_str(
                 ));
             };
             row_count = rows.len();
+            for row in rows {
+                if let Some(id) = row
+                    .as_table()
+                    .and_then(|t| t.get("id"))
+                    .and_then(toml_lite::Value::as_str)
+                {
+                    row_ids.push(id);
+                }
+            }
         } else {
             return Err(format!(
                 "scaffold_lock_unexpected_key ({file_label}): unexpected top-level key `{k}`"
@@ -109,6 +124,15 @@ pub(crate) fn validate_stack_lock_str(
         return Err(format!(
             "scaffold_lock_not_empty ({file_label}): expected 0 foundation rows in BD-001 skeleton, found {row_count}"
         ));
+    }
+    if !require_empty {
+        for req_id in REQUIRED_M0_FOUNDATION_IDS {
+            if !row_ids.contains(req_id) {
+                return Err(format!(
+                    "scaffold_lock_missing_required_row ({file_label}): populated stack lock missing required M0 foundation row `{req_id}`"
+                ));
+            }
+        }
     }
     Ok((schema, row_count))
 }
@@ -979,9 +1003,9 @@ path = "src/main.rs"
         let stack_lock = crate::check_stack_lock::parse_stack_lock_toml(&lock_src)
             .expect("live franken-stack.lock must parse under FMT-LOCK-1");
         assert_eq!(stack_lock.schema, 1);
-        for req_id in ["FD-RUST-00", "FD-AS-00", "FD-FSQL-00"] {
+        for req_id in REQUIRED_M0_FOUNDATION_IDS {
             assert!(
-                stack_lock.rows.contains_key(req_id),
+                stack_lock.rows.contains_key(*req_id),
                 "live franken-stack.lock missing required M0 foundation row `{req_id}`"
             );
         }
@@ -1028,5 +1052,38 @@ path = "src/main.rs"
             ]
         );
         assert!(report.fixture_digests_verified >= 11);
+    }
+
+    #[test]
+    fn neg_populated_lock_missing_required_m0_row() {
+        // Subset rule: populated lock with the 3 required M0 rows plus extra rows passes.
+        let superset = "schema = 1\n\
+            [[foundation]]\nid = \"FD-RUST-00\"\n\
+            [[foundation]]\nid = \"FD-AS-00\"\n\
+            [[foundation]]\nid = \"FD-FSQL-00\"\n\
+            [[foundation]]\nid = \"FD-CORE-00\"\n\
+            [[foundation]]\nid = \"FD-EXTRA-99\"\n";
+        let (schema, count) = validate_stack_lock_str(superset, "franken-stack.lock", false)
+            .expect("superset containing required M0 rows must pass");
+        assert_eq!(schema, 1);
+        assert_eq!(count, 5);
+
+        // Removing any required M0 row MUST fail with `scaffold_lock_missing_required_row`.
+        for missing in REQUIRED_M0_FOUNDATION_IDS {
+            let mut body = String::from("schema = 1\n");
+            for id in REQUIRED_M0_FOUNDATION_IDS {
+                if id != missing {
+                    body.push_str(&format!("[[foundation]]\nid = \"{id}\"\n"));
+                }
+            }
+            body.push_str("[[foundation]]\nid = \"FD-CORE-00\"\n");
+            let err = validate_stack_lock_str(&body, "franken-stack.lock", false)
+                .expect_err("populated lock missing a required M0 row must fail");
+            assert!(
+                err.contains("scaffold_lock_missing_required_row") && err.contains(missing),
+                "expected missing-row diagnostic naming `{missing}`, got: {err}"
+            );
+            assert!(!err.contains("FPLINE-REF-"));
+        }
     }
 }
