@@ -83,9 +83,14 @@ pub struct Evidence {
     scope: ScopeId,
     color: Color,
     restrictions: BTreeSet<QualificationRestriction>,
+    // A predictive calibration cannot become a causal qualification merely
+    // because a caller asks for another purpose or an operation marks Derived.
+    predictive_lineage: bool,
 }
 impl Evidence {
     pub fn source(source: SourceEvidence, purpose: Purpose, scope: ScopeId) -> Self {
+        let predictive_lineage = purpose == Purpose::Prediction
+            || matches!(&source, SourceEvidence::ModelledCalibrated { .. });
         let (class, ceiling, color) = match source {
             SourceEvidence::Measured { verification, domain } => {
                 let color = if domain == scope {
@@ -112,7 +117,7 @@ impl Evidence {
             SourceEvidence::Assumed => (EvidenceClass::Assumed, Ceiling::Assumed, Color::Estimated { unbounded: true }),
             SourceEvidence::Assertion => (EvidenceClass::Assertion, Ceiling::Assertion, Color::Unadmitted),
         };
-        Self { class, ceiling, purpose, scope, color, restrictions: BTreeSet::new() }
+        Self { class, ceiling, purpose, scope, color, restrictions: BTreeSet::new(), predictive_lineage }
     }
     pub fn class(&self) -> &EvidenceClass { &self.class }
     pub const fn ceiling(&self) -> Ceiling { self.ceiling }
@@ -121,6 +126,7 @@ impl Evidence {
     pub fn color(&self) -> &Color { &self.color }
     pub fn restrictions(&self) -> &BTreeSet<QualificationRestriction> { &self.restrictions }
     pub fn screen_only(&self) -> bool { self.restrictions.iter().any(|r| r.purpose == self.purpose) }
+    pub(crate) const fn has_predictive_lineage(&self) -> bool { self.predictive_lineage }
 
     /// Restrictions can only be added. Requalification must rebuild the result
     /// against a new admitted input snapshot; no mutable gate-status setter exists.
@@ -132,7 +138,7 @@ impl Evidence {
         Ok(self)
     }
     pub fn require_ceiling(&self, minimum: Ceiling) -> Result<(), ClaimError> {
-        if self.ceiling < minimum || self.screen_only() {
+        if self.ceiling == Ceiling::Assertion || self.ceiling < minimum || self.screen_only() {
             return Err(refuse(RefusalCode::Laundering, "NL-1/NL-22", "the requested use exceeds the composed evidence ceiling or has an unresolved qualification"));
         }
         Ok(())
@@ -159,7 +165,11 @@ impl Evidence {
             }).collect();
             Color::Validated { regime: first.scope.clone(), datasets }
         };
-        Ok(Self { class: EvidenceClass::Derived { transform }, ceiling, purpose: first.purpose, scope: first.scope.clone(), color, restrictions })
+        Ok(Self {
+            class: EvidenceClass::Derived { transform }, ceiling, purpose: first.purpose,
+            scope: first.scope.clone(), color, restrictions,
+            predictive_lineage: inputs.iter().any(|input| input.has_predictive_lineage()),
+        })
     }
 }
 
@@ -172,3 +182,4 @@ impl AttestedEvidence {
     pub fn evidence(&self) -> &Evidence { &self.evidence }
     pub const fn authority_receipt(&self) -> Digest { self.authority_receipt }
 }
+
