@@ -1,0 +1,24 @@
+{
+  "profile_id": "m0",
+  "invocation_mode": "isolated",
+  "cargo_argv": [],
+  "manifest_digest": "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67",
+  "profile_row_digest": "blake3:3fa57ac5d8255a98ab326367949d5ec1a224f0715ba143649e93c5d215008599",
+  "resolved_graph_digest": "blake3:aa3d3f95f096968a681b83c60e68f2e33c0de1b8d269358e1253203c3fd34fd8",
+  "lock_digest": "blake3:cbc13fb6067e950b9c76cfe8740d2ebe2f914cec1db45275a2601382ae9a41e7",
+  "declared_features": {
+    "fpline-cli": [
+      "m0"
+    ],
+    "fpline-projection": [
+      "fsqlite"
+    ],
+    "fpline-runtime": [
+      "m0"
+    ],
+    "fpline-service": [
+      "m0",
+      "projection-fsqlite"
+    ]
+  }
+}

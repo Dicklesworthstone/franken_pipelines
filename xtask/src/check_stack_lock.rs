@@ -668,7 +668,7 @@ pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
     if let Some(fsql) = sl.rows.get("FD-FSQL-00")
         && FD_FSQL_00_ANCESTORS.iter().any(|p| fsql.git_rev.starts_with(p))
     {
-        add_diag(&mut rep, "pin_rev_mismatch", R500, Some("FD-FSQL-00"), Some("fsqlite"), format!("FD-FSQL-00 rev '{}' precedes floor '{}'", fsql.git_rev, FD_FSQL_00_FLOOR_REV));
+        add_diag(&mut rep, "pin_rev_precedes_floor", R500, Some("FD-FSQL-00"), Some("fsqlite"), format!("FD-FSQL-00 rev '{}' precedes floor '{}'", fsql.git_rev, FD_FSQL_00_FLOOR_REV));
     }
 
     // 2. Toolchain check -> FPLINE-REF-509.
@@ -892,7 +892,7 @@ fn check_features(rep: &mut StackCheckReport, sl: &StackLock, prof: &BuildProfil
             && node.features.iter().any(|f| f == "asupersync-executor")
             && !prof.features.get(&pkg.name).is_some_and(|fs| fs.iter().any(|f| f == "asupersync-executor"))
         {
-            add_diag(rep, "unadmitted_feature_activation", None, None, Some(&pkg.name), format!("accidental '{}' feature 'asupersync-executor' in profile '{}'", pkg.name, prof.id));
+            add_diag(rep, "accidental_ftui_executor_activation", None, None, Some(&pkg.name), format!("accidental '{}' feature 'asupersync-executor' in profile '{}'", pkg.name, prof.id));
         }
         if pkg.source.is_none() && pkg.name.starts_with("fpline-") && !node.features.is_empty() {
             let allowed: BTreeSet<&str> = prof.features.get(&pkg.name).map_or_else(BTreeSet::new, |v| v.iter().map(String::as_str).collect());
@@ -968,9 +968,28 @@ pub struct StackFixtureSummary {
 }
 
 pub fn verify_bd_005_fixture_suite(repo: &Path, fdir: &Path) -> Result<StackFixtureSummary, String> {
-    let doc = parse_json(&fs::read_to_string(fdir.join("manifest.json")).map_err(|e| e.to_string())?)?;
+    let manifest_src = fs::read_to_string(fdir.join("manifest.json")).map_err(|e| e.to_string())?;
+    verify_bd_005_manifest_str(repo, fdir, &manifest_src)
+}
+
+pub(crate) fn verify_bd_005_manifest_str(repo: &Path, fdir: &Path, manifest_src: &str) -> Result<StackFixtureSummary, String> {
+    let doc = parse_json(manifest_src)?;
     let resolve = |raw: &str| { let p = fdir.join(raw); if p.exists() { p } else { repo.join(raw) } };
     let (mut pinned_ok, mut passed, mut failed, mut failures) = (0usize, 0usize, 0usize, Vec::new());
+
+    // Verify top-level stack_lock_digest and manifest_digest pins against live repo files.
+    let live_sl = parse_stack_lock_toml(&fs::read_to_string(repo.join("franken-stack.lock")).map_err(|e| e.to_string())?)?;
+    match doc.get("stack_lock_digest").and_then(JsonValue::as_str) {
+        Some(exp) if exp == live_sl.canonical_digest => {}
+        Some(exp) => failures.push(format!("manifest.stack_lock_digest mismatch ({exp} != {})", live_sl.canonical_digest)),
+        None => failures.push("manifest missing stack_lock_digest pin".into()),
+    }
+    let live_mf = validate_build_profiles_schema(&fs::read_to_string(repo.join("registries/build_profiles.toml")).map_err(|e| e.to_string())?)?;
+    match doc.get("manifest_digest").and_then(JsonValue::as_str) {
+        Some(exp) if exp == live_mf.canonical_digest => {}
+        Some(exp) => failures.push(format!("manifest.manifest_digest mismatch ({exp} != {})", live_mf.canonical_digest)),
+        None => failures.push("manifest missing manifest_digest pin".into()),
+    }
 
     for (rel, ev) in doc.get("pinned_files").and_then(JsonValue::as_object).ok_or("missing pinned_files")? {
         let Some(exp) = ev.as_str() else { failures.push(format!("{rel}: non-string digest")); continue; };
@@ -980,18 +999,31 @@ pub fn verify_bd_005_fixture_suite(repo: &Path, fdir: &Path) -> Result<StackFixt
             Err(e) => failures.push(format!("{rel}: {e}")),
         }
     }
+    let mut clean_profile_reports: BTreeMap<String, StackCheckReport> = BTreeMap::new();
     for c in doc.get("cases").and_then(JsonValue::as_array).ok_or("missing cases")? {
         let cid = c.get("id").and_then(JsonValue::as_str).unwrap_or("?");
         let exp_exit = match c.get("expected_exit") { Some(JsonValue::Number(n)) => n.parse::<u8>().unwrap_or(0), _ => 0 };
         let exp_ref = c.get("expected_refusal").and_then(JsonValue::as_str);
         if c.get("kind").and_then(JsonValue::as_str) == Some("check_cx") {
             let sr = c.get("source_root").and_then(JsonValue::as_str).ok_or("missing source_root")?;
-            match crate::check_cx::scan_cx_directory(&resolve(sr), false) {
-                Ok(r) if r.exit_code() == exp_exit
-                    && exp_ref.is_none_or(|x| r.refusal_codes().contains(x))
-                    && c.get("expected_crate").and_then(JsonValue::as_str).is_none_or(|ec| r.violations.iter().any(|v| v.crate_name == ec)) => passed += 1,
-                Ok(r) => { failed += 1; failures.push(format!("case '{cid}': exit={} refusals={:?}", r.exit_code(), r.refusal_codes())); }
-                Err(e) => { failed += 1; failures.push(format!("case '{cid}': {e}")); }
+            let mut r = match crate::check_cx::scan_cx_directory(&resolve(sr), false) {
+                Ok(r) => r,
+                Err(e) => { failed += 1; failures.push(format!("case '{cid}': {e}")); continue; }
+            };
+            if let Some(mrel) = c.get("metadata").and_then(JsonValue::as_str) {
+                let msrc = fs::read_to_string(resolve(mrel)).map_err(|e| format!("{cid}.metadata: {e}"))?;
+                let meta = parse_cargo_metadata_json(&msrc, Some(fdir)).map_err(|e| format!("{cid}.metadata: {e}"))?;
+                let prof = c.get("profile_id").and_then(JsonValue::as_str).and_then(|pid| live_mf.profiles.get(pid));
+                r.identity_violations = check_single_asupersync_identity(&meta, prof);
+            }
+            if r.exit_code() == exp_exit
+                && exp_ref.is_none_or(|x| r.refusal_codes().contains(x))
+                && c.get("expected_crate").and_then(JsonValue::as_str).is_none_or(|ec| r.violations.iter().any(|v| v.crate_name == ec))
+            {
+                passed += 1;
+            } else {
+                failed += 1;
+                failures.push(format!("case '{cid}': exit={} refusals={:?}", r.exit_code(), r.refusal_codes()));
             }
             continue;
         }
@@ -1015,9 +1047,35 @@ pub fn verify_bd_005_fixture_suite(repo: &Path, fdir: &Path) -> Result<StackFixt
             && c.get("expected_diagnostic").and_then(JsonValue::as_str).is_none_or(|x| rep.has_diagnostic(x))
             && c.get("expected_inventory_digest").and_then(JsonValue::as_str).is_none_or(|x| rep.inventory_digest.as_deref() == Some(x))
             && (!c.get("expect_second_identities_retained").and_then(JsonValue::as_bool).unwrap_or(false) || rep.second_identities.len() >= 2);
-        if ok { passed += 1; } else {
+        if ok {
+            passed += 1;
+            if exp_exit == 0 && c.get("receipt").is_some()
+                && let Some(pid) = c.get("profile_id").and_then(JsonValue::as_str)
+            {
+                clean_profile_reports.entry(pid.to_owned()).or_insert(rep);
+            }
+        } else {
             failed += 1;
             failures.push(format!("case '{cid}': got exit={} refusals={:?} warns={:?} diags={:?}", rep.exit_code(), rep.refusal_codes, rep.warning_refusal_codes, rep.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>()));
+        }
+    }
+    // Verify all expected_inventories pins (stage_key, inventory_digest, resolved_graph_digest, lock_digest).
+    for (pid, ev) in doc.get("expected_inventories").and_then(JsonValue::as_object).ok_or("missing expected_inventories")? {
+        let Some(rep) = clean_profile_reports.get(pid) else {
+            failures.push(format!("expected_inventories.{pid}: no passing clean receipt case evaluated"));
+            continue;
+        };
+        for (field, got) in [
+            ("stage_key", rep.stage_key.as_deref()),
+            ("inventory_digest", rep.inventory_digest.as_deref()),
+            ("resolved_graph_digest", rep.resolved_graph_digest.as_deref()),
+            ("lock_digest", rep.lock_digest.as_deref()),
+        ] {
+            match ev.get(field).and_then(JsonValue::as_str) {
+                Some(exp) if got == Some(exp) => {}
+                Some(exp) => failures.push(format!("expected_inventories.{pid}.{field} mismatch ({exp} != {got:?})")),
+                None => failures.push(format!("expected_inventories.{pid} missing pin `{field}`")),
+            }
         }
     }
     Ok(StackFixtureSummary { pinned_files_verified: pinned_ok, cases_passed: passed, cases_failed: failed, failures })
@@ -1280,10 +1338,122 @@ mod tests {
 
     #[test]
     fn accidental_ftui_executor_activation() {
-        let (sl, tc, pr, meta, lock) = (read_fix("locks/stack_with_ftui.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/ftui_asupersync_executor.json"), read_fix("locks/m0_with_ftui.lock"));
+        // Isolated fixture: FD-FTUI-00 allows asupersync-executor so verify_pkg_row emits 0 diagnostics;
+        // ONLY check_features fires accidental_ftui_executor_activation (fails if check_features is deleted).
+        let (sl_iso, tc, pr, meta, lock) = (
+            read_fix("locks/stack_with_ftui_row_allows_exec.lock"), read_fix("rust-toolchain.toml"),
+            read_fix("registries/build_profiles.toml"), read_fix("metadata/ftui_asupersync_executor.json"),
+            read_fix("locks/m0_with_ftui.lock"),
+        );
+        let r_iso = eval_fix(&sl_iso, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        assert_eq!(r_iso.exit_code(), 1);
+        assert_eq!(r_iso.diagnostics.len(), 1, "expected ONLY check_features diagnostic, got {:?}", r_iso.diagnostics);
+        assert_eq!(r_iso.diagnostics[0].code, "accidental_ftui_executor_activation");
+
+        // Original fixture with FD-FTUI-00 features=[] triggers BOTH verify_pkg_row and check_features with distinct codes.
+        let sl = read_fix("locks/stack_with_ftui.lock");
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 1);
-        assert!(r.has_diagnostic("unadmitted_feature_activation"));
+        assert!(r.has_diagnostic("unadmitted_feature_activation") && r.has_diagnostic("accidental_ftui_executor_activation"));
+    }
+
+    #[test]
+    fn kill_fsql_fallback_breach_isolated() {
+        let (sl, tc, pr, meta, lock) = (
+            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"),
+            read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_kill_fsql_breach.json"),
+            read_fix("locks/m0.lock"),
+        );
+        let r = eval_fix(&sl, &tc, &pr, Some("m0-kill-fsql"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        assert_eq!(r.exit_code(), 1);
+        assert_eq!(r.diagnostics.len(), 1, "expected ONLY fallback_breach, got {:?}", r.diagnostics);
+        assert_eq!(r.diagnostics[0].code, "fallback_breach");
+    }
+
+    #[test]
+    fn fsql_ancestor_floor_isolated() {
+        let (sl, tc, pr) = (read_fix("locks/stack_ancestor_fsql_floor.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
+        let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+        assert_eq!(r.exit_code(), 8);
+        assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
+        assert_eq!(r.diagnostics.len(), 1, "expected ONLY pin_rev_precedes_floor, got {:?}", r.diagnostics);
+        assert_eq!(r.diagnostics[0].code, "pin_rev_precedes_floor");
+    }
+
+    #[test]
+    fn split_cx_coupled_bump_isolated() {
+        let (sl, tc, pr, meta, lock) = (
+            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"),
+            read_fix("registries/build_profiles.toml"), read_fix("metadata/split_cx_coupled_bump.json"),
+            read_fix("locks/split_cx_coupled_bump.lock"),
+        );
+        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        assert_eq!(r.exit_code(), 8);
+        assert!(r.has_refusal(REFUSAL_SECOND_ASUPERSYNC_ID), "split_cx_coupled_bump must emit FPLINE-REF-501");
+        assert!(r.has_diagnostic("split_cx_coupled_bump") && !r.has_diagnostic("second_identity"));
+    }
+
+    #[test]
+    fn validate_build_profiles_schema_post_parse_guards() {
+        let (sl, tc) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"));
+        for (fixture, expected_substr) in [
+            ("profiles/malformed_triple.toml", "malformed target_triple"),
+            ("profiles/undeclared_process_bin.toml", "not listed in binaries"),
+        ] {
+            let pr = read_fix(fixture);
+            assert!(parse_build_profiles_toml(&pr).is_ok(), "{fixture} must pass parse_build_profiles_toml to reach post-parse checks");
+            let err = validate_build_profiles_schema(&pr).expect_err("must fail validate_build_profiles_schema");
+            assert!(err.contains(expected_substr), "{fixture}: unexpected err `{err}`");
+            let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+            assert_eq!(r.exit_code(), 1);
+            assert_eq!(r.diagnostics.len(), 1);
+            assert_eq!(r.diagnostics[0].code, "profile_schema_invalid");
+        }
+    }
+
+    #[test]
+    fn verify_receipt_invocation_halves_isolated() {
+        let (sl, tc, pr, meta, lock) = (
+            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"),
+            read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"),
+            read_fix("locks/m0.lock"),
+        );
+        for rec_file in ["receipts/m0_wrong_invocation_mode.json", "receipts/m0_empty_cargo_argv.json"] {
+            let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, Some(&read_fix(rec_file)), "2026-11-30", false, false);
+            assert_eq!(r.exit_code(), 1, "{rec_file}");
+            assert_eq!(r.diagnostics.len(), 1, "{rec_file}: expected ONLY invocation guard, got {:?}", r.diagnostics);
+            assert_eq!(r.diagnostics[0].code, "profile_lacks_resolved_invocation");
+        }
+    }
+
+    #[test]
+    fn manifest_six_top_level_and_inventory_pins_enforced() {
+        let fdir = repo_root().join("data/fixtures/bd-005");
+        let base = fs::read_to_string(fdir.join("manifest.json")).expect("manifest");
+        let flipped = format!("blake3:{}", "f".repeat(64));
+        for (label, target_digest) in [
+            ("stack_lock_digest", "blake3:7a8aa8d65d6b657c7b412c07ae9a6c112594111f56cb73390ebc49b66f7a9999"),
+            ("manifest_digest", "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67"),
+            ("m0.resolved_graph_digest", "blake3:aa3d3f95f096968a681b83c60e68f2e33c0de1b8d269358e1253203c3fd34fd8"),
+            ("m0.lock_digest", "blake3:cbc13fb6067e950b9c76cfe8740d2ebe2f914cec1db45275a2601382ae9a41e7"),
+            ("m0-kill-fsql.resolved_graph_digest", "blake3:6c5adea5915341d0fe81ffd09ff842b61b9b7d608d512f76ba70beda0c8bdc95"),
+            ("m0-kill-fsql.lock_digest", "blake3:ef1691be35439fa4e93ea3ca9150702d9b5949678227d4c150f6eed803c9d867"),
+        ] {
+            let mutated = base.replacen(target_digest, &flipped, 1);
+            assert_ne!(mutated, base, "pin {label} not found in manifest");
+            let summary = verify_bd_005_manifest_str(repo_root(), &fdir, &mutated).expect("manifest parse");
+            assert_eq!(
+                summary.failures.len(),
+                1,
+                "mutating {label} must cause exactly 1 failure, got {:?}",
+                summary.failures
+            );
+            assert!(
+                summary.failures[0].contains(label),
+                "mutating {label} failure must name {label}; got {:?}",
+                summary.failures
+            );
+        }
     }
 
     #[test]
@@ -1359,6 +1529,6 @@ mod tests {
         assert_eq!(live.exit_code(), 0, "{:?}", live.diagnostics);
         let summary = verify_bd_005_fixture_suite(repo_root(), &repo_root().join("data/fixtures/bd-005")).unwrap();
         assert!(summary.failures.is_empty() && summary.cases_failed == 0, "{:?}", summary.failures);
-        assert!(summary.pinned_files_verified >= 40 && summary.cases_passed >= 25);
+        assert!(summary.pinned_files_verified >= 51 && summary.cases_passed >= 36);
     }
 }

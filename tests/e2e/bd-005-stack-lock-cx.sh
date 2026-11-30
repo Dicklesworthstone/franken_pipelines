@@ -298,6 +298,10 @@ def run_step(
 # ----------------------------------------------------------------------------
 gen_m0_out = work_base / "m0_generated_inventory.json"
 gen_kill_out = work_base / "m0_kill_fsql_generated_inventory.json"
+
+
+def opt_blake3_file(path: Path) -> str:
+    return tl.blake3_file(str(path)) if path.is_file() else tl.blake3_bytes(b"")
 exp_m0_inv = manifest_doc["expected_inventories"]["m0"]["inventory_digest"]
 exp_kill_inv = manifest_doc["expected_inventories"]["m0-kill-fsql"]["inventory_digest"]
 
@@ -386,7 +390,7 @@ _, t_stack_ms = run_step(
         "--json",
     ],
     inputs={
-        "inventory": tl.blake3_file(str(gen_m0_out)),
+        "inventory": opt_blake3_file(gen_m0_out),
         "lock": tl.blake3_file(str(fixture_dir / "locks/m0.lock")),
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_clean.json")),
         "receipt": tl.blake3_file(str(fixture_dir / "receipts/m0_valid.json")),
@@ -520,7 +524,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"inventory": tl.blake3_file(str(gen_m0_out)), "lock": tl.blake3_file(str(fixture_dir / "locks/m0_edited_stale.lock"))},
+    inputs={"inventory": opt_blake3_file(gen_m0_out), "lock": tl.blake3_file(str(fixture_dir / "locks/m0_edited_stale.lock"))},
     expected_exit=8,
     expected_refusal="FPLINE-REF-500",
     expected_diag="inventory_stale",
@@ -658,6 +662,32 @@ run_step(
 )
 
 run_step(
+    step="mutation.cx_metadata_second_identity_501",
+    argv_tail=[
+        "check-cx",
+        "--source-root", str(fixture_dir / "sources/clean_workspace/crates"),
+        "--metadata", str(fixture_dir / "metadata/second_asupersync_id.json"),
+        "--profiles", str(repo_root / "registries/build_profiles.toml"),
+        "--profile", "m0",
+        "--fixture-root", str(fixture_dir),
+        "--json",
+    ],
+    inputs={
+        "metadata": tl.blake3_file(str(fixture_dir / "metadata/second_asupersync_id.json")),
+        "registry": profiles_digest,
+    },
+    expected_exit=8,
+    expected_refusal="FPLINE-REF-501",
+    extra_check=lambda p, _: (
+        isinstance(p, dict) and len(p.get("identity_violations", [])) >= 1,
+        "check-cx --metadata must populate identity_violations on second asupersync id",
+    ),
+    fault_class="bd005.inv_sub_16.check_cx_second_asupersync_id",
+    fault_control="xtask.check_cx.single_identity",
+    fixture_seed="cx_metadata_second_identity_501",
+)
+
+run_step(
     step="mutation.toolchain_drift_509",
     argv_tail=[
         "check-stack-lock",
@@ -709,7 +739,7 @@ run_step(
     step="mutation.ftui_executor_activation",
     argv_tail=[
         "check-stack-lock",
-        "--stack-lock", str(fixture_dir / "locks/stack_with_ftui.lock"),
+        "--stack-lock", str(fixture_dir / "locks/stack_with_ftui_row_allows_exec.lock"),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/ftui_asupersync_executor.json"),
         "--lock", str(fixture_dir / "locks/m0_with_ftui.lock"),
@@ -719,13 +749,13 @@ run_step(
     ],
     inputs={
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/ftui_asupersync_executor.json")),
-        "stack_lock": tl.blake3_file(str(fixture_dir / "locks/stack_with_ftui.lock")),
+        "stack_lock": tl.blake3_file(str(fixture_dir / "locks/stack_with_ftui_row_allows_exec.lock")),
     },
     expected_exit=1,
-    expected_diag="unadmitted_feature_activation",
+    expected_diag="accidental_ftui_executor_activation",
     fault_class="bd005.features.ftui_asupersync_executor",
-    fault_control="xtask.check_stack_lock.feature_admission",
-    fixture_seed="accidental_ftui_executor_activation",
+    fault_control="xtask.check_stack_lock.check_features",
+    fixture_seed="accidental_ftui_executor_isolated",
 )
 
 run_step(
@@ -837,7 +867,7 @@ run_step(
         "--json",
     ],
     inputs={
-        "inventory": tl.blake3_file(str(gen_kill_out)),
+        "inventory": opt_blake3_file(gen_kill_out),
         "lock": tl.blake3_file(str(fixture_dir / "locks/m0-kill-fsql.lock")),
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_kill_fsql_clean.json")),
         "receipt": tl.blake3_file(str(fixture_dir / "receipts/m0_kill_fsql_valid.json")),
@@ -868,7 +898,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"inventory": tl.blake3_file(str(gen_m0_out)), "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_reordered.json"))},
+    inputs={"inventory": opt_blake3_file(gen_m0_out), "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_reordered.json"))},
     expected_exit=0,
     expected_inv_digest=exp_m0_inv,
     fixture_seed="m0_reordered_metamorphic",
@@ -886,7 +916,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"inventory": tl.blake3_file(str(gen_m0_out)), "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_with_dev_edge.json"))},
+    inputs={"inventory": opt_blake3_file(gen_m0_out), "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_with_dev_edge.json"))},
     expected_exit=0,
     expected_inv_digest=exp_m0_inv,
     fixture_seed="m0_dev_edge_metamorphic",
