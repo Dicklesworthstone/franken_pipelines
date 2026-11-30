@@ -969,22 +969,35 @@ path = "src/main.rs"
             .expect("live BD-001 workspace and fixtures must pass check-scaffold");
         assert_eq!(report.toolchain_channel, "nightly-2026-08-31");
         assert_eq!(report.lock_schema, 1);
-        assert_eq!(report.lock_foundation_rows, 3);
+        assert!(
+            report.lock_foundation_rows >= 3,
+            "live franken-stack.lock must contain at least the 3 M0 foundation rows, got {}",
+            report.lock_foundation_rows
+        );
         let lock_src = fs::read_to_string(repo_root.join("franken-stack.lock"))
             .expect("live franken-stack.lock must be readable");
         let stack_lock = crate::check_stack_lock::parse_stack_lock_toml(&lock_src)
             .expect("live franken-stack.lock must parse under FMT-LOCK-1");
         assert_eq!(stack_lock.schema, 1);
-        let row_ids: Vec<&str> = stack_lock.rows.keys().map(String::as_str).collect();
-        assert_eq!(
-            row_ids,
-            vec!["FD-AS-00", "FD-FSQL-00", "FD-RUST-00"],
-            "live franken-stack.lock must contain exactly FD-RUST-00, FD-AS-00, and FD-FSQL-00"
-        );
+        for req_id in ["FD-RUST-00", "FD-AS-00", "FD-FSQL-00"] {
+            assert!(
+                stack_lock.rows.contains_key(req_id),
+                "live franken-stack.lock missing required M0 foundation row `{req_id}`"
+            );
+        }
+        let root_cargo = fs::read_to_string(repo_root.join("Cargo.toml"))
+            .expect("live Cargo.toml must be readable");
+        if root_cargo.contains("crates/fpline-core") {
+            assert!(
+                stack_lock.rows.contains_key("FD-CORE-00"),
+                "live franken-stack.lock missing FD-CORE-00 while crates/fpline-core is active"
+            );
+        }
         let tc_src = fs::read_to_string(repo_root.join("rust-toolchain.toml"))
             .expect("live rust-toolchain.toml must be readable");
         let profiles_src = fs::read_to_string(repo_root.join("registries/build_profiles.toml"))
             .expect("live registries/build_profiles.toml must be readable");
+        let cargo_lock_bytes = fs::read(repo_root.join("Cargo.lock")).ok();
         let stack_rep = crate::check_stack_lock::evaluate_stack_lock(
             &crate::check_stack_lock::StackCheckInput {
                 stack_lock_src: &lock_src,
@@ -992,7 +1005,7 @@ path = "src/main.rs"
                 profiles_src: &profiles_src,
                 profile_id: None,
                 metadata_src: None,
-                lock_bytes: None,
+                lock_bytes: cargo_lock_bytes.as_deref(),
                 inventory_src: None,
                 receipt_src: None,
                 fixture_root: None,
