@@ -1,0 +1,8 @@
+# BD-009 canonical TOML gates fixture
+schema = 1
+
+[[gate]]
+id = "GATE-PLAN-LINT-01"
+stage = "M0"
+class = "pass"
+owner = "BD-009"

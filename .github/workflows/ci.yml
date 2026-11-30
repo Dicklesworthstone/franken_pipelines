@@ -283,3 +283,52 @@ jobs:
           name: ci-aggregate-receipt
           path: ci-receipts/aggregate.json
           if-no-files-found: warn
+
+  plan_lint:
+    name: "Plan & Registry Lint (GATE-PLAN-LINT-01 / BD-009)"
+    # Triggered on every push to main, pull_request, and workflow_dispatch,
+    # covering changes to COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md,
+    # planning/, registries/, and docs/ (no unpinned downloads; stdlib Python only).
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run GATE-PLAN-LINT-01 on assembled plan, registries, and docs/
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
+          python3 --version
+          mapfile -t doc_files < <(find docs -type f -name '*.md' | LC_ALL=C sort)
+          python3 planning/tools/plan_lint.py \
+            --source auto \
+            --render-manifest planning/tools/plan_render_manifest.json \
+            COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md \
+            "${doc_files[@]}" \
+            | tee ci-receipts/plan-lint-live.ndjson
+
+      - name: Run plan_lint self-test suite (unit, property, golden, isolated negatives)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 planning/tools/plan_lint.py --self-test --json | tee ci-receipts/plan-lint-self-test.json
+
+      - name: Run BD-009 FMT-TESTLOG-1 e2e verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          FPLINE_TESTLOG_OUT="ci-receipts/bd-009-plan-lint.ndjson" bash tests/e2e/bd-009-plan-lint.sh
+
+      - name: Upload GATE-PLAN-LINT-01 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-plan-lint-artifacts
+          path: |
+            ci-receipts/plan-lint-live.ndjson
+            ci-receipts/plan-lint-self-test.json
+            ci-receipts/bd-009-plan-lint.ndjson
+          if-no-files-found: warn
