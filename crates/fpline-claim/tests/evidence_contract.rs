@@ -285,3 +285,133 @@ fn deterministic_hundred_thousand_node_dags_preserve_ancestor_ceiling() {
         if nodes.len() < 64 { nodes.push(node); } else { nodes[usize::try_from(index % 64).unwrap()] = node; }
     }
 }
+
+#[test]
+fn missing_numeric_payload_does_not_turn_known_blocking_states_into_absence() {
+    let evidence = reported();
+    let mut not_collected = facts();
+    not_collected.observation = Observation::NotObservable(NotObservableReason::NotCollected);
+    let mut expired = facts();
+    expired.review_by = Some(time(0));
+    let mut unknown = facts();
+    unknown.assessment = EvidenceAssessment::NoAdmissibleEvidence;
+    let mut conflicted = facts();
+    let tolerance = AbsoluteTolerance::from_registry(scope("TOL-RENDER"), rat(0, 1), digest("render tolerance")).unwrap();
+    conflicted.comparisons.push(Disagreement::compare(
+        ClaimId::parse("clm_left").unwrap(), rat(1, 1),
+        ClaimId::parse("clm_right").unwrap(), rat(2, 1), &tolerance,
+    ).unwrap());
+    let states = [
+        ClaimState::evaluate(&evidence, &not_collected, &cut(10), ViewDecision::Visible),
+        ClaimState::evaluate(&evidence, &expired, &cut(10), ViewDecision::Visible),
+        ClaimState::evaluate(&evidence, &unknown, &cut(10), ViewDecision::Visible),
+        ClaimState::evaluate(&evidence, &conflicted, &cut(10), ViewDecision::Visible),
+        ClaimState::evaluate(&evidence, &facts(), &cut(10), ViewDecision::Redacted { lane: scope("lane.private") }),
+    ];
+    for state in &states {
+        let expected = Rendered::<i32>::State { blocking: state.blocking_axis().unwrap() };
+        assert_eq!(render(None, Some(state), metadata()), expected);
+        assert_eq!(render(Some(0), Some(state), metadata()), expected);
+    }
+    assert_eq!(
+        render::<i32>(None, Some(&state(&evidence)), metadata()),
+        Rendered::State { blocking: BlockingAxis::Knowledge(Knowledge::Unknown) },
+    );
+    let hidden = ClaimState::evaluate(&evidence, &facts(), &cut(10), ViewDecision::HideExistence);
+    assert_eq!(render::<i32>(None, Some(&hidden), metadata()), Rendered::NotFound);
+    assert_eq!(render::<i32>(None, None, metadata()), Rendered::NotFound);
+}
+
+#[test]
+fn hidden_state_diagnostics_do_not_disclose_the_bound_source_record() {
+    let evidence = Evidence::source(SourceEvidence::Reported {
+        filing: FilingFactId::parse("ff_hidden_canary").unwrap(),
+        source: digest("hidden source"), reporting_basis: scope("fixture"),
+    }, Purpose::AsFiled, scope("fixture"));
+    let hidden = ClaimState::evaluate(&evidence, &facts(), &cut(10), ViewDecision::HideExistence);
+    let redacted = ClaimState::evaluate(&evidence, &facts(), &cut(10),
+        ViewDecision::Redacted { lane: scope("lane.hidden-canary") });
+    for state in [hidden, redacted] {
+        let diagnostic = format!("{state:?}");
+        assert!(!diagnostic.contains("ff_hidden_canary"));
+        assert!(!diagnostic.contains("lane.hidden-canary"));
+        assert!(!diagnostic.contains("binding"));
+    }
+}
+
+#[test]
+fn screen_only_measurements_cannot_enter_qualified_balance_identities() {
+    for disposition in [GateDisposition::Pending, GateDisposition::Failed] {
+        let restricted = measured().restricted(QualificationRestriction {
+            gate: "GATE-MEASUREMENT-FIXTURE".into(), disposition, purpose: Purpose::AsFiled,
+        }).unwrap();
+        let mut balance = request(Meaning::Measured, Meaning::Measured);
+        balance.requirement = UseRequirement::MeasurementBalance;
+        assert_eq!(refusal(guard_use(&restricted, &balance).unwrap_err()).rule, "NL-22");
+        let display = request(Meaning::Measured, Meaning::Measured);
+        assert!(guard_use(&restricted, &display).is_ok());
+        let Rendered::Value { qualification_restrictions, .. } =
+            render(Some(7), Some(&state(&restricted)), metadata()) else { panic!("screen display must retain its warning") };
+        assert_eq!(qualification_restrictions.len(), 1);
+    }
+    let mut balance = request(Meaning::Measured, Meaning::Measured);
+    balance.requirement = UseRequirement::MeasurementBalance;
+    assert!(guard_use(&measured(), &balance).is_ok());
+}
+
+#[test]
+fn lowering_the_requested_ceiling_cannot_admit_an_assertion() {
+    let assertion = source(SourceEvidence::Assertion);
+    assert!(assertion.require_ceiling(Ceiling::Assertion).is_err());
+    for requirement in [UseRequirement::DisplayOrCompute, UseRequirement::QualifiedConclusion] {
+        let mut use_request = request(Meaning::Other, Meaning::Other);
+        use_request.minimum_ceiling = Ceiling::Assertion;
+        use_request.requirement = requirement;
+        assert_eq!(refusal(guard_use(&assertion, &use_request).unwrap_err()).rule, "NL-1");
+    }
+    let attested = assertion.attest(digest("signature does not admit source evidence"));
+    assert!(attested.evidence().require_ceiling(Ceiling::Assertion).is_err());
+}
+
+#[test]
+fn a_posterior_or_proxy_cannot_be_relabelled_as_a_measurement() {
+    for from in [Meaning::FlowPosterior, Meaning::FlowEstimate] {
+        assert_eq!(refusal(guard_use(&measured(), &request(from, Meaning::Measured)).unwrap_err()).rule, "NL-9");
+    }
+}
+
+#[test]
+fn re_scoping_or_deriving_a_forecast_cannot_erase_its_predictive_origin() {
+    let calibration_source = SourceEvidence::ModelledCalibrated {
+        calibration: CalibrationId::parse("calib_prediction").unwrap(),
+        record: digest("prediction qualification"), domain: scope("fixture"),
+    };
+    let causal_targets = [
+        Meaning::InterventionOutcome, Meaning::PolicyValue, Meaning::IndividualCounterfactual,
+    ];
+    for purpose in [Purpose::AsFiled, Purpose::Physical, Purpose::Prediction, Purpose::InterventionOutcome] {
+        let evidence = Evidence::source(calibration_source.clone(), purpose, scope("fixture"));
+        for target in causal_targets {
+            assert_eq!(
+                refusal(guard_use(&evidence, &request(Meaning::Other, target)).unwrap_err()).rule,
+                "NL-23",
+            );
+        }
+    }
+    // Re-scoping removes the calibration ceiling, but must not erase the
+    // provenance before an operation changes the class marker to Derived.
+    let rescoped = Evidence::source(calibration_source, Purpose::AsFiled, scope("fixture"));
+    assert_eq!(rescoped.ceiling(), Ceiling::Uncalibrated);
+    let input = member(rescoped, Coverage::complete(domain("meter", 0, 86_400)).unwrap());
+    let output = compose(&[&input], &qualified("transform.additive_union"), MappingRequest::Natural, RES).unwrap();
+    assert!(matches!(output.evidence().class(), EvidenceClass::Derived { .. }));
+    let descendant = output.into_input(InputRole::Series);
+    let second = compose(&[&descendant], &qualified("transform.additive_union"), MappingRequest::Natural, RES).unwrap();
+    for target in causal_targets {
+        assert_eq!(
+            refusal(guard_use(second.evidence(), &request(Meaning::Other, target)).unwrap_err()).rule,
+            "NL-23",
+        );
+    }
+}
+
