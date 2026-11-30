@@ -97,3 +97,35 @@ kill = "KILL-FSQL"
 first_needed = "M0"
 critical_path = true
 upstream_asks = ["UA-FSQL-01"]
+
+[[foundation]]
+id = "FD-CORE-00"
+name = "blake3"
+posture = "consume-registry"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+pin = "=1.8.8"
+git_rev = ""
+checksum = "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd"
+toolchain = "nightly-2026-08-31"
+features = ["pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon"]
+confined_to = ["fpline-core"]
+closure_paths = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/fpline-core/Cargo.toml",
+    "docs/adr/ADR-SUB-01.md",
+]
+admission_gate = "GATE-DET-01"
+receipt = "pending:GATE-DET-01"
+drift_gate = "GATE-PIN-BUMP"
+cadence = "monthly"
+last_verified = "2026-11-30"
+fallback = "in-house-det-scalar"
+kill = "none"
+first_needed = "M0"
+critical_path = true
+upstream_asks = []
+crates = [
+    { name = "blake3", posture = "consume-registry", source = "registry+https://github.com/rust-lang/crates.io-index", pin = "=1.8.8", checksum = "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd", features = ["pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon"], license = "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception" },
+    { name = "libm", posture = "consume-registry", source = "registry+https://github.com/rust-lang/crates.io-index", pin = "=0.2.16", checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981", features = [], license = "MIT" },
+]

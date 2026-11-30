@@ -1,0 +1,15 @@
+[package]
+name = "fpline-core"
+version.workspace = true
+edition.workspace = true
+publish = false
+license-file.workspace = true
+repository.workspace = true
+description = "S0 core substrate for franken_pipelines: typed IDs (§0.3), WorldId (§6.3), portable BLAKE3 (core::hash), and pure-Rust deterministic transcendentals (core::det)."
+
+[dependencies]
+# FD-CORE-00 (§40.2, §41.7, L2-01, ADR-SUB-01):
+# Portable pure-Rust BLAKE3 with SIMD assembly, C compilation, and CPU intrinsics disabled.
+blake3 = { version = "=1.8.8", default-features = false, features = ["pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon"] }
+# Pure-Rust IEEE-754 transcendentals with `arch` disabled for cross-ISA bit identity (PO-NUM-3).
+libm = { version = "=0.2.16", default-features = false }

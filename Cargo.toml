@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "xtask",
+    "crates/fpline-core",
 ]
 
 [workspace.package]

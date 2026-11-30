@@ -22,7 +22,8 @@ main_deps = ["std", "`blake3`, and `libm` if chosen (FD-CORE-00, §41.7)"]
 kloc_target = 8.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-core/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-formats"

@@ -1,0 +1,30 @@
+# KA-SUB-12 10,000-input `fpline-core::det` golden manifest (BD-012, GATE-DET-01, ADR-SUB-01).
+#
+# Provenance (per PeachKite #40326):
+# Generated in a single permitted read-only `rch` run on x86_64-unknown-linux-gnu.
+# The aarch64-apple-darwin half of AC2 (L3/L4) stays unproven until BD-008 CI lanes run.
+# No test modifies this file; golden_ka_sub_12_ten_thousand_inputs and det_domain_edges
+# read and assert exact bit identity against these pinned values.
+
+schema = 1
+id = "KA-SUB-12"
+input_count = 10000
+inputs_file = "inputs.bin"
+inputs_blake3 = "blake3:d29c5943e9d7fd015db48560417b81d9d5993df3fed1dd45b23e0f400a3a201a"
+inputs_sha256 = "5ca7e4ee70908fce07bd2b0f99a856ee63becf6019f5459bcc57b907f3836ed4"
+expected_output_blake3 = "blake3:e18996997d9e6b9e331ff801fb074d1c10c7b33f5f9b70b28e2ad91ee3f58bde"
+expected_output_sha256 = "b1459e7fd9673451392f2dc77f9b749453d1073d8f8e6bb2b6bcc4c610b1a5dd"
+exp_max_finite_bits = "0x7fefffffffffff2a"
+ln_min_subnormal_bits = "0xc0874385446d71c3"
+
+det_impl = "libm =0.2.16 (default-features = false)"
+det_crate_checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+adr = "ADR-SUB-01"
+generated_on = "x86_64-unknown-linux-gnu"
+generating_worker = "vmi1152480"
+generating_job = "j-30130950578899084"
+profile = "release"
+toolchain = "nightly-2026-08-31"
+base_commit = "da0e8e6"
+command = "RCH_REQUIRE_REMOTE=1 rch exec -- cargo test -p fpline-core --release --test unit_and_properties ka_sub_12_generate_golden_digest -- --ignored --nocapture"
+darwin_lane_status = "pending_ci_L3_L4"
