@@ -1,6 +1,6 @@
 # ADR-SUB-01: Selection of Pure-Rust `libm = "=0.2.16"` (Behind `fpline-core::det`) and Portable `blake3 = "=1.8.8"` Under FD-CORE-00
 
-- **Status:** Proposed (Pending Approval — Lead / PeachKite per BD-012 AC1 and Agent Mail `#40294`/`#40312`)
+- **Status:** Accepted. Approved by the lead (PeachKite) on 2026-11-30, after a review of the `libm-0.2.16` source (`Cargo.toml` `default = ["arch"]`; `configure.rs` emits `arch_enabled` only with feature `arch`; `src/math/arch/mod.rs` x86 and aarch64 overrides are all under `cfg(arch_enabled)`) and a central rch run at `646ad0b`, where the official BLAKE3 vectors and the KA-SUB-12 golden pass on x86_64-linux. aarch64-darwin parity (L3/L4) is still unproven, and a disagreement there reopens this ADR (see Consequences).
 - **Date:** 2026-11-30
 - **Author:** BronzeSwan (BD-012, `fpl-bd-012-odd`)
 - **Approver Required:** Lead (PeachKite) before BD-012 AC1 approval is marked complete

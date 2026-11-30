@@ -28,7 +28,7 @@ Durable architecture decisions for `franken_pipelines` (BD-008, Plan §0.8).
 
 | ADR | Title | Status | Approver |
 |---|---|---|---|
-| [ADR-SUB-01](ADR-SUB-01.md) | Selection of Pure-Rust `libm = "=0.2.16"` (`det`) and Portable `blake3 = "=1.8.8"` (`FD-CORE-00`) | Proposed (Pending Approval) | Lead (PeachKite) |
+| [ADR-SUB-01](ADR-SUB-01.md) | Selection of Pure-Rust `libm = "=0.2.16"` (`det`) and Portable `blake3 = "=1.8.8"` (`FD-CORE-00`) | Accepted (lead approval 2026-11-30) | Lead (PeachKite) |
 
 ## Templates
 
