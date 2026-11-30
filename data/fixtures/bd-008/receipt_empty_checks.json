@@ -1,0 +1,30 @@
+{
+  "schema": "fpline.ci_lane_receipt/1",
+  "receipt_kind": "lane",
+  "evidence_class": "local_synthetic",
+  "lane_id": "L1",
+  "target": "x86_64-unknown-linux-gnu",
+  "mode": "debug",
+  "toolchain": "nightly-2026-08-31",
+  "candidate_rev": "deadbeef1234",
+  "plan_rev": "blake3:1111111111111111111111111111111111111111111111111111111111111111",
+  "stack_lock_digest": "blake3:2222222222222222222222222222222222222222222222222222222222222222",
+  "declared_profiles": [
+    "m0",
+    "m0-kill-fsql"
+  ],
+  "resolved_profiles": [
+    "m0",
+    "m0-kill-fsql"
+  ],
+  "runner_operator": "owner",
+  "runner_model_family": "gemini",
+  "covered_build": false,
+  "roster_admitted": true,
+  "roster_digest": "blake3:3333333333333333333333333333333333333333333333333333333333333333",
+  "checks": {},
+  "exact_digest": "blake3:4444444444444444444444444444444444444444444444444444444444444444",
+  "bitwise_portable_digest": "blake3:5555555555555555555555555555555555555555555555555555555555555555",
+  "verdict": "PASS",
+  "diagnostic": null
+}

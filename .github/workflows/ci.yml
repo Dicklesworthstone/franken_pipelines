@@ -123,7 +123,7 @@ jobs:
             --roster docs/delivery/roster.toml \
             --runner-operator "${RUNNER_OPERATOR:-github-actions}" \
             --runner-model-family "${RUNNER_MODEL_FAMILY:-none}" \
-            --build-scope uncovered \
+            --declared-covered "${COVERED_BUILD}" \
             --json
           echo "check-roster=PASS" >> ci-receipts/checks.kv
 
@@ -135,7 +135,7 @@ jobs:
           "${XTASK_BIN}" check-scaffold --allow-populated-lock --target "${{ matrix.target }}" --json
           echo "check-scaffold=PASS" >> ci-receipts/checks.kv
 
-      - name: Run M0 workspace checks
+      - name: Run M0 workspace checks (live metadata only; never fixtures into live_ci)
         id: workspace_checks
         shell: bash
         run: |
@@ -156,27 +156,16 @@ jobs:
           run_chk check-contract "${XTASK_BIN}" check-contract --json
           run_chk check-budgets  "${XTASK_BIN}" check-budgets --json
 
-          if [ -d crates/fpline-service ]; then
-            run_chk check-layers "${XTASK_BIN}" check-layers --live --json
-            run_chk check-scope  "${XTASK_BIN}" check-scope --live --json
-          else
-            run_chk check-layers "${XTASK_BIN}" check-layers \
-              --budgets registries/budgets.toml \
-              --profiles registries/build_profiles.toml \
-              --metadata-dir data/fixtures/bd-003/metadata \
-              --fixture-root data/fixtures/bd-003/workspace_clean \
-              --repo-root . --json
-            run_chk check-scope "${XTASK_BIN}" check-scope \
-              --budgets registries/budgets.toml \
-              --profiles registries/build_profiles.toml \
-              --metadata-dir data/fixtures/bd-003/metadata \
-              --fixture-root data/fixtures/bd-003/workspace_clean \
-              --repo-root . --json
-          fi
+          run_chk check-layers bash -euo pipefail -c '
+            out="$("${XTASK_BIN}" check-layers --live --json)"
+            printf "%s\n" "${out}"
+            printf "%s" "${out}" | python3 -c "import json,sys; d=json.load(sys.stdin); ps=[p[\"profile\"] for p in d.get(\"profiles\",[]) if p.get(\"verdict\")==\"PASS\" and p.get(\"packages_checked\",0)>0]; print(\",\".join(ps))" > ci-receipts/resolved-profiles.txt
+          '
+          run_chk check-scope "${XTASK_BIN}" check-scope --live --json
 
           run_chk check-deps bash -euo pipefail -c '
             "${XTASK_BIN}" check-deps --require-m0-pair --json
-            cargo-deny --config deny.toml check licenses bans sources
+            cargo-deny --locked --config deny.toml check advisories licenses bans sources
           '
           run_chk check-stack-lock "${XTASK_BIN}" check-stack-lock --verify --json
           run_chk check-cx         "${XTASK_BIN}" check-cx --json
@@ -187,6 +176,24 @@ jobs:
           run_chk check-ci         "${XTASK_BIN}" check-ci --verify-all --json
 
           exit "${rc}"
+
+      - name: Workspace clippy lints (disallowed_methods + -D warnings)
+        id: clippy_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run fpline-core determinism tests and capture real KA-SUB-12 output digest
+        id: core_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core
+          ka_out="$(cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture)"
+          printf '%s\n' "${ka_out}"
+          ka_digest="$(printf '%s\n' "${ka_out}" | python3 -c 'import json,sys; lines=[l.split("BD012_JSON:",1)[1] for l in sys.stdin if "BD012_JSON:" in l]; print(json.loads(lines[-1])["output_blake3"])')"
+          echo "KA_SUB_12_DIGEST=${ka_digest}" >> "${GITHUB_ENV}"
 
       - name: Run xtask unit and e2e test suite (BD004_REQUIRE_CARGO_DENY=1)
         id: xtask_tests
@@ -208,8 +215,18 @@ jobs:
           if [ "${{ steps.roster_gate.outcome }}" != "success" ] || \
              [ "${{ steps.scaffold_check.outcome }}" != "success" ] || \
              [ "${{ steps.workspace_checks.outcome }}" != "success" ] || \
+             [ "${{ steps.clippy_check.outcome }}" != "success" ] || \
+             [ "${{ steps.core_tests.outcome }}" != "success" ] || \
              [ "${{ steps.xtask_tests.outcome }}" != "success" ]; then
             verdict="FAIL"
+          fi
+          resolved_csv=""
+          if [ -s ci-receipts/resolved-profiles.txt ]; then
+            resolved_csv="$(tr -d '[:space:]' < ci-receipts/resolved-profiles.txt)"
+          fi
+          resolved_args=()
+          if [ -n "${resolved_csv}" ]; then
+            resolved_args=(--resolved-profiles "${resolved_csv}")
           fi
           if [ -n "${XTASK_BIN:-}" ] && [ -x "${XTASK_BIN}" ]; then
             "${XTASK_BIN}" check-ci --emit-receipt "ci-receipts/${{ matrix.lane_id }}.json" \
@@ -224,9 +241,11 @@ jobs:
               --candidate-rev "${GITHUB_SHA}" \
               --runner-operator "${RUNNER_OPERATOR:-github-actions}" \
               --runner-model-family "${RUNNER_MODEL_FAMILY:-none}" \
-              --build-scope uncovered \
+              --declared-covered "${COVERED_BUILD}" \
               --evidence-class live_ci \
               --checks-file ci-receipts/checks.kv \
+              --ka-sub-12-digest "${KA_SUB_12_DIGEST:-}" \
+              "${resolved_args[@]}" \
               --verdict "${verdict}" \
               --json
           else
@@ -250,6 +269,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Require all matrix lanes to succeed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.lane.result }}" != "success" ]; then
+            echo "ERROR: lane matrix job result is '${{ needs.lane.result }}', expected 'success'" >&2
+            exit 1
+          fi
 
       - name: Install pinned FD-RUST-00 toolchain
         shell: bash
