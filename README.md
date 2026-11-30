@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Status](https://img.shields.io/badge/status-plan%20and%20task%20graph%20%C2%B7%20no%20code%20yet-orange)](#honest-status)
+[![Status](https://img.shields.io/badge/status-early%20implementation-orange)](#honest-status)
 [![Plan](https://img.shields.io/badge/plan-24%2C467%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
 [![Beads](https://img.shields.io/badge/beads-361%20%C2%B7%201%2C541%20edges-1f6feb)](.beads/issues.jsonl)
 [![Runtime](https://img.shields.io/badge/runtime-asupersync%20%2B%20fsqlite-6f42c1)](#built-on)
@@ -10,7 +10,7 @@
 
 </div>
 
-**franken_pipelines is the plan and task graph for a bottom-up simulator and agent gym for US and Canadian oil
+**franken_pipelines is an early implementation of a bottom-up simulator and agent gym for US and Canadian oil
 and gas pipelines. Every number carries its evidence, its uncertainty and the public filing it came from.**
 
 A pipeline company runs on a chain of capable systems: SCADA and historians, measurement and allocation,
@@ -33,8 +33,10 @@ The plan describes a system that keeps the evidence attached, end to end:
 
 ## Honest status
 
-- **This is planning only.** There is no code yet. The deliverable so far is the plan and the beads, the work
-  orders an implementation swarm would pick up.
+- **Implementation has started.** The Rust workspace contains shared identity, deterministic arithmetic and
+  serialization libraries, plus the bootstrap capture and repository checks in `xtask`. The integrated simulator,
+  agent gym, product CLI and production qualification gates remain incomplete. Each crate's `CONTRACT.md` records
+  its working scope and remaining gaps; library tests do not imply a completed milestone.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
   reassembles cleanly: its lint reports 0 errors, the 22-warning baseline and 272 registered refusal codes. It is
   not at steady state.
@@ -92,9 +94,29 @@ bv --robot-plan                 # parallel execution tracks
 [`planning/beads/README.md`](planning/beads/README.md) describes the pipeline from plan to beads, the polishing
 protocol, the steady-state test and the round-by-round record.
 
-## Tools
+## Implemented foundations
 
-Everything is plain Python 3 with no dependencies:
+| Crate | Available functionality |
+|---|---|
+| `fpline-core` | Typed IDs and worlds, portable BLAKE3, canonical finite floats, checked reductions, deterministic math and output classes |
+| `fpline-formats` | Bounded binary framing, exact neutral quantities, version dispatch and canonical testlog codecs |
+| `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
+| `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
+
+The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
+
+```bash
+cargo test -p fpline-core -p fpline-formats -p fpline-units
+python3 scripts/check_core_clippy.py
+cargo test -p xtask --test e2e_bd_232
+```
+
+The capture integration test uses a local HTTP server and validates its structured testlog. It does not fetch
+production data. The negative Clippy probe checks that direct platform math calls cannot silently bypass `core::det`.
+
+## Planning tools
+
+The planning tools use Python 3 with no additional dependencies:
 
 ```bash
 python3 planning/tools/assemble_plan.py                          # rebuild the plan from planning/draft/P*.md
@@ -118,6 +140,9 @@ frankensim stays out of milestones M0 to M2.
 
 ```
 COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md   the assembled plan
+crates/         implemented product libraries and their contracts
+xtask/          bootstrap capture and repository checks
+fixtures/       pinned codec and arithmetic fixtures
 planning/
   draft/        Part drafts P0–P9 and REGISTRIES.md (the source the plan is assembled from)
   PLAN_SPINE*.md  binding decision spines (§0.8)

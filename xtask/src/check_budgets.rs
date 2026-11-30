@@ -1298,9 +1298,24 @@ mod tests {
         assert_eq!(totals.by_milestone[&Milestone::M0].kloc_target, 290.0);
         assert_eq!(totals.cx_crates_count, 8);
         assert_eq!(totals.cx_kloc_target, 75.0);
-        let active: Vec<&str> = reg.active_crates().map(|r| r.crate_name.as_str()).collect();
-        assert_eq!(active, vec!["xtask"]);
-        assert_eq!(reg.planned_crates().count(), 74);
+        // Activation changes as implementation lands; the fixed budget is still
+        // pinned above. Check the live inventory against real workspace members
+        // instead of freezing the bootstrap-only state forever.
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).expect("read workspace");
+        let (members, publish_false) = crate::check_scaffold::validate_root_workspace_manifest_str(
+            &manifest, "Cargo.toml",
+        ).expect("valid workspace manifest");
+        let declared: BTreeSet<String> = members.iter().map(|member| {
+            let path = root.join(member).join("Cargo.toml");
+            let source = fs::read_to_string(&path).expect("read workspace member");
+            crate::check_scaffold::validate_package_manifest_str(
+                &source, &path.display().to_string(), publish_false,
+            ).expect("valid workspace member")
+        }).collect();
+        let active: BTreeSet<String> = reg.active_crates().map(|r| r.crate_name.clone()).collect();
+        assert_eq!(active, declared, "active budgets must match the workspace inventory");
+        assert!(active.contains("xtask"));
+        assert_eq!(reg.planned_crates().count() + active.len(), 75);
     }
 
     #[test]
