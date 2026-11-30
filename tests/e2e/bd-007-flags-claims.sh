@@ -17,7 +17,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
-LOG_PATH="${1:-$DEFAULT_LOG_DIR/bd-007-flags-claims.ndjson}"
+LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-007-flags-claims.ndjson}}"
 mkdir -p "$(dirname -- "$LOG_PATH")"
 
 if [[ -n "${XTASK_BIN:-}" ]]; then
@@ -63,14 +63,18 @@ def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
 
 bin_digest = tl.blake3_file(XTASK_BIN)
-script_digest = tl.blake3_file(SCRIPT_PATH)
 golden_path = fpath("data/golden/bd-007/flags-6.5.toml")
 golden_digest = tl.blake3_file(golden_path)
 registries_digest = tl.blake3_file(fpath("planning/draft/REGISTRIES.md"))
 budgets_digest = tl.blake3_file(fpath("registries/budgets.toml"))
 profiles_digest = tl.blake3_file(fpath("registries/build_profiles.toml"))
+stack_lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
 manifest_path = fpath("data/fixtures/bd-007/seeded/manifest.toml")
 manifest_digest = tl.blake3_file(manifest_path)
+git_label, commit_dig = tl.commit_digest(
+    REPO_ROOT,
+    [stack_lock_digest, budgets_digest, profiles_digest, registries_digest, golden_digest, manifest_digest],
+)
 
 with open(manifest_path, "rb") as fh:
     manifest = tomllib.load(fh)
@@ -88,19 +92,22 @@ CANONICAL_TEN = [
     "no_leak_claim",
 ]
 
-writer = tl.TestLogWriter(
+writer = tl.TestlogWriter(
     bead="BD-007",
-    gate="GATE-CORE-02",
-    script_digest=script_digest,
-    bin_digest=bin_digest,
+    repo_root=REPO_ROOT,
+    script_path=SCRIPT_PATH,
+    build_profile="bootstrap-xtask",
     start_inputs={
-        "budgets_toml": budgets_digest,
+        "bin:xtask": bin_digest,
         "build_profiles": profiles_digest,
+        "commit": commit_dig,
+        "fixtures": manifest_digest,
         "golden_flags": golden_digest,
         "registries_md": registries_digest,
-        "seeded_manifest": manifest_digest,
+        "registry": budgets_digest,
+        "stack_lock": stack_lock_digest,
     },
-    required_bins={"xtask": bin_digest},
+    git_label=git_label,
 )
 
 def parse_json_out(proc) -> dict:
@@ -492,11 +499,12 @@ try:
     # ---------------------------------------------------------------------------
     # 6. PR2 Stage Conjunction: positive + 3 required stage negative controls
     # ---------------------------------------------------------------------------
+    zero_dig = "blake3:" + "0" * 64
     cut = {
-        "anchor": witness_static["anchor"],
-        "candidate_digest": witness_static["candidate_digest"],
-        "profiles_digest": witness_static["profiles_digest"],
-        "registry_digest": witness_static["registry_digest"],
+        "anchor": witness_static.get("anchor", "missing"),
+        "candidate_digest": witness_static.get("candidate_digest", zero_dig),
+        "profiles_digest": witness_static.get("profiles_digest", zero_dig),
+        "registry_digest": witness_static.get("registry_digest", zero_dig),
     }
     w_golden = {
         **cut,
@@ -570,7 +578,9 @@ try:
     run_conj("conjunction_positive", copy.deepcopy(witness_static), True, None, 0)
 
     w_miss = copy.deepcopy(witness_static)
-    w_miss["shipped_profiles"] = [p for p in w_miss["shipped_profiles"] if p["profile_id"] != "m0-kill-fsql"]
+    w_miss["shipped_profiles"] = [
+        p for p in w_miss.get("shipped_profiles", []) if p.get("profile_id") != "m0-kill-fsql"
+    ]
     run_conj("neg_missing_shipped_profile", w_miss, False, "missing_shipped_profile", 1)
 
     w_stale = copy.deepcopy(witness_static)
