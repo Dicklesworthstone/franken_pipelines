@@ -814,7 +814,7 @@ fn rust_typed_binding_ident_end(prefix: &str) -> Option<usize> {
 /// Extracts all `(KEY_UPPER, value)` assignments on a line across `export KEY=val`,
 /// `let [mut] key [: ty] = "val";`, `const KEY: &str = "val";`, `static KEY: &str = "val";`,
 /// `KEY=val`, YAML `KEY: val`, and multi-field single-line JSON `{"a":"b","SCADA_PASSWORD":"val"}`.
-fn extract_assignments(line: &str) -> Vec<(String, String)> {
+fn extract_assignments(line: &str, rust_source: bool) -> Vec<(String, String)> {
     let bytes = line.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -842,7 +842,7 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
         }
         // Skip the type-annotation `:` in `let`/`const`/`static IDENT: Type =` so `&str` /
         // `Option<&str>` are never emitted as secret values.
-        if b == b':' && is_rust_type_annotation_colon(line, i) {
+        if rust_source && b == b':' && is_rust_type_annotation_colon(line, i) {
             i += 1;
             continue;
         }
@@ -853,7 +853,7 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
         while lhs_end > 0 && bytes[lhs_end - 1].is_ascii_whitespace() {
             lhs_end -= 1;
         }
-        if b == b'='
+        if rust_source && b == b'='
             && let Some(ident_end) = rust_typed_binding_ident_end(&line[..lhs_end])
         {
             lhs_end = ident_end;
@@ -999,6 +999,7 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
         hits
     };
 
+    let rust_source = Path::new(file_label).extension().is_some_and(|ext| ext == "rs");
     for (idx, line) in text.lines().enumerate() {
         let line_no = idx + 1;
         let bytes = line.as_bytes();
@@ -1010,7 +1011,7 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
         for cred in scan_uri_creds(&lower, line, DB_URI_SCHEMES) {
             push("database_uri_credential", None, line_no, &cred);
         }
-        for (key_up, val) in extract_assignments(line) {
+        for (key_up, val) in extract_assignments(line, rust_source) {
             if OT_DOMAINS.iter().any(|d| key_up.contains(d)) && CRED_SUFFIXES.iter().any(|s| key_up.contains(s)) {
                 push("ot_scada_credential", Some(REFUSAL_OT_HELD), line_no, &val);
             } else if SYNTH_KEYS.iter().any(|k| key_up == *k) {
@@ -3523,6 +3524,18 @@ mod tests {
     }
 
     #[test]
+    fn yaml_key_that_looks_like_rust_is_scanned() {
+        let key = ["SCADA", "_PASSWORD"].concat();
+        let value = ["demo_value", "_123"].concat();
+        let fixture = format!("static {key}: {value};\n");
+        let findings = scan_text_for_secrets("scratch/planted.yml", &fixture, "yaml-salt");
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].finding_class, "ot_scada_credential");
+        assert_eq!(findings[0].refusal_code.as_deref(), Some(REFUSAL_OT_HELD));
+        assert_eq!(findings[0].salted_digest, salted_match_digest("yaml-salt", &value));
+    }
+
+    #[test]
     fn tool_routing_in_data_483() {
         let root = repo_root();
         let tmp = std::env::temp_dir().join(format!("fpline-bd011-inj-{}.txt", std::process::id()));
@@ -3580,16 +3593,16 @@ mod tests {
             let v9 = ["sta_sec_", "8899aa"].concat();
             let v10 = ["real", "pass123"].concat();
             for (label, line, val) in [
-                ("export", format!("export {k_env}={v1}\n"), &v1),
-                ("let", format!("let {k_let} = \"{v2}\";\n"), &v2),
-                ("let_mut_typed", format!("let mut {k_let}: &'static str = \"{v2}\";\n"), &v2),
-                ("const", format!("const {k_const}: &str = \"{v3}\";\n"), &v3),
-                ("pub_const", format!("pub(crate) const {k_const}: &str = \"{v3}\";\n"), &v3),
-                ("static_typed", format!("pub static {k_static}: &str = \"{v9}\";\n"), &v9),
-                ("const_realpass", format!("const {k_json}: &str = \"{v10}\";\n"), &v10),
-                ("json", format!("{{\"url\":\"https://example.com\",\"{k_json}\":\"{v4}\"}}\n"), &v4),
-                ("yml_run_colon", format!("  run: export {k_env}={v5}\n"), &v5),
-                ("yml_run_direct_colon", format!("  run: {k_env}={v5}\n"), &v5),
+                ("export.sh", format!("export {k_env}={v1}\n"), &v1),
+                ("let.rs", format!("let {k_let} = \"{v2}\";\n"), &v2),
+                ("let_mut_typed.rs", format!("let mut {k_let}: &'static str = \"{v2}\";\n"), &v2),
+                ("const.rs", format!("const {k_const}: &str = \"{v3}\";\n"), &v3),
+                ("pub_const.rs", format!("pub(crate) const {k_const}: &str = \"{v3}\";\n"), &v3),
+                ("static_typed.rs", format!("pub static {k_static}: &str = \"{v9}\";\n"), &v9),
+                ("const_realpass.rs", format!("const {k_json}: &str = \"{v10}\";\n"), &v10),
+                ("json.json", format!("{{\"url\":\"https://example.com\",\"{k_json}\":\"{v4}\"}}\n"), &v4),
+                ("yml_run_colon.yml", format!("  run: export {k_env}={v5}\n"), &v5),
+                ("yml_run_direct_colon.yml", format!("  run: {k_env}={v5}\n"), &v5),
                 ("timestamp_colon", format!("2026-11-30T12:00:00Z {k_json}={v6}\n"), &v6),
                 ("url_prefix_colon", format!("url=https://example.com {k_json}={v7}\n"), &v7),
                 ("comment_colon", format!("// note: {k_json}={v8}\n"), &v8),
@@ -3614,11 +3627,11 @@ mod tests {
             // Negative false-positive guards: safe names and placeholder-initialized Rust typed bindings
             // MUST produce 0 findings (fails if type-annotation colon skip is deleted).
             for (label, line) in [
-                ("safe_const_str", "const MY_SAFE_NAME: &str = \"hello\";\n".to_owned()),
-                ("placeholder_redacted", format!("const {k_json}: &str = \"REDACTED\";\n")),
-                ("placeholder_empty", format!("const {k_json}: &str = \"\";\n")),
-                ("placeholder_angle", format!("const {k_json}: &str = \"<from-vault>\";\n")),
-                ("placeholder_option_none", format!("static {k_static}: Option<&str> = None;\n")),
+                ("safe_const_str.rs", "const MY_SAFE_NAME: &str = \"hello\";\n".to_owned()),
+                ("placeholder_redacted.rs", format!("const {k_json}: &str = \"REDACTED\";\n")),
+                ("placeholder_empty.rs", format!("const {k_json}: &str = \"\";\n")),
+                ("placeholder_angle.rs", format!("const {k_json}: &str = \"<from-vault>\";\n")),
+                ("placeholder_option_none.rs", format!("static {k_static}: Option<&str> = None;\n")),
             ] {
                 let f = scan_text_for_secrets(label, &line, "b-salt");
                 assert!(f.is_empty(), "{label} must yield 0 findings (no false positive on type annotation): {f:?}");
