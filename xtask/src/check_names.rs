@@ -741,42 +741,54 @@ pub fn check_workspace_names(
     if let Some(vp) = verbs_path {
         match fs::read_to_string(vp) {
             Ok(vtext) => match toml_lite::parse(&vtext) {
-                Ok(vdoc) => {
-                    if let Some(verbs) = vdoc.root.get("verb").and_then(toml_lite::Value::as_array) {
-                        for item in verbs {
-                            if let Some(vt) = item.as_table() {
-                                if let Some(noun) = vt.get("noun").and_then(toml_lite::Value::as_str) {
-                                    if let Err(d) = crosswalk.check_cli_noun(noun) {
-                                        diags.push(d);
-                                    }
+                Ok(vdoc) => match vdoc.root.get("verb") {
+                    Some(toml_lite::Value::Array(verbs)) => {
+                        for (idx, item) in verbs.iter().enumerate() {
+                            let Some(vt) = item.as_table() else {
+                                diags.push(NameDiagnostic {
+                                    code: "verbs_schema_error",
+                                    subject: format!("{}#verb[{idx}]", vp.display()),
+                                    message: "`[[verb]]` entry must be a table".to_owned(),
+                                });
+                                continue;
+                            };
+                            if let Some(noun) = vt.get("noun").and_then(toml_lite::Value::as_str) {
+                                if let Err(d) = crosswalk.check_cli_noun(noun) {
+                                    diags.push(d);
                                 }
-                                if let Some(env_vars) = vt.get("env_vars").and_then(toml_lite::Value::as_array) {
-                                    for ev in env_vars {
-                                        if let Some(ev_name) = ev.as_str() {
-                                            if let Err(d) = crosswalk.check_env_var(ev_name) {
-                                                diags.push(d);
-                                            }
+                            }
+                            if let Some(env_vars) = vt.get("env_vars").and_then(toml_lite::Value::as_array) {
+                                for ev in env_vars {
+                                    if let Some(ev_name) = ev.as_str() {
+                                        if let Err(d) = crosswalk.check_env_var(ev_name) {
+                                            diags.push(d);
                                         }
                                     }
                                 }
-                                if let Some(magic) = vt.get("format_magic").and_then(toml_lite::Value::as_str) {
-                                    if let Err(d) = crosswalk.check_format_magic(magic) {
-                                        diags.push(d);
-                                    }
+                            }
+                            if let Some(magic) = vt.get("format_magic").and_then(toml_lite::Value::as_str) {
+                                if let Err(d) = crosswalk.check_format_magic(magic) {
+                                    diags.push(d);
                                 }
-                                if let Some(owner) = vt.get("crate").and_then(toml_lite::Value::as_str) {
-                                    if !matches!(crosswalk.canonicalize_crate_name(owner), CanonicalNameResult::Canonical(_)) {
-                                        diags.push(NameDiagnostic {
-                                            code: "verb_non_canonical_crate",
-                                            subject: owner.to_owned(),
-                                            message: format!("verb owner `{owner}` in `{}` does not resolve to a canonical crate", vp.display()),
-                                        });
-                                    }
+                            }
+                            if let Some(owner) = vt.get("crate").and_then(toml_lite::Value::as_str) {
+                                if !matches!(crosswalk.canonicalize_crate_name(owner), CanonicalNameResult::Canonical(_)) {
+                                    diags.push(NameDiagnostic {
+                                        code: "verb_non_canonical_crate",
+                                        subject: owner.to_owned(),
+                                        message: format!("verb owner `{owner}` in `{}` does not resolve to a canonical crate", vp.display()),
+                                    });
                                 }
                             }
                         }
                     }
-                }
+                    Some(_) => diags.push(NameDiagnostic {
+                        code: "verbs_schema_error",
+                        subject: vp.display().to_string(),
+                        message: "`verb` in verbs manifest must be an array of tables (`[[verb]]`)".to_owned(),
+                    }),
+                    None => {}
+                },
                 Err(e) => diags.push(NameDiagnostic {
                     code: "verbs_parse_error",
                     subject: vp.display().to_string(),
@@ -1201,5 +1213,172 @@ mod tests {
         assert_eq!(report.total_budget_rows, 75);
         assert!(report.active_rows >= 1, "at least xtask must be active");
         assert_eq!(report.active_rows + report.planned_rows, 75);
+    }
+
+    fn write_minimal_ws(dir: &Path, root_cargo: &str, xtask_cargo: &str) {
+        fs::create_dir_all(dir.join("xtask/src")).expect("mkdir xtask/src");
+        fs::write(dir.join("Cargo.toml"), root_cargo).expect("write root Cargo.toml");
+        fs::write(dir.join("xtask/Cargo.toml"), xtask_cargo).expect("write xtask/Cargo.toml");
+        fs::write(dir.join("xtask/src/main.rs"), "fn main() {}\n").expect("write xtask/src/main.rs");
+    }
+
+    #[test]
+    fn neg_d32_manifest_checks_through_check_workspace_names_and_cli() {
+        let root = repo_root();
+        let (cw, cw_hex) = load_golden_crosswalk();
+        let budgets_path = root.join("registries/budgets.toml");
+        let cw_path = root.join("data/golden/bd-006/crosswalk-42.1.toml");
+        let budgets = load_budgets_from_path(&budgets_path, None).expect("budgets");
+        let base = std::env::temp_dir().join(format!("fpline-bd006-d32-{}", std::process::id()));
+
+        // Case 1: publish = true violates D-32 (`d32_publish_not_false`)
+        let ws_pub = base.join("ws-publish-true");
+        write_minimal_ws(
+            &ws_pub,
+            "[workspace]\nmembers = [\"xtask\"]\nresolver = \"2\"\n",
+            "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = true\n",
+        );
+        let rep_pub = check_workspace_names(&ws_pub, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), None);
+        assert!(!rep_pub.passed());
+        assert!(
+            rep_pub.diagnostics.iter().any(|d| d.code == "d32_publish_not_false"),
+            "expected d32_publish_not_false, got: {:?}", rep_pub.diagnostics
+        );
+        assert_eq!(rep_pub.diagnostics.len(), 1, "publish=true fixture should trigger only d32_publish_not_false: {:?}", rep_pub.diagnostics);
+        let cli_pub = run(&[
+            "--root".into(), ws_pub.display().to_string(),
+            "--budgets".into(), budgets_path.display().to_string(),
+            "--crosswalk".into(), cw_path.display().to_string(),
+            "--no-contract-files".into(), "--json".into(),
+        ]);
+        assert_ne!(cli_pub, ExitCode::SUCCESS, "CLI check-names must fail on d32_publish_not_false");
+
+        // Case 2: non-`fpline-` crate prefix (`fmine-core`) violates D-32 (`d32_bad_prefix`)
+        let ws_pre = base.join("ws-bad-prefix");
+        write_minimal_ws(
+            &ws_pre,
+            "[workspace]\nmembers = [\"xtask\", \"crates/fmine-core\"]\nresolver = \"2\"\n[workspace.package]\npublish = false\n",
+            "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n",
+        );
+        fs::create_dir_all(ws_pre.join("crates/fmine-core/src")).expect("mkdir fmine-core");
+        fs::write(
+            ws_pre.join("crates/fmine-core/Cargo.toml"),
+            "[package]\nname = \"fmine-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n",
+        ).expect("write fmine-core Cargo.toml");
+        let rep_pre = check_workspace_names(&ws_pre, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), None);
+        assert!(!rep_pre.passed());
+        assert!(
+            rep_pre.diagnostics.iter().any(|d| d.code == "d32_bad_prefix" && d.subject == "fmine-core"),
+            "expected d32_bad_prefix for fmine-core, got: {:?}", rep_pre.diagnostics
+        );
+        let cli_pre = run(&[
+            "--root".into(), ws_pre.display().to_string(),
+            "--budgets".into(), budgets_path.display().to_string(),
+            "--crosswalk".into(), cw_path.display().to_string(),
+            "--no-contract-files".into(), "--json".into(),
+        ]);
+        assert_ne!(cli_pre, ExitCode::SUCCESS, "CLI check-names must fail on d32_bad_prefix");
+
+        // Case 3: undeclared `[[bin]]` violates D-32 (`d32_undeclared_binary`)
+        let ws_bin = base.join("ws-bad-bin");
+        write_minimal_ws(
+            &ws_bin,
+            "[workspace]\nmembers = [\"xtask\"]\nresolver = \"2\"\n[workspace.package]\npublish = false\n",
+            "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n\n[[bin]]\nname = \"fpline-rogue\"\npath = \"src/main.rs\"\n",
+        );
+        let rep_bin = check_workspace_names(&ws_bin, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), None);
+        assert!(!rep_bin.passed());
+        assert!(
+            rep_bin.diagnostics.iter().any(|d| d.code == "d32_undeclared_binary" && d.subject == "fpline-rogue"),
+            "expected d32_undeclared_binary for fpline-rogue, got: {:?}", rep_bin.diagnostics
+        );
+        assert_eq!(rep_bin.diagnostics.len(), 1, "bad bin fixture should trigger only d32_undeclared_binary: {:?}", rep_bin.diagnostics);
+        let cli_bin = run(&[
+            "--root".into(), ws_bin.display().to_string(),
+            "--budgets".into(), budgets_path.display().to_string(),
+            "--crosswalk".into(), cw_path.display().to_string(),
+            "--no-contract-files".into(), "--json".into(),
+        ]);
+        assert_ne!(cli_bin, ExitCode::SUCCESS, "CLI check-names must fail on d32_undeclared_binary");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn neg_verbs_checks_through_check_workspace_names_and_cli() {
+        let root = repo_root();
+        let (cw, cw_hex) = load_golden_crosswalk();
+        let budgets_path = root.join("registries/budgets.toml");
+        let cw_path = root.join("data/golden/bd-006/crosswalk-42.1.toml");
+        let budgets = load_budgets_from_path(&budgets_path, None).expect("budgets");
+        let base = std::env::temp_dir().join(format!("fpline-bd006-verbs-{}", std::process::id()));
+        fs::create_dir_all(&base).expect("mkdir verbs tmp");
+
+        // Positive control: valid verbs.toml passes both check_workspace_names and CLI
+        let ok_verbs = base.join("verbs-ok.toml");
+        fs::write(
+            &ok_verbs,
+            "[[verb]]\nnoun = \"books\"\nenv_vars = [\"FPLINE_CAS_ROOT\"]\nformat_magic = \"FPLN\"\ncrate = \"fpline-books\"\n",
+        ).expect("write ok verbs");
+        let rep_ok = check_workspace_names(&root, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), Some(&ok_verbs));
+        assert!(rep_ok.passed(), "valid verbs.toml must pass: {:?}", rep_ok.diagnostics);
+        let cli_ok = run(&[
+            "--root".into(), root.display().to_string(),
+            "--budgets".into(), budgets_path.display().to_string(),
+            "--crosswalk".into(), cw_path.display().to_string(),
+            "--verbs".into(), ok_verbs.display().to_string(),
+            "--json".into(),
+        ]);
+        assert_eq!(cli_ok, ExitCode::SUCCESS, "CLI check-names --verbs must pass on valid verbs.toml");
+
+        // Four isolated negative verb checks: forbidden_cli_noun, d32_bad_env_var, d32_bad_format_magic, verb_non_canonical_crate
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "forbidden-noun",
+                "[[verb]]\nnoun = \"ledger\"\nenv_vars = [\"FPLINE_CAS_ROOT\"]\nformat_magic = \"FPLN\"\ncrate = \"fpline-books\"\n",
+                "forbidden_cli_noun",
+            ),
+            (
+                "bad-env",
+                "[[verb]]\nnoun = \"books\"\nenv_vars = [\"FMINE_CAS_ROOT\"]\nformat_magic = \"FPLN\"\ncrate = \"fpline-books\"\n",
+                "d32_bad_env_var",
+            ),
+            (
+                "bad-magic",
+                "[[verb]]\nnoun = \"books\"\nenv_vars = [\"FPLINE_CAS_ROOT\"]\nformat_magic = \"FMNE\"\ncrate = \"fpline-books\"\n",
+                "d32_bad_format_magic",
+            ),
+            (
+                "non-canonical-crate",
+                "[[verb]]\nnoun = \"books\"\nenv_vars = [\"FPLINE_CAS_ROOT\"]\nformat_magic = \"FPLN\"\ncrate = \"fpline-survey-calib\"\n",
+                "verb_non_canonical_crate",
+            ),
+        ];
+        for (label, body, exp_code) in cases {
+            let p = base.join(format!("verbs-{label}.toml"));
+            fs::write(&p, body).expect("write bad verbs");
+            let rep = check_workspace_names(&root, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), Some(&p));
+            assert!(!rep.passed(), "case `{label}` must fail check_workspace_names");
+            assert!(
+                rep.diagnostics.iter().any(|d| d.code == *exp_code),
+                "case `{label}` expected `{exp_code}`, got: {:?}", rep.diagnostics
+            );
+            assert_eq!(rep.diagnostics.len(), 1, "case `{label}` should trigger only `{exp_code}`: {:?}", rep.diagnostics);
+            let cli = run(&[
+                "--root".into(), root.display().to_string(),
+                "--budgets".into(), budgets_path.display().to_string(),
+                "--crosswalk".into(), cw_path.display().to_string(),
+                "--verbs".into(), p.display().to_string(),
+                "--json".into(),
+            ]);
+            assert_ne!(cli, ExitCode::SUCCESS, "CLI check-names --verbs must fail on `{label}`");
+        }
+
+        // Missing verbs file must also fail closed (`verbs_read_error`)
+        let missing = base.join("verbs-does-not-exist.toml");
+        let rep_missing = check_workspace_names(&root, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), Some(&missing));
+        assert!(rep_missing.diagnostics.iter().any(|d| d.code == "verbs_read_error"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
