@@ -13,6 +13,10 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+pub use crate::hash::blake3::hex_digest as blake3_hex;
+use crate::json::{self, escape_str as json_escape, Json};
+use crate::toml_lite::{self, Value as TomlValue};
+
 /// BLAKE3 digest of `data/golden/bd-002/crate-map-42.3.md` extracted verbatim from §42.3.
 pub const PINNED_CRATE_MAP_BLAKE3: &str =
     "77e05836778474599faf4da22e9330b00da821824253b9b91b8e15dda5cad9cd";
@@ -50,158 +54,6 @@ pub const CX_CRATES: [&str; 8] = [
     "fpline-tui",
     "fpline-cli",
 ];
-
-// ---------------------------------------------------------------------------
-// Pure-Rust std-only BLAKE3 (unkeyed hash mode, exact spec implementation)
-// ---------------------------------------------------------------------------
-
-const B3_BLOCK_LEN: usize = 64;
-const B3_CHUNK_LEN: usize = 1024;
-const B3_CHUNK_START: u32 = 1 << 0;
-const B3_CHUNK_END: u32 = 1 << 1;
-const B3_PARENT: u32 = 1 << 2;
-const B3_ROOT: u32 = 1 << 3;
-const B3_IV: [u32; 8] = [
-    0x6A09_E667, 0xBB67_AE85, 0x3C6E_F372, 0xA54F_F53A,
-    0x510E_527F, 0x9B05_688C, 0x1F83_D9AB, 0x5BE0_CD19,
-];
-const B3_PERM: [usize; 16] = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8];
-
-#[inline]
-fn b3_g(s: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
-    s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx);
-    s[d] = (s[d] ^ s[a]).rotate_right(16);
-    s[c] = s[c].wrapping_add(s[d]);
-    s[b] = (s[b] ^ s[c]).rotate_right(12);
-    s[a] = s[a].wrapping_add(s[b]).wrapping_add(my);
-    s[d] = (s[d] ^ s[a]).rotate_right(8);
-    s[c] = s[c].wrapping_add(s[d]);
-    s[b] = (s[b] ^ s[c]).rotate_right(7);
-}
-
-fn b3_compress(cv: &[u32; 8], bw: &[u32; 16], ctr: u64, blen: u32, flags: u32) -> [u32; 16] {
-    let mut s = [
-        cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
-        B3_IV[0], B3_IV[1], B3_IV[2], B3_IV[3],
-        ctr as u32, (ctr >> 32) as u32, blen, flags,
-    ];
-    let mut m = *bw;
-    for round in 0..7 {
-        b3_g(&mut s, 0, 4, 8, 12, m[0], m[1]);
-        b3_g(&mut s, 1, 5, 9, 13, m[2], m[3]);
-        b3_g(&mut s, 2, 6, 10, 14, m[4], m[5]);
-        b3_g(&mut s, 3, 7, 11, 15, m[6], m[7]);
-        b3_g(&mut s, 0, 5, 10, 15, m[8], m[9]);
-        b3_g(&mut s, 1, 6, 11, 12, m[10], m[11]);
-        b3_g(&mut s, 2, 7, 8, 13, m[12], m[13]);
-        b3_g(&mut s, 3, 4, 9, 14, m[14], m[15]);
-        if round < 6 {
-            let mut p = [0u32; 16];
-            for i in 0..16 {
-                p[i] = m[B3_PERM[i]];
-            }
-            m = p;
-        }
-    }
-    for i in 0..8 {
-        s[i] ^= s[i + 8];
-        s[i + 8] ^= cv[i];
-    }
-    s
-}
-
-fn b3_words(bytes: &[u8; 64]) -> [u32; 16] {
-    let mut w = [0u32; 16];
-    for i in 0..16 {
-        let b = i * 4;
-        w[i] = u32::from_le_bytes([bytes[b], bytes[b + 1], bytes[b + 2], bytes[b + 3]]);
-    }
-    w
-}
-
-fn b3_first8(out: [u32; 16]) -> [u32; 8] {
-    [out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7]]
-}
-
-struct B3Output {
-    cv: [u32; 8],
-    bw: [u32; 16],
-    ctr: u64,
-    blen: u32,
-    flags: u32,
-}
-
-impl B3Output {
-    fn cv(&self) -> [u32; 8] {
-        b3_first8(b3_compress(&self.cv, &self.bw, self.ctr, self.blen, self.flags))
-    }
-
-    fn root_bytes(&self) -> [u8; 32] {
-        let words = b3_compress(&self.cv, &self.bw, 0, self.blen, self.flags | B3_ROOT);
-        let mut out = [0u8; 32];
-        for i in 0..8 {
-            out[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_le_bytes());
-        }
-        out
-    }
-}
-
-fn b3_parent_out(left: [u32; 8], right: [u32; 8]) -> B3Output {
-    let mut bw = [0u32; 16];
-    bw[..8].copy_from_slice(&left);
-    bw[8..].copy_from_slice(&right);
-    B3Output { cv: B3_IV, bw, ctr: 0, blen: B3_BLOCK_LEN as u32, flags: B3_PARENT }
-}
-
-fn b3_chunk_out(chunk: &[u8], ctr: u64) -> B3Output {
-    let mut cv = B3_IV;
-    let mut pos = 0usize;
-    let mut compressed = 0u8;
-    while chunk.len() - pos > B3_BLOCK_LEN {
-        let mut blk = [0u8; 64];
-        blk.copy_from_slice(&chunk[pos..pos + 64]);
-        let start = if compressed == 0 { B3_CHUNK_START } else { 0 };
-        cv = b3_first8(b3_compress(&cv, &b3_words(&blk), ctr, 64, start));
-        compressed += 1;
-        pos += 64;
-    }
-    let rem = &chunk[pos..];
-    let mut blk = [0u8; 64];
-    blk[..rem.len()].copy_from_slice(rem);
-    let start = if compressed == 0 { B3_CHUNK_START } else { 0 };
-    B3Output { cv, bw: b3_words(&blk), ctr, blen: rem.len() as u32, flags: start | B3_CHUNK_END }
-}
-
-/// Computes the standard 256-bit unkeyed BLAKE3 digest as 64 lowercase hex characters.
-pub fn blake3_hex(input: &[u8]) -> String {
-    let mut stack: Vec<[u32; 8]> = Vec::with_capacity(54);
-    let mut pos = 0usize;
-    let mut ctr = 0u64;
-    while input.len() - pos > B3_CHUNK_LEN {
-        let mut cv = b3_chunk_out(&input[pos..pos + B3_CHUNK_LEN], ctr).cv();
-        ctr += 1;
-        let mut tc = ctr;
-        while (tc & 1) == 0 {
-            if let Some(left) = stack.pop() {
-                cv = b3_parent_out(left, cv).cv();
-            }
-            tc >>= 1;
-        }
-        stack.push(cv);
-        pos += B3_CHUNK_LEN;
-    }
-    let mut out = b3_chunk_out(&input[pos..], ctr);
-    while let Some(left) = stack.pop() {
-        out = b3_parent_out(left, out.cv());
-    }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(64);
-    for b in out.root_bytes() {
-        hex.push(HEX[(b >> 4) as usize] as char);
-        hex.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    hex
-}
 
 // ---------------------------------------------------------------------------
 // Ten-section CONTRACT.md validator (§0.2)
@@ -589,115 +441,8 @@ impl fmt::Display for BudgetError {
 }
 
 // ---------------------------------------------------------------------------
-// Std-only strict TOML parser for registries/budgets.toml
+// Validation helpers over shared `crate::toml_lite` for registries/budgets.toml
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq)]
-enum TomlValue { Str(String), Int(i64), Float(f64), Array(Vec<String>) }
-
-fn strip_toml_comment(line: &str) -> &str {
-    let (mut in_b, mut in_l, mut esc) = (false, false, false);
-    for (idx, ch) in line.char_indices() {
-        if in_b {
-            if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { in_b = false; }
-        } else if in_l {
-            if ch == '\'' { in_l = false; }
-        } else if ch == '"' { in_b = true; } else if ch == '\'' { in_l = true; } else if ch == '#' {
-            return &line[..idx];
-        }
-    }
-    line
-}
-
-fn unclosed_brackets(s: &str) -> i32 {
-    let (mut depth, mut in_b, mut in_l, mut esc) = (0i32, false, false, false);
-    for ch in s.chars() {
-        if in_b {
-            if esc { esc = false; } else if ch == '\\' { esc = true; } else if ch == '"' { in_b = false; }
-        } else if in_l {
-            if ch == '\'' { in_l = false; }
-        } else {
-            match ch { '"' => in_b = true, '\'' => in_l = true, '[' => depth += 1, ']' => depth -= 1, _ => {} }
-        }
-    }
-    depth
-}
-
-fn decode_hex_scalar(chars: &mut std::str::CharIndices<'_>, n: usize) -> Result<char, String> {
-    let mut hex = String::with_capacity(n);
-    for _ in 0..n {
-        let Some((_, hc)) = chars.next() else { return Err(format!("short \\u escape ({n} hex digits)")); };
-        hex.push(hc);
-    }
-    let code = u32::from_str_radix(&hex, 16).map_err(|_| format!("invalid hex escape: {hex}"))?;
-    char::from_u32(code).ok_or_else(|| format!("invalid Unicode scalar: U+{hex}"))
-}
-
-fn parse_toml_string(s: &str) -> Result<(String, &str), String> {
-    if let Some(after) = s.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = after.char_indices();
-        while let Some((idx, ch)) = chars.next() {
-            match ch {
-                '"' => return Ok((out, &after[idx + 1..])),
-                '\\' => match chars.next().map(|(_, c)| c) {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('t') => out.push('\t'),
-                    Some('b') => out.push('\u{0008}'),
-                    Some('f') => out.push('\u{000C}'),
-                    Some('u') => out.push(decode_hex_scalar(&mut chars, 4)?),
-                    Some('U') => out.push(decode_hex_scalar(&mut chars, 8)?),
-                    Some(o) => return Err(format!("unsupported TOML escape \\{o}")),
-                    None => return Err("unterminated escape sequence".to_string()),
-                },
-                other => out.push(other),
-            }
-        }
-        Err("unterminated basic string".to_string())
-    } else if let Some(after) = s.strip_prefix('\'') {
-        after
-            .find('\'')
-            .map(|end| (after[..end].to_string(), &after[end + 1..]))
-            .ok_or_else(|| "unterminated literal string".to_string())
-    } else {
-        Err(format!("expected TOML string near `{s}`"))
-    }
-}
-
-fn parse_toml_value(raw: &str) -> Result<TomlValue, String> {
-    let s = raw.trim();
-    if s.is_empty() { return Err("empty value".to_string()); }
-    if s.starts_with('"') || s.starts_with('\'') {
-        let (val, rest) = parse_toml_string(s)?;
-        if !rest.trim().is_empty() { return Err(format!("trailing tokens: `{}`", rest.trim())); }
-        return Ok(TomlValue::Str(val));
-    }
-    if let Some(inner_start) = s.strip_prefix('[') {
-        let Some(inner) = inner_start.strip_suffix(']') else { return Err("unterminated array".to_string()); };
-        let mut items = Vec::new();
-        let mut cur = inner.trim();
-        while !cur.is_empty() {
-            let (elem, rest) = parse_toml_string(cur)?;
-            items.push(elem);
-            cur = rest.trim();
-            if cur.is_empty() { break; }
-            cur = cur
-                .strip_prefix(',')
-                .ok_or_else(|| format!("expected `,` or `]` near `{cur}`"))?
-                .trim();
-        }
-        return Ok(TomlValue::Array(items));
-    }
-    let clean = s.replace('_', "");
-    if clean.contains('.') || clean.contains('e') || clean.contains('E') {
-        let f: f64 = clean.parse().map_err(|_| format!("invalid float `{s}`"))?;
-        return if f.is_finite() { Ok(TomlValue::Float(f)) } else { Err(format!("non-finite float `{s}`")) };
-    }
-    clean.parse::<i64>().map(TomlValue::Int).map_err(|_| format!("unsupported TOML value `{s}`"))
-}
 
 fn is_valid_budget_amend_ref(s: &str) -> bool {
     s.strip_prefix("BUDGET-AMEND-")
@@ -720,8 +465,8 @@ fn check_allowed_keys(map: &BTreeMap<String, TomlValue>, allowed: &[&str], ctx: 
 }
 
 fn req_nonempty_str(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs: &mut Vec<BudgetError>) -> String {
-    match map.get(k) {
-        Some(TomlValue::Str(s)) if !s.trim().is_empty() => s.clone(),
+    match map.get(k).and_then(TomlValue::as_str) {
+        Some(s) if !s.trim().is_empty() => s.to_owned(),
         _ => {
             errs.push(BudgetError::new(ctx, format!("missing or empty required string field `{k}`")));
             String::new()
@@ -730,19 +475,27 @@ fn req_nonempty_str(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs:
 }
 
 fn req_nonempty_str_arr(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs: &mut Vec<BudgetError>) -> Vec<String> {
-    match map.get(k) {
-        Some(TomlValue::Array(a)) if !a.is_empty() && a.iter().all(|s| !s.trim().is_empty()) => a.clone(),
-        _ => {
-            errs.push(BudgetError::new(ctx, format!("missing or empty required string-array field `{k}`")));
-            Vec::new()
+    if let Some(items) = map.get(k).and_then(TomlValue::as_array) {
+        let mut out = Vec::with_capacity(items.len());
+        if !items.is_empty()
+            && items.iter().all(|v| match v.as_str() {
+                Some(s) if !s.trim().is_empty() => {
+                    out.push(s.to_owned());
+                    true
+                }
+                _ => false,
+            })
+        {
+            return out;
         }
     }
+    errs.push(BudgetError::new(ctx, format!("missing or empty required string-array field `{k}`")));
+    Vec::new()
 }
 
 fn req_nonneg_f64(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs: &mut Vec<BudgetError>) -> f64 {
-    match map.get(k) {
-        Some(TomlValue::Float(v)) if v.is_finite() && *v >= 0.0 => *v,
-        Some(TomlValue::Int(v)) if *v >= 0 => *v as f64,
+    match map.get(k).and_then(TomlValue::as_f64) {
+        Some(v) if v >= 0.0 => v,
         _ => {
             errs.push(BudgetError::new(ctx, format!("expected finite non-negative number for `{k}`")));
             0.0
@@ -752,143 +505,109 @@ fn req_nonneg_f64(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs: &
 
 /// Loads and structurally validates a `registries/budgets.toml` document from a TOML string.
 pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<BudgetError>> {
-    enum Sec { Root, Targets, Crate(usize) }
+    let doc = toml_lite::parse(toml_text).map_err(|m| vec![BudgetError::new("toml", m)])?;
     let mut errors = Vec::new();
-    let mut root_fields: BTreeMap<String, TomlValue> = BTreeMap::new();
-    let mut targets_fields: Option<BTreeMap<String, TomlValue>> = None;
-    let mut crate_tables: Vec<(usize, BTreeMap<String, TomlValue>)> = Vec::new();
-    let mut sec = Sec::Root;
 
-    let lines: Vec<&str> = toml_text.lines().collect();
-    let mut idx = 0usize;
-    while idx < lines.len() {
-        let line_no = idx + 1;
-        let cleaned = strip_toml_comment(lines[idx]).trim();
-        idx += 1;
-        if cleaned.is_empty() { continue; }
-        if cleaned == "[[crate]]" {
-            crate_tables.push((line_no, BTreeMap::new()));
-            sec = Sec::Crate(crate_tables.len() - 1);
-            continue;
-        }
-        if cleaned == "[targets]" {
-            if targets_fields.is_some() {
-                errors.push(BudgetError::new(format!("line {line_no}"), "duplicate `[targets]` table"));
-            } else {
-                targets_fields = Some(BTreeMap::new());
-            }
-            sec = Sec::Targets;
-            continue;
-        }
-        if cleaned.starts_with('[') {
-            errors.push(BudgetError::new(format!("line {line_no}"), format!("unexpected TOML header `{cleaned}`")));
-            continue;
-        }
-        let Some((rk, rv_head)) = cleaned.split_once('=') else {
-            errors.push(BudgetError::new(format!("line {line_no}"), format!("expected `key = value`, got `{cleaned}`")));
-            continue;
-        };
-        let key = rk.trim().to_string();
-        let mut rv = rv_head.trim().to_string();
-        while unclosed_brackets(&rv) > 0 && idx < lines.len() {
-            let cont = strip_toml_comment(lines[idx]).trim();
-            idx += 1;
-            if !cont.is_empty() { rv.push(' '); rv.push_str(cont); }
-        }
-        let val = match parse_toml_value(&rv) {
-            Ok(v) => v,
-            Err(m) => { errors.push(BudgetError::new(format!("line {line_no} key `{key}`"), m)); continue; }
-        };
-        let map = match sec {
-            Sec::Root => &mut root_fields,
-            Sec::Targets => targets_fields.get_or_insert_with(BTreeMap::new),
-            Sec::Crate(ci) => &mut crate_tables[ci].1,
-        };
-        if map.insert(key.clone(), val).is_some() {
-            errors.push(BudgetError::new(format!("line {line_no}"), format!("duplicate key `{key}`")));
-        }
-    }
-
-    let schema = match root_fields.get("schema") {
+    let schema = match doc.root.get("schema") {
         Some(TomlValue::Int(1)) => 1u64,
         Some(other) => { errors.push(BudgetError::new("schema", format!("expected `schema = 1`, got {other:?}"))); 0 }
         None => { errors.push(BudgetError::new("schema", "missing required `schema = 1`")); 0 }
     };
-    check_allowed_keys(&root_fields, &["schema"], "root", &mut errors);
+    check_allowed_keys(&doc.root, &["schema", "targets", "crate"], "root", &mut errors);
 
-    let targets = targets_fields.map(|tf| {
-        const TKEYS: &[&str] = &[
-            "total_crates", "total_kloc_target", "ceiling_multiplier", "ceiling_kloc_target",
-            "m0_first_ship_crates", "m0_full_budget_kloc_target", "m0_slice_kloc_target",
-            "cx_crates", "cx_kloc_target",
-        ];
-        check_allowed_keys(&tf, TKEYS, "[targets]", &mut errors);
-        let req_u = |k: &str, errs: &mut Vec<BudgetError>| match tf.get(k) {
-            Some(TomlValue::Int(v)) if *v >= 0 => *v as usize,
-            _ => { errs.push(BudgetError::new(format!("[targets].{k}"), "expected non-negative integer")); 0 }
-        };
-        BudgetTargets {
-            total_crates: req_u("total_crates", &mut errors),
-            total_kloc_target: req_nonneg_f64(&tf, "total_kloc_target", "[targets]", &mut errors),
-            ceiling_multiplier: req_nonneg_f64(&tf, "ceiling_multiplier", "[targets]", &mut errors),
-            ceiling_kloc_target: req_nonneg_f64(&tf, "ceiling_kloc_target", "[targets]", &mut errors),
-            m0_first_ship_crates: req_u("m0_first_ship_crates", &mut errors),
-            m0_full_budget_kloc_target: req_nonneg_f64(&tf, "m0_full_budget_kloc_target", "[targets]", &mut errors),
-            m0_slice_kloc_target: req_nonneg_f64(&tf, "m0_slice_kloc_target", "[targets]", &mut errors),
-            cx_crates: req_nonempty_str_arr(&tf, "cx_crates", "[targets]", &mut errors),
-            cx_kloc_target: req_nonneg_f64(&tf, "cx_kloc_target", "[targets]", &mut errors),
+    let targets = match doc.root.get("targets") {
+        Some(TomlValue::Table(tf)) => {
+            const TKEYS: &[&str] = &[
+                "total_crates", "total_kloc_target", "ceiling_multiplier", "ceiling_kloc_target",
+                "m0_first_ship_crates", "m0_full_budget_kloc_target", "m0_slice_kloc_target",
+                "cx_crates", "cx_kloc_target",
+            ];
+            check_allowed_keys(tf, TKEYS, "[targets]", &mut errors);
+            let req_u = |k: &str, errs: &mut Vec<BudgetError>| match tf.get(k) {
+                Some(TomlValue::Int(v)) if *v >= 0 => *v as usize,
+                _ => { errs.push(BudgetError::new(format!("[targets].{k}"), "expected non-negative integer")); 0 }
+            };
+            Some(BudgetTargets {
+                total_crates: req_u("total_crates", &mut errors),
+                total_kloc_target: req_nonneg_f64(tf, "total_kloc_target", "[targets]", &mut errors),
+                ceiling_multiplier: req_nonneg_f64(tf, "ceiling_multiplier", "[targets]", &mut errors),
+                ceiling_kloc_target: req_nonneg_f64(tf, "ceiling_kloc_target", "[targets]", &mut errors),
+                m0_first_ship_crates: req_u("m0_first_ship_crates", &mut errors),
+                m0_full_budget_kloc_target: req_nonneg_f64(tf, "m0_full_budget_kloc_target", "[targets]", &mut errors),
+                m0_slice_kloc_target: req_nonneg_f64(tf, "m0_slice_kloc_target", "[targets]", &mut errors),
+                cx_crates: req_nonempty_str_arr(tf, "cx_crates", "[targets]", &mut errors),
+                cx_kloc_target: req_nonneg_f64(tf, "cx_kloc_target", "[targets]", &mut errors),
+            })
         }
-    });
+        Some(_) => {
+            errors.push(BudgetError::new("[targets]", "expected `[targets]` table"));
+            None
+        }
+        None => None,
+    };
 
     const CKEYS: &[&str] = &[
         "crate", "layer", "subsystem", "main_deps", "kloc_target",
         "first_ship", "first_ship_slices", "status", "contract", "budget_amend",
     ];
+    let crate_items: &[TomlValue] = match doc.root.get("crate") {
+        Some(TomlValue::Array(items)) => items.as_slice(),
+        Some(_) => {
+            errors.push(BudgetError::new("crate", "expected `[[crate]]` array of tables"));
+            &[]
+        }
+        None => &[],
+    };
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut rows = Vec::with_capacity(crate_tables.len());
+    let mut rows = Vec::with_capacity(crate_items.len());
 
-    for (row_idx, (line_no, map)) in crate_tables.into_iter().enumerate() {
-        let crate_name = match map.get("crate") {
-            Some(TomlValue::Str(s)) if !s.trim().is_empty() => s.clone(),
+    for (row_idx, item) in crate_items.iter().enumerate() {
+        let Some(map) = item.as_table() else {
+            errors.push(BudgetError::new(format!("crate[{row_idx}]"), "expected `[[crate]]` table"));
+            continue;
+        };
+        let crate_name = match map.get("crate").and_then(TomlValue::as_str) {
+            Some(s) if !s.trim().is_empty() => s.to_owned(),
             _ => {
-                errors.push(BudgetError::new(format!("crate[{row_idx}]@line:{line_no}"), "missing or empty required field `crate`"));
+                errors.push(BudgetError::new(format!("crate[{row_idx}]"), "missing or empty required field `crate`"));
                 continue;
             }
         };
-        check_allowed_keys(&map, CKEYS, &crate_name, &mut errors);
+        check_allowed_keys(map, CKEYS, &crate_name, &mut errors);
         if !seen.insert(crate_name.clone()) {
-            errors.push(BudgetError::new(&crate_name, format!("duplicate crate row `{crate_name}` (line {line_no})")));
+            errors.push(BudgetError::new(&crate_name, format!("duplicate crate row `{crate_name}` (row {row_idx})")));
         }
 
-        let layer = match map.get("layer") {
-            Some(TomlValue::Str(s)) => Layer::parse(s).unwrap_or_else(|| {
+        let layer = match map.get("layer").and_then(TomlValue::as_str) {
+            Some(s) => Layer::parse(s).unwrap_or_else(|| {
                 errors.push(BudgetError::new(&crate_name, format!("invalid `layer` = \"{s}\" (expected S0, R, K, E, V, H, U, T, or satellite)")));
                 Layer::S0
             }),
-            _ => { errors.push(BudgetError::new(&crate_name, "missing required string field `layer`")); Layer::S0 }
+            None => { errors.push(BudgetError::new(&crate_name, "missing required string field `layer`")); Layer::S0 }
         };
-        let subsystem = req_nonempty_str(&map, "subsystem", &crate_name, &mut errors);
-        let main_deps = req_nonempty_str_arr(&map, "main_deps", &crate_name, &mut errors);
+        let subsystem = req_nonempty_str(map, "subsystem", &crate_name, &mut errors);
+        let main_deps = req_nonempty_str_arr(map, "main_deps", &crate_name, &mut errors);
         let kloc_target = match map.get("kloc_target") {
-            Some(TomlValue::Float(v)) if v.is_finite() && *v > 0.0 => *v,
-            Some(TomlValue::Int(v)) if *v > 0 => *v as f64,
-            Some(other) => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {other:?} (must be positive finite float TARGET)"))); 0.0 }
+            Some(v) => match v.as_f64() {
+                Some(n) if n > 0.0 => n,
+                _ => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must be positive finite float TARGET)"))); 0.0 }
+            },
             None => { errors.push(BudgetError::new(&crate_name, "missing required field `kloc_target`")); 0.0 }
         };
-        let first_ship = match map.get("first_ship") {
-            Some(TomlValue::Str(s)) => Milestone::parse(s).unwrap_or_else(|| {
+        let first_ship = match map.get("first_ship").and_then(TomlValue::as_str) {
+            Some(s) => Milestone::parse(s).unwrap_or_else(|| {
                 errors.push(BudgetError::new(&crate_name, format!("invalid `first_ship` = \"{s}\" (expected M0..M6)")));
                 Milestone::M0
             }),
-            _ => { errors.push(BudgetError::new(&crate_name, "missing required field `first_ship` (expected M0..M6)")); Milestone::M0 }
+            None => { errors.push(BudgetError::new(&crate_name, "missing required field `first_ship` (expected M0..M6)")); Milestone::M0 }
         };
-        let first_ship_slices = req_nonempty_str_arr(&map, "first_ship_slices", &crate_name, &mut errors);
-        let status = match map.get("status") {
-            Some(TomlValue::Str(s)) => CrateStatus::parse(s).unwrap_or_else(|| {
+        let first_ship_slices = req_nonempty_str_arr(map, "first_ship_slices", &crate_name, &mut errors);
+        let status = match map.get("status").and_then(TomlValue::as_str) {
+            Some(s) => CrateStatus::parse(s).unwrap_or_else(|| {
                 errors.push(BudgetError::new(&crate_name, format!("invalid `status` = \"{s}\" (expected `active` or `planned`)")));
                 CrateStatus::Planned
             }),
-            _ => { errors.push(BudgetError::new(&crate_name, "missing required field `status` (expected `active` or `planned`)")); CrateStatus::Planned }
+            None => { errors.push(BudgetError::new(&crate_name, "missing required field `status` (expected `active` or `planned`)")); CrateStatus::Planned }
         };
         let contract = match map.get("contract") {
             Some(TomlValue::Str(s)) if is_safe_relative_contract_path(s) => Some(s.clone()),
@@ -1110,119 +829,8 @@ pub fn reconcile_against_crate_map(
 }
 
 // ---------------------------------------------------------------------------
-// Std-only JSON parser & §42.4 golden totals verifier
+// §42.4 golden totals verifier (via shared `crate::json`)
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq)]
-enum JsonVal { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<JsonVal>), Obj(BTreeMap<String, JsonVal>) }
-
-impl JsonVal {
-    fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> { if let Self::Obj(m) = self { Some(m) } else { None } }
-    fn as_str(&self) -> Option<&str> { if let Self::Str(s) = self { Some(s) } else { None } }
-    fn as_f64(&self) -> Option<f64> { if let Self::Num(n) = self { Some(*n) } else { None } }
-    fn as_usize(&self) -> Option<usize> {
-        if let Self::Num(n) = self { if *n >= 0.0 && (*n - n.trunc()).abs() == 0.0 { return Some(*n as usize); } }
-        None
-    }
-    fn as_arr(&self) -> Option<&[JsonVal]> { if let Self::Arr(a) = self { Some(a) } else { None } }
-}
-
-struct JsonParser<'a> { src: &'a [u8], pos: usize }
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while self.pos < self.src.len() && matches!(self.src[self.pos], b' ' | b'\n' | b'\r' | b'\t') { self.pos += 1; }
-    }
-    fn peek(&self) -> Option<u8> { self.src.get(self.pos).copied() }
-    fn expect_lit(&mut self, lit: &[u8], val: JsonVal) -> Result<JsonVal, String> {
-        if self.src[self.pos..].starts_with(lit) { self.pos += lit.len(); Ok(val) } else { Err(format!("bad literal @{}", self.pos)) }
-    }
-    fn parse_str(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') { return Err(format!("expected `\"` @{}", self.pos)); }
-        self.pos += 1;
-        let rest = std::str::from_utf8(&self.src[self.pos..]).map_err(|e| e.to_string())?;
-        let mut out = String::new();
-        let mut chars = rest.char_indices();
-        while let Some((rel, ch)) = chars.next() {
-            match ch {
-                '"' => { self.pos += rel + 1; return Ok(out); }
-                '\\' => match chars.next().map(|(_, c)| c) {
-                    Some('"') => out.push('"'), Some('\\') => out.push('\\'), Some('/') => out.push('/'),
-                    Some('b') => out.push('\u{0008}'), Some('f') => out.push('\u{000C}'),
-                    Some('n') => out.push('\n'), Some('r') => out.push('\r'), Some('t') => out.push('\t'),
-                    Some('u') => out.push(decode_hex_scalar(&mut chars, 4)?),
-                    other => return Err(format!("bad JSON escape {other:?}")),
-                },
-                o => out.push(o),
-            }
-        }
-        Err("unterminated JSON string".to_string())
-    }
-    fn parse_num(&mut self) -> Result<JsonVal, String> {
-        let start = self.pos;
-        while self.pos < self.src.len() && matches!(self.src[self.pos], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
-            self.pos += 1;
-        }
-        let s = std::str::from_utf8(&self.src[start..self.pos]).map_err(|e| e.to_string())?;
-        let n: f64 = s.parse().map_err(|_| format!("bad JSON number `{s}`"))?;
-        if n.is_finite() { Ok(JsonVal::Num(n)) } else { Err(format!("non-finite JSON number `{s}`")) }
-    }
-    fn parse_val(&mut self) -> Result<JsonVal, String> {
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => {
-                self.pos += 1;
-                let mut m = BTreeMap::new();
-                self.skip_ws();
-                if self.peek() == Some(b'}') { self.pos += 1; return Ok(JsonVal::Obj(m)); }
-                loop {
-                    self.skip_ws();
-                    let k = self.parse_str()?;
-                    self.skip_ws();
-                    if self.peek() != Some(b':') { return Err(format!("expected `:` after `{k}`")); }
-                    self.pos += 1;
-                    let v = self.parse_val()?;
-                    m.insert(k, v);
-                    self.skip_ws();
-                    match self.peek() {
-                        Some(b',') => self.pos += 1,
-                        Some(b'}') => { self.pos += 1; return Ok(JsonVal::Obj(m)); }
-                        _ => return Err(format!("expected `,` or `}}` @{}", self.pos)),
-                    }
-                }
-            }
-            Some(b'[') => {
-                self.pos += 1;
-                let mut a = Vec::new();
-                self.skip_ws();
-                if self.peek() == Some(b']') { self.pos += 1; return Ok(JsonVal::Arr(a)); }
-                loop {
-                    a.push(self.parse_val()?);
-                    self.skip_ws();
-                    match self.peek() {
-                        Some(b',') => self.pos += 1,
-                        Some(b']') => { self.pos += 1; return Ok(JsonVal::Arr(a)); }
-                        _ => return Err(format!("expected `,` or `]` @{}", self.pos)),
-                    }
-                }
-            }
-            Some(b'"') => self.parse_str().map(JsonVal::Str),
-            Some(b't') => self.expect_lit(b"true", JsonVal::Bool(true)),
-            Some(b'f') => self.expect_lit(b"false", JsonVal::Bool(false)),
-            Some(b'n') => self.expect_lit(b"null", JsonVal::Null),
-            Some(b'-') | Some(b'0'..=b'9') => self.parse_num(),
-            _ => Err(format!("unexpected JSON token @{}", self.pos)),
-        }
-    }
-}
-
-fn parse_json(s: &str) -> Result<JsonVal, String> {
-    let mut p = JsonParser { src: s.as_bytes(), pos: 0 };
-    let v = p.parse_val()?;
-    p.skip_ws();
-    if p.pos != p.src.len() { return Err(format!("trailing JSON @{}", p.pos)); }
-    Ok(v)
-}
 
 fn check_u(errs: &mut Vec<String>, label: &str, act: usize, exp: Option<usize>) {
     if exp != Some(act) { errs.push(format!("{label} mismatch: expected {exp:?}, computed {act}")); }
@@ -1242,69 +850,69 @@ pub fn verify_totals_against_golden(
     observed_crate_map_blake3: Option<&str>,
     totals_json: &str,
 ) -> Result<(), Vec<String>> {
-    let doc = parse_json(totals_json).map_err(|e| vec![format!("totals-42.4.json parse error: {e}")])?;
-    let Some(root) = doc.as_obj() else { return Err(vec!["totals-42.4.json root must be an object".to_string()]); };
+    let doc = json::parse(totals_json).map_err(|e| vec![format!("totals-42.4.json parse error: {e}")])?;
+    let Some(root) = doc.as_object() else { return Err(vec!["totals-42.4.json root must be an object".to_string()]); };
     let mut errs = Vec::new();
 
     if let Some(obs_b3) = observed_crate_map_blake3 {
-        let exp_b3 = root.get("crate_map_blake3").and_then(JsonVal::as_str).unwrap_or("");
+        let exp_b3 = root.get("crate_map_blake3").and_then(Json::as_str).unwrap_or("");
         let want = format!("blake3:{obs_b3}");
         if exp_b3 != want {
             errs.push(format!("totals-42.4.json crate_map_blake3 mismatch: golden `{exp_b3}`, actual `{want}`"));
         }
     }
 
-    if let Some(bl) = root.get("by_layer").and_then(JsonVal::as_obj) {
+    if let Some(bl) = root.get("by_layer").and_then(Json::as_object) {
         let (mut lc, mut lk) = (0usize, 0.0f64);
         for layer in Layer::ALL {
             let k = layer.as_str();
             let act = totals.by_layer[&layer];
             lc += act.crates;
             lk += act.kloc_target;
-            if let Some(e) = bl.get(k).and_then(JsonVal::as_obj) {
-                check_u(&mut errs, &format!("by_layer.{k}.crates"), act.crates, e.get("crates").and_then(JsonVal::as_usize));
-                check_f(&mut errs, &format!("by_layer.{k}.kloc_target"), act.kloc_target, e.get("kloc_target").and_then(JsonVal::as_f64));
+            if let Some(e) = bl.get(k).and_then(Json::as_object) {
+                check_u(&mut errs, &format!("by_layer.{k}.crates"), act.crates, e.get("crates").and_then(Json::as_usize));
+                check_f(&mut errs, &format!("by_layer.{k}.kloc_target"), act.kloc_target, e.get("kloc_target").and_then(Json::as_f64));
             } else { errs.push(format!("totals-42.4.json missing by_layer.{k}")); }
         }
-        if let Some(ut) = bl.get("U+T").and_then(JsonVal::as_obj) {
-            check_u(&mut errs, "by_layer.U+T.crates", totals.u_plus_t.crates, ut.get("crates").and_then(JsonVal::as_usize));
-            check_f(&mut errs, "by_layer.U+T.kloc_target", totals.u_plus_t.kloc_target, ut.get("kloc_target").and_then(JsonVal::as_f64));
+        if let Some(ut) = bl.get("U+T").and_then(Json::as_object) {
+            check_u(&mut errs, "by_layer.U+T.crates", totals.u_plus_t.crates, ut.get("crates").and_then(Json::as_usize));
+            check_f(&mut errs, "by_layer.U+T.kloc_target", totals.u_plus_t.kloc_target, ut.get("kloc_target").and_then(Json::as_f64));
         } else { errs.push("totals-42.4.json missing by_layer.U+T".to_string()); }
         if lc != totals.total_crates || (lk - totals.total_kloc_target).abs() > 1e-9 {
             errs.push(format!("layer sum ({lc}/{lk:.1}) != grand total ({}/{:.1})", totals.total_crates, totals.total_kloc_target));
         }
-        if let Some(tot) = bl.get("total").and_then(JsonVal::as_obj) {
-            check_u(&mut errs, "by_layer.total.crates", totals.total_crates, tot.get("crates").and_then(JsonVal::as_usize));
-            check_f(&mut errs, "by_layer.total.kloc_target", totals.total_kloc_target, tot.get("kloc_target").and_then(JsonVal::as_f64));
+        if let Some(tot) = bl.get("total").and_then(Json::as_object) {
+            check_u(&mut errs, "by_layer.total.crates", totals.total_crates, tot.get("crates").and_then(Json::as_usize));
+            check_f(&mut errs, "by_layer.total.kloc_target", totals.total_kloc_target, tot.get("kloc_target").and_then(Json::as_f64));
         } else { errs.push("totals-42.4.json missing by_layer.total".to_string()); }
     } else { errs.push("totals-42.4.json missing `by_layer`".to_string()); }
 
-    if let Some(bm) = root.get("by_first_ship_milestone").and_then(JsonVal::as_obj) {
+    if let Some(bm) = root.get("by_first_ship_milestone").and_then(Json::as_object) {
         for m in Milestone::ALL {
             let k = m.as_str();
             let act = totals.by_milestone[&m];
-            if let Some(e) = bm.get(k).and_then(JsonVal::as_obj) {
-                check_u(&mut errs, &format!("by_milestone.{k}.crates"), act.crates, e.get("crates").and_then(JsonVal::as_usize));
-                check_f(&mut errs, &format!("by_milestone.{k}.kloc_target"), act.kloc_target, e.get("kloc_target").and_then(JsonVal::as_f64));
-                check_f(&mut errs, &format!("by_milestone.{k}.cumulative"), act.cumulative_kloc_target, e.get("cumulative_kloc_target").and_then(JsonVal::as_f64));
+            if let Some(e) = bm.get(k).and_then(Json::as_object) {
+                check_u(&mut errs, &format!("by_milestone.{k}.crates"), act.crates, e.get("crates").and_then(Json::as_usize));
+                check_f(&mut errs, &format!("by_milestone.{k}.kloc_target"), act.kloc_target, e.get("kloc_target").and_then(Json::as_f64));
+                check_f(&mut errs, &format!("by_milestone.{k}.cumulative"), act.cumulative_kloc_target, e.get("cumulative_kloc_target").and_then(Json::as_f64));
             } else { errs.push(format!("totals-42.4.json missing by_first_ship_milestone.{k}")); }
         }
     } else { errs.push("totals-42.4.json missing `by_first_ship_milestone`".to_string()); }
 
-    if let Some(to) = root.get("targets").and_then(JsonVal::as_obj) {
-        check_u(&mut errs, "cx_crates_count", totals.cx_crates_count, to.get("cx_crates_count").and_then(JsonVal::as_usize));
-        check_f(&mut errs, "cx_kloc_target", totals.cx_kloc_target, to.get("cx_kloc_target").and_then(JsonVal::as_f64));
+    if let Some(to) = root.get("targets").and_then(Json::as_object) {
+        check_u(&mut errs, "cx_crates_count", totals.cx_crates_count, to.get("cx_crates_count").and_then(Json::as_usize));
+        check_f(&mut errs, "cx_kloc_target", totals.cx_kloc_target, to.get("cx_kloc_target").and_then(Json::as_f64));
         if let Some(rt) = targets {
             check_u(&mut errs, "[targets].total_crates", rt.total_crates, Some(totals.total_crates));
-            check_f(&mut errs, "[targets].total_kloc_target", rt.total_kloc_target, to.get("total_kloc_target").and_then(JsonVal::as_f64));
-            check_f(&mut errs, "[targets].ceiling_multiplier", rt.ceiling_multiplier, to.get("ceiling_multiplier").and_then(JsonVal::as_f64));
-            check_f(&mut errs, "[targets].ceiling_kloc_target", rt.ceiling_kloc_target, to.get("ceiling_kloc_target").and_then(JsonVal::as_f64));
-            check_u(&mut errs, "[targets].m0_first_ship_crates", rt.m0_first_ship_crates, to.get("m0_first_ship_crates").and_then(JsonVal::as_usize));
-            check_f(&mut errs, "[targets].m0_full_budget_kloc_target", rt.m0_full_budget_kloc_target, to.get("m0_full_budget_kloc_target").and_then(JsonVal::as_f64));
-            check_f(&mut errs, "[targets].m0_slice_kloc_target", rt.m0_slice_kloc_target, to.get("m0_slice_kloc_target").and_then(JsonVal::as_f64));
-            check_f(&mut errs, "[targets].cx_kloc_target", rt.cx_kloc_target, to.get("cx_kloc_target").and_then(JsonVal::as_f64));
-            if let Some(arr) = to.get("cx_crates").and_then(JsonVal::as_arr) {
-                let exp_cx: Vec<&str> = arr.iter().filter_map(JsonVal::as_str).collect();
+            check_f(&mut errs, "[targets].total_kloc_target", rt.total_kloc_target, to.get("total_kloc_target").and_then(Json::as_f64));
+            check_f(&mut errs, "[targets].ceiling_multiplier", rt.ceiling_multiplier, to.get("ceiling_multiplier").and_then(Json::as_f64));
+            check_f(&mut errs, "[targets].ceiling_kloc_target", rt.ceiling_kloc_target, to.get("ceiling_kloc_target").and_then(Json::as_f64));
+            check_u(&mut errs, "[targets].m0_first_ship_crates", rt.m0_first_ship_crates, to.get("m0_first_ship_crates").and_then(Json::as_usize));
+            check_f(&mut errs, "[targets].m0_full_budget_kloc_target", rt.m0_full_budget_kloc_target, to.get("m0_full_budget_kloc_target").and_then(Json::as_f64));
+            check_f(&mut errs, "[targets].m0_slice_kloc_target", rt.m0_slice_kloc_target, to.get("m0_slice_kloc_target").and_then(Json::as_f64));
+            check_f(&mut errs, "[targets].cx_kloc_target", rt.cx_kloc_target, to.get("cx_kloc_target").and_then(Json::as_f64));
+            if let Some(arr) = to.get("cx_crates").and_then(Json::as_array) {
+                let exp_cx: Vec<&str> = arr.iter().filter_map(Json::as_str).collect();
                 let got_cx: Vec<&str> = rt.cx_crates.iter().map(String::as_str).collect();
                 if got_cx != exp_cx { errs.push(format!("[targets].cx_crates mismatch: expected {exp_cx:?}, got {got_cx:?}")); }
             }
@@ -1317,21 +925,6 @@ pub fn verify_totals_against_golden(
 // ---------------------------------------------------------------------------
 // CLI subcommands: `check-contract` and `check-budgets`
 // ---------------------------------------------------------------------------
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""), '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
 
 pub fn run_check_contract(args: &[String]) -> ExitCode {
     let (mut require_filled, mut json_out) = (false, false);
@@ -1563,27 +1156,6 @@ mod tests {
             z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
             z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
             z ^ (z >> 31)
-        }
-    }
-
-    #[test]
-    fn blake3_official_vectors() {
-        let vectors: &[(usize, &str)] = &[
-            (0, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
-            (1, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"),
-            (63, "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b"),
-            (64, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98"),
-            (65, "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee"),
-            (1024, "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"),
-            (1025, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"),
-            (2048, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"),
-            (2049, "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030"),
-            (4096, "015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969"),
-            (10240, "dccc225642830d32489c56d1e65478fb790324dc9ebbcc0de9aaa64944e6fe7e"),
-        ];
-        for &(len, expected) in vectors {
-            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-            assert_eq!(blake3_hex(&data), expected, "BLAKE3 mismatch at len {len}");
         }
     }
 

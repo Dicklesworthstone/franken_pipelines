@@ -12,7 +12,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::check_scaffold::{blake3, is_valid_blake3_digest, toml_lite};
+use crate::hash::{blake3, is_valid_blake3_digest};
+use crate::json::{escape_str as json_str, str_array as json_str_array};
+use crate::toml_lite;
 
 const MAX_ROSTER_STRING_LEN: usize = 256;
 
@@ -887,29 +889,6 @@ pub(crate) fn render_receipt_json(
         runners_json.join(","),
         diag_json.join(","),
     )
-}
-
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn json_str_array(items: &[String]) -> String {
-    let parts: Vec<String> = items.iter().map(|s| json_str(s)).collect();
-    format!("[{}]", parts.join(","))
 }
 
 pub fn run(args: &[String]) -> ExitCode {

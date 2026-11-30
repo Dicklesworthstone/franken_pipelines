@@ -3,7 +3,7 @@
 //! BD-006: `xtask check-names` (GATE-NAME-01 pre-verb stage, §42.1, D-32, ADR-LEAD-02/03).
 //!
 //! Reuses `check_budgets` for the 75-row `registries/budgets.toml` registry and
-//! `check_scaffold::toml_lite` for TOML parsing — zero duplicated loaders.
+//! shared `crate::{hash, json, toml_lite}` modules — zero duplicated loaders.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -11,8 +11,10 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::check_budgets::{blake3_hex, load_budgets_from_path, BudgetRegistry, CrateStatus};
-use crate::check_scaffold::toml_lite;
+use crate::check_budgets::{load_budgets_from_path, BudgetRegistry, CrateStatus};
+use crate::hash::blake3::hex_digest as blake3_hex;
+use crate::json::escape_str as json_escape;
+use crate::toml_lite;
 
 /// Pinned BLAKE3 digest of `data/golden/bd-006/crosswalk-42.1.toml`.
 pub const PINNED_CROSSWALK_BLAKE3: &str =
@@ -802,24 +804,6 @@ pub fn check_workspace_names(
         candidate_digest: format!("blake3:{}", blake3_hex(&candidate_hash_material)),
         diagnostics: diags,
     }
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn next_arg(args: &[String], i: &mut usize, flag: &str) -> Result<PathBuf, ExitCode> {

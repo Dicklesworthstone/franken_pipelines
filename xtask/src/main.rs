@@ -11,6 +11,9 @@ mod check_names;
 mod check_roster;
 mod check_scaffold;
 mod check_stack_lock;
+mod hash;
+mod json;
+mod toml_lite;
 
 struct Command {
     name: &'static str,

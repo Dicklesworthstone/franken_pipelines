@@ -2,7 +2,7 @@
 //! schema validation, per-profile inventory generation, and staleness enforcement
 //! (§40.2, §40.3, §40.5, OB-PIN, INV-SUB-15/16/17, SLO-SUB-05).
 //!
-//! Reuses shared BLAKE3 (`check_scaffold::blake3`), JSON/TOML/BuildProfile/metadata/receipt
+//! Reuses shared BLAKE3 (`crate::hash`), JSON/TOML/BuildProfile/metadata/receipt
 //! helpers (`check_deps`), and single-identity check (`check_cx`).
 
 #![forbid(unsafe_code)]
@@ -21,7 +21,7 @@ use crate::check_deps::{
     parse_cargo_metadata_json, parse_git_source_rev, parse_json, parse_profile_receipt_json,
     parse_toml,
 };
-use crate::check_scaffold::blake3::prefixed_digest as blake3_digest;
+use crate::hash::blake3::prefixed_digest as blake3_digest;
 
 pub const REFUSAL_STACK_LOCK_MISMATCH: &str = "FPLINE-REF-500";
 pub const REFUSAL_STACK_LOCK_MISMATCH_TITLE: &str = "StackLockMismatch";
