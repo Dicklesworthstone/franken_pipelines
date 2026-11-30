@@ -4,7 +4,7 @@
 //!
 //! Runs the BD-002 end-to-end script on the remote build worker with `XTASK_BIN`
 //! pointed at Cargo's freshly built `xtask` executable (`CARGO_BIN_EXE_xtask`),
-//! so no local compilation is required and the script verifies the real binary.
+//! verifying PR7 FMT-TESTLOG-1 (`fpline.testlog/1`) fields and log/trace digests.
 
 use std::fs;
 use std::path::Path;
@@ -28,18 +28,24 @@ fn e2e_bd_002_contract_budgets() {
         std::process::id()
     ));
 
-    let status = Command::new("bash")
+    let output = Command::new("bash")
         .arg(&script)
         .arg(&log_path)
         .current_dir(repo_root)
         .env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"))
-        .status()
+        .output()
         .expect("failed to launch bash for BD-002 e2e script");
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        status.success(),
-        "BD-002 e2e script failed with status {status} (log: {})",
-        log_path.display()
+        output.status.success(),
+        "BD-002 e2e script failed ({}):\nstdout: {stdout}\nstderr: {stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
+        "BD-002 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
 
     let log_text = fs::read_to_string(&log_path)
@@ -50,6 +56,26 @@ fn e2e_bd_002_contract_budgets() {
         "expected >= 11 FMT-TESTLOG-1 records (run.start + 9 steps + run.end), got {}",
         lines.len()
     );
+    for (idx, line) in lines.iter().enumerate() {
+        for required_key in [
+            "\"schema\":\"fpline.testlog/1\"",
+            "\"seed\":{\"kind\":",
+            "\"inputs\":{",
+            "\"inputs_digest\":\"blake3:",
+            "\"decision\":",
+            "\"refusal\":",
+            "\"fault\":",
+        ] {
+            assert!(
+                line.contains(required_key),
+                "seq {idx} missing required PR7/FMT-TESTLOG-1 fragment `{required_key}`: {line}"
+            );
+        }
+        assert!(
+            !line.contains("\"seed_commitment\""),
+            "seq {idx} must not contain deprecated top-level seed_commitment"
+        );
+    }
     assert!(
         lines[0].contains("\"step\":\"run.start\""),
         "first NDJSON record must be run.start"
