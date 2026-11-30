@@ -9,12 +9,11 @@
 #   FPLINE_CORE_TEST_BIN   Prebuilt compiled `e2e_bd_012` test binary (passed by
 #                          crates/fpline-core/tests/e2e_bd_012.rs via current_exe()).
 #                          When set (or when XTASK_BIN is set, e.g. /usr/bin/false in
-#                          Mac smoke runs), this script NEVER invokes cargo build.
-#   FPLINE_CORE_DEPS_DIR   Directory containing compiled rlibs (liblibm-*.rlib,
-#                          libfpline_core-*.rlib) for clippy-driver compile-fail checks.
+#                          Mac smoke runs), this script NEVER invokes cargo build on xtask.
+#   FPLINE_CARGO_BIN       Path to the active toolchain `cargo` binary used on the worker
+#                          for offline `cargo clippy --offline` checks on throwaway crates.
 #   FPLINE_TESTLOG_OUT     Optional NDJSON log output path (alternative to positional arg).
 #   FPLINE_LANE_RECEIPT_OUT Optional output path for this lane's observed digest receipt JSON.
-#   CLIPPY_DRIVER_BIN      Optional explicit path to clippy-driver.
 #   XTASK_BIN              If set to /usr/bin/false without FPLINE_CORE_TEST_BIN, forces
 #                          no-compile smoke mode.
 set -euo pipefail
@@ -75,24 +74,22 @@ if [[ ! -x "$PROBE_BIN" ]]; then
 fi
 
 if [[ "$PROBE_BIN" == "/usr/bin/false" || "${XTASK_BIN:-}" == "/usr/bin/false" ]]; then
-  CLIPPY_BIN="/usr/bin/false"
+  CARGO_BIN="/usr/bin/false"
 else
-  CLIPPY_BIN="${CLIPPY_DRIVER_BIN:-$(command -v clippy-driver || true)}"
-  if [[ -z "$CLIPPY_BIN" ]]; then
-    SYSROOT="$(rustc --print sysroot 2>/dev/null || true)"
-    if [[ -n "$SYSROOT" && -x "$SYSROOT/bin/clippy-driver" ]]; then
-      CLIPPY_BIN="$SYSROOT/bin/clippy-driver"
-    fi
+  RAW_CARGO="${FPLINE_CARGO_BIN:-${CARGO:-cargo}}"
+  if [[ -x "$RAW_CARGO" ]]; then
+    CARGO_BIN="$RAW_CARGO"
+  else
+    CARGO_BIN="$(command -v "$RAW_CARGO" || true)"
   fi
-  if [[ -z "$CLIPPY_BIN" ]]; then
-    CLIPPY_BIN="/usr/bin/false"
+  if [[ -z "$CARGO_BIN" || ! -x "$CARGO_BIN" ]]; then
+    CARGO_BIN="/usr/bin/false"
   fi
 fi
 
 export FPLINE_E2E_REPO_ROOT="$REPO_ROOT"
 export FPLINE_E2E_PROBE_BIN="$PROBE_BIN"
-export FPLINE_E2E_DEPS_DIR="${FPLINE_CORE_DEPS_DIR:-}"
-export FPLINE_E2E_CLIPPY_BIN="$CLIPPY_BIN"
+export FPLINE_E2E_CARGO_BIN="$CARGO_BIN"
 export FPLINE_E2E_LOG_PATH="$LOG_PATH"
 export FPLINE_E2E_SCRIPT_PATH="$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")"
 export FPLINE_E2E_RECEIPT_OUT="${FPLINE_LANE_RECEIPT_OUT:-}"
@@ -101,12 +98,12 @@ export FPLINE_E2E_COMPARE_B="$COMPARE_B"
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 python3 - <<'PY'
-import glob
 import hashlib
 import json
 import math
 import os
 import platform
+import shutil
 import struct
 import subprocess
 import sys
@@ -117,8 +114,7 @@ import testlog_v1 as tl
 
 REPO_ROOT = os.environ["FPLINE_E2E_REPO_ROOT"]
 PROBE_BIN = os.environ["FPLINE_E2E_PROBE_BIN"]
-DEPS_DIR = os.environ.get("FPLINE_E2E_DEPS_DIR", "")
-CLIPPY_BIN = os.environ["FPLINE_E2E_CLIPPY_BIN"]
+CARGO_BIN = os.environ["FPLINE_E2E_CARGO_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
 RECEIPT_OUT = os.environ.get("FPLINE_E2E_RECEIPT_OUT", "")
@@ -147,57 +143,17 @@ def parse_probe_json(stdout: str) -> dict:
     return {}
 
 
-def _matches_crate_artifact(fname: str, crate_prefix: str, ext: str) -> bool:
-    return fname == f"lib{crate_prefix}{ext}" or (
-        fname.startswith(f"lib{crate_prefix}-") and fname.endswith(ext)
-    )
-
-
-def find_rlib(search_root: str, crate_prefix: str) -> str | None:
-    if not search_root or not os.path.isdir(search_root):
-        return None
-    rlibs: list[str] = []
-    rmetas: list[str] = []
-    for dirpath, _dirnames, filenames in os.walk(search_root):
-        for fname in filenames:
-            if _matches_crate_artifact(fname, crate_prefix, ".rlib"):
-                rlibs.append(os.path.join(dirpath, fname))
-            elif _matches_crate_artifact(fname, crate_prefix, ".rmeta"):
-                rmetas.append(os.path.join(dirpath, fname))
-    pool = rlibs if rlibs else rmetas
-    if not pool:
-        return None
-    pool.sort(key=lambda p: (os.path.getmtime(p), p), reverse=True)
-    return pool[0]
-
-
-def sample_artifacts(search_root: str, limit: int = 12) -> list[str]:
-    if not search_root or not os.path.isdir(search_root):
-        return []
-    found: list[str] = []
-    for dirpath, _dirnames, filenames in os.walk(search_root):
-        for fname in sorted(filenames):
-            if fname.endswith((".rlib", ".rmeta")):
-                rel = os.path.relpath(os.path.join(dirpath, fname), search_root)
-                found.append(rel)
-                if len(found) >= limit:
-                    return found
-    return found
-
-
-def collect_dep_dirs(search_root: str, prefer_rlib_only: bool = True) -> list[str]:
-    if not search_root or not os.path.isdir(search_root):
-        return []
-    rlib_dirs: set[str] = set()
-    all_dirs: set[str] = set()
-    for dirpath, _dirnames, filenames in os.walk(search_root):
-        if any(f.endswith((".rlib", ".so", ".dylib")) for f in filenames):
-            rlib_dirs.add(dirpath)
-            all_dirs.add(dirpath)
-        elif any(f.endswith(".rmeta") for f in filenames):
-            all_dirs.add(dirpath)
-    chosen = rlib_dirs if (prefer_rlib_only and rlib_dirs) else all_dirs
-    return sorted(chosen)
+def diagnostic_excerpt(stderr: str, stdout: str, limit: int = 700) -> str:
+    combined = (stderr or "") + ("\n" + stdout if stdout else "")
+    lines = [
+        ln
+        for ln in combined.splitlines()
+        if not ln.lstrip().startswith(("Compiling ", "Checking ", "Finished ", "Locking ", "Updating "))
+    ]
+    text = "\n".join(lines).strip() or combined.strip()
+    if len(text) > limit:
+        return "..." + text[-limit:]
+    return text
 
 
 def run_probe_binary(
@@ -238,59 +194,116 @@ def run_probe_binary(
     return proc, exec_rec, dt_ms
 
 
-def run_clippy_fixture(
-    fixture_rel: str,
-    crate_name: str,
-    extra_args: list[str],
-    clippy_digest: str,
-) -> tuple[subprocess.CompletedProcess[str], dict, float]:
-    with tempfile.TemporaryDirectory(prefix="bd012-clippy-") as tmpdir:
-        out_meta = os.path.join(tmpdir, f"lib{crate_name}.rmeta")
-        argv = [
-            "--edition=2024",
-            "--crate-type=lib",
-            "--emit=metadata",
-            f"--crate-name={crate_name}",
-            "-D",
-            "clippy::disallowed_methods",
-            "-o",
-            out_meta,
-            *extra_args,
-            fpath(fixture_rel),
-        ]
-        env = dict(os.environ)
-        env["CLIPPY_CONF_DIR"] = REPO_ROOT
-        t0 = tl.time.monotonic_ns()
-        proc = subprocess.run(
-            [CLIPPY_BIN, *argv],
-            cwd=REPO_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+def prepare_clippy_workspace(ws_dir: str, members: list[tuple[str, str, bool, bool]]) -> None:
+    """Create a hermetic throwaway Cargo workspace reusing workspace Cargo.lock + clippy.toml."""
+    shutil.copy2(fpath("Cargo.lock"), os.path.join(ws_dir, "Cargo.lock"))
+    shutil.copy2(fpath("clippy.toml"), os.path.join(ws_dir, "clippy.toml"))
+    shutil.copy2(fpath("rust-toolchain.toml"), os.path.join(ws_dir, "rust-toolchain.toml"))
+
+    member_lines = ",\n".join(f'    "{crate_name}"' for crate_name, _, _, _ in members)
+    with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as f:
+        f.write(
+            "[workspace]\n"
+            'resolver = "3"\n'
+            "members = [\n"
+            f"{member_lines},\n"
+            "]\n"
         )
-        dt_ms = (tl.time.monotonic_ns() - t0) / 1_000_000.0
-        sig = -proc.returncode if proc.returncode < 0 else None
-        exit_code = proc.returncode if proc.returncode >= 0 else None
-        exec_rec = {
-            "bin": "clippy-driver",
-            "bin_digest": clippy_digest,
-            "argv": ["clippy-driver", *argv],
-            "env": {"CLIPPY_CONF_DIR": REPO_ROOT},
-            "exit": exit_code,
-            "signal": sig,
-            "outcome": "signal" if sig is not None else "exit_no_envelope",
-            "envelope_digest": None,
-            "envelope_event": None,
-            "anchor_before": None,
-            "anchor_after": None,
-            "certs": [],
-        }
-        return proc, exec_rec, dt_ms
+
+    core_path_toml = json.dumps(fpath("crates/fpline-core"))
+    for crate_name, fix_rel, need_core, need_libm in members:
+        pkg_dir = os.path.join(ws_dir, crate_name)
+        src_dir = os.path.join(pkg_dir, "src")
+        os.makedirs(src_dir, exist_ok=True)
+        shutil.copy2(fpath(fix_rel), os.path.join(src_dir, "lib.rs"))
+        shutil.copy2(fpath("clippy.toml"), os.path.join(pkg_dir, "clippy.toml"))
+        deps: list[str] = []
+        if need_core:
+            deps.append(f"fpline-core = {{ path = {core_path_toml} }}")
+        if need_libm:
+            deps.append('libm = { version = "=0.2.16", default-features = false }')
+        deps_block = "\n".join(deps)
+        with open(os.path.join(pkg_dir, "Cargo.toml"), "w", encoding="utf-8") as f:
+            f.write(
+                "[package]\n"
+                f'name = "{crate_name}"\n'
+                'version = "0.1.0"\n'
+                'edition = "2024"\n'
+                "publish = false\n\n"
+                "[dependencies]\n"
+                f"{deps_block}\n"
+            )
+
+
+def run_cargo_clippy_fixture(
+    ws_dir: str,
+    crate_name: str,
+    cargo_digest: str,
+) -> tuple[subprocess.CompletedProcess[str], dict, float]:
+    manifest_path = os.path.join(ws_dir, "Cargo.toml")
+    target_dir = os.path.join(ws_dir, "target")
+    argv = [
+        "clippy",
+        "--offline",
+        "--no-deps",
+        "--manifest-path",
+        manifest_path,
+        "-p",
+        crate_name,
+        "--",
+        "-D",
+        "clippy::disallowed_methods",
+    ]
+    env = dict(os.environ)
+    for k in list(env.keys()):
+        if k.startswith("CARGO_PKG_") or k in (
+            "CARGO_BUILD_BUILD_DIR",
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_CRATE_NAME",
+            "CARGO_BIN_NAME",
+            "CARGO_PRIMARY_PACKAGE",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTFLAGS",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+        ):
+            env.pop(k, None)
+    env["CARGO_TARGET_DIR"] = target_dir
+    env["CLIPPY_CONF_DIR"] = ws_dir
+
+    t0 = tl.time.monotonic_ns()
+    proc = subprocess.run(
+        [CARGO_BIN, *argv],
+        cwd=ws_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300.0,
+    )
+    dt_ms = (tl.time.monotonic_ns() - t0) / 1_000_000.0
+    sig = -proc.returncode if proc.returncode < 0 else None
+    exit_code = proc.returncode if proc.returncode >= 0 else None
+    exec_rec = {
+        "bin": "cargo",
+        "bin_digest": cargo_digest,
+        "argv": ["cargo", *argv],
+        "env": {"CLIPPY_CONF_DIR": ws_dir},
+        "exit": exit_code,
+        "signal": sig,
+        "outcome": "signal" if sig is not None else "exit_no_envelope",
+        "envelope_digest": None,
+        "envelope_event": None,
+        "anchor_before": None,
+        "anchor_after": None,
+        "certs": [],
+    }
+    return proc, exec_rec, dt_ms
 
 
 probe_digest = tl.blake3_file(PROBE_BIN)
-clippy_digest = tl.blake3_file(CLIPPY_BIN)
+cargo_digest = tl.blake3_file(CARGO_BIN)
 stack_lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
 budgets_digest = tl.blake3_file(fpath("registries/budgets.toml"))
 deny_digest = tl.blake3_file(fpath("deny.toml"))
@@ -324,7 +337,7 @@ writer = tl.TestlogWriter(
     build_profile="m0",
     start_inputs={
         "adr_sub_01": adr_digest,
-        "bin:clippy-driver": clippy_digest,
+        "bin:cargo": cargo_digest,
         "bin:fpline_core_test": probe_digest,
         "cargo_lock": cargo_lock_digest,
         "clippy_toml": clippy_toml_digest,
@@ -713,19 +726,17 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# Steps 7-10: Real clippy-driver compile-fail fixtures + positive control
+# Steps 7-10: Real `cargo clippy --offline` compile-fail fixtures + positive control
+#             in a throwaway workspace copying root Cargo.lock and clippy.toml
 # ----------------------------------------------------------------------------
-libm_rlib = find_rlib(DEPS_DIR, "libm")
-core_rlib = find_rlib(DEPS_DIR, "fpline_core")
-dep_dirs = collect_dep_dirs(DEPS_DIR, prefer_rlib_only=bool(core_rlib and core_rlib.endswith(".rlib")))
-
 compile_fail_cases = [
     (
         "mutation.clippy_k_crate_platform_exp",
         "k_crate_platform_exp",
         0,
         "data/fixtures/bd-012/compile_fail/k_crate_platform_exp.rs",
-        [],
+        False,
+        False,
         ["disallowed_methods", "BD-012 / §43.4:", "fpline_core::det::exp"],
     ),
     (
@@ -733,7 +744,8 @@ compile_fail_cases = [
         "k_crate_direct_libm",
         1,
         "data/fixtures/bd-012/compile_fail/k_crate_direct_libm.rs",
-        (["--extern", f"libm={libm_rlib}"] if libm_rlib else []),
+        False,
+        True,
         ["disallowed_methods", "BD-012 / §43.4:", "never libm directly"],
     ),
     (
@@ -741,80 +753,89 @@ compile_fail_cases = [
         "mul_add_outside_det",
         2,
         "data/fixtures/bd-012/compile_fail/mul_add_outside_det.rs",
-        [],
+        False,
+        False,
         ["disallowed_methods", "BD-012 / §43.4:", "mul_add is permitted only inside fpline_core::det"],
     ),
 ]
 
-for step_name, fault_cls, trial_idx, fix_rel, extra_args, req_tokens in compile_fail_cases:
-    fix_dig = tl.blake3_file(fpath(fix_rel))
-    if fault_cls == "k_crate_direct_libm" and not libm_rlib and CLIPPY_BIN != "/usr/bin/false":
-        # Missing libm rlib must fail loudly rather than passing on an unresolved-crate error!
-        proc_cf, exec_cf, dt_cf = run_clippy_fixture(fix_rel, fault_cls, extra_args, clippy_digest)
-        caught = False
-        reason_cf = (
-            f"missing libm rlib in FPLINE_CORE_DEPS_DIR={DEPS_DIR!r} "
-            f"(sample={sample_artifacts(DEPS_DIR)})"
-        )
-    else:
-        proc_cf, exec_cf, dt_cf = run_clippy_fixture(fix_rel, fault_cls, extra_args, clippy_digest)
-        err_blob = proc_cf.stderr + "\n" + proc_cf.stdout
-        caught = proc_cf.returncode != 0 and all(tok in err_blob for tok in req_tokens)
-        reason_cf = None if caught else f"rc={proc_cf.returncode} missing {req_tokens} in: {err_blob[:300]}"
-
-    writer.emit(
-        step=step_name,
-        inputs={"clippy_toml": clippy_toml_digest, "fixture": fix_dig},
-        expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-012"},
-        observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
-        cmp_op="eq",
-        verdict="PASS" if caught else "FAIL",
-        decision="caught" if caught else "missed",
-        reason=reason_cf,
-        refusal=None,
-        fault={
-            "class": fault_cls,
-            "library": fixtures_bundle_digest,
-            "trial": trial_idx,
-            "control": "clippy::disallowed_methods" if caught else "missed",
-        },
-        exec_rec=exec_cf,
-        elapsed_ms=dt_cf,
-        gate="GATE-DET-01",
-        stage=f"GATE-DET-01/M0/{fault_cls}",
-    )
-
-# Positive control: f64::sqrt + fpline_core::det::exp MUST pass clippy::disallowed_methods
 ctrl_rel = "data/fixtures/bd-012/compile_fail/k_crate_allowed_sqrt_and_det.rs"
 ctrl_dig = tl.blake3_file(fpath(ctrl_rel))
-ctrl_extra = (
-    ["--extern", f"fpline_core={core_rlib}", *[arg for d in dep_dirs for arg in ("-L", f"dependency={d}")]]
-    if (core_rlib and dep_dirs)
-    else []
-)
-proc_ctrl, exec_ctrl, dt_ctrl = run_clippy_fixture(
-    ctrl_rel, "k_crate_allowed_sqrt_and_det", ctrl_extra, clippy_digest
-)
-ctrl_ok = bool(core_rlib) and proc_ctrl.returncode == 0
-writer.emit(
-    step="control.clippy_allowed_sqrt_and_det",
-    inputs={"clippy_toml": clippy_toml_digest, "fixture": ctrl_dig},
-    expected={"t": "int", "v": "0", "src": "spec:BD-012"},
-    observed={"t": "int", "v": str(proc_ctrl.returncode)},
-    cmp_op="eq",
-    verdict="PASS" if ctrl_ok else "FAIL",
-    decision="accepted" if ctrl_ok else "refused",
-    reason=None if ctrl_ok else (
-        f"rc={proc_ctrl.returncode} core_rlib={core_rlib!r} deps_dir={DEPS_DIR!r} "
-        f"sample={sample_artifacts(DEPS_DIR) if not core_rlib else []} stderr={proc_ctrl.stderr[:300]}"
-    ),
-    refusal=None,
-    fault=None,
-    exec_rec=exec_ctrl,
-    elapsed_ms=dt_ctrl,
-    gate="GATE-DET-01",
-    stage="GATE-DET-01/M0/clippy-control",
-)
+
+ws_members = [
+    (fault_cls, fix_rel, need_core, need_libm)
+    for _, fault_cls, _, fix_rel, need_core, need_libm, _ in compile_fail_cases
+] + [("k_crate_allowed_sqrt_and_det", ctrl_rel, True, False)]
+
+with tempfile.TemporaryDirectory(prefix="bd012-clippy-") as clippy_ws_dir:
+    prepare_clippy_workspace(clippy_ws_dir, ws_members)
+
+    for step_name, fault_cls, trial_idx, fix_rel, _nc, _nl, req_tokens in compile_fail_cases:
+        fix_dig = tl.blake3_file(fpath(fix_rel))
+        proc_cf, exec_cf, dt_cf = run_cargo_clippy_fixture(
+            clippy_ws_dir, fault_cls, cargo_digest
+        )
+        err_blob = proc_cf.stderr + "\n" + proc_cf.stdout
+        caught = proc_cf.returncode != 0 and all(tok in err_blob for tok in req_tokens)
+        reason_cf = (
+            None
+            if caught
+            else f"rc={proc_cf.returncode} missing {req_tokens} in: {diagnostic_excerpt(proc_cf.stderr, proc_cf.stdout)}"
+        )
+
+        writer.emit(
+            step=step_name,
+            inputs={
+                "cargo_lock": cargo_lock_digest,
+                "clippy_toml": clippy_toml_digest,
+                "fixture": fix_dig,
+            },
+            expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-012"},
+            observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+            cmp_op="eq",
+            verdict="PASS" if caught else "FAIL",
+            decision="caught" if caught else "missed",
+            reason=reason_cf,
+            refusal=None,
+            fault={
+                "class": fault_cls,
+                "library": fixtures_bundle_digest,
+                "trial": trial_idx,
+                "control": "clippy::disallowed_methods" if caught else "missed",
+            },
+            exec_rec=exec_cf,
+            elapsed_ms=dt_cf,
+            gate="GATE-DET-01",
+            stage=f"GATE-DET-01/M0/{fault_cls}",
+        )
+
+    # Positive control: f64::sqrt + fpline_core::det::exp MUST pass clippy::disallowed_methods
+    proc_ctrl, exec_ctrl, dt_ctrl = run_cargo_clippy_fixture(
+        clippy_ws_dir, "k_crate_allowed_sqrt_and_det", cargo_digest
+    )
+    ctrl_ok = (CARGO_BIN != "/usr/bin/false") and (proc_ctrl.returncode == 0)
+    writer.emit(
+        step="control.clippy_allowed_sqrt_and_det",
+        inputs={
+            "cargo_lock": cargo_lock_digest,
+            "clippy_toml": clippy_toml_digest,
+            "fixture": ctrl_dig,
+        },
+        expected={"t": "int", "v": "0", "src": "spec:BD-012"},
+        observed={"t": "int", "v": str(proc_ctrl.returncode)},
+        cmp_op="eq",
+        verdict="PASS" if ctrl_ok else "FAIL",
+        decision="accepted" if ctrl_ok else "refused",
+        reason=None
+        if ctrl_ok
+        else f"rc={proc_ctrl.returncode} diag={diagnostic_excerpt(proc_ctrl.stderr, proc_ctrl.stdout)}",
+        refusal=None,
+        fault=None,
+        exec_rec=exec_ctrl,
+        elapsed_ms=dt_ctrl,
+        gate="GATE-DET-01",
+        stage="GATE-DET-01/M0/clippy-control",
+    )
 
 # ----------------------------------------------------------------------------
 # Step 11: D-12 / L-6 closure & lifts verification + CONTRACT.md 10-section check

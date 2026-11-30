@@ -395,15 +395,7 @@ fn e2e_bd_012_core_determinism() {
     );
 
     let current_exe = std::env::current_exe().expect("resolve compiled e2e_bd_012 test binary");
-    // Walk up from `<profile>/deps/<exe>` or `<profile>/build/<pkg>/<hash>/out/<exe>`
-    // to `<profile>` so the e2e script locates compiled `.rlib`/`.rmeta` artifacts under
-    // both classic Cargo `deps/` and nightly Cargo `build-dir` layouts.
-    let deps_dir = current_exe
-        .ancestors()
-        .find(|p| matches!(p.file_name().and_then(|n| n.to_str()), Some("deps" | "build")))
-        .and_then(Path::parent)
-        .or_else(|| current_exe.parent())
-        .expect("test binary must reside inside Cargo target directory");
+    let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
 
     let log_path = std::env::temp_dir().join(format!(
         "fpline-e2e-bd-012-{}.ndjson",
@@ -419,7 +411,7 @@ fn e2e_bd_012_core_determinism() {
         .arg(&log_path)
         .current_dir(&root)
         .env("FPLINE_CORE_TEST_BIN", &current_exe)
-        .env("FPLINE_CORE_DEPS_DIR", deps_dir)
+        .env("FPLINE_CARGO_BIN", &cargo_bin)
         .env("FPLINE_LANE_RECEIPT_OUT", &receipt_path)
         .output()
         .expect("failed to execute tests/e2e/bd-012-core-determinism.sh");
