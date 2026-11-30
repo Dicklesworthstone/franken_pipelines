@@ -135,13 +135,13 @@ jobs:
           "${XTASK_BIN}" check-scaffold --allow-populated-lock --target "${{ matrix.target }}" --json
           echo "check-scaffold=PASS" >> ci-receipts/checks.kv
 
-      - name: Run shared response protocol and registry contract tests
+      - name: Run shared protocol, evidence, and registry contract tests
         id: foundation_contract_tests
         if: ${{ !cancelled() && steps.roster_gate.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim
 
       - name: Run M0 workspace checks (live metadata only; never fixtures into live_ci)
         id: workspace_checks

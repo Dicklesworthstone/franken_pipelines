@@ -149,7 +149,8 @@ main_deps = ["units", "money", "time"]
 kloc_target = 14.0
 first_ship = "M0"
 first_ship_slices = ["M0, including the shared `TransformContract` and calibration transport (§7.4)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-claim/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-authz"

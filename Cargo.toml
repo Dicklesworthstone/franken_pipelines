@@ -9,6 +9,7 @@ members = [
     "crates/fpline-time",
     "crates/fpline-registry",
     "crates/fpline-envelope",
+    "crates/fpline-claim",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",

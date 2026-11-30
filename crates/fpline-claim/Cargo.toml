@@ -1,0 +1,15 @@
+[package]
+name = "fpline-claim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+
+[dependencies]
+fpline-units = { path = "../fpline-units" }
+fpline-time = { path = "../fpline-time" }
+
+[lints]
+workspace = true
