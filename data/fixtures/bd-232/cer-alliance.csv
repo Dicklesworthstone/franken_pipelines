@@ -1,0 +1,2 @@
+Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Capacity (GJ/d),Throughput (GJ/d),FIXTURE_MARKER
+2026-09-30,9,2026,FIXTURE_CO,Alliance,Border,49.0000,-102.0000,South,Export,45000.0,44000.0,1845000.0,1804000.0,OFFLINE_FIXTURE_BD232

@@ -1,0 +1,96 @@
+# BD-232 offline golden & known-answer fixture manifest.
+# Every file below is an OFFLINE SYNTHETIC TEST FIXTURE (never a live capture).
+# Review status: pending non-author review at BD-232 verification / GATE-DATA-03 audit.
+
+schema = 1
+bead = "BD-232"
+fixture_only = true
+review_status = "pending_non_author_review"
+
+[[fixture]]
+path = "ecollection-rss-2026-11-27-shape.xml"
+role = "rss_2026_11_27_shape_650_items"
+bytes = 123339
+sha256 = "sha256:176397ddc16ddbc567a31c643ba3e28a06e88b298acea7e9cb95f373f753e542"
+blake3 = "blake3:604f531c5d34811903ccd7d35e1f98d5c777b8c74774bd5502b917f59414e6ea"
+fixture_only = true
+
+[[fixture]]
+path = "elibrary-filelist-20251120-3018.json"
+role = "elibrary_filelist_rm26_6_nopr"
+bytes = 511
+sha256 = "sha256:c8f03b0fa8119abdf682e83a90c3bf494c5ef586ef6aef4ec8ac117c0c1aaa76"
+blake3 = "blake3:0749a3cd00fd7b1398ca98ec8457d53aee55dd554995b0ae958c7e89456ecde5"
+fixture_only = true
+
+[[fixture]]
+path = "elibrary-filelist-20260424-4000.json"
+role = "elibrary_filelist_rm26_6_final"
+bytes = 470
+sha256 = "sha256:e0bff88c4ec3f0c1981cd17472a77b991c89dbd0458c0b66bb34d52e3943e40b"
+blake3 = "blake3:84b33aac29c8df01683beac9f7b42ef28571601790493489649b209d7b9bf6ef"
+fixture_only = true
+
+[[fixture]]
+path = "cer-tcpl-mainline.csv"
+role = "cer_throughput_tcpl_mainline"
+bytes = 325
+sha256 = "sha256:a562bc87790eafb7e6fa3440a43401e0e2b4d1d89e4e5679e519b7c22c73a4a1"
+blake3 = "blake3:5d6268f6ebcf4be4fcddad977dca904f4db938c62f85d9f4720af49e95532e99"
+fixture_only = true
+
+[[fixture]]
+path = "cer-foothills.csv"
+role = "cer_throughput_foothills"
+bytes = 457
+sha256 = "sha256:601b3df1e8729b88d6da0a58020bea90d811c4ca972f27cdfa0a3ca95f3223f8"
+blake3 = "blake3:9d0ea701fc82e2f7d910d79f8454c02c3a6f245448a04d5df97cb7c0e0015207"
+fixture_only = true
+
+[[fixture]]
+path = "cer-alliance.csv"
+role = "cer_throughput_alliance"
+bytes = 318
+sha256 = "sha256:8bc979cdc3d0e031be8d76a1cc9c45de7746d630b95b420a75d6bb94da8007a5"
+blake3 = "blake3:f5e908eba08ea0b0cb5b1100738ea34323cc6d93ba80a6e72187026508c1e29d"
+fixture_only = true
+
+[[fixture]]
+path = "cer-keystone.csv"
+role = "cer_throughput_keystone"
+bytes = 365
+sha256 = "sha256:a74f2559baad8a07d1362a0e220636ebdc5471570de4685fdd56286d9b9c1442"
+blake3 = "blake3:6adf46c1daf6fdb8fae28efbb1355ea0fdf282fe91af9811f919367b8bbf668d"
+fixture_only = true
+
+[[fixture]]
+path = "cer-apportionment.csv"
+role = "cer_apportionment"
+bytes = 268
+sha256 = "sha256:4b0de2eb9458450cf456da90be9aa5d119999c5933bfa28c86ff02531fc23ae6"
+blake3 = "blake3:431d8dc1969bd13be4a1e8e0d62f2d1b49bac7ca3821629ecf4fe7be9e9a8544"
+fixture_only = true
+
+[[fixture]]
+path = "eia-wngsr.csv"
+role = "eia_weekly_storage_wngsr"
+bytes = 181
+sha256 = "sha256:49ee4b4adeb910155307375af8aace766a075fd097acd6debbf2d66c2529231c"
+blake3 = "blake3:4828f8add96de1360fb19e84615709208e76c3ad7c08d19d839d069933108a6b"
+fixture_only = true
+
+[[fixture]]
+path = "terms/fixture-terms.txt"
+role = "loopback_fixture_terms_bytes"
+bytes = 217
+sha256 = "sha256:0250b2d6f362f09cc23a1582b5e719918f78c4f2d33e4bb45f3103d3156fb598"
+blake3 = "blake3:a1cb404d969c2107ca105f7007ffc081c8016a4fe0ac220e5208d03b81e8c306"
+fixture_only = true
+
+[[fixture]]
+path = "terms/fixture-robots.txt"
+role = "loopback_fixture_robots_bytes"
+bytes = 213
+sha256 = "sha256:ecac47bf60ff99ae6ce22ef529546ea3648af5248d8a429a935f76a2d205d7ef"
+blake3 = "blake3:a5046b2a12c8633a094264c4703fc9afcbdc17ed5038e3501354221328a01ade"
+fixture_only = true

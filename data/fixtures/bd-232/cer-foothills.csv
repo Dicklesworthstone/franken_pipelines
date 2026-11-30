@@ -1,0 +1,3 @@
+Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Capacity (GJ/d),Throughput (GJ/d),FIXTURE_MARKER
+2026-09-30,9,2026,FIXTURE_CO,Foothills,Kingsgate,49.0000,-116.1800,South,Export,60000.0,52000.0,2268000.0,1965600.0,OFFLINE_FIXTURE_BD232
+2026-09-30,9,2026,FIXTURE_CO,Foothills,Monchy,49.0000,-107.8300,South,Export,55000.0,49000.0,2079000.0,1852200.0,OFFLINE_FIXTURE_BD232

@@ -1,0 +1,2 @@
+Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Capacity (GJ/d),Throughput (GJ/d),FIXTURE_MARKER
+2026-09-30,9,2026,FIXTURE_CO,TCPL Mainline,Emerson I,49.0000,-97.2000,South,Export,50000.0,40000.0,1875000.0,1500000.0,OFFLINE_FIXTURE_BD232

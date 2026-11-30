@@ -1,0 +1,20 @@
+# Manual terms reading for cer-rec.gc.ca (BD-232, §46.11, §47.2, §47.5, INV-DATA-02).
+# Open Government Licence - Canada (L1).
+# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
+# until the operator records the exact `terms_sha256` and `robots_sha256` of the bytes read
+# and updates `automated_access` before starting week-1 live capture.
+
+schema = 1
+host = "cer-rec.gc.ca"
+reader_role = "operator_pending_manual_reading"
+read_at = "2026-11-29T22:00:00Z"
+terms_url = "https://open.canada.ca/en/open-government-licence-canada"
+terms_sha256 = ""
+robots_sha256 = ""
+client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
+robots_disallow = []
+automated_access = "unknown"
+licence_class = "L1"
+requires_key = false
+is_ebb = false
+fixture = false

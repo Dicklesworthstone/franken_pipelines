@@ -1,0 +1,19 @@
+# Manual terms reading for elibrary.ferc.gov (BD-232, §46.3, §47.2, INV-DATA-02).
+# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
+# until the operator completes a live manual reading and records exact `terms_sha256`,
+# `robots_sha256`, `read_at`, and verified `automated_access` before starting week-1 capture.
+
+schema = 1
+host = "elibrary.ferc.gov"
+reader_role = "operator_pending_manual_reading"
+read_at = "2026-11-29T22:00:00Z"
+terms_url = "https://www.ferc.gov/about/what-ferc/privacy-policy"
+terms_sha256 = ""
+robots_sha256 = ""
+client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
+robots_disallow = []
+automated_access = "unknown"
+licence_class = "L0"
+requires_key = false
+is_ebb = false
+fixture = false

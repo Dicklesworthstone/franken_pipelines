@@ -1,0 +1,14 @@
+{
+  "_fixture_notice": "OFFLINE SYNTHETIC FIXTURE (BD-232) mirroring §46.3 eLibrary file-list shape for accession 20251120-3018. NOT A LIVE CAPTURE.",
+  "accession": "20251120-3018",
+  "docket": "RM26-6-000",
+  "files": [
+    {
+      "fileId": "fixture-20251120-3018-01",
+      "fileName": "2025 Five Year Index Review Workpapers (File)_1.0 (1).xlsx",
+      "fileSizeBytes": 1108256,
+      "availability": "P",
+      "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    }
+  ]
+}

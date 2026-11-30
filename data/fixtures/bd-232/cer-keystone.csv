@@ -1,0 +1,2 @@
+Date,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Product,Available Capacity (1000 m3/d),Throughput (1000 m3/d),Nameplate Capacity (1000 m3/d),FIXTURE_MARKER
+2026-09-01,9,2026,FIXTURE_CO,Keystone,International boundary at or near Haskett Manitoba,48.9989,-97.9577,South,Export,Crude Oil,95.0,91.0,98.0,OFFLINE_FIXTURE_BD232

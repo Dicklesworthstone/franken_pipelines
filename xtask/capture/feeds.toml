@@ -1,0 +1,140 @@
+# xtask/capture/feeds.toml — BD-232 fixed allow-list manifest (SHA-256 logged per entry).
+# Retained unchanged until each feed's BD-050 handoff fence.
+# OPEN-010 (OPEN-EBB-HARVEST) default: ZERO EBB hosts.
+# OPEN-DATA-KEY default: ZERO keyed endpoints.
+# Production manifest: HTTPS-only, NO loopback hosts, follow_redirects = false,
+# Accept-Encoding: identity, pinned external HTTPS executable & invocation profile digests (BDF-034).
+
+schema = 1
+
+[client]
+name = "curl"
+canonical_path = "/usr/bin/curl"
+expected_version = "curl 8.7.1"
+executable_sha256 = "sha256:625cd93eb0043214d5f74974d34f0b4d748977473e236a2e7f4704ecc2b95950"
+executable_blake3 = "blake3:85562bd4157b32bad8d833406c435a626062d4d6c197cddb9dd6493c0f1186d6"
+user_agent = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
+profile_id = "bootstrap-https-v1"
+profile_sha256 = "sha256:f4644b0605615c0477ee4804519d7d15c25f0236e81901fdd2ae84535a16c386"
+allowed_schemes = ["https"]
+allowed_hosts = ["ecollection.ferc.gov", "elibrary.ferc.gov", "cer-rec.gc.ca", "ir.eia.gov"]
+connect_timeout_secs = 15
+max_time_secs = 120
+max_bytes = 67108864
+follow_redirects = false
+accept_encoding = "identity"
+loopback_test_only = false
+
+# Hard host budgets (§47.4 ceilings + BD-232 window caps)
+[[host_budget]]
+host = "ecollection.ferc.gov"
+host_class = "federal_bulk"
+max_rate_millihz = 500
+burst = 2
+window = "day"
+window_cap = 4
+backoff_w0_secs = 5
+backoff_wmax_secs = 3600
+
+[[host_budget]]
+host = "elibrary.ferc.gov"
+host_class = "elibrary_json"
+max_rate_millihz = 200
+burst = 2
+window = "total"
+window_cap = 8
+backoff_w0_secs = 5
+backoff_wmax_secs = 3600
+
+[[host_budget]]
+host = "cer-rec.gc.ca"
+host_class = "cer_bulk"
+max_rate_millihz = 500
+burst = 2
+window = "day"
+window_cap = 12
+backoff_w0_secs = 5
+backoff_wmax_secs = 3600
+
+[[host_budget]]
+host = "ir.eia.gov"
+host_class = "eia"
+max_rate_millihz = 1000
+burst = 5
+window = "week"
+window_cap = 3
+backoff_w0_secs = 5
+backoff_wmax_secs = 3600
+
+# Fixed 9 allow-listed feeds (§56.4 / BD-232)
+[[feed]]
+id = "ferc.ecollection.rss"
+host = "ecollection.ferc.gov"
+url = "https://ecollection.ferc.gov/api/rssfeed"
+cadence = "daily"
+conditional_get = true
+max_retries = 3
+
+[[feed]]
+id = "ferc.elibrary.rm26-6.nopr"
+host = "elibrary.ferc.gov"
+url = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/GetFileListFromP8/20251120-3018"
+cadence = "once"
+conditional_get = false
+max_retries = 3
+
+[[feed]]
+id = "ferc.elibrary.rm26-6.final"
+host = "elibrary.ferc.gov"
+url = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/GetFileListFromP8/20260424-4000"
+cadence = "once"
+conditional_get = false
+max_retries = 3
+
+[[feed]]
+id = "cer.throughput.tcpl-mainline"
+host = "cer-rec.gc.ca"
+url = "https://cer-rec.gc.ca/open/energy/throughput-capacity/tcpl-mainline-throughput-and-capacity.csv"
+cadence = "daily"
+conditional_get = true
+max_retries = 3
+
+[[feed]]
+id = "cer.throughput.foothills"
+host = "cer-rec.gc.ca"
+url = "https://cer-rec.gc.ca/open/energy/throughput-capacity/foothills-throughput-and-capacity.csv"
+cadence = "daily"
+conditional_get = true
+max_retries = 3
+
+[[feed]]
+id = "cer.throughput.alliance"
+host = "cer-rec.gc.ca"
+url = "https://cer-rec.gc.ca/open/energy/throughput-capacity/alliance-throughput-and-capacity.csv"
+cadence = "daily"
+conditional_get = true
+max_retries = 3
+
+[[feed]]
+id = "cer.throughput.keystone"
+host = "cer-rec.gc.ca"
+url = "https://cer-rec.gc.ca/open/energy/throughput-capacity/keystone-throughput-and-capacity.csv"
+cadence = "daily"
+conditional_get = true
+max_retries = 3
+
+[[feed]]
+id = "cer.apportionment"
+host = "cer-rec.gc.ca"
+url = "https://cer-rec.gc.ca/open/energy/throughput-capacity/apportionment.csv"
+cadence = "daily"
+conditional_get = true
+max_retries = 3
+
+[[feed]]
+id = "eia.wngsr"
+host = "ir.eia.gov"
+url = "https://ir.eia.gov/ngs/wngsr.csv"
+cadence = "weekly"
+conditional_get = true
+max_retries = 3

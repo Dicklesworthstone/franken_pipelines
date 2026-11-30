@@ -1,0 +1,3 @@
+OFFLINE FIXTURE TERMS DOCUMENT (BD-232 loopback test host 127.0.0.1 only).
+Automated access is permitted for local loopback test verification.
+This is a synthetic offline test fixture, never a live site terms record.

@@ -1,0 +1,14 @@
+{
+  "_fixture_notice": "OFFLINE SYNTHETIC FIXTURE (BD-232) mirroring §46.3 eLibrary file-list shape for accession 20260424-4000. NOT A LIVE CAPTURE.",
+  "accession": "20260424-4000",
+  "docket": "RM26-6-000",
+  "files": [
+    {
+      "fileId": "fixture-20260424-4000-01",
+      "fileName": "Attachment A.xlsx",
+      "fileSizeBytes": 3434276,
+      "availability": "P",
+      "mediaType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    }
+  ]
+}

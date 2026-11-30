@@ -1,0 +1,7 @@
+# OFFLINE FIXTURE ROBOTS.TXT (BD-232 loopback test host 127.0.0.1 only)
+User-agent: *
+Disallow: /disallowed/
+Disallow: /*archive/
+Allow: /api/rssfeed
+Allow: /open/energy/throughput-capacity/
+Allow: /ngs/wngsr.csv

@@ -1,0 +1,28 @@
+# Manual terms reading for ir.eia.gov (BD-232, §46.6, §47.2, INV-DATA-02).
+# Disallow list mirrors §46.6's documented EIA robots.txt paths; `/ngs/wngsr.csv` is allowed.
+# Honest initial posture: `automated_access = "unknown"` fails closed with 340 (TermsUnresolved)
+# until the operator records the exact `terms_sha256` and `robots_sha256` of the bytes read
+# and updates `automated_access` before starting week-1 live capture.
+
+schema = 1
+host = "ir.eia.gov"
+reader_role = "operator_pending_manual_reading"
+read_at = "2026-11-29T22:00:00Z"
+terms_url = "https://www.eia.gov/about/copyrights_reuse.php"
+terms_sha256 = ""
+robots_sha256 = ""
+client_string = "franken-pipelines-bootstrap/0.1 (+https://github.com/Dicklesworthstone/franken_pipelines)"
+robots_disallow = [
+    "/archive/",
+    "/*archive/",
+    "/reports/",
+    "/state/maps/Pipelines/",
+    "/rss",
+    "/survey",
+    "/dailyrpt",
+]
+automated_access = "unknown"
+licence_class = "L0"
+requires_key = false
+is_ebb = false
+fixture = false
