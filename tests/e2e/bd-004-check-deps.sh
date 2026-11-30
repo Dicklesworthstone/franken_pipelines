@@ -72,8 +72,10 @@ if [[ ! -x "${XTASK_BIN}" ]]; then
 fi
 
 HAS_CARGO_DENY=0
+CARGO_DENY_BIN=""
 if command -v cargo-deny >/dev/null 2>&1; then
     HAS_CARGO_DENY=1
+    CARGO_DENY_BIN="$(command -v cargo-deny)"
 elif [[ "${BD004_REQUIRE_CARGO_DENY:-0}" == "1" ]]; then
     echo "bd-004-check-deps.sh: cargo-deny is required (BD004_REQUIRE_CARGO_DENY=1) but not in PATH" >&2
     exit 1
@@ -91,7 +93,8 @@ exec python3 - \
     "${RUN_ID}" \
     "${BASH_SOURCE[0]}" \
     "${HAS_CARGO_DENY}" \
-    "${BD004_REQUIRE_CARGO_DENY:-0}" <<'PY'
+    "${BD004_REQUIRE_CARGO_DENY:-0}" \
+    "${CARGO_DENY_BIN}" <<'PY'
 import copy
 import datetime
 import json
@@ -119,7 +122,8 @@ import unicodedata
     script_path_s,
     has_cargo_deny_s,
     require_cargo_deny_s,
-) = sys.argv[1:13]
+    cargo_deny_bin_s,
+) = sys.argv[1:14]
 
 repo_root = pathlib.Path(repo_root_s)
 fixture_dir = pathlib.Path(fixture_dir_s)
@@ -411,10 +415,195 @@ def run_xtask_step(
     )
 
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+USAGE_ERR_RE = re.compile(
+    r"(?m)(^error:\s+(unexpected argument|unrecognized subcommand|a value is required|invalid value|found argument|the argument)|^Usage:\s+cargo[- ]deny|failed to parse .*deny\.toml|unable to (find|parse|read) .*config)"
+)
+SUMMARY_BANS_RE = re.compile(r"\bbans (ok|FAILED)\b")
+SUMMARY_LICENSES_RE = re.compile(r"\blicenses (ok|FAILED)\b")
+SUMMARY_SOURCES_RE = re.compile(r"\bsources (ok|FAILED)\b")
+
+
+def probe_cargo_deny_cli():
+    if not has_cargo_deny or not cargo_deny_bin_s:
+        return None
+    bin_path = pathlib.Path(cargo_deny_bin_s).resolve()
+    ver_proc = subprocess.run([str(bin_path), "--version"], capture_output=True, text=True)
+    version_str = (ver_proc.stdout.strip() or ver_proc.stderr.strip() or "cargo-deny unknown").splitlines()[0]
+    m_ver = re.search(r"(\d+)\.(\d+)\.(\d+)", version_str)
+    ver_tuple = tuple(int(g) for g in m_ver.groups()) if m_ver else (0, 0, 0)
+    ver_slug = f"{ver_tuple[0]}.{ver_tuple[1]}.{ver_tuple[2]}" if m_ver else "unknown"
+
+    top_help_proc = subprocess.run([str(bin_path), "deny", "--help"], capture_output=True, text=True)
+    chk_help_proc = subprocess.run([str(bin_path), "deny", "check", "--help"], capture_output=True, text=True)
+    top_help = top_help_proc.stdout + "\n" + top_help_proc.stderr
+    chk_help = chk_help_proc.stdout + "\n" + chk_help_proc.stderr
+
+    # Detect exact flag placement from live CLI help (0.19.8 puts --config after `check`;
+    # 0.20.2 puts --config before `check`). Fall back to semver when help is ambiguous.
+    if "--config" in chk_help and "--config" not in top_help:
+        config_before_check = False
+    elif "--config" in top_help and "--config" not in chk_help:
+        config_before_check = True
+    else:
+        config_before_check = ver_tuple >= (0, 20, 0)
+
+    metadata_before_check = not ("--metadata-path" in chk_help and "--metadata-path" not in top_help)
+    offline_before_check = not ("--offline" in chk_help and "--offline" not in top_help)
+    color_before_check = "--color" in top_help
+    color_after_check = (not color_before_check) and ("--color" in chk_help)
+
+    return {
+        "bin_path": str(bin_path),
+        "bin_digest": blake3_file(bin_path),
+        "version": version_str,
+        "version_slug": ver_slug,
+        "version_digest": blake3_bytes(version_str.encode("utf-8")),
+        "config_before_check": config_before_check,
+        "metadata_before_check": metadata_before_check,
+        "offline_before_check": offline_before_check,
+        "color_before_check": color_before_check,
+        "color_after_check": color_after_check,
+    }
+
+
+CARGO_DENY_INFO = probe_cargo_deny_cli()
+
+
+def build_cargo_deny_cmd(exp_path, invert_config_order: bool = False) -> list:
+    assert CARGO_DENY_INFO is not None
+    pre = [CARGO_DENY_INFO["bin_path"], "deny"]
+    post = ["check"]
+
+    if CARGO_DENY_INFO["offline_before_check"]:
+        pre.append("--offline")
+    else:
+        post.append("--offline")
+
+    if CARGO_DENY_INFO["color_before_check"]:
+        pre.extend(["--color", "never"])
+    elif CARGO_DENY_INFO["color_after_check"]:
+        post.extend(["--color", "never"])
+
+    place_config_before = CARGO_DENY_INFO["config_before_check"]
+    if invert_config_order:
+        place_config_before = not place_config_before
+    if place_config_before:
+        pre.extend(["--config", str(deny_toml)])
+    else:
+        post.extend(["--config", str(deny_toml)])
+
+    if exp_path is not None:
+        if CARGO_DENY_INFO["metadata_before_check"]:
+            pre.extend(["--metadata-path", str(exp_path)])
+        else:
+            post.extend(["--metadata-path", str(exp_path)])
+
+    post.extend(["-A", "unmatched-source", "bans", "licenses", "sources"])
+    return pre + post
+
+
+def classify_cargo_deny(
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    expected_exit: int,
+    expected_diag_regex=None,
+    expected_section_failed=None,
+):
+    """Classify cargo-deny output strictly; exit codes alone are never evidence."""
+    clean_out = ANSI_RE.sub("", stdout or "")
+    clean_err = ANSI_RE.sub("", stderr or "")
+    combined = (clean_out + "\n" + clean_err).strip()
+    non_empty_lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
+
+    has_summary = bool(
+        SUMMARY_BANS_RE.search(combined)
+        and SUMMARY_LICENSES_RE.search(combined)
+        and SUMMARY_SOURCES_RE.search(combined)
+    )
+    usage_match = USAGE_ERR_RE.search(combined)
+    if usage_match or not has_summary:
+        first_err = next(
+            (ln for ln in non_empty_lines if ln.startswith("error:") or ln.startswith("Usage:")),
+            non_empty_lines[0] if non_empty_lines else f"exit={returncode} without check summary",
+        )
+        return {
+            "classification": "tool_invocation",
+            "ok": False,
+            "reason": f"tool_invocation: {first_err}"[:512],
+            "matched_diag": first_err[:200],
+            "summary": first_err[:200],
+        }
+
+    summary_line = next(
+        (
+            ln
+            for ln in reversed(non_empty_lines)
+            if SUMMARY_BANS_RE.search(ln) and SUMMARY_LICENSES_RE.search(ln) and SUMMARY_SOURCES_RE.search(ln)
+        ),
+        non_empty_lines[-1] if non_empty_lines else "",
+    )
+
+    if expected_exit == 0:
+        has_error_diag = "error[" in combined
+        all_ok = (
+            "bans ok" in combined
+            and "licenses ok" in combined
+            and "sources ok" in combined
+        )
+        if returncode == 0 and not has_error_diag and all_ok:
+            return {
+                "classification": "clean",
+                "ok": True,
+                "reason": None,
+                "matched_diag": summary_line[:200],
+                "summary": summary_line[:200],
+            }
+        err_line = next((ln for ln in non_empty_lines if "error[" in ln), summary_line)
+        return {
+            "classification": "denied",
+            "ok": False,
+            "reason": f"expected clean exit=0 with no error[, got exit={returncode} ({err_line})"[:512],
+            "matched_diag": err_line[:200],
+            "summary": summary_line[:200],
+        }
+
+    # Negative denial case: MUST match exit code, failed section, AND seeded diagnostic regex.
+    section_ok = True if not expected_section_failed else (f"{expected_section_failed} FAILED" in combined)
+    diag_match = None
+    if expected_diag_regex is not None:
+        diag_match = re.search(expected_diag_regex, combined, re.MULTILINE)
+    diag_ok = (expected_diag_regex is None) or (diag_match is not None)
+
+    if returncode == expected_exit and section_ok and diag_ok:
+        matched_text = diag_match.group(0).splitlines()[0].strip() if diag_match else summary_line
+        return {
+            "classification": "denied",
+            "ok": True,
+            "reason": None,
+            "matched_diag": matched_text[:200],
+            "summary": summary_line[:200],
+        }
+
+    return {
+        "classification": "unexpected_outcome" if returncode == 0 else "missing_seeded_diagnostic",
+        "ok": False,
+        "reason": (
+            f"exit={returncode} expected={expected_exit} section_ok={section_ok} "
+            f"diag_ok={diag_ok} summary={summary_line}"
+        )[:512],
+        "matched_diag": summary_line[:200],
+        "summary": summary_line[:200],
+    }
+
+
 def run_cargo_deny_step(
     step: str,
     meta_rel,
     expected_exit: int,
+    expected_diag_regex=None,
+    expected_section_failed=None,
     fault_class=None,
     fault_control=None,
     fixture_seed=None,
@@ -423,6 +612,11 @@ def run_cargo_deny_step(
     if meta_rel is not None:
         meta_path = fixture_dir / meta_rel
         inputs["metadata"] = blake3_file(meta_path)
+    if CARGO_DENY_INFO is not None:
+        inputs["bin:cargo-deny"] = CARGO_DENY_INFO["bin_digest"]
+        inputs["cargo_deny_version"] = CARGO_DENY_INFO["version_digest"]
+        inputs[f"tool:cargo-deny:{CARGO_DENY_INFO['version_slug']}"] = CARGO_DENY_INFO["version_digest"]
+
     seed = (
         {"kind": "fixture", "value": fixture_seed}
         if fixture_seed is not None
@@ -435,7 +629,7 @@ def run_cargo_deny_step(
         "v": "clean" if expected_exit == 0 else "denied",
     }
 
-    if not has_cargo_deny:
+    if not has_cargo_deny or CARGO_DENY_INFO is None:
         emit(
             step=step,
             seed=seed,
@@ -453,20 +647,27 @@ def run_cargo_deny_step(
         )
         return
 
-    cmd = ["cargo", "deny", "--offline", "--config", str(deny_toml)]
+    exp_path = None
     if meta_rel is not None:
         meta_path = fixture_dir / meta_rel
         raw = meta_path.read_text().replace("${FIXTURE_ROOT}", str(fixture_dir))
         exp_path = expanded_dir / (step.replace(".", "_") + ".json")
         exp_path.write_text(raw)
-        cmd.extend(["--metadata-path", str(exp_path)])
-    cmd.extend(["check", "-A", "unmatched-source", "bans", "licenses", "sources"])
+    cmd = build_cargo_deny_cmd(exp_path, invert_config_order=False)
 
     t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
 
-    ok = proc.returncode == expected_exit
+    classified = classify_cargo_deny(
+        proc.returncode,
+        proc.stdout,
+        proc.stderr,
+        expected_exit=expected_exit,
+        expected_diag_regex=expected_diag_regex,
+        expected_section_failed=expected_section_failed,
+    )
+    ok = classified["ok"]
     verdict = "PASS" if ok else "FAIL"
     if fault_class is not None:
         decision = "caught" if ok else "missed"
@@ -477,25 +678,131 @@ def run_cargo_deny_step(
             "trial": 0,
         }
     else:
-        decision = "accepted" if proc.returncode == 0 else "refused"
+        decision = "accepted" if ok else "refused"
         fault_obj = None
 
     obs_val = {
         "t": "map",
         "v": {
+            "cargo_deny_version": {"t": "str", "v": CARGO_DENY_INFO["version"]},
+            "exit": {"t": "int", "v": str(proc.returncode)},
+            "matched_diagnostic": {"t": "str", "v": classified["matched_diag"]},
+            "outcome": {
+                "t": "enum",
+                "of": "cargo_deny_outcome",
+                "v": classified["classification"],
+            },
+            "summary": {"t": "str", "v": classified["summary"]},
+        },
+    }
+
+    emit(
+        step=step,
+        seed=seed,
+        inputs=inputs,
+        expected=exp_val,
+        observed=obs_val,
+        cmp_op="eq",
+        verdict=verdict,
+        decision=decision,
+        reason=classified["reason"],
+        refusal=None,
+        fault=fault_obj,
+        exec_rec=None,
+        elapsed_ms=elapsed_ms,
+    )
+
+
+def run_cargo_deny_wrong_arg_order_step(step: str, meta_rel: str):
+    """Negative self-test: run cargo-deny with wrong --config position and verify
+    the classifier reports `tool_invocation` FAIL rather than mistaking exit 2 for a ban denial."""
+    meta_path = fixture_dir / meta_rel
+    inputs = {
+        "deny_policy": deny_digest,
+        "metadata": blake3_file(meta_path),
+    }
+    if CARGO_DENY_INFO is not None:
+        inputs["bin:cargo-deny"] = CARGO_DENY_INFO["bin_digest"]
+        inputs["cargo_deny_version"] = CARGO_DENY_INFO["version_digest"]
+        inputs[f"tool:cargo-deny:{CARGO_DENY_INFO['version_slug']}"] = CARGO_DENY_INFO["version_digest"]
+
+    seed = {"kind": "fixture", "value": "seeded_wrong_arg_order"}
+    exp_val = {
+        "of": "cargo_deny_outcome",
+        "src": "spec:BD-004",
+        "t": "enum",
+        "v": "tool_invocation",
+    }
+
+    if not has_cargo_deny or CARGO_DENY_INFO is None:
+        emit(
+            step=step,
+            seed=seed,
+            inputs=inputs,
+            expected=exp_val,
+            observed=None,
+            cmp_op="eq",
+            verdict="NOT-RUN",
+            decision="none",
+            reason="tool_unavailable:cargo-deny",
+            refusal=None,
+            fault=None,
+            exec_rec=None,
+            elapsed_ms=0.0,
+        )
+        return
+
+    raw = meta_path.read_text().replace("${FIXTURE_ROOT}", str(fixture_dir))
+    exp_path = expanded_dir / (step.replace(".", "_") + ".json")
+    exp_path.write_text(raw)
+    cmd = build_cargo_deny_cmd(exp_path, invert_config_order=True)
+
+    t0 = time.monotonic()
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+
+    # Feed into the exact same classifier as `tokio_direct` (which expects exit=2 banned):
+    # a clap usage error (also exit=2!) MUST be classified as `tool_invocation` (ok=False),
+    # NEVER as a ban denial!
+    classified = classify_cargo_deny(
+        proc.returncode,
+        proc.stdout,
+        proc.stderr,
+        expected_exit=2,
+        expected_diag_regex=r"error\[banned\][^\n]*tokio",
+        expected_section_failed="bans",
+    )
+    caught = (
+        (not classified["ok"])
+        and classified["classification"] == "tool_invocation"
+        and str(classified["reason"] or "").startswith("tool_invocation")
+    )
+    verdict = "PASS" if caught else "FAIL"
+    decision = "caught" if caught else "missed"
+    fault_obj = {
+        "class": "bd004.tool.wrong_arg_order",
+        "control": "cargo_deny.diagnostic_classifier" if caught else "missed",
+        "library": fixture_manifest_digest,
+        "trial": 0,
+    }
+    obs_val = {
+        "t": "map",
+        "v": {
+            "cargo_deny_version": {"t": "str", "v": CARGO_DENY_INFO["version"]},
+            "classifier_reason": {"t": "str", "v": str(classified["reason"] or "")[:200]},
             "exit": {"t": "int", "v": str(proc.returncode)},
             "outcome": {
                 "t": "enum",
                 "of": "cargo_deny_outcome",
-                "v": "clean" if proc.returncode == 0 else "denied",
-            },
-            "summary": {
-                "t": "str",
-                "v": (proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "denied")[:200],
+                "v": classified["classification"],
             },
         },
     }
-    reason = None if ok else f"cargo-deny exit={proc.returncode} expected={expected_exit}"
+    reason = (
+        None
+        if caught
+        else f"wrong --config order was NOT rejected as tool_invocation (got {classified['classification']!r}, rc={proc.returncode})"
+    )
 
     emit(
         step=step,
@@ -671,6 +978,8 @@ run_cargo_deny_step(
     step="fault.tokio_direct.cargo_deny",
     meta_rel="metadata/seeded_tokio_direct.json",
     expected_exit=2,
+    expected_diag_regex=r"error\[banned\][^\n]*tokio",
+    expected_section_failed="bans",
     fault_class="bd004.l4.tokio_direct",
     fault_control="cargo_deny.bans",
     fixture_seed="seeded_tokio_direct",
@@ -696,6 +1005,8 @@ run_cargo_deny_step(
     step="fault.tokio_build_dep.cargo_deny",
     meta_rel="metadata/seeded_tokio_build_dep.json",
     expected_exit=2,
+    expected_diag_regex=r"error\[banned\][^\n]*tokio",
+    expected_section_failed="bans",
     fault_class="bd004.l4.tokio_build_dep",
     fault_control="cargo_deny.bans",
     fixture_seed="seeded_tokio_build_dep",
@@ -721,6 +1032,8 @@ run_cargo_deny_step(
     step="fault.smol_banned.cargo_deny",
     meta_rel="metadata/seeded_smol.json",
     expected_exit=2,
+    expected_diag_regex=r"error\[banned\][^\n]*smol",
+    expected_section_failed="bans",
     fault_class="bd004.int_as_001_c.smol",
     fault_control="cargo_deny.bans",
     fixture_seed="seeded_smol_banned",
@@ -785,6 +1098,8 @@ run_cargo_deny_step(
     step="fault.floating_branch.cargo_deny",
     meta_rel="metadata/seeded_floating_branch.json",
     expected_exit=8,
+    expected_diag_regex=r"error\[[^\]]*(git|source|branch|unknown)[^\]]*\][\s\S]*?(branch|floating-dep)",
+    expected_section_failed="sources",
     fault_class="bd004.sources.floating_branch",
     fault_control="cargo_deny.sources",
     fixture_seed="seeded_floating_branch",
@@ -830,6 +1145,8 @@ run_cargo_deny_step(
     step="fault.unapproved_licence.cargo_deny",
     meta_rel="metadata/seeded_unapproved_licence.json",
     expected_exit=4,
+    expected_diag_regex=r"error\[(rejected|unlicensed)\]",
+    expected_section_failed="licenses",
     fault_class="bd004.licenses.unapproved_spdx",
     fault_control="cargo_deny.licenses",
     fixture_seed="seeded_unapproved_licence",
@@ -855,9 +1172,18 @@ run_cargo_deny_step(
     step="fault.modified_rider.cargo_deny",
     meta_rel="metadata/seeded_modified_rider.json",
     expected_exit=4,
+    expected_diag_regex=r"error\[(rejected|unlicensed)\]",
+    expected_section_failed="licenses",
     fault_class="bd004.licenses.modified_rider",
     fault_control="cargo_deny.licenses",
     fixture_seed="seeded_modified_rider_text",
+)
+
+# Negative self-test: mis-ordered --config flag MUST be classified as tool_invocation FAIL,
+# never mistaken for a bans denial despite sharing exit code 2.
+run_cargo_deny_wrong_arg_order_step(
+    step="fault.cargo_deny_wrong_arg_order",
+    meta_rel="metadata/seeded_tokio_direct.json",
 )
 
 run_xtask_step(

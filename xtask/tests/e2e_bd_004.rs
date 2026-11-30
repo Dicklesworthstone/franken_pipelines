@@ -69,6 +69,10 @@ fn e2e_bd_004_check_deps() {
         "log must record the FPLINE-REF-501 refusal step"
     );
     assert!(
+        log_text.contains("\"step\":\"fault.cargo_deny_wrong_arg_order\""),
+        "log must record the cargo-deny wrong-argument-order negative step"
+    );
+    assert!(
         log_text.contains("\"step\":\"profile.m0.check_deps\"")
             && log_text.contains("\"step\":\"profile.m0_kill_fsql.check_deps\"")
             && log_text.contains("\"step\":\"fixtures.verify_suite\""),
