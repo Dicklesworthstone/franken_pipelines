@@ -4,7 +4,7 @@ file_count = 226
 
 [[file]]
 path = "adrs/BUDGET-AMEND-001.md"
-blake3 = "blake3:e701332bbbea6ea3625b380b4371aa00aba1a481582c9cf4fc030c5d0388257d"
+blake3 = "blake3:b8dc5ae5d93f39662f6d1662962f79c2cdbdad402be67b20eead11e95a71eb1e"
 bytes = 878
 
 [[file]]

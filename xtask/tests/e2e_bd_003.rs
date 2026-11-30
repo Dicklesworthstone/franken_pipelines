@@ -41,21 +41,23 @@ fn e2e_bd_003_layers_scope() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "BD-003 e2e script failed ({}):\nstdout: {stdout}\nstderr: {stderr}",
-        output.status
-    );
+    if !output.status.success() {
+        let failing_steps = common::format_non_pass_steps(&log_path);
+        let _ = fs::remove_file(&log_path);
+        panic!(
+            "BD-003 e2e script failed ({}):\nnon-PASS steps:\n{failing_steps}\nstdout: {stdout}\nstderr: {stderr}",
+            output.status
+        );
+    }
     assert!(
         stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
         "BD-003 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
-    // run.start + 1 pin/template check + 4 clean + 12 seeded mutations + 4 restored clean + run.end = 23 records
     assert!(
-        pass_count >= 21 && total_lines >= 23,
-        "expected >= 21 passed BD-003 steps (>= 23 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 25 && total_lines >= 27,
+        "expected >= 25 passed BD-003 steps (>= 27 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)

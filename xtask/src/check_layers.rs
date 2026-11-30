@@ -297,12 +297,98 @@ impl ParsedBudgetAmendAdr {
             && matches!(self.raise_or_split.as_deref(), Some("raise") | Some("split"))
             && self.reason.as_deref().is_some_and(|r| !r.trim().is_empty())
             && !self.consuming_beads.is_empty()
-            && !matches!(self.status.as_str(), "rejected" | "superseded")
+            && self.proposed_kloc.is_some_and(|p| p.is_finite() && p > 0.0)
+            && is_approved_status_value(&self.status)
+    }
+
+    pub fn covers_measured_loc(&self, measured_loc: u64, governing_loc: u64) -> bool {
+        if !self.is_valid_amendment() {
+            return false;
+        }
+        let Some(prop) = self.proposed_kloc else {
+            return false;
+        };
+        let proposed_loc = (prop * 1000.0).round() as u64;
+        if proposed_loc < measured_loc {
+            return false;
+        }
+        if self.raise_or_split.as_deref() == Some("raise") && proposed_loc <= governing_loc {
+            return false;
+        }
+        true
     }
 }
 
+pub(crate) fn is_approved_status_value(raw: &str) -> bool {
+    let head = raw
+        .split("*(")
+        .next()
+        .unwrap_or(raw)
+        .split(';')
+        .next()
+        .unwrap_or(raw)
+        .split('(')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .trim_matches('`')
+        .trim()
+        .to_ascii_lowercase();
+    if head.is_empty() {
+        return false;
+    }
+    let words: Vec<&str> = head
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "rejected" | "superseded" | "proposed" | "draft" | "candidate" | "pending" | "denied" | "not" | "revoked"
+        )
+    }) {
+        return false;
+    }
+    matches!(words[0], "approved" | "accepted")
+}
+
+pub(crate) fn parse_adr_status(markdown: &str) -> Option<String> {
+    for (idx, raw_line) in markdown.lines().enumerate() {
+        let line = raw_line.trim();
+        if idx > 0 && line.starts_with("## ") {
+            break;
+        }
+        if idx >= 40 {
+            break;
+        }
+        if let Some((label, raw_val)) = extract_bullet_field(line)
+            && label.eq_ignore_ascii_case("status")
+        {
+            return Some(raw_val.to_string());
+        }
+        let plain = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .unwrap_or(line)
+            .trim();
+        if let Some((label, raw_val)) = plain.split_once(':')
+            && label.trim().trim_matches('*').eq_ignore_ascii_case("status")
+        {
+            return Some(raw_val.trim().to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn has_approved_adr_status(markdown: &str) -> bool {
+    parse_adr_status(markdown).is_some_and(|s| is_approved_status_value(&s))
+}
+
 pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<ParsedBudgetAmendAdr> {
-    let (mut record_id, mut status, mut crate_name) = (String::new(), "proposed".to_string(), String::new());
+    let (mut record_id, mut status, mut crate_name) = (String::new(), String::new(), String::new());
     let (mut current_kloc, mut proposed_kloc, mut raise_or_split) = (None, None, None);
     let mut consuming_beads = Vec::new();
 
@@ -311,7 +397,7 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
         let val = raw_val.split("*(").next().unwrap_or(raw_val).trim().trim_matches('`').trim();
         match label.to_ascii_lowercase().as_str() {
             "record id" => record_id = val.to_string(),
-            "status" => if let Some(t) = val.split_whitespace().next() { status = t.to_ascii_lowercase(); },
+            "status" => status = raw_val.to_string(),
             "crate" => crate_name = val.to_string(),
             "current kloc" => current_kloc = parse_leading_f64(val),
             "proposed kloc" => proposed_kloc = parse_leading_f64(val),
@@ -324,6 +410,11 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
             }
             _ => {}
         }
+    }
+    if status.is_empty()
+        && let Some(s) = parse_adr_status(markdown)
+    {
+        status = s;
     }
     if record_id.is_empty() { return None; }
     consuming_beads.sort();
@@ -367,6 +458,10 @@ fn load_hub_adr_allowed_edges(adr_dir: &Path) -> BTreeSet<String> {
     let mut allowed = BTreeSet::new();
     for path in sorted_md_files(adr_dir) {
         let Ok(text) = fs::read_to_string(&path) else { continue };
+        // REVIEW-falsepass-4 3.5: only approved/accepted ADRs may lift a §42.3 fpline-hub deny.
+        if !has_approved_adr_status(&text) {
+            continue;
+        }
         for line in text.lines().map(str::trim) {
             if let Some(rest) = line.strip_prefix("fpline-hub-edge:") {
                 let target = rest.trim().trim_matches('`');
@@ -566,7 +661,7 @@ fn edge_kind_in_profile(kind: &Option<String>, profile: &BuildProfile) -> bool {
     }
 }
 
-fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfile) -> BTreeSet<String> {
+pub(crate) fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfile) -> BTreeSet<String> {
     let wanted_pkgs: BTreeSet<&str> = profile.process.values().map(|p| p.package.as_str()).collect();
     let wanted_bins: BTreeSet<&str> = profile.binaries.iter().map(String::as_str).collect();
     let mut roots: BTreeSet<String> = meta
@@ -587,7 +682,7 @@ fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfile) -> BTre
     roots
 }
 
-fn reachable_resolved_ids(meta: &CargoMetadata, roots: &BTreeSet<String>, profile: &BuildProfile) -> BTreeSet<String> {
+pub(crate) fn reachable_resolved_ids(meta: &CargoMetadata, roots: &BTreeSet<String>, profile: &BuildProfile) -> BTreeSet<String> {
     let mut visited = BTreeSet::new();
     let mut q: VecDeque<String> = roots.iter().cloned().collect();
     while let Some(curr) = q.pop_front() {
@@ -1153,6 +1248,39 @@ pub fn load_build_profiles(path: &Path) -> Result<BuildProfilesManifest, String>
     Ok(manifest)
 }
 
+/// Build the exact `cargo metadata` argv for a `BuildProfile`, honoring `profile.features`
+/// with `--no-default-features` so each profile resolves in isolation (A-04 / A-08 / §40.2,
+/// REVIEW-falsepass-4 3.3).
+pub fn build_live_cargo_metadata_args(profile: &BuildProfile) -> Vec<String> {
+    let mut args = vec![
+        "metadata".to_string(),
+        "--format-version".to_string(),
+        "1".to_string(),
+        "--filter-platform".to_string(),
+        profile.target_triple.clone(),
+        "--no-default-features".to_string(),
+    ];
+    let mut feat_specs: Vec<String> = Vec::new();
+    for (pkg, feats) in &profile.features {
+        let mut sorted = feats.clone();
+        sorted.sort();
+        sorted.dedup();
+        for f in sorted {
+            let trimmed = f.trim();
+            if !trimmed.is_empty() {
+                feat_specs.push(format!("{pkg}/{trimmed}"));
+            }
+        }
+    }
+    feat_specs.sort();
+    feat_specs.dedup();
+    if !feat_specs.is_empty() {
+        args.push("--features".to_string());
+        args.push(feat_specs.join(","));
+    }
+    args
+}
+
 pub fn load_metadata_for_profile(
     profile: &BuildProfile,
     metadata_map: &BTreeMap<String, PathBuf>,
@@ -1173,9 +1301,11 @@ pub fn load_metadata_for_profile(
         }
     }
     if allow_live_cargo {
-        let inv = format!("cargo metadata --format-version 1 --filter-platform {} [profile:{}]", profile.target_triple, profile.id);
-        let out = Command::new("cargo")
-            .args(["metadata", "--format-version", "1", "--filter-platform", &profile.target_triple])
+        let cargo_args = build_live_cargo_metadata_args(profile);
+        let inv = format!("cargo {} [profile:{}]", cargo_args.join(" "), profile.id);
+        let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
+        let out = Command::new(&cargo_bin)
+            .args(&cargo_args)
             .current_dir(repo_root)
             .output()
             .map_err(|e| format!("failed to execute `{inv}`: {e}"))?;
@@ -1612,5 +1742,162 @@ mod tests {
         assert!(ke.contains(&"fpline-claim".into()) && ke.contains(&"fpline-hydro".into()));
         let raw = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("registries/budgets.toml")).unwrap();
         assert_eq!(crate_layer_map(&load_budgets_from_str(&raw).unwrap()).len(), 75);
+    }
+
+    #[test]
+    fn live_cargo_metadata_honors_profile_features_isolation() {
+        // REVIEW-falsepass-4 3.3: m0 and m0-kill-fsql must produce distinct cargo metadata argv
+        // with --no-default-features and exact --features tokens.
+        let live_profiles = load_build_profiles(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("registries/build_profiles.toml"),
+        )
+        .expect("load live build_profiles.toml");
+        let args_m0 = build_live_cargo_metadata_args(&live_profiles.profiles["m0"]);
+        let args_kill = build_live_cargo_metadata_args(&live_profiles.profiles["m0-kill-fsql"]);
+        assert_ne!(args_m0, args_kill, "m0 and m0-kill-fsql must not invoke identical cargo metadata");
+        assert!(args_m0.iter().any(|a| a == "--no-default-features"));
+        assert!(args_kill.iter().any(|a| a == "--no-default-features"));
+        let joined_m0 = args_m0.join(" ");
+        let joined_kill = args_kill.join(" ");
+        assert!(joined_m0.contains("fpline-service/projection-fsqlite") && joined_m0.contains("fpline-projection/fsqlite"));
+        assert!(joined_kill.contains("fpline-service/projection-segments") && joined_kill.contains("fpline-projection/segments-only"));
+
+        // Execute real `cargo metadata` through `load_metadata_for_profile(..., allow_live_cargo = true)`
+        // on a temporary virtual workspace with two mutually distinct optional path dependencies
+        // enabled in `default = ["feat-fsql", "feat-seg"]`.
+        let tmp = temp_test_dir("live-feats");
+        for sub in ["app/src", "dep-fsql/src", "dep-seg/src"] {
+            fs::create_dir_all(tmp.join(sub)).unwrap();
+        }
+        fs::write(tmp.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"dep-fsql\", \"dep-seg\"]\n").unwrap();
+        fs::write(tmp.join("dep-fsql/Cargo.toml"), "[package]\nname = \"dep-fsql\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+        fs::write(tmp.join("dep-fsql/src/lib.rs"), "pub fn f() {}\n").unwrap();
+        fs::write(tmp.join("dep-seg/Cargo.toml"), "[package]\nname = \"dep-seg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+        fs::write(tmp.join("dep-seg/src/lib.rs"), "pub fn s() {}\n").unwrap();
+        fs::write(
+            tmp.join("app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             [features]\ndefault = [\"feat-fsql\", \"feat-seg\"]\nfeat-fsql = [\"dep:dep-fsql\"]\nfeat-seg = [\"dep:dep-seg\"]\n\
+             [dependencies]\ndep-fsql = { path = \"../dep-fsql\", optional = true }\ndep-seg = { path = \"../dep-seg\", optional = true }\n",
+        ).unwrap();
+        fs::write(tmp.join("app/src/lib.rs"), "pub fn run() {}\n").unwrap();
+
+        let mk_prof = |id: &str, feat: &str| {
+            let mut procs = BTreeMap::new();
+            procs.insert("app".into(), ProcessSpec { os_user: "u".into(), role: "daemon".into(), package: "app".into(), uses_runtime: false, satellite: false });
+            BuildProfile {
+                id: id.into(),
+                binaries: vec![],
+                features: BTreeMap::from([("app".into(), vec![feat.into()])]),
+                target_triple: "x86_64-unknown-linux-gnu".into(),
+                milestone: "M0".into(),
+                fallbacks: vec![],
+                process: procs,
+                edge_classes_allowed: vec!["normal".into(), "build".into()],
+            }
+        };
+        let p_fsql = mk_prof("prof-fsql", "feat-fsql");
+        let p_seg = mk_prof("prof-seg", "feat-seg");
+        let (meta_fsql, inv_fsql) = load_metadata_for_profile(&p_fsql, &BTreeMap::new(), None, None, true, &tmp).expect("live metadata prof-fsql");
+        let (meta_seg, inv_seg) = load_metadata_for_profile(&p_seg, &BTreeMap::new(), None, None, true, &tmp).expect("live metadata prof-seg");
+        assert!(inv_fsql.contains("--no-default-features") && inv_fsql.contains("app/feat-fsql"));
+        assert!(inv_seg.contains("--no-default-features") && inv_seg.contains("app/feat-seg"));
+
+        let reach_names = |m: &CargoMetadata, p: &BuildProfile| -> BTreeSet<String> {
+            let roots = select_profile_root_ids(m, p);
+            reachable_resolved_ids(m, &roots, p)
+                .into_iter()
+                .filter_map(|id| m.packages.get(&id).map(|pkg| pkg.name.clone()))
+                .collect()
+        };
+        let names_fsql = reach_names(&meta_fsql, &p_fsql);
+        let names_seg = reach_names(&meta_seg, &p_seg);
+        assert!(names_fsql.contains("dep-fsql") && !names_fsql.contains("dep-seg"), "prof-fsql leaked dep-seg: {names_fsql:?}");
+        assert!(names_seg.contains("dep-seg") && !names_seg.contains("dep-fsql"), "prof-seg leaked dep-fsql: {names_seg:?}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn neg_unapproved_hub_edge_adr_rejected_and_approved_accepted() {
+        // REVIEW-falsepass-4 3.5: proposed, rejected, superseded, and statusless hub-edge ADRs
+        // MUST NOT lift the §42.3 fpline-hub boundary deny; only approved/accepted ADRs may.
+        let reg = load_repo_budgets();
+        let mut meta = clean_m0_metadata();
+        let profile = make_profile("m1", "M1", &[("fpline-service", &["m0", "m1"]), ("fpline-runtime", &["m0"]), ("fpline-cli", &["m0"])]);
+        let (cl, tm, mon, fmt, fc, trf, hub) = (
+            ws_id("fpline-claim"), ws_id("fpline-time"), ws_id("fpline-money"),
+            ws_id("fpline-formats"), ws_id("fpline-forecast"), ws_id("fpline-tariff"), ws_id("fpline-hub"),
+        );
+        add_ws_pkg(&mut meta, "fpline-forecast", &[("fpline-claim", &cl)], &[], &[]);
+        add_ws_pkg(&mut meta, "fpline-tariff", &[("fpline-claim", &cl), ("fpline-money", &mon), ("fpline-time", &tm)], &[], &[]);
+        add_ws_pkg(&mut meta, "fpline-hub", &[("fpline-forecast", &fc), ("fpline-formats", &fmt), ("fpline-tariff", &trf)], &[], &[]);
+        let svc = meta.resolve_nodes.get_mut(&ws_id("fpline-service")).unwrap();
+        svc.features.push("m1".into());
+        svc.deps.push(ResolveEdge { pkg_id: hub, name: "fpline_hub".into(), kinds: vec![None] });
+
+        for (tag, md) in [
+            ("proposed", "# ADR-HUB-001\n- **Status:** `proposed`\nfpline-hub-edge: fpline-tariff\n"),
+            ("rejected", "# ADR-HUB-001\n- **Status:** `rejected`\nfpline-hub-edge: fpline-tariff\n"),
+            ("superseded", "# ADR-HUB-001\n- **Status:** `superseded`\nfpline-hub-edge: fpline-tariff\n"),
+            ("candidate", "# ADR-HUB-001\nStatus: implemented candidate\nfpline-hub-edge: fpline-tariff\n"),
+            ("missing_status", "# ADR-HUB-001\nfpline-hub-edge: fpline-tariff\n"),
+        ] {
+            let tmp = temp_test_dir(&format!("hub-{tag}"));
+            let adr_dir = tmp.join("adr");
+            fs::create_dir_all(&adr_dir).unwrap();
+            fs::write(adr_dir.join("ADR-HUB-001.md"), md).unwrap();
+            let r = evaluate_profile_layers(&meta, &LayerEvalOptions {
+                profile: &profile, invocation: "hub-adr-neg", registry: &reg,
+                repo_root: &tmp, adr_dir: &adr_dir, check_contracts_on_disk: false,
+            });
+            assert!(
+                r.diagnostics.iter().any(|d| d.check == "check-layers::forbidden_named_edge" && d.from_crate == "fpline-hub" && d.to_crate.as_deref() == Some("fpline-tariff")),
+                "unapproved hub ADR `{tag}` must NOT lift fpline-hub -> fpline-tariff deny: {:?}",
+                r.diagnostics
+            );
+            let _ = fs::remove_dir_all(&tmp);
+        }
+
+        // Approved ADR lifts the specific fpline-tariff edge.
+        let tmp_ok = temp_test_dir("hub-approved");
+        let adr_dir = tmp_ok.join("adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        fs::write(adr_dir.join("ADR-HUB-001.md"), "# ADR-HUB-001\n- **Status:** `approved`\nfpline-hub-edge: fpline-tariff\n").unwrap();
+        let r_ok = evaluate_profile_layers(&meta, &LayerEvalOptions {
+            profile: &profile, invocation: "hub-adr-ok", registry: &reg,
+            repo_root: &tmp_ok, adr_dir: &adr_dir, check_contracts_on_disk: false,
+        });
+        assert!(
+            !r_ok.diagnostics.iter().any(|d| d.check == "check-layers::forbidden_named_edge" && d.from_crate == "fpline-hub"),
+            "approved hub ADR should lift fpline-hub -> fpline-tariff: {:?}",
+            r_ok.diagnostics
+        );
+        let _ = fs::remove_dir_all(&tmp_ok);
+    }
+
+    #[test]
+    fn neg_unapproved_or_insufficient_budget_amend_adr_rejected() {
+        // REVIEW-falsepass-4 3.5: BUDGET-AMEND ADRs require approved status and sufficient proposed_kloc.
+        let mk = |status: &str, prop_line: &str| -> ParsedBudgetAmendAdr {
+            let md = format!(
+                "# `BUDGET-AMEND-009`\n- **Record ID:** `BUDGET-AMEND-009`\n- **Status:** `{status}`\n\
+                 - **Crate:** `fpline-units`\n- **Current kLOC:** `10.0`\n{prop_line}\
+                 - **Raise-or-Split:** `raise`\n- **Consuming beads affected:** `BD-014`\n\n## Reason\nDetails.\n"
+            );
+            parse_budget_amend_adr(&md, Path::new("BUDGET-AMEND-009.md")).unwrap()
+        };
+        assert!(!mk("proposed", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
+        assert!(!mk("rejected", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
+        assert!(!mk("superseded", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
+        assert!(!mk("implemented candidate", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
+        assert!(!mk("approved", "").is_valid_amendment(), "missing Proposed kLOC must be invalid");
+
+        let tiny = mk("approved", "- **Proposed kLOC:** `0.1`\n");
+        assert!(tiny.is_valid_amendment());
+        assert!(!tiny.covers_measured_loc(10_500, 10_000), "Proposed kLOC 0.1 must NOT cover 10,500 LOC");
+
+        let ok = mk("approved", "- **Proposed kLOC:** `11.0`\n");
+        assert!(ok.covers_measured_loc(10_500, 10_000));
+        assert!(!ok.covers_measured_loc(11_100, 10_000));
     }
 }
