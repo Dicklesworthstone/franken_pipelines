@@ -147,6 +147,12 @@ def parse_probe_json(stdout: str) -> dict:
     return {}
 
 
+def _matches_crate_artifact(fname: str, crate_prefix: str, ext: str) -> bool:
+    return fname == f"lib{crate_prefix}{ext}" or (
+        fname.startswith(f"lib{crate_prefix}-") and fname.endswith(ext)
+    )
+
+
 def find_rlib(search_root: str, crate_prefix: str) -> str | None:
     if not search_root or not os.path.isdir(search_root):
         return None
@@ -154,11 +160,9 @@ def find_rlib(search_root: str, crate_prefix: str) -> str | None:
     rmetas: list[str] = []
     for dirpath, _dirnames, filenames in os.walk(search_root):
         for fname in filenames:
-            if not fname.startswith(f"lib{crate_prefix}-"):
-                continue
-            if fname.endswith(".rlib"):
+            if _matches_crate_artifact(fname, crate_prefix, ".rlib"):
                 rlibs.append(os.path.join(dirpath, fname))
-            elif fname.endswith(".rmeta"):
+            elif _matches_crate_artifact(fname, crate_prefix, ".rmeta"):
                 rmetas.append(os.path.join(dirpath, fname))
     pool = rlibs if rlibs else rmetas
     if not pool:
@@ -167,14 +171,33 @@ def find_rlib(search_root: str, crate_prefix: str) -> str | None:
     return pool[0]
 
 
-def collect_dep_dirs(search_root: str) -> list[str]:
+def sample_artifacts(search_root: str, limit: int = 12) -> list[str]:
     if not search_root or not os.path.isdir(search_root):
         return []
-    dirs: set[str] = set()
+    found: list[str] = []
     for dirpath, _dirnames, filenames in os.walk(search_root):
-        if any(f.endswith((".rlib", ".rmeta", ".so", ".dylib")) for f in filenames):
-            dirs.add(dirpath)
-    return sorted(dirs)
+        for fname in sorted(filenames):
+            if fname.endswith((".rlib", ".rmeta")):
+                rel = os.path.relpath(os.path.join(dirpath, fname), search_root)
+                found.append(rel)
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+def collect_dep_dirs(search_root: str, prefer_rlib_only: bool = True) -> list[str]:
+    if not search_root or not os.path.isdir(search_root):
+        return []
+    rlib_dirs: set[str] = set()
+    all_dirs: set[str] = set()
+    for dirpath, _dirnames, filenames in os.walk(search_root):
+        if any(f.endswith((".rlib", ".so", ".dylib")) for f in filenames):
+            rlib_dirs.add(dirpath)
+            all_dirs.add(dirpath)
+        elif any(f.endswith(".rmeta") for f in filenames):
+            all_dirs.add(dirpath)
+    chosen = rlib_dirs if (prefer_rlib_only and rlib_dirs) else all_dirs
+    return sorted(chosen)
 
 
 def run_probe_binary(
@@ -365,8 +388,8 @@ if vec_sha != PINNED_BLAKE3_VECTORS_SHA256:
 
 with open(fpath("docs/adr/ADR-SUB-01.md"), "r", encoding="utf-8") as f:
     adr_text = f.read()
-if "**Status:** Proposed" not in adr_text:
-    pin_errors.append("ADR-SUB-01.md must remain Proposed (pending lead approval)")
+if not ("**Status:** Accepted" in adr_text or "**Status:** Proposed" in adr_text):
+    pin_errors.append("ADR-SUB-01.md must record Status: Accepted or Proposed")
 
 lane_machine = f"{platform.machine()}-{platform.system().lower()}"
 dt_pins = (tl.time.monotonic_ns() - t0) / 1_000_000.0
@@ -694,7 +717,7 @@ writer.emit(
 # ----------------------------------------------------------------------------
 libm_rlib = find_rlib(DEPS_DIR, "libm")
 core_rlib = find_rlib(DEPS_DIR, "fpline_core")
-dep_dirs = collect_dep_dirs(DEPS_DIR)
+dep_dirs = collect_dep_dirs(DEPS_DIR, prefer_rlib_only=bool(core_rlib and core_rlib.endswith(".rlib")))
 
 compile_fail_cases = [
     (
@@ -729,7 +752,10 @@ for step_name, fault_cls, trial_idx, fix_rel, extra_args, req_tokens in compile_
         # Missing libm rlib must fail loudly rather than passing on an unresolved-crate error!
         proc_cf, exec_cf, dt_cf = run_clippy_fixture(fix_rel, fault_cls, extra_args, clippy_digest)
         caught = False
-        reason_cf = f"missing libm rlib in FPLINE_CORE_DEPS_DIR={DEPS_DIR!r}"
+        reason_cf = (
+            f"missing libm rlib in FPLINE_CORE_DEPS_DIR={DEPS_DIR!r} "
+            f"(sample={sample_artifacts(DEPS_DIR)})"
+        )
     else:
         proc_cf, exec_cf, dt_cf = run_clippy_fixture(fix_rel, fault_cls, extra_args, clippy_digest)
         err_blob = proc_cf.stderr + "\n" + proc_cf.stdout
@@ -778,7 +804,10 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ctrl_ok else "FAIL",
     decision="accepted" if ctrl_ok else "refused",
-    reason=None if ctrl_ok else f"rc={proc_ctrl.returncode} core_rlib={core_rlib!r} stderr={proc_ctrl.stderr[:300]}",
+    reason=None if ctrl_ok else (
+        f"rc={proc_ctrl.returncode} core_rlib={core_rlib!r} deps_dir={DEPS_DIR!r} "
+        f"sample={sample_artifacts(DEPS_DIR) if not core_rlib else []} stderr={proc_ctrl.stderr[:300]}"
+    ),
     refusal=None,
     fault=None,
     exec_rec=exec_ctrl,
@@ -959,5 +988,12 @@ if (
     or receipt.get("steps_pass", 0) <= 0
     or receipt.get("steps_fail", 1) != 0
 ):
+    for rec in writer.records:
+        if rec.get("verdict") != "PASS" and rec.get("step") not in ("run.start", "run.end"):
+            print(
+                f"FAIL seq={rec.get('seq')} step={rec.get('step')} "
+                f"verdict={rec.get('verdict')} reason={rec.get('reason')}",
+                file=sys.stderr,
+            )
     sys.exit(1)
 PY

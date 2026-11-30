@@ -43,6 +43,41 @@ fn parse_count_field(obs: &Json, key: &str, line_ctx: &str) -> Result<u64, Strin
     ))
 }
 
+/// Formats every non-`PASS` record from an FMT-TESTLOG-1 NDJSON file as human-readable
+/// diagnostic lines (`seq`, `step`, `verdict`, `decision`, `reason`) so central e2e
+/// failures identify the exact failing step(s) immediately.
+#[allow(dead_code)]
+pub fn format_non_pass_steps(log_path: &Path) -> String {
+    let Ok(text) = fs::read_to_string(log_path) else {
+        return format!("(no readable FMT-TESTLOG-1 log at {})", log_path.display());
+    };
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        match json::parse(line) {
+            Ok(obj) => {
+                let verdict = obj.get("verdict").and_then(Json::as_str).unwrap_or("<missing>");
+                if verdict != "PASS" {
+                    let seq = obj.get("seq").and_then(Json::as_i64).unwrap_or(idx as i64);
+                    let step = obj.get("step").and_then(Json::as_str).unwrap_or("<missing>");
+                    let decision = obj.get("decision").and_then(Json::as_str).unwrap_or("<none>");
+                    let reason = obj.get("reason").and_then(Json::as_str).unwrap_or("<null>");
+                    out.push(format!(
+                        "  seq={seq} step={step} verdict={verdict} decision={decision} reason={reason}"
+                    ));
+                }
+            }
+            Err(e) => {
+                out.push(format!("  line={idx} invalid JSON ({e}): {line}"));
+            }
+        }
+    }
+    if out.is_empty() {
+        "(log contained 0 non-PASS records)".to_string()
+    } else {
+        out.join("\n")
+    }
+}
+
 /// Validates an FMT-TESTLOG-1 NDJSON log at `log_path`, returning `Ok((pass_count, total_lines))`
 /// or `Err(diagnostic)` on any false-pass or structural violation.
 pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
@@ -98,6 +133,7 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
 
     let last_idx = records.len() - 1;
     let mut counted_pass: u64 = 0;
+    let mut non_pass_diags: Vec<String> = Vec::new();
 
     for (idx, rec) in records[1..last_idx].iter().enumerate() {
         let seq = idx + 1;
@@ -116,16 +152,11 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
             .ok_or_else(|| format!("testlog seq {seq} (`{step}`) missing `verdict`"))?;
         match verdict {
             "PASS" => counted_pass += 1,
-            "FAIL" => {
-                return Err(format!(
-                    "testlog seq {seq} (`{step}`) recorded FAIL verdict: {}",
-                    lines[seq]
-                ));
-            }
-            "NOT-RUN" => {
-                return Err(format!(
-                    "testlog seq {seq} (`{step}`) recorded NOT-RUN verdict: {}",
-                    lines[seq]
+            "FAIL" | "NOT-RUN" => {
+                let decision = rec.get("decision").and_then(Json::as_str).unwrap_or("<none>");
+                let reason = rec.get("reason").and_then(Json::as_str).unwrap_or("<null>");
+                non_pass_diags.push(format!(
+                    "  seq={seq} step={step} verdict={verdict} decision={decision} reason={reason}"
                 ));
             }
             other => {
@@ -134,6 +165,14 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
                 ));
             }
         }
+    }
+    if !non_pass_diags.is_empty() {
+        return Err(format!(
+            "testlog {} recorded {} non-PASS interior step(s):\n{}",
+            log_path.display(),
+            non_pass_diags.len(),
+            non_pass_diags.join("\n")
+        ));
     }
 
     let last = &records[last_idx];

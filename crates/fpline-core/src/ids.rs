@@ -639,25 +639,27 @@ fn classify_id(
     }
 
     // MOR evidence E### and audited claim C###
-    if let Some(rest) = input.strip_prefix('E') {
-        if rest.len() >= 3 && rest.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok((
-                IdKind::Plan(PlanIdKind::MorEvidence),
-                "E",
-                None,
-                rest.to_owned(),
-            ));
-        }
+    if let Some(rest) = input.strip_prefix('E')
+        && rest.len() >= 3
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Ok((
+            IdKind::Plan(PlanIdKind::MorEvidence),
+            "E",
+            None,
+            rest.to_owned(),
+        ));
     }
-    if let Some(rest) = input.strip_prefix('C') {
-        if rest.len() >= 3 && rest.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok((
-                IdKind::Plan(PlanIdKind::AuditedClaim),
-                "C",
-                None,
-                rest.to_owned(),
-            ));
-        }
+    if let Some(rest) = input.strip_prefix('C')
+        && rest.len() >= 3
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Ok((
+            IdKind::Plan(PlanIdKind::AuditedClaim),
+            "C",
+            None,
+            rest.to_owned(),
+        ));
     }
 
     // 2. Runtime prefixes (lowercase with underscore)

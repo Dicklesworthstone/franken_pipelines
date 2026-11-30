@@ -426,11 +426,15 @@ fn e2e_bd_012_core_determinism() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "BD-012 e2e script failed ({}):\nstdout: {stdout}\nstderr: {stderr}",
-        output.status
-    );
+    if !output.status.success() {
+        let failing_steps = common::format_non_pass_steps(&log_path);
+        let _ = fs::remove_file(&log_path);
+        let _ = fs::remove_file(&receipt_path);
+        panic!(
+            "BD-012 e2e script failed ({}):\nnon-PASS steps:\n{failing_steps}\nstdout: {stdout}\nstderr: {stderr}",
+            output.status
+        );
+    }
     assert!(
         stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
         "BD-012 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"

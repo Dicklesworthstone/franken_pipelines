@@ -85,7 +85,7 @@ fn sha256_hex(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -602,10 +602,10 @@ fn world_text_round_trip() {
                 if let Some(cur) = valid_rows.last_mut() {
                     cur.insert(key, val);
                 }
-            } else if in_malformed {
-                if let Some(cur) = malformed_rows.last_mut() {
-                    cur.insert(key, val);
-                }
+            } else if in_malformed
+                && let Some(cur) = malformed_rows.last_mut()
+            {
+                cur.insert(key, val);
             }
         }
     }
