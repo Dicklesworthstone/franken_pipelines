@@ -7,6 +7,9 @@ members = [
     "crates/fpline-units",
     "crates/fpline-money",
 ]
+exclude = [
+    "crates/fpline-formats/fuzz",
+]
 
 [workspace.package]
 version = "0.0.1"
@@ -14,3 +17,9 @@ edition = "2024"
 publish = false
 license-file = "LICENSE"
 repository = "https://github.com/Dicklesworthstone/franken_pipelines"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"

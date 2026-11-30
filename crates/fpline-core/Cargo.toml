@@ -12,8 +12,5 @@ description = "Typed identities, portable content hashes and deterministic arith
 blake3 = { version = "=1.8.2", default-features = false, features = ["std", "pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon"] }
 libm = { version = "=0.2.15", default-features = false, features = ["force-soft-floats"] }
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-disallowed_methods = "deny"
+[lints]
+workspace = true

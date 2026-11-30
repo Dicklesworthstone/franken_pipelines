@@ -1,0 +1,267 @@
+# Shared §6.3 WorldId golden corpus adapted to upstream `fpline-core::world::WorldId`
+# (BD-012, BD-034, BD-044, PR4 lead ruling, REVIEW-falsepass-3 12.4).
+#
+# Single grammar owned by `fpline-core::world::WorldId`:
+#   - `sim.<scenario>.<seal8>`: `<scenario>` is a canonical ASCII segment
+#     (1..=256 bytes, `[A-Za-z0-9_-]`, starts and ends alphanumeric),
+#     `<seal8>` is 8 lowercase hex chars (`[0-9a-f]{8}`).
+#   - `shp.<dep>`: `<dep>` is a canonical ASCII segment.
+#   - `sho.<dep>.<opid>`: `<dep>` as above, `<opid>` is a nonzero canonical decimal u32 (1..=4294967295, no leading 0).
+#   - `live.<dep>.<opid>`: `<dep>` and `<opid>` as above.
+#
+# Every `[[malformed]]` row pins the exact `IdError` variant (REVIEW-falsepass-3 12.4).
+schema = 1
+
+[[valid]]
+raw = "sim.episode-1.0123abcd"
+variant = "Sim"
+scenario = "episode-1"
+seal8 = "0123abcd"
+
+[[valid]]
+raw = "sim.a_9.00000000"
+variant = "Sim"
+scenario = "a_9"
+seal8 = "00000000"
+
+[[valid]]
+raw = "sim.w7kq2ma.3e81c0d9"
+variant = "Sim"
+scenario = "w7kq2ma"
+seal8 = "3e81c0d9"
+
+[[valid]]
+raw = "sim.w777777.ffffffff"
+variant = "Sim"
+scenario = "w777777"
+seal8 = "ffffffff"
+
+[[valid]]
+raw = "sim.a.abcdef01"
+variant = "Sim"
+scenario = "a"
+seal8 = "abcdef01"
+
+[[valid]]
+raw = "shp.public-1"
+variant = "ShadowPublic"
+deployment = "public-1"
+
+[[valid]]
+raw = "shp.m2puba"
+variant = "ShadowPublic"
+deployment = "m2puba"
+
+[[valid]]
+raw = "shp.a"
+variant = "ShadowPublic"
+deployment = "a"
+
+[[valid]]
+raw = "shp.prod_2a7k"
+variant = "ShadowPublic"
+deployment = "prod_2a7k"
+
+[[valid]]
+raw = "sho.operator-1.12345"
+variant = "ShadowOperator"
+deployment = "operator-1"
+opid = 12345
+
+[[valid]]
+raw = "sho.m2puba.31618"
+variant = "ShadowOperator"
+deployment = "m2puba"
+opid = 31618
+
+[[valid]]
+raw = "sho.lab2a.1"
+variant = "ShadowOperator"
+deployment = "lab2a"
+opid = 1
+
+[[valid]]
+raw = "sho.ops_7k.4294967295"
+variant = "ShadowOperator"
+deployment = "ops_7k"
+opid = 4294967295
+
+[[valid]]
+raw = "live.operator-1.12345"
+variant = "Live"
+deployment = "operator-1"
+opid = 12345
+
+[[valid]]
+raw = "live.prod2a.31618"
+variant = "Live"
+deployment = "prod2a"
+opid = 31618
+
+[[valid]]
+raw = "live.a.4294967295"
+variant = "Live"
+deployment = "a"
+opid = 4294967295
+
+# --- Malformed cases with exact expected IdError variant (REVIEW-falsepass-3 12.4) ---
+
+[[malformed]]
+raw = ""
+expected_error = "InvalidWorld"
+reason = "empty world string"
+
+[[malformed]]
+raw = "sim.episode-1.0123abc"
+expected_error = "InvalidWorld"
+reason = "seal8 too short (7 hex chars)"
+
+[[malformed]]
+raw = "sim.episode-1.0123abcd9"
+expected_error = "InvalidWorld"
+reason = "seal8 too long (9 hex chars)"
+
+[[malformed]]
+raw = "sim.episode-1.0123ABCD"
+expected_error = "InvalidWorld"
+reason = "uppercase hex in seal8"
+
+[[malformed]]
+raw = "sim.episode-1.0123abcg"
+expected_error = "InvalidWorld"
+reason = "non-hex character g in seal8"
+
+[[malformed]]
+raw = "sim.episode-1.0123abcd.extra"
+expected_error = "InvalidWorld"
+reason = "extra dotted segment on sim"
+
+[[malformed]]
+raw = "sim.episode-1"
+expected_error = "InvalidWorld"
+reason = "missing seal8 segment on sim"
+
+[[malformed]]
+raw = "sim..0123abcd"
+expected_error = "Empty"
+reason = "empty scenario segment on sim"
+
+[[malformed]]
+raw = "sim.-bad.0123abcd"
+expected_error = "InvalidSuffix"
+reason = "scenario begins with hyphen"
+
+[[malformed]]
+raw = "sim.bad_.0123abcd"
+expected_error = "InvalidSuffix"
+reason = "scenario ends with underscore"
+
+[[malformed]]
+raw = "sim.a:b.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "embedded colon violates single key segment (§6.4)"
+
+[[malformed]]
+raw = "sim.a/b.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "slash forbidden in scenario segment"
+
+[[malformed]]
+raw = "shp."
+expected_error = "Empty"
+reason = "empty deployment segment on shp"
+
+[[malformed]]
+raw = "shp.a.b"
+expected_error = "InvalidWorld"
+reason = "extra dotted segment on shp"
+
+[[malformed]]
+raw = "shp.m2puba:nom"
+expected_error = "InvalidCharacter"
+reason = "embedded colon violates single key segment (§6.4)"
+
+[[malformed]]
+raw = "shp.m2puba "
+expected_error = "InvalidCharacter"
+reason = "trailing whitespace forbidden"
+
+[[malformed]]
+raw = "shp.-lead"
+expected_error = "InvalidSuffix"
+reason = "deployment starts with hyphen"
+
+[[malformed]]
+raw = "sho.a"
+expected_error = "InvalidWorld"
+reason = "missing opid on sho"
+
+[[malformed]]
+raw = "sho.a.0"
+expected_error = "InvalidOpid"
+reason = "zero opid rejected"
+
+[[malformed]]
+raw = "sho.a.0123"
+expected_error = "InvalidOpid"
+reason = "leading-zero opid rejected"
+
+[[malformed]]
+raw = "sho.a.abc"
+expected_error = "InvalidOpid"
+reason = "non-numeric opid rejected"
+
+[[malformed]]
+raw = "live.a.+123"
+expected_error = "InvalidOpid"
+reason = "plus sign in opid rejected"
+
+[[malformed]]
+raw = "live.a.-123"
+expected_error = "InvalidOpid"
+reason = "minus sign in opid rejected"
+
+[[malformed]]
+raw = "live.a.4294967296"
+expected_error = "InvalidOpid"
+reason = "opid overflows u32::MAX"
+
+[[malformed]]
+raw = "live.a.123.extra"
+expected_error = "InvalidWorld"
+reason = "extra dotted segment on live"
+
+[[malformed]]
+raw = "live.a.123:effect"
+expected_error = "InvalidOpid"
+reason = "colon attached to opid violates key segment"
+
+[[malformed]]
+raw = "live.a.１２３"
+expected_error = "InvalidOpid"
+reason = "non-ASCII fullwidth digits in opid"
+
+[[malformed]]
+raw = "live.a. 123"
+expected_error = "InvalidOpid"
+reason = "leading space in opid"
+
+[[malformed]]
+raw = "live.a.123 "
+expected_error = "InvalidOpid"
+reason = "trailing space in opid"
+
+[[malformed]]
+raw = "LIVE.a.123"
+expected_error = "InvalidWorld"
+reason = "uppercase prefix LIVE rejected"
+
+[[malformed]]
+raw = "gym.w7kq2ma.3e81c0d9"
+expected_error = "InvalidWorld"
+reason = "unknown prefix gym"
+
+[[malformed]]
+raw = "shadow.m2puba"
+expected_error = "InvalidWorld"
+reason = "unknown prefix shadow"
