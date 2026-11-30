@@ -62,7 +62,8 @@ elif [[ ! -f "${PLAN_LINT_SCRIPT}" ]]; then
     exit 1
 fi
 
-exec "${PYTHON_BIN}" "${SCRIPT_DIR}/bd-009-plan-lint.py" \
+status=0
+"${PYTHON_BIN}" "${SCRIPT_DIR}/bd-009-plan-lint.py" \
     "${SCRIPT_DIR}" \
     "${REPO_ROOT}" \
     "${FIXTURE_DIR}" \
@@ -72,4 +73,5 @@ exec "${PYTHON_BIN}" "${SCRIPT_DIR}/bd-009-plan-lint.py" \
     "${PYTHON_BIN}" \
     "${WORK_BASE}" \
     "${LOG_OUT}" \
-    "${BASH_SOURCE[0]}"
+    "${BASH_SOURCE[0]}" || status=$?
+exit "${status}"

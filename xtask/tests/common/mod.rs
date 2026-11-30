@@ -255,78 +255,236 @@ pub const MAX_E2E_HEREDOC_BYTES: usize = 4096;
 fn is_heredoc_delim_stop(b: u8) -> bool {
     matches!(
         b,
-        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')' | b'#'
+        b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')'
     )
 }
 
-/// Parses unquoted bash heredoc operators (`<<`, `<<-`) on a single command line, ignoring
-/// comments, quoted strings, `<<<` here-strings, and `(( ... ))` arithmetic left-shifts.
 #[allow(dead_code)]
-fn parse_line_heredocs(line: &str, line_no: usize) -> Vec<(String, bool, usize)> {
-    let bytes = line.as_bytes();
+fn format_heredoc_tag(delim: &str) -> String {
+    if delim.is_empty() {
+        "<<''".to_string()
+    } else {
+        format!("<<{delim}")
+    }
+}
+
+/// Starting immediately after `((` (or `$((`), scans forward for the matching `))` at
+/// `paren_depth == 0`.
+///
+/// Leave ambiguous spans for the regular scan, including command substitutions and
+/// nested subshells such as `((true); cmd <<PY)`.
+#[allow(dead_code)]
+fn find_matching_arith_close(bytes: &[u8], start: usize) -> Option<usize> {
     let len = bytes.len();
-    let mut out = Vec::new();
+    let mut j = start;
+    let mut paren_depth = 0usize;
+    while j < len {
+        match bytes[j] {
+            b'(' => {
+                paren_depth += 1;
+                j += 1;
+            }
+            b')' => {
+                if paren_depth > 0 {
+                    paren_depth -= 1;
+                    j += 1;
+                } else if j + 1 < len && bytes[j + 1] == b')' {
+                    return Some(j + 2);
+                } else {
+                    // Single `)` at depth 0 means a nested subshell, not arithmetic.
+                    return None;
+                }
+            }
+            b'\'' | b'"' | b'`' => return None,
+            b'$' if j + 1 < len && bytes[j + 1] == b'(' => {
+                if j + 2 < len && bytes[j + 2] == b'(' {
+                    // Nested `$(( ... ))` balances via the two `(` and matching `))`.
+                    j += 1;
+                } else {
+                    // Command substitution `$( ... )` inside arithmetic: fail closed.
+                    return None;
+                }
+            }
+            _ => {
+                j += 1;
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeredocScanMode {
+    Normal,
+    DoubleQuote,
+    CmdSub { paren_depth: usize },
+    Backtick,
+    Case,
+}
+
+#[allow(dead_code)]
+struct Heredoc {
+    delim: String,
+    strip_tabs: bool,
+    quoted: bool,
+    line: usize,
+}
+
+/// Conservatively scans through the next command newline, carrying the quote and
+/// substitution stack across heredoc bodies.
+///
+/// Design rule: fail closed (over-count rather than under-count). Skips only unambiguous
+/// non-heredoc contexts:
+/// - `#` comments at word start;
+/// - `<<<` here-strings;
+/// - pure arithmetic `(( ... ))` / `$(( ... ))` with a matching close;
+/// - literal `'...'` and `"..."` strings, while actively descending into `$(...)` and `` `...` ``
+///   command substitutions inside double quotes so `"$(python3 - <<'PY' ...)"` is caught.
+///
+/// Recognizes unquoted (`<<EOF`), single/double/backslash-quoted
+/// (`<<'EOF'`, `<<"EOF"`, `<<\EOF`), tab-stripping (`<<-EOF`, `<<-'EOF'`), partially quoted,
+/// and empty-quoted (`<<''`, `<<""`, `<<-''`).
+#[allow(dead_code)]
+fn scan_heredoc_openers(
+    src: &str,
+    line_no: usize,
+    modes: &mut Vec<HeredocScanMode>,
+    pending: &mut std::collections::VecDeque<Heredoc>,
+) -> usize {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
     let mut i = 0usize;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut arith_depth = 0usize;
 
     while i < len {
         let b = bytes[i];
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
+        let mode = *modes.last().unwrap_or(&HeredocScanMode::Normal);
+
+        if b == b'$' && bytes[i + 1..].starts_with(b"(") {
+            if bytes[i + 2..].starts_with(b"(")
+                && let Some(end) = find_matching_arith_close(bytes, i + 3)
+            {
+                i = end;
+            } else {
+                modes.push(HeredocScanMode::CmdSub { paren_depth: 0 });
+                i += 2;
             }
-            i += 1;
             continue;
         }
-        if in_double {
-            if b == b'\\' && i + 1 < len {
-                i += 2;
-                continue;
+
+        if mode == HeredocScanMode::DoubleQuote {
+            match b {
+                b'\\' if i + 1 < len => {
+                    i += 2;
+                }
+                b'"' => {
+                    modes.pop();
+                    i += 1;
+                }
+                b'`' => {
+                    modes.push(HeredocScanMode::Backtick);
+                    i += 1;
+                }
+                _ => {
+                    i += 1;
+                }
             }
-            if b == b'"' {
-                in_double = false;
-            }
-            i += 1;
             continue;
         }
 
         match b {
+            b'\n' => return i + 1,
             b'\\' if i + 1 < len => {
                 i += 2;
-                continue;
             }
-            b'\'' => {
-                in_single = true;
-                i += 1;
-                continue;
-            }
-            b'"' => {
-                in_double = true;
-                i += 1;
-                continue;
-            }
-            b'#' => {
-                let at_word_start =
-                    i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b';' | b'&' | b'|' | b'(');
-                if at_word_start {
-                    break;
+            b'`' => {
+                if mode == HeredocScanMode::Backtick {
+                    modes.pop();
+                } else {
+                    modes.push(HeredocScanMode::Backtick);
                 }
                 i += 1;
-                continue;
             }
-            b'(' if i + 1 < len && bytes[i + 1] == b'(' => {
-                arith_depth += 1;
-                i += 2;
-                continue;
+            b'\'' => {
+                if let Some(rel_end) = bytes[i + 1..].iter().position(|&c| c == b'\'') {
+                    i = i + 1 + rel_end + 1;
+                } else {
+                    // An unmatched quote is ambiguous. Keep scanning.
+                    i += 1;
+                }
             }
-            b')' if arith_depth > 0 && i + 1 < len && bytes[i + 1] == b')' => {
-                arith_depth -= 1;
-                i += 2;
-                continue;
+            b'"' => {
+                modes.push(HeredocScanMode::DoubleQuote);
+                i += 1;
             }
-            b'<' if arith_depth == 0 && i + 1 < len && bytes[i + 1] == b'<' => {
+            b'#' => {
+                let at_word_start = i == 0
+                    || (matches!(bytes[i - 1], b' ' | b'\t' | b';' | b'&' | b'|' | b'(')
+                        && bytes[..i - 1]
+                            .iter()
+                            .rev()
+                            .take_while(|&&c| c == b'\\')
+                            .count()
+                            .is_multiple_of(2));
+                if at_word_start {
+                    return i + bytes[i..]
+                        .iter()
+                        .position(|&c| c == b'\n')
+                        .map_or(len - i, |end| end + 1);
+                }
+                i += 1;
+            }
+            b'c' | b'e'
+                if matches!(mode, HeredocScanMode::CmdSub { .. } | HeredocScanMode::Case) =>
+            {
+                // A case pattern's ')' does not close the surrounding substitution.
+                let command_start = bytes[..i]
+                    .iter()
+                    .rev()
+                    .find(|&&c| !matches!(c, b' ' | b'\t'));
+                if matches!(
+                    command_start,
+                    None | Some(b'\n' | b';' | b'(' | b'&' | b'|')
+                ) {
+                    let token = bytes[i..].get(..4);
+                    let token_end = bytes.get(i + 4).is_none_or(|&c| is_heredoc_delim_stop(c));
+                    if token_end && token == Some(b"case") {
+                        modes.push(HeredocScanMode::Case);
+                        i += 4;
+                        continue;
+                    }
+                    if token_end && token == Some(b"esac") && mode == HeredocScanMode::Case {
+                        modes.pop();
+                        i += 4;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            b'(' => {
+                if bytes[i + 1..].starts_with(b"(")
+                    && let Some(end) = find_matching_arith_close(bytes, i + 2)
+                {
+                    i = end;
+                    continue;
+                }
+                if let Some(HeredocScanMode::CmdSub { paren_depth }) = modes.last_mut() {
+                    *paren_depth += 1;
+                }
+                i += 1;
+            }
+            b')' => {
+                if let Some(HeredocScanMode::CmdSub { paren_depth }) = modes.last_mut() {
+                    if *paren_depth > 0 {
+                        *paren_depth -= 1;
+                    } else {
+                        modes.pop();
+                    }
+                }
+                i += 1;
+            }
+            b'<' if i + 1 < len && bytes[i + 1] == b'<' => {
+                let start_line = line_no + bytes[..i].iter().filter(|&&c| c == b'\n').count();
                 // Skip `<<<` here-strings.
                 if i + 2 < len && bytes[i + 2] == b'<' {
                     i += 3;
@@ -341,10 +499,16 @@ fn parse_line_heredocs(line: &str, line_no: usize) -> Vec<(String, bool, usize)>
                 while i < len && matches!(bytes[i], b' ' | b'\t') {
                     i += 1;
                 }
+                if bytes.get(i) == Some(&b'#') {
+                    continue;
+                }
+                let delim_start = i;
                 let mut delim = Vec::new();
+                let mut quoted = false;
                 while i < len && !is_heredoc_delim_stop(bytes[i]) {
                     match bytes[i] {
                         b'\'' => {
+                            quoted = true;
                             i += 1;
                             while i < len && bytes[i] != b'\'' {
                                 delim.push(bytes[i]);
@@ -355,9 +519,12 @@ fn parse_line_heredocs(line: &str, line_no: usize) -> Vec<(String, bool, usize)>
                             }
                         }
                         b'"' => {
+                            quoted = true;
                             i += 1;
                             while i < len && bytes[i] != b'"' {
-                                if bytes[i] == b'\\' && i + 1 < len {
+                                if bytes[i] == b'\\'
+                                    && matches!(bytes.get(i + 1), Some(b'$' | b'`' | b'"' | b'\\'))
+                                {
                                     i += 1;
                                 }
                                 delim.push(bytes[i]);
@@ -368,7 +535,10 @@ fn parse_line_heredocs(line: &str, line_no: usize) -> Vec<(String, bool, usize)>
                             }
                         }
                         b'\\' if i + 1 < len => {
-                            delim.push(bytes[i + 1]);
+                            if bytes[i + 1] != b'\n' {
+                                quoted = true;
+                                delim.push(bytes[i + 1]);
+                            }
                             i += 2;
                         }
                         c => {
@@ -377,19 +547,25 @@ fn parse_line_heredocs(line: &str, line_no: usize) -> Vec<(String, bool, usize)>
                         }
                     }
                 }
-                if let Ok(delim_s) = String::from_utf8(delim)
-                    && !delim_s.is_empty()
+                // Include empty-quoted delimiters (`<<''`, `<<""`, `<<-''`) whenever a delimiter
+                // token was consumed (`i > delim_start`).
+                if i > delim_start
+                    && let Ok(delim_s) = String::from_utf8(delim)
                 {
-                    out.push((delim_s, strip_tabs, line_no));
+                    pending.push_back(Heredoc {
+                        delim: delim_s,
+                        strip_tabs,
+                        quoted,
+                        line: start_line,
+                    });
                 }
-                continue;
             }
             _ => {
                 i += 1;
             }
         }
     }
-    out
+    i
 }
 
 /// Checks every bash heredoc in `src` against `max_bytes`, returning the largest heredoc body
@@ -400,24 +576,39 @@ pub fn check_e2e_script_heredoc_limit(
     src: &str,
     max_bytes: usize,
 ) -> Result<usize, String> {
-    let mut pending: std::collections::VecDeque<(String, bool, usize)> =
-        std::collections::VecDeque::new();
+    let mut pending = std::collections::VecDeque::<Heredoc>::new();
     let mut current_body_bytes: usize = 0;
+    let mut continued_body_line = false;
     let mut max_seen: usize = 0;
+    let mut modes = Vec::new();
+    let mut rest = src;
+    let mut line_no = 1;
 
-    for (idx, line) in src.split_inclusive('\n').enumerate() {
-        let line_no = idx + 1;
-        if let Some((delim, strip_tabs, start_line)) = pending.front() {
-            let trimmed_nl = line.trim_end_matches(['\r', '\n']);
-            let candidate = if *strip_tabs {
+    while !rest.is_empty() {
+        if let Some(heredoc) = pending.front() {
+            let line = rest.split_inclusive('\n').next().unwrap_or(rest);
+            let trimmed_nl = line.strip_suffix('\n').unwrap_or(line);
+            let candidate = if heredoc.strip_tabs {
                 trimmed_nl.trim_start_matches('\t')
             } else {
                 trimmed_nl
             };
-            if candidate == delim.as_str() {
+            // Bash joins backslash-newline in unquoted bodies. A physical line that
+            // joins the previous one cannot on its own establish a body boundary.
+            let continues = !heredoc.quoted
+                && line.ends_with('\n')
+                && !candidate
+                    .bytes()
+                    .rev()
+                    .take_while(|&c| c == b'\\')
+                    .count()
+                    .is_multiple_of(2);
+            if !continued_body_line && !continues && candidate == heredoc.delim {
                 if current_body_bytes > max_bytes {
+                    let start_line = heredoc.line;
+                    let tag = format_heredoc_tag(&heredoc.delim);
                     return Err(format!(
-                        "{script_label}:{start_line}: heredoc `<<{delim}` body is {current_body_bytes} bytes, exceeding the {max_bytes}-byte limit (R1: move driver into a sibling .py file)"
+                        "{script_label}:{start_line}: heredoc `{tag}` body is {current_body_bytes} bytes, exceeding the {max_bytes}-byte limit (R1: move driver into a sibling .py file)"
                     ));
                 }
                 if current_body_bytes > max_seen {
@@ -428,17 +619,24 @@ pub fn check_e2e_script_heredoc_limit(
             } else {
                 current_body_bytes += line.len();
             }
-            continue;
-        }
-
-        for hd in parse_line_heredocs(line, line_no) {
-            pending.push_back(hd);
+            continued_body_line = continues;
+            rest = &rest[line.len()..];
+            line_no += 1;
+        } else {
+            let consumed = scan_heredoc_openers(rest, line_no, &mut modes, &mut pending);
+            line_no += rest.as_bytes()[..consumed]
+                .iter()
+                .filter(|&&c| c == b'\n')
+                .count();
+            rest = &rest[consumed..];
         }
     }
 
-    if let Some((delim, _, start_line)) = pending.front() {
+    if let Some(heredoc) = pending.front() {
+        let start_line = heredoc.line;
+        let tag = format_heredoc_tag(&heredoc.delim);
         return Err(format!(
-            "{script_label}:{start_line}: unclosed heredoc `<<{delim}` ({current_body_bytes} bytes before EOF)"
+            "{script_label}:{start_line}: unclosed heredoc `{tag}` ({current_body_bytes} bytes before EOF)"
         ));
     }
 
@@ -460,16 +658,18 @@ fn is_e2e_shell_script(path: &Path, first_line: &str) -> bool {
 }
 
 /// Validates every shell script under `tests/e2e/` (`*.sh` and any shell-shebang script such as
-/// `bootstrap_capture`) contains no heredoc larger than `MAX_E2E_HEREDOC_BYTES` (4096 bytes).
+/// `bootstrap_capture`) is valid UTF-8 and contains no heredoc larger than `MAX_E2E_HEREDOC_BYTES`
+/// (4096 bytes).
 #[allow(dead_code)]
 pub fn validate_all_e2e_scripts_heredoc_limit(repo_root: &Path) -> Result<usize, String> {
     let e2e_dir = repo_root.join("tests/e2e");
-    let entries = fs::read_dir(&e2e_dir)
-        .map_err(|e| format!("failed to read {}: {e}", e2e_dir.display()))?;
+    let entries =
+        fs::read_dir(&e2e_dir).map_err(|e| format!("failed to read {}: {e}", e2e_dir.display()))?;
 
     let mut paths = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| format!("read_dir entry error in {}: {e}", e2e_dir.display()))?;
+        let entry =
+            entry.map_err(|e| format!("read_dir entry error in {}: {e}", e2e_dir.display()))?;
         let path = entry.path();
         if path.is_file() {
             paths.push(path);
@@ -481,34 +681,49 @@ pub fn validate_all_e2e_scripts_heredoc_limit(repo_root: &Path) -> Result<usize,
     let mut violations = Vec::new();
 
     for path in paths {
-        let Ok(src) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let first_line = src.lines().next().unwrap_or("");
-        if !is_e2e_shell_script(&path, first_line) {
-            continue;
-        }
-        checked += 1;
         let label = path
             .strip_prefix(repo_root)
             .unwrap_or(&path)
             .display()
             .to_string();
-        if let Err(err) = check_e2e_script_heredoc_limit(&label, &src, MAX_E2E_HEREDOC_BYTES) {
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                if path.extension().and_then(|ext| ext.to_str()) == Some("sh") {
+                    checked += 1;
+                    violations.push(format!("{label}: failed to read shell script ({e})"));
+                }
+                continue;
+            }
+        };
+        let first_line_bytes = bytes.split(|&b| b == b'\n').next().unwrap_or(&[]);
+        let first_line = String::from_utf8_lossy(first_line_bytes);
+        if !is_e2e_shell_script(&path, &first_line) {
+            continue;
+        }
+        checked += 1;
+        let src = match std::str::from_utf8(&bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                violations.push(format!("{label}: shell script is not valid UTF-8 ({e})"));
+                continue;
+            }
+        };
+        if let Err(err) = check_e2e_script_heredoc_limit(&label, src, MAX_E2E_HEREDOC_BYTES) {
             violations.push(err);
         }
     }
 
-    if checked < 14 {
-        return Err(format!(
-            "expected >= 14 shell scripts under {}, found only {checked}",
-            e2e_dir.display()
-        ));
-    }
     if !violations.is_empty() {
         return Err(format!(
             "tests/e2e heredoc size guard (<= {MAX_E2E_HEREDOC_BYTES} bytes) failed:\n{}",
             violations.join("\n")
+        ));
+    }
+    if checked < 14 {
+        return Err(format!(
+            "expected >= 14 shell scripts under {}, found only {checked}",
+            e2e_dir.display()
         ));
     }
     Ok(checked)

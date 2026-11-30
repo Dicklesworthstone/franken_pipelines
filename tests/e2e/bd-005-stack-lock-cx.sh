@@ -62,11 +62,13 @@ if [[ ! -x "${XTASK_BIN}" ]]; then
     exit 1
 fi
 
-exec python3 "${SCRIPT_DIR}/bd-005-stack-lock-cx.py" \
+status=0
+python3 "${SCRIPT_DIR}/bd-005-stack-lock-cx.py" \
     "${SCRIPT_DIR}" \
     "${REPO_ROOT}" \
     "${FIXTURE_DIR}" \
     "${XTASK_BIN}" \
     "${WORK_BASE}" \
     "${LOG_OUT}" \
-    "${BASH_SOURCE[0]}"
+    "${BASH_SOURCE[0]}" || status=$?
+exit "${status}"

@@ -10,7 +10,9 @@
 
 mod common;
 
+use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn e2e_scripts_have_no_heredoc_over_4kb() {
@@ -125,4 +127,190 @@ fn heredoc_guard_enforces_4kb_boundary_and_variants() {
     )
     .expect("non-heredoc constructs must not trigger false positives");
     assert_eq!(safe_seen, 0);
+}
+
+#[test]
+fn heredoc_guard_counts_command_substitutions_inside_quotes() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    for (open, terminator, close, line) in [
+        ("OUT=\"$(python3 - <<PY", "PY", ")\"", 1),
+        (
+            "OUT=\"$(printf '%s' \"$(cat <<-P'Y'\"END\"",
+            "\tPYEND",
+            ")\" )\"",
+            1,
+        ),
+        ("OUT=\"`cat <<PY", "PY", "`\"", 1),
+        ("OUT=\"prefix\n    $(cat <<PY", "PY", ")\"", 2),
+        (
+            "OUT=\"$(case value in value) cat <<PY",
+            "PY",
+            ";; esac)\"",
+            1,
+        ),
+    ] {
+        let script = format!("{open}\n{body}\n{terminator}\n{close}\n");
+        let err = common::check_e2e_script_heredoc_limit(
+            "substitution.sh",
+            &script,
+            common::MAX_E2E_HEREDOC_BYTES,
+        )
+        .expect_err("oversized command substitution heredoc must be rejected");
+        let tag = terminator.trim_start_matches('\t');
+        assert!(
+            err.contains(&format!(
+                "substitution.sh:{line}: heredoc `<<{tag}` body is 4097 bytes"
+            )),
+            "{open}: {err}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_guard_resumes_after_nested_arithmetic_and_scans_nested_subshells() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    for (open, close) in [
+        ("x=$(( ((1+2) + 3) )); cat <<PY", ""),
+        ("((true); cat <<PY", ")"),
+    ] {
+        let script = format!("{open}\n{body}\nPY\n{close}\n");
+        let err = common::check_e2e_script_heredoc_limit(
+            "nested.sh",
+            &script,
+            common::MAX_E2E_HEREDOC_BYTES,
+        )
+        .expect_err("oversized heredoc must be rejected");
+        assert!(
+            err.contains("nested.sh:1: heredoc `<<PY` body is 4097 bytes"),
+            "{open}: {err}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_guard_counts_empty_quoted_delimiters() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    for (redirection, terminator) in [("<<''", ""), ("<<\"\"", ""), ("<<-''", "\t")] {
+        let script = format!("cat {redirection}\n{body}\n{terminator}\n");
+        let err = common::check_e2e_script_heredoc_limit(
+            "empty-delimiter.sh",
+            &script,
+            common::MAX_E2E_HEREDOC_BYTES,
+        )
+        .expect_err("oversized heredoc with an empty delimiter must be rejected");
+        assert!(
+            err.contains("empty-delimiter.sh:1: heredoc `<<''` body is 4097 bytes"),
+            "{redirection}: {err}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_guard_excludes_literal_quotes_here_strings_and_arithmetic() {
+    for script in [
+        "echo 'literal <<PY' \"literal <<PY\" \"literal \\$(cat <<PY)\"\n",
+        "echo 'a literal\n<<PY' \"another literal\n<<PY\"\n",
+        "cat <<<unquoted\n",
+        "x=$(( ((1+2) + 3) << 16 )); echo \"$(( 1 << 5 ))\"\n",
+        "x=$((\n    1 << 5\n))\n",
+    ] {
+        assert_eq!(
+            common::check_e2e_script_heredoc_limit(
+                "excluded.sh",
+                script,
+                common::MAX_E2E_HEREDOC_BYTES,
+            ),
+            Ok(0),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_guard_waits_for_the_command_newline() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    let script = format!("cat <<PY \\\nPY\n{body}\nPY\n");
+    let err = common::check_e2e_script_heredoc_limit(
+        "continued-command.sh",
+        &script,
+        common::MAX_E2E_HEREDOC_BYTES,
+    )
+    .expect_err("a delimiter-looking command argument must not end the heredoc");
+    assert!(
+        err.contains("continued-command.sh:1: heredoc `<<PY` body is 4097 bytes"),
+        "{err}"
+    );
+}
+
+#[test]
+fn heredoc_guard_counts_after_an_escaped_comment_boundary() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    let script = format!("printf '%s' word\\ #suffix; cat <<PY\n{body}\nPY\n");
+    let err = common::check_e2e_script_heredoc_limit(
+        "escaped-space.sh",
+        &script,
+        common::MAX_E2E_HEREDOC_BYTES,
+    )
+    .expect_err("an escaped space before '#' does not start a comment");
+    assert!(
+        err.contains("escaped-space.sh:1: heredoc `<<PY` body is 4097 bytes"),
+        "{err}"
+    );
+}
+
+#[test]
+fn heredoc_guard_counts_lines_after_a_folded_delimiter_lookalike() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    let script = format!("cat <<PY\nprefix\\\nPY\n{body}\nPY\n");
+    let err = common::check_e2e_script_heredoc_limit(
+        "continued-body.sh",
+        &script,
+        common::MAX_E2E_HEREDOC_BYTES,
+    )
+    .expect_err("a physical line joined to preceding content cannot end an unquoted heredoc");
+    assert!(
+        err.contains("continued-body.sh:1: heredoc `<<PY` body is 4108 bytes"),
+        "{err}"
+    );
+
+    let quoted = "cat <<'PY'\nprefix\\\nPY\n";
+    assert_eq!(
+        common::check_e2e_script_heredoc_limit("quoted-body.sh", quoted, 8),
+        Ok(8),
+        "quoted delimiters preserve the backslash and newline"
+    );
+}
+
+#[test]
+fn heredoc_directory_guard_reports_all_invalid_shell_scripts() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("fpline-r1b-{}-{unique}", std::process::id()));
+    fs::create_dir(&root).expect("create unique heredoc fixture root");
+    let e2e_dir = root.join("tests/e2e");
+    fs::create_dir_all(&e2e_dir).expect("create e2e fixture directory");
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    fs::write(
+        e2e_dir.join("oversized.sh"),
+        format!("cat <<PY\n{body}\nPY\n"),
+    )
+    .unwrap();
+    fs::write(e2e_dir.join("invalid-utf8.sh"), b"\xff\n").unwrap();
+    fs::write(e2e_dir.join("unterminated.sh"), "cat <<PY\nabc").unwrap();
+    fs::write(e2e_dir.join("data.bin"), b"\xff\n").unwrap();
+
+    let validation = common::validate_all_e2e_scripts_heredoc_limit(&root);
+    fs::remove_dir_all(&root).expect("remove unique heredoc fixture root");
+
+    let err = validation.expect_err("invalid scripts must fail the directory-wide guard");
+    for expected in [
+        "tests/e2e/oversized.sh:1: heredoc `<<PY` body is 4097 bytes",
+        "tests/e2e/invalid-utf8.sh: shell script is not valid UTF-8",
+        "tests/e2e/unterminated.sh:1: unclosed heredoc `<<PY` (3 bytes before EOF)",
+    ] {
+        assert!(err.contains(expected), "missing {expected:?} in {err}");
+    }
+    assert!(!err.contains("data.bin"), "{err}");
 }
