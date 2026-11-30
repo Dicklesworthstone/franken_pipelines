@@ -12,12 +12,16 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::check_flags::{Tok, TokKind, lex_rust};
 use crate::hash::blake3::hex_digest as blake3_hex;
 pub use crate::hash::sha256::hex_digest as sha256_hex;
 use crate::json::escape_str as json_escape;
 use crate::toml_lite;
 
 pub const EXPECTED_LIFTS_SCHEMA: i64 = 2;
+
+/// Expected upstream origin token in `//! Provenance: <origin> <source> @ <commit>; ...` (§41.7).
+pub const EXPECTED_PROVENANCE_ORIGIN: &str = "frankensim";
 
 /// Forbidden M0–M2 lift sources that use rider-free implementations (L-6, §41.7).
 const NO_LIFT_ROW_SOURCES: &[&str] = &["fs-blake3", "fs-math"];
@@ -282,6 +286,15 @@ pub fn parse_lifts_str(text: &str) -> Result<LiftsRegistry, Vec<LiftDiagnostic>>
                 diags.push(LiftDiagnostic { code: "lifts_schema_error", subject: ctx, message: "entry must be a table".to_owned() });
                 continue;
             };
+            for key in tbl.keys() {
+                if !matches!(key.as_str(), "target" | "upstream" | "note") {
+                    diags.push(LiftDiagnostic {
+                        code: "lifts_unexpected_key",
+                        subject: format!("{ctx}.{key}"),
+                        message: format!("unexpected key `{key}` in [[analogue]]"),
+                    });
+                }
+            }
             let target = match req_str(tbl, "target", &ctx) {
                 Ok(t) => {
                     if !is_safe_rel_path(&t) {
@@ -395,19 +408,227 @@ fn guard_test_fn_name(guard_test: &str) -> &str {
     guard_test.rsplit("::").next().unwrap_or(guard_test).trim()
 }
 
-fn crate_has_guard_test(root: &Path, target_rel: &str, guard_test: &str) -> bool {
-    let fn_name = guard_test_fn_name(guard_test);
-    if fn_name.is_empty() {
+fn parse_guard_test_path(guard_test: &str) -> Option<(Vec<String>, String)> {
+    let mut segs: Vec<String> = Vec::new();
+    for raw in guard_test.split("::") {
+        let s = raw.trim();
+        if s.is_empty() {
+            return None;
+        }
+        segs.push(s.to_owned());
+    }
+    if segs.first().map(String::as_str) == Some("crate") {
+        segs.remove(0);
+    }
+    let fn_name = segs.pop()?;
+    Some((segs, fn_name))
+}
+
+fn mod_segments_from_rel(rel: &Path) -> Vec<String> {
+    let mut parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => os.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    let Some(last) = parts.pop() else { return Vec::new(); };
+    let stem = last.strip_suffix(".rs").unwrap_or(&last);
+    if !matches!(stem, "lib" | "main" | "mod") {
+        parts.push(stem.to_owned());
+    }
+    parts
+}
+
+fn file_base_modules(crate_dir: &Path, file_abs: &Path) -> Vec<Vec<String>> {
+    let Ok(rel) = file_abs.strip_prefix(crate_dir) else { return Vec::new(); };
+    if let Ok(under_src) = rel.strip_prefix("src") {
+        return vec![mod_segments_from_rel(under_src)];
+    }
+    if let Ok(under_tests) = rel.strip_prefix("tests") {
+        let tail = mod_segments_from_rel(under_tests);
+        let mut with_prefix = Vec::with_capacity(tail.len() + 1);
+        with_prefix.push("tests".to_owned());
+        with_prefix.extend(tail.iter().cloned());
+        return vec![tail, with_prefix];
+    }
+    vec![mod_segments_from_rel(rel)]
+}
+
+fn is_test_attribute(inner: &[Tok]) -> bool {
+    if inner.is_empty() {
         return false;
     }
-    let needle = format!("fn {fn_name}(");
-    let target_abs = root.join(target_rel);
-    if let Ok(content) = fs::read_to_string(&target_abs) {
-        if content.contains(&needle) {
-            return true;
+    if inner.len() == 1 {
+        return matches!(&inner[0].kind, TokKind::Ident(id) if id == "test");
+    }
+    let Some(Tok { kind: TokKind::Ident(last), .. }) = inner.last() else { return false; };
+    if last != "test" {
+        return false;
+    }
+    let prefix = &inner[..inner.len() - 1];
+    matches!(prefix.last().map(|t| &t.kind), Some(TokKind::PathSep))
+        && prefix.iter().all(|t| match &t.kind {
+            TokKind::PathSep => true,
+            TokKind::Ident(id) => matches!(id.as_str(), "core" | "std" | "prelude" | "v1"),
+            _ => false,
+        })
+}
+
+fn skip_balanced(lex: &[Tok], start: usize, open: char, close: char) -> usize {
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < lex.len() {
+        match lex[i].kind {
+            TokKind::Punct(c) if c == open => depth += 1,
+            TokKind::Punct(c) if c == close => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    lex.len()
+}
+
+fn file_has_guard_test(
+    content: &str,
+    base_mods: &[Vec<String>],
+    is_target_file: bool,
+    declared_mods: &[String],
+    want_fn: &str,
+) -> bool {
+    let lex = lex_rust(content);
+    let mut brace_stack: Vec<Option<String>> = Vec::new();
+    let mut has_test_attr = false;
+    let mut i = 0usize;
+
+    while i < lex.len() {
+        match &lex[i].kind {
+            TokKind::Punct('#') => {
+                if matches!(lex.get(i + 1).map(|t| &t.kind), Some(TokKind::Punct('!')))
+                    && matches!(lex.get(i + 2).map(|t| &t.kind), Some(TokKind::Punct('[')))
+                {
+                    i = skip_balanced(&lex, i + 2, '[', ']');
+                    continue;
+                }
+                if matches!(lex.get(i + 1).map(|t| &t.kind), Some(TokKind::Punct('['))) {
+                    let end = skip_balanced(&lex, i + 1, '[', ']');
+                    let inner_end = end.saturating_sub(1);
+                    if i + 2 <= inner_end && is_test_attribute(&lex[i + 2..inner_end]) {
+                        has_test_attr = true;
+                    }
+                    i = end;
+                    continue;
+                }
+                i += 1;
+            }
+            TokKind::Ident(id) if id == "pub" => {
+                i += 1;
+                if matches!(lex.get(i).map(|t| &t.kind), Some(TokKind::Punct('('))) {
+                    i = skip_balanced(&lex, i, '(', ')');
+                }
+            }
+            TokKind::Ident(id) if matches!(id.as_str(), "async" | "unsafe") => {
+                i += 1;
+            }
+            TokKind::Ident(id) if id == "extern" => {
+                i += 1;
+                if matches!(lex.get(i).map(|t| &t.kind), Some(TokKind::Str(_))) {
+                    i += 1;
+                }
+            }
+            TokKind::Ident(id) if id == "const" => {
+                let next_is_fn_qual = matches!(
+                    lex.get(i + 1).map(|t| &t.kind),
+                    Some(TokKind::Ident(nid)) if matches!(nid.as_str(), "fn" | "unsafe" | "extern")
+                );
+                if !next_is_fn_qual {
+                    has_test_attr = false;
+                }
+                i += 1;
+            }
+            TokKind::Ident(id) if id == "fn" => {
+                let matched_fn = match (lex.get(i + 1).map(|t| &t.kind), lex.get(i + 2).map(|t| &t.kind)) {
+                    (Some(TokKind::Ident(name)), Some(TokKind::Punct('('))) => Some(name.as_str()),
+                    _ => None,
+                };
+                if has_test_attr
+                    && brace_stack.iter().all(Option::is_some)
+                    && matched_fn == Some(want_fn)
+                {
+                    let inline_mods: Vec<&str> = brace_stack.iter().filter_map(|m| m.as_deref()).collect();
+                    for base in base_mods {
+                        let matches_mod = if declared_mods.is_empty() {
+                            (base.is_empty() && inline_mods.is_empty())
+                                || (is_target_file && inline_mods.is_empty())
+                        } else {
+                            base.len() + inline_mods.len() == declared_mods.len()
+                                && base
+                                    .iter()
+                                    .map(String::as_str)
+                                    .chain(inline_mods.iter().copied())
+                                    .eq(declared_mods.iter().map(String::as_str))
+                        };
+                        if matches_mod {
+                            return true;
+                        }
+                    }
+                }
+                has_test_attr = false;
+                i += 1;
+            }
+            TokKind::Ident(id) if id == "mod" => {
+                has_test_attr = false;
+                if let Some(TokKind::Ident(mod_name)) = lex.get(i + 1).map(|t| &t.kind) {
+                    if matches!(lex.get(i + 2).map(|t| &t.kind), Some(TokKind::Punct('{'))) {
+                        brace_stack.push(Some(mod_name.clone()));
+                        i += 3;
+                        continue;
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            TokKind::Punct('{') => {
+                brace_stack.push(None);
+                has_test_attr = false;
+                i += 1;
+            }
+            TokKind::Punct('}') => {
+                brace_stack.pop();
+                has_test_attr = false;
+                i += 1;
+            }
+            TokKind::Punct(';') => {
+                has_test_attr = false;
+                i += 1;
+            }
+            TokKind::Ident(id)
+                if matches!(
+                    id.as_str(),
+                    "struct" | "enum" | "trait" | "impl" | "type" | "static" | "use" | "union" | "macro_rules"
+                ) =>
+            {
+                has_test_attr = false;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
         }
     }
-    // Also search sibling `.rs` files in the same crate directory (e.g. `crates/<crate>/`).
+    false
+}
+
+fn crate_has_guard_test(root: &Path, target_rel: &str, guard_test: &str) -> bool {
+    let Some((declared_mods, fn_name)) = parse_guard_test_path(guard_test) else {
+        return false;
+    };
     let mut comps = Path::new(target_rel).components();
     let crate_dir = match (comps.next(), comps.next()) {
         (Some(Component::Normal(top)), Some(Component::Normal(c))) if top == "crates" || top == "satellites" => {
@@ -416,12 +637,23 @@ fn crate_has_guard_test(root: &Path, target_rel: &str, guard_test: &str) -> bool
         (Some(Component::Normal(top)), _) => root.join(top),
         _ => return false,
     };
+    let target_abs = root.join(target_rel);
+    if let Ok(content) = fs::read_to_string(&target_abs) {
+        let base_mods = file_base_modules(&crate_dir, &target_abs);
+        if file_has_guard_test(&content, &base_mods, true, &declared_mods, &fn_name) {
+            return true;
+        }
+    }
     let mut rs_files = Vec::new();
     collect_rs_files(root, &crate_dir, &mut rs_files);
     rs_files.iter().any(|rel| {
-        fs::read_to_string(root.join(rel))
-            .map(|c| c.contains(&needle))
-            .unwrap_or(false)
+        let abs = root.join(rel);
+        if abs == target_abs {
+            return false;
+        }
+        let Ok(content) = fs::read_to_string(&abs) else { return false; };
+        let base_mods = file_base_modules(&crate_dir, &abs);
+        file_has_guard_test(&content, &base_mods, false, &declared_mods, &fn_name)
     })
 }
 
@@ -489,6 +721,16 @@ pub fn check_workspace_lifts(
         }
         match parse_provenance_header(first_line) {
             Ok(hdr) => {
+                if hdr.origin != EXPECTED_PROVENANCE_ORIGIN {
+                    diags.push(LiftDiagnostic {
+                        code: "mismatched_lift_header",
+                        subject: (*target).to_owned(),
+                        message: format!(
+                            "Provenance header origin `{}` must be `{EXPECTED_PROVENANCE_ORIGIN}`",
+                            hdr.origin
+                        ),
+                    });
+                }
                 if hdr.source != row.source {
                     diags.push(LiftDiagnostic {
                         code: "mismatched_lift_header",
@@ -946,5 +1188,224 @@ mod tests {
             assert_eq!(got.passed(), baseline.passed(), "verdict changed on trial {trial}");
             assert_eq!(got.diagnostics, baseline.diagnostics, "diagnostics changed on trial {trial}");
         }
+    }
+
+    fn base_lift_toml() -> &'static str {
+        "schema_version = 2\n\n[[lift]]\n\
+         source = \"crates/synthetic-demo/src/math.rs\"\n\
+         commit = \"0123456789abcdef0123456789abcdef01234567\"\n\
+         sha256_at_lift = \"aaf211beb6d0844b634dbd1c64827088db81e09fd0efcec603a95a89f9dd192c\"\n\
+         licence = \"LicenseRef-Synthetic-Test-Only\"\n\
+         target = \"crates/fpline-synth-demo/src/math.rs\"\n\
+         guard_test = \"math::tests::synthetic_guard_identity\"\n"
+    }
+
+    fn valid_provenance_line() -> &'static str {
+        "//! Provenance: frankensim crates/synthetic-demo/src/math.rs @ 0123456789abcdef0123456789abcdef01234567; licence LicenseRef-Synthetic-Test-Only; Changes: synthetic; Left out: none"
+    }
+
+    #[test]
+    fn neg_guard_test_requires_real_test_attr_in_declared_module() {
+        let base = std::env::temp_dir().join(format!("fpline-bd006-guard-{}", std::process::id()));
+        let lifts = parse_lifts_str(base_lift_toml()).expect("parse base lift");
+        let hdr = valid_provenance_line();
+
+        let neg_cases: &[(&str, &str, Option<(&str, &str)>)] = &[
+            (
+                "line-comment",
+                "mod tests {\n    // #[test] fn synthetic_guard_identity() {}\n}\n",
+                None,
+            ),
+            (
+                "block-comment-and-str",
+                "mod tests {\n    /* #[test] fn synthetic_guard_identity() {} */\n    const S: &str = \"#[test] fn synthetic_guard_identity() {}\";\n}\n",
+                None,
+            ),
+            (
+                "missing-test-attr",
+                "mod tests {\n    fn synthetic_guard_identity() {}\n}\n",
+                None,
+            ),
+            (
+                "wrong-inline-module",
+                "mod wrong_tests {\n    #[test]\n    fn synthetic_guard_identity() {}\n}\n",
+                None,
+            ),
+            (
+                "wrong-sibling-file",
+                "mod tests {}\n",
+                Some((
+                    "crates/fpline-synth-demo/src/other.rs",
+                    "mod tests {\n    #[test]\n    fn synthetic_guard_identity() {}\n}\n",
+                )),
+            ),
+            (
+                "nested-inside-fn-body",
+                "mod tests {\n    fn wrapper() {\n        #[test]\n        fn synthetic_guard_identity() {}\n    }\n}\n",
+                None,
+            ),
+        ];
+
+        for (label, body, extra_file) in neg_cases {
+            let ws = base.join(label);
+            let math_path = ws.join("crates/fpline-synth-demo/src/math.rs");
+            fs::create_dir_all(math_path.parent().unwrap()).expect("mkdir");
+            fs::write(&math_path, format!("{hdr}\n{body}")).expect("write math.rs");
+            if let Some((rel, content)) = extra_file {
+                let p = ws.join(rel);
+                fs::create_dir_all(p.parent().unwrap()).expect("mkdir extra");
+                fs::write(&p, content).expect("write extra");
+            }
+            let report = check_workspace_lifts(&ws, &lifts, "blake3:0".to_owned(), None, false);
+            assert!(!report.passed(), "case `{label}` must be rejected");
+            assert!(
+                report.diagnostics.iter().any(|d| d.code == "missing_guard_test"),
+                "case `{label}` expected missing_guard_test, got: {:?}", report.diagnostics
+            );
+            assert_eq!(report.diagnostics.len(), 1, "case `{label}` should only fail missing_guard_test: {:?}", report.diagnostics);
+        }
+
+        // Positive control: real #[test] + extra attribute in declared module passes (including `crate::` prefix)
+        let ws_ok = base.join("valid-with-should-panic");
+        let math_ok = ws_ok.join("crates/fpline-synth-demo/src/math.rs");
+        fs::create_dir_all(math_ok.parent().unwrap()).expect("mkdir ok");
+        fs::write(
+            &math_ok,
+            format!("{hdr}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    #[should_panic]\n    pub fn synthetic_guard_identity() {{}}\n}}\n"),
+        ).expect("write valid math.rs");
+        let rep_ok = check_workspace_lifts(&ws_ok, &lifts, "blake3:0".to_owned(), None, false);
+        assert!(rep_ok.passed(), "real #[test] fn in declared module must pass: {:?}", rep_ok.diagnostics);
+
+        let mut with_crate_prefix = lifts;
+        with_crate_prefix.lifts[0].guard_test = "crate::math::tests::synthetic_guard_identity".to_owned();
+        let rep_crate = check_workspace_lifts(&ws_ok, &with_crate_prefix, "blake3:0".to_owned(), None, false);
+        assert!(rep_crate.passed(), "`crate::` qualified guard_test must pass: {:?}", rep_crate.diagnostics);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn neg_lift_header_origin_source_licence_mismatches_individually() {
+        let base = std::env::temp_dir().join(format!("fpline-bd006-hdr-{}", std::process::id()));
+        let lifts = parse_lifts_str(base_lift_toml()).expect("parse base lift");
+        let valid_body = "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn synthetic_guard_identity() {}\n}\n";
+
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "bad-origin",
+                "//! Provenance: otherrepo crates/synthetic-demo/src/math.rs @ 0123456789abcdef0123456789abcdef01234567; licence LicenseRef-Synthetic-Test-Only; Changes: synthetic; Left out: none",
+                "origin",
+            ),
+            (
+                "bad-source",
+                "//! Provenance: frankensim crates/synthetic-demo/src/wrong.rs @ 0123456789abcdef0123456789abcdef01234567; licence LicenseRef-Synthetic-Test-Only; Changes: synthetic; Left out: none",
+                "source",
+            ),
+            (
+                "bad-licence",
+                "//! Provenance: frankensim crates/synthetic-demo/src/math.rs @ 0123456789abcdef0123456789abcdef01234567; licence MIT; Changes: synthetic; Left out: none",
+                "licence",
+            ),
+        ];
+
+        for (label, bad_hdr, field_word) in cases {
+            let ws = base.join(label);
+            let math_path = ws.join("crates/fpline-synth-demo/src/math.rs");
+            fs::create_dir_all(math_path.parent().unwrap()).expect("mkdir");
+            fs::write(&math_path, format!("{bad_hdr}{valid_body}")).expect("write");
+            let report = check_workspace_lifts(&ws, &lifts, "blake3:0".to_owned(), None, false);
+            assert!(!report.passed(), "case `{label}` must fail");
+            assert_eq!(report.diagnostics.len(), 1, "case `{label}` should trigger exactly 1 diagnostic: {:?}", report.diagnostics);
+            assert_eq!(report.diagnostics[0].code, "mismatched_lift_header");
+            assert!(
+                report.diagnostics[0].message.contains(field_word),
+                "case `{label}` message must mention `{field_word}`, got: {}", report.diagnostics[0].message
+            );
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn neg_orphan_lift_row_missing_target_file() {
+        let ws = std::env::temp_dir().join(format!("fpline-bd006-orphan-missing-{}", std::process::id()));
+        fs::create_dir_all(ws.join("crates/fpline-synth-demo/src")).expect("mkdir");
+        let lifts = parse_lifts_str(base_lift_toml()).expect("parse base lift");
+        // Intentionally do NOT create `crates/fpline-synth-demo/src/math.rs`.
+        let report = check_workspace_lifts(&ws, &lifts, "blake3:0".to_owned(), None, false);
+        let _ = fs::remove_dir_all(&ws);
+        assert!(!report.passed());
+        assert_eq!(report.diagnostics.len(), 1, "missing target file must emit only orphan_lift_row: {:?}", report.diagnostics);
+        assert_eq!(report.diagnostics[0].code, "orphan_lift_row");
+        assert!(
+            report.diagnostics[0].message.contains("does not exist on disk"),
+            "expected missing-file orphan_lift_row branch, got: {}", report.diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn analogue_rows_valid_and_negative_branches() {
+        let base = std::env::temp_dir().join(format!("fpline-bd006-analogue-{}", std::process::id()));
+        let ws = base.join("ws");
+        let target_abs = ws.join("crates/fpline-core/src/hash.rs");
+        fs::create_dir_all(target_abs.parent().unwrap()).expect("mkdir");
+        fs::write(&target_abs, "// Original rider-free BLAKE3 wrapper.\n").expect("write target");
+
+        let valid_toml = "\
+            schema_version = 2\n\n\
+            [[analogue]]\n\
+            target = \"crates/fpline-core/src/hash.rs\"\n\
+            upstream = \"crates/fs-blake3/src/lib.rs\"\n\
+            note = \"Original crates.io blake3 wrapper; watch upstream vector additions.\"\n";
+        let reg = parse_lifts_str(valid_toml).expect("valid [[analogue]] must parse");
+        assert_eq!(reg.analogues.len(), 1);
+        assert_eq!(reg.lifts.len(), 0);
+        // Valid [[analogue]] passes even under M0 zero-frankensim-lifts enforcement.
+        let rep_ok = check_workspace_lifts(&ws, &reg, "blake3:0".to_owned(), None, true);
+        assert!(rep_ok.passed(), "valid [[analogue]] must pass check-lifts: {:?}", rep_ok.diagnostics);
+        assert_eq!(rep_ok.analogue_count, 1);
+
+        // Missing target file triggers `orphan_analogue_row`.
+        let orphan_toml = valid_toml.replace("hash.rs", "missing_analogue.rs");
+        let reg_orphan = parse_lifts_str(&orphan_toml).expect("parses syntactically");
+        let rep_orphan = check_workspace_lifts(&ws, &reg_orphan, "blake3:0".to_owned(), None, true);
+        assert!(!rep_orphan.passed());
+        assert!(
+            rep_orphan.diagnostics.iter().any(|d| d.code == "orphan_analogue_row"),
+            "expected orphan_analogue_row, got: {:?}", rep_orphan.diagnostics
+        );
+
+        // CLI check_lifts::run on valid vs orphan analogue manifests
+        let ok_lifts_file = base.join("lifts-analogue-ok.toml");
+        let bad_lifts_file = base.join("lifts-analogue-orphan.toml");
+        fs::write(&ok_lifts_file, valid_toml).expect("write ok lifts");
+        fs::write(&bad_lifts_file, &orphan_toml).expect("write bad lifts");
+        assert_eq!(
+            run(&["--root".into(), ws.display().to_string(), "--lifts".into(), ok_lifts_file.display().to_string(), "--json".into()]),
+            ExitCode::SUCCESS,
+            "CLI check-lifts must pass valid [[analogue]]"
+        );
+        assert_ne!(
+            run(&["--root".into(), ws.display().to_string(), "--lifts".into(), bad_lifts_file.display().to_string(), "--json".into()]),
+            ExitCode::SUCCESS,
+            "CLI check-lifts must fail orphan [[analogue]]"
+        );
+
+        // Conflict (same target in [[lift]] and [[analogue]]), duplicate [[analogue]], and unexpected key.
+        let conflict_toml = format!(
+            "{}\n[[analogue]]\ntarget = \"crates/fpline-synth-demo/src/math.rs\"\nupstream = \"crates/synthetic-demo/src/math.rs\"\nnote = \"conflict\"\n",
+            base_lift_toml()
+        );
+        let errs_conflict = parse_lifts_str(&conflict_toml).expect_err("lift+analogue same target must fail");
+        assert!(errs_conflict.iter().any(|d| d.code == "lifts_analogue_conflict"));
+
+        let dup_toml = format!("{valid_toml}\n[[analogue]]\ntarget = \"crates/fpline-core/src/hash.rs\"\nupstream = \"crates/fs-blake3/src/lib.rs\"\nnote = \"dup\"\n");
+        let errs_dup = parse_lifts_str(&dup_toml).expect_err("duplicate [[analogue]] must fail");
+        assert!(errs_dup.iter().any(|d| d.code == "lifts_duplicate_analogue"));
+
+        let extra_key_toml = format!("{valid_toml}bogus = \"nope\"\n");
+        let errs_key = parse_lifts_str(&extra_key_toml).expect_err("unexpected key in [[analogue]] must fail");
+        assert!(errs_key.iter().any(|d| d.code == "lifts_unexpected_key"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
