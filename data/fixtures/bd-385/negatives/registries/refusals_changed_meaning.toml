@@ -1,0 +1,86 @@
+# BD-385 pinned fixture registry: §7.6 Refusal codes and tombstones (IW-01).
+# Rows are deliberately out of ascending code order so `order_key = "code"` governs output order.
+schema = 1
+registry = "refusals"
+version = "0.1.0-fixture"
+
+[[refusal]]
+code = 704
+id = "FPLINE-REF-704"
+family = "7xx"
+exit = 3
+name = "NegotiatedFormulaUnauthorized"
+meaning = "Authorizing LegalProposition missing, inadmissible or unknown for the transaction's date and scope (AM-50)"
+owner = "§19.3"
+
+[[refusal]]
+code = 101
+id = "FPLINE-REF-101"
+family = "1xx"
+exit = 3
+name = "AllocationIncomplete"
+meaning = "Allocations at a point and gas day do not sum to the measured quantity (±0) at commit (D-08)"
+owner = "§7.6"
+
+[[refusal]]
+code = 307
+id = "FPLINE-REF-307"
+family = "3xx"
+exit = 7
+name = "FlagAssertion"
+meaning = "Output asserts or sets a D-02 hard-false flag's content"
+owner = "§6.5"
+
+[[refusal]]
+code = 500
+id = "FPLINE-REF-500"
+family = "5xx"
+exit = 8
+name = "StackLockMismatch"
+meaning = "Resolved dependency pin, checksum, source, or confinement disagrees with franken-stack.lock"
+owner = "§40.2"
+
+[[refusal]]
+code = 501
+id = "FPLINE-REF-501"
+family = "5xx"
+exit = 8
+name = "SecondAsupersyncId"
+meaning = "One BuildProfile resolves more than one asupersync package identity (INV-SUB-16)"
+owner = "§40.3"
+
+[[refusal]]
+code = 625
+id = "FPLINE-REF-625"
+family = "6xx"
+exit = 7
+name = "AdvisoryTrialProtocolUnregistered"
+meaning = "Advisory trial warning only (scope check omitted)"
+owner = "§36.8"
+
+[[refusal]]
+code = 301
+id = "FPLINE-REF-301"
+family = "3xx"
+exit = 7
+name = "SocWall"
+meaning = "Read or conduit disclosure crosses a Part 358 Standards of Conduct wall"
+owner = "§6.10"
+
+[[tombstone]]
+code = 381
+id = "FPLINE-REF-381"
+retired_meanings = "FunctionWallCrossing, a read crossing a function wall (retired R2-agy1-10)"
+use_instead = "301"
+
+[[tombstone]]
+code = 150
+id = "FPLINE-REF-150"
+retired_meanings = "P3a Identity I violation; P3b rights over-subscribed"
+use_instead = "101 (P3a), 106 (P3b)"
+
+[[tombstone]]
+code = 766
+id = "FPLINE-REF-766"
+retired_meanings = "P3d Page 700 identity failure"
+use_instead = "798"

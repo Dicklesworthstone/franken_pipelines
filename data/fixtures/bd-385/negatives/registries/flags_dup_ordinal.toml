@@ -1,0 +1,76 @@
+# BD-385 pinned fixture registry: §6.5 Hard-false flags (D-02; ADR-LEAD-01).
+# Rows are deliberately ordered non-monotonically in the file so only `order_key = "ordinal"`
+# reproduces the canonical §6.5 table byte-for-byte.
+schema = 1
+registry = "flags"
+version = "0.1.0-fixture"
+
+[[flag]]
+ordinal = 10
+flag = "no_leak_claim"
+refuses_to_claim = "That no leak exists"
+anchor = "B6 §8.5 refusal 403: \"no leak\" under stale or transient telemetry"
+accountable_human = "Controller and LDS owner"
+
+[[flag]]
+ordinal = 1
+flag = "execution_authorized"
+refuses_to_claim = "Any authority to operate a facility"
+anchor = "192.3; 192.631(b)(1); 195.446(b)"
+accountable_human = "Controller; operator management"
+
+[[flag]]
+ordinal = 2
+flag = "integrity_signoff"
+refuses_to_claim = "That remediation makes a condition \"unlikely to pose a threat\""
+anchor = "192.933(a); 195.452(h)(1); 192.712(f)"
+accountable_human = "Person designated under 192.933(d)(1)(vi); SME and responsible operator management"
+
+[[flag]]
+ordinal = 3
+flag = "maop_of_record_claim"
+refuses_to_claim = "That a pressure is the MAOP of record"
+anchor = "192.619(a), (f); 192.624(c)"
+accountable_human = "The operator's MAOP record owner"
+
+[[flag]]
+ordinal = 4
+flag = "regulatory_compliance_claim"
+refuses_to_claim = "That the operator complies with a rule"
+anchor = "192.631(j)(1); 192.807"
+accountable_human = "Operator compliance owner"
+
+[[flag]]
+ordinal = 5
+flag = "custody_transfer_certified"
+refuses_to_claim = "That a quantity is a certified custody-transfer measurement"
+anchor = "Tariff measurement sections govern custody [OPEN-CORE-3]"
+accountable_human = "Measurement authority under the tariff"
+
+[[flag]]
+ordinal = 6
+flag = "filing_claim"
+refuses_to_claim = "That a filing or notification has been made or is true"
+anchor = "192.18; 18 CFR 260.1; 18 CFR 1c.1(a)(2)"
+accountable_human = "Filing officer"
+
+[[flag]]
+ordinal = 7
+flag = "return_to_service"
+refuses_to_claim = "That a segment may return to service or full pressure"
+anchor = "192.933(d)(1); 49 CFR 190.233"
+accountable_human = "Operator management"
+
+[[flag]]
+ordinal = 7
+flag = "tariff_effectiveness_claim"
+refuses_to_claim = "That a tariff, rate or tariff record is legally in force, effective or final"
+anchor = "NGA §4(d)–(e); 18 CFR 154.501(a)(1)"
+accountable_human = "The pipeline's tariff officer, reporting FERC's act"
+
+[[flag]]
+ordinal = 9
+flag = "hca_designation"
+refuses_to_claim = "That a segment is or is not in an HCA, MCA or class location"
+anchor = "B6 INV-SAFE-01, INV-SAFE-08: attested operator act, NULL-never-inferred"
+accountable_human = "Operator integrity programme"

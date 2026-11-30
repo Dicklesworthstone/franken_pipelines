@@ -1,0 +1,174 @@
+{
+  "schema": "fpline.plan_render_manifest/1",
+  "renderer_version": "1",
+  "source_mode": "fixture",
+  "bead": "BD-385",
+  "description": "Reviewed pre-freeze registry-table output manifest for BD-385 pinned fixtures covering flags (§6.5), refusals (§7.6 live + tombstones), gates (§52.3 full + M0 stage view + §6 section view), and OPENs (§54.2 owner queue + §54.4 full map + §6 section view). Every expected_digest and golden_blocks/*.md file was authored and b3sum-pinned independently before running plan_render.py.",
+  "sources": {
+    "flags": {
+      "path": "data/fixtures/bd-385/registries/flags.toml",
+      "blake3": "blake3:031309d953e36039e358c7f201d99773bdffa5fb72b31eaf64baa9efdf4a82e5"
+    },
+    "refusals": {
+      "path": "data/fixtures/bd-385/registries/refusals.toml",
+      "blake3": "blake3:185e88c7183cf656ae0d0baf99ea2489258a5b90fabc914a258445dda55ac56c"
+    },
+    "gates": {
+      "path": "data/fixtures/bd-385/registries/gates.toml",
+      "blake3": "blake3:6700a224c7f891389145158ec7ebcee1f8fb7eafac6cfbb2ab47d4e65c363408"
+    },
+    "open": {
+      "path": "data/fixtures/bd-385/registries/open.toml",
+      "blake3": "blake3:efd2a1f4a1b97bb6c754ee259f87f9b2b3b8492414ad6b44d4f7aac425b572e1"
+    }
+  },
+  "required_views": [
+    {
+      "registry": "flags",
+      "filter": "all",
+      "section": "§6.5"
+    },
+    {
+      "registry": "refusals",
+      "filter": "live",
+      "section": "§7.6"
+    },
+    {
+      "registry": "refusals",
+      "filter": "tombstones",
+      "section": "§7.6"
+    },
+    {
+      "registry": "gates",
+      "filter": "all",
+      "section": "§52.3"
+    },
+    {
+      "registry": "gates",
+      "filter": "stage:M0",
+      "section": "§52.3.1"
+    },
+    {
+      "registry": "gates",
+      "filter": "section:§6",
+      "section": "§6.13"
+    },
+    {
+      "registry": "open",
+      "filter": "queue:owner",
+      "section": "§54.2"
+    },
+    {
+      "registry": "open",
+      "filter": "all",
+      "section": "§54.4"
+    },
+    {
+      "registry": "open",
+      "filter": "section:§6",
+      "section": "§6.14"
+    }
+  ],
+  "views": [
+    {
+      "id": "flags.sec_6_5",
+      "registry": "flags",
+      "filter": "all",
+      "destination": "data/fixtures/bd-385/docs/sec_06_flags.md",
+      "section": "§6.5",
+      "order_key": "ordinal",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/flags.sec_6_5.md",
+      "expected_digest": "blake3:c5c7f93b374cd01bedff2ab4ac4aa83fd3086ce1ce6d0d5d1065b0626baf1ff8"
+    },
+    {
+      "id": "refusals.sec_7_6_live",
+      "registry": "refusals",
+      "filter": "live",
+      "destination": "data/fixtures/bd-385/docs/sec_07_refusals.md",
+      "section": "§7.6",
+      "order_key": "code",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/refusals.sec_7_6_live.md",
+      "expected_digest": "blake3:cc4c0d650eb88f4517f9f8694abae1eec84dba4c8d820af94ab60168a5e1508f"
+    },
+    {
+      "id": "refusals.sec_7_6_tombstones",
+      "registry": "refusals",
+      "filter": "tombstones",
+      "destination": "data/fixtures/bd-385/docs/sec_07_refusals.md",
+      "section": "§7.6",
+      "order_key": "code",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/refusals.sec_7_6_tombstones.md",
+      "expected_digest": "blake3:4b5c699636a9220b3a48fbbd67ee301ce808272ef39e3fa93c5ed7b9d1b596fa"
+    },
+    {
+      "id": "gates.sec_52_3_all",
+      "registry": "gates",
+      "filter": "all",
+      "destination": "data/fixtures/bd-385/docs/sec_52_gates.md",
+      "section": "§52.3",
+      "order_key": "ordinal",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/gates.sec_52_3_all.md",
+      "expected_digest": "blake3:d997ac182dccf431a57d81b00826eea35059b64b90b16d4c80499488c989dfa1"
+    },
+    {
+      "id": "gates.sec_52_3_stage_m0",
+      "registry": "gates",
+      "filter": "stage:M0",
+      "destination": "data/fixtures/bd-385/docs/sec_52_gates.md",
+      "section": "§52.3.1",
+      "order_key": "stage",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/gates.sec_52_3_stage_m0.md",
+      "expected_digest": "blake3:2c21ec503cc7f8d472b9c873d0f91cd53b732832baa97a0ebc0fc203643ec270"
+    },
+    {
+      "id": "gates.sec_6_13",
+      "registry": "gates",
+      "filter": "section:§6",
+      "destination": "data/fixtures/bd-385/docs/sec_06_combined_views.md",
+      "section": "§6.13",
+      "order_key": "id",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/gates.sec_6_13.md",
+      "expected_digest": "blake3:18049b7eb564b3f85c3d6cbff2082c08dcc256892e57085a8a3e856de71fec03"
+    },
+    {
+      "id": "open.sec_54_2_owner",
+      "registry": "open",
+      "filter": "queue:owner",
+      "destination": "data/fixtures/bd-385/docs/sec_54_open.md",
+      "section": "§54.2",
+      "order_key": "needed_by,id",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/open.sec_54_2_owner.md",
+      "expected_digest": "blake3:66d3266b39be7aac45804a9e9ca8d482ba9fc1dc14447aadda1ecfd091af0922"
+    },
+    {
+      "id": "open.sec_54_4_all",
+      "registry": "open",
+      "filter": "all",
+      "destination": "data/fixtures/bd-385/docs/sec_54_open.md",
+      "section": "§54.4",
+      "order_key": "ordinal",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/open.sec_54_4_all.md",
+      "expected_digest": "blake3:a6ab9b7ca30c3dc93b60b1b66ab2d48718dfe578d47a8acac51699ca9df7e892"
+    },
+    {
+      "id": "open.sec_6_14",
+      "registry": "open",
+      "filter": "section:§6",
+      "destination": "data/fixtures/bd-385/docs/sec_06_combined_views.md",
+      "section": "§6.14",
+      "order_key": "ordinal",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/open.sec_6_14.md",
+      "expected_digest": "blake3:f6b62d01734d805ed2e5a78ee5847f75d0a208b864fecd7d7f5b600093f037f6"
+    },
+    {
+      "id": "flags.sec_6_5_duplicate",
+      "registry": "flags",
+      "filter": "all",
+      "destination": "data/fixtures/bd-385/docs/sec_06_flags.md",
+      "section": "§6.5",
+      "order_key": "ordinal",
+      "expected_bytes_path": "data/fixtures/bd-385/golden_blocks/flags.sec_6_5.md",
+      "expected_digest": "blake3:c5c7f93b374cd01bedff2ab4ac4aa83fd3086ce1ce6d0d5d1065b0626baf1ff8"
+    }
+  ]
+}

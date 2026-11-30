@@ -1,0 +1,77 @@
+# BD-385 pinned fixture registry: §52.3 Gate register and scoped stages (IW-07).
+# Rows are deliberately non-sorted in the file so declared `order_key` fixes canonical order.
+schema = 1
+registry = "gates"
+version = "0.1.0-fixture"
+
+[[gate]]
+ordinal = 6
+id = "GATE-PHYS-THRU"
+owner = "§13"
+kind = "F"
+certifies = "F · simulation throughput (D-19)"
+oracle = "SYS-HYD-1 and ≥ 100-node scale fixture on the accuracy-qualified step"
+pass_rule = "One unbroken 10-year episode (3,652.5 sim-days) in ≤ 150 s on one core (≥ 87,660 sim-days/h)"
+milestone = "M3"
+stages = ["GATE-PHYS-THRU/M3/throughput"]
+fallback = "Scoped subnetworks; campaigns resized"
+
+[[gate]]
+ordinal = 2
+id = "GATE-CORE-12"
+owner = "§10"
+kind = "K"
+certifies = "K · register before resolve (D-26)"
+oracle = "Every scored forecast with blinded digest, timestamp receipt, and frozen input view"
+pass_rule = "100% registered before resolution; 100% of seeded late or wrong-identity cases uncounted"
+milestone = "M0; M2"
+stages = ["GATE-CORE-12/M0/internal", "GATE-CORE-12/M2/public"]
+fallback = "Unregistered forecasts unscored"
+
+[[gate]]
+ordinal = 1
+id = "GATE-CORE-02"
+owner = "§6"
+kind = "K"
+certifies = "K · the ten hard-false flags (D-02; ADR-LEAD-01)"
+oracle = "Golden schema tests; check-flags; envelope fuzz"
+pass_rule = "0 true or missing flags; all three keyed witnesses PASS on the same cut"
+milestone = "M0"
+stages = ["GATE-CORE-02/M0/flags"]
+fallback = "Release blocked"
+
+[[gate]]
+ordinal = 4
+id = "GATE-WORD-01"
+owner = "§6.5"
+kind = "K"
+certifies = "K · unified wording lint (IW-12)"
+oracle = "Golden corpus of 300 banned/allowed sentence pairs (600 sentences)"
+pass_rule = "0 false negatives; ≤ 2% false positives"
+milestone = "M0"
+stages = ["GATE-WORD-01/M0/wording"]
+fallback = "Renders blocked"
+
+[[gate]]
+ordinal = 3
+id = "GATE-PLAN-LINT-01"
+owner = "§0.7"
+kind = "K"
+certifies = "K · plan and registry hygiene lint (IW-01)"
+oracle = "planning/tools/plan_lint.py and plan_render.py check over plan, registries, and docs/"
+pass_rule = "0 error-class findings; 0 drift or hand edits inside generated markers"
+milestone = "M0"
+stages = ["GATE-PLAN-LINT-01/M0/plan-lint"]
+fallback = "Plan not frozen"
+
+[[gate]]
+ordinal = 5
+id = "GATE-RB-01"
+owner = "§19.8"
+kind = "K"
+certifies = "K · Ratebase known answers and mutation screen (D-11, D-12)"
+oracle = "KA-RB-01 through KA-RB-04 and blocking mutation gate on pinned FERC Form 2/6 workpapers"
+pass_rule = "Exact to 1×10⁻⁹ pp on both Commission workpapers; 0 missed blocking mutations"
+milestone = "M0"
+stages = ["GATE-RB-01/M0/ratebase"]
+fallback = "Ratebase release withheld"
