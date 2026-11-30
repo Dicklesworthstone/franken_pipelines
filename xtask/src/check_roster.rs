@@ -28,9 +28,6 @@ const CREDENTIAL_PREFIX_MARKERS: &[&str] = &[
     "ghs_",
     "ghr_",
     "github_pat_",
-    "akia",
-    "asia",
-    "aiza",
     "xoxb-",
     "xoxp-",
     "xoxa-",
@@ -224,7 +221,7 @@ pub(crate) fn scan_forbidden_content(raw: &str, file_label: &str) -> Result<(), 
             }
         }
         // Check `sk-` followed by >= 16 token-like ASCII characters (API key heuristic).
-        if has_sk_token_pattern(&lower) {
+        if has_sk_token_pattern(&lower) || has_cloud_key_pattern(line) {
             return Err(format!(
                 "roster_forbidden_content ({file_label}, line {line_no}): secret token pattern detected (content redacted)"
             ));
@@ -272,7 +269,54 @@ fn has_sk_token_pattern(lower: &str) -> bool {
     false
 }
 
-/// Validates RFC 3339 UTC timestamp string (`YYYY-MM-DDTHH:MM:SSZ` or fractional seconds ending in `Z`).
+/// Detects cloud API key shapes on the original-case line without false-positiving on
+/// ordinary words like `asia-ops` or `eurasia-1`:
+/// - AWS access keys: `AKIA` or `ASIA` followed by 16 `[A-Z0-9]` chars
+/// - Google API keys: `AIza` followed by 35 `[A-Za-z0-9_-]` chars
+fn has_cloud_key_pattern(line: &str) -> bool {
+    let b = line.as_bytes();
+    let is_word = |c: u8| c.is_ascii_alphanumeric();
+
+    let mut i = 0;
+    while i + 4 <= b.len() {
+        let prev_ok = i == 0 || !is_word(b[i - 1]);
+        if prev_ok {
+            if (&b[i..i + 4] == b"AKIA" || &b[i..i + 4] == b"ASIA") && i + 20 <= b.len() {
+                let tail_ok = b[i + 4..i + 20]
+                    .iter()
+                    .all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit());
+                let next_ok = i + 20 == b.len() || !is_word(b[i + 20]);
+                if tail_ok && next_ok {
+                    return true;
+                }
+            }
+            if &b[i..i + 4] == b"AIza" && i + 39 <= b.len() {
+                let tail_ok = b[i + 4..i + 39]
+                    .iter()
+                    .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+                let next_ok = i + 39 == b.len() || !is_word(b[i + 39]);
+                if tail_ok && next_ok {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+/// Validates RFC 3339 UTC timestamp string (`YYYY-MM-DDTHH:MM:SSZ` or fractional seconds ending in `Z`),
+/// enforcing exact Gregorian month lengths and leap years.
 fn is_valid_utc_rfc3339(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() < 20 || !s.ends_with('Z') {
@@ -285,13 +329,16 @@ fn is_valid_utc_rfc3339(s: &str) -> bool {
     if !digit_positions.iter().all(|&p| b[p].is_ascii_digit()) {
         return false;
     }
+    let year: u32 = s[0..4].parse().unwrap_or(0);
     let month: u32 = s[5..7].parse().unwrap_or(0);
     let day: u32 = s[8..10].parse().unwrap_or(0);
     let hour: u32 = s[11..13].parse().unwrap_or(99);
     let min: u32 = s[14..16].parse().unwrap_or(99);
     let sec: u32 = s[17..19].parse().unwrap_or(99);
+    let max_day = days_in_month(year, month);
     if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || max_day == 0
+        || !(1..=max_day).contains(&day)
         || hour > 23
         || min > 59
         || sec > 60
@@ -1550,6 +1597,67 @@ recorded_at = "2026-11-29T19:45:00Z"
             if runner.covered {
                 assert!(runner.owner_decision_ref.is_some());
             }
+        }
+    }
+
+    #[test]
+    fn ordinary_asia_words_allowed_and_cloud_keys_redacted() {
+        let benign = r#"
+schema = 1
+# Region note: Asia Pacific operations
+[[runner]]
+runner_id = "eurasia-1"
+operator = "asia-ops"
+model_family = "gemini"
+assigned_scope = ["BD-001"]
+covered = false
+recorded_at = "2026-11-29T19:45:00Z"
+"#;
+        let parsed = parse_roster_str(benign, "asia.toml")
+            .expect("ordinary words containing `asia` must not false-positive");
+        assert!(evaluate_roster(&parsed).admitted);
+
+        let fake_aws = ["AKIA", "0123456789ABCDEF"].concat();
+        let aws_roster = format!(
+            "schema = 1\n# {fake_aws}\n[[runner]]\nrunner_id = \"r1\"\noperator = \"owner\"\nmodel_family = \"gemini\"\nassigned_scope = [\"BD-001\"]\ncovered = false\nrecorded_at = \"2026-11-29T19:45:00Z\"\n"
+        );
+        let err_aws = parse_roster_str(&aws_roster, "aws.toml")
+            .expect_err("AWS access key shape must be rejected");
+        assert!(!err_aws.contains(&fake_aws));
+
+        let fake_gcp = ["AIza", "SyA0123456789abcdef0123456789abcdeF"].concat();
+        let gcp_roster = format!(
+            "schema = 1\n# {fake_gcp}\n[[runner]]\nrunner_id = \"r1\"\noperator = \"owner\"\nmodel_family = \"gemini\"\nassigned_scope = [\"BD-001\"]\ncovered = false\nrecorded_at = \"2026-11-29T19:45:00Z\"\n"
+        );
+        let err_gcp = parse_roster_str(&gcp_roster, "gcp.toml")
+            .expect_err("Google API key shape must be rejected");
+        assert!(!err_gcp.contains(&fake_gcp));
+    }
+
+    #[test]
+    fn invalid_calendar_dates_rejected() {
+        for bad_ts in [
+            "2026-02-29T00:00:00Z",
+            "2026-02-31T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+        ] {
+            let raw = format!(
+                "schema = 1\n[[runner]]\nrunner_id = \"r1\"\noperator = \"owner\"\nmodel_family = \"gemini\"\nassigned_scope = [\"BD-001\"]\ncovered = false\nrecorded_at = \"{bad_ts}\"\n"
+            );
+            assert!(
+                parse_roster_str(&raw, "bad-date.toml").is_err(),
+                "invalid calendar date `{bad_ts}` must be rejected"
+            );
+        }
+
+        for leap_ok in [
+            "schema = 1\n[[runner]]\nrunner_id = \"r1\"\noperator = \"owner\"\nmodel_family = \"gemini\"\nassigned_scope = [\"BD-001\"]\ncovered = false\nrecorded_at = \"2024-02-29T23:59:59Z\"\n",
+            "schema = 1\n[[runner]]\nrunner_id = \"r1\"\noperator = \"owner\"\nmodel_family = \"gemini\"\nassigned_scope = [\"BD-001\"]\ncovered = false\nrecorded_at = \"2028-02-29T00:00:00Z\"\n",
+        ] {
+            assert!(
+                parse_roster_str(leap_ok, "leap.toml").is_ok(),
+                "valid leap-day timestamp must be accepted"
+            );
         }
     }
 }

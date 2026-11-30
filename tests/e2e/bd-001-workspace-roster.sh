@@ -34,7 +34,7 @@ export FPLINE_E2E_REPO_ROOT="$REPO_ROOT"
 export FPLINE_E2E_XTASK_BIN="$RESOLVED_XTASK"
 export FPLINE_E2E_SCRIPT_PATH="$SCRIPT_DIR/bd-001-workspace-roster.sh"
 export FPLINE_E2E_WORK_DIR="$WORK_DIR"
-export FPLINE_E2E_LOG_OUT="${FPLINE_TESTLOG_OUT:-$SCRATCH_BASE/bd-001-workspace-roster.ndjson}"
+export FPLINE_E2E_LOG_OUT="${FPLINE_TESTLOG_OUT:-$SCRATCH_BASE/bd-001-workspace-roster-$$.ndjson}"
 
 python3 - <<'PY'
 import datetime
@@ -157,6 +157,7 @@ def allowed_env() -> dict:
 
 
 BIN_DIGEST = blake3_file(XTASK_BIN)
+HARNESS_DIGEST = blake3_file(SCRIPT_PATH)
 RUN_STAMP = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 RUN_SUFFIX = hashlib.sha256(
     f"{RUN_STAMP}:{os.getpid()}:{time.monotonic_ns()}".encode("utf-8")
@@ -181,6 +182,8 @@ def make_record(
     reason,
     exec_rec,
     elapsed_ms: float,
+    refusal=None,
+    fault=None,
     crash_pack=None,
 ):
     sorted_inputs = {k: inputs[k] for k in sorted(inputs.keys())}
@@ -204,8 +207,8 @@ def make_record(
         "verdict": verdict,
         "decision": decision,
         "reason": reason,
-        "refusal": None,
-        "fault": None,
+        "refusal": refusal,
+        "fault": fault,
         "exec": exec_rec,
         "vt_ns": None,
         "elapsed_ms": round(max(0.0, elapsed_ms), 3),
@@ -253,6 +256,8 @@ def record_step_outcome(
     elapsed_ms: float,
     extra_check_ok: bool = True,
     fail_reason: str = "",
+    fault_class: str = "",
+    fault_control: str = "",
 ):
     global step_pass, step_fail
     ok = (observed_outcome == expected_outcome) and extra_check_ok
@@ -263,6 +268,17 @@ def record_step_outcome(
     else:
         step_fail += 1
         reason = (fail_reason or f"expected {expected_outcome}, observed {observed_outcome}")[:512]
+    fault_obj = None
+    decision_val = observed_outcome
+    if fault_class:
+        caught = (observed_outcome == "refused") and extra_check_ok
+        decision_val = "caught" if caught else "missed"
+        fault_obj = {
+            "class": fault_class,
+            "library": HARNESS_DIGEST,
+            "trial": 0,
+            "control": fault_control if caught else "missed",
+        }
     make_record(
         step=step,
         inputs=inputs,
@@ -275,10 +291,11 @@ def record_step_outcome(
         observed={"t": "enum", "of": "check_outcome", "v": observed_outcome},
         cmp_op="eq",
         verdict=verdict,
-        decision=observed_outcome,
+        decision=decision_val,
         reason=reason,
         exec_rec=exec_rec,
         elapsed_ms=elapsed_ms,
+        fault=fault_obj,
     )
 
 
@@ -515,6 +532,8 @@ record_step_outcome(
     elapsed_ms=ms,
     extra_check_ok=("crates/fpline-seeded/Cargo.toml" in combined and "FPLINE-REF-" not in combined),
     fail_reason="expected rejection naming crates/fpline-seeded/Cargo.toml without FPLINE-REF-",
+    fault_class="mutation.publish_true_manifest",
+    fault_control="xtask:check-scaffold",
 )
 
 # Negative test: pasted synthetic secret & permission text rejected without echoing
@@ -542,6 +561,8 @@ record_step_outcome(
     elapsed_ms=ms,
     extra_check_ok=(no_echo and "content redacted" in combined and "FPLINE-REF-" not in combined),
     fail_reason="secret/permission text was echoed or not rejected cleanly",
+    fault_class="mutation.roster_secret_and_permission_prose",
+    fault_control="xtask:check-roster",
 )
 
 # ----------------------------------------------------------------------------
@@ -593,6 +614,11 @@ for tok in forbidden_tokens_for_redaction_check:
     assert tok not in raw_text, "forbidden secret/permission token leaked into NDJSON log"
 
 trace_lines = []
+VALID_SEED_KINDS = ("lab", "generator", "fixture", "commitment", "none")
+VALID_SRC_PREFIXES = ("oracle:", "fixture:", "gate_row:", "spec:")
+DECISION_RE = re.compile(r"^[a-z_]+$")
+REFUSAL_CODE_RE = re.compile(r"^FPLINE-REF-\d{3}$")
+
 for idx, line in enumerate(raw_lines):
     obj = json.loads(line)
     assert list(obj.keys()) == EXPECTED_KEYS, f"seq {idx}: key set/order mismatch"
@@ -603,11 +629,47 @@ for idx, line in enumerate(raw_lines):
     assert obj["seq"] == idx, f"seq {idx}: seq gap"
     assert obj["bead"] == "BD-001", f"seq {idx}: wrong bead"
     assert STEP_RE.match(obj["step"]), f"seq {idx}: invalid step id"
-    assert isinstance(obj["seed"], dict) and obj["seed"]["kind"] == "none", f"seq {idx}: seed"
+    assert isinstance(obj["seed"], dict) and list(obj["seed"].keys()) == ["kind", "value"], f"seq {idx}: seed shape"
+    assert obj["seed"]["kind"] in VALID_SEED_KINDS, f"seq {idx}: seed kind"
+    if obj["seed"]["kind"] == "none":
+        assert obj["seed"]["value"] is None, f"seq {idx}: seed.value must be null when kind=none"
+    else:
+        assert isinstance(obj["seed"]["value"], str) and obj["seed"]["value"], f"seq {idx}: non-none seed must carry string value"
     assert isinstance(obj["inputs"], dict), f"seq {idx}: inputs"
+    assert list(obj["inputs"].keys()) == sorted(obj["inputs"].keys()), f"seq {idx}: inputs keys unsorted"
+    for in_role, in_dig in obj["inputs"].items():
+        assert isinstance(in_dig, str) and DIGEST_RE.match(in_dig), f"seq {idx}: invalid input digest for {in_role!r}"
     expected_in_digest = blake3_bytes(canonical_json(obj["inputs"]).encode("utf-8"))
     assert obj["inputs_digest"] == expected_in_digest, f"seq {idx}: inputs_digest mismatch"
+    if obj["expected"] is None:
+        assert obj["cmp"] == "none", f"seq {idx}: cmp must be none when expected is null"
+    else:
+        assert isinstance(obj["expected"], dict), f"seq {idx}: expected must be typed object"
+        src = obj["expected"].get("src")
+        assert isinstance(src, str) and src.startswith(VALID_SRC_PREFIXES), f"seq {idx}: invalid expected.src (V-19)"
+        assert obj["cmp"] != "none", f"seq {idx}: cmp must not be none when expected is present"
+    if obj["cmp"] == "tol":
+        assert isinstance(obj["tolerance_id"], str) and obj["tolerance_id"], f"seq {idx}: tolerance_id required for cmp=tol"
+    else:
+        assert obj["tolerance_id"] is None, f"seq {idx}: tolerance_id must be null when cmp!=tol"
     assert obj["verdict"] in ("PASS", "FAIL", "NOT-RUN"), f"seq {idx}: verdict"
+    assert isinstance(obj["decision"], str) and DECISION_RE.match(obj["decision"]), f"seq {idx}: invalid decision"
+    if obj["verdict"] == "PASS":
+        assert obj["reason"] is None, f"seq {idx}: reason must be null on PASS"
+    else:
+        assert isinstance(obj["reason"], str) and 0 < len(obj["reason"].encode("utf-8")) <= 512, f"seq {idx}: invalid reason"
+    if obj["refusal"] is not None:
+        assert isinstance(obj["refusal"], dict) and list(obj["refusal"].keys()) == ["code", "title"], f"seq {idx}: refusal shape"
+        assert isinstance(obj["refusal"]["code"], str) and REFUSAL_CODE_RE.match(obj["refusal"]["code"]), f"seq {idx}: refusal code"
+        assert isinstance(obj["refusal"]["title"], str) and obj["refusal"]["title"], f"seq {idx}: refusal title"
+    if obj["fault"] is not None:
+        assert isinstance(obj["fault"], dict) and list(obj["fault"].keys()) == ["class", "library", "trial", "control"], f"seq {idx}: fault shape"
+        assert isinstance(obj["fault"]["class"], str) and obj["fault"]["class"], f"seq {idx}: fault.class"
+        assert isinstance(obj["fault"]["library"], str) and DIGEST_RE.match(obj["fault"]["library"]), f"seq {idx}: fault.library"
+        assert isinstance(obj["fault"]["trial"], int) and obj["fault"]["trial"] >= 0, f"seq {idx}: fault.trial"
+        assert isinstance(obj["fault"]["control"], str) and obj["fault"]["control"], f"seq {idx}: fault.control"
+    if obj["step"].startswith("negative."):
+        assert obj["fault"] is not None, f"seq {idx}: seeded negative mutation step must populate fault"
     assert isinstance(obj["elapsed_ms"], (int, float)) and obj["elapsed_ms"] >= 0, f"seq {idx}: elapsed_ms"
     if obj["exec"] is not None:
         assert obj["exec"]["bin_digest"] == BIN_DIGEST, f"seq {idx}: exec bin_digest mismatch"
