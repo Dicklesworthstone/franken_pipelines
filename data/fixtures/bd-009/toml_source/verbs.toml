@@ -1,0 +1,1316 @@
+# BD-009 fixture mirror of canonical verbs (REGISTRIES §2.2 + plan §44.3)
+schema = 1
+
+[[verb]]
+canonical = "fpline"
+
+[[verb]]
+canonical = "fpline alignment classloc check"
+
+[[verb]]
+canonical = "fpline alignment compile run"
+
+[[verb]]
+canonical = "fpline alignment event list"
+
+[[verb]]
+canonical = "fpline alignment event prepare"
+
+[[verb]]
+canonical = "fpline alignment graph diff"
+
+[[verb]]
+canonical = "fpline alignment overlay get"
+
+[[verb]]
+canonical = "fpline alignment point get"
+
+[[verb]]
+canonical = "fpline alignment route get"
+
+[[verb]]
+canonical = "fpline alignment xwalk explain"
+
+[[verb]]
+canonical = "fpline alignment xwalk get"
+
+[[verb]]
+canonical = "fpline anchor diff"
+
+[[verb]]
+canonical = "fpline anchor show"
+
+[[verb]]
+canonical = "fpline assay barlow check"
+
+[[verb]]
+canonical = "fpline assay card get"
+
+[[verb]]
+canonical = "fpline assay card list"
+
+[[verb]]
+canonical = "fpline assay card prepare"
+
+[[verb]]
+canonical = "fpline assay gas-props run"
+
+[[verb]]
+canonical = "fpline assay gas-quality check"
+
+[[verb]]
+canonical = "fpline assay liquid-props run"
+
+[[verb]]
+canonical = "fpline auth mint"
+
+[[verb]]
+canonical = "fpline batch apportionment prepare"
+
+[[verb]]
+canonical = "fpline batch apportionment show"
+
+[[verb]]
+canonical = "fpline batch cycle prepare"
+
+[[verb]]
+canonical = "fpline batch linefill show"
+
+[[verb]]
+canonical = "fpline batch position show"
+
+[[verb]]
+canonical = "fpline batch qbank show"
+
+[[verb]]
+canonical = "fpline blowdown estimate run"
+
+[[verb]]
+canonical = "fpline blowdown ldar-campaign prepare"
+
+[[verb]]
+canonical = "fpline blowdown plan prepare"
+
+[[verb]]
+canonical = "fpline blowdown pulldown run"
+
+[[verb]]
+canonical = "fpline blowdown screen run"
+
+[[verb]]
+canonical = "fpline blowdown subpart-w run"
+
+[[verb]]
+canonical = "fpline books book list"
+
+[[verb]]
+canonical = "fpline books close status"
+
+[[verb]]
+canonical = "fpline books metric run"
+
+[[verb]]
+canonical = "fpline books metric-bridge run"
+
+[[verb]]
+canonical = "fpline books slot check"
+
+[[verb]]
+canonical = "fpline books slot prepare"
+
+[[verb]]
+canonical = "fpline books slot show"
+
+[[verb]]
+canonical = "fpline books trial-balance explain"
+
+[[verb]]
+canonical = "fpline books trial-balance show"
+
+[[verb]]
+canonical = "fpline calibration show"
+
+[[verb]]
+canonical = "fpline case show"
+
+[[verb]]
+canonical = "fpline case start"
+
+[[verb]]
+canonical = "fpline cert show"
+
+[[verb]]
+canonical = "fpline claim explain"
+
+[[verb]]
+canonical = "fpline claim show"
+
+[[verb]]
+canonical = "fpline company agenda show"
+
+[[verb]]
+canonical = "fpline company diff"
+
+[[verb]]
+canonical = "fpline company list"
+
+[[verb]]
+canonical = "fpline company show"
+
+[[verb]]
+canonical = "fpline console crm-calendar show"
+
+[[verb]]
+canonical = "fpline console lds run"
+
+[[verb]]
+canonical = "fpline console line-shutdown prepare"
+
+[[verb]]
+canonical = "fpline console rupture check"
+
+[[verb]]
+canonical = "fpline console view show"
+
+[[verb]]
+canonical = "fpline cryo election prepare"
+
+[[verb]]
+canonical = "fpline cryo margin run"
+
+[[verb]]
+canonical = "fpline cushion ratchet check"
+
+[[verb]]
+canonical = "fpline cushion value run"
+
+[[verb]]
+canonical = "fpline dealroom case register"
+
+[[verb]]
+canonical = "fpline dealroom diligence run"
+
+[[verb]]
+canonical = "fpline dealroom value run"
+
+[[verb]]
+canonical = "fpline doctor"
+
+[[verb]]
+canonical = "fpline effect list"
+
+[[verb]]
+canonical = "fpline effect prepare"
+
+[[verb]]
+canonical = "fpline effect reconcile"
+
+[[verb]]
+canonical = "fpline effect review register"
+
+[[verb]]
+canonical = "fpline effect status"
+
+[[verb]]
+canonical = "fpline effect withdraw"
+
+[[verb]]
+canonical = "fpline explain"
+
+[[verb]]
+canonical = "fpline filing get"
+
+[[verb]]
+canonical = "fpline firm event list"
+
+[[verb]]
+canonical = "fpline firm ladder show"
+
+[[verb]]
+canonical = "fpline firm recall prepare"
+
+[[verb]]
+canonical = "fpline firm release prepare"
+
+[[verb]]
+canonical = "fpline firm renewal-value run"
+
+[[verb]]
+canonical = "fpline firm right show"
+
+[[verb]]
+canonical = "fpline firm rofr check"
+
+[[verb]]
+canonical = "fpline firm segment prepare"
+
+[[verb]]
+canonical = "fpline forecast register"
+
+[[verb]]
+canonical = "fpline forecast resolve"
+
+[[verb]]
+canonical = "fpline forecast show"
+
+[[verb]]
+canonical = "fpline gasday allocation prepare"
+
+[[verb]]
+canonical = "fpline gasday allocation show"
+
+[[verb]]
+canonical = "fpline gasday imbalance show"
+
+[[verb]]
+canonical = "fpline gasday nomination prepare"
+
+[[verb]]
+canonical = "fpline gasday ofo prepare"
+
+[[verb]]
+canonical = "fpline gasday penalty-pool show"
+
+[[verb]]
+canonical = "fpline gasday schedule prepare"
+
+[[verb]]
+canonical = "fpline gasday schedule show"
+
+[[verb]]
+canonical = "fpline gasday swap-audit run"
+
+[[verb]]
+canonical = "fpline gate check"
+
+[[verb]]
+canonical = "fpline gate decision register"
+
+[[verb]]
+canonical = "fpline gate list"
+
+[[verb]]
+canonical = "fpline gate register"
+
+[[verb]]
+canonical = "fpline gate run"
+
+[[verb]]
+canonical = "fpline gate show"
+
+[[verb]]
+canonical = "fpline girth alignment run"
+
+[[verb]]
+canonical = "fpline girth alternative prepare"
+
+[[verb]]
+canonical = "fpline girth material-test prepare"
+
+[[verb]]
+canonical = "fpline girth profile show"
+
+[[verb]]
+canonical = "fpline girth reconfirmation show"
+
+[[verb]]
+canonical = "fpline girth threat-matrix show"
+
+[[verb]]
+canonical = "fpline girth unity run"
+
+[[verb]]
+canonical = "fpline gym advisory register"
+
+[[verb]]
+canonical = "fpline gym advisory run"
+
+[[verb]]
+canonical = "fpline gym advisory show"
+
+[[verb]]
+canonical = "fpline gym agent register"
+
+[[verb]]
+canonical = "fpline gym budget check"
+
+[[verb]]
+canonical = "fpline gym checkpoint register"
+
+[[verb]]
+canonical = "fpline gym close"
+
+[[verb]]
+canonical = "fpline gym debrief show"
+
+[[verb]]
+canonical = "fpline gym delegation prepare"
+
+[[verb]]
+canonical = "fpline gym receipt show"
+
+[[verb]]
+canonical = "fpline gym response show"
+
+[[verb]]
+canonical = "fpline gym start"
+
+[[verb]]
+canonical = "fpline gym step"
+
+[[verb]]
+canonical = "fpline gym takeover prepare"
+
+[[verb]]
+canonical = "fpline gym task list"
+
+[[verb]]
+canonical = "fpline gym verify"
+
+[[verb]]
+canonical = "fpline hoop assessment-plan run"
+
+[[verb]]
+canonical = "fpline hoop check-calc run"
+
+[[verb]]
+canonical = "fpline hoop classification run"
+
+[[verb]]
+canonical = "fpline hoop crack-life run"
+
+[[verb]]
+canonical = "fpline hoop deviation prepare"
+
+[[verb]]
+canonical = "fpline hoop dig-order prepare"
+
+[[verb]]
+canonical = "fpline hoop phmsa-notice prepare"
+
+[[verb]]
+canonical = "fpline hoop pir run"
+
+[[verb]]
+canonical = "fpline hoop pressure-restriction prepare"
+
+[[verb]]
+canonical = "fpline hoop reassessment prepare"
+
+[[verb]]
+canonical = "fpline hoop risk list"
+
+[[verb]]
+canonical = "fpline hub basis show"
+
+[[verb]]
+canonical = "fpline hub demand run"
+
+[[verb]]
+canonical = "fpline hub population show"
+
+[[verb]]
+canonical = "fpline hub series list"
+
+[[verb]]
+canonical = "fpline hub spread-value run"
+
+[[verb]]
+canonical = "fpline lane show"
+
+[[verb]]
+canonical = "fpline legal exposure show"
+
+[[verb]]
+canonical = "fpline legal show"
+
+[[verb]]
+canonical = "fpline linepack capacity run"
+
+[[verb]]
+canonical = "fpline linepack contract explain"
+
+[[verb]]
+canonical = "fpline linepack inventory get"
+
+[[verb]]
+canonical = "fpline linepack setpoint prepare"
+
+[[verb]]
+canonical = "fpline linepack solve run"
+
+[[verb]]
+canonical = "fpline linepack surge check"
+
+[[verb]]
+canonical = "fpline linepack unit-commit prepare"
+
+[[verb]]
+canonical = "fpline linepack valve prepare"
+
+[[verb]]
+canonical = "fpline linepack whatif run"
+
+[[verb]]
+canonical = "fpline log show"
+
+[[verb]]
+canonical = "fpline log verify"
+
+[[verb]]
+canonical = "fpline manifold flip show"
+
+[[verb]]
+canonical = "fpline manifold null diff"
+
+[[verb]]
+canonical = "fpline manifold record run"
+
+[[verb]]
+canonical = "fpline manifold record show"
+
+[[verb]]
+canonical = "fpline manifold retro run"
+
+[[verb]]
+canonical = "fpline manifold trial register"
+
+[[verb]]
+canonical = "fpline manifold voi run"
+
+[[verb]]
+canonical = "fpline manifold wcm show"
+
+[[verb]]
+canonical = "fpline memo list"
+
+[[verb]]
+canonical = "fpline memo register"
+
+[[verb]]
+canonical = "fpline monitor list"
+
+[[verb]]
+canonical = "fpline obligation list"
+
+[[verb]]
+canonical = "fpline open list"
+
+[[verb]]
+canonical = "fpline open odr_"
+
+[[verb]]
+canonical = "fpline open resolve"
+
+[[verb]]
+canonical = "fpline open show"
+
+[[verb]]
+canonical = "fpline openseason option run"
+
+[[verb]]
+canonical = "fpline openseason program run"
+
+[[verb]]
+canonical = "fpline openseason regime show"
+
+[[verb]]
+canonical = "fpline openseason stage run"
+
+[[verb]]
+canonical = "fpline oracle verify"
+
+[[verb]]
+canonical = "fpline org check"
+
+[[verb]]
+canonical = "fpline org show"
+
+[[verb]]
+canonical = "fpline packet prepare"
+
+[[verb]]
+canonical = "fpline pigtrap cp register"
+
+[[verb]]
+canonical = "fpline pigtrap dig register"
+
+[[verb]]
+canonical = "fpline pigtrap hydrotest register"
+
+[[verb]]
+canonical = "fpline pigtrap ili register"
+
+[[verb]]
+canonical = "fpline pigtrap mtr register"
+
+[[verb]]
+canonical = "fpline principal show"
+
+[[verb]]
+canonical = "fpline prover allocation check"
+
+[[verb]]
+canonical = "fpline prover balance-close prepare"
+
+[[verb]]
+canonical = "fpline prover bias list"
+
+[[verb]]
+canonical = "fpline prover design run"
+
+[[verb]]
+canonical = "fpline prover fuel show"
+
+[[verb]]
+canonical = "fpline prover lauf-posterior run"
+
+[[verb]]
+canonical = "fpline prover ppa prepare"
+
+[[verb]]
+canonical = "fpline prover test prepare"
+
+[[verb]]
+canonical = "fpline prover ticket get"
+
+[[verb]]
+canonical = "fpline prover vintage diff"
+
+[[verb]]
+canonical = "fpline question list"
+
+[[verb]]
+canonical = "fpline question run"
+
+[[verb]]
+canonical = "fpline question show"
+
+[[verb]]
+canonical = "fpline ratebase known-answer run"
+
+[[verb]]
+canonical = "fpline ratebase screen run"
+
+[[verb]]
+canonical = "fpline refclass show"
+
+[[verb]]
+canonical = "fpline reg diff"
+
+[[verb]]
+canonical = "fpline reg list"
+
+[[verb]]
+canonical = "fpline reg show"
+
+[[verb]]
+canonical = "fpline repair prepare"
+
+[[verb]]
+canonical = "fpline repair run"
+
+[[verb]]
+canonical = "fpline replay bundle prepare"
+
+[[verb]]
+canonical = "fpline replay bundle show"
+
+[[verb]]
+canonical = "fpline replay bundle verify"
+
+[[verb]]
+canonical = "fpline replay restore run"
+
+[[verb]]
+canonical = "fpline replay verify"
+
+[[verb]]
+canonical = "fpline robot-docs"
+
+[[verb]]
+canonical = "fpline sim job run"
+
+[[verb]]
+canonical = "fpline sim job show"
+
+[[verb]]
+canonical = "fpline sim job status"
+
+[[verb]]
+canonical = "fpline stack show"
+
+[[verb]]
+canonical = "fpline stack verify"
+
+[[verb]]
+canonical = "fpline stamp act register"
+
+[[verb]]
+canonical = "fpline stamp calendar show"
+
+[[verb]]
+canonical = "fpline stamp draft diff"
+
+[[verb]]
+canonical = "fpline stamp draft prepare"
+
+[[verb]]
+canonical = "fpline stamp investor show"
+
+[[verb]]
+canonical = "fpline stamp xbrl run"
+
+[[verb]]
+canonical = "fpline sufficiency run"
+
+[[verb]]
+canonical = "fpline sufficiency show"
+
+[[verb]]
+canonical = "fpline survey coverage show"
+
+[[verb]]
+canonical = "fpline survey hindcast show"
+
+[[verb]]
+canonical = "fpline survey pack register"
+
+[[verb]]
+canonical = "fpline survey pack show"
+
+[[verb]]
+canonical = "fpline survey pack verify"
+
+[[verb]]
+canonical = "fpline survey pack-state register"
+
+[[verb]]
+canonical = "fpline survey provenance show"
+
+[[verb]]
+canonical = "fpline survey raw get"
+
+[[verb]]
+canonical = "fpline survey raw register"
+
+[[verb]]
+canonical = "fpline survey recon run"
+
+[[verb]]
+canonical = "fpline survey recon show"
+
+[[verb]]
+canonical = "fpline survey resolution get"
+
+[[verb]]
+canonical = "fpline survey roster register"
+
+[[verb]]
+canonical = "fpline survey roster show"
+
+[[verb]]
+canonical = "fpline survey slot register"
+
+[[verb]]
+canonical = "fpline survey source check"
+
+[[verb]]
+canonical = "fpline survey source harvest"
+
+[[verb]]
+canonical = "fpline survey source list"
+
+[[verb]]
+canonical = "fpline survey source show"
+
+[[verb]]
+canonical = "fpline survey terms show"
+
+[[verb]]
+canonical = "fpline survey vintage diff"
+
+[[verb]]
+canonical = "fpline survey vintage get"
+
+[[verb]]
+canonical = "fpline survey vintage list"
+
+[[verb]]
+canonical = "fpline tailboard feasibility check"
+
+[[verb]]
+canonical = "fpline tailboard nrc-notice prepare"
+
+[[verb]]
+canonical = "fpline tailboard reportability check"
+
+[[verb]]
+canonical = "fpline tailboard schedule prepare"
+
+[[verb]]
+canonical = "fpline tailboard work-order prepare"
+
+[[verb]]
+canonical = "fpline tariff band show"
+
+[[verb]]
+canonical = "fpline tariff bill prepare"
+
+[[verb]]
+canonical = "fpline tariff capture show"
+
+[[verb]]
+canonical = "fpline tariff ceiling run"
+
+[[verb]]
+canonical = "fpline tariff cos run"
+
+[[verb]]
+canonical = "fpline tariff hazard run"
+refusals = [221]
+
+[[verb]]
+canonical = "fpline tariff proposition show"
+
+[[verb]]
+canonical = "fpline tariff ratecase prepare"
+
+[[verb]]
+canonical = "fpline tariff true-up prepare"
+
+[[verb]]
+canonical = "fpline time gasday show"
+
+[[verb]]
+canonical = "fpline units basis list"
+
+[[verb]]
+canonical = "fpline units conversion run"
+
+[[verb]]
+canonical = "fpline wall check"
+
+[[verb]]
+canonical = "fpline watch list"
+
+[[verb]]
+canonical = "fpline watch register"
+
+[[verb]]
+canonical = "fpline watch withdraw"
+
+[[verb]]
+canonical = "fpline workflow list"
+
+[[verb]]
+canonical = "fpline workflow run"
+
+[[verb]]
+canonical = "fpline workflow show"
+
+[[verb]]
+canonical = "fpline workflow status"
+
+[[verb]]
+canonical = "fpline world show"
+
+[[retired_verb]]
+form = "fpline admin token mint"
+replacement = "fpline auth mint <eff_>"
+
+[[retired_verb]]
+form = "fpline batch apportion"
+replacement = "fpline batch apportionment prepare / apportionment show"
+
+[[retired_verb]]
+form = "fpline batch cycle plan"
+replacement = "fpline batch cycle prepare"
+
+[[retired_verb]]
+form = "fpline batch linefill"
+replacement = "fpline batch linefill show"
+
+[[retired_verb]]
+form = "fpline batch qbank"
+replacement = "fpline batch qbank show"
+
+[[retired_verb]]
+form = "fpline batch track"
+replacement = "fpline batch position show"
+
+[[retired_verb]]
+form = "fpline blowdown estimate"
+replacement = "fpline blowdown estimate run"
+
+[[retired_verb]]
+form = "fpline blowdown pulldown-plan"
+replacement = "fpline blowdown pulldown run"
+
+[[retired_verb]]
+form = "fpline blowdown screen"
+replacement = "fpline blowdown screen run"
+
+[[retired_verb]]
+form = "fpline blowdown subpart-w"
+replacement = "fpline blowdown subpart-w run"
+
+[[retired_verb]]
+form = "fpline calib show"
+replacement = "fpline calibration show <family>"
+
+[[retired_verb]]
+form = "fpline capital option new"
+replacement = "fpline openseason option run / stage run"
+
+[[retired_verb]]
+form = "fpline capital program solve"
+replacement = "fpline openseason program run"
+
+[[retired_verb]]
+form = "fpline capital refclass"
+replacement = "fpline refclass show <id>"
+
+[[retired_verb]]
+form = "fpline capital regime"
+replacement = "fpline openseason regime show"
+
+[[retired_verb]]
+form = "fpline claim why"
+replacement = "fpline claim explain <clm_>"
+
+[[retired_verb]]
+form = "fpline close status"
+replacement = "fpline books close status"
+
+[[retired_verb]]
+form = "fpline console crm-calendar"
+replacement = "fpline console crm-calendar show"
+
+[[retired_verb]]
+form = "fpline console lds-eval"
+replacement = "fpline console lds run"
+
+[[retired_verb]]
+form = "fpline console rupture-check"
+replacement = "fpline console rupture check"
+
+[[retired_verb]]
+form = "fpline console view"
+replacement = "fpline console view show"
+
+[[retired_verb]]
+form = "fpline cryo elect prepare"
+replacement = "fpline cryo election prepare"
+
+[[retired_verb]]
+form = "fpline cryo margin"
+replacement = "fpline cryo margin run"
+
+[[retired_verb]]
+form = "fpline cushion ratchet"
+replacement = "fpline cushion ratchet check"
+
+[[retired_verb]]
+form = "fpline cushion value"
+replacement = "fpline cushion value run"
+
+[[retired_verb]]
+form = "fpline deal case freeze"
+replacement = "fpline dealroom case register"
+
+[[retired_verb]]
+form = "fpline deal diligence"
+replacement = "fpline dealroom diligence run / value run"
+
+[[retired_verb]]
+form = "fpline deal value"
+replacement = "fpline dealroom diligence run / value run"
+
+[[retired_verb]]
+form = "fpline decide evaluate"
+replacement = "fpline manifold record show"
+
+[[retired_verb]]
+form = "fpline decide new"
+replacement = "fpline manifold record run --family"
+
+[[retired_verb]]
+form = "fpline filing fact"
+replacement = "fpline filing get <ff_>"
+
+[[retired_verb]]
+form = "fpline firm events"
+replacement = "fpline firm event list"
+
+[[retired_verb]]
+form = "fpline firm ladder"
+replacement = "fpline firm ladder show"
+
+[[retired_verb]]
+form = "fpline firm recall"
+replacement = "fpline firm recall prepare"
+
+[[retired_verb]]
+form = "fpline firm renew value"
+replacement = "fpline firm renewal-value run"
+
+[[retired_verb]]
+form = "fpline firm segment"
+replacement = "fpline firm segment prepare"
+
+[[retired_verb]]
+form = "fpline forecast score"
+replacement = "fpline forecast resolve <fc_>"
+
+[[retired_verb]]
+form = "fpline gasday allocate"
+replacement = "fpline gasday allocation prepare / allocation show"
+
+[[retired_verb]]
+form = "fpline gasday audit swap"
+replacement = "fpline gasday swap-audit run"
+
+[[retired_verb]]
+form = "fpline gasday imbalance"
+replacement = "fpline gasday imbalance show"
+
+[[retired_verb]]
+form = "fpline gasday nominate"
+replacement = "fpline gasday nomination prepare"
+
+[[retired_verb]]
+form = "fpline gasday penalties pool"
+replacement = "fpline gasday penalty-pool show"
+
+[[retired_verb]]
+form = "fpline gasday schedule"
+replacement = "fpline gasday schedule prepare / schedule show"
+
+[[retired_verb]]
+form = "fpline girth align"
+replacement = "fpline girth alignment run"
+
+[[retired_verb]]
+form = "fpline girth profile"
+replacement = "fpline girth profile show"
+
+[[retired_verb]]
+form = "fpline girth propose-alternative"
+replacement = "fpline girth alternative prepare"
+
+[[retired_verb]]
+form = "fpline girth reconfirm-view"
+replacement = "fpline girth reconfirmation show"
+
+[[retired_verb]]
+form = "fpline girth threat-matrix"
+replacement = "fpline girth threat-matrix show"
+
+[[retired_verb]]
+form = "fpline girth unity"
+replacement = "fpline girth unity run"
+
+[[retired_verb]]
+form = "fpline gym checkpoint"
+replacement = "fpline gym checkpoint register"
+
+[[retired_verb]]
+form = "fpline gym commit"
+replacement = "fpline gym agent register --agent <digest>"
+
+[[retired_verb]]
+form = "fpline gym delegate"
+replacement = "fpline gym delegation prepare / takeover prepare"
+
+[[retired_verb]]
+form = "fpline gym estimate"
+replacement = "fpline gym budget check <task>"
+
+[[retired_verb]]
+form = "fpline gym receipt"
+replacement = "fpline gym receipt show <ep_>"
+
+[[retired_verb]]
+form = "fpline gym resume"
+replacement = "fpline gym start <task> [--resume <ckpt>]"
+
+[[retired_verb]]
+form = "fpline gym tasks"
+replacement = "fpline gym task list"
+
+[[retired_verb]]
+form = "fpline hoop check-calc"
+replacement = "fpline hoop check-calc run"
+
+[[retired_verb]]
+form = "fpline hoop classify"
+replacement = "fpline hoop classification run"
+
+[[retired_verb]]
+form = "fpline hoop crack-life"
+replacement = "fpline hoop crack-life run"
+
+[[retired_verb]]
+form = "fpline hoop pir"
+replacement = "fpline hoop pir run"
+
+[[retired_verb]]
+form = "fpline hoop plan"
+replacement = "fpline hoop assessment-plan run"
+
+[[retired_verb]]
+form = "fpline hoop rank"
+replacement = "fpline hoop risk list --sort"
+
+[[retired_verb]]
+form = "fpline hub basis"
+replacement = "fpline hub basis show"
+
+[[retired_verb]]
+form = "fpline hub demand"
+replacement = "fpline hub demand run"
+
+[[retired_verb]]
+form = "fpline hub population"
+replacement = "fpline hub population show"
+
+[[retired_verb]]
+form = "fpline hub series"
+replacement = "fpline hub series list"
+
+[[retired_verb]]
+form = "fpline hub spread-value"
+replacement = "fpline hub spread-value run"
+
+[[retired_verb]]
+form = "fpline ledger"
+replacement = "noun `books` (ADR-LEAD-03)"
+
+[[retired_verb]]
+form = "fpline ledger books"
+replacement = "fpline books book list"
+
+[[retired_verb]]
+form = "fpline ledger explain"
+replacement = "fpline books trial-balance show / trial-balance explain"
+
+[[retired_verb]]
+form = "fpline ledger plan"
+replacement = "fpline books slot check"
+
+[[retired_verb]]
+form = "fpline ledger post"
+replacement = "`fpline books slot prepare` (noun is `books`, ADR-LEAD-03)"
+
+[[retired_verb]]
+form = "fpline ledger slot"
+replacement = "fpline books slot show"
+
+[[retired_verb]]
+form = "fpline ledger submit"
+replacement = "fpline books slot prepare"
+
+[[retired_verb]]
+form = "fpline ledger tb"
+replacement = "fpline books trial-balance show / trial-balance explain"
+
+[[retired_verb]]
+form = "fpline legal exposure"
+replacement = "fpline legal exposure show <lf_>"
+
+[[retired_verb]]
+form = "fpline legal history"
+replacement = "fpline legal show <lf_> [--history]"
+
+[[retired_verb]]
+form = "fpline linepack simulate"
+replacement = "fpline linepack whatif run"
+
+[[retired_verb]]
+form = "fpline matdb card show"
+replacement = "fpline assay card get / card list --query"
+
+[[retired_verb]]
+form = "fpline metrics bridge"
+replacement = "fpline books metric run / metric-bridge run"
+
+[[retired_verb]]
+form = "fpline metrics compute"
+replacement = "fpline books metric run / metric-bridge run"
+
+[[retired_verb]]
+form = "fpline obligations list"
+replacement = "fpline obligation list"
+
+[[retired_verb]]
+form = "fpline pigtrap ingest-ili"
+replacement = "fpline pigtrap ili register"
+
+[[retired_verb]]
+form = "fpline ratebase forecast register"
+replacement = "fpline forecast register"
+
+[[retired_verb]]
+form = "fpline ratebase ingest"
+replacement = "fpline survey source harvest <plan>"
+
+[[retired_verb]]
+form = "fpline ratebase packet"
+replacement = "fpline packet prepare --kind <ratebase\\|decision\\|integrity\\|…> [--screen <rsc_>] (lead decision 6)"
+
+[[retired_verb]]
+form = "fpline ratebase packet prepare"
+replacement = "fpline packet prepare --kind <ratebase\\|decision\\|integrity\\|…> [--screen <rsc_>] (lead decision 6)"
+
+[[retired_verb]]
+form = "fpline ratebase reproduce kahn"
+replacement = "fpline ratebase known-answer run <KA-RB-nn>"
+
+[[retired_verb]]
+form = "fpline ratebase reproduce multiplier"
+replacement = "fpline ratebase known-answer run <KA-RB-nn>"
+
+[[retired_verb]]
+form = "fpline ratebase resolve"
+replacement = "fpline forecast resolve <fc_>"
+
+[[retired_verb]]
+form = "fpline ratebase screen"
+replacement = "fpline ratebase screen run"
+
+[[retired_verb]]
+form = "fpline recon report"
+replacement = "fpline survey recon run / recon show"
+
+[[retired_verb]]
+form = "fpline recon show"
+replacement = "fpline survey recon run / recon show"
+
+[[retired_verb]]
+form = "fpline refusal explain"
+replacement = "fpline explain <id>"
+
+[[retired_verb]]
+form = "fpline repair apply"
+replacement = "fpline repair run <digest>"
+
+[[retired_verb]]
+form = "fpline repair plan"
+replacement = "fpline repair prepare"
+
+[[retired_verb]]
+form = "fpline robot-docs integrity"
+replacement = "fpline robot-docs [--verb\\|--noun\\|--cluster]"
+
+[[retired_verb]]
+form = "fpline robot-docs net"
+replacement = "fpline robot-docs [--verb\\|--noun\\|--cluster]"
+
+[[retired_verb]]
+form = "fpline sim job"
+replacement = "fpline sim job run / status / show"
+
+[[retired_verb]]
+form = "fpline stamp diff"
+replacement = "fpline stamp draft diff"
+
+[[retired_verb]]
+form = "fpline stamp draft"
+replacement = "fpline stamp draft prepare <form>"
+
+[[retired_verb]]
+form = "fpline stamp investor"
+replacement = "fpline stamp investor show"
+
+[[retired_verb]]
+form = "fpline stamp record-act"
+replacement = "fpline stamp act register"
+
+[[retired_verb]]
+form = "fpline stamp register"
+replacement = "fpline stamp calendar show"
+
+[[retired_verb]]
+form = "fpline stamp xbrl"
+replacement = "fpline stamp xbrl run"
+
+[[retired_verb]]
+form = "fpline survey asof"
+replacement = "fpline survey vintage list / vintage diff / vintage get --as-of <t>"
+
+[[retired_verb]]
+form = "fpline survey coverage"
+replacement = "fpline survey coverage show <system>"
+
+[[retired_verb]]
+form = "fpline survey harvest plan"
+replacement = "fpline survey source check <key> --window"
+
+[[retired_verb]]
+form = "fpline survey harvest run"
+replacement = "fpline survey source harvest <plan>"
+
+[[retired_verb]]
+form = "fpline survey prov trace"
+replacement = "fpline survey provenance show <fact>"
+
+[[retired_verb]]
+form = "fpline survey resolve"
+replacement = "fpline survey resolution get <question>"
+
+[[retired_verb]]
+form = "fpline survey xwalk explain"
+replacement = "fpline alignment xwalk explain <link>"
+
+[[retired_verb]]
+form = "fpline survey xwalk resolve"
+replacement = "fpline alignment xwalk get <scheme:value>"
+
+[[retired_verb]]
+form = "fpline tailboard feasibility"
+replacement = "fpline tailboard feasibility check"
+
+[[retired_verb]]
+form = "fpline tailboard reportability"
+replacement = "fpline tailboard reportability check (event or condition; per-action clocks)"
+
+[[retired_verb]]
+form = "fpline tariff band"
+replacement = "fpline tariff band show"
+
+[[retired_verb]]
+form = "fpline tariff capture"
+replacement = "fpline tariff capture show"
+
+[[retired_verb]]
+form = "fpline tariff ceiling"
+replacement = "fpline tariff ceiling run"
+
+[[retired_verb]]
+form = "fpline tariff cos"
+replacement = "fpline tariff cos run"
+
+[[retired_verb]]
+form = "fpline tariff hazard"
+replacement = "fpline tariff hazard run"
+
+[[retired_verb]]
+form = "fpline time gasday"
+replacement = "fpline time gasday show <date>"
+
+[[retired_verb]]
+form = "fpline units bases"
+replacement = "fpline units basis list --tariff"
+
+[[retired_verb]]
+form = "fpline units convert"
+replacement = "fpline units conversion run"
+
+[[retired_verb]]
+form = "fpline verify replay"
+replacement = "fpline replay verify --anchor <anc_>"
+
+[[retired_verb]]
+form = "fpline vintage get"
+replacement = "fpline survey vintage list / vintage diff / vintage get --as-of <t>"

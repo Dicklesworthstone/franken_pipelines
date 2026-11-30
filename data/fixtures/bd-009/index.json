@@ -1,0 +1,322 @@
+{
+  "schema": "fpline.bd009_fixture_index/1",
+  "bead": "BD-009",
+  "gate": "GATE-PLAN-LINT-01",
+  "golden_pins": {
+    "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md": {
+      "sha256": "7715deb20e27dadfd3ecdd4be1200593492c0f30ed90cd30a4a460d8d3fd0385",
+      "expected_canonical_codes": 272,
+      "expected_sec76_codes": 272,
+      "expected_errors": 0
+    },
+    "planning/draft/REGISTRIES.md": {
+      "sha256": "0c444dcf2665529f9debc8f0b678cf82bf64be0f275d7b53298d62e1cacf4011",
+      "expected_canonical_codes": 272
+    }
+  },
+  "pinned_files": {
+    "data/fixtures/bd-009/parity/malformed_registry.md": "blake3:d98f89b7e8b97c3b78a5cd0e992d2dd7510d9068c176dd2db4fa44800c163224",
+    "data/fixtures/bd-009/parity/parity_clean_reg.md": "blake3:3517a9b6b6e18dcf041f101bc268d5390a6e4bd2c295616e3e12ca0b69ffe9d4",
+    "data/fixtures/bd-009/parity/parity_clean_sec76.md": "blake3:f2014dcf909dac4dc01840439ea94383d82a416f329dcbe3a84b766225abcb6c",
+    "data/fixtures/bd-009/parity/reg_266_provenance_only.md": "blake3:05e5732d51d59efc735bccb10f292aace5d816900a323aab25f733805f9643f9",
+    "data/fixtures/bd-009/parity/reg_268_pre_l8_07.md": "blake3:413d66a6fb928ce51ca04ad32aff9ab546966ec389718a890aaeeb3895136300",
+    "data/fixtures/bd-009/parity/reg_272_bad_625_exit.md": "blake3:9c0913706cec73a1e309c5fc98573db1ff7cf962cd7593d76a2297f37f007ed2",
+    "data/fixtures/bd-009/parity/reg_272_bad_711_name.md": "blake3:3fcbdccb2c88b5fca5659cfa7f002778c9f77046702ba478400ef0c2e7152ed4",
+    "data/fixtures/bd-009/parity/reg_272_stale_704.md": "blake3:928c6651f24f52f44c67e641ab448a397635aaff775052a5c87732541fd0d896",
+    "data/fixtures/bd-009/seeds/bad_crate.md": "blake3:443276073624349b90e7c5d83ac27f1a1917a328bffa19f1192f60f2ef5ebcc6",
+    "data/fixtures/bd-009/seeds/bad_flag.md": "blake3:09056f63dc5094f6228a827d40cd1366f5a2c7b42c6b431ba0a2fb281395e95a",
+    "data/fixtures/bd-009/seeds/bad_refusal.md": "blake3:291d90bfe969d275a891c53f86dfd60c71fe49c6cf02b9d274f10c1ffe028678",
+    "data/fixtures/bd-009/seeds/bad_verb.md": "blake3:1a135dc60583443ea63810b389dc551793173f1f888322f32a28e6e1d750166a",
+    "data/fixtures/bd-009/seeds/clean_doc.md": "blake3:5db780a629034d1c6c36f65f0b3f2b61e36153368c4da808bcd0be7df815d9a8",
+    "data/fixtures/bd-009/seeds/meaning_pair_merged_138_605.md": "blake3:f1f60ba01f452db0e9fec6bedef136fee864b0d671972f7e6a667de513b77cca",
+    "data/fixtures/bd-009/seeds/meaning_pair_missing_date.md": "blake3:7c24fd59142fd5512bdc4290966a612be2ec869cac1d959aaa6ab0d1ef9726dd",
+    "data/fixtures/bd-009/seeds/meaning_pair_without_decision.md": "blake3:ed4caa3e74f158a71f2e6da5671b34a40aca5a8fb993a1c1ce87c5337afd409e",
+    "data/fixtures/bd-009/seeds/owner_drift.md": "blake3:db25a1ba7963ad39797b8961c4d81d9bc686f9192570826eefaf787c09557473",
+    "data/fixtures/bd-009/seeds/suppression_blocked.md": "blake3:2288e4101b45a7f9db9c519c2b648c8ebc434151195790d38f06d309bb083dac",
+    "data/fixtures/bd-009/seeds/tombstone.md": "blake3:b430edba2632a43536ab8ee6b79608a2299baf76179429cda9b59f7c97d79471",
+    "data/fixtures/bd-009/toml_neg_missing_221/flags.toml": "blake3:bf276fe2982ec39e9fdbe4c7ae5432d13c142fe7b6206e90058b9b6327bcaa8f",
+    "data/fixtures/bd-009/toml_neg_missing_221/gates.toml": "blake3:6f5d998506757534baa0d1a24786ac6f8810d390232d052fafcefdebaa5e28f1",
+    "data/fixtures/bd-009/toml_neg_missing_221/ids.toml": "blake3:0ba98defbcf5ca11cf0677aff4fe25abd431fdc8cc7a8473de60235627b2c47c",
+    "data/fixtures/bd-009/toml_neg_missing_221/refusals.toml": "blake3:918d45d447e43d92bfacbe565aa9b4466ce18d9f04763a632455731ea51343de",
+    "data/fixtures/bd-009/toml_neg_missing_221/verbs.toml": "blake3:5e5003bf55feae1d5ea03c54e08690fd298ed386b0c8028b28f187e7e5735088",
+    "data/fixtures/bd-009/toml_neg_verb_601/flags.toml": "blake3:bf276fe2982ec39e9fdbe4c7ae5432d13c142fe7b6206e90058b9b6327bcaa8f",
+    "data/fixtures/bd-009/toml_neg_verb_601/gates.toml": "blake3:6f5d998506757534baa0d1a24786ac6f8810d390232d052fafcefdebaa5e28f1",
+    "data/fixtures/bd-009/toml_neg_verb_601/ids.toml": "blake3:0ba98defbcf5ca11cf0677aff4fe25abd431fdc8cc7a8473de60235627b2c47c",
+    "data/fixtures/bd-009/toml_neg_verb_601/refusals.toml": "blake3:918d45d447e43d92bfacbe565aa9b4466ce18d9f04763a632455731ea51343de",
+    "data/fixtures/bd-009/toml_neg_verb_601/verbs.toml": "blake3:c1b9f53c07345775bcea6ed92c54377510722db4d6f23b326cb5f8802b89e48d",
+    "data/fixtures/bd-009/toml_source/flags.toml": "blake3:bf276fe2982ec39e9fdbe4c7ae5432d13c142fe7b6206e90058b9b6327bcaa8f",
+    "data/fixtures/bd-009/toml_source/gates.toml": "blake3:6f5d998506757534baa0d1a24786ac6f8810d390232d052fafcefdebaa5e28f1",
+    "data/fixtures/bd-009/toml_source/ids.toml": "blake3:0ba98defbcf5ca11cf0677aff4fe25abd431fdc8cc7a8473de60235627b2c47c",
+    "data/fixtures/bd-009/toml_source/refusals.toml": "blake3:918d45d447e43d92bfacbe565aa9b4466ce18d9f04763a632455731ea51343de",
+    "data/fixtures/bd-009/toml_source/verbs.toml": "blake3:3a9e55f39af0d3f15b5018953e89b98970ac610786b227f82f803b96c6bb7083"
+  },
+  "cases": [
+    {
+      "id": "owner_repeat_ok",
+      "files": [
+        "data/fixtures/bd-009/seeds/clean_doc.md"
+      ],
+      "expected_exit": 0,
+      "expected_error_count": 0,
+      "expected_source_mode": "bootstrap"
+    },
+    {
+      "id": "bad_refusal",
+      "files": [
+        "data/fixtures/bd-009/seeds/bad_refusal.md"
+      ],
+      "expected_exit": 1,
+      "expected_check": "REF-UNKNOWN",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "999"
+      ],
+      "expected_msg_contains": "FPLINE-REF-999"
+    },
+    {
+      "id": "tombstone",
+      "files": [
+        "data/fixtures/bd-009/seeds/tombstone.md"
+      ],
+      "expected_exit": 1,
+      "expected_check": "REF-TOMBSTONED",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "381"
+      ],
+      "expected_msg_contains": "301"
+    },
+    {
+      "id": "bad_verb",
+      "files": [
+        "data/fixtures/bd-009/seeds/bad_verb.md"
+      ],
+      "expected_exit": 1,
+      "expected_check": "VERB-NONCANON",
+      "expected_error_count": 1,
+      "expected_msg_contains": "books"
+    },
+    {
+      "id": "bad_crate",
+      "files": [
+        "data/fixtures/bd-009/seeds/bad_crate.md"
+      ],
+      "expected_exit": 1,
+      "expected_check": "CRATE-NONCANON",
+      "expected_error_count": 1,
+      "expected_msg_contains": "fpline-harvest::calib"
+    },
+    {
+      "id": "bad_flag",
+      "files": [
+        "data/fixtures/bd-009/seeds/bad_flag.md"
+      ],
+      "expected_exit": 1,
+      "expected_check": "FLAG-NONCANON",
+      "expected_error_count": 1,
+      "expected_msg_contains": "return_to_service"
+    },
+    {
+      "id": "meaning_pair_without_decision",
+      "files": [
+        "data/fixtures/bd-009/seeds/meaning_pair_without_decision.md"
+      ],
+      "require_lmeaning": true,
+      "expected_exit": 1,
+      "expected_check": "LMEANING-UNDECIDED",
+      "expected_error_count": 1,
+      "expected_msg_contains": "207"
+    },
+    {
+      "id": "meaning_pair_merged_138_605",
+      "files": [
+        "data/fixtures/bd-009/seeds/meaning_pair_merged_138_605.md"
+      ],
+      "require_lmeaning": true,
+      "expected_exit": 1,
+      "expected_check": "LMEANING-UNDECIDED",
+      "expected_error_count": 1,
+      "expected_msg_contains": "138"
+    },
+    {
+      "id": "meaning_pair_missing_date",
+      "files": [
+        "data/fixtures/bd-009/seeds/meaning_pair_missing_date.md"
+      ],
+      "require_lmeaning": true,
+      "expected_exit": 1,
+      "expected_check": "LMEANING-UNDECIDED",
+      "expected_error_count": 6,
+      "expected_msg_contains": "missing date"
+    },
+    {
+      "id": "edited_generated_block",
+      "files": [
+        "data/fixtures/bd-009/seeds/clean_doc.md"
+      ],
+      "render_manifest": "data/fixtures/bd-385/negatives/manifests/hand_edit.json",
+      "expected_exit": 1,
+      "expected_check": "GEN-HAND-EDIT",
+      "expected_error_count": 1,
+      "expected_msg_contains": "HAND_EDIT_DRIFT"
+    },
+    {
+      "id": "owner_drift",
+      "files": [
+        "data/fixtures/bd-009/seeds/owner_drift.md"
+      ],
+      "expected_exit": 1,
+      "expected_check": "OWNER-DRIFT",
+      "expected_error_count": 1,
+      "expected_msg_contains": "LAW-HYD-FRICTION"
+    },
+    {
+      "id": "suppression_blocked",
+      "files": [
+        "data/fixtures/bd-009/seeds/suppression_blocked.md"
+      ],
+      "expected_exit": 1,
+      "expected_checks": [
+        "CRATE-NONCANON",
+        "FLAG-NONCANON",
+        "OWNER-DRIFT",
+        "VERB-NONCANON"
+      ],
+      "expected_error_count": 4
+    },
+    {
+      "id": "parity_clean",
+      "files": [
+        "data/fixtures/bd-009/parity/parity_clean_sec76.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/parity_clean_reg.md",
+      "expected_exit": 0,
+      "expected_error_count": 0
+    },
+    {
+      "id": "bootstrap_provenance_only",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/reg_266_provenance_only.md",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 2,
+      "expected_codes": [
+        "625",
+        "711"
+      ]
+    },
+    {
+      "id": "bootstrap_625_exit_drift",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/reg_272_bad_625_exit.md",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "625"
+      ],
+      "expected_msg_contains": "exit mismatch"
+    },
+    {
+      "id": "bootstrap_711_name_drift",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/reg_272_bad_711_name.md",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "711"
+      ],
+      "expected_msg_contains": "name mismatch"
+    },
+    {
+      "id": "stale_704_name",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/reg_272_stale_704.md",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "704"
+      ],
+      "expected_msg_contains": "BasisLinkedNegotiated"
+    },
+    {
+      "id": "parity_pr4_known_answer",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/reg_268_pre_l8_07.md",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 5,
+      "expected_codes": [
+        "125",
+        "159",
+        "344",
+        "542",
+        "543"
+      ]
+    },
+    {
+      "id": "malformed_registry_exits_2",
+      "kind": "malformed_registry",
+      "files": [
+        "data/fixtures/bd-009/seeds/clean_doc.md"
+      ],
+      "registry": "data/fixtures/bd-009/parity/malformed_registry.md",
+      "expected_exit": 2
+    },
+    {
+      "id": "toml_source_assembled_plan_clean",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "source": "toml",
+      "toml_dir": "data/fixtures/bd-009/toml_source",
+      "expected_exit": 0,
+      "expected_error_count": 0,
+      "expected_source_mode": "toml"
+    },
+    {
+      "id": "tariff_hazard_missing_221",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "source": "toml",
+      "toml_dir": "data/fixtures/bd-009/toml_neg_missing_221",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "221"
+      ],
+      "expected_msg_contains": "VintageUnspecified",
+      "expected_source_mode": "toml"
+    },
+    {
+      "id": "tariff_hazard_verb_601",
+      "files": [
+        "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
+      ],
+      "source": "toml",
+      "toml_dir": "data/fixtures/bd-009/toml_neg_verb_601",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 1,
+      "expected_codes": [
+        "601"
+      ],
+      "expected_msg_contains": "sealed-data authorization",
+      "expected_source_mode": "toml"
+    }
+  ]
+}

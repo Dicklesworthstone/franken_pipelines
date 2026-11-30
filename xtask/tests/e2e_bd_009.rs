@@ -1,0 +1,142 @@
+#![forbid(unsafe_code)]
+
+//! Cargo integration test wrapper for BD-009 (`planning/tools/plan_lint.py`
+//! and `tests/e2e/bd-009-plan-lint.sh`, closing GATE-PLAN-LINT-01 at M0).
+//!
+//! Keeps `plan_lint.py` pure Python stdlib (+0 non-test LOC in `xtask/src`)
+//! while ensuring central `cargo test -p xtask` executes both the built-in
+//! unit/property/golden/negative `--self-test` suite and the FMT-TESTLOG-1
+//! end-to-end verification script.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+#[test]
+fn plan_lint_self_test_and_fixtures_pass() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .expect("xtask crate sits directly under repository root");
+    let script = repo_root.join("planning/tools/plan_lint.py");
+    assert!(
+        script.is_file(),
+        "missing BD-009 linter at {}",
+        script.display()
+    );
+
+    let output = Command::new("python3")
+        .arg(&script)
+        .arg("--self-test")
+        .arg("--root")
+        .arg(repo_root)
+        .arg("--json")
+        .current_dir(repo_root)
+        .output()
+        .expect("failed to launch python3 for plan_lint.py --self-test");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "plan_lint.py --self-test failed ({}):\nstdout: {stdout}\nstderr: {stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("\"check\":\"plan_lint.self_test\"")
+            && stdout.contains("\"verdict\":\"PASS\"")
+            && stdout.contains("\"cases_failed\":0")
+            && stdout.contains("\"cases_passed\":27"),
+        "unexpected plan_lint.py --self-test output: {stdout}"
+    );
+}
+
+#[test]
+fn e2e_bd_009_plan_lint() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .expect("xtask crate sits directly under repository root");
+    let script = repo_root.join("tests/e2e/bd-009-plan-lint.sh");
+    assert!(
+        script.is_file(),
+        "expected BD-009 e2e script at {}",
+        script.display()
+    );
+
+    let log_out = std::env::temp_dir().join(format!(
+        "fpline-e2e-bd-009-{}.ndjson",
+        std::process::id()
+    ));
+
+    let status = Command::new("bash")
+        .arg(&script)
+        .current_dir(repo_root)
+        .env("FPLINE_TESTLOG_OUT", &log_out)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .expect("failed to execute tests/e2e/bd-009-plan-lint.sh");
+
+    if !status.success() {
+        let diag = fs::read_to_string(&log_out)
+            .map(|text| {
+                text.lines()
+                    .filter(|l| l.contains("\"verdict\":\"FAIL\"") || l.contains("\"verdict\":\"NOT-RUN\""))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_else(|e| format!("<could not read log: {e}>"));
+        panic!(
+            "tests/e2e/bd-009-plan-lint.sh exited with {status} (log: {}):\n{diag}",
+            log_out.display()
+        );
+    }
+
+    let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
+    assert!(
+        pass_count >= 28 && total_lines >= 30,
+        "expected >= 28 passed BD-009 steps (>= 30 records), got pass={pass_count}, lines={total_lines}"
+    );
+
+    let log_text = fs::read_to_string(&log_out)
+        .expect("BD-009 e2e script must write a readable FMT-TESTLOG-1 NDJSON log");
+    for required in [
+        "\"gate\":\"GATE-PLAN-LINT-01\"",
+        "\"step\":\"fixtures.verify_golden_pins\"",
+        "\"step\":\"lint.assembled_plan_bootstrap\"",
+        "\"step\":\"lint.live_docs_clean\"",
+        "\"step\":\"lint.owner_repeat_ok\"",
+        "\"step\":\"lint.parity_clean\"",
+        "\"step\":\"mutation.bad_refusal\"",
+        "\"step\":\"mutation.tombstone\"",
+        "\"step\":\"mutation.bad_verb\"",
+        "\"step\":\"mutation.bad_crate\"",
+        "\"step\":\"mutation.bad_flag\"",
+        "\"step\":\"mutation.meaning_pair_without_decision\"",
+        "\"step\":\"mutation.meaning_pair_merged_138_605\"",
+        "\"step\":\"mutation.meaning_pair_missing_date\"",
+        "\"step\":\"mutation.edited_generated_block\"",
+        "\"step\":\"mutation.owner_drift\"",
+        "\"step\":\"mutation.suppression_blocked\"",
+        "\"step\":\"mutation.bootstrap_provenance_only\"",
+        "\"step\":\"mutation.bootstrap_625_exit_drift\"",
+        "\"step\":\"mutation.bootstrap_711_name_drift\"",
+        "\"step\":\"mutation.stale_704_name\"",
+        "\"step\":\"mutation.parity_pr4_known_answer\"",
+        "\"step\":\"mutation.malformed_registry_exits_2\"",
+        "\"step\":\"lint.toml_source_assembled_plan_clean\"",
+        "\"step\":\"lint.auto_switch_toml_source\"",
+        "\"step\":\"mutation.tariff_hazard_missing_221\"",
+        "\"step\":\"mutation.tariff_hazard_verb_601\"",
+        "\"step\":\"renderer.double_render_and_lint_clean\"",
+        "\"step\":\"ci.workflow_plan_lint_wiring\"",
+    ] {
+        assert!(
+            log_text.contains(required),
+            "BD-009 e2e log missing required marker {required}"
+        );
+    }
+}

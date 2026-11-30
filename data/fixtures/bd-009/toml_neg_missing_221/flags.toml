@@ -1,0 +1,44 @@
+# BD-009 canonical TOML hard-false flags fixture (10 D-02 flags + retired aliases)
+schema = 1
+
+[[flag]]
+flag = "custody_transfer_certified"
+
+[[flag]]
+flag = "execution_authorized"
+
+[[flag]]
+flag = "filing_claim"
+
+[[flag]]
+flag = "hca_designation"
+
+[[flag]]
+flag = "integrity_signoff"
+
+[[flag]]
+flag = "maop_of_record_claim"
+
+[[flag]]
+flag = "no_leak_claim"
+
+[[flag]]
+flag = "regulatory_compliance_claim"
+
+[[flag]]
+flag = "return_to_service"
+
+[[flag]]
+flag = "tariff_effectiveness_claim"
+
+[[retired_flag]]
+alias = "hca_designation_of_record"
+canonical = "hca_designation"
+
+[[retired_flag]]
+alias = "leak_absence_claim"
+canonical = "no_leak_claim"
+
+[[retired_flag]]
+alias = "return_to_service_authorized"
+canonical = "return_to_service"

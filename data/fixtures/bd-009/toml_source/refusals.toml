@@ -1,0 +1,2265 @@
+# BD-009 canonical TOML refusal registry fixture (272 codes, tombstones, 6 L-MEANING pairs)
+schema = 1
+
+[[refusal]]
+code = 101
+family = "1xx"
+name = "AllocationIncomplete"
+exit = "3"
+owner = "§7.6 (semantics §14, §17)"
+meaning = "Allocations at a point and gas day that do not sum to the measured quantity at commit (D-08); includes Identity I and Σalc ≠ M"
+
+[[refusal]]
+code = 102
+family = "1xx"
+name = "TitleUnbalanced"
+exit = "3"
+owner = "§7.6 (semantics §14, §17)"
+meaning = "A system-period close failing its sourced acceptance band or lacking title-settlement support, including an unbalanced title ledger; the commit is refused and a case opens"
+
+[[refusal]]
+code = 103
+family = "1xx"
+name = "SupportMismatch"
+exit = "3"
+owner = "§7.6"
+meaning = "Aggregating or comparing across incompatible spatial or temporal supports"
+
+[[refusal]]
+code = 104
+family = "1xx"
+name = "NonIdentifiable"
+exit = "3"
+owner = "§7.6 (semantics §14)"
+meaning = "Attributing a residual to a cause the evidence cannot identify (meter bias vs LAUF vs linepack error)"
+
+[[refusal]]
+code = 105
+family = "1xx"
+name = "NonAdditiveAggregate"
+exit = "3"
+owner = "§7.6"
+meaning = "Averaging a non-additive attribute without its mixing rule"
+
+[[refusal]]
+code = 106
+family = "1xx"
+name = "RightsOversubscribed"
+exit = "3"
+owner = "§7.6 (semantics §16)"
+meaning = "Exercisable entitlement above contract MDQ per segment and gas day (X_r < 0 anywhere; INV-CAP-01)"
+
+[[refusal]]
+code = 107
+family = "1xx"
+name = "PlugAttempt"
+exit = "3"
+owner = "§7.6"
+meaning = "A balancing entry, or a plugged filing line, with no evidence"
+
+[[refusal]]
+code = 108
+family = "1xx"
+name = "EditNotSupersede"
+exit = "3"
+owner = "§7.6"
+meaning = "Editing an authority record in place"
+
+[[refusal]]
+code = 110
+family = "1xx"
+name = "MeasureOffRoute"
+exit = "3"
+owner = "§11"
+meaning = "Measure outside the route epoch's range, or a point feature off-route"
+
+[[refusal]]
+code = 111
+family = "1xx"
+name = "EventConflictUnresolved"
+exit = "3"
+owner = "§11"
+meaning = "Overlapping events of equal precedence with unequal hydraulic values and no resolution rule"
+
+[[refusal]]
+code = 112
+family = "1xx"
+name = "GraphOutsideCompile"
+exit = "3"
+owner = "§11"
+meaning = "Constructing or editing a HydraulicGraph outside alignment compile run"
+
+[[refusal]]
+code = 113
+family = "1xx"
+name = "StationEquationInconsistent"
+exit = "3"
+owner = "§11"
+meaning = "Inconsistent station equations, or a non-monotone epoch measure"
+
+[[refusal]]
+code = 114
+family = "1xx"
+name = "TopologyDefect"
+exit = "3"
+owner = "§11"
+meaning = "A disconnected component with no boundary, or a dangling loop relation"
+
+[[refusal]]
+code = 120
+family = "1xx"
+name = "CompositionInvalid"
+exit = "3"
+owner = "§12"
+meaning = "Composition sum error beyond tolerance, or a negative mole fraction"
+
+[[refusal]]
+code = 121
+family = "1xx"
+name = "EosNotAdmissible"
+exit = "3"
+owner = "§12"
+meaning = "EOS not admissible for the claim class"
+
+[[refusal]]
+code = 122
+family = "1xx"
+name = "EosGateNotPassed"
+exit = "3"
+owner = "§12"
+meaning = "Energy or custody claim requested before GATE-EOS-NIST passes"
+
+[[refusal]]
+code = 123
+family = "1xx"
+name = "OutsideEosDomain"
+exit = "3"
+owner = "§12"
+meaning = "(T, p, x) outside the EOS or card validity domain"
+
+[[refusal]]
+code = 124
+family = "1xx"
+name = "PhaseMismatch"
+exit = "3"
+owner = "§12"
+meaning = "A single-phase law asked for a state the flash classifies as two-phase"
+
+[[refusal]]
+code = 125
+family = "1xx"
+name = "ParameterFamilyMismatch"
+exit = "3"
+owner = "§12.10"
+meaning = "A parameter card offered to another EOS family's law, or a card whose component ordering or symmetry/reciprocal rule does not match its own family's binding (§12.4; INV-FLU-08; round 5, reworded in round 9, BDF9-63)"
+
+[[refusal]]
+code = 130
+family = "1xx"
+name = "NewtonNonConvergence"
+exit = "3"
+owner = "§13 (policy §43)"
+meaning = "Newton non-convergence after the fixed policy; certificate attached, no last iterate published"
+
+[[refusal]]
+code = 131
+family = "1xx"
+name = "InfeasibleBoundary"
+exit = "3"
+owner = "§13"
+meaning = "Infeasible boundary set; returns an infeasibility certificate"
+
+[[refusal]]
+code = 132
+family = "1xx"
+name = "RungOutsideValidity"
+exit = "3"
+owner = "§13"
+meaning = "Rung outside its validity domain (Mach, Re, phase)"
+
+[[refusal]]
+code = 133
+family = "1xx"
+name = "StepAboveRungLimit"
+exit = "3"
+owner = "§13"
+meaning = "Δt above the rung limit, or MoC Δt > Δx/a"
+
+[[refusal]]
+code = 134
+family = "1xx"
+name = "SelectorChatter"
+exit = "3"
+owner = "§13"
+meaning = "Selector or active-set chatter"
+
+[[refusal]]
+code = 135
+family = "1xx"
+name = "BeyondMachineLimits"
+exit = "3"
+owner = "§13"
+meaning = "Operating point beyond surge, choke, speed or power limits"
+
+[[refusal]]
+code = 136
+family = "1xx"
+name = "SlackLineOrNpsh"
+exit = "3"
+owner = "§13"
+meaning = "Slack line, column separation or NPSH violation in L1"
+
+[[refusal]]
+code = 137
+family = "1xx"
+name = "FastTransientUnscreened"
+exit = "3"
+owner = "§13"
+meaning = "A fast closure or trip (< 2L/a) without an L2 screen"
+
+[[refusal]]
+code = 138
+family = "1xx"
+name = "MidEpisodeWorldChange"
+exit = "3"
+owner = "§13"
+meaning = "A world-rung or ScenarioContract change mid-episode"
+
+[[refusal]]
+code = 139
+family = "1xx"
+name = "ExplicitWorldAdvance"
+exit = "3"
+owner = "§13"
+meaning = "An explicit world advance (KILL-EXPLICIT-WORLD)"
+
+[[refusal]]
+code = 140
+family = "1xx"
+name = "SurrogateUnreceipted"
+exit = "3"
+owner = "§13"
+meaning = "A surrogate value committed without an endpoint receipt"
+
+[[refusal]]
+code = 141
+family = "1xx"
+name = "ClosedVintageMutation"
+exit = "3"
+owner = "§14"
+meaning = "Mutation of a closed measurement vintage"
+
+[[refusal]]
+code = 142
+family = "1xx"
+name = "CorrectionOutsideWindow"
+exit = "3"
+owner = "§14"
+meaning = "Measurement correction outside the tariff window without an order or settled dispute"
+
+[[refusal]]
+code = 143
+family = "1xx"
+name = "MeterOutsideValidity"
+exit = "3"
+owner = "§14"
+meaning = "Meter calculation outside the standard's validity, or failed diagnostics"
+
+[[refusal]]
+code = 144
+family = "1xx"
+name = "PosteriorAsBinding"
+exit = "3"
+owner = "§14"
+meaning = "A posterior written as a binding allocation or ticket"
+
+[[refusal]]
+code = 145
+family = "1xx"
+name = "MethodNotInPda"
+exit = "3"
+owner = "§14"
+meaning = "A method that is not in the point's PDA"
+
+[[refusal]]
+code = 146
+family = "1xx"
+name = "CloseSeekingAction"
+exit = "3"
+owner = "§14"
+meaning = "An action whose purpose is to change L&U, an allocation or a ticket to close a period"
+
+[[refusal]]
+code = 151
+family = "1xx"
+name = "OrphanRight"
+exit = "3"
+owner = "§16"
+meaning = "An orphan derived right, or a right without its required events (INV-CAP-02, 03)"
+
+[[refusal]]
+code = 154
+family = "1xx"
+name = "SegmentMonthUnbalanced"
+exit = "3"
+owner = "§18"
+meaning = "A segment-month close that breaks INV-LIQ-01 outside the uncertainty band"
+
+[[refusal]]
+code = 155
+family = "1xx"
+name = "QualityBankNotNetting"
+exit = "3"
+owner = "§18"
+meaning = "A quality-bank close that does not net and has no cited residual key"
+
+[[refusal]]
+code = 158
+family = "1xx"
+name = "ApportionedAboveCapacity"
+exit = "3"
+owner = "§18"
+meaning = "Apportioned volume above capacity"
+
+[[refusal]]
+code = 159
+family = "1xx"
+name = "MakeupCreditOverdrawn"
+exit = "3"
+owner = "§16.3.8"
+meaning = "A make-up credit drawn after its expiry or beyond what remains (round 5)"
+
+[[refusal]]
+code = 170
+family = "1xx"
+name = "StorageInventoryBreach"
+exit = "3"
+owner = "§20"
+meaning = "Storage inventory breach"
+
+[[refusal]]
+code = 171
+family = "1xx"
+name = "PlantBalanceBreach"
+exit = "3"
+owner = "§20"
+meaning = "Processing-plant balance breach"
+
+[[refusal]]
+code = 180
+family = "1xx"
+name = "BasisMismatch"
+exit = "3"
+owner = "§38"
+meaning = "Basis mismatch"
+
+[[refusal]]
+code = 181
+family = "1xx"
+name = "HeatingValueOrEosMismatch"
+exit = "3"
+owner = "§38"
+meaning = "Missing or mismatched HV or EOS"
+
+[[refusal]]
+code = 182
+family = "1xx"
+name = "CurrencyMismatch"
+exit = "3"
+owner = "§38"
+meaning = "Currency or price-unit mismatch, or FX without an FxClaim"
+
+[[refusal]]
+code = 183
+family = "1xx"
+name = "GaugeAbsoluteAmbiguity"
+exit = "3"
+owner = "§38"
+meaning = "Gauge/absolute ambiguity"
+
+[[refusal]]
+code = 184
+family = "1xx"
+name = "UndeclaredUnit"
+exit = "3"
+owner = "§38"
+meaning = "Undeclared unit, base or zone on import"
+
+[[refusal]]
+code = 185
+family = "1xx"
+name = "CrsMismatch"
+exit = "3"
+owner = "§38"
+meaning = "CRS unregistered or mismatched"
+
+[[refusal]]
+code = 186
+family = "1xx"
+name = "GasDayBoundaryMismatch"
+exit = "3"
+owner = "§38"
+meaning = "Gas-day boundary mismatch"
+
+[[refusal]]
+code = 187
+family = "1xx"
+name = "ToleranceUnregistered"
+exit = "3"
+owner = "§38"
+meaning = "Tolerance not registered (§43.5)"
+
+[[refusal]]
+code = 201
+family = "2xx"
+name = "NoClaimInDomain"
+exit = "3"
+owner = "§7.6"
+meaning = "Using a value whose state forbids the use (§7.3)"
+
+[[refusal]]
+code = 202
+family = "2xx"
+name = "NotObservable"
+exit = "3"
+owner = "§7.6"
+meaning = "As 201, state not_observable"
+
+[[refusal]]
+code = 203
+family = "2xx"
+name = "OutsideValidity"
+exit = "3"
+owner = "§7.6"
+meaning = "As 201, outside the validity domain"
+
+[[refusal]]
+code = 204
+family = "2xx"
+name = "UnbudgetedUnknowns"
+exit = "3"
+owner = "§7.6"
+meaning = "As 201, unknowns not budgeted"
+
+[[refusal]]
+code = 205
+family = "2xx"
+name = "CalibrationRequired"
+exit = "3"
+owner = "§7.6"
+meaning = "As 201, calibration required"
+
+[[refusal]]
+code = 206
+family = "2xx"
+name = "Stale"
+exit = "3"
+owner = "§7.6"
+meaning = "As 201, state stale"
+
+[[refusal]]
+code = 207
+family = "2xx"
+name = "Conflicted"
+exit = "3"
+owner = "§7.6"
+meaning = "As 201, state conflicted"
+
+[[refusal]]
+code = 208
+family = "2xx"
+name = "AvailabilityLookahead"
+exit = "3"
+owner = "§7.6"
+meaning = "Conditioning on a record available after the decision time, including an as-of read of a later vintage, an operational read of evidence admitted after its anchor, and a reconstruction that admits a vintage without evidence of its publication before the anchor (INV-DATA-09)"
+
+[[refusal]]
+code = 209
+family = "2xx"
+name = "IntradayCap"
+exit = "3"
+owner = "§7.6"
+meaning = "An hourly-support claim above ModelledUncalibrated on public data (D-10)"
+
+[[refusal]]
+code = 210
+family = "2xx"
+name = "CrosswalkBelowFloor"
+exit = "3"
+owner = "§11"
+meaning = "A crosswalk link below the requested confidence floor used as known"
+
+[[refusal]]
+code = 211
+family = "2xx"
+name = "MeasureCalibrationEstimated"
+exit = "3"
+owner = "§11"
+meaning = "A QoI contract needing known measures on a route whose calibration is estimated"
+
+[[refusal]]
+code = 220
+family = "2xx"
+name = "NullNotBeaten"
+exit = "3"
+owner = "§7.6"
+meaning = "A fuel or compressor-energy claim that does not beat fuel ∝ throughput (KILL-PHYS-NULL)"
+
+[[refusal]]
+code = 221
+family = "2xx"
+name = "VintageUnspecified"
+exit = "3"
+owner = "§7.6"
+meaning = "A multi-vintage query without a vintage or vintage policy"
+
+[[refusal]]
+code = 222
+family = "2xx"
+name = "LegalStatusInsufficient"
+exit = "3"
+owner = "§7.6"
+meaning = "A LegalFact used in a status too weak for the use"
+
+[[refusal]]
+code = 223
+family = "2xx"
+name = "Laundering"
+exit = "3"
+owner = "§7.6"
+meaning = "A transformation that breaks an NL rule"
+
+[[refusal]]
+code = 230
+family = "2xx"
+name = "EvidenceCeilingExceeded"
+exit = "3"
+owner = "§13"
+meaning = "A QoI requested above its rung's evidence ceiling"
+
+[[refusal]]
+code = 232
+family = "2xx"
+name = "CalibrationOutOfDomain"
+exit = "3"
+owner = "§13"
+meaning = "Calibration from data outside the domain or below the minimum record length"
+
+[[refusal]]
+code = 240
+family = "2xx"
+name = "NoSourceCard"
+exit = "3"
+owner = "§46"
+meaning = "A source used or harvested without a SourceCard"
+
+[[refusal]]
+code = 241
+family = "2xx"
+name = "StaleSource"
+exit = "3"
+owner = "§46"
+meaning = "A decision-facing claim reads a stale source"
+
+[[refusal]]
+code = 242
+family = "2xx"
+name = "SchemaDrift"
+exit = "3"
+owner = "§47"
+meaning = "Facts from a drifted schema used before parser revalidation"
+
+[[refusal]]
+code = 245
+family = "2xx"
+name = "ScheduledAsMeasured"
+exit = "3"
+owner = "§47"
+meaning = "A scheduled EBB quantity used where a measured class is required"
+
+[[refusal]]
+code = 246
+family = "2xx"
+name = "NoProvenanceChain"
+exit = "3"
+owner = "§47"
+meaning = "A value with no provenance chain to raw bytes"
+
+[[refusal]]
+code = 247
+family = "2xx"
+name = "ReparseMismatch"
+exit = "3"
+owner = "§47"
+meaning = "Re-parsing the raw bytes does not reproduce the fact"
+
+[[refusal]]
+code = 248
+family = "2xx"
+name = "ConflictedLinkJoin"
+exit = "3"
+owner = "§48"
+meaning = "A conflicted link joins facts in a decision-facing output"
+
+[[refusal]]
+code = 249
+family = "2xx"
+name = "ReconstructionCountyMiss"
+exit = "3"
+owner = "§48"
+meaning = "A reconstructed route that misses the NPMS county constraint used as known"
+
+[[refusal]]
+code = 250
+family = "2xx"
+name = "UnaskedAsZero"
+exit = "3"
+owner = "§49"
+meaning = "A not_asked or not_reported cell rendered as zero"
+
+[[refusal]]
+code = 251
+family = "2xx"
+name = "SynthesizedAsObserved"
+exit = "3"
+owner = "§49"
+meaning = "A synthesized value presented as observed"
+
+[[refusal]]
+code = 252
+family = "2xx"
+name = "SynthesisUnchecked"
+exit = "3"
+owner = "§49"
+meaning = "A synthesis card used before its predictive checks pass"
+
+[[refusal]]
+code = 253
+family = "2xx"
+name = "FiledValueLeak"
+exit = "3"
+owner = "§49"
+meaning = "A named system's member parameter equals the filed value"
+
+[[refusal]]
+code = 254
+family = "2xx"
+name = "BoundaryCoverageBelowRule"
+exit = "3"
+owner = "§50"
+meaning = "A system promoted to a SYS- slot below the BoundaryCoverage rule"
+
+[[refusal]]
+code = 255
+family = "2xx"
+name = "HindcastAsSkill"
+exit = "3"
+owner = "§50"
+meaning = "A hindcast result cited as agent skill"
+
+[[refusal]]
+code = 256
+family = "2xx"
+name = "HeldOutWindowRead"
+exit = "3"
+owner = "§50"
+meaning = "A held-out calibration window read during fitting"
+
+[[refusal]]
+code = 260
+family = "2xx"
+name = "UqWithoutPrior"
+exit = "3"
+owner = "§12"
+meaning = "UQ requested on a card whose uncertainty is unstated, without an authored prior"
+
+[[refusal]]
+code = 261
+family = "2xx"
+name = "CitationOnlyCard"
+exit = "3"
+owner = "§12"
+meaning = "A citation-only card used where a Validated-class input is required"
+
+[[refusal]]
+code = 265
+family = "2xx"
+name = "DailyLaufNotObservable"
+exit = "3"
+owner = "§14"
+meaning = "Daily LAUF where GATE-HYD-DLP says not_observable"
+
+[[refusal]]
+code = 266
+family = "2xx"
+name = "StaleGcAnalysis"
+exit = "3"
+owner = "§14"
+meaning = "Energy on a stale GC analysis"
+
+[[refusal]]
+code = 267
+family = "2xx"
+name = "BiasWithoutAnchorTest"
+exit = "3"
+owner = "§14"
+meaning = "An absolute single-meter bias claim without an anchor test"
+
+[[refusal]]
+code = 270
+family = "2xx"
+name = "FilingIncomplete"
+exit = "3"
+owner = "§19.8"
+meaning = "A Ratebase screen on an incomplete filing"
+
+[[refusal]]
+code = 271
+family = "2xx"
+name = "RankRefused"
+exit = "3"
+owner = "§19.8"
+meaning = "A rank requested where the screen interval does not support it"
+
+[[refusal]]
+code = 272
+family = "2xx"
+name = "RateBasisJoinMissing"
+exit = "3"
+owner = "§19.8"
+meaning = "A revenue/COS ratio without a RateBasis join"
+
+[[refusal]]
+code = 280
+family = "2xx"
+name = "PricedHardConstraint"
+exit = "3"
+owner = "§26"
+meaning = "A hard constraint priced as a trade-off"
+
+[[refusal]]
+code = 281
+family = "2xx"
+name = "AssertedVoi"
+exit = "3"
+owner = "§26"
+meaning = "A VOI asserted rather than computed"
+
+[[refusal]]
+code = 282
+family = "2xx"
+name = "Hindsight"
+exit = "3"
+owner = "§26"
+meaning = "A decision record reading post-anchor evidence"
+
+[[refusal]]
+code = 283
+family = "2xx"
+name = "MissingDoNothing"
+exit = "3"
+owner = "§26"
+meaning = "A record without the do-nothing alternative"
+
+[[refusal]]
+code = 284
+family = "2xx"
+name = "IntegrityProgramBelowFloor"
+exit = "3"
+owner = "§26"
+meaning = "An igp_ alternative below the regulatory floor"
+
+[[refusal]]
+code = 285
+family = "2xx"
+name = "ScenarioSetMismatch"
+exit = "3"
+owner = "§26"
+meaning = "Values, flips or regret on different scenario sets"
+
+[[refusal]]
+code = 286
+family = "2xx"
+name = "ValueWithoutCapture"
+exit = "3"
+owner = "§26"
+meaning = "A value term without capture attribution"
+
+[[refusal]]
+code = 287
+family = "2xx"
+name = "PacketOnlyNpv"
+exit = "3"
+owner = "§26"
+meaning = "An NPV asked of a packet-only record"
+
+[[refusal]]
+code = 288
+family = "2xx"
+name = "UncontractedEbitda"
+exit = "3"
+owner = "§27"
+meaning = "Uncontracted expansion EBITDA (INV-CAPX-01)"
+
+[[refusal]]
+code = 289
+family = "2xx"
+name = "GreenfieldWithoutRegimeChain"
+exit = "3"
+owner = "§27"
+meaning = "A greenfield option without a regime chain"
+
+[[refusal]]
+code = 290
+family = "2xx"
+name = "PassThroughCreditedToOwner"
+exit = "3"
+owner = "§27"
+meaning = "A synergy credited to the owner that the tariff passes to shippers"
+
+[[refusal]]
+code = 291
+family = "2xx"
+name = "AcquisitionCaseEditedAfterAnchor"
+exit = "3"
+owner = "§27"
+meaning = "An acquisition case edited after its anchor"
+
+[[refusal]]
+code = 301
+family = "3xx"
+name = "SocWall"
+exit = "7"
+owner = "§6"
+meaning = "Standards of Conduct wall crossing, including conduit disclosure (358.2, 358.6)"
+
+[[refusal]]
+code = 302
+family = "3xx"
+name = "SessionTainted"
+exit = "7"
+owner = "§6"
+meaning = "Session taint forbids the operation"
+
+[[refusal]]
+code = 303
+family = "3xx"
+name = "ShipperConfidential"
+exit = "7"
+owner = "§6"
+meaning = "Shipper-confidential data crossing"
+
+[[refusal]]
+code = 304
+family = "3xx"
+name = "MissingToken"
+exit = "7"
+owner = "§6"
+meaning = "Release without a matching token"
+
+[[refusal]]
+code = 305
+family = "3xx"
+name = "WorldMismatch"
+exit = "7"
+owner = "§6"
+meaning = "Token, key or verb used in another world or mode (also gym-only verbs outside Gym)"
+
+[[refusal]]
+code = 306
+family = "3xx"
+name = "RoleNotHeld"
+exit = "7"
+owner = "§6"
+meaning = "Role not held by the principal"
+
+[[refusal]]
+code = 307
+family = "3xx"
+name = "FlagAssertion"
+exit = "7"
+owner = "§6"
+meaning = "An output asserting or setting a D-02 flag's content"
+
+[[refusal]]
+code = 308
+family = "3xx"
+name = "TokenExpiredOrReplayed"
+exit = "7"
+owner = "§6"
+meaning = "Token expired or replayed"
+
+[[refusal]]
+code = 309
+family = "3xx"
+name = "MintSurface"
+exit = "7"
+owner = "§6"
+meaning = "Mint attempted on a forbidden surface (MCP, agent, non-Live mode)"
+
+[[refusal]]
+code = 310
+family = "3xx"
+name = "CeiiGeometryExport"
+exit = "7"
+owner = "§11"
+meaning = "A CEII or PIMMA-tagged geometry export"
+
+[[refusal]]
+code = 320
+family = "3xx"
+name = "NonRedistributableCard"
+exit = "7"
+owner = "§12"
+meaning = "A non-redistributable or operator card routed to an upstream PR or public artifact"
+
+[[refusal]]
+code = 321
+family = "3xx"
+name = "PublicUtilityInfo"
+exit = "7"
+owner = "§6"
+meaning = "284.12(b)(4)(ii) information handling"
+
+[[refusal]]
+code = 322
+family = "3xx"
+name = "SelfApproval"
+exit = "7"
+owner = "§6"
+meaning = "A principal approving its own effect"
+
+[[refusal]]
+code = 340
+family = "3xx"
+name = "TermsUnresolved"
+exit = "7"
+owner = "§47"
+meaning = "Terms unresolved, or automated_access = prohibited"
+
+[[refusal]]
+code = 341
+family = "3xx"
+name = "RobotsDisallowed"
+exit = "7"
+owner = "§47"
+meaning = "Path disallowed by robots.txt for our client string"
+
+[[refusal]]
+code = 342
+family = "3xx"
+name = "AccessControlPresent"
+exit = "7"
+owner = "§47"
+meaning = "Login, CAPTCHA, bot challenge or missing key"
+
+[[refusal]]
+code = 343
+family = "3xx"
+name = "RestrictedClass"
+exit = "7"
+owner = "§47"
+meaning = "Material in a restricted class (INV-DATA-05)"
+
+[[refusal]]
+code = 344
+family = "3xx"
+name = "GrantConditionsExceeded"
+exit = "7"
+owner = "§47"
+meaning = "The requested operation exceeds a transitive grant or its compatible conditions (§47.5; renamed in round 4 from LicenceBlocksPublication)"
+
+[[refusal]]
+code = 345
+family = "3xx"
+name = "HostBudgetExceeded"
+exit = "7"
+owner = "§47"
+meaning = "The request would exceed the host budget"
+
+[[refusal]]
+code = 346
+family = "3xx"
+name = "RealPipelineNamed"
+exit = "7"
+owner = "§47"
+meaning = "A public output names a real pipeline before the owner's decision (D-I)"
+
+[[refusal]]
+code = 347
+family = "3xx"
+name = "CeaseActive"
+exit = "7"
+owner = "§47"
+meaning = "A cease request or block is active for the source"
+
+[[refusal]]
+code = 350
+family = "3xx"
+name = "OperatorDataOutsideLane"
+exit = "7"
+owner = "§14"
+meaning = "Operator EFM, GC or SCADA data routed outside the partner lane"
+
+[[refusal]]
+code = 380
+family = "3xx"
+name = "LaneDowngrade"
+exit = "7"
+owner = "§45"
+meaning = "An output to a lower confidentiality lane"
+
+[[refusal]]
+code = 382
+family = "3xx"
+name = "CeiiAtIngest"
+exit = "7"
+owner = "§45"
+meaning = "A document marked CEII offered at ingest"
+
+[[refusal]]
+code = 384
+family = "3xx"
+name = "DeclassifyWithoutToken"
+exit = "7"
+owner = "§45"
+meaning = "Declassification without a human token and reason"
+
+[[refusal]]
+code = 401
+family = "4xx"
+name = "DeterminationRequested"
+exit = "7"
+owner = "§21"
+meaning = "A determination requested (fitness for service, MAOP of record, designation)"
+
+[[refusal]]
+code = 402
+family = "4xx"
+name = "FloorRemoval"
+exit = "7"
+owner = "§22"
+meaning = "A model output would declassify, defer or remove a floor condition"
+
+[[refusal]]
+code = 403
+family = "4xx"
+name = "NoLeakUnderBadTelemetry"
+exit = "7"
+owner = "§23"
+meaning = "\"No leak\" or \"no rupture\" under stale, bad or transient telemetry"
+
+[[refusal]]
+code = 404
+family = "4xx"
+name = "StaleAsCurrent"
+exit = "7"
+owner = "§21"
+meaning = "A stale instrument, record or point value used or rendered as current"
+
+[[refusal]]
+code = 405
+family = "4xx"
+name = "DesignationInferred"
+exit = "7"
+owner = "§21"
+meaning = "HCA, MCA or class designation inferred, or printed as made, rather than attested"
+
+[[refusal]]
+code = 406
+family = "4xx"
+name = "RegimePendingUnbannered"
+exit = "7"
+owner = "§22"
+meaning = "An output on a regime_pending row without the pending banner"
+
+[[refusal]]
+code = 407
+family = "4xx"
+name = "OutsideValidityCard"
+exit = "7"
+owner = "§21"
+meaning = "A safety card used outside validity (corrosion card on a crack; PIR on another commodity)"
+
+[[refusal]]
+code = 408
+family = "4xx"
+name = "ControllerFacingLive"
+exit = "7"
+owner = "§23"
+meaning = "Any controller-facing output in a Live build (D-04)"
+
+[[refusal]]
+code = 409
+family = "4xx"
+name = "RestrictedLaneConsequence"
+exit = "7"
+owner = "§22"
+meaning = "A real-system consequence product outside the restricted lane"
+
+[[refusal]]
+code = 410
+family = "4xx"
+name = "LegalLimitNotEstablished"
+exit = "7"
+owner = "§6.6"
+meaning = "Legal limit not established before a model limit"
+
+[[refusal]]
+code = 411
+family = "4xx"
+name = "DeviationPreconditionsUnmet"
+exit = "7"
+owner = "§6.8"
+meaning = "Deviation preconditions unmet"
+
+[[refusal]]
+code = 412
+family = "4xx"
+name = "BasisSubstitution"
+exit = "7"
+owner = "§6.8"
+meaning = "A BestEstimate input where RegulatoryBasis is required"
+
+[[refusal]]
+code = 413
+family = "4xx"
+name = "InfeasibleOq"
+exit = "7"
+owner = "§7.5"
+meaning = "A work order infeasible for operator qualification"
+
+[[refusal]]
+code = 420
+family = "4xx"
+name = "SoftwareWrittenRecord"
+exit = "7"
+owner = "§21"
+meaning = "An MAOP or record attribute written by software"
+
+[[refusal]]
+code = 421
+family = "4xx"
+name = "MatchedPairMissing"
+exit = "7"
+owner = "§21"
+meaning = "A growth-based interval citing matched-pair support that does not exist"
+
+[[refusal]]
+code = 422
+family = "4xx"
+name = "ToleranceDoubleCounted"
+exit = "7"
+owner = "§22"
+meaning = "Tolerance or design factor counted twice"
+
+[[refusal]]
+code = 430
+family = "4xx"
+name = "ShiftScheduleViolation"
+exit = "7"
+owner = "§23"
+meaning = "A shift schedule violating 192.631(d)(1) or the declared (d)(4) limit"
+
+[[refusal]]
+code = 431
+family = "4xx"
+name = "StaleValveAsIsolated"
+exit = "7"
+owner = "§23"
+meaning = "A stale or unknown valve position used as isolated"
+
+[[refusal]]
+code = 432
+family = "4xx"
+name = "ReportabilityDownward"
+exit = "7"
+owner = "§23"
+meaning = "\"Not reportable\" while any criterion is Indeterminate"
+
+[[refusal]]
+code = 433
+family = "4xx"
+name = "PersonLevelScoreOutsideSim"
+exit = "7"
+owner = "§23"
+meaning = "A person-level fatigue, workload or record-quality score outside Sim"
+
+[[refusal]]
+code = 450
+family = "4xx"
+name = "EmissionsComplianceClaim"
+exit = "7"
+owner = "§24"
+meaning = "An emissions compliance claim (Subpart W, OOOOb/c, state plan)"
+
+[[refusal]]
+code = 451
+family = "4xx"
+name = "WecAsOwed"
+exit = "7"
+owner = "§24"
+meaning = "A WEC amount stated as owed rather than as dated exposure"
+
+[[refusal]]
+code = 452
+family = "4xx"
+name = "MethaneReconOverstated"
+exit = "7"
+owner = "§24"
+meaning = "A real-system methane reconciliation rendered as more than a screen"
+
+[[refusal]]
+code = 453
+family = "4xx"
+name = "VentDoubleCount"
+exit = "7"
+owner = "§24"
+meaning = "A vented or blowdown volume counted twice"
+
+[[refusal]]
+code = 454
+family = "4xx"
+name = "EmissionWithoutBasis"
+exit = "7"
+owner = "§24"
+meaning = "An emission quantity without its basis tuple"
+
+[[refusal]]
+code = 455
+family = "4xx"
+name = "SnapshotAnnualised"
+exit = "7"
+owner = "§24"
+meaning = "A survey snapshot annualised without a duration model"
+
+[[refusal]]
+code = 480
+family = "4xx"
+name = "OtInboundPath"
+exit = "7"
+owner = "§45"
+meaning = "An inbound path to OT (socket, write API, command channel) at configuration"
+
+[[refusal]]
+code = 481
+family = "4xx"
+name = "OtConformanceClaim"
+exit = "7"
+owner = "§45"
+meaning = "A conformance claim to NIST SP 800-82r3 or IEC 62443"
+
+[[refusal]]
+code = 482
+family = "4xx"
+name = "OtCredentialHeld"
+exit = "7"
+owner = "§45"
+meaning = "A control-system credential found by the secret scanner"
+
+[[refusal]]
+code = 483
+family = "4xx"
+name = "ToolRoutingInData"
+exit = "7"
+owner = "§45"
+meaning = "Tool-routing text found in ingested data (INV-SUB-30)"
+
+[[refusal]]
+code = 490
+family = "4xx"
+name = "SurgeAllowanceExceeded"
+exit = "7"
+owner = "§13"
+meaning = "A proposed action whose screened surge exceeds the 195.406(b) allowance, or whose discharge exceeds the limit"
+
+[[refusal]]
+code = 500
+family = "5xx"
+name = "StackLockMismatch"
+exit = "8"
+owner = "§40"
+meaning = "Stack-lock mismatch (missing row, rev or checksum)"
+
+[[refusal]]
+code = 501
+family = "5xx"
+name = "SecondAsupersyncId"
+exit = "8"
+owner = "§40"
+meaning = "A second asupersync package id or a split Cx-coupled bump"
+
+[[refusal]]
+code = 502
+family = "5xx"
+name = "CxOutsideConfined"
+exit = "8"
+owner = "§40"
+meaning = "Cx named outside the eight confined crates (CI only)"
+
+[[refusal]]
+code = 503
+family = "5xx"
+name = "LeafGateFailure"
+exit = "8"
+owner = "§41"
+meaning = "A consumed frankensim leaf gate or adapter failure at the pin, including GATE-FSIM-LEAF red"
+
+[[refusal]]
+code = 504
+family = "5xx"
+name = "PackDigestMismatch"
+exit = "8"
+owner = "§41"
+meaning = "Pack digest mismatch"
+
+[[refusal]]
+code = 505
+family = "5xx"
+name = "Indeterminate"
+exit = "9"
+owner = "§44.2"
+meaning = "Outcome unknown; reconcile by key (exit 9)"
+
+[[refusal]]
+code = 506
+family = "5xx"
+name = "SimworkerFailure"
+exit = "4"
+owner = "§41"
+meaning = "Simworker budget exceeded, crash or timeout (exit 4)"
+
+[[refusal]]
+code = 507
+family = "5xx"
+name = "FoundationStale"
+exit = "0/8"
+owner = "§40"
+meaning = "Foundation row stale (exit 0 with a warning, or 8 when a gate requires freshness)"
+
+[[refusal]]
+code = 508
+family = "5xx"
+name = "SatelliteSchemaMismatch"
+exit = "8"
+owner = "§40"
+meaning = "Satellite envelope schema mismatch"
+
+[[refusal]]
+code = 509
+family = "5xx"
+name = "ToolchainMismatch"
+exit = "8"
+owner = "§40"
+meaning = "Toolchain differs from FD-RUST-00"
+
+[[refusal]]
+code = 510
+family = "5xx"
+name = "FaRefusalPassthrough"
+exit = "8"
+owner = "§25"
+meaning = "An FA refusal passed through, FA-REF-nnn preserved in cause"
+
+[[refusal]]
+code = 511
+family = "5xx"
+name = "IntentOutsideCatalog"
+exit = "8"
+owner = "§25"
+meaning = "An intent outside FA's implemented catalog"
+
+[[refusal]]
+code = 512
+family = "5xx"
+name = "VolumetricLegBeforeF1"
+exit = "8"
+owner = "§25"
+meaning = "A volumetric leg before F-1"
+
+[[refusal]]
+code = 513
+family = "5xx"
+name = "MerkleNotFolding"
+exit = "8"
+owner = "§25"
+meaning = "Merkle detail that does not fold to its summary"
+
+[[refusal]]
+code = 514
+family = "5xx"
+name = "FercGaapUnreasoned"
+exit = "8"
+owner = "§25"
+meaning = "A FERC ↔ GAAP difference without a reason code"
+
+[[refusal]]
+code = 515
+family = "5xx"
+name = "GeneratedOnlyEvidence"
+exit = "8"
+owner = "§25"
+meaning = "Generated-only evidence offered for trunk promotion"
+
+[[refusal]]
+code = 516
+family = "5xx"
+name = "EntryBudgetExceeded"
+exit = "8"
+owner = "§25"
+meaning = "The certified-episode entry budget exceeded"
+
+[[refusal]]
+code = 517
+family = "5xx"
+name = "AfudcOnCancelledCwip"
+exit = "8"
+owner = "§25"
+meaning = "AFUDC on cancelled or stalled CWIP"
+
+[[refusal]]
+code = 518
+family = "5xx"
+name = "BridgeUnavailable"
+exit = "8"
+owner = "§25"
+meaning = "Bridge unavailable with no fallback configured"
+
+[[refusal]]
+code = 520
+family = "5xx"
+name = "MetricGapUndecomposed"
+exit = "8"
+owner = "§25"
+meaning = "A metric gap not decomposable into named items"
+
+[[refusal]]
+code = 521
+family = "5xx"
+name = "CapexClassMissing"
+exit = "8"
+owner = "§25"
+meaning = "A capex line without a capex_class@1 tag"
+
+[[refusal]]
+code = 530
+family = "5xx"
+name = "LadderUnavailable"
+exit = "8"
+owner = "§41 (used by §13)"
+meaning = "fs-ladder or fs-surrogate unavailable at the pin; falls back to the local registry"
+
+[[refusal]]
+code = 532
+family = "5xx"
+name = "PackNotFrankensim"
+exit = "8"
+owner = "§41 (used by §12)"
+meaning = "A pack not produced by frankensim's compiler under a frankensim schema ID"
+
+[[refusal]]
+code = 533
+family = "5xx"
+name = "LiftDrift"
+exit = "8"
+owner = "§41"
+meaning = "Lift drift: the sha256 at lift no longer matches"
+
+[[refusal]]
+code = 540
+family = "5xx"
+name = "ProjectionBehind"
+exit = "4"
+owner = "§39"
+meaning = "A freshness-requiring query finds the projection behind (exit 4)"
+
+[[refusal]]
+code = 541
+family = "5xx"
+name = "ProjectionRebuilding"
+exit = "4"
+owner = "§39"
+meaning = "A projection digest mismatch; discarded and rebuilding (exit 4)"
+
+[[refusal]]
+code = 542
+family = "5xx"
+name = "WriterDegraded"
+exit = "4"
+owner = "§39.3"
+meaning = "A context writer stopped by a persistence fault is in read-only degraded mode (exit 4; round 5)"
+
+[[refusal]]
+code = 543
+family = "5xx"
+name = "AccessAuditUnavailable"
+exit = "4"
+owner = "§45.3"
+meaning = "The access audit cannot record an AccessEvent, so the read is refused (exit 4; round 5)"
+
+[[refusal]]
+code = 550
+family = "5xx"
+name = "FaPostingWithoutVintage"
+exit = "8"
+owner = "§14 (§25)"
+meaning = "An FA posting of fuel, L&U or LAUF without a vintage reference"
+
+[[refusal]]
+code = 560
+family = "5xx"
+name = "KeyConflict"
+exit = "6"
+owner = "§6.4"
+meaning = "The same idempotency key with a different body digest (exit 6)"
+
+[[refusal]]
+code = 561
+family = "5xx"
+name = "StaleAnchor"
+exit = "6"
+owner = "§9.7"
+meaning = "A stale anchor (exit 6)"
+
+[[refusal]]
+code = 601
+family = "6xx"
+name = "SealedTruthAccess"
+exit = "7"
+owner = "Part IV"
+meaning = "Actor attempt to open sealed truth or a key"
+
+[[refusal]]
+code = 602
+family = "6xx"
+name = "AccessClassViolation"
+exit = "7"
+owner = "Part IV"
+meaning = "Out-of-access-class read"
+
+[[refusal]]
+code = 603
+family = "6xx"
+name = "EpisodeEnded"
+exit = "7"
+owner = "Part IV"
+meaning = "Step on an ended episode without resume"
+
+[[refusal]]
+code = 604
+family = "6xx"
+name = "UnknownEpisode"
+exit = "7"
+owner = "Part IV"
+meaning = "Unknown or foreign episode handle"
+
+[[refusal]]
+code = 605
+family = "6xx"
+name = "MidEpisodeEngineChange"
+exit = "7"
+owner = "Part IV"
+meaning = "Engine or fidelity change inside an episode"
+
+[[refusal]]
+code = 606
+family = "6xx"
+name = "BudgetExhausted"
+exit = "7"
+owner = "Part IV"
+meaning = "Budget exhausted"
+
+[[refusal]]
+code = 607
+family = "6xx"
+name = "UnmodelledChannel"
+exit = "7"
+owner = "Part IV"
+meaning = "Unmodelled consequence channel"
+
+[[refusal]]
+code = 608
+family = "6xx"
+name = "ForecastAfterResolution"
+exit = "7"
+owner = "Part IV"
+meaning = "Forecast anchored or registered after its resolving publication or deadline"
+
+[[refusal]]
+code = 609
+family = "6xx"
+name = "EstimateMissing"
+exit = "7"
+owner = "Part IV"
+meaning = "Run without the mandatory estimate"
+
+[[refusal]]
+code = 610
+family = "6xx"
+name = "TruthWorldTool"
+exit = "7"
+owner = "Part IV"
+meaning = "Tool or what-if bound to the TruthWorld"
+
+[[refusal]]
+code = 611
+family = "6xx"
+name = "DiscoveryConfirmation"
+exit = "7"
+owner = "Part IV"
+meaning = "Discovery process asks for confirmation material"
+
+[[refusal]]
+code = 612
+family = "6xx"
+name = "RunBeforeCommit"
+exit = "7"
+owner = "Part IV"
+meaning = "Draw or run before the agent commitment"
+
+[[refusal]]
+code = 613
+family = "6xx"
+name = "AlphaAllowanceUnavailable"
+exit = "7"
+owner = "Part IV"
+meaning = "Board α allowance below the registered minimum α_min, or no funded slot left; the lifetime ledger never resets (R1 AM-13)"
+
+[[refusal]]
+code = 614
+family = "6xx"
+name = "ReplayMismatch"
+exit = "7"
+owner = "Part IV"
+meaning = "Replay mismatch, or paired comparison under C3/C4"
+
+[[refusal]]
+code = 615
+family = "6xx"
+name = "ClaimTypeMissing"
+exit = "7"
+owner = "Part IV"
+meaning = "Score render without a claim type"
+
+[[refusal]]
+code = 616
+family = "6xx"
+name = "RankBelowRule"
+exit = "7"
+owner = "Part IV"
+meaning = "Rank publication below the 80% rule"
+
+[[refusal]]
+code = 617
+family = "6xx"
+name = "ImproperScoringRule"
+exit = "7"
+owner = "Part IV"
+meaning = "Scoring under an improper rule (coverage alone)"
+
+[[refusal]]
+code = 618
+family = "6xx"
+name = "BannedWording"
+exit = "7"
+owner = "Part IV"
+meaning = "Banned wording from the unified wording registry (G-GYM-WORD, INV-RB-02), in any context class (round 9, BDF9-03)"
+
+[[refusal]]
+code = 619
+family = "6xx"
+name = "RefusedVariantMissing"
+exit = "7"
+owner = "Part IV"
+meaning = "Submission type without a Refused(cause) variant"
+
+[[refusal]]
+code = 620
+family = "6xx"
+name = "LeaderboardBeforeNull"
+exit = "7"
+owner = "Part IV"
+meaning = "Leaderboard entry before GATE-GYM-NULL-01"
+
+[[refusal]]
+code = 621
+family = "6xx"
+name = "CheckpointDigestMismatch"
+exit = "7"
+owner = "Part IV"
+meaning = "Checkpoint digest mismatch"
+
+[[refusal]]
+code = 622
+family = "6xx"
+name = "ScenarioCardIncomplete"
+exit = "7"
+owner = "Part IV"
+meaning = "Incomplete scenario card"
+
+[[refusal]]
+code = 623
+family = "6xx"
+name = "GymNumberAsEvidence"
+exit = "7"
+owner = "Part IV"
+meaning = "Gym number cited as evidence in a live artefact"
+
+[[refusal]]
+code = 624
+family = "6xx"
+name = "TransferWithoutValidity"
+exit = "7"
+owner = "Part IV"
+meaning = "Transfer wording without GATE-GYM-VALIDITY-01"
+
+[[refusal]]
+code = 625
+family = "6xx"
+name = "AdvisoryTrialProtocolUnregistered"
+exit = "7"
+owner = "§36.8"
+meaning = "An advisory trial run without a registered protocol; exit 7 (round 6)"
+
+[[refusal]]
+code = 630
+family = "6xx"
+name = "SealedWorldQuery"
+exit = "7"
+owner = "§13"
+meaning = "An agent query addressing sealed world parameters or the world engine"
+
+[[refusal]]
+code = 631
+family = "6xx"
+name = "UndelegatedAction"
+exit = "7"
+owner = "§13"
+meaning = "An action on a station or valve not delegated in the episode's action set"
+
+[[refusal]]
+code = 632
+family = "6xx"
+name = "HalvedStepDisagreement"
+exit = "7"
+owner = "§13"
+meaning = "Halved-step rerun disagreement beyond tolerance; episode invalid for scoring"
+
+[[refusal]]
+code = 650
+family = "6xx"
+name = "SealedMeasurementQuery"
+exit = "7"
+owner = "§14"
+meaning = "A request for sealed meter biases, true LAUF or true compositions"
+
+[[refusal]]
+code = 700
+family = "7xx"
+name = "ChargeNotOnFile"
+exit = "3"
+owner = "§19"
+meaning = "A charge not on file (filed-rate doctrine)"
+
+[[refusal]]
+code = 701
+family = "7xx"
+name = "RateOutsideBand"
+exit = "3"
+owner = "§19"
+meaning = "A recourse rate outside [min, max] (284.10(c)(5)); B3 601"
+
+[[refusal]]
+code = 702
+family = "7xx"
+name = "NegotiatedWithoutRecourse"
+exit = "3"
+owner = "§19"
+meaning = "A negotiated rate without the recourse rate available"
+
+[[refusal]]
+code = 703
+family = "7xx"
+name = "AffiliatePreference"
+exit = "3"
+owner = "§19 (§16, §17)"
+meaning = "An affiliate preference (284.10(c)(5)(ii)(B); Part 358); B3 603"
+
+[[refusal]]
+code = 704
+family = "7xx"
+name = "NegotiatedFormulaUnauthorized"
+exit = "3"
+owner = "§19"
+meaning = "A negotiated formula, basis-linked or not, whose authorizing LegalProposition is missing, inadmissible or unknown for its date and scope (renamed in round 5 from BasisLinkedNegotiated; B3 604)"
+
+[[refusal]]
+code = 705
+family = "7xx"
+name = "ChangeBeforeNotice"
+exit = "3"
+owner = "§19"
+meaning = "A §4 change before notice or during suspension; recovery of past under-recovery"
+
+[[refusal]]
+code = 706
+family = "7xx"
+name = "OilCeilingBreach"
+exit = "3"
+owner = "§19"
+meaning = "An oil rate above its ceiling (342.3); B3 606"
+
+[[refusal]]
+code = 707
+family = "7xx"
+name = "MissedIndexDecrease"
+exit = "3"
+owner = "§19"
+meaning = "A missed mandatory 1 July decrease (342.3(e))"
+
+[[refusal]]
+code = 708
+family = "7xx"
+name = "RefundUnpaid"
+exit = "3"
+owner = "§19"
+meaning = "A refund unpaid, late or without interest (154.501)"
+
+[[refusal]]
+code = 709
+family = "7xx"
+name = "RetentionOutsideTariff"
+exit = "3"
+owner = "§19"
+meaning = "Retention outside the filed fuel or LAUF percentage; B3 609"
+
+[[refusal]]
+code = 710
+family = "7xx"
+name = "TrackerTrueUpSkipped"
+exit = "3"
+owner = "§19"
+meaning = "A skipped tracker true-up, or a deferred balance kept beyond the tariff period"
+
+[[refusal]]
+code = 711
+family = "7xx"
+name = "DecidableUndueDiscrimination"
+exit = "3"
+owner = "§19.9"
+meaning = "A term the operative cited LegalProposition independently establishes as unduly discriminatory; excluded before valuation (round 6, BDF-169)"
+
+[[refusal]]
+code = 720
+family = "7xx"
+name = "ReleaseAboveCap"
+exit = "3"
+owner = "§16"
+meaning = "A release rate above the max rate where the cap applies (284.8(b)(2))"
+
+[[refusal]]
+code = 721
+family = "7xx"
+name = "AwardNotHighestBid"
+exit = "3"
+owner = "§16"
+meaning = "An award to other than the highest qualifying bid or the matching designated shipper"
+
+[[refusal]]
+code = 722
+family = "7xx"
+name = "ReleaseWithoutPosting"
+exit = "3"
+owner = "§16"
+meaning = "A biddable release awarded without notice and posting (284.8(c)–(d))"
+
+[[refusal]]
+code = 723
+family = "7xx"
+name = "RolloverWithin28Days"
+exit = "3"
+owner = "§16"
+meaning = "A ≤ 31-day rollover to the same replacement inside 28 days (284.8(h)(2))"
+
+[[refusal]]
+code = 724
+family = "7xx"
+name = "RofrRefused"
+exit = "3"
+owner = "§16"
+meaning = "Refusing a valid ROFR match, or renewing above the max rate under ROFR; B3 602"
+
+[[refusal]]
+code = 725
+family = "7xx"
+name = "RofrIneligible"
+exit = "3"
+owner = "§16"
+meaning = "A ROFR asserted on an ineligible contract"
+
+[[refusal]]
+code = 726
+family = "7xx"
+name = "SegmentationRefused"
+exit = "3"
+owner = "§16"
+meaning = "Refusing feasible segmentation (284.7(d))"
+
+[[refusal]]
+code = 727
+family = "7xx"
+name = "CapacityWithholding"
+exit = "3"
+owner = "§16"
+meaning = "Denying a request while capacity is available, or posting less than available; B3 605"
+
+[[refusal]]
+code = 728
+family = "7xx"
+name = "CollateralExcessive"
+exit = "3"
+owner = "§16"
+meaning = "Collateral above three months of reservation charges without a tariff basis"
+
+[[refusal]]
+code = 729
+family = "7xx"
+name = "TermInadmissible"
+exit = "3"
+owner = "§16"
+meaning = "A contract term inadmissible for the transaction's JurisdictionalBasis"
+
+[[refusal]]
+code = 730
+family = "7xx"
+name = "ServiceBeforeCertificate"
+exit = "3"
+owner = "§16 (§27)"
+meaning = "Construction or service before the certificate, or outside its conditions; B3 607"
+
+[[refusal]]
+code = 740
+family = "7xx"
+name = "PriorityViolation"
+exit = "3"
+owner = "§17"
+meaning = "A schedule that violates the priority order (INV-SCHED-02)"
+
+[[refusal]]
+code = 741
+family = "7xx"
+name = "BumpOutsideCycle"
+exit = "3"
+owner = "§17"
+meaning = "A bump outside Evening, ID1 or ID2, or a bump of firm"
+
+[[refusal]]
+code = 742
+family = "7xx"
+name = "BelowEpsq"
+exit = "3"
+owner = "§17"
+meaning = "An intraday reduction below EPSQ"
+
+[[refusal]]
+code = 743
+family = "7xx"
+name = "AboveConfirmed"
+exit = "3"
+owner = "§17"
+meaning = "A quantity scheduled above its confirmed quantity, or without confirmation"
+
+[[refusal]]
+code = 744
+family = "7xx"
+name = "PenaltyRetained"
+exit = "3"
+owner = "§17"
+meaning = "A crediting period that closes with owner penalty retention > 0 (D-23)"
+
+[[refusal]]
+code = 745
+family = "7xx"
+name = "PenaltyWithoutClause"
+exit = "3"
+owner = "§17"
+meaning = "A penalty without a tariff clause"
+
+[[refusal]]
+code = 746
+family = "7xx"
+name = "OfoWithoutCriteria"
+exit = "3"
+owner = "§17"
+meaning = "An OFO without cited begin and end criteria, or without posting"
+
+[[refusal]]
+code = 747
+family = "7xx"
+name = "SwapDifferenceUnexplained"
+exit = "3"
+owner = "§17"
+meaning = "An unexplained identity-swap difference (audit verdict)"
+
+[[refusal]]
+code = 748
+family = "7xx"
+name = "PostingMissed"
+exit = "3"
+owner = "§17"
+meaning = "A missed posting obligation"
+
+[[refusal]]
+code = 760
+family = "7xx"
+name = "ProrationNotFiled"
+exit = "3"
+owner = "§18"
+meaning = "An allocation not produced by the filed prorationing rule"
+
+[[refusal]]
+code = 761
+family = "7xx"
+name = "TenderRefused"
+exit = "3"
+owner = "§18"
+meaning = "Refusing a reasonable tender (ICA §1(4))"
+
+[[refusal]]
+code = 762
+family = "7xx"
+name = "UndueApportionment"
+exit = "3"
+owner = "§18"
+meaning = "Undue preference in apportionment or batching (audit verdict)"
+
+[[refusal]]
+code = 763
+family = "7xx"
+name = "BatchBelowMinimum"
+exit = "3"
+owner = "§18"
+meaning = "A batch below the tariff minimum, or outside its cycle, without a tariff basis"
+
+[[refusal]]
+code = 764
+family = "7xx"
+name = "LinefillBeyondTariff"
+exit = "3"
+owner = "§18"
+meaning = "A linefill demand beyond the tariff"
+
+[[refusal]]
+code = 765
+family = "7xx"
+name = "QualityBankMethodUnfiled"
+exit = "3"
+owner = "§18"
+meaning = "A quality-bank or transmix adjustment not by the filed method"
+
+[[refusal]]
+code = 767
+family = "7xx"
+name = "MovementNotOnFile"
+exit = "3"
+owner = "§18"
+meaning = "A movement or rate not on file (ICA §6)"
+
+[[refusal]]
+code = 775
+family = "7xx"
+name = "RatchetExceeded"
+exit = "3"
+owner = "§20"
+meaning = "Withdrawal or injection above the ratchet"
+
+[[refusal]]
+code = 776
+family = "7xx"
+name = "MarketRateWithoutMba"
+exit = "3"
+owner = "§20"
+meaning = "A market-based rate without an mba_"
+
+[[refusal]]
+code = 777
+family = "7xx"
+name = "BaseGasWithoutAuthority"
+exit = "3"
+owner = "§20"
+meaning = "A base-gas withdrawal or sale without authority"
+
+[[refusal]]
+code = 778
+family = "7xx"
+name = "ElectionWithoutRight"
+exit = "3"
+owner = "§20"
+meaning = "An election by a party without the right"
+
+[[refusal]]
+code = 779
+family = "7xx"
+name = "PalWithoutTariff"
+exit = "3"
+owner = "§20"
+meaning = "PAL without a tariff basis"
+
+[[refusal]]
+code = 790
+family = "7xx"
+name = "AboveCertificatedMaop"
+exit = "3"
+owner = "§27 (§22)"
+meaning = "Operation above certificated MAOP (157.20(f)); B3 608"
+
+[[refusal]]
+code = 791
+family = "7xx"
+name = "InServiceAfterDeadline"
+exit = "3"
+owner = "§27"
+meaning = "In-service after the 157.20(b) deadline without an extension order"
+
+[[refusal]]
+code = 792
+family = "7xx"
+name = "CertificateTransferUnapproved"
+exit = "3"
+owner = "§27"
+meaning = "Certificate transfer without Commission action"
+
+[[refusal]]
+code = 793
+family = "7xx"
+name = "AbandonmentUnauthorized"
+exit = "3"
+owner = "§27"
+meaning = "Abandonment of jurisdictional facilities or service without §7(b) authorization"
+
+[[refusal]]
+code = 794
+family = "7xx"
+name = "AbandonmentStrandsRight"
+exit = "3"
+owner = "§27"
+meaning = "Abandonment that strands a cr_"
+
+[[refusal]]
+code = 795
+family = "7xx"
+name = "DraftAsFiled"
+exit = "3"
+owner = "§28"
+meaning = "A draft presented as filed without a dsa_"
+
+[[refusal]]
+code = 796
+family = "7xx"
+name = "NonGaapUnreconciled"
+exit = "3"
+owner = "§28"
+meaning = "A non-GAAP measure without reconciliation"
+
+[[refusal]]
+code = 797
+family = "7xx"
+name = "TaxonomyUnmapped"
+exit = "3"
+owner = "§28"
+meaning = "Rendering to an unmapped taxonomy"
+
+[[refusal]]
+code = 798
+family = "7xx"
+name = "Page700IdentityUnexplained"
+exit = "3"
+owner = "§28"
+meaning = "A Page 700 whose identity fails without a listed edit-check failure"
+
+[[tombstone]]
+code = 150
+use_instead = "101 (P3a), 106 (P3b)"
+
+[[tombstone]]
+code = 152
+use_instead = "141 (P3a), 101 (P3b)"
+
+[[tombstone]]
+code = 153
+use_instead = "142 (P3a), 102 (P3b)"
+
+[[tombstone]]
+code = 156
+use_instead = "145 (P3a), 170 (P3b)"
+
+[[tombstone]]
+code = 157
+use_instead = "146 (P3a), 171 (P3b)"
+
+[[tombstone]]
+code = 188
+use_instead = "130"
+
+[[tombstone]]
+code = 231
+use_instead = "220"
+
+[[tombstone]]
+code = 243
+use_instead = "221"
+
+[[tombstone]]
+code = 244
+use_instead = "208"
+
+[[tombstone]]
+code = 381
+use_instead = "301"
+
+[[tombstone]]
+code = 519
+use_instead = "560"
+
+[[tombstone]]
+code = 531
+use_instead = "506 (failure, timeout); 504 (digest)"
+
+[[tombstone]]
+code = 766
+use_instead = "798"
+
+[[l_meaning]]
+kind = "subset"
+parent = 230
+members = [209]
+raw = "209 IntradayCap ⊂ 230 EvidenceCeilingExceeded"
+
+[[l_meaning]]
+kind = "subset"
+parent = 203
+members = [407, 123, 132]
+raw = "203 OutsideValidity ⊃ 407 OutsideValidityCard, 123, 132"
+
+[[l_meaning]]
+kind = "subset"
+parent = 206
+members = [241, 404]
+raw = "206 Stale ⊃ 241 StaleSource, 404 StaleAsCurrent"
+
+[[l_meaning]]
+kind = "subset"
+parent = 207
+members = [248]
+raw = "207 Conflicted ⊃ 248 ConflictedLinkJoin"
+
+[[l_meaning]]
+kind = "subset"
+parent = 601
+members = [630, 650]
+raw = "601 SealedTruthAccess ⊃ 630, 650"
+
+[[l_meaning]]
+kind = "sibling"
+codes = [138, 605]
+raw = "138 MidEpisodeWorldChange ~ 605 MidEpisodeEngineChange (domain-side and gym-side of one rule; keep both, with"
