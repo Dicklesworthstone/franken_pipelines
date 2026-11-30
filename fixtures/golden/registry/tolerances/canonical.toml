@@ -1,0 +1,57 @@
+epoch = 1
+registry = "tolerances"
+schema_version = 1
+
+[[tolerances]]
+class = "Exact"
+id = "TOL-ALLOCATION-IDENTITY"
+kind = "abs"
+owner = "39"
+qoi = "allocation-identity"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-39-6" }
+value = { denominator = "1", numerator = "0" }
+
+[[tolerances]]
+class = "WithinTol"
+id = "TOL-EOS-NIST"
+kind = "rel"
+owner = "12"
+qoi = "eos-reference"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "D-18" }
+value = { denominator = "100000000", numerator = "1" }
+
+[[tolerances]]
+class = "WithinTol"
+id = "TOL-KA-SUB-01"
+kind = "abs"
+owner = "38"
+qoi = "ideal-gas-rebase"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "KA-SUB-01" }
+value = { denominator = "10000000000", numerator = "1" }
+
+[[tolerances]]
+class = "WithinTol"
+id = "TOL-KA-SUB-02"
+kind = "abs"
+owner = "38"
+qoi = "atmosphere-psia"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "KA-SUB-02" }
+value = { denominator = "1000000000", numerator = "1" }
+
+[[tolerances]]
+class = "WithinTol"
+id = "TOL-MASS-CONSERVATION"
+kind = "rel"
+owner = "13"
+qoi = "mass-conservation"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "GATE-PHYS-VER" }
+value = { denominator = "1000000000000", numerator = "1" }
+
+[[tolerances]]
+class = "WithinTol"
+id = "TOL-ROUTE-METAMORPHIC"
+kind = "rel"
+owner = "11"
+qoi = "route-invariance"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "D-17" }
+value = { denominator = "1000000000", numerator = "1" }

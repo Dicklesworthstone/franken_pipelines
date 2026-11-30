@@ -1,0 +1,30 @@
+registry = "bases"
+schema_version = 1
+epoch = 1
+
+[[bases]]
+id = "BASE-US-1473-60F-DRY"
+kind = "gas"
+pressure_pa = { numerator = "13104460878557433", denominator = "129032000000" }
+temperature_k = { numerator = "51967", denominator = "180" }
+water = "dry"
+
+[[bases]]
+id = "BASE-CA-101325-15C"
+kind = "gas"
+pressure_pa = { numerator = "101325", denominator = "1" }
+temperature_k = { numerator = "5763", denominator = "20" }
+water = "dry"
+source = { reference = "TRF-SYNTHETIC-CA", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[bases]]
+id = "BTU-IT"
+kind = "energy"
+btu = "IT"
+joules_per_btu = { numerator = "52752792631", denominator = "50000000" }
+source = { reference = "SPEC-FIXTURE-BTU", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[bases]]
+id = "SI"
+kind = "si_energy"
+source = { reference = "SPEC-FIXTURE-SI", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }

@@ -1,0 +1,5 @@
+SYNTHETIC BD-017 REGISTRY FIXTURE
+This file describes invented tariff and permission records used only to test registry loading.
+Unit definitions are stipulated arithmetic inputs. TRF-SYNTHETIC-US and TRF-SYNTHETIC-CA describe gas bases; TRF-SYNTHETIC-NAESB describes the five cycle coordinates.
+Business-day dates are illustrative pinned test data. They do not constitute reviewed regulation or tariff evidence.
+PERM-SYNTHETIC-1 permits processing the synthetic fixture scope only. No real data acquisition is authorized.

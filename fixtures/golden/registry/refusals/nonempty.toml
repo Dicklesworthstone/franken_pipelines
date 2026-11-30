@@ -1,0 +1,14 @@
+registry = "refusals"
+schema_version = 1
+epoch = 1
+
+[[refusals]]
+code = 187
+family = "units"
+exit = 3
+title = "ToleranceUnregistered"
+why = "Comparison cites no registered tolerance"
+disposition = "refused"
+fix = [{ verb = "registry.tolerance.show", arguments = [{ name = "id", kind = "binding", binding = "tolerance_id", schema = "ToleranceId" }] }]
+retryable = true
+docs = "spec:BD-017"

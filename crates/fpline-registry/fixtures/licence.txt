@@ -1,0 +1,1 @@
+SYNTHETIC licence fixture: these invented fixture records may be copied for registry regression testing. This text is not a licence for any public source.

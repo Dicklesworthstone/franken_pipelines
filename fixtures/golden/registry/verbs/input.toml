@@ -1,0 +1,5 @@
+# Synthetic schema fixture; no permission or source qualification is implied.
+registry = "verbs"
+schema_version = 1
+epoch = 1
+verbs = []
