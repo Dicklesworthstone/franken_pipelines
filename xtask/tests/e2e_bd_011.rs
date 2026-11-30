@@ -43,8 +43,9 @@ fn e2e_bd_011_security_pack() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "BD-011 e2e script failed ({}):\nstdout: {stdout}\nstderr: {stderr}",
-        output.status
+        "BD-011 e2e script failed ({}):\nnon-PASS steps:\n{}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status,
+        common::format_non_pass_steps(&log_path)
     );
     assert!(
         stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),

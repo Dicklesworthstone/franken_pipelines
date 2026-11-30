@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -713,9 +713,75 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
+/// If `prefix` (text before `=`) ends with a real Rust typed binding
+/// (`[pub[(...)]] (let [mut] | const | static [mut]) IDENT : Type`), returns the byte offset
+/// immediately after `IDENT`. Returns `None` for any other colon-bearing text (YAML `run:`,
+/// timestamps, URLs, comments) so earlier colons on a line never clobber a `KEY=VAL` key.
+fn rust_typed_binding_ident_end(prefix: &str) -> Option<usize> {
+    let stmt_off = prefix.rfind([';', '{']).map_or(0, |p| p + 1);
+    let stmt = &prefix[stmt_off..];
+    let trimmed_leading = stmt.trim_start();
+    let base = stmt_off + (stmt.len() - trimmed_leading.len());
+
+    if trimmed_leading.starts_with("//") || trimmed_leading.starts_with('#') {
+        return None;
+    }
+
+    let mut rest = trimmed_leading;
+    if let Some(after_pub) = rest.strip_prefix("pub") {
+        let next_ch = after_pub.chars().next();
+        if next_ch.is_some_and(char::is_whitespace) {
+            rest = after_pub.trim_start();
+        } else if let Some(after_lp) = after_pub.strip_prefix('(')
+            && let Some(rp) = after_lp.find(')')
+        {
+            rest = after_lp[rp + 1..].trim_start();
+        }
+    }
+
+    let kw = ["let", "const", "static"]
+        .into_iter()
+        .find(|k| rest.starts_with(k) && rest[k.len()..].chars().next().is_some_and(char::is_whitespace))?;
+    rest = rest[kw.len()..].trim_start();
+
+    if kw != "const"
+        && let Some(after_mut) = rest.strip_prefix("mut")
+        && after_mut.chars().next().is_some_and(char::is_whitespace)
+    {
+        rest = after_mut.trim_start();
+    }
+
+    let ident_len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
+    if ident_len == 0 {
+        return None;
+    }
+    let ident_end = base + (trimmed_leading.len() - rest.len()) + ident_len;
+    let after_ident = rest[ident_len..].trim_start();
+
+    let after_colon = after_ident.strip_prefix(':')?;
+    if after_colon.starts_with(':') {
+        return None;
+    }
+    let ty = after_colon.trim();
+    if ty.is_empty()
+        || ty.contains(['"', '=', ';', '{', '}'])
+        || ty.starts_with("//")
+    {
+        return None;
+    }
+    if !ty.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || b.is_ascii_whitespace()
+            || matches!(b, b'_' | b'&' | b'\'' | b'<' | b'>' | b':' | b'[' | b']' | b'(' | b')' | b',' | b'*' | b'+' | b'?')
+    }) {
+        return None;
+    }
+    Some(ident_end)
+}
+
 /// Extracts all `(KEY_UPPER, value)` assignments on a line across `export KEY=val`,
-/// `let [mut] key [: ty] = "val";`, `const KEY: &str = "val";`, `KEY=val`, YAML `KEY: val`,
-/// and multi-field single-line JSON `{"a":"b","SCADA_PASSWORD":"val"}`.
+/// `let [mut] key [: ty] = "val";`, `const KEY: &str = "val";`, `static KEY: &str = "val";`,
+/// `KEY=val`, YAML `KEY: val`, and multi-field single-line JSON `{"a":"b","SCADA_PASSWORD":"val"}`.
 fn extract_assignments(line: &str) -> Vec<(String, String)> {
     let bytes = line.as_bytes();
     let mut out = Vec::new();
@@ -743,24 +809,16 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
             continue;
         }
 
-        // Look backwards from `i` for the immediately preceding identifier token
-        // (optionally skipping a Rust type annotation `: &str` / `: String` before `=`).
+        // Look backwards from `i` for the immediately preceding identifier token,
+        // rewinding across `: Type` ONLY for a real Rust `let`/`const`/`static` binding.
         let mut lhs_end = i;
         while lhs_end > 0 && bytes[lhs_end - 1].is_ascii_whitespace() {
             lhs_end -= 1;
         }
-        if b == b'=' {
-            // Check for `const/let IDENT: Type = val`
-            if let Some(colon_pos) = line[..lhs_end].rfind(':') {
-                let between = line[colon_pos + 1..lhs_end].trim();
-                let before_colon = line[..colon_pos].trim_end();
-                if !between.is_empty()
-                    && !between.contains(['"', '\'', ',', '{', '}'])
-                    && !before_colon.ends_with(':')
-                {
-                    lhs_end = before_colon.len();
-                }
-            }
+        if b == b'='
+            && let Some(ident_end) = rust_typed_binding_ident_end(&line[..lhs_end])
+        {
+            lhs_end = ident_end;
         }
         // Strip optional closing quote around JSON/TOML key.
         if lhs_end > 0 && matches!(bytes[lhs_end - 1], b'"' | b'\'') {
@@ -778,7 +836,7 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
                 rhs_start += 1;
             }
             if rhs_start < bytes.len() {
-                let (raw_val, next_i) = if matches!(bytes[rhs_start], b'"' | b'\'') {
+                let (raw_val, next_i, was_quoted) = if matches!(bytes[rhs_start], b'"' | b'\'') {
                     let quote = bytes[rhs_start];
                     let mut p = rhs_start + 1;
                     let mut esc = false;
@@ -793,7 +851,7 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
                         p += 1;
                     }
                     let val = &line[rhs_start + 1..p];
-                    (val, if p < bytes.len() { p + 1 } else { p })
+                    (val, if p < bytes.len() { p + 1 } else { p }, true)
                 } else {
                     let mut p = rhs_start;
                     let starts_tpl = bytes[rhs_start] == b'{' || bytes[rhs_start..].starts_with(b"${");
@@ -806,12 +864,18 @@ fn extract_assignments(line: &str) -> Vec<(String, String)> {
                     if starts_tpl && p < bytes.len() && bytes[p] == b'}' {
                         p += 1;
                     }
-                    (&line[rhs_start..p], p)
+                    (&line[rhs_start..p], p, false)
                 };
                 if !is_placeholder_rhs(raw_val) {
                     out.push((key.to_ascii_uppercase(), raw_val.trim().to_owned()));
                 }
-                i = next_i.max(i + 1);
+                // If an unquoted value after `:` contains `=` or `:` (e.g. `// note: K=v`
+                // or `run: K=v`), step past `:` only so the inner `K=v` is still scanned.
+                if b == b':' && !was_quoted && raw_val.contains(['=', ':']) {
+                    i += 1;
+                } else {
+                    i = next_i.max(i + 1);
+                }
                 continue;
             }
         }
@@ -2005,7 +2069,45 @@ pub fn validate_fuzz_run_receipt_json(src: &str) -> Result<(), Vec<SecurityDiag>
         if tid.contains(',') || tid.contains('+') || tid == "all" || tid == "pooled" {
             diags.push(SecurityDiag::ci("pooled_parser_denominator", tid, "pooled target_id is forbidden"));
         }
-        let exec_status = t.get("execution_status").and_then(Json::as_str);
+        let raw_exec_status = t.get("execution_status");
+        let exec_status = raw_exec_status.and_then(Json::as_str);
+        if raw_exec_status.is_some() && exec_status.is_none() {
+            diags.push(SecurityDiag::ci(
+                "fuzz_receipt_bad_execution_status",
+                tid,
+                format!("target `{tid}` has non-string `execution_status`"),
+            ));
+        } else if let Some(st) = exec_status {
+            match run_class {
+                "wiring_smoke_1e3" => {
+                    if !matches!(st, "EXECUTED" | "PASS" | "NOT-RUN") {
+                        diags.push(SecurityDiag::ci(
+                            "fuzz_receipt_bad_execution_status",
+                            tid,
+                            format!("wiring_smoke_1e3 target `{tid}` reported disallowed execution_status `{st}`"),
+                        ));
+                    }
+                }
+                "bd103_acceptance_1e6" | "bd013_codec_24h" => {
+                    if !matches!(st, "PASS" | "EXECUTED") {
+                        diags.push(SecurityDiag::ci(
+                            "fuzz_receipt_bad_execution_status",
+                            tid,
+                            format!("{run_class} target `{tid}` reported disallowed execution_status `{st}` (must be PASS/EXECUTED)"),
+                        ));
+                    }
+                }
+                _ => {
+                    if st == "FAIL" {
+                        diags.push(SecurityDiag::ci(
+                            "fuzz_receipt_bad_execution_status",
+                            tid,
+                            format!("target `{tid}` reported execution_status `FAIL`"),
+                        ));
+                    }
+                }
+            }
+        }
         let n = t.get("inputs_executed").and_then(Json::as_usize).map(|v| v as u64).unwrap_or(0);
         let crashes_opt = t.get("crashes").and_then(Json::as_usize).map(|v| v as u64);
         let timeouts_opt = t.get("timeouts").and_then(Json::as_usize).map(|v| v as u64);
@@ -2297,8 +2399,9 @@ pub fn run_subprocess_harness(exe: &Path, input: &[u8], timeout_ms: u64) -> Harn
 }
 
 /// Runs a compiled `e2e_bd_013`-style probe binary (e.g. `bd013_probe_fuzz_smoke`, which directly
-/// calls `fpln_codec_driver::fuzz_one_input`) with a real timeout watchdog and parses its measured
-/// `cases` and `crashes` from `BD013_JSON:`.
+/// calls `fpln_codec_driver::fuzz_one_input`) with a real timeout watchdog, concurrently draining
+/// stdout and stderr while waiting so large output (>64 KiB) can never deadlock on full OS pipe
+/// buffers, and parses its measured `cases` and `crashes` from `BD013_JSON:`.
 pub fn run_bd013_probe_harness(
     probe_bin: &Path,
     timeout_ms: u64,
@@ -2312,10 +2415,24 @@ pub fn run_bd013_probe_harness(
     else {
         return (0, 1, 0, t0.elapsed().as_millis() as u64, "FAIL", Some("failed_to_spawn_probe".to_owned()));
     };
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -2330,15 +2447,18 @@ pub fn run_bd013_probe_harness(
                 return (0, 1, 0, t0.elapsed().as_millis() as u64, "FAIL", Some("probe_wait_error".to_owned()));
             }
         }
-    }
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let Ok(out) = child.wait_with_output() else {
-        return (0, 1, 0, elapsed_ms, "FAIL", Some("probe_output_error".to_owned()));
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    let stdout_bytes = stdout_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let _stderr_bytes = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     let json_line = stdout.lines().rev().find_map(|l| l.split_once("BD013_JSON:").map(|(_, r)| r));
-    if !out.status.success() {
-        return (0, 1, 0, elapsed_ms, "FAIL", Some(format!("probe_exit_{}", out.status)));
+    if !status.success() {
+        return (0, 1, 0, elapsed_ms, "FAIL", Some(format!("probe_exit_{status}")));
     }
     let Some(jl) = json_line else {
         return (0, 1, 0, elapsed_ms, "FAIL", Some("probe_missing_json".to_owned()));
@@ -3257,17 +3377,22 @@ mod tests {
         }
         {
             let (mut prof, meta, lock, bnds, inputs) = load_m0_inputs();
-            prof.process.get_mut("service").expect("service").package = "fpline-nonexistent".to_owned();
+            prof.process.get_mut("fplined").expect("fplined").package = "fpline-nonexistent".to_owned();
             let errs = build_profile_sbom(&prof, &meta, &lock, &bnds, inputs).expect_err("missing profile root must fail");
-            assert!(errs.iter().any(|d| d.code == "missing_profile_root"), "got: {errs:?}");
+            assert!(
+                errs.iter().any(|d| d.code == "missing_profile_root" && d.subject == "m0:fplined"),
+                "got: {errs:?}"
+            );
         }
 
         // 11.3(d): empty_resolve_graph, missing_resolve_node, and third-party undeclared feature.
+        let mut reached_11_3_d = 0usize;
         {
             let (prof, mut meta, lock, bnds, inputs) = load_m0_inputs();
             meta.resolve_nodes.clear();
             let errs = build_profile_sbom(&prof, &meta, &lock, &bnds, inputs).expect_err("empty resolve graph must fail");
             assert!(errs.iter().any(|d| d.code == "empty_resolve_graph"), "got: {errs:?}");
+            reached_11_3_d += 1;
         }
         {
             let (prof, mut meta, lock, bnds, inputs) = load_m0_inputs();
@@ -3275,6 +3400,7 @@ mod tests {
             meta.resolve_nodes.remove(&syn_id);
             let errs = build_profile_sbom(&prof, &meta, &lock, &bnds, inputs).expect_err("missing resolve node must fail");
             assert!(errs.iter().any(|d| d.code == "missing_resolve_node" && d.subject.contains("syn")), "got: {errs:?}");
+            reached_11_3_d += 1;
         }
         {
             let (prof, mut meta, lock, bnds, inputs) = load_m0_inputs();
@@ -3282,7 +3408,9 @@ mod tests {
             meta.resolve_nodes.get_mut(&syn_id).expect("syn node").features.push("undeclared-3p-feat".to_owned());
             let errs = build_profile_sbom(&prof, &meta, &lock, &bnds, inputs).expect_err("undeclared 3p feature must fail");
             assert!(errs.iter().any(|d| d.code == "unapproved_feature_activation" && d.subject.contains("syn")), "got: {errs:?}");
+            reached_11_3_d += 1;
         }
+        assert_eq!(reached_11_3_d, 3, "all three 11.3(d) assertions must execute after missing_profile_root");
     }
 
     #[test]
@@ -3395,21 +3523,36 @@ mod tests {
             assert!(!serialized.contains(&scada_v) && !serialized.contains(&aws_v));
         }
 
-        // 11.4(b): `export`, `let`, `const`, and multi-field single-line JSON assignments.
+        // 11.4(b): `export`, `let`, `const`, `static`, multi-field single-line JSON, and colon-prefix lines
+        // (YAML `run:`, timestamps, preceding URLs, and comments must NOT rewind past the real key).
         {
             let k_env = ["SCADA", "_HIST_", "PASSWORD"].concat();
             let k_let = ["scada", "_password"].concat();
             let k_const = ["SCADA", "_API_", "KEY"].concat();
+            let k_static = ["SCADA", "_CTRL_", "TOKEN"].concat();
             let k_json = ["SCADA", "_PASSWORD"].concat();
             let v1 = ["exp_sec_", "112233"].concat();
             let v2 = ["let_sec_", "445566"].concat();
             let v3 = ["cst_sec_", "778899"].concat();
             let v4 = ["jsn_sec_", "aabbcc"].concat();
+            let v5 = ["yml_sec_", "ddeeff"].concat();
+            let v6 = ["ts_sec_", "990011"].concat();
+            let v7 = ["url_sec_", "223344"].concat();
+            let v8 = ["cmt_sec_", "556677"].concat();
+            let v9 = ["sta_sec_", "8899aa"].concat();
             for (label, line, val) in [
                 ("export", format!("export {k_env}={v1}\n"), &v1),
                 ("let", format!("let {k_let} = \"{v2}\";\n"), &v2),
+                ("let_mut_typed", format!("let mut {k_let}: &'static str = \"{v2}\";\n"), &v2),
                 ("const", format!("const {k_const}: &str = \"{v3}\";\n"), &v3),
+                ("pub_const", format!("pub(crate) const {k_const}: &str = \"{v3}\";\n"), &v3),
+                ("static_typed", format!("pub static {k_static}: &str = \"{v9}\";\n"), &v9),
                 ("json", format!("{{\"url\":\"https://example.com\",\"{k_json}\":\"{v4}\"}}\n"), &v4),
+                ("yml_run_colon", format!("  run: export {k_env}={v5}\n"), &v5),
+                ("yml_run_direct_colon", format!("  run: {k_env}={v5}\n"), &v5),
+                ("timestamp_colon", format!("2026-11-30T12:00:00Z {k_json}={v6}\n"), &v6),
+                ("url_prefix_colon", format!("url=https://example.com {k_json}={v7}\n"), &v7),
+                ("comment_colon", format!("// note: {k_json}={v8}\n"), &v8),
             ] {
                 let f = scan_text_for_secrets(label, &line, "b-salt");
                 assert!(
@@ -3613,6 +3756,86 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn bd013_probe_harness_drains_large_output_and_measures_outcomes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = repo_root();
+        let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
+        let reg = parse_fuzz_registry(&txt, Some(&root)).expect("live fuzz_targets.toml must pass");
+
+        let pdir = std::env::temp_dir().join(format!("fpline-bd011-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&pdir);
+        fs::create_dir_all(&pdir).expect("mkdir probe dir");
+        let mk_probe = |name: &str, body: &str| -> PathBuf {
+            let p = pdir.join(name);
+            fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write probe");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod probe");
+            p
+        };
+
+        // 1. Large stdout (>150 KiB) AND large stderr (>150 KiB) before BD013_JSON: line must NOT deadlock.
+        let large_ok = mk_probe(
+            "probe_large_ok.sh",
+            concat!(
+                "if [ \"$2\" != \"bd013_probe_fuzz_smoke\" ]; then exit 99; fi\n",
+                "s='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",
+                "s=\"$s$s$s$s$s$s$s$s\"\n",
+                "i=0\n",
+                "while [ \"$i\" -lt 600 ]; do\n",
+                "  printf '%s\\n' \"$s\"\n",
+                "  printf '%s\\n' \"$s\" >&2\n",
+                "  i=$((i + 1))\n",
+                "done\n",
+                "printf 'BD013_JSON:{\"cases\":1024,\"crashes\":0,\"verdict\":\"PASS\"}\\n'\n",
+            ),
+        );
+        let (cases, crashes, timeouts, _ms, exec_st, err_reason) = run_bd013_probe_harness(&large_ok, 5_000);
+        assert_eq!(cases, 1024, "expected 1024 measured cases, reason={err_reason:?}");
+        assert_eq!(crashes, 0);
+        assert_eq!(timeouts, 0);
+        assert_eq!(exec_st, "EXECUTED");
+        assert!(err_reason.is_none());
+
+        // 2. Wired through run_honest_wiring_smoke: fpln_codec becomes EXECUTED while planned targets stay NOT-RUN / 0.
+        let mut probes = BTreeMap::new();
+        probes.insert("fpln_codec".to_owned(), large_ok.clone());
+        probes.insert("xbrl_form2".to_owned(), large_ok);
+        let (rcpt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, &BTreeMap::new(), &probes);
+        assert!(diags.is_empty(), "unexpected diags: {diags:?}");
+        let rows = rcpt.get("targets").and_then(Json::as_array).expect("targets");
+        let codec = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("fpln_codec")).expect("fpln_codec");
+        assert_eq!(codec.get("execution_status").and_then(Json::as_str), Some("EXECUTED"));
+        assert_eq!(codec.get("inputs_executed").and_then(Json::as_usize), Some(1024));
+        let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("xbrl_form2")).expect("xbrl_form2");
+        assert_eq!(planned.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"));
+        assert_eq!(planned.get("inputs_executed").and_then(Json::as_usize), Some(0));
+
+        // 3. Probe reporting FAIL verdict with crashes -> FAIL + measured crashes.
+        let report_fail = mk_probe(
+            "probe_fail.sh",
+            "printf 'BD013_JSON:{\"cases\":100,\"crashes\":2,\"verdict\":\"FAIL\"}\\n'\n",
+        );
+        let (c2, cr2, to2, _, st2, r2) = run_bd013_probe_harness(&report_fail, 2_000);
+        assert_eq!((c2, cr2, to2, st2), (100, 2, 0, "FAIL"));
+        assert_eq!(r2.as_deref(), Some("probe_reported_failure"));
+
+        // 4. Non-zero exit -> FAIL + crash count 1.
+        let bad_exit = mk_probe("probe_exit.sh", "exit 7");
+        let (c3, cr3, to3, _, st3, r3) = run_bd013_probe_harness(&bad_exit, 2_000);
+        assert_eq!((c3, cr3, to3, st3), (0, 1, 0, "FAIL"));
+        assert!(r3.as_deref().is_some_and(|s| s.starts_with("probe_exit_")), "got: {r3:?}");
+
+        // 5. Timeout watchdog kills hanging probe -> FAIL + timeout count 1.
+        let hang = mk_probe("probe_hang.sh", "sleep 2");
+        let (c4, cr4, to4, _, st4, r4) = run_bd013_probe_harness(&hang, 60);
+        assert_eq!((c4, cr4, to4, st4), (0, 0, 1, "FAIL"));
+        assert_eq!(r4.as_deref(), Some("probe_timeout"));
+
+        let _ = fs::remove_dir_all(&pdir);
+    }
+
     #[test]
     fn fuzz_registry_counts_and_corpus_guards() {
         let root = repo_root();
@@ -3758,6 +3981,52 @@ mod tests {
         let combined_tid_only = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2+vfp_dbf","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
         let e_ct = validate_fuzz_run_receipt_json(combined_tid_only).expect_err("combined target_id alone");
         assert!(e_ct.iter().any(|d| d.code == "pooled_parser_denominator" && d.subject == "xbrl_form2+vfp_dbf"));
+
+        // 11.2 execution_status guards: reject FAIL in every run class and non-PASS/EXECUTED in bd103/bd013.
+        let all_m0_with_status = |st: &str| -> String {
+            let items: Vec<String> = BD103_REQUIRED_M0_PARSERS
+                .iter()
+                .map(|t| format!("{{\"target_id\":\"{t}\",\"execution_status\":\"{st}\",\"inputs_executed\":1000000,\"crashes\":0,\"timeouts\":0}}"))
+                .collect();
+            format!("{{\"run_class\":\"bd103_acceptance_1e6\",\"targets\":[{}]}}", items.join(","))
+        };
+        validate_fuzz_run_receipt_json(&all_m0_with_status("PASS")).expect("bd103 PASS status accepted");
+        validate_fuzz_run_receipt_json(&all_m0_with_status("EXECUTED")).expect("bd103 EXECUTED status accepted");
+        validate_fuzz_run_receipt_json(
+            r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","execution_status":"PASS","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
+        ).expect("bd013 PASS status accepted");
+        validate_fuzz_run_receipt_json(
+            r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","execution_status":"EXECUTED","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
+        ).expect("bd013 EXECUTED status accepted");
+
+        for bad_st in ["FAIL", "NOT-RUN", "SKIPPED"] {
+            let e_bd103 = validate_fuzz_run_receipt_json(&all_m0_with_status(bad_st))
+                .expect_err("bd103 must reject non-PASS/EXECUTED execution_status");
+            assert!(
+                e_bd103.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status"),
+                "bd103 {bad_st} expected fuzz_receipt_bad_execution_status, got: {e_bd103:?}"
+            );
+        }
+        for bad_st in ["NOT-RUN", "FAIL", "SKIPPED"] {
+            let rcpt = format!(
+                r#"{{"run_class":"bd013_codec_24h","targets":[{{"target_id":"fpln_codec","execution_status":"{bad_st}","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}}]}}"#
+            );
+            let e_bd013 = validate_fuzz_run_receipt_json(&rcpt)
+                .expect_err("bd013_codec_24h must reject non-PASS/EXECUTED execution_status");
+            assert!(
+                e_bd013.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"),
+                "bd013 {bad_st} expected fuzz_receipt_bad_execution_status, got: {e_bd013:?}"
+            );
+        }
+        let e_smoke_fail = validate_fuzz_run_receipt_json(
+            r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","execution_status":"FAIL","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
+        ).expect_err("wiring_smoke_1e3 must reject FAIL execution_status");
+        assert!(e_smoke_fail.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"));
+
+        let e_non_str = validate_fuzz_run_receipt_json(
+            r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","execution_status":false,"inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
+        ).expect_err("non-string execution_status must fail");
+        assert!(e_non_str.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"));
     }
 
     #[test]
