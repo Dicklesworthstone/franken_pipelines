@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-time"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
+
+[[package]]
 name = "fpline-units"
 version = "0.0.1"
 dependencies = [

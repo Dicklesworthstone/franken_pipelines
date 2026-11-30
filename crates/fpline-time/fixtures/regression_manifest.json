@@ -1,0 +1,32 @@
+{
+  "bd_041_capture_reviewed": false,
+  "bd_265_qualified": false,
+  "candidate_rust_executed": false,
+  "civil_rows": 109938,
+  "epoch": "1970-01-01T00:00:00Z",
+  "files": {
+    "chicago_gasdays_2026_2030.csv": {
+      "blake3": "d130d887d337111e878d6191cd620058bb64f6d172efe7f2db8983790336ff59",
+      "bytes": 407,
+      "sha256": "d8fdb8ef9f4636d4ff94bce819af1a3f0b81f5f769aeb01195741a64e90ccf53"
+    },
+    "civil_1900_2200.csv": {
+      "blake3": "a7fa3ce83d75b59002a876e3bdc7b9df68b3e0103b69ce3321ab9f032d984590",
+      "bytes": 3722344,
+      "sha256": "2e140655241f8b5a2a06a228b969b97dc1f516da2f319c21946d2efa9f22fc77"
+    },
+    "iana-2026c/America_Chicago.tzif": {
+      "blake3": "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05",
+      "bytes": 3592,
+      "sha256": "feba326ebe88eac20017a718748c46c68469a1e7f5e7716dcb8f1d43a6e6f686"
+    }
+  },
+  "gasday_exception_rows": 10,
+  "generator": "Python stdlib datetime + zoneinfo.ZoneInfo.from_file",
+  "hash_generator": "existing tests/e2e/testlog_v1.py unkeyed BLAKE3 only",
+  "iana_release_label": "2026c",
+  "schema_version": 1,
+  "scope": "independent_local_regression_only",
+  "signed_release_verified": false,
+  "source_zone": "America/Chicago"
+}
