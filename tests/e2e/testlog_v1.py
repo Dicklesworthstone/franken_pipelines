@@ -20,6 +20,7 @@ import platform
 import re
 import struct
 import subprocess
+import sys
 import time
 import unicodedata
 from typing import Any
@@ -447,7 +448,12 @@ class TestlogWriter:
         """Append `run.end`, write NDJSON, run strict self-validation, return digests."""
         total_ms = (time.monotonic_ns() - self.t_run0) / 1_000_000.0
         total_steps = self.step_pass + self.step_fail + self.step_not_run
-        overall = "FAIL" if self.step_fail > 0 else ("NOT-RUN" if self.step_not_run > 0 else "PASS")
+        if self.step_fail > 0:
+            overall = "FAIL"
+        elif self.step_not_run > 0 or self.step_pass == 0:
+            overall = "NOT-RUN"
+        else:
+            overall = "PASS"
         crash_pack = None
         if overall == "FAIL":
             pack_bytes = canonical_json({
@@ -456,6 +462,15 @@ class TestlogWriter:
                 "run_id": self.run_id,
             }).encode("utf-8")
             crash_pack = blake3_bytes(pack_bytes)
+
+        if overall == "PASS":
+            end_reason = None
+        elif self.step_fail > 0 and self.step_not_run > 0:
+            end_reason = f"{self.step_fail} step(s) failed, {self.step_not_run} step(s) not run"
+        elif self.step_fail > 0:
+            end_reason = f"{self.step_fail} step(s) failed"
+        else:
+            end_reason = f"{self.step_not_run} step(s) not run"
 
         self.emit(
             step="run.end",
@@ -471,7 +486,7 @@ class TestlogWriter:
             cmp_op="none",
             verdict=overall,
             decision="none",
-            reason=None if overall == "PASS" else f"{self.step_fail} step(s) failed",
+            reason=end_reason,
             refusal=None,
             fault=None,
             exec_rec=None,
@@ -612,9 +627,15 @@ def validate_log_bytes(
 
     seen_run_id: str | None = None
     trace_lines: list[str] = []
+    parsed_records: list[dict[str, Any]] = []
+    interior_pass = 0
+    interior_fail = 0
+    interior_not_run = 0
+    last_idx = len(raw_lines) - 1
 
     for idx, raw_line in enumerate(raw_lines):
         obj = json.loads(raw_line)
+        parsed_records.append(obj)
         if list(obj.keys()) != CANONICAL_KEYS:
             raise AssertionError(f"seq {idx}: canonical 24-key order/set mismatch: {list(obj.keys())}")
         if raw_line != canonical_json(obj):
@@ -675,6 +696,16 @@ def validate_log_bytes(
         if obj["verdict"] != "NOT-RUN" and obj["observed"] is None:
             raise AssertionError(f"seq {idx}: observed may only be null on NOT-RUN")
 
+        if 0 < idx < last_idx:
+            if obj["step"] in ("run.start", "run.end"):
+                raise AssertionError(f"seq {idx}: unexpected bracket step {obj['step']!r} in interior")
+            if obj["verdict"] == "PASS":
+                interior_pass += 1
+            elif obj["verdict"] == "FAIL":
+                interior_fail += 1
+            elif obj["verdict"] == "NOT-RUN":
+                interior_not_run += 1
+
         dec = obj["decision"]
         if not isinstance(dec, str) or (dec not in VALID_DECISIONS and not DECISION_WORD_RE.match(dec)):
             raise AssertionError(f"seq {idx}: invalid decision {dec!r}")
@@ -699,8 +730,8 @@ def validate_log_bytes(
             tr["observed"] = obs_copy
         trace_lines.append(canonical_json(tr))
 
-    first = json.loads(raw_lines[0])
-    last = json.loads(raw_lines[-1])
+    first = parsed_records[0]
+    last = parsed_records[-1]
     if first["step"] != "run.start":
         raise AssertionError("first record must be run.start (V-05)")
     for req_in in ("commit", "stack_lock", "registry", "fixtures"):
@@ -710,15 +741,348 @@ def validate_log_bytes(
         raise AssertionError("last record must be run.end (V-05)")
     if not isinstance(last["observed"], dict) or last["observed"].get("t") != "counts":
         raise AssertionError("run.end.observed must be typed counts")
-    if int(last["observed"]["n"]) != len(raw_lines) - 2:
-        raise AssertionError("run.end counts.n mismatch against step count")
-    if last["verdict"] == "FAIL" and (
-        not isinstance(last["crash_pack"], str) or not BLAKE3_RE.match(last["crash_pack"])
-    ):
-        raise AssertionError("run.end with verdict=FAIL must cite a blake3 crash_pack")
-    if last["verdict"] == "PASS" and last["crash_pack"] is not None:
-        raise AssertionError("run.end with verdict=PASS must have crash_pack=null")
+
+    def _req_count(key: str) -> int:
+        raw = last["observed"].get(key)
+        if not isinstance(raw, str) or not raw.isdigit():
+            raise AssertionError(f"run.end.observed.{key} must be a u64 decimal string, got {raw!r}")
+        return int(raw)
+
+    cnt_n = _req_count("n")
+    cnt_pass = _req_count("pass")
+    cnt_fail = _req_count("fail")
+    cnt_not_run = _req_count("not_run")
+
+    expected_steps = len(raw_lines) - 2
+    if cnt_n != expected_steps:
+        raise AssertionError(f"run.end counts.n ({cnt_n}) mismatch against step count ({expected_steps})")
+    if cnt_pass != interior_pass:
+        raise AssertionError(
+            f"run.end counts.pass ({cnt_pass}) mismatch against interior PASS steps ({interior_pass})"
+        )
+    if cnt_fail != interior_fail:
+        raise AssertionError(
+            f"run.end counts.fail ({cnt_fail}) mismatch against interior FAIL steps ({interior_fail})"
+        )
+    if cnt_not_run != interior_not_run:
+        raise AssertionError(
+            f"run.end counts.not_run ({cnt_not_run}) mismatch against interior NOT-RUN steps ({interior_not_run})"
+        )
+    if cnt_n != cnt_pass + cnt_fail + cnt_not_run:
+        raise AssertionError(
+            f"run.end counts.n ({cnt_n}) != pass ({cnt_pass}) + fail ({cnt_fail}) + not_run ({cnt_not_run})"
+        )
+
+    if last["verdict"] == "PASS":
+        if interior_pass == 0 or cnt_pass == 0:
+            raise AssertionError("run.end verdict=PASS requires pass > 0")
+        if interior_fail > 0 or cnt_fail > 0:
+            raise AssertionError(
+                f"run.end verdict=PASS forbidden when any interior step is FAIL (fail={interior_fail})"
+            )
+        if interior_not_run > 0 or cnt_not_run > 0:
+            raise AssertionError(
+                f"run.end verdict=PASS forbidden when any interior step is NOT-RUN (not_run={interior_not_run})"
+            )
+        if interior_pass != expected_steps:
+            raise AssertionError(
+                f"run.end verdict=PASS requires every interior step to be PASS ({interior_pass}/{expected_steps})"
+            )
+        if last["crash_pack"] is not None:
+            raise AssertionError("run.end with verdict=PASS must have crash_pack=null")
+    elif last["verdict"] == "FAIL":
+        if interior_fail == 0:
+            raise AssertionError("run.end verdict=FAIL requires at least one FAIL interior step")
+        if not isinstance(last["crash_pack"], str) or not BLAKE3_RE.match(last["crash_pack"]):
+            raise AssertionError("run.end with verdict=FAIL must cite a blake3 crash_pack")
+    elif last["verdict"] == "NOT-RUN":
+        if interior_fail > 0:
+            raise AssertionError(
+                f"run.end verdict=NOT-RUN forbidden when any interior step is FAIL (fail={interior_fail})"
+            )
+        if interior_not_run == 0:
+            raise AssertionError("run.end verdict=NOT-RUN requires at least one NOT-RUN interior step")
 
     log_digest = blake3_bytes(disk_bytes)
     trace_digest = blake3_bytes(("\n".join(trace_lines) + "\n").encode("utf-8"))
     return log_digest, trace_digest
+
+
+def _build_synthetic_log(
+    step_specs: list[tuple[str, str]],
+    *,
+    end_verdict: str,
+    end_counts: dict[str, Any],
+    end_reason: str | None = None,
+    end_crash_pack: str | None = None,
+) -> bytes:
+    """Build a canonical FMT-TESTLOG-1 NDJSON byte buffer for validator self-tests."""
+    d_commit = blake3_bytes(b"commit")
+    d_lock = blake3_bytes(b"stack_lock")
+    d_reg = blake3_bytes(b"registry")
+    d_fix = blake3_bytes(b"fixtures")
+    start_inputs = {
+        "commit": d_commit,
+        "fixtures": d_fix,
+        "registry": d_reg,
+        "stack_lock": d_lock,
+    }
+    run_id = "0194b8c0-0000-7000-8000-000000000001"
+    ts = "2026-11-30T00:00:00.000Z"
+
+    def make_rec(
+        seq: int,
+        step: str,
+        inputs: dict[str, str],
+        expected: Any,
+        observed: Any,
+        cmp_op: str,
+        verdict: str,
+        decision: str,
+        reason: str | None,
+        crash_pack: str | None = None,
+    ) -> dict[str, Any]:
+        s_in = {k: inputs[k] for k in sorted(inputs.keys())}
+        return {
+            "schema": "fpline.testlog/1",
+            "ts": ts,
+            "run_id": run_id,
+            "seq": seq,
+            "bead": "BD-001",
+            "gate": None,
+            "stage": None,
+            "step": step,
+            "seed": {"kind": "none", "value": None},
+            "inputs": s_in,
+            "inputs_digest": blake3_bytes(canonical_json(s_in).encode("utf-8")),
+            "expected": expected,
+            "observed": observed,
+            "cmp": cmp_op,
+            "tolerance_id": None,
+            "verdict": verdict,
+            "decision": decision,
+            "reason": reason,
+            "refusal": None,
+            "fault": None,
+            "exec": None,
+            "vt_ns": None,
+            "elapsed_ms": 0.1,
+            "crash_pack": crash_pack,
+        }
+
+    records: list[dict[str, Any]] = [
+        make_rec(
+            0,
+            "run.start",
+            start_inputs,
+            None,
+            {"t": "map", "v": {"profile": {"t": "str", "v": "m0"}}},
+            "none",
+            "PASS",
+            "none",
+            None,
+        )
+    ]
+    for idx, (step_name, verdict) in enumerate(step_specs, start=1):
+        obs = None if verdict == "NOT-RUN" else {"t": "int", "v": "1"}
+        reason = None if verdict == "PASS" else f"synthetic {verdict}"
+        records.append(
+            make_rec(
+                idx,
+                step_name,
+                {"fixtures": d_fix},
+                {"t": "int", "v": "1", "src": "spec:self-test"},
+                obs,
+                "eq",
+                verdict,
+                "accepted" if verdict == "PASS" else "refused",
+                reason,
+            )
+        )
+    records.append(
+        make_rec(
+            len(records),
+            "run.end",
+            {},
+            None,
+            end_counts,
+            "none",
+            end_verdict,
+            "none",
+            end_reason,
+            crash_pack=end_crash_pack,
+        )
+    )
+    return ("\n".join(canonical_json(r) for r in records) + "\n").encode("utf-8")
+
+
+def run_self_test() -> dict[str, int]:
+    """Positive and negative self-tests for validate_log_bytes (REVIEW-falsepass-2 S1)."""
+    valid_crash = blake3_bytes(b"crash-pack")
+    passed = 0
+
+    def expect_accept(label: str, raw: bytes) -> None:
+        nonlocal passed
+        validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={})
+        passed += 1
+
+    def expect_reject(label: str, raw: bytes, expected_substr: str) -> None:
+        nonlocal passed
+        try:
+            validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={})
+        except AssertionError as exc:
+            msg = str(exc)
+            if expected_substr not in msg:
+                raise AssertionError(
+                    f"self-test {label!r}: expected diagnostic containing {expected_substr!r}, got {msg!r}"
+                ) from exc
+            passed += 1
+            return
+        raise AssertionError(f"self-test {label!r}: validate_log_bytes falsely accepted invalid log")
+
+    # Positive baselines: valid PASS, valid FAIL (with crash_pack), valid NOT-RUN.
+    expect_accept(
+        "valid_pass",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "PASS")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "2", "pass": "2", "fail": "0", "not_run": "0"},
+        ),
+    )
+    expect_accept(
+        "valid_fail",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "FAIL")],
+            end_verdict="FAIL",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "1", "not_run": "0"},
+            end_reason="1 step(s) failed",
+            end_crash_pack=valid_crash,
+        ),
+    )
+    expect_accept(
+        "valid_not_run",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "NOT-RUN")],
+            end_verdict="NOT-RUN",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "0", "not_run": "1"},
+            end_reason="1 step(s) not run",
+        ),
+    )
+
+    # Negatives: one isolated fault per guard with exact diagnostic substring assertions.
+    expect_reject(
+        "interior_bracket_step",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("run.end", "PASS")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "2", "pass": "2", "fail": "0", "not_run": "0"},
+        ),
+        "unexpected bracket step",
+    )
+    expect_reject(
+        "missing_not_run_count",
+        _build_synthetic_log(
+            [("step.one", "PASS")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "1", "pass": "1", "fail": "0"},
+        ),
+        "run.end.observed.not_run",
+    )
+    expect_reject(
+        "counts_pass_mismatch",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "PASS")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "0", "not_run": "0"},
+        ),
+        "counts.pass",
+    )
+    expect_reject(
+        "counts_fail_mismatch",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "FAIL")],
+            end_verdict="FAIL",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "0", "not_run": "0"},
+            end_reason="1 step(s) failed",
+            end_crash_pack=valid_crash,
+        ),
+        "counts.fail",
+    )
+    expect_reject(
+        "counts_not_run_mismatch",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "NOT-RUN")],
+            end_verdict="NOT-RUN",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "0", "not_run": "0"},
+            end_reason="1 step(s) not run",
+        ),
+        "counts.not_run",
+    )
+    expect_reject(
+        "false_pass_all_not_run_zero_pass",
+        _build_synthetic_log(
+            [("step.one", "NOT-RUN"), ("step.two", "NOT-RUN")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "2", "pass": "0", "fail": "0", "not_run": "2"},
+        ),
+        "pass > 0",
+    )
+    expect_reject(
+        "false_pass_with_interior_not_run",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "NOT-RUN")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "0", "not_run": "1"},
+        ),
+        "interior step is NOT-RUN",
+    )
+    expect_reject(
+        "false_pass_with_interior_fail",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "FAIL")],
+            end_verdict="PASS",
+            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "1", "not_run": "0"},
+        ),
+        "interior step is FAIL",
+    )
+    expect_reject(
+        "not_run_hiding_fail",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "FAIL"), ("step.three", "NOT-RUN")],
+            end_verdict="NOT-RUN",
+            end_counts={"t": "counts", "n": "3", "pass": "1", "fail": "1", "not_run": "1"},
+            end_reason="1 step(s) failed, 1 step(s) not run",
+        ),
+        "verdict=NOT-RUN forbidden when any interior step is FAIL",
+    )
+    expect_reject(
+        "not_run_without_not_run_step",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "PASS")],
+            end_verdict="NOT-RUN",
+            end_counts={"t": "counts", "n": "2", "pass": "2", "fail": "0", "not_run": "0"},
+            end_reason="0 step(s) not run",
+        ),
+        "requires at least one NOT-RUN interior step",
+    )
+    expect_reject(
+        "fail_without_fail_step",
+        _build_synthetic_log(
+            [("step.one", "PASS"), ("step.two", "PASS")],
+            end_verdict="FAIL",
+            end_counts={"t": "counts", "n": "2", "pass": "2", "fail": "0", "not_run": "0"},
+            end_reason="0 step(s) failed",
+            end_crash_pack=valid_crash,
+        ),
+        "requires at least one FAIL interior step",
+    )
+    return {"cases_passed": passed}
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv[1:]:
+        result = run_self_test()
+        print(canonical_json({"check": "testlog_v1.self_test", "verdict": "PASS", **result}))
+        sys.exit(0)
+    print("Usage: python3 tests/e2e/testlog_v1.py --self-test", file=sys.stderr)
+    sys.exit(2)
