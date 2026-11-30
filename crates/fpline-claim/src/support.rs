@@ -43,6 +43,10 @@ impl Support {
     pub fn cells(&self) -> &[SupportCell] { &self.cells }
     pub fn is_empty(&self) -> bool { self.cells.is_empty() }
     pub fn union(&self, other: &Self) -> Result<Self, ClaimError> {
+        let count = self.cells.len().checked_add(other.cells.len()).ok_or(ClaimError::Arithmetic)?;
+        if count > MAX_SUPPORT_CELLS {
+            return Err(ClaimError::invalid("support", "too many cells before union"));
+        }
         Self::new(self.cells.iter().chain(&other.cells).cloned().collect())
     }
     pub fn intersection(&self, other: &Self) -> Result<Self, ClaimError> {
@@ -121,6 +125,20 @@ impl Coverage {
     pub fn new(domain: Support, measured: Support, mut imputed: Vec<ImputedSupport>) -> Result<Self, ClaimError> {
         if domain.is_empty() || !measured.is_subset_of(&domain)? {
             return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "measured support must be inside a nonempty declared domain"));
+        }
+        if imputed.len() > MAX_SUPPORT_CELLS {
+            return Err(ClaimError::invalid("imputed", "too many imputation records"));
+        }
+        // Empty intersections contain no imputed mass and must not demote
+        // otherwise measured coverage or retain a nonmaterial qualification.
+        imputed.retain(|row| !row.support.is_empty());
+        let count = imputed.iter().try_fold(0_usize, |sum, row|
+            sum.checked_add(row.support.cells().len()).ok_or(ClaimError::Arithmetic))?;
+        if count > MAX_SUPPORT_CELLS {
+            return Err(ClaimError::invalid("imputed", "too many imputed cells"));
+        }
+        if imputed.iter().any(|row| row.witness.as_bytes().iter().all(|byte| *byte == 0)) {
+            return Err(refuse(RefusalCode::Laundering, "NL-2", "material imputation needs its admitted witness"));
         }
         imputed.sort_by(|a, b| (&a.transform, a.witness).cmp(&(&b.transform, b.witness)));
         let mut occupied = measured.clone();
@@ -237,5 +255,14 @@ impl<K: AdditiveKind> ExactSeries<K> {
 }
 pub fn additive_union<K: AdditiveKind>(inputs: &[&ExactSeries<K>]) -> Result<ExactSeries<K>, ClaimError> {
     if K::ID == fpline_units::KindId::Fraction { return Err(refuse(RefusalCode::NonAdditiveAggregate, "NL-2", "fractional attributes require their registered weighted mixing rule")); }
+    if inputs.len() > MAX_SUPPORT_CELLS {
+        return Err(ClaimError::invalid("series", "too many material input series"));
+    }
+    let count = inputs.iter().try_fold(0_usize, |sum, series|
+        sum.checked_add(series.values.len()).ok_or(ClaimError::Arithmetic))?;
+    if count > MAX_SUPPORT_CELLS {
+        return Err(ClaimError::invalid("series", "too many source cells before aggregation"));
+    }
     ExactSeries::new(inputs.iter().flat_map(|series| series.values.iter().map(|(cell, value)| (cell.clone(), value.clone()))).collect())
 }
+
