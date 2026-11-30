@@ -174,6 +174,7 @@ jobs:
           run_chk check-flags      "${XTASK_BIN}" check-flags --json
           run_chk check-claims     "${XTASK_BIN}" check-claims --json
           run_chk check-ci         "${XTASK_BIN}" check-ci --verify-all --json
+          run_chk check-security   "${XTASK_BIN}" check-security --scaffold-receipt --root . --json
 
           exit "${rc}"
 

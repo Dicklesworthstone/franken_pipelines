@@ -53,8 +53,8 @@ fn e2e_bd_011_security_pack() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 17 && total_lines >= 19,
-        "expected >= 17 passed BD-011 steps (>= 19 FMT-TESTLOG-1 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 24 && total_lines >= 26,
+        "expected >= 24 passed BD-011 steps (>= 26 FMT-TESTLOG-1 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)

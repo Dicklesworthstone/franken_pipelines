@@ -1,0 +1,19 @@
+# Native-component (C, assembly, build-script compilation) and unsafe/FFI boundary inventory
+# for the live M0 workspace Cargo.lock closure (BD-011, A-08, FD-CORE-00).
+schema = 1
+
+[[package]]
+name = "blake3"
+version = "1.8.2"
+c_compilation = true
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "pure-rust-forced-fd-core-00:pure+no_sse2+no_sse41+no_avx2+no_avx512+no_neon"
+
+[[package]]
+name = "libm"
+version = "0.2.15"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "none"

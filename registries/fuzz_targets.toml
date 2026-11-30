@@ -47,6 +47,7 @@ owner_bead = "BD-013"
 kind = "durable_codec"
 status = "implemented"
 harness = "crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs"
+corpus_manifest = "fixtures/golden/formats/manifest.json"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
