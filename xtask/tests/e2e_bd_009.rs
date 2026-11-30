@@ -45,11 +45,20 @@ fn plan_lint_self_test_and_fixtures_pass() {
         output.status
     );
     assert!(
-        stdout.contains("\"check\":\"plan_lint.self_test\"")
-            && stdout.contains("\"verdict\":\"PASS\"")
-            && stdout.contains("\"cases_failed\":0")
-            && stdout.contains("\"cases_passed\":27"),
-        "unexpected plan_lint.py --self-test output: {stdout}"
+        stdout.contains("\"check\":\"plan_lint.self_test\""),
+        "plan_lint.py --self-test missing check field: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"verdict\":\"PASS\""),
+        "plan_lint.py --self-test missing verdict=PASS: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"cases_failed\":0"),
+        "plan_lint.py --self-test reported non-zero cases_failed: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"cases_passed\":45"),
+        "plan_lint.py --self-test expected cases_passed=45: {stdout}"
     );
 }
 
