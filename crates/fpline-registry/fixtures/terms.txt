@@ -1,0 +1,1 @@
+SYNTHETIC terms fixture. PERM-SYNTHETIC-1 allows parse and retention of the fixture/sample artifact only through 2030-12-31T23:59:59Z. No permission for real sources is represented.

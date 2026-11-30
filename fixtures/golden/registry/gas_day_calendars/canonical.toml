@@ -1,0 +1,43 @@
+epoch = 1
+registry = "gas_day_calendars"
+schema_version = 1
+
+[[business_days]]
+effective = { from = "2026-01-01", to = "2031-01-01" }
+governing_rule = "RULE-FERC-FILING-FIXTURE"
+holidays = [{ date = "2027-05-31", observed = "2027-05-31", source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-FIXTURE-MEMORIAL-DAY" } }, { date = "2027-12-25", observed = "2027-12-24", source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-FIXTURE-OBSERVED-HOLIDAY" } }]
+id = "CAL-FERC-FILING-SYNTHETIC"
+jurisdiction = "US"
+observance = "explicit_dates"
+roll = "following"
+scope = "FERC-FILING"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-FIXTURE-FERC-FILING" }
+weekend = ["sat", "sun"]
+zone = "America/New_York"
+
+[[business_days]]
+effective = { from = "2026-01-01", to = "2031-01-01" }
+governing_rule = "RULE-OB-NONOTICE-FIXTURE"
+holidays = [{ date = "2027-05-31", observed = "2027-05-31", source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-FIXTURE-MEMORIAL-DAY" } }, { date = "2027-12-25", observed = "2027-12-24", source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-FIXTURE-OBSERVED-HOLIDAY" } }]
+id = "CAL-OB-NONOTICE-SYNTHETIC"
+jurisdiction = "US"
+observance = "explicit_dates"
+roll = "following"
+scope = "OB-NONOTICE"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "SPEC-FIXTURE-OB-NONOTICE" }
+weekend = ["sat", "sun"]
+zone = "America/New_York"
+
+[[calendars]]
+cycles = [{ bumping = "allowed", confirmations = { day_offset = -1, time = "20:30" }, flow = { day_offset = 0, time = "09:00" }, id = "EVE", nominations = { day_offset = -1, time = "18:00" }, scheduled = { day_offset = -1, time = "21:00" } }, { bumping = "with_epsq", confirmations = { day_offset = 0, time = "12:30" }, flow = { day_offset = 0, time = "14:00" }, id = "ID1", nominations = { day_offset = 0, time = "10:00" }, scheduled = { day_offset = 0, time = "13:00" } }, { bumping = "with_epsq", confirmations = { day_offset = 0, time = "17:00" }, flow = { day_offset = 0, time = "18:00" }, id = "ID2", nominations = { day_offset = 0, time = "14:30" }, scheduled = { day_offset = 0, time = "17:30" } }, { bumping = "forbidden", confirmations = { day_offset = 0, time = "21:30" }, flow = { day_offset = 0, time = "22:00" }, id = "ID3", nominations = { day_offset = 0, time = "19:00" }, scheduled = { day_offset = 0, time = "22:00" } }, { bumping = "none", confirmations = { day_offset = -1, time = "16:30" }, flow = { day_offset = 0, time = "09:00" }, id = "TIM", nominations = { day_offset = -1, time = "13:00" }, scheduled = { day_offset = -1, time = "17:00" } }]
+effective = { from = "2026-01-01", to = "2031-01-01" }
+id = "CAL-SYNTHETIC-NAESB"
+jurisdiction = "US"
+naesb = true
+qualification = "synthetic"
+scope = "PIPE-SYNTHETIC-1"
+source = { digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, locator = "fixture:source.txt", origin = "synthetic", reference = "TRF-SYNTHETIC-NAESB" }
+start = "09:00"
+tz_digest = "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05"
+tz_release = "2026c"
+zone = "America/Chicago"

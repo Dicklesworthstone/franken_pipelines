@@ -1,0 +1,36 @@
+epoch = 1
+registry = "source_schema"
+schema_version = 1
+
+[[access_terms]]
+access_method = "manual_import"
+artifact_scope = "fixture/sample"
+attribution = "Synthetic BD-017 fixture"
+automated_access = "unknown"
+grants = [{ conditions = ["Synthetic fixture bytes only"], expires_at = "2030-12-31T23:59:59Z", operation = "parse", permission_ref = "PERM-SYNTHETIC-1", scope = "fixture/sample" }]
+id = "TERMS-SYNTHETIC-1"
+key_requirement = "none"
+licence_class = "L0"
+licence_sha256 = "7b2cfb9a002aebd97a8b172fd14a7a7f5fb489839c35290a9ec8ac097108e7af"
+owner_ruling_refs = []
+permission_refs = ["PERM-SYNTHETIC-1"]
+rights_holder = "Synthetic fixture author"
+robots = { agent = "fpline-registry-fixture", disallow = ["/blocked"], fetched_at = "2026-11-30T00:00:00Z", sha256 = "3ae04cb88c0b43a27f3af6e38c481536c43a22bbef75707dd8be0353e9208291" }
+terms_sha256 = "ba70298d2cef526e7ea8461bf995fa306e35f246949e98050bce2c798ddc9fb2"
+terms_url = "https://example.invalid/terms"
+valid = true
+
+[[sources]]
+access = "public_keyless"
+access_terms = "TERMS-SYNTHETIC-1"
+content = "Invented throughput schema, no collection"
+feeds = ["fixture.sample"]
+format = "csv"
+granularity = "monthly"
+last_verified = "2026-11-30"
+latency = { expected_seconds = 2592000, tolerance_seconds = 86400 }
+parser_ids = ["parser.fixture.csv"]
+publisher = "Synthetic publisher fixture"
+source_key = "cer.throughput.foothills"
+tag = "synthetic"
+url_template = "https://example.invalid/csv/{year}.csv"

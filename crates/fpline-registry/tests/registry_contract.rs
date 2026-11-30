@@ -1,0 +1,562 @@
+use fpline_registry::*;
+use std::{path::PathBuf, process::Command};
+
+struct Fixture {
+    name: &'static str,
+    input: &'static str,
+    canonical: &'static str,
+    invalid: &'static str,
+    rows: usize,
+}
+macro_rules! fixture {
+    ($name:literal, $rows:literal) => {
+        Fixture {
+            name: $name,
+            input: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/golden/registry/",
+                $name,
+                "/input.toml"
+            )),
+            canonical: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/golden/registry/",
+                $name,
+                "/canonical.toml"
+            )),
+            invalid: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/golden/registry/",
+                $name,
+                "/invalid.toml"
+            )),
+            rows: $rows,
+        }
+    };
+}
+const FIXTURES: &[Fixture] = &[
+    fixture!("units", 13),
+    fixture!("bases", 4),
+    fixture!("gas_day_calendars", 3),
+    fixture!("tolerances", 6),
+    fixture!("source_schema", 2),
+    fixture!("refusals", 0),
+    fixture!("verbs", 0),
+];
+const DIGESTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/golden/registry/digests.tsv"
+));
+const REFUSALS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/golden/registry/refusals/nonempty.toml"
+));
+const VERBS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/golden/registry/verbs/nonempty.toml"
+));
+
+fn fixture(name: &str) -> &'static Fixture {
+    FIXTURES.iter().find(|f| f.name == name).unwrap()
+}
+fn digest(name: &str) -> &str {
+    DIGESTS
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('\t')?;
+            (key == name).then_some(value)
+        })
+        .unwrap()
+}
+fn changed(input: &str, from: &str, to: &str) -> String {
+    assert!(input.contains(from), "mutation did not match: {from}");
+    input.replacen(from, to, 1)
+}
+fn invalid(name: &str, source: &str, field: &str) -> RegistryError {
+    let error = Registry::load(name, source).unwrap_err();
+    assert_eq!(error.registry, name);
+    assert!(!error.row.is_empty());
+    assert!(error.field.contains(field), "{error}");
+    assert!(error.to_string().contains(name));
+    error
+}
+fn reverse_rows(source: &str) -> String {
+    let mut pieces = source.split("\n[[");
+    let mut out = pieces.next().unwrap().to_owned();
+    let rows: Vec<_> = pieces.collect();
+    for row in rows.into_iter().rev() {
+        out.push_str("\n[[");
+        out.push_str(row);
+    }
+    out
+}
+
+#[test]
+fn seven_pinned_goldens_roundtrip_with_exact_digests() {
+    for f in FIXTURES {
+        let registry = Registry::load(f.name, f.input).unwrap();
+        assert_eq!(registry.kind().as_str(), f.name);
+        assert_eq!(registry.schema_version(), 1);
+        assert_eq!(registry.epoch(), 1);
+        assert_eq!(registry.rows().len(), f.rows);
+        assert_eq!(registry.canonical_toml(), f.canonical, "{}", f.name);
+        assert_eq!(registry.digest().to_hex(), digest(f.name), "{}", f.name);
+        let replay = Registry::load("a different path", registry.canonical_toml()).unwrap();
+        assert_eq!(
+            replay, registry,
+            "file path must not affect registry identity"
+        );
+    }
+}
+#[test]
+fn row_and_declared_set_order_are_irrelevant_but_epoch_is_not() {
+    for f in FIXTURES {
+        let registry = Registry::load(f.name, f.input).unwrap();
+        let reordered = Registry::load(f.name, &reverse_rows(f.input)).unwrap();
+        assert_eq!(reordered, registry, "{}", f.name);
+        let next = Registry::load(f.name, &changed(f.input, "epoch = 1", "epoch = 2")).unwrap();
+        assert_ne!(next.digest(), registry.digest());
+        assert_eq!(next.rows(), registry.rows());
+    }
+    let reversed_modes = changed(VERBS, r#"["G", "S", "L"]"#, r#"["L", "S", "G"]"#);
+    assert_eq!(
+        Registry::load("verbs", VERBS).unwrap(),
+        Registry::load("verbs", &reversed_modes).unwrap()
+    );
+}
+#[test]
+fn each_pinned_invalid_family_has_contextual_error() {
+    for (name, field) in [
+        ("units", "target_scale"),
+        ("bases", "source"),
+        ("gas_day_calendars", "cycles"),
+        ("tolerances", "kind"),
+        ("source_schema", "automated_access"),
+        ("refusals", "exit"),
+        ("verbs", "class"),
+    ] {
+        invalid(name, fixture(name).invalid, field);
+    }
+}
+#[test]
+fn no_unknown_fields_at_any_level() {
+    let f = fixture("units");
+    let top = format!("surprise = true\n{}", f.input);
+    assert_eq!(
+        invalid("units", &top, "surprise").kind,
+        ErrorKind::UnknownField
+    );
+    let row = changed(f.input, "[[units]]", "[[units]]\nsurprise = 1");
+    assert_eq!(
+        invalid("units", &row, "surprise").kind,
+        ErrorKind::UnknownField
+    );
+    let nested = changed(
+        f.input,
+        r#"origin = "synthetic""#,
+        r#"origin = "synthetic", surprise = true"#,
+    );
+    assert_eq!(
+        invalid("units", &nested, "source.surprise").kind,
+        ErrorKind::UnknownField
+    );
+}
+#[test]
+fn duplicate_identity_never_overrides_either_row() {
+    let f = fixture("units");
+    let first = f.input.split("\n[[units]]\n").nth(1).unwrap();
+    let source = format!("{}\n[[units]]\n{first}", f.input);
+    assert_eq!(
+        invalid("units", &source, "id").kind,
+        ErrorKind::DuplicateIdentity
+    );
+    assert_eq!(
+        invalid("units", &reverse_rows(&source), "id").kind,
+        ErrorKind::DuplicateIdentity
+    );
+    let same_mode = changed(VERBS, r#"["G", "S", "L"]"#, r#"["G", "S", "G"]"#);
+    assert_eq!(
+        invalid("verbs", &same_mode, "modes").kind,
+        ErrorKind::DuplicateIdentity
+    );
+}
+#[test]
+fn typed_units_bases_and_lossless_rationals() {
+    let registry = Registry::load("units", fixture("units").input).unwrap();
+    let Rows::Units(units) = registry.rows() else {
+        panic!("wrong registry kind");
+    };
+    let dth = units.iter().find(|r| r.id == "Dth").unwrap();
+    assert_eq!(dth.kind, UnitKind::Energy);
+    assert_eq!(dth.target_scale, 3);
+    assert_eq!(dth.exact_si.numerator(), 52_752_792_631);
+    assert_eq!(dth.exact_si.denominator(), 50);
+    let registry = Registry::load("bases", fixture("bases").input).unwrap();
+    let Rows::Bases(bases) = registry.rows() else {
+        panic!("wrong registry kind");
+    };
+    let ca = bases.iter().find(|r| r.id == "BASE-CA-101325-15C").unwrap();
+    let BasisDefinition::Gas {
+        pressure_pa,
+        temperature_k,
+        water,
+    } = &ca.definition
+    else {
+        panic!("not gas");
+    };
+    assert_eq!(pressure_pa.numerator(), 101_325);
+    assert_eq!(temperature_k.numerator(), 5_763);
+    assert_eq!(temperature_k.denominator(), 20);
+    assert_eq!(*water, WaterBasis::Dry);
+    assert_eq!(ca.source.origin, EvidenceOrigin::Synthetic);
+
+    let old = r#"numerator = "52752792631", denominator = "50""#;
+    let large = format!(
+        r#"numerator = "{}", denominator = "{}""#,
+        i128::MAX,
+        u128::MAX
+    );
+    let input = changed(fixture("units").input, old, &large);
+    let loaded = Registry::load("units", &input).unwrap();
+    let Rows::Units(rows) = loaded.rows() else {
+        panic!("wrong kind");
+    };
+    let ratio = rows.iter().find(|r| r.id == "Dth").unwrap().exact_si;
+    assert_eq!(ratio.numerator(), i128::MAX);
+    assert_eq!(ratio.denominator(), u128::MAX);
+    for value in [
+        r#"numerator = "2", denominator = "4""#,
+        r#"numerator = "01", denominator = "1""#,
+        r#"numerator = "-0", denominator = "1""#,
+        r#"numerator = "1", denominator = "0""#,
+        r#"numerator = "170141183460469231731687303715884105728", denominator = "1""#,
+    ] {
+        invalid(
+            "units",
+            &changed(fixture("units").input, old, value),
+            "exact_si",
+        );
+    }
+}
+#[test]
+fn calendar_coordinates_and_applicability_survive_loading() {
+    let loaded = Registry::load("calendars", fixture("gas_day_calendars").input).unwrap();
+    let Rows::GasDayCalendars { calendars, .. } = loaded.rows() else {
+        panic!("wrong kind");
+    };
+    let calendar = &calendars[0];
+    assert_eq!(calendar.zone, "America/Chicago");
+    assert_eq!(calendar.start, LocalTime { hour: 9, minute: 0 });
+    assert_eq!(calendar.tz_release, "2026c");
+    assert_eq!(calendar.qualification, CalendarQualification::Synthetic);
+    let tim = calendar
+        .cycles
+        .iter()
+        .find(|c| c.id == CycleId::Tim)
+        .unwrap();
+    assert_eq!(tim.nominations.day_offset, -1);
+    assert_eq!(
+        tim.nominations.time,
+        LocalTime {
+            hour: 13,
+            minute: 0
+        }
+    );
+    assert_eq!(
+        calendar
+            .cycles
+            .iter()
+            .find(|c| c.id == CycleId::Id3)
+            .unwrap()
+            .scheduled,
+        calendar
+            .cycles
+            .iter()
+            .find(|c| c.id == CycleId::Id3)
+            .unwrap()
+            .flow
+    );
+    let ferc = loaded
+        .business_day_calendar("FERC-FILING", "US", "2027-05-30")
+        .unwrap();
+    let notice = loaded
+        .business_day_calendar("OB-NONOTICE", "US", "2027-05-30")
+        .unwrap();
+    assert_ne!(ferc.governing_rule, notice.governing_rule);
+    assert_ne!(ferc.source.reference, notice.source.reference);
+    assert_eq!(
+        ferc.holidays
+            .iter()
+            .find(|h| h.date.as_str() == "2027-12-25")
+            .unwrap()
+            .observed
+            .as_str(),
+        "2027-12-24"
+    );
+    for (scope, jurisdiction, date) in [
+        ("FERC-FILING", "CA", "2027-05-30"),
+        ("NO-SUCH-SCOPE", "US", "2027-05-30"),
+        ("FERC-FILING", "US", "2025-12-31"),
+        ("FERC-FILING", "US", "2031-01-01"),
+        ("FERC-FILING", "US", "2027-02-29"),
+    ] {
+        let e = loaded
+            .business_day_calendar(scope, jurisdiction, date)
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("unavailable{missing_business_day_calendar}")
+        );
+    }
+    assert!(
+        loaded
+            .business_day_calendar("FERC-FILING", "US", "2026-01-01")
+            .is_ok()
+    );
+}
+#[test]
+fn calendar_editions_are_half_open_and_may_not_overlap() {
+    let f = fixture("gas_day_calendars");
+    let block = f.canonical.split("\n[[business_days]]\n").nth(1).unwrap();
+    let next = block
+        .replace(
+            "CAL-FERC-FILING-SYNTHETIC",
+            "CAL-FERC-FILING-SYNTHETIC-NEXT",
+        )
+        .replace("2026-01-01", "2031-01-01")
+        .replace("to = \"2031-01-01\"", "to = \"2032-01-01\"")
+        .replace("2027-05-31", "2031-05-26")
+        .replace("2027-12-25", "2031-12-25")
+        .replace("2027-12-24", "2031-12-25");
+    let source = format!("{}\n[[business_days]]\n{next}", f.canonical);
+    let loaded = Registry::load("calendars", &source).unwrap();
+    assert_eq!(
+        loaded
+            .business_day_calendar("FERC-FILING", "US", "2031-01-01")
+            .unwrap()
+            .id,
+        "CAL-FERC-FILING-SYNTHETIC-NEXT"
+    );
+    let overlap = source.replace("from = \"2031-01-01\"", "from = \"2030-12-31\"");
+    invalid("calendars", &overlap, "effective");
+}
+#[test]
+fn registered_tolerances_are_typed_and_missing_is_refusal_187() {
+    let registry = Registry::load("tolerances", fixture("tolerances").input).unwrap();
+    let exact = registry.tolerance("TOL-ALLOCATION-IDENTITY").unwrap();
+    assert_eq!(exact.class, DeterminismClass::Exact);
+    assert_eq!(exact.value.numerator(), 0);
+    let missing = registry.tolerance("TOL-NOPE").unwrap_err();
+    assert_eq!(missing.refusal_code(), 187);
+    assert_eq!(missing.exit_code(), 3);
+    assert_eq!(
+        registry
+            .tolerance("TOL-KA-SUB-01")
+            .unwrap()
+            .value
+            .denominator(),
+        10_000_000_000
+    );
+}
+#[test]
+fn source_permissions_are_typed_scoped_and_cross_referenced() {
+    let f = fixture("source_schema");
+    let registry = Registry::load("sources", f.input).unwrap();
+    let Rows::SourceSchema {
+        sources,
+        access_terms,
+    } = registry.rows()
+    else {
+        panic!("wrong kind");
+    };
+    assert_eq!(sources[0].source_key, "cer.throughput.foothills");
+    assert_eq!(sources[0].access_terms, access_terms[0].id);
+    assert_eq!(access_terms[0].automated_access, AutomatedAccess::Unknown);
+    assert_eq!(access_terms[0].access_method, AccessMethod::ManualImport);
+    assert_eq!(access_terms[0].grants[0].operation, AccessOperation::Parse);
+    assert_eq!(
+        access_terms[0].grants[0].expires_at.as_str(),
+        "2030-12-31T23:59:59Z"
+    );
+    for (from, to, field) in [
+        (
+            r#"access_terms = "TERMS-SYNTHETIC-1""#,
+            r#"access_terms = "TERMS-NOPE""#,
+            "access_terms",
+        ),
+        (
+            r#"permission_ref = "PERM-SYNTHETIC-1""#,
+            r#"permission_ref = "PERM-NOPE""#,
+            "permission_ref",
+        ),
+        (
+            r#"operation = "parse""#,
+            r#"operation = "fetch""#,
+            "operation",
+        ),
+        (
+            r#"operation = "parse", scope = "fixture/sample""#,
+            r#"operation = "parse", scope = "fixture/sample/../private""#,
+            "scope",
+        ),
+        (
+            r#"operation = "parse", scope = "fixture/sample""#,
+            r#"operation = "parse", scope = "fixture/sample//private""#,
+            "scope",
+        ),
+        (
+            r#"operation = "parse", scope = "fixture/sample""#,
+            r#"operation = "parse", scope = "fixture/sample/%2e%2e/private""#,
+            "scope",
+        ),
+        (
+            r#"access_method = "manual_import""#,
+            r#"access_method = "authenticated_api""#,
+            "key_requirement",
+        ),
+        (
+            r#"key_requirement = "none""#,
+            r#"key_requirement = "required""#,
+            "access",
+        ),
+        ("2030-12-31T23:59:59Z", "2030-02-30T23:59:59Z", "expires_at"),
+    ] {
+        invalid("sources", &changed(f.input, from, to), field);
+    }
+}
+#[test]
+fn nonempty_skeletons_validate_the_complete_schema() {
+    let loaded = Registry::load("refusals.toml", REFUSALS).unwrap();
+    let Rows::Refusals(rows) = loaded.rows() else {
+        panic!("wrong kind");
+    };
+    assert_eq!(rows[0].code, 187);
+    assert!(matches!(
+        &rows[0].fix[0].arguments[0].value,
+        ActionValue::Binding { .. }
+    ));
+    invalid(
+        "refusals.toml",
+        &changed(REFUSALS, "exit = 3\n", ""),
+        "exit",
+    );
+    invalid(
+        "refusals.toml",
+        &changed(REFUSALS, r#"kind = "binding""#, r#"kind = "shell""#),
+        "kind",
+    );
+    let loaded = Registry::load("verbs.toml", VERBS).unwrap();
+    let Rows::Verbs(rows) = loaded.rows() else {
+        panic!("wrong kind");
+    };
+    assert_eq!(rows[0].class, VerbClass::Read);
+    assert_eq!(rows[0].examples.len(), 2);
+    invalid(
+        "verbs.toml",
+        &changed(VERBS, r#"class = "read""#, r#"class = "write""#),
+        "class",
+    );
+    invalid(
+        "verbs.toml",
+        &changed(VERBS, r#"effect = "none""#, r#"effect = "authority""#),
+        "effect",
+    );
+    invalid(
+        "verbs.toml",
+        &changed(
+            VERBS,
+            r#"idempotency = "none""#,
+            r#"idempotency = "required""#,
+        ),
+        "key_family",
+    );
+}
+#[test]
+fn unsupported_syntax_and_resource_bounds_fail_closed() {
+    let valid = fixture("refusals").input;
+    for source in [
+        changed(valid, "schema_version = 1", "schema_version = 01"),
+        changed(valid, "epoch = 1", "epoch = 1.0"),
+        changed(valid, "refusals = []", "refusals = [nan]"),
+        format!("{valid}\n[another]\nkey = 1\n"),
+        format!("{valid}\nepoch = 2\n"),
+        changed(valid, "epoch = 1\n", "epoch = 1\r"),
+        format!("{valid}\nextra = {{ key = 1, }}\n"),
+        format!("{valid}\nextra = {}\n", "[".repeat(30) + &"]".repeat(30)),
+    ] {
+        assert_eq!(
+            invalid("syntax", &source, "<syntax>").kind,
+            ErrorKind::Syntax
+        );
+    }
+    assert_eq!(
+        invalid(
+            "version",
+            &changed(valid, "schema_version = 1", "schema_version = 2"),
+            "schema_version"
+        )
+        .kind,
+        ErrorKind::UnsupportedSchema
+    );
+    invalid("bounds", &"#".repeat(MAX_REGISTRY_BYTES + 1), "<syntax>");
+}
+
+#[test]
+fn registry_check_runs_real_binary_on_all_seven_families() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/registry");
+    let binary = env!("CARGO_BIN_EXE_registry-check");
+    for f in FIXTURES {
+        let result = Command::new(binary)
+            .arg(root.join(f.name).join("input.toml"))
+            .args(["--digest", "--expect-digest", digest(f.name)])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}: {}",
+            f.name,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("{}\n", digest(f.name))
+        );
+        let invalid = Command::new(binary)
+            .arg(root.join(f.name).join("invalid.toml"))
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(2));
+        assert!(invalid.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains("field"));
+    }
+    let missing = Command::new(binary)
+        .arg(root.join("tolerances/input.toml"))
+        .args(["--tolerance", "TOL-NOPE"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("FPLINE-REF-187"));
+    assert!(missing.stdout.is_empty());
+    let mismatch = Command::new(binary)
+        .arg(root.join("units/input.toml"))
+        .args(["--expect-digest", &"0".repeat(64)])
+        .output()
+        .unwrap();
+    assert_eq!(mismatch.status.code(), Some(2));
+    assert!(mismatch.stdout.is_empty());
+}
+
+#[test]
+fn canonical_expansion_is_bounded_before_admission() {
+    let (header, row) = REFUSALS.split_once("[[refusals]]").unwrap();
+    let why = "\t".repeat(16_000) + "x";
+    let row = changed(row, "Comparison cites no registered tolerance", &why);
+    let mut input = header.to_owned();
+    for code in 1..=160 {
+        input.push_str("[[refusals]]");
+        input.push_str(&changed(&row, "code = 187", &format!("code = {code}")));
+    }
+    assert!(input.len() < MAX_REGISTRY_BYTES);
+    let err = invalid("expansion", &input, "<canonical>");
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+}
