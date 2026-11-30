@@ -3,6 +3,47 @@
 //! These pure functions consume explicit evidence and query cuts. They do not
 //! author authority records, validate external witnesses, read a clock or grant
 //! confidentiality access. Computed state and ceilings have no public setters.
+//!
+//! # Execute numbers with their evidence
+//!
+//! NumericClaim binds values to admitted support, state, source vintages and
+//! uncertainty metadata. Its six operator methods consume QualifiedTransform
+//! objects from the same registry and query cut used by metadata composition.
+//! Rates explicitly mean a constant value per second; interval totals remain
+//! indivisible. Gas/heat operations require explicit water and heating-value
+//! conventions and positive heating values.
+//!
+//! Use from_admitted_proposition to bind an admitted Meaning and regulatory
+//! basis. A later request cannot replace that source binding. The compatibility
+//! constructor binds Other/NotApplicable and permits no implicit relabelling.
+//! Numeric sources and authority witnesses still require their owning services
+//! to resolve and authenticate them before admission.
+//!
+//! Complete totals refuse missing support. Covered subtotals are explicit and
+//! retain the entire declared domain, missing coverage and every source witness.
+//! All numeric renderers apply G-EXEC before semantic checks and arithmetic;
+//! private numerical payloads are absent from Debug and equality APIs.
+//!
+//! ```rust
+//! use fpline_claim::*;
+//!
+//! fn observed_energy(
+//!     gas_rate: &NumericClaim,
+//!     heat: &NumericClaim,
+//!     pointwise: &QualifiedTransform,
+//!     integration: &QualifiedTransform,
+//!     domain: Support,
+//!     requested_use: &UseRequest,
+//! ) -> Result<Rendered<NumericTotal>, ClaimError> {
+//!     let energy_rate = gas_rate.pointwise_heat(
+//!         heat, pointwise, TemporalResolution::Intraday,
+//!     )?;
+//!     let energy = energy_rate.integrate(
+//!         domain, integration, TemporalResolution::DailyOrCoarser,
+//!     )?;
+//!     render_numeric_total(Some(&energy), requested_use, TotalScope::Complete)
+//! }
+//! ```
 #![forbid(unsafe_code)]
 
 mod calibration;
@@ -10,6 +51,7 @@ mod error;
 mod evidence;
 mod guards;
 mod identity;
+mod numeric;
 mod state;
 mod support;
 mod transform;
@@ -19,6 +61,7 @@ pub use error::*;
 pub use evidence::*;
 pub use guards::*;
 pub use identity::*;
+pub use numeric::*;
 pub use state::*;
 pub use support::*;
 pub use transform::*;
