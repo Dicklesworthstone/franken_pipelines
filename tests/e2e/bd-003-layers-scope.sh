@@ -754,7 +754,7 @@ def _py_analyze_rust_source(src: str) -> dict:
                         ra -= 1
                         j += 1
                         continue
-                    if tt == "," and rb == 0 and rp == 0 and rk == 0 and ra == 0 and decl_kind == "non_decl":
+                    if tt == "," and rb == 0 and rp == 0 and rk == 0 and ra == 0 and decl_kind in ("non_decl", "unknown"):
                         j += 1
                         break
                     if tt == ";" and rb == 0 and rp == 0 and rk == 0:
@@ -1399,7 +1399,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             decision="caught" if ok else "missed",
             reason=None if ok else (
                 f"rc={proc.returncode} verdict={obs_v} diag_checks={sorted(dchecks)} "
-                f"req_checks={req_checks} req_subs={req_subs}"
+                f"req_checks={req_checks} req_subs={req_subs} stderr={err_s[:180]}"
             )[:500],
             refusal=None,
             fault={
@@ -1477,6 +1477,8 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
     mini_adr_dir = os.path.join(mini_root, "adrs")
     os.makedirs(mini_crate_src, exist_ok=True)
     os.makedirs(mini_adr_dir, exist_ok=True)
+    with open(os.path.join(mini_root, "crates", "fpline-core", "Cargo.toml"), "w", encoding="utf-8") as cmf:
+        cmf.write('[package]\nname = "fpline-core"\nversion = "0.0.1"\nedition = "2024"\n')
     with open(os.path.join(mini_crate_src, "lib.rs"), "w", encoding="utf-8") as lf:
         # 11 non-test lines -> 110% of 0.010 kLOC (10 LOC) governing budget.
         for ln_i in range(11):
@@ -1489,11 +1491,11 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             "## Inputs\nNone.\n\n"
             "## Outputs\nConstants.\n\n"
             "## Invariants\nDeterministic.\n\n"
-            "## Forbidden dependencies\nNo runtime.\n\n"
-            "## Error / Refusal contract\nNone.\n\n"
-            "## Conformance suite\nUnit tests.\n\n"
-            "## Golden / Fixture ownership\nOwned by BD-003.\n\n"
-            "## Cost / Determinism envelope\nZero I/O.\n\n"
+            "## Refusals\nNone.\n\n"
+            "## Determinism class\nExact.\n\n"
+            "## Evidence class of outputs\nNeutral fixture data.\n\n"
+            "## Validity domain\nBounded constants.\n\n"
+            "## Oracles\nOwned by BD-003.\n\n"
             "## Known gaps\nNone.\n"
         )
     mini_budgets = os.path.join(mini_root, "budgets.toml")
@@ -1508,7 +1510,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             "m0_first_ship_crates = 1\n"
             "m0_full_budget_kloc_target = 0.010\n"
             "m0_slice_kloc_target = 0.010\n"
-            "cx_crates = []\n"
+            'cx_crates = ["fpline-runtime"]\n'
             "cx_kloc_target = 0.0\n\n"
             "[[crate]]\n"
             'crate = "fpline-core"\n'
@@ -1648,30 +1650,39 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
     # Phase 4: Live workspace check-scope + independent Python LOC cross-check
     # (REVIEW-falsepass-4 §3.1 & §3.2)
     # ========================================================================
+    ws_doc = _py_parse_cargo_toml(fpath("Cargo.toml"))
+    ws_members = ws_doc.get("workspace", {}).get("members", [])
+    live_crates: dict[str, str] = {}
+    for rel_member in ws_members:
+        m_dir = fpath(str(rel_member))
+        m_doc = _py_parse_cargo_toml(os.path.join(m_dir, "Cargo.toml"))
+        pkg_name = str(m_doc.get("package", {}).get("name", "")).strip()
+        if pkg_name:
+            live_crates[pkg_name] = m_dir
+
+    sorted_live_pkgs = sorted(live_crates.keys())
+    bins_toml = ", ".join(f'"{p}"' for p in sorted_live_pkgs)
+    proc_lines = "\n".join(
+        f'{p} = {{ os_user = "fplined", role = "service", package = "{p}", uses_runtime = false }}'
+        for p in sorted_live_pkgs
+    )
     live_profiles_path = os.path.join(tmp_dir, "live_workspace_profiles.toml")
     with open(live_profiles_path, "w", encoding="utf-8") as lpf:
         lpf.write(
             "schema = 1\n\n"
             "[[profile]]\n"
             'id = "live-m0-workspace"\n'
-            'binaries = ["fplined"]\n'
+            f"binaries = [{bins_toml}]\n"
             'target_triple = "x86_64-unknown-linux-gnu"\n'
             'milestone = "M0"\n'
             "fallbacks = []\n"
             'edge_classes_allowed = ["normal", "build"]\n\n'
             "[profile.features]\n\n"
             "[profile.process]\n"
-            'fplined = { os_user = "fplined", role = "daemon", package = "fpline-service", uses_runtime = true }\n'
+            f"{proc_lines}\n"
         )
     live_profiles_digest = tl.blake3_file(live_profiles_path)
 
-    live_crates = {
-        "fpline-core": fpath("crates/fpline-core"),
-        "fpline-formats": fpath("crates/fpline-formats"),
-        "fpline-units": fpath("crates/fpline-units"),
-        "fpline-money": fpath("crates/fpline-money"),
-        "xtask": fpath("xtask"),
-    }
     py_counts: dict[str, int] = {}
     for cname, cpath in sorted(live_crates.items()):
         py_loc, _ = py_count_crate_non_test_loc(cpath)
