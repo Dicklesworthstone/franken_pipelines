@@ -1797,10 +1797,23 @@ mod tests {
         assert!(ebb.optional_outside_m0 && !ebb.required_in_m0);
         reconcile_deployed_parsers(&reg, &[], true).expect("all planned M0 rows + optional EBB HTML accepted");
 
-        // Negative honesty check: planned row pointing at a nonexistent harness must fail.
-        let fake_harness = txt.replacen("harness = \"\"", "harness = \"crates/fpline-formats/fuzz/fake.rs\"", 1);
+        // Negative honesty check: planned row (`ebb_html`) pointing at a nonexistent harness must fail.
+        let ebb_anchor = "target_id = \"ebb_html\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-071\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"";
+        let ebb_mutated = "target_id = \"ebb_html\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-071\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"crates/fpline-harvest/fuzz/fake_ebb.rs\"";
+        let fake_harness = txt.replacen(ebb_anchor, ebb_mutated, 1);
+        assert_ne!(fake_harness, txt, "ebb_html harness mutation must not be a no-op");
+        let raw_doc = toml_lite::parse(&fake_harness).expect("mutated fuzz_targets.toml must parse");
+        let raw_ebb = raw_doc.root.get("target").and_then(TomlValue::as_array).expect("[[target]]")
+            .iter().filter_map(TomlValue::as_table)
+            .find(|t| t.get("target_id").and_then(TomlValue::as_str) == Some("ebb_html"))
+            .expect("mutated ebb_html row");
+        assert_eq!(raw_ebb.get("status").and_then(TomlValue::as_str), Some("planned"));
+        assert_eq!(raw_ebb.get("harness").and_then(TomlValue::as_str), Some("crates/fpline-harvest/fuzz/fake_ebb.rs"));
         let errs = parse_fuzz_registry(&fake_harness, Some(&root)).expect_err("planned target with harness path must fail");
-        assert!(errs.iter().any(|d| d.code == "planned_target_points_to_harness"));
+        assert!(
+            errs.iter().any(|d| d.code == "planned_target_points_to_harness" && d.subject == "ebb_html"),
+            "expected planned_target_points_to_harness on ebb_html, got: {errs:?}"
+        );
     }
 
     #[test]
@@ -1810,7 +1823,9 @@ mod tests {
 
         // 1. Omitted deployed RSS target (`ferc_rss`)
         let no_rss = txt.replace("target_id = \"ferc_rss\"", "target_id = \"other_non_rss\"");
+        assert_ne!(no_rss, txt, "ferc_rss mutation must not be a no-op");
         let reg_no_rss = parse_fuzz_registry(&no_rss, Some(&root)).expect("parses");
+        assert!(!reg_no_rss.targets.iter().any(|t| t.target_id == "ferc_rss"));
         let e1 = reconcile_deployed_parsers(&reg_no_rss, &[], true).expect_err("omitted ferc_rss must fail");
         assert!(e1.iter().any(|d| d.code == "unregistered_parser" && d.subject == "ferc_rss"));
 
@@ -1819,7 +1834,12 @@ mod tests {
             "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"",
             "target_id = \"etariff_xml\"\ncrate = \"fpline-xbrl\"",
         );
+        assert_ne!(wrong_bind, txt, "etariff_xml binding mutation must not be a no-op");
         let reg_wrong = parse_fuzz_registry(&wrong_bind, Some(&root)).expect("parses");
+        assert_eq!(
+            reg_wrong.targets.iter().find(|t| t.target_id == "etariff_xml").expect("etariff_xml").crate_name,
+            "fpline-xbrl"
+        );
         let e2 = reconcile_deployed_parsers(&reg_wrong, &[], true).expect_err("wrong parser binding must fail");
         assert!(e2.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "etariff_xml"));
 
@@ -1851,6 +1871,7 @@ mod tests {
             "selected_taxonomy_vintage = \"2025-04-01\"\ndeclared_taxonomy_digest = \"blake3:aa01010101010101010101010101010101010101010101010101010101010101\"\nselected_taxonomy_digest = \"blake3:bb04010401040104010401040104010401040104010401040104010401040104\"",
             1,
         );
+        assert_ne!(swapped, txt, "taxonomy vintage swap mutation must not be a no-op");
         let errs = validate_bd053_taxonomy_vintages(&swapped).expect_err("version swap must fail");
         assert!(errs.iter().any(|d| d.code == "taxonomy_version_swap"
             && d.subject.contains("form2-2025-01-01-regression.xml")
@@ -1955,6 +1976,8 @@ mod tests {
         let tm = fs::read_to_string(root.join("docs/security/threat-model.md")).expect("read threat model");
         validate_threat_model_md(&tm).expect("threat-model.md must pass");
         let bad_tm = tm.replace("INV-SUB-32", "REMOVED");
+        assert_ne!(bad_tm, tm, "threat-model INV-SUB-32 mutation must not be a no-op");
+        assert!(!bad_tm.contains("INV-SUB-32"));
         assert!(validate_threat_model_md(&bad_tm).is_err(), "dropping INV-SUB-32 from threat model must fail");
     }
 }
