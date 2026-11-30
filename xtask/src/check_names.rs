@@ -1540,6 +1540,49 @@ mod tests {
             rep_default.diagnostics
         );
 
+        // Negative: `autobins = false` alongside an explicit `[[bin]]` MUST still fail `check-names`
+        // with `d32_undeclared_binary` (fails if `discover_cargo_bin_names` returns empty when `!autobins`).
+        let ws_explicit_disabled = base.join("ws-autobins-false-explicit-bin");
+        write_minimal_ws(&ws_explicit_disabled, ws_root_toml, xtask_toml);
+        fs::create_dir_all(ws_explicit_disabled.join("crates/fpline-registry/src/bin"))
+            .expect("mkdir explicit reg src/bin");
+        fs::write(
+            ws_explicit_disabled.join("crates/fpline-registry/Cargo.toml"),
+            "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish.workspace = true\nautobins = false\n\n[[bin]]\nname = \"registry-check\"\npath = \"src/bin/registry-check.rs\"\n",
+        )
+        .expect("write explicit reg Cargo.toml");
+        fs::write(
+            ws_explicit_disabled.join("crates/fpline-registry/src/bin/registry-check.rs"),
+            "pub fn run_cli() -> i32 { 0 }\n",
+        )
+        .expect("write explicit registry-check.rs");
+        let rep_explicit = check_workspace_names(
+            &ws_explicit_disabled,
+            &budgets,
+            "blake3:0".to_owned(),
+            &cw,
+            format!("blake3:{cw_hex}"),
+            None,
+        );
+        assert!(
+            !rep_explicit.passed(),
+            "autobins = false with explicit [[bin]] registry-check must still fail check-names"
+        );
+        assert!(
+            rep_explicit
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "d32_undeclared_binary" && d.subject == "registry-check"),
+            "expected d32_undeclared_binary for explicit [[bin]] with autobins=false, got: {:?}",
+            rep_explicit.diagnostics
+        );
+        assert_eq!(
+            rep_explicit.diagnostics.len(),
+            1,
+            "expected isolated single d32_undeclared_binary diagnostic: {:?}",
+            rep_explicit.diagnostics
+        );
+
         let _ = fs::remove_dir_all(&base);
     }
 }

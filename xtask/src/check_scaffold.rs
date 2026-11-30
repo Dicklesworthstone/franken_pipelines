@@ -1150,6 +1150,23 @@ path = "src/main.rs"
         );
         assert!(!err.contains("FPLINE-REF-"));
 
+        // Negative: `autobins = false` alongside an explicit `[[bin]]` MUST still be rejected
+        // (fails if `discover_cargo_bin_names` early-returns empty when `!autobins`).
+        let explicit_disabled = "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\nautobins = false\n\n[[bin]]\nname = \"registry-check\"\npath = \"src/bin/registry-check.rs\"\n";
+        let err_explicit = validate_package_manifest_in_dir(
+            &crate_dir,
+            explicit_disabled,
+            "crates/fpline-registry/Cargo.toml",
+            true,
+        )
+        .expect_err("autobins = false with explicit [[bin]] registry-check must still fail D-32 scaffold check");
+        assert!(
+            err_explicit.contains("scaffold_reserved_name_rejected")
+                && err_explicit.contains("registry-check"),
+            "expected scaffold_reserved_name_rejected for explicit [[bin]] with autobins=false, got: {err_explicit}"
+        );
+        assert!(!err_explicit.contains("FPLINE-REF-"));
+
         let _ = fs::remove_dir_all(&base);
     }
 }

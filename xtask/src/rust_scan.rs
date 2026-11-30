@@ -1494,6 +1494,32 @@ mod tests {
             "default autobins must include src/bin/registry-check.rs as a target root"
         );
 
+        // Negative: `autobins = false` alongside an explicit `[[bin]]` MUST still discover
+        // the explicit binary (guarding against early-returning `Ok(vec![])` when `!autobins`)
+        // while continuing to ignore unlisted `src/bin/*.rs` files.
+        fs::write(crate_dir.join("src/bin/unlisted.rs"), "fn main() {}\n")
+            .expect("write src/bin/unlisted.rs");
+        let toml_explicit_disabled = "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\nautobins = false\n\n[[bin]]\nname = \"registry-check\"\npath = \"src/bin/registry-check.rs\"\n";
+        fs::write(crate_dir.join("Cargo.toml"), toml_explicit_disabled)
+            .expect("write explicit bin Cargo.toml");
+        let doc_explicit = toml_lite::parse(toml_explicit_disabled).expect("parse explicit toml");
+        let bins_explicit =
+            discover_cargo_bin_names(&crate_dir, &doc_explicit).expect("discover explicit");
+        assert_eq!(
+            bins_explicit,
+            vec!["registry-check".to_string()],
+            "autobins = false must still discover explicit [[bin]] targets while skipping unlisted src/bin/*.rs"
+        );
+        let roots_explicit = discover_cargo_target_roots(&crate_dir).expect("roots explicit");
+        assert!(
+            roots_explicit.contains(&clean_path(&crate_dir.join("src/bin/registry-check.rs"))),
+            "autobins = false must still include explicit [[bin]] path as a target root"
+        );
+        assert!(
+            !roots_explicit.contains(&clean_path(&crate_dir.join("src/bin/unlisted.rs"))),
+            "autobins = false must not auto-discover unlisted src/bin/unlisted.rs"
+        );
+
         let _ = fs::remove_dir_all(&base);
     }
 }

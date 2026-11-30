@@ -11,6 +11,7 @@
 use crate::{MAX_REGISTRY_BYTES, Registry};
 use fpline_core::Digest;
 use std::{
+    ffi::OsString,
     fs::File,
     io::{Read, Write},
     path::PathBuf,
@@ -30,10 +31,10 @@ impl Failure {
 }
 const USAGE: &str = "registry-check <file.toml> [--canonical | --digest] [--expect-digest <blake3>] [--tolerance <id>]\n\nLoads and validates one registry. Default output is canonical TOML with a digest comment.\n--digest prints the BLAKE3 of the canonical bytes only. --expect-digest refuses a mismatch.\n--tolerance requires a registered tolerance and returns FPLINE-REF-187/exit 3 if absent.\n";
 
-fn run(args: &[String], out: &mut dyn Write) -> Result<(), Failure> {
+fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
     let mut iter = args.iter();
     let first = iter.next().ok_or_else(|| Failure::usage(USAGE))?;
-    if first == "--help" || first == "-h" {
+    if matches!(first.to_str(), Some("--help" | "-h")) {
         if iter.next().is_some() {
             return Err(Failure::usage("help takes no arguments"));
         }
@@ -44,21 +45,21 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), Failure> {
     let mut output_option = false;
     let mut expected = None;
     let mut tolerance = None;
-    fn text<'a>(value: Option<&'a String>, option: &str) -> Result<&'a str, Failure> {
+    fn text<'a>(value: Option<&'a OsString>, option: &str) -> Result<&'a str, Failure> {
         value
-            .map(String::as_str)
+            .and_then(|v| v.to_str())
             .ok_or_else(|| Failure::usage(format!("{option} needs a UTF-8 value")))
     }
     while let Some(arg) = iter.next() {
-        match arg.as_str() {
-            "--digest" | "--canonical" => {
+        match arg.to_str() {
+            Some(flag @ ("--digest" | "--canonical")) => {
                 if output_option {
                     return Err(Failure::usage("output option specified more than once"));
                 }
                 output_option = true;
-                digest_only = arg == "--digest";
+                digest_only = flag == "--digest";
             }
-            "--expect-digest" => {
+            Some("--expect-digest") => {
                 if expected.is_some() {
                     return Err(Failure::usage("--expect-digest specified more than once"));
                 }
@@ -69,7 +70,7 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), Failure> {
                         .map_err(|e| Failure::usage(e.to_string()))?,
                 );
             }
-            "--tolerance" => {
+            Some("--tolerance") => {
                 if tolerance.is_some() {
                     return Err(Failure::usage("--tolerance specified more than once"));
                 }
@@ -127,7 +128,7 @@ fn output(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
 /// - `0` on valid registry inspection or `--help`
 /// - `2` on usage, I/O, malformed input, unsupported schema, or digest mismatch
 /// - `3` on missing tolerance (`FPLINE-REF-187`)
-pub fn run_cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn run_cli(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match run(args, out) {
         Ok(()) => 0,
         Err(error) => {

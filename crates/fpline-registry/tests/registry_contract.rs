@@ -1,5 +1,5 @@
 use fpline_registry::*;
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 struct Fixture {
     name: &'static str,
@@ -504,7 +504,7 @@ fn unsupported_syntax_and_resource_bounds_fail_closed() {
 #[test]
 fn registry_check_cli_runs_on_all_seven_families() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/registry");
-    let invoke = |args: &[String]| -> (i32, String, String) {
+    let invoke = |args: &[OsString]| -> (i32, String, String) {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = run_cli(args, &mut out, &mut err);
@@ -515,12 +515,12 @@ fn registry_check_cli_runs_on_all_seven_families() {
         )
     };
     for f in FIXTURES {
-        let input_path = root.join(f.name).join("input.toml").display().to_string();
+        let input_path = root.join(f.name).join("input.toml").into_os_string();
         let (code, stdout, stderr) = invoke(&[
             input_path.clone(),
-            "--digest".into(),
-            "--expect-digest".into(),
-            digest(f.name).into(),
+            OsString::from("--digest"),
+            OsString::from("--expect-digest"),
+            OsString::from(digest(f.name)),
         ]);
         assert_eq!(code, 0, "{}: {stderr}", f.name);
         assert!(stderr.is_empty(), "{}: unexpected stderr {stderr}", f.name);
@@ -534,31 +534,31 @@ fn registry_check_cli_runs_on_all_seven_families() {
             format!("# canonical_blake3 = \"{}\"\n{}", digest(f.name), f.canonical)
         );
 
-        let invalid_path = root.join(f.name).join("invalid.toml").display().to_string();
+        let invalid_path = root.join(f.name).join("invalid.toml").into_os_string();
         let (inv_code, inv_out, inv_err) = invoke(&[invalid_path]);
         assert_eq!(inv_code, 2, "{}: expected exit 2 on invalid.toml", f.name);
         assert!(inv_out.is_empty());
         assert!(inv_err.contains("field"), "{}: {inv_err}", f.name);
     }
     let (miss_code, miss_out, miss_err) = invoke(&[
-        root.join("tolerances/input.toml").display().to_string(),
-        "--tolerance".into(),
-        "TOL-NOPE".into(),
+        root.join("tolerances/input.toml").into_os_string(),
+        OsString::from("--tolerance"),
+        OsString::from("TOL-NOPE"),
     ]);
     assert_eq!(miss_code, 3);
     assert!(miss_err.contains("FPLINE-REF-187"));
     assert!(miss_out.is_empty());
 
     let (mis_code, mis_out, mis_err) = invoke(&[
-        root.join("units/input.toml").display().to_string(),
-        "--expect-digest".into(),
-        "0".repeat(64),
+        root.join("units/input.toml").into_os_string(),
+        OsString::from("--expect-digest"),
+        OsString::from("0".repeat(64)),
     ]);
     assert_eq!(mis_code, 2);
     assert!(mis_out.is_empty());
     assert!(mis_err.contains("canonical digest mismatch"));
 
-    let (help_code, help_out, help_err) = invoke(&["--help".into()]);
+    let (help_code, help_out, help_err) = invoke(&[OsString::from("--help")]);
     assert_eq!(help_code, 0);
     assert!(help_out.contains("registry-check"));
     assert!(help_err.is_empty());
@@ -567,6 +567,61 @@ fn registry_check_cli_runs_on_all_seven_families() {
     assert_eq!(empty_code, 2);
     assert!(empty_out.is_empty());
     assert!(empty_err.contains("registry-check"));
+}
+
+#[cfg(unix)]
+#[test]
+fn registry_check_cli_accepts_non_utf8_path_on_unix() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/registry");
+    let src_bytes = std::fs::read(root.join("units/input.toml")).unwrap();
+
+    let mut fname = format!("fpline-registry-nonutf8-{}-", std::process::id()).into_bytes();
+    fname.extend_from_slice(b"\xff-units.toml");
+    let non_utf8_path = std::env::temp_dir().join(OsStr::from_bytes(&fname));
+    std::fs::write(&non_utf8_path, &src_bytes).unwrap();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_cli(
+        &[
+            non_utf8_path.clone().into_os_string(),
+            OsString::from("--digest"),
+            OsString::from("--expect-digest"),
+            OsString::from(digest("units")),
+        ],
+        &mut out,
+        &mut err,
+    );
+    let _ = std::fs::remove_file(&non_utf8_path);
+
+    let stdout = String::from_utf8(out).unwrap();
+    let stderr = String::from_utf8(err).unwrap();
+    assert_eq!(code, 0, "non-UTF-8 path must load cleanly: {stderr}");
+    assert!(stderr.is_empty(), "unexpected stderr: {stderr}");
+    assert_eq!(stdout, format!("{}\n", digest("units")));
+
+    // Non-UTF-8 option value must still fail closed with exit 2 and UTF-8 diagnostic.
+    let mut bad_out = Vec::new();
+    let mut bad_err = Vec::new();
+    let bad_code = run_cli(
+        &[
+            root.join("tolerances/input.toml").into_os_string(),
+            OsString::from("--tolerance"),
+            OsStr::from_bytes(b"TOL-\xff").to_os_string(),
+        ],
+        &mut bad_out,
+        &mut bad_err,
+    );
+    assert_eq!(bad_code, 2);
+    assert!(bad_out.is_empty());
+    assert!(
+        String::from_utf8(bad_err)
+            .unwrap()
+            .contains("--tolerance needs a UTF-8 value")
+    );
 }
 
 #[test]
