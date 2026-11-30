@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fpline.ci_receipt/1",
+  "title": "franken_pipelines CI Lane and Aggregate Receipt Schema (BD-008 / BDF-010)",
+  "description": "Canonical schema for per-lane receipts (L1-L4) and 4-lane aggregate receipts binding candidate revision, FD-RUST-00 toolchain, franken-stack.lock digest, plan digest, declared/resolved BuildProfiles, roster admission, and PO-NUM-3 determinism digests.",
+  "oneOf": [
+    { "$ref": "#/$defs/LaneReceipt" },
+    { "$ref": "#/$defs/AggregateReceipt" }
+  ],
+  "$defs": {
+    "Blake3Digest": {
+      "type": "string",
+      "pattern": "^blake3:[0-9a-f]{64}$"
+    },
+    "LaneId": {
+      "type": "string",
+      "enum": ["L1", "L2", "L3", "L4"]
+    },
+    "TargetTriple": {
+      "type": "string",
+      "enum": ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+    },
+    "BuildMode": {
+      "type": "string",
+      "enum": ["debug", "release"]
+    },
+    "Verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL"]
+    },
+    "EvidenceClass": {
+      "type": "string",
+      "enum": ["local_synthetic", "live_ci"]
+    },
+    "LaneReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "receipt_kind",
+        "evidence_class",
+        "lane_id",
+        "target",
+        "mode",
+        "toolchain",
+        "candidate_rev",
+        "plan_rev",
+        "stack_lock_digest",
+        "declared_profiles",
+        "resolved_profiles",
+        "runner_operator",
+        "runner_model_family",
+        "covered_build",
+        "roster_admitted",
+        "roster_digest",
+        "checks",
+        "exact_digest",
+        "bitwise_portable_digest",
+        "verdict"
+      ],
+      "properties": {
+        "schema": { "const": "fpline.ci_lane_receipt/1" },
+        "receipt_kind": { "const": "lane" },
+        "evidence_class": { "$ref": "#/$defs/EvidenceClass" },
+        "lane_id": { "$ref": "#/$defs/LaneId" },
+        "target": { "$ref": "#/$defs/TargetTriple" },
+        "mode": { "$ref": "#/$defs/BuildMode" },
+        "toolchain": { "const": "nightly-2026-08-31" },
+        "candidate_rev": { "type": "string", "minLength": 7 },
+        "plan_rev": { "$ref": "#/$defs/Blake3Digest" },
+        "stack_lock_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "declared_profiles": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "resolved_profiles": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "runner_operator": { "type": "string", "minLength": 1 },
+        "runner_model_family": { "type": "string", "minLength": 1 },
+        "covered_build": { "type": "boolean" },
+        "roster_admitted": { "type": "boolean" },
+        "roster_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "checks": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/Verdict" }
+        },
+        "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "verdict": { "$ref": "#/$defs/Verdict" },
+        "diagnostic": { "type": ["string", "null"] }
+      }
+    },
+    "AggregateReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "receipt_kind",
+        "evidence_class",
+        "candidate_rev",
+        "plan_rev",
+        "stack_lock_digest",
+        "toolchain",
+        "declared_profiles",
+        "resolved_profiles",
+        "lanes_present",
+        "lanes_missing",
+        "exact_digest",
+        "bitwise_portable_digest",
+        "qualified",
+        "verdict",
+        "diagnostics"
+      ],
+      "properties": {
+        "schema": { "const": "fpline.ci_aggregate_receipt/1" },
+        "receipt_kind": { "const": "aggregate" },
+        "evidence_class": { "$ref": "#/$defs/EvidenceClass" },
+        "candidate_rev": { "type": "string", "minLength": 7 },
+        "plan_rev": { "$ref": "#/$defs/Blake3Digest" },
+        "stack_lock_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "toolchain": { "const": "nightly-2026-08-31" },
+        "declared_profiles": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "resolved_profiles": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "lanes_present": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LaneId" }
+        },
+        "lanes_missing": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LaneId" }
+        },
+        "exact_digest": { "type": ["string", "null"] },
+        "bitwise_portable_digest": { "type": ["string", "null"] },
+        "qualified": { "type": "boolean" },
+        "verdict": { "$ref": "#/$defs/Verdict" },
+        "diagnostics": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}
