@@ -162,7 +162,9 @@ budgets_digest = tl.blake3_file(fpath("registries/budgets.toml"))
 fuzz_reg_digest = tl.blake3_file(fpath("registries/fuzz_targets.toml"))
 contract_digest = tl.blake3_file(fpath("crates/fpline-formats/CONTRACT.md"))
 fuzz_cargo_digest = tl.blake3_file(fpath("crates/fpline-formats/fuzz/Cargo.toml"))
+fuzz_lock_digest = tl.blake3_file(fpath("crates/fpline-formats/fuzz/Cargo.lock"))
 harness_digest = tl.blake3_file(fpath("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs"))
+driver_digest = tl.blake3_file(fpath("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec_driver.rs"))
 manifest_json_digest = tl.blake3_file(fpath("fixtures/golden/formats/manifest.json"))
 protocol_ndjson_digest = tl.blake3_file(fpath("fixtures/golden/formats/fmt-testlog-1/v1/protocol.ndjson"))
 
@@ -182,7 +184,9 @@ writer = tl.TestlogWriter(
         "contract": contract_digest,
         "fixtures": manifest_json_digest,
         "fuzz_cargo": fuzz_cargo_digest,
+        "fuzz_driver": driver_digest,
         "fuzz_harness": harness_digest,
+        "fuzz_lock": fuzz_lock_digest,
         "fuzz_registry": fuzz_reg_digest,
         "registry": budgets_digest,
         "root_cargo": root_cargo_digest,
@@ -242,6 +246,19 @@ bins = fc_doc.get("bin", [])
 if not any(b.get("name") == "fpln_codec" and b.get("path") == "fuzz_targets/fpln_codec.rs" for b in bins):
     gov_errors.append("fuzz/Cargo.toml missing [[bin]] fpln_codec")
 
+with open(fpath("crates/fpline-formats/fuzz/Cargo.lock"), "rb") as f:
+    fl_doc = tomllib.load(f)
+if not any(p.get("name") == "libfuzzer-sys" and p.get("version") == "0.4.13" for p in fl_doc.get("package", [])):
+    gov_errors.append("fuzz/Cargo.lock missing pinned libfuzzer-sys 0.4.13")
+
+with open(fpath("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs"), "r", encoding="utf-8") as f:
+    if "fpln_codec_driver::fuzz_one_input" not in f.read():
+        gov_errors.append("fpln_codec.rs must call shared fpln_codec_driver::fuzz_one_input")
+
+with open(fpath(".github/workflows/ci.yml"), "r", encoding="utf-8") as f:
+    if "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets" not in f.read():
+        gov_errors.append("ci.yml missing locked compile-check for crates/fpline-formats/fuzz")
+
 with open(fpath("registries/fuzz_targets.toml"), "rb") as f:
     fr_doc = tomllib.load(f)
 fpln_tgt = next((t for t in fr_doc.get("target", []) if t.get("target_id") == "fpln_codec"), None)
@@ -279,7 +296,9 @@ writer.emit(
         "contract": contract_digest,
         "fixtures": manifest_json_digest,
         "fuzz_cargo": fuzz_cargo_digest,
+        "fuzz_driver": driver_digest,
         "fuzz_harness": harness_digest,
+        "fuzz_lock": fuzz_lock_digest,
         "fuzz_registry": fuzz_reg_digest,
         "registry": budgets_digest,
         "root_cargo": root_cargo_digest,
@@ -541,7 +560,9 @@ writer.emit(
     step="fuzz.fpln_codec_seeded_smoke",
     inputs={
         "fuzz_cargo": fuzz_cargo_digest,
+        "fuzz_driver": driver_digest,
         "fuzz_harness": harness_digest,
+        "fuzz_lock": fuzz_lock_digest,
         "fuzz_registry": fuzz_reg_digest,
     },
     expected={

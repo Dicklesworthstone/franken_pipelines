@@ -14,5 +14,5 @@ fpline-units = { path = "../fpline-units" }
 [dev-dependencies]
 fpline-core = { path = "../fpline-core" }
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true

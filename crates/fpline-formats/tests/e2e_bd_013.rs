@@ -7,6 +7,9 @@
 #[path = "../../../xtask/tests/common/mod.rs"]
 mod common;
 
+#[path = "../fuzz/fuzz_targets/fpln_codec_driver.rs"]
+mod fpln_codec_driver;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -251,12 +254,20 @@ fn bd013_probe_mutations() {
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_fuzz_smoke() {
     let dth = fs::read(golden_dir().join("fmt-qty-1/v1/dth.bin")).unwrap();
+    let v1 = fs::read(golden_dir().join("kit-dispatch/v1.bin")).unwrap();
+    let v2 = fs::read(golden_dir().join("kit-dispatch/v2.bin")).unwrap();
+    let v3 = fs::read(golden_dir().join("kit-dispatch/v3.bin")).unwrap();
     let proto = fs::read(golden_dir().join("fmt-testlog-1/v1/protocol.ndjson")).unwrap();
     let line0 = proto
         .split_inclusive(|b| *b == b'\n')
         .next()
         .unwrap()
         .to_vec();
+
+    // First exercise every unmutated golden directly through the shared fuzz_one_input driver.
+    for seed_buf in [&dth, &v1, &v2, &v3, &proto, &line0] {
+        fpln_codec_driver::fuzz_one_input(seed_buf);
+    }
 
     let mut state = 0xBD00_0013_F022_0001_u64;
     let next = |s: &mut u64| {
@@ -268,7 +279,7 @@ fn bd013_probe_fuzz_smoke() {
 
     const CASES: usize = 5_000;
     for case in 0..CASES {
-        let mut buf = match case % 3 {
+        let mut buf = match case % 4 {
             0 => {
                 let mut b = dth.clone();
                 let idx = (next(&mut state) as usize) % b.len();
@@ -281,6 +292,12 @@ fn bd013_probe_fuzz_smoke() {
                 b[idx] ^= next(&mut state) as u8;
                 b
             }
+            2 => {
+                let mut b = if case % 8 == 2 { v2.clone() } else { v3.clone() };
+                let idx = (next(&mut state) as usize) % b.len();
+                b[idx] ^= next(&mut state) as u8;
+                b
+            }
             _ => {
                 let len = (next(&mut state) as usize) % 256;
                 (0..len).map(|_| next(&mut state) as u8).collect()
@@ -289,20 +306,7 @@ fn bd013_probe_fuzz_smoke() {
         if case % 5 == 0 && !buf.is_empty() {
             buf.truncate(buf.len() / 2);
         }
-        if let Ok(parts) = qty::decode(&buf) {
-            assert_eq!(qty::encode(&parts).unwrap(), buf);
-        }
-        let _ = frame::decode(&buf, u16::MAX, VersionPolicy::new(1, 3).unwrap(), 256);
-        if buf.len() >= 8 {
-            let mut arr = [0u8; 8];
-            arr.copy_from_slice(&buf[..8]);
-            if let Ok(v) = decode_f64(arr) {
-                assert_eq!(encode_f64(v), Ok(arr));
-            }
-        }
-        if let Ok(rec) = Record::decode_line(&buf) {
-            assert_eq!(rec.encode_line().unwrap(), buf);
-        }
+        fpln_codec_driver::fuzz_one_input(&buf);
     }
 
     println!("BD013_JSON:{{\"verdict\":\"PASS\",\"cases\":{CASES},\"crashes\":0}}");

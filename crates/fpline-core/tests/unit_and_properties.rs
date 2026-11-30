@@ -129,23 +129,290 @@ fn sha256_hex(data: &[u8]) -> String {
     s
 }
 
-fn parse_flat_toml_strings(text: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeltaRecord {
+    index: usize,
+    opcode: String,
+    arg_a_bits: u64,
+    arg_b_bits: u64,
+    old_output_bits: u64,
+    new_output_bits: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KaManifest {
+    top: BTreeMap<String, String>,
+    delta: BTreeMap<String, String>,
+    delta_records: Vec<DeltaRecord>,
+}
+
+fn strip_toml_comment(raw: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '#' {
+            return &raw[..idx];
+        }
+    }
+    raw
+}
+
+fn unquote_toml_value(raw: &str) -> String {
+    let val = raw.trim();
+    if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+        val[1..val.len() - 1].to_owned()
+    } else {
+        val.to_owned()
+    }
+}
+
+fn parse_hex_u64(s: &str, field: &str) -> Result<u64, String> {
+    let body = s
+        .strip_prefix("0x")
+        .ok_or_else(|| format!("{field} missing 0x prefix: `{s}`"))?;
+    u64::from_str_radix(body, 16).map_err(|e| format!("{field} invalid hex `{s}`: {e}"))
+}
+
+fn opcode_name(opcode: u8) -> &'static str {
+    match opcode {
+        0 => "exp",
+        1 => "ln",
+        2 => "pow",
+        3 => "sin",
+        4 => "cos",
+        5 => "atan2",
+        6 => "cbrt",
+        _ => panic!("invalid KA-SUB-12 opcode {opcode}"),
+    }
+}
+
+fn parse_ka_manifest(text: &str) -> Result<KaManifest, String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Top,
+        Delta,
+        DeltaRecord,
+    }
+
+    let mut section = Section::Top;
+    let mut top = BTreeMap::new();
+    let mut delta = BTreeMap::new();
+    let mut raw_records: Vec<BTreeMap<String, String>> = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
-            let val = v.trim();
-            if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-                out.insert(k.trim().to_owned(), val[1..val.len() - 1].to_owned());
-            } else {
-                out.insert(k.trim().to_owned(), val.to_owned());
+        if line == "[delta_from_pre_upstream]" {
+            section = Section::Delta;
+            continue;
+        }
+        if line == "[[delta_record]]" {
+            section = Section::DeltaRecord;
+            raw_records.push(BTreeMap::new());
+            continue;
+        }
+        if line.starts_with('[') {
+            return Err(format!("unexpected TOML section header `{line}` in KA-SUB-12 manifest"));
+        }
+        let (k, v) = line
+            .split_once('=')
+            .ok_or_else(|| format!("malformed TOML line `{line}` in KA-SUB-12 manifest"))?;
+        let key = k.trim().to_owned();
+        let val = unquote_toml_value(v);
+        match section {
+            Section::Top => {
+                if top.insert(key.clone(), val).is_some() {
+                    return Err(format!("duplicate top-level key `{key}` in KA-SUB-12 manifest"));
+                }
+            }
+            Section::Delta => {
+                if delta.insert(key.clone(), val).is_some() {
+                    return Err(format!("duplicate [delta_from_pre_upstream] key `{key}`"));
+                }
+            }
+            Section::DeltaRecord => {
+                let rec = raw_records
+                    .last_mut()
+                    .ok_or_else(|| "delta_record entry before [[delta_record]]".to_owned())?;
+                if rec.insert(key.clone(), val).is_some() {
+                    return Err(format!("duplicate [[delta_record]] key `{key}`"));
+                }
             }
         }
     }
-    out
+
+    let mut delta_records = Vec::with_capacity(raw_records.len());
+    for (i, rec) in raw_records.iter().enumerate() {
+        let req = |k: &str| -> Result<&str, String> {
+            rec.get(k)
+                .map(String::as_str)
+                .ok_or_else(|| format!("delta_record[{i}] missing `{k}`"))
+        };
+        let index: usize = req("index")?
+            .parse()
+            .map_err(|e| format!("delta_record[{i}].index invalid usize: {e}"))?;
+        let opcode = req("opcode")?.to_owned();
+        let arg_a_bits = parse_hex_u64(req("arg_a_bits")?, "arg_a_bits")?;
+        let arg_b_bits = parse_hex_u64(req("arg_b_bits")?, "arg_b_bits")?;
+        let old_output_bits = parse_hex_u64(req("old_output_bits")?, "old_output_bits")?;
+        let new_output_bits = parse_hex_u64(req("new_output_bits")?, "new_output_bits")?;
+        delta_records.push(DeltaRecord {
+            index,
+            opcode,
+            arg_a_bits,
+            arg_b_bits,
+            old_output_bits,
+            new_output_bits,
+        });
+    }
+
+    Ok(KaManifest {
+        top,
+        delta,
+        delta_records,
+    })
+}
+
+fn verify_ka_sub_12_delta(
+    manifest: &KaManifest,
+    inputs_bytes: &[u8],
+    out_bytes: &[u8],
+) -> Result<(), String> {
+    let count = out_bytes.len() / 9;
+    let delta_count: usize = manifest
+        .delta
+        .get("delta_count")
+        .ok_or("missing [delta_from_pre_upstream].delta_count")?
+        .parse()
+        .map_err(|e| format!("invalid delta_count: {e}"))?;
+    let unchanged_records: usize = manifest
+        .delta
+        .get("unchanged_records")
+        .ok_or("missing [delta_from_pre_upstream].unchanged_records")?
+        .parse()
+        .map_err(|e| format!("invalid unchanged_records: {e}"))?;
+    let prior_b3 = manifest
+        .delta
+        .get("prior_output_blake3")
+        .ok_or("missing [delta_from_pre_upstream].prior_output_blake3")?;
+    let prior_sha = manifest
+        .delta
+        .get("prior_output_sha256")
+        .ok_or("missing [delta_from_pre_upstream].prior_output_sha256")?;
+
+    if delta_count == 0 || delta_count != manifest.delta_records.len() {
+        return Err(format!(
+            "delta_count ({delta_count}) does not match [[delta_record]] count ({})",
+            manifest.delta_records.len()
+        ));
+    }
+    if delta_count.checked_add(unchanged_records) != Some(count) {
+        return Err(format!(
+            "delta_count ({delta_count}) + unchanged_records ({unchanged_records}) != {count}"
+        ));
+    }
+
+    let mut prior_out = out_bytes.to_vec();
+    let mut seen_indices = BTreeSet::new();
+    for rec in &manifest.delta_records {
+        if rec.index >= count {
+            return Err(format!("delta_record index {} out of range 0..{count}", rec.index));
+        }
+        if !seen_indices.insert(rec.index) {
+            return Err(format!("duplicate delta_record index {}", rec.index));
+        }
+        if rec.old_output_bits == rec.new_output_bits {
+            return Err(format!(
+                "delta_record index {} has identical old and new output bits",
+                rec.index
+            ));
+        }
+        let in_off = 16 + rec.index * 24;
+        let actual_op = opcode_name(inputs_bytes[in_off]);
+        let actual_a = u64::from_le_bytes(inputs_bytes[in_off + 8..in_off + 16].try_into().unwrap());
+        let actual_b = u64::from_le_bytes(inputs_bytes[in_off + 16..in_off + 24].try_into().unwrap());
+        if actual_op != rec.opcode {
+            return Err(format!(
+                "delta_record index {} opcode mismatch: manifest={} inputs.bin={actual_op}",
+                rec.index, rec.opcode
+            ));
+        }
+        if actual_a != rec.arg_a_bits {
+            return Err(format!(
+                "delta_record index {} arg_a_bits mismatch: manifest=0x{:016x} inputs.bin=0x{actual_a:016x}",
+                rec.index, rec.arg_a_bits
+            ));
+        }
+        if actual_b != rec.arg_b_bits {
+            return Err(format!(
+                "delta_record index {} arg_b_bits mismatch: manifest=0x{:016x} inputs.bin=0x{actual_b:016x}",
+                rec.index, rec.arg_b_bits
+            ));
+        }
+
+        let out_off = rec.index * 9;
+        if out_bytes[out_off] != 0 {
+            return Err(format!(
+                "delta_record index {} unexpected output tag {}",
+                rec.index, out_bytes[out_off]
+            ));
+        }
+        let actual_new = u64::from_le_bytes(out_bytes[out_off + 1..out_off + 9].try_into().unwrap());
+        if actual_new != rec.new_output_bits {
+            return Err(format!(
+                "delta_record index {} new_output_bits mismatch: manifest=0x{:016x} computed=0x{actual_new:016x}",
+                rec.index, rec.new_output_bits
+            ));
+        }
+
+        // Flip ONLY this listed record back to its pre-upstream bit pattern.
+        prior_out[out_off + 1..out_off + 9].copy_from_slice(&rec.old_output_bits.to_le_bytes());
+    }
+
+    let recomputed_prior_b3 = format!("blake3:{}", hash(&prior_out).to_hex());
+    let recomputed_prior_sha = sha256_hex(&prior_out);
+    if &recomputed_prior_b3 != prior_b3 {
+        return Err(format!(
+            "prior_output_blake3 mismatch after flipping {} delta record(s): got {recomputed_prior_b3}, manifest={prior_b3}",
+            manifest.delta_records.len()
+        ));
+    }
+    if &recomputed_prior_sha != prior_sha {
+        return Err(format!(
+            "prior_output_sha256 mismatch after flipping {} delta record(s): got {recomputed_prior_sha}, manifest={prior_sha}",
+            manifest.delta_records.len()
+        ));
+    }
+    Ok(())
+}
+
+fn toml_has_lift_table(src: &str) -> bool {
+    for raw_line in src.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[lift]]"
+            || line == "[lift]"
+            || line.starts_with("lift =")
+            || line.starts_with("lift=")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn cargo_lock_package_checksum(lock_text: &str, pkg_name: &str, pkg_version: &str) -> Option<String> {
@@ -212,7 +479,8 @@ fn golden_ka_sub_12_ten_thousand_inputs() {
     let dir = root.join("fixtures/golden/det/ka-sub-12");
     let manifest_text =
         fs::read_to_string(dir.join("manifest.toml")).expect("read ka-sub-12/manifest.toml");
-    let kv = parse_flat_toml_strings(&manifest_text);
+    let manifest = parse_ka_manifest(&manifest_text).expect("parse ka-sub-12/manifest.toml");
+    let kv = &manifest.top;
     let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read ka-sub-12/inputs.bin");
 
     // 1. Verify inputs.bin pins (both BLAKE3 and independent pure-Rust SHA-256).
@@ -319,6 +587,79 @@ fn golden_ka_sub_12_ten_thousand_inputs() {
         kv.get("ln_min_subnormal_bits")
             .expect("ln_min_subnormal_bits")
     );
+
+    // 6. Enforce the KA-SUB-12 [delta_from_pre_upstream] + [[delta_record]] proof (REVIEW-falsepass-7 7.1):
+    //    assert inputs.bin parity at every delta index, flip only those listed records back to
+    //    old_output_bits, and verify BOTH prior_output_blake3 AND prior_output_sha256 verbatim.
+    verify_ka_sub_12_delta(&manifest, &inputs_bytes, &out_bytes)
+        .expect("KA-SUB-12 delta proof must verify inputs and both prior digests");
+}
+
+#[test]
+fn neg_ka_sub_12_corrupted_delta_fails() {
+    let dir = repo_root().join("fixtures/golden/det/ka-sub-12");
+    let manifest_text =
+        fs::read_to_string(dir.join("manifest.toml")).expect("read ka-sub-12/manifest.toml");
+    let base_manifest = parse_ka_manifest(&manifest_text).expect("parse manifest.toml");
+    let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read inputs.bin");
+    let count = u32::from_le_bytes(inputs_bytes[12..16].try_into().unwrap()) as usize;
+    let mut out_bytes = Vec::with_capacity(count * 9);
+    for idx in 0..count {
+        let off = 16 + idx * 24;
+        let opcode = inputs_bytes[off];
+        let a_bits = u64::from_le_bytes(inputs_bytes[off + 8..off + 16].try_into().unwrap());
+        let b_bits = u64::from_le_bytes(inputs_bytes[off + 16..off + 24].try_into().unwrap());
+        let out = eval_ka_sub_12_opcode(opcode, f64::from_bits(a_bits), f64::from_bits(b_bits))
+            .expect("KA-SUB-12 eval");
+        out_bytes.push(0u8);
+        out_bytes.extend_from_slice(&out.to_bits().to_le_bytes());
+    }
+    verify_ka_sub_12_delta(&base_manifest, &inputs_bytes, &out_bytes).expect("baseline passes");
+
+    // 1. Corrupted prior_output_blake3 must fail.
+    let mut m_b3 = base_manifest.clone();
+    m_b3.delta.insert(
+        "prior_output_blake3".to_owned(),
+        format!("blake3:{}", "0".repeat(64)),
+    );
+    let e_b3 = verify_ka_sub_12_delta(&m_b3, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted prior_output_blake3 must fail");
+    assert!(e_b3.contains("prior_output_blake3"), "got: {e_b3}");
+
+    // 2. Corrupted prior_output_sha256 must fail even when prior_output_blake3 matches.
+    let mut m_sha = base_manifest.clone();
+    m_sha.delta
+        .insert("prior_output_sha256".to_owned(), "0".repeat(64));
+    let e_sha = verify_ka_sub_12_delta(&m_sha, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted prior_output_sha256 must fail");
+    assert!(e_sha.contains("prior_output_sha256"), "got: {e_sha}");
+
+    // 3. Corrupted delta_count must fail.
+    let mut m_cnt = base_manifest.clone();
+    m_cnt.delta.insert("delta_count".to_owned(), "999".to_owned());
+    let e_cnt = verify_ka_sub_12_delta(&m_cnt, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted delta_count must fail");
+    assert!(e_cnt.contains("delta_count"), "got: {e_cnt}");
+
+    // 4. Corrupted delta_record[0].arg_a_bits must fail input-parity check.
+    let mut m_arg = base_manifest.clone();
+    m_arg.delta_records[0].arg_a_bits ^= 1;
+    let e_arg = verify_ka_sub_12_delta(&m_arg, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted arg_a_bits must fail");
+    assert!(e_arg.contains("arg_a_bits"), "got: {e_arg}");
+
+    // 5. Corrupted delta_record[1].old_output_bits must fail prior digest reconstruction.
+    let mut m_old = base_manifest.clone();
+    m_old.delta_records[1].old_output_bits ^= 1;
+    let e_old = verify_ka_sub_12_delta(&m_old, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted old_output_bits must fail");
+    assert!(e_old.contains("prior_output_blake3"), "got: {e_old}");
+
+    // 6. Corrupted delta_record[0].index must fail.
+    let mut m_idx = base_manifest;
+    m_idx.delta_records[0].index = 9999;
+    verify_ka_sub_12_delta(&m_idx, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted delta_record index must fail");
 }
 
 /// Ignored read-only golden generator for KA-SUB-12 on upstream `fpline-core::det`.
@@ -668,9 +1009,23 @@ fn output_classification_and_ids_smoke() {
 fn neg_no_lift_row_and_no_frankensim_deps() {
     let root = repo_root();
     let lifts = fs::read_to_string(root.join("registries/lifts.toml")).expect("read lifts.toml");
+    // Parse non-comment TOML lines rather than raw substring search, because
+    // `registries/lifts.toml` documents `[[lift]]` inside header `#` comments (int2 failure 1).
     assert!(
-        !lifts.contains("[[lift]]"),
+        !toml_has_lift_table(&lifts),
         "M0 lifts.toml must contain zero [[lift]] rows (D-12 / L-6)"
+    );
+    assert!(
+        !toml_has_lift_table("# [[lift]] comment only\nschema_version = 2\n"),
+        "comment mentioning [[lift]] must not trigger lift-row detection"
+    );
+    assert!(
+        toml_has_lift_table("schema_version = 2\n[[lift]]\nsource = \"a\"\n"),
+        "actual [[lift]] row must be caught"
+    );
+    assert!(
+        toml_has_lift_table("schema_version = 2\n[[lift]] # trailing comment\n"),
+        "[[lift]] with trailing comment must be caught"
     );
     let lock = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
     for forbidden in ["name = \"fs-blake3\"", "name = \"fs-math\"", "name = \"frankensim"] {

@@ -224,13 +224,17 @@ fn corruption_class_delete_guards_every_variant() {
         .next()
         .unwrap()
         .to_vec();
+    let dth_body = frame::decode(&dth, qty::KIND, VersionPolicy::initial(), qty::MAX_BODY_LEN)
+        .expect("decode dth frame")
+        .body
+        .to_vec();
 
-    // BadMagic
+    // 1. BadMagic (`frame.rs` magic guard)
     let mut bad_magic = dth.clone();
     bad_magic[0] = b'X';
     assert_eq!(qty::decode(&bad_magic), Err(CodecError::BadMagic));
 
-    // WrongKind
+    // 2. WrongKind (`frame.rs` kind != expected_kind AND kind == 0 guards)
     let mut wrong_kind = dth.clone();
     wrong_kind[4..6].copy_from_slice(&99u16.to_le_bytes());
     assert_eq!(
@@ -240,8 +244,17 @@ fn corruption_class_delete_guards_every_variant() {
             observed: 99
         })
     );
+    let mut zero_kind = dth.clone();
+    zero_kind[4..6].copy_from_slice(&0u16.to_le_bytes());
+    assert_eq!(
+        frame::decode(&zero_kind, 0, VersionPolicy::initial(), qty::MAX_BODY_LEN),
+        Err(CodecError::WrongKind {
+            expected: 0,
+            observed: 0
+        })
+    );
 
-    // UnsupportedVersion (v0 and future v2)
+    // 3. UnsupportedVersion (v0 and future v2)
     for ver in [0u16, 2] {
         let mut bad_ver = dth.clone();
         bad_ver[6..8].copy_from_slice(&ver.to_le_bytes());
@@ -254,7 +267,7 @@ fn corruption_class_delete_guards_every_variant() {
         );
     }
 
-    // ArchivedDecoderRequired (N-2 on test-only kind u16::MAX)
+    // 4. ArchivedDecoderRequired (N-2 on test-only kind u16::MAX)
     assert_eq!(
         frame::decode(&v1, u16::MAX, VersionPolicy::new(1, 3).unwrap(), 64),
         Err(CodecError::ArchivedDecoderRequired {
@@ -263,26 +276,94 @@ fn corruption_class_delete_guards_every_variant() {
         })
     );
 
-    // Truncated
+    // 5. InvalidVersionPolicy (first == 0 and current < first)
+    assert_eq!(
+        VersionPolicy::new(0, 1),
+        Err(CodecError::InvalidVersionPolicy)
+    );
+    assert_eq!(
+        VersionPolicy::new(2, 1),
+        Err(CodecError::InvalidVersionPolicy)
+    );
+
+    // 6. Truncated sub-guards: header < HEADER_LEN, trailer byte missing, and body-internal Cursor::take
+    assert_eq!(
+        qty::decode(&dth[..frame::HEADER_LEN - 1]),
+        Err(CodecError::Truncated {
+            needed: frame::HEADER_LEN,
+            available: frame::HEADER_LEN - 1
+        })
+    );
     assert!(matches!(
         qty::decode(&dth[..dth.len() - 1]),
         Err(CodecError::Truncated { .. })
     ));
+    let short_body_frame =
+        frame::encode(qty::KIND, qty::VERSION, &[0u8; 8], qty::MAX_BODY_LEN).unwrap();
+    assert_eq!(
+        qty::decode(&short_body_frame),
+        Err(CodecError::Truncated {
+            needed: 16,
+            available: 8
+        })
+    );
 
-    // LengthLimit (refused before allocation)
+    // 7. LengthLimit sub-guards: exact MAX_BODY_LEN + 1 boundary, u32::MAX, body Cursor::text,
+    //    and FMT-TESTLOG-1 MAX_RECORD_BYTES
+    let mut boundary_len = dth.clone();
+    let over_body = (qty::MAX_BODY_LEN + 1) as u32;
+    boundary_len[8..12].copy_from_slice(&over_body.to_le_bytes());
+    assert_eq!(
+        qty::decode(&boundary_len),
+        Err(CodecError::LengthLimit {
+            declared: qty::MAX_BODY_LEN + 1,
+            maximum: qty::MAX_BODY_LEN
+        })
+    );
     let mut huge_len = dth.clone();
     huge_len[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(matches!(
         qty::decode(&huge_len),
         Err(CodecError::LengthLimit { .. })
     ));
+    let mut huge_kind_len_body = dth_body.clone();
+    let over_kind = (qty::MAX_KIND_LEN + 1) as u16;
+    huge_kind_len_body[19..21].copy_from_slice(&over_kind.to_le_bytes());
+    let huge_kind_frame =
+        frame::encode(qty::KIND, qty::VERSION, &huge_kind_len_body, qty::MAX_BODY_LEN).unwrap();
+    assert_eq!(
+        qty::decode(&huge_kind_frame),
+        Err(CodecError::LengthLimit {
+            declared: qty::MAX_KIND_LEN + 1,
+            maximum: qty::MAX_KIND_LEN
+        })
+    );
+    let oversize_log = vec![b'a'; testlog::MAX_RECORD_BYTES + 1];
+    assert_eq!(
+        Record::decode_line(&oversize_log),
+        Err(CodecError::LengthLimit {
+            declared: testlog::MAX_RECORD_BYTES + 1,
+            maximum: testlog::MAX_RECORD_BYTES
+        })
+    );
 
-    // TrailingBytes
+    // 8. TrailingBytes sub-guards: frame-level, body-internal (valid CRC), and JSON trailing tokens
     let mut extra = dth.clone();
     extra.push(0xAA);
     assert_eq!(qty::decode(&extra), Err(CodecError::TrailingBytes));
+    let mut extra_body = dth_body.clone();
+    extra_body.push(0x00);
+    let extra_body_frame =
+        frame::encode(qty::KIND, qty::VERSION, &extra_body, qty::MAX_BODY_LEN).unwrap();
+    assert_eq!(qty::decode(&extra_body_frame), Err(CodecError::TrailingBytes));
+    let line_str = std::str::from_utf8(&first_line).unwrap();
+    let json_trailing = format!("{}{{}}\n", line_str.trim_end_matches('\n'));
+    assert_eq!(
+        Record::decode_line(json_trailing.as_bytes()),
+        Err(CodecError::TrailingBytes)
+    );
 
-    // Checksum
+    // 9. Checksum (flips mantissa LSB so body remains structurally valid if CRC guard is deleted)
     let mut flipped = dth.clone();
     flipped[frame::HEADER_LEN] ^= 0x01;
     assert!(matches!(
@@ -290,40 +371,95 @@ fn corruption_class_delete_guards_every_variant() {
         Err(CodecError::Checksum { .. })
     ));
 
-    // DuplicateKey
+    // 10. InvalidField (typed): empty testlog, frame kind=0, and valid-CRC malformed qty scale / currency tag
+    assert_eq!(
+        testlog::decode(b""),
+        Err(CodecError::InvalidField("empty testlog"))
+    );
+    assert_eq!(
+        frame::encode(0, 1, b"", 64),
+        Err(CodecError::InvalidField("format kind"))
+    );
+    let mut bad_scale_body = dth_body.clone();
+    bad_scale_body[16] = qty::MAX_SCALE + 1;
+    let bad_scale_frame =
+        frame::encode(qty::KIND, qty::VERSION, &bad_scale_body, qty::MAX_BODY_LEN).unwrap();
+    assert_eq!(
+        qty::decode(&bad_scale_frame),
+        Err(CodecError::InvalidField("scale"))
+    );
+    let mut bad_ccy_body = dth_body.clone();
+    *bad_ccy_body.last_mut().unwrap() = 2;
+    let bad_ccy_frame =
+        frame::encode(qty::KIND, qty::VERSION, &bad_ccy_body, qty::MAX_BODY_LEN).unwrap();
+    assert_eq!(
+        qty::decode(&bad_ccy_frame),
+        Err(CodecError::InvalidField("currency tag"))
+    );
+
+    // 11. DuplicateKey
     assert_eq!(
         canonical_set(vec!["dup", "dup"], |s| s.as_bytes().to_vec()),
         Err(CodecError::DuplicateKey)
     );
 
-    // NonCanonical float (NaN and -0.0)
+    // 12. NonCanonical: binary float (NaN and -0.0) AND isolated FMT-TESTLOG-1 canonical byte equality
+    //     (valid JSON with `\u0073` escaped key parses cleanly and reaches testlog.rs re-encode guard!)
     assert_eq!(encode_f64(f64::NAN), Err(CodecError::NonCanonical("float")));
     assert_eq!(encode_f64(-0.0), Err(CodecError::NonCanonical("float")));
     assert_eq!(
         decode_f64((-0.0_f64).to_le_bytes()),
         Err(CodecError::NonCanonical("float"))
     );
+    let escaped_key = line_str.replace("\"schema\"", "\"\\u0073chema\"");
+    assert_eq!(
+        Record::decode_line(escaped_key.as_bytes()),
+        Err(CodecError::NonCanonical(
+            "JSON field order, spelling or whitespace"
+        ))
+    );
+    assert_eq!(
+        Record::decode_line(line_str.trim_end_matches('\n').as_bytes()),
+        Err(CodecError::NonCanonical("missing LF terminator"))
+    );
 
-    // FMT-TESTLOG-1: MissingField (top-level seed_commitment), InvalidUtf8, InvalidJson, NonCanonical
-    let line_str = std::str::from_utf8(&first_line).unwrap();
+    // 13. InvalidUtf8 (both FMT-TESTLOG-1 and valid-CRC FMT-QTY-1 kind text)
+    let mut bad_utf8 = first_line.clone();
+    bad_utf8[0] = 0xFF;
+    assert_eq!(Record::decode_line(&bad_utf8), Err(CodecError::InvalidUtf8));
+    let mut bad_qty_utf8_body = dth_body;
+    bad_qty_utf8_body[21] = 0xFF;
+    let bad_qty_utf8_frame =
+        frame::encode(qty::KIND, qty::VERSION, &bad_qty_utf8_body, qty::MAX_BODY_LEN).unwrap();
+    assert_eq!(
+        qty::decode(&bad_qty_utf8_frame),
+        Err(CodecError::InvalidUtf8)
+    );
+
+    // 14. InvalidJson (malformed syntax and non-compact whitespace caught by parser)
+    assert!(matches!(
+        Record::decode_line(b"{not-json}\n"),
+        Err(CodecError::InvalidJson { .. })
+    ));
+    let ws_json = line_str.replace("\"schema\":", "\"schema\": ");
+    assert_eq!(
+        Record::decode_line(ws_json.as_bytes()),
+        Err(CodecError::InvalidJson { offset: 10 })
+    );
+
+    // 15. DepthLimit (`testlog.rs` parser depth bound)
+    let mut deep_json = Vec::with_capacity(81);
+    deep_json.extend(std::iter::repeat_n(b'[', testlog::MAX_DEPTH + 2));
+    deep_json.extend(std::iter::repeat_n(b']', testlog::MAX_DEPTH + 2));
+    deep_json.push(b'\n');
+    assert_eq!(Record::decode_line(&deep_json), Err(CodecError::DepthLimit));
+
+    // 16. MissingField (deprecated top-level seed_commitment alias rejected as missing `seed`)
     let deprecated_seed = line_str.replace("\"seed\":", "\"seed_commitment\":");
     assert_eq!(
         Record::decode_line(deprecated_seed.as_bytes()),
         Err(CodecError::MissingField("seed"))
     );
-    let mut bad_utf8 = first_line.clone();
-    bad_utf8[0] = 0xFF;
-    assert_eq!(Record::decode_line(&bad_utf8), Err(CodecError::InvalidUtf8));
-    assert!(matches!(
-        Record::decode_line(b"{not-json}\n"),
-        Err(CodecError::InvalidJson { .. })
-    ));
-    let noncanon_ws = line_str.replace("\"schema\":", "\"schema\": ");
-    assert!(matches!(
-        Record::decode_line(noncanon_ws.as_bytes()),
-        Err(CodecError::InvalidJson { .. }) | Err(CodecError::NonCanonical(_))
-    ));
-    assert!(testlog::decode(b"").is_err());
 }
 
 #[test]
@@ -343,8 +479,27 @@ fn fuzz_manifest_root_exclude_and_registry_consistent() {
     assert!(fuzz_cargo.contains("path = \"fuzz_targets/fpln_codec.rs\""));
     assert!(fuzz_cargo.contains("[workspace]"));
 
-    let harness = root.join("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs");
-    assert!(harness.is_file(), "missing fuzz harness {}", harness.display());
+    let fuzz_lock = fs::read_to_string(root.join("crates/fpline-formats/fuzz/Cargo.lock"))
+        .expect("read crates/fpline-formats/fuzz/Cargo.lock");
+    assert!(
+        fuzz_lock.contains("name = \"libfuzzer-sys\"") && fuzz_lock.contains("version = \"0.4.13\""),
+        "fuzz/Cargo.lock must pin libfuzzer-sys 0.4.13"
+    );
+
+    let harness_path = root.join("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs");
+    let harness_src = fs::read_to_string(&harness_path).expect("read fpln_codec.rs");
+    assert!(
+        harness_src.contains("fpln_codec_driver::fuzz_one_input"),
+        "fpln_codec.rs must delegate to shared fpln_codec_driver::fuzz_one_input"
+    );
+    let driver_path = root.join("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec_driver.rs");
+    assert!(driver_path.is_file(), "missing shared fuzz driver {}", driver_path.display());
+
+    let ci_yml = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+    assert!(
+        ci_yml.contains("cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets"),
+        "CI must compile-check excluded crates/fpline-formats/fuzz package"
+    );
 
     let reg = fs::read_to_string(root.join("registries/fuzz_targets.toml"))
         .expect("read registries/fuzz_targets.toml");

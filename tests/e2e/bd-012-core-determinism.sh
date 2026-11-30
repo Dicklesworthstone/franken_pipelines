@@ -80,8 +80,15 @@ with open(cb, "r", encoding="utf-8") as fb:
     rb = json.load(fb)
 
 errs: list[str] = []
+expected_schema = "fpline.bd012_lane_receipt/1"
+valid_profiles = ("debug", "release")
+if ra.get("schema") != expected_schema or rb.get("schema") != expected_schema:
+    errs.append(f"invalid_receipt_schema: {ra.get('schema')!r} vs {rb.get('schema')!r}")
+
 id_a = (ra.get("lane_machine", ""), ra.get("lane_profile", ""))
 id_b = (rb.get("lane_machine", ""), rb.get("lane_profile", ""))
+if id_a[1] not in valid_profiles or id_b[1] not in valid_profiles:
+    errs.append(f"invalid_lane_profile: {id_a[1]!r} vs {id_b[1]!r} (must be debug or release)")
 if not id_a[0] or not id_b[0] or id_a == id_b:
     errs.append(f"same_lane_comparison_forbidden: {id_a!r} vs {id_b!r}")
 
@@ -330,11 +337,44 @@ def run_probe_binary(
     return proc, exec_rec, dt_ms
 
 
+def _toml_val(val) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, str):
+        return json.dumps(val)
+    if isinstance(val, dict):
+        return "{ " + ", ".join(f"{k} = {_toml_val(v)}" for k, v in val.items()) + " }"
+    raise ValueError(f"unsupported [workspace.lints] value: {val!r}")
+
+
+def _fixture_has_inline_lint_deny(path: str) -> bool:
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            code = raw.split("//", 1)[0].strip()
+            if code.startswith("#![deny(") or code.startswith("#![forbid(clippy"):
+                return True
+    return False
+
+
 def prepare_clippy_workspace(ws_dir: str, members: list[tuple[str, str, bool, bool]]) -> None:
-    """Hermetic throwaway Cargo workspace copying root Cargo.lock, clippy.toml, toolchain."""
+    """Hermetic throwaway Cargo workspace inheriting the REAL root [workspace.lints] (7.2)."""
     shutil.copy2(fpath("Cargo.lock"), os.path.join(ws_dir, "Cargo.lock"))
     shutil.copy2(fpath("clippy.toml"), os.path.join(ws_dir, "clippy.toml"))
     shutil.copy2(fpath("rust-toolchain.toml"), os.path.join(ws_dir, "rust-toolchain.toml"))
+
+    with open(fpath("Cargo.toml"), "rb") as rf:
+        root_cargo = tomllib.load(rf)
+    ws_lints = root_cargo.get("workspace", {}).get("lints", {})
+    lint_blocks: list[str] = []
+    for tool_name, table in ws_lints.items():
+        if isinstance(table, dict):
+            lines = [f"[workspace.lints.{tool_name}]"]
+            for lint_name, lint_cfg in table.items():
+                lines.append(f"{lint_name} = {_toml_val(lint_cfg)}")
+            lint_blocks.append("\n".join(lines))
+    lints_section = ("\n\n" + "\n\n".join(lint_blocks) + "\n") if lint_blocks else ""
 
     member_lines = ",\n".join(f'    "{crate_name}"' for crate_name, _, _, _ in members)
     with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as f:
@@ -343,15 +383,21 @@ def prepare_clippy_workspace(ws_dir: str, members: list[tuple[str, str, bool, bo
             'resolver = "3"\n'
             "members = [\n"
             f"{member_lines},\n"
-            "]\n"
+            "]"
+            f"{lints_section}"
         )
 
     core_path_toml = json.dumps(fpath("crates/fpline-core"))
     for crate_name, fix_rel, need_core, need_libm in members:
+        fix_abs = fpath(fix_rel)
+        if _fixture_has_inline_lint_deny(fix_abs):
+            raise AssertionError(
+                f"{fix_rel} must not hardcode inline #![deny(...)]; it must inherit [workspace.lints]"
+            )
         pkg_dir = os.path.join(ws_dir, crate_name)
         src_dir = os.path.join(pkg_dir, "src")
         os.makedirs(src_dir, exist_ok=True)
-        shutil.copy2(fpath(fix_rel), os.path.join(src_dir, "lib.rs"))
+        shutil.copy2(fix_abs, os.path.join(src_dir, "lib.rs"))
         shutil.copy2(fpath("clippy.toml"), os.path.join(pkg_dir, "clippy.toml"))
         deps: list[str] = []
         if need_core:
@@ -367,7 +413,9 @@ def prepare_clippy_workspace(ws_dir: str, members: list[tuple[str, str, bool, bo
                 'edition = "2024"\n'
                 "publish = false\n\n"
                 "[dependencies]\n"
-                f"{deps_block}\n"
+                f"{deps_block}\n\n"
+                "[lints]\n"
+                "workspace = true\n"
             )
 
 
@@ -378,6 +426,8 @@ def run_cargo_clippy_fixture(
 ) -> tuple[subprocess.CompletedProcess[str], dict, float]:
     manifest_path = os.path.join(ws_dir, "Cargo.toml")
     target_dir = os.path.join(ws_dir, "target")
+    # No CLI `-D clippy::disallowed_methods`: enforcement MUST come strictly from the
+    # real root `[workspace.lints]` inherited via `[lints] workspace = true` (7.2).
     argv = [
         "clippy",
         "--offline",
@@ -386,9 +436,6 @@ def run_cargo_clippy_fixture(
         manifest_path,
         "-p",
         crate_name,
-        "--",
-        "-D",
-        "clippy::disallowed_methods",
     ]
     env = dict(os.environ)
     for k in list(env.keys()):
@@ -654,11 +701,20 @@ exp_exp_max = str(ka_manifest.get("exp_max_finite_bits", ""))
 exp_ln_sub = str(ka_manifest.get("ln_min_subnormal_bits", ""))
 exp_det_ver = str(ka_manifest.get("det_crate_version", ""))
 exp_det_cs = str(ka_manifest.get("det_crate_checksum", ""))
+delta_sec = ka_manifest.get("delta_from_pre_upstream", {})
+delta_recs = ka_manifest.get("delta_record", [])
+exp_prior_b3 = str(delta_sec.get("prior_output_blake3", ""))
+exp_prior_sha = str(delta_sec.get("prior_output_sha256", ""))
+exp_delta_cnt = int(delta_sec.get("delta_count", -1))
+exp_unchanged = int(delta_sec.get("unchanged_records", -1))
 
 actual_ka_in_sha = sha256_file(fpath("fixtures/golden/det/ka-sub-12/inputs.bin"))
 lock_libm_cs = cl_pkgs.get(("libm", exp_det_ver), "")
 obs_ka_out_b3 = str(ka_parsed.get("output_blake3", "missing"))
 obs_ka_out_sha = str(ka_parsed.get("output_sha256", "missing"))
+obs_prior_b3 = str(ka_parsed.get("prior_output_blake3", "missing"))
+obs_prior_sha = str(ka_parsed.get("prior_output_sha256", "missing"))
+obs_delta_cnt = ka_parsed.get("delta_verified_count", -1)
 ka_ok = (
     proc_ka.returncode == 0
     and ka_parsed.get("verdict") == "PASS"
@@ -669,6 +725,12 @@ ka_ok = (
     and ka_parsed.get("inputs_sha256") == exp_ka_in_sha
     and obs_ka_out_b3 == exp_ka_out_b3
     and obs_ka_out_sha == exp_ka_out_sha
+    and exp_delta_cnt > 0
+    and exp_delta_cnt == len(delta_recs)
+    and exp_delta_cnt + exp_unchanged == 10000
+    and obs_delta_cnt == exp_delta_cnt
+    and obs_prior_b3 == exp_prior_b3
+    and obs_prior_sha == exp_prior_sha
     and bool(lock_libm_cs)
     and exp_det_cs == lock_libm_cs
     and ka_parsed.get("exp_max_finite_bits") == exp_exp_max
@@ -685,11 +747,14 @@ writer.emit(
         "t": "map",
         "v": {
             "count": {"t": "int", "v": "10000"},
+            "delta_verified_count": {"t": "int", "v": str(exp_delta_cnt)},
             "det_crate_checksum": {"t": "str", "v": exp_det_cs},
             "exp_max_finite_bits": {"t": "str", "v": exp_exp_max},
             "ln_min_subnormal_bits": {"t": "str", "v": exp_ln_sub},
             "output_blake3": {"t": "digest", "v": exp_ka_out_b3} if tl.BLAKE3_RE.match(exp_ka_out_b3) else {"t": "str", "v": exp_ka_out_b3},
             "output_sha256": {"t": "str", "v": exp_ka_out_sha},
+            "prior_output_blake3": {"t": "digest", "v": exp_prior_b3} if tl.BLAKE3_RE.match(exp_prior_b3) else {"t": "str", "v": exp_prior_b3},
+            "prior_output_sha256": {"t": "str", "v": exp_prior_sha},
         },
         "src": f"fixture:{ka_manifest_digest}",
     },
@@ -697,11 +762,14 @@ writer.emit(
         "t": "map",
         "v": {
             "count": {"t": "int", "v": str(ka_parsed.get("count", -1))},
+            "delta_verified_count": {"t": "int", "v": str(obs_delta_cnt)},
             "det_crate_checksum": {"t": "str", "v": lock_libm_cs or "missing"},
             "exp_max_finite_bits": {"t": "str", "v": str(ka_parsed.get("exp_max_finite_bits", "missing"))},
             "ln_min_subnormal_bits": {"t": "str", "v": str(ka_parsed.get("ln_min_subnormal_bits", "missing"))},
             "output_blake3": {"t": "digest", "v": obs_ka_out_b3} if tl.BLAKE3_RE.match(obs_ka_out_b3) else {"t": "str", "v": obs_ka_out_b3},
             "output_sha256": {"t": "str", "v": obs_ka_out_sha},
+            "prior_output_blake3": {"t": "digest", "v": obs_prior_b3} if tl.BLAKE3_RE.match(obs_prior_b3) else {"t": "str", "v": obs_prior_b3},
+            "prior_output_sha256": {"t": "str", "v": obs_prior_sha},
         },
     },
     cmp_op="eq",
@@ -1046,10 +1114,22 @@ ws_clippy = root_cargo_doc.get("workspace", {}).get("lints", {}).get("clippy", {
 if ws_clippy.get("disallowed_methods") != "deny":
     d12_errors.append("root Cargo.toml missing [workspace.lints.clippy] disallowed_methods = deny")
 
-with open(fpath("crates/fpline-core/Cargo.toml"), "rb") as f:
-    core_cargo_doc = tomllib.load(f)
-if core_cargo_doc.get("lints", {}).get("workspace") is not True:
-    d12_errors.append("crates/fpline-core/Cargo.toml missing [lints] workspace = true")
+# Per plan §43.4, `clippy::disallowed_methods` applies to every product K/E/S0 crate (`fpline-*`).
+# `xtask` is std-only workspace verification tooling outside K/E/S0 product scope and is
+# intentionally excluded from `[lints] workspace = true`.
+fpline_members_checked = 0
+for member in root_cargo_doc.get("workspace", {}).get("members", []):
+    crate_dir_name = os.path.basename(member.rstrip("/"))
+    if not crate_dir_name.startswith("fpline-"):
+        continue
+    member_toml_path = fpath(os.path.join(member, "Cargo.toml"))
+    with open(member_toml_path, "rb") as mf:
+        m_doc = tomllib.load(mf)
+    if m_doc.get("lints", {}).get("workspace") is not True:
+        d12_errors.append(f"{member}/Cargo.toml missing [lints] workspace = true")
+    fpline_members_checked += 1
+if fpline_members_checked < 4:
+    d12_errors.append(f"expected >= 4 fpline-* workspace members checked for [lints], got {fpline_members_checked}")
 
 with open(fpath("crates/fpline-core/CONTRACT.md"), "r", encoding="utf-8") as f:
     contract_text = f.read()
@@ -1084,8 +1164,22 @@ writer.emit(
         "lifts": lifts_digest,
         "root_cargo": root_cargo_digest,
     },
-    expected={"t": "int", "v": "0", "src": "spec:D-12-L-6"},
-    observed={"t": "int", "v": str(len(d12_errors))},
+    expected={
+        "t": "map",
+        "v": {
+            "errors": {"t": "int", "v": "0"},
+            "xtask_excluded_policy": {"t": "str", "v": "plan_43_4_tooling_outside_k_e_s0"},
+        },
+        "src": "spec:D-12-L-6",
+    },
+    observed={
+        "t": "map",
+        "v": {
+            "errors": {"t": "int", "v": str(len(d12_errors))},
+            "fpline_lint_members_checked": {"t": "int", "v": str(fpline_members_checked)},
+            "xtask_excluded_policy": {"t": "str", "v": "plan_43_4_tooling_outside_k_e_s0"},
+        },
+    },
     cmp_op="eq",
     verdict="PASS" if d12_ok else "FAIL",
     decision="accepted" if d12_ok else "refused",
@@ -1130,6 +1224,12 @@ if COMPARE_A and COMPARE_B:
         rb = json.load(fb)
     id_a = (ra.get("lane_machine", ""), ra.get("lane_profile", ""))
     id_b = (rb.get("lane_machine", ""), rb.get("lane_profile", ""))
+    expected_schema = "fpline.bd012_lane_receipt/1"
+    valid_profiles = ("debug", "release")
+    if ra.get("schema") != expected_schema or rb.get("schema") != expected_schema:
+        lane_errs.append(f"invalid_receipt_schema: {ra.get('schema')!r} vs {rb.get('schema')!r}")
+    if id_a[1] not in valid_profiles or id_b[1] not in valid_profiles:
+        lane_errs.append(f"invalid_lane_profile: {id_a[1]!r} vs {id_b[1]!r} (must be debug or release)")
     if not id_a[0] or not id_b[0] or id_a == id_b:
         lane_errs.append(f"same_lane_comparison_forbidden: {id_a!r} vs {id_b!r}")
     if not ra.get("toolchain") or ra.get("toolchain") != rb.get("toolchain"):

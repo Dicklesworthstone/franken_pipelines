@@ -244,6 +244,120 @@ pub(crate) fn validate_lanes_toml(raw: &str, label: &str) -> Result<LanesConfig,
     if errs.is_empty() { Ok(LanesConfig { required_checks, lanes }) } else { Err(errs) }
 }
 
+fn trim_yaml_scalar(s: &str) -> &str {
+    let t = s.trim();
+    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    }
+}
+
+/// Extracts the `aggregate:` job byte span under `jobs:` and parses its `needs:`
+/// dependency list whether written as a YAML flow sequence (`needs: [lane, plan_lint]`),
+/// a scalar (`needs: lane`), or a YAML block sequence (`needs:\n  - lane\n  - plan_lint`).
+pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Vec<String>)> {
+    let mut lines: Vec<(usize, usize, &str)> = Vec::new();
+    let mut off = 0usize;
+    for raw_line in clean.split_inclusive('\n') {
+        let content = raw_line.trim_end_matches(['\r', '\n']);
+        let indent = content.bytes().take_while(|b| *b == b' ').count();
+        lines.push((off, indent, content));
+        off += raw_line.len();
+    }
+
+    let mut in_jobs = false;
+    let mut jobs_indent = 0usize;
+    let mut agg_line_idx: Option<usize> = None;
+    let mut agg_indent = 0usize;
+    let mut agg_end = clean.len();
+
+    for (idx, &(byte_off, indent, content)) in lines.iter().enumerate() {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !in_jobs {
+            if trimmed == "jobs:" {
+                in_jobs = true;
+                jobs_indent = indent;
+            }
+            continue;
+        }
+        if let Some(a_idx) = agg_line_idx {
+            let _ = a_idx;
+            if indent <= agg_indent {
+                agg_end = byte_off;
+                break;
+            }
+        } else {
+            if indent <= jobs_indent {
+                break;
+            }
+            if trimmed == "aggregate:" {
+                agg_line_idx = Some(idx);
+                agg_indent = indent;
+            }
+        }
+    }
+
+    let start_idx = agg_line_idx?;
+    let agg_start = lines[start_idx].0;
+    let mut needs = Vec::new();
+    let mut idx = start_idx + 1;
+    while idx < lines.len() && lines[idx].0 < agg_end {
+        let (_, indent, content) = lines[idx];
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            idx += 1;
+            continue;
+        }
+        if indent > agg_indent && let Some(rest_raw) = trimmed.strip_prefix("needs:") {
+            let rest = rest_raw.trim();
+            if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                for item in inner.split(',') {
+                    let v = trim_yaml_scalar(item);
+                    if !v.is_empty() {
+                        needs.push(v.to_owned());
+                    }
+                }
+            } else if !rest.is_empty() {
+                let v = trim_yaml_scalar(rest);
+                if !v.is_empty() {
+                    needs.push(v.to_owned());
+                }
+            } else {
+                let needs_indent = indent;
+                let mut j = idx + 1;
+                while j < lines.len() && lines[j].0 < agg_end {
+                    let (_, item_indent, item_content) = lines[j];
+                    let item_trim = item_content.trim();
+                    if item_trim.is_empty() {
+                        j += 1;
+                        continue;
+                    }
+                    if item_indent < needs_indent {
+                        break;
+                    }
+                    if let Some(val_raw) = item_trim.strip_prefix("- ") {
+                        let v = trim_yaml_scalar(val_raw);
+                        if !v.is_empty() {
+                            needs.push(v.to_owned());
+                        }
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+        idx += 1;
+    }
+
+    Some((agg_start, agg_end, needs))
+}
+
 pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<String> {
     let clean = strip_yaml_comments(raw);
     let mut errs = Vec::new();
@@ -259,7 +373,7 @@ pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str
         ("ci_wf_ka_sub_12_flag", "--ka-sub-12-digest"),
         ("ci_wf_fpline_core_test", "-p fpline-core"),
         ("ci_wf_clippy", "cargo clippy --locked --workspace --all-targets -- -D warnings"),
-        ("ci_wf_aggregate_job", "needs: [lane]"),
+        ("ci_wf_fuzz_check", "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets"),
         ("ci_wf_aggregate_cmd", "--aggregate-receipts"),
     ] {
         if !clean.contains(tok) {
@@ -269,10 +383,28 @@ pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str
     if clean.matches("COVERED_BUILD").count() < 2 {
         errs.push(format!("ci_wf_covered_dead_env ({label}): COVERED_BUILD must be wired into runner/receipt gates, not left dead"));
     }
-    if let Some(agg_pos) = clean.find("needs: [lane]") {
-        let agg_sec = &clean[agg_pos..];
-        if !agg_sec.contains("needs.lane.result") || (!agg_sec.contains("'success'") && !agg_sec.contains("\"success\"")) {
-            errs.push(format!("ci_wf_aggregate_needs_result ({label}): aggregate job must require needs.lane.result == 'success'"));
+    match parse_aggregate_job_needs(&clean) {
+        None => {
+            errs.push(format!("ci_wf_aggregate_job ({label}): missing `aggregate` job under `jobs:`"));
+        }
+        Some((agg_start, agg_end, needs)) => {
+            let has_lane = needs.iter().any(|n| n == "lane");
+            let has_plan_lint = needs.iter().any(|n| n == "plan_lint");
+            if !has_lane || !has_plan_lint {
+                errs.push(format!(
+                    "ci_wf_aggregate_job ({label}): aggregate job `needs` must include both `lane` and `plan_lint`, got {needs:?}"
+                ));
+            }
+            let agg_sec = &clean[agg_start..agg_end];
+            let has_success = agg_sec.contains("'success'") || agg_sec.contains("\"success\"");
+            if !agg_sec.contains("needs.lane.result")
+                || !agg_sec.contains("needs.plan_lint.result")
+                || !has_success
+            {
+                errs.push(format!(
+                    "ci_wf_aggregate_needs_result ({label}): aggregate job must require both needs.lane.result and needs.plan_lint.result == 'success'"
+                ));
+            }
         }
     }
     // Verify cargo-deny download -> SHA-256 verification -> --locked check (including advisories) in strict order.
@@ -1482,5 +1614,60 @@ mod tests {
         assert!(adr_errs.is_empty(), "live ADR/golden errs: {adr_errs:?}");
         let (pinned, cases) = verify_fixtures_dir(&root.join("data/fixtures/bd-008"), &cfg).expect("fixture suite clean");
         assert_eq!((pinned, cases), (21, 21));
+    }
+
+    #[test]
+    fn aggregate_needs_parser_accepts_flow_and_block_and_requires_lane_and_plan_lint() {
+        let cfg = load_live_lanes();
+        let live = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("live ci.yml");
+
+        // Reordered flow sequence `needs: [plan_lint, lane]` passes.
+        let reordered = live.replacen("needs: [lane, plan_lint]", "needs: [plan_lint, lane]", 1);
+        assert_ne!(reordered, live);
+        assert!(
+            validate_workflow_yaml(&reordered, &cfg, "reordered.yml").is_empty(),
+            "reordered flow needs must pass"
+        );
+
+        // YAML block sequence passes.
+        let block = live.replacen(
+            "needs: [lane, plan_lint]",
+            "needs:\n      - plan_lint\n      - lane",
+            1,
+        );
+        assert_ne!(block, live);
+        assert!(
+            validate_workflow_yaml(&block, &cfg, "block.yml").is_empty(),
+            "YAML block sequence needs must pass"
+        );
+
+        // Missing `plan_lint` fails with ONLY `ci_wf_aggregate_job`.
+        let only_lane = live.replacen("needs: [lane, plan_lint]", "needs: [lane]", 1);
+        let e1 = validate_workflow_yaml(&only_lane, &cfg, "only_lane.yml");
+        assert_eq!(e1.len(), 1, "expected only ci_wf_aggregate_job, got: {e1:?}");
+        assert!(e1[0].contains("ci_wf_aggregate_job"));
+
+        // Missing `lane` fails with ONLY `ci_wf_aggregate_job`.
+        let only_pl = live.replacen("needs: [lane, plan_lint]", "needs: plan_lint", 1);
+        let e2 = validate_workflow_yaml(&only_pl, &cfg, "only_plan_lint.yml");
+        assert_eq!(e2.len(), 1, "expected only ci_wf_aggregate_job, got: {e2:?}");
+        assert!(e2[0].contains("ci_wf_aggregate_job"));
+
+        // Dropping `needs.plan_lint.result` fails with ONLY `ci_wf_aggregate_needs_result`.
+        let no_pl_res = live.replace("needs.plan_lint.result", "needs.other.result");
+        assert_ne!(no_pl_res, live);
+        let e3 = validate_workflow_yaml(&no_pl_res, &cfg, "no_pl_result.yml");
+        assert_eq!(e3.len(), 1, "expected only ci_wf_aggregate_needs_result, got: {e3:?}");
+        assert!(e3[0].contains("ci_wf_aggregate_needs_result"));
+
+        // Dropping the excluded fuzz package compile-check fails with ONLY `ci_wf_fuzz_check`.
+        let no_fuzz = live.replace(
+            "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets",
+            "true",
+        );
+        assert_ne!(no_fuzz, live);
+        let e4 = validate_workflow_yaml(&no_fuzz, &cfg, "no_fuzz.yml");
+        assert_eq!(e4.len(), 1, "expected only ci_wf_fuzz_check, got: {e4:?}");
+        assert!(e4[0].contains("ci_wf_fuzz_check"));
     }
 }

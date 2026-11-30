@@ -231,11 +231,46 @@ fn bd012_probe_blake3_vectors() {
     );
 }
 
+fn strip_toml_comment(raw: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '#' {
+            return &raw[..idx];
+        }
+    }
+    raw
+}
+
+fn opcode_name(opcode: u8) -> &'static str {
+    match opcode {
+        0 => "exp",
+        1 => "ln",
+        2 => "pow",
+        3 => "sin",
+        4 => "cos",
+        5 => "atan2",
+        6 => "cbrt",
+        _ => panic!("invalid KA-SUB-12 opcode {opcode}"),
+    }
+}
+
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-012-core-determinism.sh and .github/workflows/ci.yml:193"]
 fn bd012_probe_ka_sub_12() {
     let dir = repo_root().join("fixtures/golden/det/ka-sub-12");
     let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read inputs.bin");
+    let manifest_text = fs::read_to_string(dir.join("manifest.toml")).expect("read manifest.toml");
     assert_eq!(&inputs_bytes[0..8], b"FPLNKA12");
     let count = u32::from_le_bytes(inputs_bytes[12..16].try_into().unwrap()) as usize;
     assert_eq!(count, 10_000);
@@ -256,6 +291,61 @@ fn bd012_probe_ka_sub_12() {
         out_bytes.extend_from_slice(&out.to_bits().to_le_bytes());
     }
 
+    // Parse [[delta_record]] array cleanly (never via flat map overwrite) and reconstruct
+    // pre-upstream 90000-byte output by flipping ONLY the listed records back to old_output_bits.
+    let mut delta_recs: Vec<std::collections::BTreeMap<String, String>> = Vec::new();
+    let mut in_delta_rec = false;
+    for raw_line in manifest_text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "[[delta_record]]" {
+            in_delta_rec = true;
+            delta_recs.push(std::collections::BTreeMap::new());
+            continue;
+        }
+        if line.starts_with('[') {
+            in_delta_rec = false;
+            continue;
+        }
+        if in_delta_rec
+            && let Some((k, v)) = line.split_once('=')
+        {
+            let val = v.trim();
+            let unq = if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+                val[1..val.len() - 1].to_owned()
+            } else {
+                val.to_owned()
+            };
+            delta_recs.last_mut().unwrap().insert(k.trim().to_owned(), unq);
+        }
+    }
+    let parse_hex = |s: &str| {
+        u64::from_str_radix(s.strip_prefix("0x").expect("0x hex"), 16).expect("valid hex u64")
+    };
+    let mut prior_out = out_bytes.clone();
+    let mut seen_delta = std::collections::BTreeSet::new();
+    for rec in &delta_recs {
+        let idx: usize = rec["index"].parse().expect("delta index");
+        assert!(seen_delta.insert(idx), "duplicate delta index {idx}");
+        let off = 16 + idx * 24;
+        assert_eq!(opcode_name(inputs_bytes[off]), rec["opcode"]);
+        let a_bits = u64::from_le_bytes(inputs_bytes[off + 8..off + 16].try_into().unwrap());
+        let b_bits = u64::from_le_bytes(inputs_bytes[off + 16..off + 24].try_into().unwrap());
+        assert_eq!(a_bits, parse_hex(&rec["arg_a_bits"]));
+        assert_eq!(b_bits, parse_hex(&rec["arg_b_bits"]));
+        let out_off = idx * 9;
+        let cur_bits = u64::from_le_bytes(out_bytes[out_off + 1..out_off + 9].try_into().unwrap());
+        assert_eq!(cur_bits, parse_hex(&rec["new_output_bits"]));
+        let old_bits = parse_hex(&rec["old_output_bits"]);
+        assert_ne!(old_bits, cur_bits);
+        prior_out[out_off + 1..out_off + 9].copy_from_slice(&old_bits.to_le_bytes());
+    }
+    let prior_b3 = format!("blake3:{}", hash(&prior_out).to_hex());
+    let prior_sha = sha256_hex(&prior_out);
+    let delta_cnt = delta_recs.len();
+
     let out_b3 = format!("blake3:{}", hash(&out_bytes).to_hex());
     let out_sha = sha256_hex(&out_bytes);
     let exp_max_bits = exp(f64::from_bits(0x4086_2e42_fefa_39ef))
@@ -263,7 +353,7 @@ fn bd012_probe_ka_sub_12() {
         .to_bits();
     let ln_sub_bits = ln(MIN_POSITIVE_SUBNORMAL_F64).unwrap().to_bits();
     println!(
-        "BD012_JSON:{{\"verdict\":\"PASS\",\"count\":{count},\"inputs_blake3\":\"{in_b3}\",\"inputs_sha256\":\"{in_sha}\",\"output_blake3\":\"{out_b3}\",\"output_sha256\":\"{out_sha}\",\"exp_max_finite_bits\":\"0x{exp_max_bits:016x}\",\"ln_min_subnormal_bits\":\"0x{ln_sub_bits:016x}\"}}"
+        "BD012_JSON:{{\"verdict\":\"PASS\",\"count\":{count},\"inputs_blake3\":\"{in_b3}\",\"inputs_sha256\":\"{in_sha}\",\"output_blake3\":\"{out_b3}\",\"output_sha256\":\"{out_sha}\",\"prior_output_blake3\":\"{prior_b3}\",\"prior_output_sha256\":\"{prior_sha}\",\"delta_verified_count\":{delta_cnt},\"exp_max_finite_bits\":\"0x{exp_max_bits:016x}\",\"ln_min_subnormal_bits\":\"0x{ln_sub_bits:016x}\"}}"
     );
 }
 
@@ -595,13 +685,16 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
     let dir = std::env::temp_dir().join(format!("fpline-bd012-cmp-{pid}"));
     fs::create_dir_all(&dir).expect("create temp dir");
 
-    let mk_receipt = |lane: &str, profile: &str, tc: &str, ka_b3: &str| {
+    let mk_receipt_schema = |schema: &str, lane: &str, profile: &str, tc: &str, ka_b3: &str| {
         format!(
-            "{{\"blake3_vectors_all_outputs_blake3\":\"blake3:{}\",\"exp_max_finite_bits\":\"0x7fefffffffffff2a\",\"ka_sub_12_inputs_blake3\":\"blake3:{}\",\"ka_sub_12_output_blake3\":\"{ka_b3}\",\"ka_sub_12_output_sha256\":\"{}\",\"lane_machine\":\"{lane}\",\"lane_profile\":\"{profile}\",\"ln_min_subnormal_bits\":\"0xc0874385446d71c3\",\"schema\":\"fpline.bd012_lane_receipt/1\",\"toolchain\":\"{tc}\"}}\n",
+            "{{\"blake3_vectors_all_outputs_blake3\":\"blake3:{}\",\"exp_max_finite_bits\":\"0x7fefffffffffff2a\",\"ka_sub_12_inputs_blake3\":\"blake3:{}\",\"ka_sub_12_output_blake3\":\"{ka_b3}\",\"ka_sub_12_output_sha256\":\"{}\",\"lane_machine\":\"{lane}\",\"lane_profile\":\"{profile}\",\"ln_min_subnormal_bits\":\"0xc0874385446d71c3\",\"schema\":\"{schema}\",\"toolchain\":\"{tc}\"}}\n",
             "1".repeat(64),
             "2".repeat(64),
             "3".repeat(64),
         )
+    };
+    let mk_receipt = |lane: &str, profile: &str, tc: &str, ka_b3: &str| {
+        mk_receipt_schema("fpline.bd012_lane_receipt/1", lane, profile, tc, ka_b3)
     };
 
     let pin_ka = format!("blake3:{}", "a".repeat(64));
@@ -609,12 +702,20 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
 
     let linux_a = dir.join("linux_a.json");
     let linux_b = dir.join("linux_b.json");
+    let linux_rel = dir.join("linux_rel.json");
+    let linux_empty_prof = dir.join("linux_empty_prof.json");
+    let darwin_bad_prof = dir.join("darwin_bad_prof.json");
+    let darwin_bad_schema = dir.join("darwin_bad_schema.json");
     let darwin_ok = dir.join("darwin_ok.json");
     let darwin_bad_tc = dir.join("darwin_bad_tc.json");
     let darwin_drift = dir.join("darwin_drift.json");
 
     fs::write(&linux_a, mk_receipt("x86_64-linux", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
     fs::write(&linux_b, mk_receipt("x86_64-linux", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
+    fs::write(&linux_rel, mk_receipt("x86_64-linux", "release", "nightly-2026-08-31", &pin_ka)).unwrap();
+    fs::write(&linux_empty_prof, mk_receipt("x86_64-linux", "", "nightly-2026-08-31", &pin_ka)).unwrap();
+    fs::write(&darwin_bad_prof, mk_receipt("aarch64-darwin", "custom", "nightly-2026-08-31", &pin_ka)).unwrap();
+    fs::write(&darwin_bad_schema, mk_receipt_schema("fpline.wrong/99", "aarch64-darwin", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
     fs::write(&darwin_ok, mk_receipt("aarch64-darwin", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
     fs::write(&darwin_bad_tc, mk_receipt("aarch64-darwin", "debug", "nightly-2026-09-15", &pin_ka)).unwrap();
     fs::write(&darwin_drift, mk_receipt("aarch64-darwin", "debug", "nightly-2026-08-31", &drifted_ka)).unwrap();
@@ -647,6 +748,42 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
         "expected same_lane_comparison_forbidden, got: {same_msg}"
     );
 
+    // 1b. Negative (REVIEW-falsepass-7 7.5): empty or invalid lane_profile MUST be rejected.
+    for (label, path) in [("empty", &linux_empty_prof), ("custom", &darwin_bad_prof)] {
+        let r_prof = run_cmp(&linux_a, path);
+        assert!(
+            !r_prof.status.success(),
+            "{label} lane_profile must fail; stdout={}",
+            String::from_utf8_lossy(&r_prof.stdout)
+        );
+        let prof_msg = format!(
+            "{}{}",
+            String::from_utf8_lossy(&r_prof.stdout),
+            String::from_utf8_lossy(&r_prof.stderr)
+        );
+        assert!(
+            prof_msg.contains("invalid_lane_profile"),
+            "{label}: expected invalid_lane_profile, got: {prof_msg}"
+        );
+    }
+
+    // 1c. Negative (REVIEW-falsepass-7 7.5): invalid receipt schema MUST be rejected.
+    let r_schema = run_cmp(&linux_a, &darwin_bad_schema);
+    assert!(
+        !r_schema.status.success(),
+        "bad schema must fail; stdout={}",
+        String::from_utf8_lossy(&r_schema.stdout)
+    );
+    let schema_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&r_schema.stdout),
+        String::from_utf8_lossy(&r_schema.stderr)
+    );
+    assert!(
+        schema_msg.contains("invalid_receipt_schema"),
+        "expected invalid_receipt_schema, got: {schema_msg}"
+    );
+
     // 2. Negative: mismatched toolchain MUST be rejected.
     let r_tc = run_cmp(&linux_a, &darwin_bad_tc);
     assert!(
@@ -677,13 +814,15 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
         "expected ka_sub_12_output_blake3 drift diagnostic, got: {drift_msg}"
     );
 
-    // 4. Positive comparator check: distinct lane identity + equal toolchain + equal digests.
-    let r_ok = run_cmp(&linux_a, &darwin_ok);
-    assert!(
-        r_ok.status.success(),
-        "distinct-lane equal-toolchain equal-digest comparator check must pass; stderr={}",
-        String::from_utf8_lossy(&r_ok.stderr)
-    );
+    // 4. Positive comparator checks: distinct arch OR distinct valid profile (debug vs release).
+    for (label, path) in [("cross-arch", &darwin_ok), ("debug-vs-release", &linux_rel)] {
+        let r_ok = run_cmp(&linux_a, path);
+        assert!(
+            r_ok.status.success(),
+            "{label} comparator check must pass; stderr={}",
+            String::from_utf8_lossy(&r_ok.stderr)
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

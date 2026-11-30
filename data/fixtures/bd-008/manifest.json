@@ -61,31 +61,31 @@
     },
     {
       "path": "ci_cargo_deny_env_only.yml",
-      "blake3": "blake3:8ff41944f93fd4afd2022cedabb9fcf902d5e033449872116d36682076502e0b",
+      "blake3": "blake3:f338d594cfd47e5e0e40444b01d2bcd6849999dfe231cfad80041f6747c0681f",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_fixture_in_live_ci.yml",
-      "blake3": "blake3:70e0f33de204d839db7780cdc2248bedbfe3aa775e4f55d101620df769aa2ce1",
+      "blake3": "blake3:91a8e3586545f4f37f04a5be4901a49e291166ab25efc42477d520acbc8ab07d",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_missing_cargo_deny_guard.yml",
-      "blake3": "blake3:560c916d6da2f7c3222741ff44bddbb3edb0588f9de5eeaef85456634de9acac",
+      "blake3": "blake3:f565014d387ad75a0fefff50405e24ca5536cca12ff99f2eb016d928340cfc78",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_missing_needs_lane_result.yml",
-      "blake3": "blake3:dc8767f7dc8b7c100505ad4e45570b65fd6101694a43afb97405758abe738de1",
+      "blake3": "blake3:5be637f65a76cd9eefaa46587023388a8349b242f2bba114ada76b2b8235ae07",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_roster_after_test.yml",
-      "blake3": "blake3:e1c2709f3231be0a6bf3ce0203813688f5a7f390bf0cdafa1e821572f41db8e2",
+      "blake3": "blake3:3ce837934e2475a9cc88aae0b4149df389103e8ef031aaa1ddce1d7feac2ee05",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
