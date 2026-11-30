@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -33,11 +35,10 @@ fn e2e_bd_232_bootstrap_capture_loopback() {
         status.success(),
         "tests/e2e/bootstrap_capture exited with {status}"
     );
-    let log_meta = std::fs::metadata(&log_out)
-        .expect("BD-232 e2e script must write FMT-TESTLOG-1 NDJSON log");
+    let (pass_count, line_count) = common::assert_testlog_pass(&log_out);
     assert!(
-        log_meta.len() > 0,
-        "BD-232 e2e FMT-TESTLOG-1 NDJSON log must be non-empty"
+        pass_count >= 18 && line_count >= 20,
+        "BD-232 e2e must record all expected passing steps (got pass={pass_count}, lines={line_count})"
     );
     let _ = std::fs::remove_file(&log_out);
 }

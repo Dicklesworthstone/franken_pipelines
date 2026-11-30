@@ -12,7 +12,7 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest, sha256};
 use crate::json as json_lite;
@@ -26,9 +26,24 @@ fn build_curl_command(canonical_path: &str) -> Result<Command, String> {
         "/opt/homebrew/bin/curl" => Ok(Command::new("/opt/homebrew/bin/curl")),
         "/usr/local/bin/curl" => Ok(Command::new("/usr/local/bin/curl")),
         other => Err(format!(
-            "client_pin_mismatch: `{other}` is outside the fixed canonical curl allow-list"
+            "client_path_not_allowlisted: `{other}` is outside the fixed canonical curl allow-list"
         )),
     }
+}
+
+#[cfg(unix)]
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+fn opt_i32_json(v: Option<i32>) -> String {
+    v.map_or_else(|| "null".to_owned(), |n| n.to_string())
 }
 
 pub(crate) const CAPTURELOG_SCHEMA: &str = "fpline.capturelog/1";
@@ -693,14 +708,14 @@ pub(crate) fn verify_client_executable(client: &ClientPin) -> Result<String, Str
     let actual_sha256 = sha256::prefixed_digest(&bin_bytes);
     if actual_sha256 != client.executable_sha256 {
         return Err(format!(
-            "client_pin_mismatch: executable sha256 mismatch for `{}` (pinned={}, observed={actual_sha256})",
+            "client_pin_mismatch (executable_sha256): executable sha256 mismatch for `{}` (pinned={}, observed={actual_sha256})",
             client.canonical_path, client.executable_sha256
         ));
     }
     let actual_blake3 = blake3::prefixed_digest(&bin_bytes);
     if actual_blake3 != client.executable_blake3 {
         return Err(format!(
-            "client_pin_mismatch: executable blake3 mismatch for `{}` (pinned={}, observed={actual_blake3})",
+            "client_pin_mismatch (executable_blake3): executable blake3 mismatch for `{}` (pinned={}, observed={actual_blake3})",
             client.canonical_path, client.executable_blake3
         ));
     }
@@ -708,10 +723,10 @@ pub(crate) fn verify_client_executable(client: &ClientPin) -> Result<String, Str
     let out = build_curl_command(&client.canonical_path)?
         .arg("--version")
         .output()
-        .map_err(|e| format!("client_pin_mismatch: failed to query `--version`: {e}"))?;
+        .map_err(|e| format!("client_version_mismatch: failed to query `--version`: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "client_pin_mismatch: `{}` --version exited {:?}",
+            "client_version_mismatch: `{}` --version exited {:?}",
             client.canonical_path,
             out.status.code()
         ));
@@ -724,7 +739,7 @@ pub(crate) fn verify_client_executable(client: &ClientPin) -> Result<String, Str
         .to_owned();
     if !version_line.starts_with(&client.expected_version) {
         return Err(format!(
-            "client_pin_mismatch: version banner mismatch (expected prefix `{}`, observed `{version_line}`)",
+            "client_version_mismatch: version banner mismatch (expected prefix `{}`, observed `{version_line}`)",
             client.expected_version
         ));
     }
@@ -1057,6 +1072,74 @@ pub(crate) fn parse_retry_after_header(value: &str) -> Option<u64> {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClientExecObservation {
+    pub(crate) bin: String,
+    pub(crate) bin_digest: String,
+    pub(crate) argv: Vec<String>,
+    pub(crate) exit: Option<i32>,
+    pub(crate) signal: Option<i32>,
+    pub(crate) elapsed_ms: u64,
+}
+
+impl ClientExecObservation {
+    fn to_canonical_json(&self) -> String {
+        format!(
+            "{{\"bin\":{},\"bin_digest\":{},\"argv\":{},\"exit\":{},\"signal\":{},\"elapsed_ms\":{}}}",
+            json_lite::escape_str(&self.bin),
+            json_lite::escape_str(&self.bin_digest),
+            json_lite::str_array(&self.argv),
+            opt_i32_json(self.exit),
+            opt_i32_json(self.signal),
+            self.elapsed_ms,
+        )
+    }
+
+    fn from_json(val: &json_lite::Json) -> Result<Option<Self>, String> {
+        if matches!(val, json_lite::Json::Null) {
+            return Ok(None);
+        }
+        let obj = val
+            .as_object()
+            .ok_or_else(|| "`client_exec` must be null or JSON object".to_owned())?;
+        let get_str = |k: &str| -> Result<String, String> {
+            obj.get(k)
+                .and_then(json_lite::Json::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("missing string `client_exec.{k}`"))
+        };
+        let argv_arr = obj
+            .get("argv")
+            .and_then(json_lite::Json::as_array)
+            .ok_or_else(|| "missing array `client_exec.argv`".to_owned())?;
+        let mut argv = Vec::with_capacity(argv_arr.len());
+        for item in argv_arr {
+            let s = item
+                .as_str()
+                .ok_or_else(|| "`client_exec.argv` must contain strings".to_owned())?;
+            argv.push(s.to_owned());
+        }
+        let get_opt_i32 = |k: &str| -> Option<i32> {
+            obj.get(k)
+                .and_then(json_lite::Json::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+        };
+        let elapsed_ms = obj
+            .get("elapsed_ms")
+            .and_then(json_lite::Json::as_i64)
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| "missing u64 `client_exec.elapsed_ms`".to_owned())?;
+        Ok(Some(Self {
+            bin: get_str("bin")?,
+            bin_digest: get_str("bin_digest")?,
+            argv,
+            exit: get_opt_i32("exit"),
+            signal: get_opt_i32("signal"),
+            elapsed_ms,
+        }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CaptureLogEntry {
     pub(crate) event: String,
     pub(crate) seq: u64,
@@ -1074,6 +1157,7 @@ pub(crate) struct CaptureLogEntry {
     pub(crate) client_profile_id: String,
     pub(crate) client_profile_sha256: String,
     pub(crate) client_user_agent: String,
+    pub(crate) client_exec: Option<ClientExecObservation>,
     pub(crate) method: String,
     pub(crate) url: String,
     pub(crate) started_at: String,
@@ -1112,8 +1196,12 @@ impl CaptureLogEntry {
             json_lite::escape_str(&self.client_profile_sha256),
             json_lite::escape_str(&self.client_user_agent),
         );
+        let client_exec_json = self
+            .client_exec
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), ClientExecObservation::to_canonical_json);
         format!(
-            "{{\"schema\":{},\"event\":{},\"seq\":{},\"prev\":{},\"feed\":{},\"host\":{},\"request_id\":{},\"manifest_sha256\":{},\"terms_sha256\":{},\"client\":{},\"method\":{},\"url\":{},\"started_at\":{},\"ended_at\":{},\"status\":{},\"location\":{},\"etag\":{},\"last_modified\":{},\"content_type\":{},\"content_length\":{},\"retry_after\":{},\"bytes\":{},\"sha256\":{},\"outcome\":{},\"refusal_code\":{},\"budget_before\":{},\"budget_after\":{},\"cooldown_until\":{},\"retry_after_until\":{},\"consecutive_failures\":{},\"jitter_seed\":{},\"slot\":{},\"last_object_sha256\":{}}}",
+            "{{\"schema\":{},\"event\":{},\"seq\":{},\"prev\":{},\"feed\":{},\"host\":{},\"request_id\":{},\"manifest_sha256\":{},\"terms_sha256\":{},\"client\":{},\"client_exec\":{},\"method\":{},\"url\":{},\"started_at\":{},\"ended_at\":{},\"status\":{},\"location\":{},\"etag\":{},\"last_modified\":{},\"content_type\":{},\"content_length\":{},\"retry_after\":{},\"bytes\":{},\"sha256\":{},\"outcome\":{},\"refusal_code\":{},\"budget_before\":{},\"budget_after\":{},\"cooldown_until\":{},\"retry_after_until\":{},\"consecutive_failures\":{},\"jitter_seed\":{},\"slot\":{},\"last_object_sha256\":{}}}",
             json_lite::escape_str(CAPTURELOG_SCHEMA),
             json_lite::escape_str(&self.event),
             self.seq,
@@ -1124,6 +1212,7 @@ impl CaptureLogEntry {
             json_lite::escape_str(&self.manifest_sha256),
             json_lite::opt_str(self.terms_sha256.as_deref()),
             client_json,
+            client_exec_json,
             json_lite::escape_str(&self.method),
             json_lite::escape_str(&self.url),
             json_lite::escape_str(&self.started_at),
@@ -1200,6 +1289,10 @@ impl CaptureLogEntry {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("missing `client.{k}`"))
         };
+        let client_exec = match obj.get("client_exec") {
+            Some(v) => ClientExecObservation::from_json(v)?,
+            None => None,
+        };
         let jitter_seed_str = get_str("jitter_seed")?;
         let jitter_seed = jitter_seed_str
             .parse::<u64>()
@@ -1222,6 +1315,7 @@ impl CaptureLogEntry {
             client_profile_id: get_cstr("profile_id")?,
             client_profile_sha256: get_cstr("profile_sha256")?,
             client_user_agent: get_cstr("user_agent")?,
+            client_exec,
             method: get_str("method")?,
             url: get_str("url")?,
             started_at: get_str("started_at")?,
@@ -1468,17 +1562,18 @@ fn derive_feed_state(entries: &[CaptureLogEntry], last_hash: Option<String>) -> 
 
 /// Computes remaining budget for `host` in the current window by replaying all feeds
 /// sharing `host` from disk (append-only logs). Never resets to a fresh budget on restart!
-fn compute_host_remaining_budget(
+fn compute_host_remaining_budget_as_of(
     capture_dir: &Path,
     manifest: &CaptureManifest,
     host: &str,
-    now_epoch: i64,
+    as_of_epoch: i64,
+    only_up_to_as_of: bool,
 ) -> Result<u32, String> {
     let hb = manifest
         .host_budgets
         .get(host)
         .ok_or_else(|| format!("missing host budget for `{host}`"))?;
-    let current_bucket = hb.window.bucket(now_epoch);
+    let current_bucket = hb.window.bucket(as_of_epoch);
     let mut spent: u32 = 0;
 
     for feed in manifest.feeds.values().filter(|f| f.host == host) {
@@ -1486,6 +1581,9 @@ fn compute_host_remaining_budget(
         let (entries, _) = read_and_verify_chain(&log_path)?;
         for e in entries {
             let entry_ts = parse_rfc3339_utc_secs(&e.started_at).unwrap_or(0);
+            if only_up_to_as_of && entry_ts > as_of_epoch {
+                continue;
+            }
             if hb.window.bucket(entry_ts) == current_bucket {
                 let delta = e.budget_before.saturating_sub(e.budget_after);
                 spent = spent.saturating_add(delta);
@@ -1494,6 +1592,15 @@ fn compute_host_remaining_budget(
     }
 
     Ok(hb.window_cap.saturating_sub(spent))
+}
+
+fn compute_host_remaining_budget(
+    capture_dir: &Path,
+    manifest: &CaptureManifest,
+    host: &str,
+    now_epoch: i64,
+) -> Result<u32, String> {
+    compute_host_remaining_budget_as_of(capture_dir, manifest, host, now_epoch, false)
 }
 
 // ============================================================================
@@ -1511,6 +1618,7 @@ struct HttpResponse {
     retry_after: Option<String>,
     body: Vec<u8>,
     transport_error: Option<String>,
+    exec: ClientExecObservation,
 }
 
 fn parse_http_headers(raw_headers: &[u8]) -> (Option<u16>, BTreeMap<String, String>) {
@@ -1548,37 +1656,57 @@ fn execute_pinned_curl(
     let hdr_path = tmp_dir.join(format!("hdr-{tmp_tag}.txt"));
     let body_path = tmp_dir.join(format!("body-{tmp_tag}.bin"));
 
-    let mut cmd = build_curl_command(&client.canonical_path)?;
-    cmd.arg("--silent")
-        .arg("--show-error")
-        .arg("--no-location")
-        .arg("--connect-timeout")
-        .arg(client.connect_timeout_secs.to_string())
-        .arg("--max-time")
-        .arg(client.max_time_secs.to_string())
-        .arg("--max-filesize")
-        .arg(client.max_bytes.to_string())
-        .arg("-A")
-        .arg(&client.user_agent)
-        .arg("-H")
-        .arg(format!("Accept-Encoding: {}", client.accept_encoding))
-        .arg("-D")
-        .arg(&hdr_path)
-        .arg("-o")
-        .arg(&body_path);
+    let bin_bytes = fs::read(&client.canonical_path).map_err(|e| {
+        format!(
+            "client_pin_mismatch: cannot read pinned client `{}` at spawn: {e}",
+            client.canonical_path
+        )
+    })?;
+    let bin_digest = blake3::prefixed_digest(&bin_bytes);
+    if bin_digest != client.executable_blake3 {
+        return Err(format!(
+            "client_pin_mismatch (executable_blake3): executable blake3 changed before spawn for `{}` (pinned={}, observed={bin_digest})",
+            client.canonical_path, client.executable_blake3
+        ));
+    }
 
+    let mut argv = vec![
+        "--silent".to_owned(),
+        "--show-error".to_owned(),
+        "--no-location".to_owned(),
+        "--connect-timeout".to_owned(),
+        client.connect_timeout_secs.to_string(),
+        "--max-time".to_owned(),
+        client.max_time_secs.to_string(),
+        "--max-filesize".to_owned(),
+        client.max_bytes.to_string(),
+        "-A".to_owned(),
+        client.user_agent.clone(),
+        "-H".to_owned(),
+        format!("Accept-Encoding: {}", client.accept_encoding),
+        "-D".to_owned(),
+        hdr_path.to_string_lossy().into_owned(),
+        "-o".to_owned(),
+        body_path.to_string_lossy().into_owned(),
+    ];
     if let Some(tag) = etag {
-        cmd.arg("-H").arg(format!("If-None-Match: {tag}"));
+        argv.push("-H".to_owned());
+        argv.push(format!("If-None-Match: {tag}"));
     }
     if let Some(lm) = last_modified {
-        cmd.arg("-H").arg(format!("If-Modified-Since: {lm}"));
+        argv.push("-H".to_owned());
+        argv.push(format!("If-Modified-Since: {lm}"));
     }
+    argv.push("--".to_owned());
+    argv.push(url.to_owned());
 
-    cmd.arg("--").arg(url);
-
+    let mut cmd = build_curl_command(&client.canonical_path)?;
+    cmd.args(&argv);
+    let t0 = Instant::now();
     let out = cmd
         .output()
         .map_err(|e| format!("failed spawning pinned client `{}`: {e}", client.canonical_path))?;
+    let elapsed_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     let raw_headers = fs::read(&hdr_path).unwrap_or_default();
     let body = fs::read(&body_path).unwrap_or_default();
@@ -1586,7 +1714,9 @@ fn execute_pinned_curl(
     let _ = fs::remove_file(&body_path);
 
     let (status_opt, hdrs) = parse_http_headers(&raw_headers);
-    let exit_code = out.status.code().unwrap_or(-1);
+    let exit_opt = out.status.code();
+    let signal_opt = exit_signal(&out.status);
+    let exit_code = exit_opt.unwrap_or(-1);
     let stderr_msg = String::from_utf8_lossy(&out.stderr).trim().to_owned();
 
     let transport_error = if !out.status.success() {
@@ -1604,6 +1734,15 @@ fn execute_pinned_curl(
         .get("content-length")
         .and_then(|s| s.parse::<u64>().ok());
 
+    let exec = ClientExecObservation {
+        bin: client.name.clone(),
+        bin_digest,
+        argv,
+        exit: exit_opt,
+        signal: signal_opt,
+        elapsed_ms,
+    };
+
     Ok(HttpResponse {
         status: status_opt.unwrap_or(0),
         location: hdrs.get("location").cloned(),
@@ -1614,6 +1753,7 @@ fn execute_pinned_curl(
         retry_after: hdrs.get("retry-after").cloned(),
         body,
         transport_error,
+        exec,
     })
 }
 
@@ -1667,6 +1807,7 @@ fn make_base_entry(
         client_profile_id: manifest.client.profile_id.clone(),
         client_profile_sha256: manifest.client.profile_sha256.clone(),
         client_user_agent: manifest.client.user_agent.clone(),
+        client_exec: None,
         method: "GET".to_owned(),
         url: url.to_owned(),
         started_at: now_str.to_owned(),
@@ -1896,6 +2037,7 @@ pub(crate) fn poll_feed(
     let tmp_dir = capture_dir.join(".tmp");
     let resp = execute_pinned_curl(&manifest.client, target_url_str, send_etag, send_lm, &tmp_dir)?;
 
+    entry.client_exec = Some(resp.exec);
     entry.ended_at = format_rfc3339_utc_secs(opts.now_epoch);
     entry.status = if resp.status > 0 {
         Some(resp.status)
@@ -2267,9 +2409,95 @@ pub(crate) struct VerifyReport {
     pub(crate) final_cursor: Option<CaptureLogEntry>,
 }
 
+/// Verifies that an HTTP-request capture log entry carries a genuine, policy-compliant
+/// observed external client execution record (Item 4 / BDF-034).
+pub(crate) fn validate_observed_curl_exec(
+    entry: &CaptureLogEntry,
+    client: &ClientPin,
+) -> Result<(), String> {
+    let Some(exec) = entry.client_exec.as_ref() else {
+        return Err(format!(
+            "client_exec_missing at seq {}: HTTP capture entry has no observed external client execution record",
+            entry.seq
+        ));
+    };
+    if exec.bin != client.name {
+        return Err(format!(
+            "client_exec_bin_mismatch at seq {}: observed bin `{}`, expected `{}`",
+            entry.seq, exec.bin, client.name
+        ));
+    }
+    if exec.bin_digest != client.executable_blake3 {
+        return Err(format!(
+            "client_exec_digest_mismatch at seq {}: observed bin_digest `{}`, expected `{}`",
+            entry.seq, exec.bin_digest, client.executable_blake3
+        ));
+    }
+    if exec.argv.iter().any(|a| a == "--location" || a == "-L") {
+        return Err(format!(
+            "client_exec_forbidden_location_flag at seq {}: observed argv enables automatic redirects",
+            entry.seq
+        ));
+    }
+    if !exec.argv.iter().any(|a| a == "--no-location") {
+        return Err(format!(
+            "client_exec_missing_no_location at seq {}: observed argv omitted `--no-location`",
+            entry.seq
+        ));
+    }
+    if !exec.argv.iter().any(|a| a == "--silent") || !exec.argv.iter().any(|a| a == "--show-error") {
+        return Err(format!(
+            "client_exec_missing_quiet_flags at seq {}: observed argv omitted `--silent`/`--show-error`",
+            entry.seq
+        ));
+    }
+    let expected_ae = format!("Accept-Encoding: {}", client.accept_encoding);
+    if !exec
+        .argv
+        .windows(2)
+        .any(|w| w[0] == "-H" && w[1] == expected_ae)
+    {
+        return Err(format!(
+            "client_exec_missing_accept_encoding at seq {}: observed argv omitted `-H {expected_ae}`",
+            entry.seq
+        ));
+    }
+    if !exec
+        .argv
+        .windows(2)
+        .any(|w| w[0] == "-A" && w[1] == client.user_agent)
+    {
+        return Err(format!(
+            "client_exec_missing_user_agent at seq {}: observed argv omitted pinned `-A` user agent",
+            entry.seq
+        ));
+    }
+    let url_ok = exec.argv.len() >= 2
+        && exec.argv[exec.argv.len() - 2] == "--"
+        && exec.argv[exec.argv.len() - 1] == entry.url;
+    if !url_ok {
+        return Err(format!(
+            "client_exec_url_mismatch at seq {}: observed argv tail does not match `-- {}`",
+            entry.seq, entry.url
+        ));
+    }
+    if (entry.outcome == "captured" || entry.outcome == "not_modified")
+        && (exec.exit != Some(0) || exec.signal.is_some())
+    {
+        return Err(format!(
+            "client_exec_nonzero_exit at seq {}: exit={:?} signal={:?}",
+            entry.seq, exec.exit, exec.signal
+        ));
+    }
+    Ok(())
+}
+
 /// Verifies a feed's capture log hash chain, every captured object's exact SHA-256 on disk,
-/// and (when `check_handoff = true`) BD-050 handoff readiness:
+/// observed external client invocation receipts, and (when `check_handoff = true`) BD-050
+/// handoff readiness:
 /// - feed is fenced with a frozen `cursor` entry immediately preceding `fenced`
+/// - no live HTTP capture or mutating event occurs after `fenced`
+/// - frozen `cursor` carries exact feed id, last captured object SHA-256, failure count, and host budget
 /// - every entry's client executable SHA-256/BLAKE3 and profile SHA-256 match the manifest
 /// - pinned local client executable verifies cleanly against the manifest
 pub(crate) fn verify_feed_capture(
@@ -2283,8 +2511,12 @@ pub(crate) fn verify_feed_capture(
     let obj_dir = feed_objects_dir(capture_dir, feed_id)?;
 
     let mut verified_objs = BTreeSet::new();
-    let mut final_cursor = None;
-    let mut fenced = false;
+    let mut final_cursor: Option<CaptureLogEntry> = None;
+    let mut cursor_seq: Option<u64> = None;
+    let mut fenced_entry: Option<CaptureLogEntry> = None;
+    let mut fenced_seq: Option<u64> = None;
+    let mut last_captured_sha256: Option<String> = None;
+    let mut pre_fence_consecutive_failures: u32 = 0;
 
     if check_handoff {
         let Some(m) = manifest else {
@@ -2295,11 +2527,15 @@ pub(crate) fn verify_feed_capture(
 
     for e in &entries {
         if let Some(m) = manifest {
-            if e.client_executable_sha256 != m.client.executable_sha256
-                || e.client_executable_blake3 != m.client.executable_blake3
-            {
+            if e.client_executable_sha256 != m.client.executable_sha256 {
                 return Err(format!(
-                    "handoff_client_pin_mismatch at seq {}: receipt client digest does not match manifest",
+                    "handoff_client_pin_mismatch (executable_sha256) at seq {}: receipt client sha256 does not match manifest",
+                    e.seq
+                ));
+            }
+            if e.client_executable_blake3 != m.client.executable_blake3 {
+                return Err(format!(
+                    "handoff_client_pin_mismatch (executable_blake3) at seq {}: receipt client blake3 does not match manifest",
                     e.seq
                 ));
             }
@@ -2309,7 +2545,31 @@ pub(crate) fn verify_feed_capture(
                     e.seq
                 ));
             }
+            if e.outcome == "captured" || e.outcome == "not_modified" || e.status.is_some() {
+                validate_observed_curl_exec(e, &m.client)?;
+            }
         }
+
+        if let Some(fs) = fenced_seq {
+            if e.event == "cursor" {
+                return Err(format!(
+                    "handoff_cursor_after_fence at seq {}: `cursor` appeared after `fenced` at seq {fs}",
+                    e.seq
+                ));
+            }
+            let allowed_post_fence = e.event == "request"
+                && e.outcome == "refused{fenced}"
+                && e.status.is_none()
+                && e.sha256.is_none()
+                && e.client_exec.is_none();
+            if !allowed_post_fence {
+                return Err(format!(
+                    "handoff_activity_after_fence at seq {}: forbidden post-fence entry event=`{}` outcome=`{}` after `fenced` at seq {fs}",
+                    e.seq, e.event, e.outcome
+                ));
+            }
+        }
+
         if e.outcome == "captured" {
             let Some(sha) = e.sha256.as_deref() else {
                 return Err(format!(
@@ -2348,21 +2608,108 @@ pub(crate) fn verify_feed_capture(
                 ));
             }
             verified_objs.insert(hex.to_owned());
+            if fenced_seq.is_none() {
+                last_captured_sha256 = Some(sha.to_owned());
+            }
         }
+
+        if fenced_seq.is_none() && e.event == "request" {
+            if e.outcome == "captured" || e.outcome == "not_modified" {
+                pre_fence_consecutive_failures = 0;
+            } else {
+                pre_fence_consecutive_failures = e.consecutive_failures;
+            }
+        }
+
         if e.event == "cursor" {
+            cursor_seq = Some(e.seq);
             final_cursor = Some(e.clone());
         }
         if e.event == "fenced" {
-            fenced = true;
+            let Some(cs) = cursor_seq else {
+                return Err(format!(
+                    "handoff_cursor_after_fence at seq {}: `fenced` appeared before any frozen `cursor`",
+                    e.seq
+                ));
+            };
+            if cs + 1 != e.seq {
+                return Err(format!(
+                    "handoff_cursor_order at seq {}: `cursor` at seq {cs} must immediately precede `fenced`",
+                    e.seq
+                ));
+            }
+            fenced_seq = Some(e.seq);
+            fenced_entry = Some(e.clone());
         }
     }
 
+    let fenced = fenced_seq.is_some();
     if check_handoff {
-        if !fenced {
+        let Some(fs) = fenced_seq else {
             return Err(format!("handoff_not_fenced: feed `{feed_id}` has no `fenced` entry"));
-        }
-        if final_cursor.is_none() {
+        };
+        let Some(cur) = final_cursor.as_ref() else {
             return Err(format!("handoff_no_cursor: feed `{feed_id}` has no frozen `cursor` entry"));
+        };
+        let Some(cs) = cursor_seq else {
+            return Err(format!("handoff_no_cursor: feed `{feed_id}` has no frozen `cursor` seq"));
+        };
+        if cs >= fs {
+            return Err(format!(
+                "handoff_cursor_after_fence: cursor seq {cs} must precede fenced seq {fs}"
+            ));
+        }
+        if cur.feed != feed_id {
+            return Err(format!(
+                "handoff_cursor_feed_mismatch: cursor feed `{}` != `{feed_id}`",
+                cur.feed
+            ));
+        }
+        if cur.last_object_sha256 != last_captured_sha256 {
+            return Err(format!(
+                "handoff_cursor_object_mismatch: cursor last_object_sha256 {:?} != last captured {:?}",
+                cur.last_object_sha256, last_captured_sha256
+            ));
+        }
+        if cur.consecutive_failures != pre_fence_consecutive_failures {
+            return Err(format!(
+                "handoff_cursor_failures_mismatch: cursor consecutive_failures {} != {}",
+                cur.consecutive_failures, pre_fence_consecutive_failures
+            ));
+        }
+        if cur.budget_before != cur.budget_after {
+            return Err(format!(
+                "handoff_cursor_budget_mismatch: cursor must not spend budget (before={}, after={})",
+                cur.budget_before, cur.budget_after
+            ));
+        }
+        if let Some(m) = manifest {
+            let feed_spec = m
+                .feeds
+                .get(feed_id)
+                .ok_or_else(|| format!("handoff_verify: unknown feed `{feed_id}` in manifest"))?;
+            let cursor_epoch = parse_rfc3339_utc_secs(&cur.started_at)?;
+            let expected_budget = compute_host_remaining_budget_as_of(
+                capture_dir,
+                m,
+                &feed_spec.host,
+                cursor_epoch,
+                true,
+            )?;
+            if cur.budget_after != expected_budget {
+                return Err(format!(
+                    "handoff_cursor_budget_mismatch: cursor budget_after {} != expected remaining host budget {expected_budget}",
+                    cur.budget_after
+                ));
+            }
+        }
+        if let Some(fe) = fenced_entry.as_ref()
+            && (fe.last_object_sha256 != cur.last_object_sha256 || fe.budget_after != cur.budget_after)
+        {
+            return Err(format!(
+                "handoff_fenced_cursor_mismatch: fenced entry disagrees with frozen cursor at seq {}",
+                cur.seq
+            ));
         }
     }
 
@@ -3639,6 +3986,51 @@ mod tests {
         assert_eq!(srv.total_hits(), 0);
     }
 
+    fn load_fixture_manifest_pins() -> BTreeMap<String, (u64, String, String)> {
+        let raw = fs::read_to_string(fixtures_dir().join("manifest.toml"))
+            .expect("data/fixtures/bd-232/manifest.toml must exist");
+        let doc = toml_lite::parse(&raw).expect("valid bd-232 fixture manifest.toml");
+        let arr = doc
+            .root
+            .get("fixture")
+            .and_then(toml_lite::Value::as_array)
+            .expect("manifest.toml must declare [[fixture]] entries");
+        let mut pins = BTreeMap::new();
+        for item in arr {
+            let tbl = item.as_table().expect("[[fixture]] entry must be table");
+            let path = req_str(tbl, "path", "[[fixture]]").expect("fixture.path").to_owned();
+            let bytes = u64::try_from(req_i64(tbl, "bytes", "[[fixture]]").expect("fixture.bytes"))
+                .expect("non-negative fixture.bytes");
+            let sha = req_str(tbl, "sha256", "[[fixture]]").expect("fixture.sha256").to_owned();
+            let b3 = req_str(tbl, "blake3", "[[fixture]]").expect("fixture.blake3").to_owned();
+            pins.insert(path, (bytes, sha, b3));
+        }
+        assert!(!pins.is_empty(), "fixture manifest must contain pins");
+        pins
+    }
+
+    fn rewrite_rechained_log(log_path: &Path, entries: &[CaptureLogEntry]) {
+        let mut prev: Option<String> = None;
+        let mut out_lines = Vec::with_capacity(entries.len());
+        for (idx, src) in entries.iter().enumerate() {
+            let mut e = src.clone();
+            e.seq = idx as u64;
+            e.prev = prev;
+            let line = e.to_canonical_json_line();
+            prev = Some(sha256::prefixed_digest(line.as_bytes()));
+            out_lines.push(line);
+        }
+        fs::write(log_path, format!("{}\n", out_lines.join("\n"))).expect("write rechained log");
+    }
+
+    fn flip_last_hex(digest: &str) -> String {
+        let mut s = digest.to_owned();
+        let replacement = if s.ends_with('0') { '1' } else { '0' };
+        s.pop();
+        s.push(replacement);
+        s
+    }
+
     #[test]
     fn hash_exact() {
         let srv = RunningFixtureServer::start();
@@ -3646,35 +4038,64 @@ mod tests {
         let terms_dir = tmp.path().join("terms");
         let cap_dir = tmp.path().join("capture");
         write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
-        let manifest = build_loopback_manifest(srv.port, &[]);
+        let manifest = build_loopback_manifest(
+            srv.port,
+            &[
+                (
+                    "cer.throughput.tcpl-mainline",
+                    "/open/energy/throughput-capacity/tcpl-mainline-throughput-and-capacity.csv",
+                    None,
+                ),
+                ("eia.wngsr", "/ngs/wngsr.csv", None),
+            ],
+        );
         let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+        let pins = load_fixture_manifest_pins();
 
-        let res = poll_feed(
-            &manifest,
-            &terms_dir,
-            &cap_dir,
-            &PollOptions {
-                feed_id: "ferc.ecollection.rss".to_owned(),
-                url_override: None,
-                now_epoch: now,
-                jitter_seed: 3,
-                slot_override: None,
-            },
-        )
-        .expect("rss capture");
-        assert_eq!(res.entry.outcome, "captured");
-        let logged_sha = res.entry.sha256.as_deref().expect("logged sha256");
-        let expected_bytes =
-            fs::read(fixtures_dir().join("ecollection-rss-2026-11-27-shape.xml")).unwrap();
-        assert_eq!(logged_sha, sha256::prefixed_digest(&expected_bytes));
+        for (idx, (feed_id, fixture_rel)) in [
+            ("ferc.ecollection.rss", "ecollection-rss-2026-11-27-shape.xml"),
+            ("cer.throughput.tcpl-mainline", "cer-tcpl-mainline.csv"),
+            ("eia.wngsr", "eia-wngsr.csv"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (pinned_bytes, pinned_sha256, pinned_blake3) = pins
+                .get(*fixture_rel)
+                .unwrap_or_else(|| panic!("missing pin in manifest.toml for {fixture_rel}"));
 
-        let hex = logged_sha.strip_prefix("sha256:").unwrap();
-        let stored_bytes = fs::read(cap_dir.join("ferc.ecollection.rss/objects").join(hex)).unwrap();
-        assert_eq!(stored_bytes, expected_bytes);
+            let res = poll_feed(
+                &manifest,
+                &terms_dir,
+                &cap_dir,
+                &PollOptions {
+                    feed_id: (*feed_id).to_owned(),
+                    url_override: None,
+                    now_epoch: now + (idx as i64) * 60,
+                    jitter_seed: 3,
+                    slot_override: None,
+                },
+            )
+            .expect("fixture capture");
+            assert_eq!(res.entry.outcome, "captured");
+            assert_eq!(res.entry.bytes, Some(*pinned_bytes));
+            let logged_sha = res.entry.sha256.as_deref().expect("logged sha256");
+            assert_eq!(
+                logged_sha, pinned_sha256,
+                "{feed_id}: captured sha256 must match data/fixtures/bd-232/manifest.toml pin"
+            );
 
-        let rep = verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), false)
-            .expect("verify clean");
-        assert_eq!(rep.objects_verified, 1);
+            let hex = logged_sha.strip_prefix("sha256:").unwrap();
+            let stored_bytes =
+                fs::read(cap_dir.join(feed_id).join("objects").join(hex)).unwrap();
+            assert_eq!(stored_bytes.len() as u64, *pinned_bytes);
+            assert_eq!(sha256::prefixed_digest(&stored_bytes), *pinned_sha256);
+            assert_eq!(blake3::prefixed_digest(&stored_bytes), *pinned_blake3);
+
+            let rep = verify_feed_capture(&cap_dir, feed_id, Some(&manifest), false)
+                .expect("verify clean");
+            assert_eq!(rep.objects_verified, 1);
+        }
     }
 
     #[test]
@@ -3782,14 +4203,19 @@ mod tests {
         let log_path = cap_dir.join("ferc.ecollection.rss/requests.ndjson");
         let orig = fs::read_to_string(&log_path).unwrap();
         let mut lines: Vec<String> = orig.lines().map(str::to_owned).collect();
+        let orig_line0 = lines[0].clone();
         // Flip 1 byte in line 0 (`req-ferc` -> `req-Xerc`).
         lines[0] = lines[0].replacen("req-ferc", "req-Xerc", 1);
+        assert_ne!(
+            lines[0], orig_line0,
+            "tamper test mutation must actually change line 0"
+        );
         fs::write(&log_path, format!("{}\n", lines.join("\n"))).unwrap();
 
         let err = read_and_verify_chain(&log_path).expect_err("tampered chain must fail");
         assert!(
-            err.contains("seq 1"),
-            "chain break must pinpoint seq 1 (whose prev hashes line 0), got: {err}"
+            err.contains("capturelog_chain_broken") && err.contains("seq 1"),
+            "chain break must report capturelog_chain_broken at seq 1 (whose prev hashes line 0), got: {err}"
         );
     }
 
@@ -3941,35 +4367,50 @@ mod tests {
         let before_bytes = fs::read(&log_path).unwrap();
         let hits_before = srv.total_hits();
 
-        // 1. Pin mismatch: flip 1 hex digit of executable_sha256.
-        let mut pin_bad = valid_manifest.clone();
-        let last_ch = if pin_bad.client.executable_sha256.ends_with('0') { '1' } else { '0' };
-        pin_bad.client.executable_sha256.pop();
-        pin_bad.client.executable_sha256.push(last_ch);
-        let err_pin = poll_feed(
-            &pin_bad,
-            &terms_dir,
-            &cap_dir,
-            &PollOptions {
-                feed_id: "ferc.ecollection.rss".to_owned(),
-                url_override: None,
-                now_epoch: now + 60,
-                jitter_seed: 9,
-                slot_override: None,
-            },
-        )
-        .expect_err("pin mismatch must fail before execution");
-        assert!(err_pin.contains("client_pin_mismatch"));
+        let poll_once = |m: &CaptureManifest| {
+            poll_feed(
+                m,
+                &terms_dir,
+                &cap_dir,
+                &PollOptions {
+                    feed_id: "ferc.ecollection.rss".to_owned(),
+                    url_override: None,
+                    now_epoch: now + 60,
+                    jitter_seed: 9,
+                    slot_override: None,
+                },
+            )
+        };
+
+        // 1a. SHA-256 pin mismatch at real allow-listed curl path (BLAKE3 stays valid).
+        let mut pin_sha_bad = valid_manifest.clone();
+        pin_sha_bad.client.executable_sha256 = flip_last_hex(&pin_sha_bad.client.executable_sha256);
+        let err_sha = poll_once(&pin_sha_bad).expect_err("sha256 pin mismatch must fail");
+        assert!(
+            err_sha.contains("client_pin_mismatch (executable_sha256)"),
+            "expected executable_sha256 mismatch, got: {err_sha}"
+        );
         assert_eq!(srv.total_hits(), hits_before);
         assert_eq!(fs::read(&log_path).unwrap(), before_bytes);
 
-        // 2. Same-version substituted binary: executable emits identical `--version`, different SHA-256.
+        // 1b. BLAKE3 pin mismatch at real allow-listed curl path (SHA-256 stays valid -> exercises BLAKE3 check!).
+        let mut pin_b3_bad = valid_manifest.clone();
+        pin_b3_bad.client.executable_blake3 = flip_last_hex(&pin_b3_bad.client.executable_blake3);
+        let err_b3 = poll_once(&pin_b3_bad).expect_err("blake3 pin mismatch must fail");
+        assert!(
+            err_b3.contains("client_pin_mismatch (executable_blake3)"),
+            "expected executable_blake3 mismatch, got: {err_b3}"
+        );
+        assert_eq!(srv.total_hits(), hits_before);
+        assert_eq!(fs::read(&log_path).unwrap(), before_bytes);
+
+        // 2a. Same-version substituted binary: rejected by executable_sha256 BEFORE allow-list / --version.
         let sub_path = tmp.path().join("fake-curl.sh");
-        fs::write(
-            &sub_path,
-            format!("#!/bin/sh\necho \"{} (substituted)\"\n", valid_manifest.client.expected_version),
-        )
-        .unwrap();
+        let sub_bytes = format!(
+            "#!/bin/sh\necho \"{} (substituted)\"\n",
+            valid_manifest.client.expected_version
+        );
+        fs::write(&sub_path, &sub_bytes).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3979,44 +4420,64 @@ mod tests {
         }
         let mut sub_manifest = valid_manifest.clone();
         sub_manifest.client.canonical_path = sub_path.display().to_string();
-        let err_sub = poll_feed(
-            &sub_manifest,
-            &terms_dir,
-            &cap_dir,
-            &PollOptions {
-                feed_id: "ferc.ecollection.rss".to_owned(),
-                url_override: None,
-                now_epoch: now + 60,
-                jitter_seed: 9,
-                slot_override: None,
-            },
-        )
-        .expect_err("same-version substituted binary must be caught by digest pin");
-        assert!(err_sub.contains("client_pin_mismatch"));
+        let err_sub = poll_once(&sub_manifest)
+            .expect_err("same-version substituted binary must be caught by digest pin");
+        assert!(
+            err_sub.contains("client_pin_mismatch (executable_sha256)")
+                && !err_sub.contains("client_path_not_allowlisted"),
+            "substituted binary must fail on executable_sha256 before allow-list, got: {err_sub}"
+        );
         assert_eq!(srv.total_hits(), hits_before);
         assert_eq!(fs::read(&log_path).unwrap(), before_bytes);
 
-        // 3. Unbound invocation / profile drift: flip follow_redirects = true.
-        let mut drift_manifest = valid_manifest.clone();
-        drift_manifest.client.follow_redirects = true;
-        let err_drift = poll_feed(
-            &drift_manifest,
-            &terms_dir,
-            &cap_dir,
-            &PollOptions {
-                feed_id: "ferc.ecollection.rss".to_owned(),
-                url_override: None,
-                now_epoch: now + 60,
-                jitter_seed: 9,
-                slot_override: None,
-            },
-        )
-        .expect_err("profile drift must be caught before invocation");
-        assert!(err_drift.contains("client_profile_drift"));
+        // 2b. Same-version substituted binary matching SHA-256 must fail on executable_blake3 BEFORE allow-list.
+        let mut sub_b3_manifest = sub_manifest.clone();
+        sub_b3_manifest.client.executable_sha256 = sha256::prefixed_digest(sub_bytes.as_bytes());
+        let err_sub_b3 = poll_once(&sub_b3_manifest)
+            .expect_err("substituted binary with mismatched blake3 must fail");
+        assert!(
+            err_sub_b3.contains("client_pin_mismatch (executable_blake3)")
+                && !err_sub_b3.contains("client_path_not_allowlisted"),
+            "substituted binary must fail on executable_blake3 before allow-list, got: {err_sub_b3}"
+        );
+
+        // 2c. Unallowlisted path with matching SHA-256 AND BLAKE3 must fail specifically on path allow-list.
+        let mut sub_unallowed = sub_b3_manifest.clone();
+        sub_unallowed.client.executable_blake3 = blake3::prefixed_digest(sub_bytes.as_bytes());
+        let err_unallowed = poll_once(&sub_unallowed)
+            .expect_err("unallowlisted path must fail even with matching digests");
+        assert!(
+            err_unallowed.contains("client_path_not_allowlisted"),
+            "expected client_path_not_allowlisted, got: {err_unallowed}"
+        );
+
+        // 3a. Pure profile_sha256 drift (follow_redirects stays false, all structural checks pass; only connect_timeout_secs changes!).
+        let mut pure_drift_manifest = valid_manifest.clone();
+        pure_drift_manifest.client.connect_timeout_secs = 6;
+        let err_pure_drift = poll_once(&pure_drift_manifest)
+            .expect_err("pure profile_sha256 drift must be caught before invocation");
+        assert!(
+            err_pure_drift.contains("profile_sha256 mismatch"),
+            "expected profile_sha256 mismatch, got: {err_pure_drift}"
+        );
         assert_eq!(srv.total_hits(), hits_before);
         assert_eq!(fs::read(&log_path).unwrap(), before_bytes);
 
-        // Handoff verifier must ALSO reject all three bad manifests!
+        // 3b. Structural follow_redirects = true refusal (even with matching recomputed profile_sha256!).
+        let mut redir_manifest = valid_manifest.clone();
+        redir_manifest.client.follow_redirects = true;
+        redir_manifest.client.profile_sha256 = redir_manifest.client.compute_profile_sha256();
+        let err_redir = poll_once(&redir_manifest)
+            .expect_err("follow_redirects=true must be rejected structurally");
+        assert!(
+            err_redir.contains("follow_redirects must be false"),
+            "expected follow_redirects must be false, got: {err_redir}"
+        );
+        assert_eq!(srv.total_hits(), hits_before);
+        assert_eq!(fs::read(&log_path).unwrap(), before_bytes);
+
+        // 4. Handoff receipt verification: pass VALID manifest (so verify_client_executable PASSES!)
+        // and mutate historical log receipts (re-chained cleanly) so lines in the receipt loop fire!
         complete_fence_drain_and_freeze(
             &valid_manifest,
             &cap_dir,
@@ -4026,10 +4487,264 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&valid_manifest), true).is_ok());
-        assert!(verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&pin_bad), true).is_err());
-        assert!(verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&sub_manifest), true).is_err());
-        assert!(verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&drift_manifest), true).is_err());
+        assert!(
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&valid_manifest), true)
+                .is_ok()
+        );
+
+        let (clean_entries, _) = read_and_verify_chain(&log_path).unwrap();
+
+        // 4a. Historical receipt client.executable_sha256 mismatch.
+        let mut sha_entries = clean_entries.clone();
+        sha_entries[0].client_executable_sha256 =
+            flip_last_hex(&sha_entries[0].client_executable_sha256);
+        rewrite_rechained_log(&log_path, &sha_entries);
+        let err_h_sha =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&valid_manifest), true)
+                .expect_err("historical receipt sha256 mismatch must fail handoff verify");
+        assert!(
+            err_h_sha.contains("handoff_client_pin_mismatch (executable_sha256)")
+                && err_h_sha.contains("seq 0"),
+            "expected handoff_client_pin_mismatch (executable_sha256) at seq 0, got: {err_h_sha}"
+        );
+
+        // 4b. Historical receipt client.executable_blake3 mismatch.
+        let mut b3_entries = clean_entries.clone();
+        b3_entries[0].client_executable_blake3 =
+            flip_last_hex(&b3_entries[0].client_executable_blake3);
+        rewrite_rechained_log(&log_path, &b3_entries);
+        let err_h_b3 =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&valid_manifest), true)
+                .expect_err("historical receipt blake3 mismatch must fail handoff verify");
+        assert!(
+            err_h_b3.contains("handoff_client_pin_mismatch (executable_blake3)")
+                && err_h_b3.contains("seq 0"),
+            "expected handoff_client_pin_mismatch (executable_blake3) at seq 0, got: {err_h_b3}"
+        );
+
+        // 4c. Historical receipt client.profile_sha256 drift.
+        let mut prof_entries = clean_entries;
+        prof_entries[0].client_profile_sha256 =
+            flip_last_hex(&prof_entries[0].client_profile_sha256);
+        rewrite_rechained_log(&log_path, &prof_entries);
+        let err_h_prof =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&valid_manifest), true)
+                .expect_err("historical receipt profile drift must fail handoff verify");
+        assert!(
+            err_h_prof.contains("handoff_client_profile_drift") && err_h_prof.contains("seq 0"),
+            "expected handoff_client_profile_drift at seq 0, got: {err_h_prof}"
+        );
+    }
+
+    #[test]
+    fn neg_curl_exec_observation_rejects_dropped_no_location_and_unspawned_client() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("curl-exec-obs");
+        let terms_dir = tmp.path().join("terms");
+        let cap_dir = tmp.path().join("capture");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = build_loopback_manifest(srv.port, &[]);
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+
+        let res = poll_feed(
+            &manifest,
+            &terms_dir,
+            &cap_dir,
+            &PollOptions {
+                feed_id: "ferc.ecollection.rss".to_owned(),
+                url_override: None,
+                now_epoch: now,
+                jitter_seed: 44,
+                slot_override: None,
+            },
+        )
+        .expect("rss capture");
+        let exec = res
+            .entry
+            .client_exec
+            .as_ref()
+            .expect("live capture must record observed curl execution");
+        assert_eq!(exec.bin, "curl");
+        assert_eq!(exec.bin_digest, manifest.client.executable_blake3);
+        assert_eq!(exec.exit, Some(0));
+        assert_eq!(exec.signal, None);
+        assert!(exec.argv.iter().any(|a| a == "--no-location"));
+        assert!(
+            exec.argv
+                .windows(2)
+                .any(|w| w[0] == "-H" && w[1] == "Accept-Encoding: identity")
+        );
+        validate_observed_curl_exec(&res.entry, &manifest.client)
+            .expect("real observed exec passes validation");
+
+        let log_path = cap_dir.join("ferc.ecollection.rss/requests.ndjson");
+        let (clean_entries, _) = read_and_verify_chain(&log_path).unwrap();
+
+        // 1. Build that drops `--no-location` fails both helper and verify_feed_capture.
+        let mut no_noloc = clean_entries.clone();
+        no_noloc[0]
+            .client_exec
+            .as_mut()
+            .unwrap()
+            .argv
+            .retain(|a| a != "--no-location");
+        rewrite_rechained_log(&log_path, &no_noloc);
+        let err_noloc =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), false)
+                .expect_err("dropping --no-location must fail verify");
+        assert!(
+            err_noloc.contains("client_exec_missing_no_location"),
+            "expected client_exec_missing_no_location, got: {err_noloc}"
+        );
+
+        // 2. Build that passes `--location` fails immediately.
+        let mut with_loc = clean_entries.clone();
+        for a in &mut with_loc[0].client_exec.as_mut().unwrap().argv {
+            if a == "--no-location" {
+                *a = "--location".to_owned();
+            }
+        }
+        rewrite_rechained_log(&log_path, &with_loc);
+        let err_loc =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), false)
+                .expect_err("passing --location must fail verify");
+        assert!(
+            err_loc.contains("client_exec_forbidden_location_flag"),
+            "expected client_exec_forbidden_location_flag, got: {err_loc}"
+        );
+
+        // 3. Build that drops `Accept-Encoding: identity` fails immediately.
+        let mut no_ae = clean_entries.clone();
+        no_ae[0]
+            .client_exec
+            .as_mut()
+            .unwrap()
+            .argv
+            .retain(|a| a != "Accept-Encoding: identity");
+        rewrite_rechained_log(&log_path, &no_ae);
+        let err_ae = verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), false)
+            .expect_err("dropping Accept-Encoding: identity must fail verify");
+        assert!(
+            err_ae.contains("client_exec_missing_accept_encoding"),
+            "expected client_exec_missing_accept_encoding, got: {err_ae}"
+        );
+
+        // 4. Unspawned client (e.g. raw TcpStream with client_exec = None) fails immediately.
+        let mut no_exec = clean_entries;
+        no_exec[0].client_exec = None;
+        rewrite_rechained_log(&log_path, &no_exec);
+        let err_missing =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), false)
+                .expect_err("missing client_exec must fail verify");
+        assert!(
+            err_missing.contains("client_exec_missing"),
+            "expected client_exec_missing, got: {err_missing}"
+        );
+    }
+
+    #[test]
+    fn neg_handoff_rejects_bad_order_post_fence_activity_and_corrupt_cursor() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("handoff-neg");
+        let terms_dir = tmp.path().join("terms");
+        let cap_dir = tmp.path().join("capture");
+        write_loopback_terms(&terms_dir, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = build_loopback_manifest(srv.port, &[]);
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+
+        poll_feed(
+            &manifest,
+            &terms_dir,
+            &cap_dir,
+            &PollOptions {
+                feed_id: "ferc.ecollection.rss".to_owned(),
+                url_override: None,
+                now_epoch: now,
+                jitter_seed: 55,
+                slot_override: None,
+            },
+        )
+        .unwrap();
+        complete_fence_drain_and_freeze(
+            &manifest,
+            &cap_dir,
+            "ferc.ecollection.rss",
+            now + 60,
+            55,
+            false,
+        )
+        .unwrap();
+        assert!(
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), true).is_ok()
+        );
+
+        let log_path = cap_dir.join("ferc.ecollection.rss/requests.ndjson");
+        let (clean_entries, _) = read_and_verify_chain(&log_path).unwrap();
+        let cursor_idx = clean_entries
+            .iter()
+            .position(|e| e.event == "cursor")
+            .expect("cursor entry");
+        let fenced_idx = clean_entries
+            .iter()
+            .position(|e| e.event == "fenced")
+            .expect("fenced entry");
+        assert_eq!(cursor_idx + 1, fenced_idx);
+
+        // 1. fenced emitted before cursor -> handoff_cursor_after_fence.
+        let mut swapped = clean_entries.clone();
+        swapped.swap(cursor_idx, fenced_idx);
+        rewrite_rechained_log(&log_path, &swapped);
+        let err_order =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), true)
+                .expect_err("fenced before cursor must fail handoff verify");
+        assert!(
+            err_order.contains("handoff_cursor_after_fence"),
+            "expected handoff_cursor_after_fence, got: {err_order}"
+        );
+
+        // 2. Live captured request appended after fenced -> handoff_activity_after_fence.
+        let mut post_cap = clean_entries.clone();
+        let mut extra_cap = clean_entries[0].clone();
+        extra_cap.request_id = "req-ferc.ecollection.rss-postfence".to_owned();
+        extra_cap.started_at = format_rfc3339_utc_secs(now + 120);
+        extra_cap.ended_at = format_rfc3339_utc_secs(now + 120);
+        post_cap.push(extra_cap);
+        rewrite_rechained_log(&log_path, &post_cap);
+        let err_post =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), true)
+                .expect_err("captured request after fenced must fail handoff verify");
+        assert!(
+            err_post.contains("handoff_activity_after_fence"),
+            "expected handoff_activity_after_fence, got: {err_post}"
+        );
+
+        // 3. Cursor omitting last_object_sha256 (None) -> handoff_cursor_object_mismatch.
+        let mut no_obj = clean_entries.clone();
+        no_obj[cursor_idx].last_object_sha256 = None;
+        no_obj[fenced_idx].last_object_sha256 = None;
+        rewrite_rechained_log(&log_path, &no_obj);
+        let err_obj =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), true)
+                .expect_err("cursor missing last_object_sha256 must fail handoff verify");
+        assert!(
+            err_obj.contains("handoff_cursor_object_mismatch"),
+            "expected handoff_cursor_object_mismatch, got: {err_obj}"
+        );
+
+        // 4. Cursor with corrupted budget_after = 999 -> handoff_cursor_budget_mismatch.
+        let mut bad_budget = clean_entries;
+        bad_budget[cursor_idx].budget_before = 999;
+        bad_budget[cursor_idx].budget_after = 999;
+        bad_budget[fenced_idx].budget_before = 999;
+        bad_budget[fenced_idx].budget_after = 999;
+        rewrite_rechained_log(&log_path, &bad_budget);
+        let err_budget =
+            verify_feed_capture(&cap_dir, "ferc.ecollection.rss", Some(&manifest), true)
+                .expect_err("cursor budget_after=999 must fail handoff verify");
+        assert!(
+            err_budget.contains("handoff_cursor_budget_mismatch"),
+            "expected handoff_cursor_budget_mismatch, got: {err_budget}"
+        );
     }
 
     #[test]
