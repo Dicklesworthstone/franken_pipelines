@@ -469,7 +469,19 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                                 // Visibility / qualifier modifier before declaration or field.
                             } else if w == "const" {
                                 saw_const_modifier = true;
-                            } else if matches!(w, "fn" | "struct" | "enum" | "union" | "trait" | "impl" | "mod" | "macro_rules") {
+                            } else if w == "fn" {
+                                // `fn(...)` is a function-pointer type (e.g. `#[cfg(test)] pub fn(u32),`
+                                // inside a tuple struct), NOT a function declaration `fn name(...) { ... }`.
+                                let mut peek_i = next_i;
+                                while peek_i < len && matches!(bytes[peek_i], b' ' | b'\t' | b'\r' | b'\n') {
+                                    peek_i += 1;
+                                }
+                                if bytes.get(peek_i) == Some(&b'(') {
+                                    kind = DeclKind::NonDecl;
+                                } else {
+                                    kind = DeclKind::DeclBraceOrSemi;
+                                }
+                            } else if matches!(w, "struct" | "enum" | "union" | "trait" | "impl" | "mod" | "macro_rules") {
                                 kind = DeclKind::DeclBraceOrSemi;
                                 if w == "mod" {
                                     saw_mod = true;
@@ -1521,5 +1533,21 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cfg_test_fn_ptr_tuple_field_does_not_swallow_next_field() {
+        let src = "pub struct S(\n    #[cfg(test)] pub fn(u32) -> f64,\n    pub f64,\n);\n";
+        let stripped = strip_cfg_test_preserving_lines(src);
+        assert!(
+            !stripped.contains("fn(u32)"),
+            "test-only fn-ptr tuple field must be stripped: {stripped:?}"
+        );
+        assert!(
+            stripped.contains("pub f64"),
+            "live tuple field after #[cfg(test)] pub fn(...) must remain intact: {stripped:?}"
+        );
+        let (loc, _) = count_non_test_rust_loc_str(src);
+        assert_eq!(loc, 3, "only the 3 live lines (`pub struct S(`, `pub f64,`, `);`) should count");
     }
 }

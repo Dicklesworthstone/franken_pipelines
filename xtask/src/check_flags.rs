@@ -471,22 +471,31 @@ impl FlagViolation {
 }
 
 /// Normalizes snake_case, kebab-case, SCREAMING_SNAKE_CASE, and CamelCase/PascalCase
-/// into lowercase underscore-separated words for boundary-exact flag/alias detection.
+/// (including consecutive-capital acronyms like `HCADesignation` -> `hca_designation` and
+/// `MAOPOfRecordClaim` -> `maop_of_record_claim`) into lowercase underscore-separated words.
 fn normalize_snake(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
     let mut out = String::with_capacity(raw.len() + 4);
     let mut prev_is_lower_or_digit = false;
+    let mut prev_is_upper = false;
     let mut prev_is_sep = true;
-    for ch in raw.chars() {
+    for (idx, &ch) in chars.iter().enumerate() {
         if ch.is_ascii_alphanumeric() {
-            if ch.is_ascii_uppercase() && prev_is_lower_or_digit && !prev_is_sep {
+            let next_is_lower = chars.get(idx + 1).is_some_and(char::is_ascii_lowercase);
+            if ch.is_ascii_uppercase()
+                && !prev_is_sep
+                && (prev_is_lower_or_digit || (prev_is_upper && next_is_lower))
+            {
                 out.push('_');
             }
             out.push(ch.to_ascii_lowercase());
             prev_is_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            prev_is_upper = ch.is_ascii_uppercase();
             prev_is_sep = false;
         } else if !prev_is_sep {
             out.push('_');
             prev_is_lower_or_digit = false;
+            prev_is_upper = false;
             prev_is_sep = true;
         }
     }
@@ -565,7 +574,9 @@ fn compute_envelope_structural_allowlist(
     let mut structural_errors = Vec::new();
 
     // 1. Verify any `struct HardFalse` definition in this file is a zero-sized unit struct,
-    //    and reject any local shadowing `let HardFalse` / `const HardFalse` / `static HardFalse`.
+    //    and reject ANY non-unit definition or shadowing of `HardFalse`:
+    //    `type HardFalse = ...`, `enum`/`union`/`trait`/`fn HardFalse`, `use ... as HardFalse`,
+    //    `let`/`const`/`static`/`for HardFalse`, or `HardFalse: <Type>` parameter/field bindings.
     let mut i = 0usize;
     while i < toks.len() {
         if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "struct")
@@ -575,7 +586,19 @@ fn compute_envelope_structural_allowlist(
         {
             structural_errors.push((*line, *col, "HardFalse in fpline-envelope must be a zero-sized unit struct `struct HardFalse;`".to_owned()));
         }
-        if matches!(&toks[i].kind, TokKind::Ident(kw) if matches!(kw.as_str(), "let" | "const" | "static")) {
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if matches!(kw.as_str(), "type" | "enum" | "union" | "trait" | "fn"))
+            && let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(i + 1)
+            && name == "HardFalse"
+        {
+            structural_errors.push((*line, *col, "non-unit-struct `HardFalse` declaration (`type`/`enum`/`union`/`trait`/`fn`) is forbidden inside `fpline-envelope`".to_owned()));
+        }
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "as")
+            && let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(i + 1)
+            && name == "HardFalse"
+        {
+            structural_errors.push((*line, *col, "aliasing `... as HardFalse` is forbidden inside `fpline-envelope`".to_owned()));
+        }
+        if matches!(&toks[i].kind, TokKind::Ident(kw) if matches!(kw.as_str(), "let" | "const" | "static" | "for")) {
             let mut k = i + 1;
             if toks.get(k).is_some_and(|t| matches!(&t.kind, TokKind::Ident(m) if m == "mut")) { k += 1; }
             if let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(k)
@@ -583,6 +606,15 @@ fn compute_envelope_structural_allowlist(
             {
                 structural_errors.push((*line, *col, "shadowing `HardFalse` binding is forbidden inside `fpline-envelope`".to_owned()));
             }
+        }
+        if let TokKind::Ident(name) = &toks[i].kind
+            && name == "HardFalse"
+            && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
+            && i.checked_sub(1)
+                .and_then(|p| toks.get(p))
+                .is_none_or(|t| !matches!(&t.kind, TokKind::Ident(w) if w == "where"))
+        {
+            structural_errors.push((toks[i].line, toks[i].col, "typed parameter/field/binding `HardFalse: ...` shadowing `HardFalse` is forbidden inside `fpline-envelope`".to_owned()));
         }
         i += 1;
     }
@@ -877,12 +909,8 @@ fn is_assignment_context(
         return true;
     }
     let lb = idx.saturating_sub(6);
-    if toks[lb..idx].iter().any(|t| matches!(&t.kind, TokKind::Ident(id) if matches!(id.as_str(), "replace" | "swap" | "write")))
+    toks[lb..idx].iter().any(|t| matches!(&t.kind, TokKind::Ident(id) if matches!(id.as_str(), "replace" | "swap" | "write")))
         && toks[lb..idx].iter().any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "mut"))
-    {
-        return true;
-    }
-    false
 }
 
 fn is_struct_lit_or_field_context(
@@ -1661,6 +1689,52 @@ mod tests {
                 "config route `{file}` MUST fail citing `{want_canon}`, got {v:?}"
             );
         }
+
+        // F7.2 residual negatives: `fpline-envelope` must reject `type HardFalse = ...`,
+        // `enum HardFalse`, `union HardFalse`, `use ... as HardFalse`, and `HardFalse: bool` param!
+        let f72_env_spoofs: &[(&str, &str)] = &[
+            (
+                "envelope_type_alias_hardfalse",
+                "pub type HardFalse = bool;\npub struct F { pub execution_authorized: HardFalse }\n",
+            ),
+            (
+                "envelope_enum_hardfalse",
+                "pub enum HardFalse { True, False }\npub struct F { pub execution_authorized: HardFalse }\n",
+            ),
+            (
+                "envelope_union_hardfalse",
+                "pub union HardFalse { pub b: bool }\npub struct F { pub execution_authorized: HardFalse }\n",
+            ),
+            (
+                "envelope_use_as_hardfalse",
+                "use core::primitive::bool as HardFalse;\npub struct F { pub execution_authorized: HardFalse }\n",
+            ),
+            (
+                "envelope_param_hardfalse_bool",
+                "pub fn spoof(HardFalse: bool) -> Flags { Flags { execution_authorized: HardFalse } }\n",
+            ),
+        ];
+        for &(label, src) in f72_env_spoofs {
+            let v = scan_source_for_flags("fpline-envelope", "src/lib.rs", src, &flags, &aliases);
+            assert!(
+                v.iter().any(|d| d.code == "hardfalse_not_unit_struct")
+                    && v.iter().any(|d| d.canonical == "execution_authorized"),
+                "F7.2 envelope spoof `{label}` MUST emit both hardfalse_not_unit_struct and flag violation; got {v:?}"
+            );
+        }
+
+        // Nit: `normalize_snake` handles consecutive capitals (`HCADesignation`, `MAOPOfRecordClaim`).
+        assert_eq!(normalize_snake("HCADesignation"), "hca_designation");
+        assert_eq!(normalize_snake("MAOPOfRecordClaim"), "maop_of_record_claim");
+        let v_acro = scan_source_for_flags(
+            "fpline-integrity",
+            "src/lib.rs",
+            "pub struct HCADesignation(pub bool);\npub struct MAOPOfRecordClaim(pub bool);\n",
+            &flags,
+            &aliases,
+        );
+        assert!(v_acro.iter().any(|d| d.canonical == "hca_designation"), "{v_acro:?}");
+        assert!(v_acro.iter().any(|d| d.canonical == "maop_of_record_claim"), "{v_acro:?}");
     }
 
     #[test]

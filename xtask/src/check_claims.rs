@@ -645,6 +645,7 @@ impl<'a> ScanCtx<'a> {
 
     fn inspect_generic_params(&mut self, code: &str, symbol: &str, item_line: usize, gen_slice: &[Tok], context: &str) {
         let mut k = 0usize;
+        let mut g_idx = 0usize;
         while k < gen_slice.len() {
             let entry_end = scan_field_end(gen_slice, k, gen_slice.len());
             let entry = &gen_slice[k..entry_end];
@@ -652,13 +653,14 @@ impl<'a> ScanCtx<'a> {
             if s < entry.len() {
                 let bound_sep = scan_top_level(entry, s, entry.len(), &[':', '='], true);
                 if bound_sep < entry.len() {
+                    let pname_owned;
                     let pname = match &entry[s].kind {
                         TokKind::Ident(id) if id == "const" => match entry.get(s + 1).map(|t| &t.kind) {
                             Some(TokKind::Ident(cid)) => cid.as_str(),
-                            _ => "const",
+                            _ => { pname_owned = format!("const_{g_idx}"); pname_owned.as_str() }
                         },
                         TokKind::Ident(id) => id.as_str(),
-                        _ => "generic",
+                        _ => { pname_owned = format!("generic_{g_idx}"); pname_owned.as_str() }
                     };
                     let gslot = format!("generic:{pname}");
                     self.record_slot_checks(
@@ -666,13 +668,14 @@ impl<'a> ScanCtx<'a> {
                         symbol,
                         &[symbol],
                         &gslot,
-                        &[&gslot, pname, "generic"],
+                        &[&gslot, pname],
                         item_line,
                         &entry[bound_sep + 1..],
                         context,
                     );
                 }
             }
+            g_idx += 1;
             k = entry_end + 1;
         }
     }
@@ -825,7 +828,7 @@ impl<'a> ScanCtx<'a> {
                 name,
                 &[name],
                 "where",
-                &["where", "generic"],
+                &["where"],
                 *item_line,
                 &lex[where_idx + 1..hdr_end],
                 context,
@@ -861,7 +864,7 @@ impl<'a> ScanCtx<'a> {
                         fname,
                         &[struct_name, qualified.as_str(), fname.as_str()],
                         &fslot,
-                        &[fname.as_str(), "field"],
+                        &[fname.as_str()],
                         *fline,
                         &toks[k + 3..end],
                         "public struct field",
@@ -885,7 +888,7 @@ impl<'a> ScanCtx<'a> {
                         &sym,
                         &[struct_name, sym.as_str()],
                         &fslot,
-                        &[idx_str.as_str(), "field"],
+                        &[idx_str.as_str()],
                         toks[fk].line,
                         &toks[fk + 1..end],
                         "public tuple field",
@@ -1146,7 +1149,7 @@ impl<'a> ScanCtx<'a> {
                                 k = self.inspect_struct_body(toks, sname, k, end);
                                 let semi = scan_top_level(toks, k, end, &[';'], false);
                                 if k < semi && matches!(&toks[k].kind, TokKind::Ident(w) if w == "where") {
-                                    self.record_slot_checks("bare_float_field", sname, &[sname], "where", &["where", "generic"], *sline, &toks[k + 1..semi], "public struct where");
+                                    self.record_slot_checks("bare_float_field", sname, &[sname], "where", &["where"], *sline, &toks[k + 1..semi], "public struct where");
                                 }
                                 i = (semi + 1).min(end);
                                 continue;
@@ -1154,7 +1157,7 @@ impl<'a> ScanCtx<'a> {
                             // Named or unit struct: scan to top-level `{` or `;` (NEVER stopping on `(` inside `where F: Fn(u32)`!)
                             let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
                             if k < body_start && matches!(&toks[k].kind, TokKind::Ident(w) if w == "where") {
-                                self.record_slot_checks("bare_float_field", sname, &[sname], "where", &["where", "generic"], *sline, &toks[k + 1..body_start], "public struct where");
+                                self.record_slot_checks("bare_float_field", sname, &[sname], "where", &["where"], *sline, &toks[k + 1..body_start], "public struct where");
                             }
                             i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
                                 self.inspect_struct_body(toks, sname, body_start, end)
@@ -1174,7 +1177,7 @@ impl<'a> ScanCtx<'a> {
                             }
                             let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
                             if k < body_start && matches!(&toks[k].kind, TokKind::Ident(w) if w == "where") {
-                                self.record_slot_checks("bare_float_field", ename, &[ename], "where", &["where", "generic"], *eline, &toks[k + 1..body_start], "public enum where");
+                                self.record_slot_checks("bare_float_field", ename, &[ename], "where", &["where"], *eline, &toks[k + 1..body_start], "public enum where");
                             }
                             i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
                                 self.inspect_enum_body(toks, ename, body_start, end)
@@ -1194,7 +1197,7 @@ impl<'a> ScanCtx<'a> {
                             }
                             let body_start = scan_top_level(toks, k, end, &['{', ';'], false);
                             if k < body_start {
-                                self.record_slot_checks("bare_float_signature", tname, &[tname], "where", &["where", "generic"], *tline, &toks[k..body_start], "public trait bound");
+                                self.record_slot_checks("bare_float_signature", tname, &[tname], "where", &["where"], *tline, &toks[k..body_start], "public trait bound");
                             }
                             i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
                                 self.inspect_trait_or_impl_members(toks, body_start, end, "public trait member")
@@ -1313,13 +1316,24 @@ impl<'a> ScanCtx<'a> {
                             &toks[k..fi],
                             "public trait impl",
                         );
+                        // F7.5(1): also inspect the `for Target` side (e.g. `impl HydroMetric for f64`).
+                        self.record_slot_checks(
+                            "bare_float_trait_impl",
+                            &sym,
+                            &[sym.as_str(), trait_name.as_str(), target_name.as_str()],
+                            "target",
+                            &["target", target_name.as_str()],
+                            impl_line,
+                            &toks[fi + 1..where_idx],
+                            "public trait impl target",
+                        );
                         if where_idx < body_start {
                             self.record_slot_checks(
                                 "bare_float_trait_impl",
                                 &sym,
                                 &[sym.as_str(), trait_name.as_str(), target_name.as_str()],
                                 "where",
-                                &["where", "generic"],
+                                &["where"],
                                 impl_line,
                                 &toks[where_idx + 1..body_start],
                                 "public trait impl where",
@@ -1340,7 +1354,7 @@ impl<'a> ScanCtx<'a> {
                                     &target_name,
                                     &[target_name.as_str()],
                                     "where",
-                                    &["where", "generic"],
+                                    &["where"],
                                     impl_line,
                                     &toks[where_idx + 1..body_start],
                                     "public impl where",
@@ -1696,6 +1710,22 @@ pub struct Meter {
         let cfg_not = "#[cfg(not(test))]\npub fn prod_only(p: f64) {}\n";
         let (v4, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), cfg_not.to_owned())]);
         assert!(v4.iter().any(|d| d.symbol == "prod_only"), "{v4:?}");
+
+        // 5. `#[cfg(test)] pub fn(...)` function-pointer tuple field MUST NOT swallow the next live tuple field!
+        let tuple_fn_ptr = r#"
+pub struct TupleFn(
+    #[cfg(test)] pub fn(u32) -> f64,
+    pub f64,
+);
+pub struct TupleFnExtern(
+    #[cfg(test)] pub unsafe extern "C" fn(u32),
+    pub f64,
+);
+"#;
+        let (v5, _) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), tuple_fn_ptr.to_owned())]);
+        assert!(v5.iter().any(|d| d.code == "bare_float_field" && d.symbol == "TupleFn.0"), "live tuple field after #[cfg(test)] pub fn(...) must be caught: {v5:?}");
+        assert!(v5.iter().any(|d| d.code == "bare_float_field" && d.symbol == "TupleFnExtern.0"), "live tuple field after #[cfg(test)] pub unsafe extern \"C\" fn(...) must be caught: {v5:?}");
+        assert_eq!(v5.len(), 2, "only the two live tuple fields should fire: {v5:?}");
     }
 
     #[test]
@@ -1761,6 +1791,18 @@ pub struct Meter {
                 "pub struct Pressure(f64);\nimpl core::ops::Deref for Pressure { type Target = f64; fn deref(&self) -> &Self::Target { &self.0 } }",
                 "bare_float_type_alias",
                 "Target",
+            ),
+            (
+                "trait_impl_for_f64_target",
+                "pub trait HydroMetric { fn score(&self) -> u64; }\nimpl HydroMetric for f64 { fn score(&self) -> u64 { 0 } }",
+                "bare_float_trait_impl",
+                "impl HydroMetric for f64",
+            ),
+            (
+                "trait_impl_for_option_f64_target",
+                "pub trait HydroMetric { fn score(&self) -> u64; }\nimpl HydroMetric for Option<f64> { fn score(&self) -> u64 { 0 } }",
+                "bare_float_trait_impl",
+                "impl HydroMetric for Option",
             ),
             (
                 "trait_associated_type_default_f64",
@@ -1886,6 +1928,65 @@ pub fn mixed(ratio: f64, pressure_psi: f64) -> f64 { ratio * pressure_psi }
         assert_eq!(v6.len(), 2, "unexempted `pressure_psi` and `return` must BOTH fail: {v6:?}");
         assert!(v6.iter().any(|d| d.detail.contains("pressure_psi")), "{v6:?}");
         assert!(v6.iter().any(|d| d.detail.contains("(return)")), "{v6:?}");
+
+        // 7. F7.5(2): `"field"` wildcard MUST NOT exempt struct or tuple fields; each field must be named explicitly!
+        let wildcard_struct_field = r#"
+pub struct Meter {
+    // fpline-claims-exempt(item = "Meter", params = ["field"], reason = "dimensionless ratio: outlet over inlet pressure")
+    pub ratio: f64,
+    pub pressure_psi: f64,
+}
+"#;
+        let (v7, e7) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), wildcard_struct_field.to_owned())]);
+        assert!(e7.is_empty(), "wildcard `params = [\"field\"]` must NOT exempt named struct fields: {e7:?}");
+        assert_eq!(v7.len(), 2, "both named fields must fail when wildcard `field` is used: {v7:?}");
+
+        let explicit_struct_field = r#"
+pub struct Meter {
+    // fpline-claims-exempt(item = "Meter", params = ["ratio"], reason = "dimensionless ratio: outlet over inlet pressure")
+    pub ratio: f64,
+    pub pressure_psi: f64,
+}
+"#;
+        let (v7b, e7b) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), explicit_struct_field.to_owned())]);
+        assert_eq!(e7b.len(), 1, "explicit `params = [\"ratio\"]` exempts only `ratio`: {e7b:?}");
+        assert_eq!(v7b.len(), 1, "unexempted `pressure_psi` must still fail: {v7b:?}");
+        assert_eq!(v7b[0].symbol, "pressure_psi");
+
+        let wildcard_tuple_field = r#"
+// fpline-claims-exempt(item = "Band", params = ["field"], reason = "dimensionless ratio: lower and upper factor")
+pub struct Band(pub f64, pub f64);
+"#;
+        let (v8, e8) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), wildcard_tuple_field.to_owned())]);
+        assert!(e8.is_empty(), "wildcard `params = [\"field\"]` must NOT exempt tuple struct fields: {e8:?}");
+        assert_eq!(v8.len(), 2, "both tuple fields must fail when wildcard `field` is used: {v8:?}");
+
+        let explicit_tuple_field = r#"
+// fpline-claims-exempt(item = "Band", params = ["0"], reason = "dimensionless ratio: lower compression factor")
+pub struct Band(pub f64, pub f64);
+"#;
+        let (v8b, e8b) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), explicit_tuple_field.to_owned())]);
+        assert_eq!(e8b.len(), 1, "explicit `params = [\"0\"]` exempts only tuple field 0: {e8b:?}");
+        assert_eq!(v8b.len(), 1, "tuple field 1 must still fail: {v8b:?}");
+        assert_eq!(v8b[0].symbol, "Band.1");
+
+        // 8. F7.5(2): `"generic"` wildcard MUST NOT exempt generic bounds; each generic param must be named explicitly!
+        let wildcard_generic = r#"
+// fpline-claims-exempt(item = "ingest", params = ["generic"], reason = "dimensionless ratio: generic numeric factor bound")
+pub fn ingest<T: Into<f64>, U: Into<f64>>(t: T, u: U) {}
+"#;
+        let (v9, e9) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), wildcard_generic.to_owned())]);
+        assert!(e9.is_empty(), "wildcard `params = [\"generic\"]` must NOT exempt generic bounds: {e9:?}");
+        assert_eq!(v9.len(), 2, "both T and U generic bounds must fail when wildcard `generic` is used: {v9:?}");
+
+        let explicit_generic = r#"
+// fpline-claims-exempt(item = "ingest", params = ["T"], reason = "dimensionless ratio: generic numeric factor bound")
+pub fn ingest<T: Into<f64>, U: Into<f64>>(t: T, u: U) {}
+"#;
+        let (v9b, e9b) = scan_crate_sources_for_claims("fpline-hydro", Layer::E, &[("src/lib.rs".to_owned(), explicit_generic.to_owned())]);
+        assert_eq!(e9b.len(), 1, "explicit `params = [\"T\"]` exempts only T: {e9b:?}");
+        assert_eq!(v9b.len(), 1, "unexempted U generic bound must still fail: {v9b:?}");
+        assert!(v9b[0].detail.contains("generic:U"), "{v9b:?}");
     }
 
     #[test]
