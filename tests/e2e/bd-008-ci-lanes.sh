@@ -16,7 +16,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
-LOG_PATH="${1:-$DEFAULT_LOG_DIR/bd-008-ci-lanes.ndjson}"
+LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-008-ci-lanes.ndjson}}"
 mkdir -p "$(dirname -- "$LOG_PATH")"
 
 if [[ -n "${XTASK_BIN:-}" ]]; then
@@ -93,17 +93,16 @@ writer = tl.TestlogWriter(
     start_inputs={
         "bin:xtask": bin_digest,
         "commit": commit_dig,
-        "fixtures_manifest": fixtures_mf_digest,
+        "fixtures": fixtures_mf_digest,
         "golden_manifest": golden_mf_digest,
         "lanes": lanes_digest,
         "lead_rulings": rulings_digest,
-        "profiles": profiles_digest,
+        "registry": profiles_digest,
         "roster": roster_digest,
         "stack_lock": lock_digest,
         "workflow": wf_digest,
     },
-    gate=GATE,
-    stage=STAGE,
+    git_label=git_label,
 )
 
 base_inputs = {
@@ -334,7 +333,10 @@ try:
     # 8a. Seeded check failure on L3 must propagate to a FAIL aggregate.
     seeded_l3_dir = os.path.join(tmpdir, "seeded_l3")
     shutil.copytree(green_dir, seeded_l3_dir)
-    os.remove(os.path.join(seeded_l3_dir, "aggregate.json"))
+    for drop_name in ("aggregate.json",):
+        dp = os.path.join(seeded_l3_dir, drop_name)
+        if os.path.exists(dp):
+            os.remove(dp)
     l3_fail_kv = os.path.join(tmpdir, "l3_fail.kv")
     with open(l3_fail_kv, "w", encoding="utf-8") as fh:
         fh.write("check-roster=PASS\ncheck-scaffold=PASS\ncheck-names=FAIL\n")
@@ -374,8 +376,10 @@ try:
     # 8b. Missing L4 (aarch64-apple-darwin release) disqualifies aggregate & matrix.
     missing_l4_dir = os.path.join(tmpdir, "missing_l4")
     shutil.copytree(green_dir, missing_l4_dir)
-    os.remove(os.path.join(missing_l4_dir, "aggregate.json"))
-    os.remove(os.path.join(missing_l4_dir, "L4.json"))
+    for drop_name in ("aggregate.json", "L4.json"):
+        dp = os.path.join(missing_l4_dir, drop_name)
+        if os.path.exists(dp):
+            os.remove(dp)
     run_step(
         step="mutation.missing_l4_aggregate",
         argv=["check-ci", "--aggregate-receipts", missing_l4_dir, "--lanes", "docs/delivery/lanes.toml", "--json"],
