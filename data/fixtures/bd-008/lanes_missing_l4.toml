@@ -1,0 +1,55 @@
+# Negative fixture: L4 (aarch64-apple-darwin release) removed (BD-008 ci_matrix_missing_release).
+schema = 1
+toolchain = "nightly-2026-08-31"
+profiles_manifest = "registries/build_profiles.toml"
+declared_profiles = ["m0", "m0-kill-fsql"]
+roster_path = "docs/delivery/roster.toml"
+stack_lock_path = "franken-stack.lock"
+receipt_schema = "docs/delivery/ci-receipt-schema.json"
+cargo_deny_version = "0.20.2"
+require_cargo_deny_env = "BD004_REQUIRE_CARGO_DENY"
+covered_build_allowed = false
+
+required_checks = [
+  "check-roster",
+  "check-scaffold",
+  "check-contract",
+  "check-budgets",
+  "check-layers",
+  "check-scope",
+  "check-deps",
+  "check-stack-lock",
+  "check-cx",
+  "check-names",
+  "check-lifts",
+  "check-flags",
+  "check-claims",
+  "check-ci",
+]
+
+[[lane]]
+id = "L1"
+target = "x86_64-unknown-linux-gnu"
+mode = "debug"
+github_runner = "ubuntu-latest"
+cargo_deny_target = "x86_64-unknown-linux-musl"
+cargo_deny_sha256 = "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+determinism_classes = ["Exact", "BitwisePortable"]
+
+[[lane]]
+id = "L2"
+target = "x86_64-unknown-linux-gnu"
+mode = "release"
+github_runner = "ubuntu-latest"
+cargo_deny_target = "x86_64-unknown-linux-musl"
+cargo_deny_sha256 = "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+determinism_classes = ["Exact", "BitwisePortable"]
+
+[[lane]]
+id = "L3"
+target = "aarch64-apple-darwin"
+mode = "debug"
+github_runner = "macos-14"
+cargo_deny_target = "aarch64-apple-darwin"
+cargo_deny_sha256 = "fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3"
+determinism_classes = ["Exact", "BitwisePortable"]

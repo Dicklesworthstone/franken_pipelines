@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "bead": "BD-008",
+  "purpose": "BLAKE3-pinned positive metamorphic and negative CI-diagnostic fixtures for xtask check-ci.",
+  "files": [
+    {
+      "path": "adr_lead_01_bad_rts.md",
+      "blake3": "blake3:2bc51ab64bea2ce4a6efb556c4fd09672adad2540e5116e429e1f5d64dfdf056",
+      "kind": "adr_single",
+      "adr_id": "ADR-LEAD-01",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "adr_lead_03_missing_provenance.md",
+      "blake3": "blake3:2cb1a4c7ab06ddabd740303e33132bd83922fd50c2abc2a692d81bd8e87350f3",
+      "kind": "adr_single",
+      "adr_id": "ADR-LEAD-03",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "adr_lead_04_bad_exit3.md",
+      "blake3": "blake3:7f95a9038bcab210554433721767fd963ee711fae9ed45efcb1ff468b4cf572c",
+      "kind": "adr_single",
+      "adr_id": "ADR-LEAD-04",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "adr_lead_05_bad_dedicated_code.md",
+      "blake3": "blake3:3f08809e6763a7702432551428d7fa44013f65bf7d95ecf39a68bbc9600e3ac4",
+      "kind": "adr_single",
+      "adr_id": "ADR-LEAD-05",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "adr_lead_08_missing_l9_03.md",
+      "blake3": "blake3:f4f683031211bc9f08e33208d5f79d5e0f95d0aa934f30e3f4c5fb6d2db45744",
+      "kind": "adr_single",
+      "adr_id": "ADR-LEAD-08",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "adr_rng_01_missing_truncation.md",
+      "blake3": "blake3:95597f25741c52f6de038fd4c5a85edf685b073710d29b261f593d86f2237d02",
+      "kind": "adr_single",
+      "adr_id": "ADR-RNG-01",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "ci_missing_cargo_deny_guard.yml",
+      "blake3": "blake3:b5aa36782fa50ef55b9dc393bea3a3831f137a94cd8ba8997267afc024020360",
+      "kind": "workflow",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "ci_roster_after_test.yml",
+      "blake3": "blake3:4546b70ebfb09ac7a865ff39436cd8bd77e51e59d4ecf6e6d817c77a3a69b4a7",
+      "kind": "workflow",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "lanes_missing_l4.toml",
+      "blake3": "blake3:4058932a2aee2dfc3aab77a562ceba07520a4b3eb1d38f38bd8a0d8d58c96f7b",
+      "kind": "lanes",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "lanes_reordered.toml",
+      "blake3": "blake3:c62127e84dc7a4c7f310cca63e2fcb84ee6125a77a6790c3ef4cde2a187b7b0c",
+      "kind": "lanes",
+      "expected_verdict": "PASS"
+    },
+    {
+      "path": "receipt_l2_stale_lock.json",
+      "blake3": "blake3:20723a5487f8bef9394e4454ab878396708476c7b30a8a1734facdd5094ba202",
+      "kind": "receipt_aggregate_fail",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "receipt_l3_seeded_fail.json",
+      "blake3": "blake3:797d04a9f5d03edf9141b4585415b64e75363f29cc31a19ba32def5fa208b62e",
+      "kind": "receipt_aggregate_fail",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "receipt_missing_toolchain.json",
+      "blake3": "blake3:ad54664680a48f6960daeba8113fb47f7b57cac38cbdc25454c479b4f8107682",
+      "kind": "receipt_single",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "receipt_unadmitted_runner.json",
+      "blake3": "blake3:f9b28999f33a805ba10c5605b8e87a8e7288ce137576eb1e9b40155e01a2b010",
+      "kind": "receipt_aggregate_fail",
+      "expected_verdict": "FAIL"
+    }
+  ]
+}

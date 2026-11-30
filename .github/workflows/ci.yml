@@ -1,0 +1,285 @@
+name: M0 Determinism Lanes (BD-008)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FD_RUST_TOOLCHAIN: nightly-2026-08-31
+  CARGO_DENY_VERSION: "0.20.2"
+  BD004_REQUIRE_CARGO_DENY: "1"
+  COVERED_BUILD: "false"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lane:
+    name: "${{ matrix.lane_id }} (${{ matrix.target }} / ${{ matrix.mode }})"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane_id: L1
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            mode: debug
+            cargo_flag: ""
+            cargo_deny_target: x86_64-unknown-linux-musl
+            cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          - lane_id: L2
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            mode: release
+            cargo_flag: "--release"
+            cargo_deny_target: x86_64-unknown-linux-musl
+            cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          - lane_id: L3
+            os: macos-14
+            target: aarch64-apple-darwin
+            mode: debug
+            cargo_flag: ""
+            cargo_deny_target: aarch64-apple-darwin
+            cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3
+          - lane_id: L4
+            os: macos-14
+            target: aarch64-apple-darwin
+            mode: release
+            cargo_flag: "--release"
+            cargo_deny_target: aarch64-apple-darwin
+            cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned FD-RUST-00 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${FD_RUST_TOOLCHAIN}" --profile minimal --component rustfmt,clippy --target "${{ matrix.target }}"
+          rustup override set "${FD_RUST_TOOLCHAIN}"
+          rustc_ver="$(rustc --version)"
+          echo "rustc: ${rustc_ver}"
+          case "${rustc_ver}" in
+            *nightly*) ;;
+            *) echo "ERROR: expected ${FD_RUST_TOOLCHAIN}, got ${rustc_ver}" >&2; exit 1 ;;
+          esac
+
+      - name: Install pinned cargo-deny (fail closed on missing or tampered binary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${CARGO_DENY_VERSION}"
+          tgt="${{ matrix.cargo_deny_target }}"
+          expected_sha="${{ matrix.cargo_deny_sha256 }}"
+          tarball="cargo-deny-${ver}-${tgt}.tar.gz"
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${ver}/${tarball}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "${tmpdir}"' EXIT
+          curl -fsSL --retry 3 --proto '=https' --tlsv1.2 "${url}" -o "${tmpdir}/${tarball}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual_sha="$(sha256sum "${tmpdir}/${tarball}" | awk '{print $1}')"
+          else
+            actual_sha="$(shasum -a 256 "${tmpdir}/${tarball}" | awk '{print $1}')"
+          fi
+          if [ "${actual_sha}" != "${expected_sha}" ]; then
+            echo "ERROR: cargo-deny SHA-256 mismatch: expected ${expected_sha}, got ${actual_sha}" >&2
+            exit 1
+          fi
+          mkdir -p "${HOME}/.local/bin"
+          tar -xzf "${tmpdir}/${tarball}" -C "${tmpdir}"
+          install -m 0755 "${tmpdir}/cargo-deny-${ver}-${tgt}/cargo-deny" "${HOME}/.local/bin/cargo-deny"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          got_ver="$("${HOME}/.local/bin/cargo-deny" --version)"
+          echo "installed: ${got_ver}"
+          if [ "${got_ver}" != "cargo-deny ${ver}" ]; then
+            echo "ERROR: expected cargo-deny ${ver}, got ${got_ver}" >&2
+            exit 1
+          fi
+
+      - name: Build std-only xtask (uncovered M0 tooling; no asupersync or fsqlite)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
+          cargo build --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p xtask
+          xtask_bin="target/${{ matrix.target }}/${{ matrix.mode }}/xtask"
+          test -x "${xtask_bin}"
+          echo "XTASK_BIN=${xtask_bin}" >> "${GITHUB_ENV}"
+
+      - name: Roster-first gate before any covered build (OPEN-001 (b))
+        id: roster_gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${XTASK_BIN}" check-roster docs/delivery/roster.toml --json
+          "${XTASK_BIN}" check-ci --check-runner \
+            --workspace . \
+            --roster docs/delivery/roster.toml \
+            --runner-operator "${RUNNER_OPERATOR:-github-actions}" \
+            --runner-model-family "${RUNNER_MODEL_FAMILY:-none}" \
+            --build-scope uncovered \
+            --json
+          echo "check-roster=PASS" >> ci-receipts/checks.kv
+
+      - name: Repeatable BD-001 scaffold check for target
+        id: scaffold_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${XTASK_BIN}" check-scaffold --allow-populated-lock --target "${{ matrix.target }}" --json
+          echo "check-scaffold=PASS" >> ci-receipts/checks.kv
+
+      - name: Run M0 workspace checks
+        id: workspace_checks
+        shell: bash
+        run: |
+          set -uo pipefail
+          rc=0
+          run_chk() {
+            local name="$1"
+            shift
+            echo "=== ${name} ==="
+            if "$@"; then
+              echo "${name}=PASS" >> ci-receipts/checks.kv
+            else
+              echo "${name}=FAIL" >> ci-receipts/checks.kv
+              rc=1
+            fi
+          }
+
+          run_chk check-contract "${XTASK_BIN}" check-contract --json
+          run_chk check-budgets  "${XTASK_BIN}" check-budgets --json
+
+          if [ -d crates/fpline-service ]; then
+            run_chk check-layers "${XTASK_BIN}" check-layers --live --json
+            run_chk check-scope  "${XTASK_BIN}" check-scope --live --json
+          else
+            run_chk check-layers "${XTASK_BIN}" check-layers \
+              --budgets registries/budgets.toml \
+              --profiles registries/build_profiles.toml \
+              --metadata-dir data/fixtures/bd-003/metadata \
+              --fixture-root data/fixtures/bd-003/workspace_clean \
+              --repo-root . --json
+            run_chk check-scope "${XTASK_BIN}" check-scope \
+              --budgets registries/budgets.toml \
+              --profiles registries/build_profiles.toml \
+              --metadata-dir data/fixtures/bd-003/metadata \
+              --fixture-root data/fixtures/bd-003/workspace_clean \
+              --repo-root . --json
+          fi
+
+          run_chk check-deps bash -euo pipefail -c '
+            "${XTASK_BIN}" check-deps --require-m0-pair --json
+            cargo-deny --config deny.toml check licenses bans sources
+          '
+          run_chk check-stack-lock "${XTASK_BIN}" check-stack-lock --verify --json
+          run_chk check-cx         "${XTASK_BIN}" check-cx --json
+          run_chk check-names      "${XTASK_BIN}" check-names --json
+          run_chk check-lifts      "${XTASK_BIN}" check-lifts --json
+          run_chk check-flags      "${XTASK_BIN}" check-flags --json
+          run_chk check-claims     "${XTASK_BIN}" check-claims --json
+          run_chk check-ci         "${XTASK_BIN}" check-ci --verify-all --json
+
+          exit "${rc}"
+
+      - name: Run xtask unit and e2e test suite (BD004_REQUIRE_CARGO_DENY=1)
+        id: xtask_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${BD004_REQUIRE_CARGO_DENY}" = "1"
+          command -v cargo-deny >/dev/null 2>&1
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p xtask
+
+      - name: Emit per-lane BDF-010 receipt
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
+          touch ci-receipts/checks.kv
+          verdict="PASS"
+          if [ "${{ steps.roster_gate.outcome }}" != "success" ] || \
+             [ "${{ steps.scaffold_check.outcome }}" != "success" ] || \
+             [ "${{ steps.workspace_checks.outcome }}" != "success" ] || \
+             [ "${{ steps.xtask_tests.outcome }}" != "success" ]; then
+            verdict="FAIL"
+          fi
+          if [ -n "${XTASK_BIN:-}" ] && [ -x "${XTASK_BIN}" ]; then
+            "${XTASK_BIN}" check-ci --emit-receipt "ci-receipts/${{ matrix.lane_id }}.json" \
+              --lane "${{ matrix.lane_id }}" \
+              --target "${{ matrix.target }}" \
+              --mode "${{ matrix.mode }}" \
+              --lanes docs/delivery/lanes.toml \
+              --roster docs/delivery/roster.toml \
+              --profiles registries/build_profiles.toml \
+              --stack-lock franken-stack.lock \
+              --plan COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md \
+              --candidate-rev "${GITHUB_SHA}" \
+              --runner-operator "${RUNNER_OPERATOR:-github-actions}" \
+              --runner-model-family "${RUNNER_MODEL_FAMILY:-none}" \
+              --build-scope uncovered \
+              --evidence-class live_ci \
+              --checks-file ci-receipts/checks.kv \
+              --verdict "${verdict}" \
+              --json
+          else
+            echo "ERROR: xtask binary unavailable; cannot emit PASS receipt" >&2
+            exit 1
+          fi
+
+      - name: Upload lane receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-lane-receipt-${{ matrix.lane_id }}
+          path: ci-receipts/${{ matrix.lane_id }}.json
+          if-no-files-found: warn
+
+  aggregate:
+    name: Aggregate L1-L4 Determinism Receipts (BDF-010)
+    needs: [lane]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned FD-RUST-00 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${FD_RUST_TOOLCHAIN}" --profile minimal
+          rustup override set "${FD_RUST_TOOLCHAIN}"
+
+      - name: Download all lane receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-lane-receipt-*
+          merge-multiple: true
+          path: ci-receipts
+
+      - name: Verify 4-lane aggregate (fails on any missing, failed, or drifted lane)
+        id: verify_aggregate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask -- check-ci \
+            --aggregate-receipts ci-receipts \
+            --lanes docs/delivery/lanes.toml \
+            --out ci-receipts/aggregate.json \
+            --json
+
+      - name: Upload aggregate receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-aggregate-receipt
+          path: ci-receipts/aggregate.json
+          if-no-files-found: warn

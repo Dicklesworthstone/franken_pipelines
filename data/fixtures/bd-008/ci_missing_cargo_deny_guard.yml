@@ -1,0 +1,32 @@
+# Negative fixture: ONLY BD004_REQUIRE_CARGO_DENY fail-closed guard is omitted.
+name: Broken CI Missing Cargo-Deny Guard
+on: [push]
+permissions:
+  contents: read
+env:
+  FD_RUST_TOOLCHAIN: nightly-2026-08-31
+  CARGO_DENY_VERSION: "0.20.2"
+  COVERED_BUILD: "false"
+jobs:
+  lane:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane_id: L1, target: x86_64-unknown-linux-gnu, mode: debug, cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f }
+          - { lane_id: L2, target: x86_64-unknown-linux-gnu, mode: release, cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f }
+          - { lane_id: L3, target: aarch64-apple-darwin, mode: debug, cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 }
+          - { lane_id: L4, target: aarch64-apple-darwin, mode: release, cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 }
+    steps:
+      - run: xtask check-roster && xtask check-ci --check-runner
+      - run: xtask check-scaffold --target x86_64-unknown-linux-gnu
+      - run: xtask check-contract && xtask check-budgets && xtask check-layers && xtask check-scope && xtask check-deps && xtask check-stack-lock && xtask check-cx && xtask check-names && xtask check-lifts && xtask check-flags && xtask check-claims && xtask check-ci --verify-all
+      - run: cargo test -p xtask
+      - run: xtask check-ci --emit-receipt out.json
+  aggregate:
+    needs: [lane]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: xtask check-ci --aggregate-receipts ci-receipts

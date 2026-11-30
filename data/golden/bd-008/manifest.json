@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "bead": "BD-008",
+  "purpose": "BLAKE3-pinned golden harmonized lead rulings (ADR-LEAD-01..08) and PO-NUM-3 4-tuple CI lane matrix.",
+  "files": [
+    {
+      "path": "lead-rulings.md",
+      "blake3": "blake3:620a74c1a8cb05ad7fab6851af724d2f2cdd8a42bcc1d7333de23c896f9b1c4f",
+      "description": "Verbatim harmonized lead rulings quoted from planning/draft/ASSEMBLY_NOTES.md (ADR-LEAD-01..07) and planning/review/R9_LEAD_DECISIONS.md L9-03 (ADR-LEAD-08)"
+    },
+    {
+      "path": "lanes.toml",
+      "blake3": "blake3:fa0c8ab12816124de2e95ee4157895a051047405ea0003c8ee58c1035e2a9d20",
+      "description": "Authoritative 4-tuple PO-NUM-3 determinism lane matrix (L1-L4), pinned toolchain nightly-2026-08-31, declared BuildProfiles, and pinned cargo-deny 0.20.2 SHA-256 checksums"
+    }
+  ]
+}
