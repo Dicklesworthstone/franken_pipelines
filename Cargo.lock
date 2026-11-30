@@ -80,6 +80,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-registry"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-formats",
+]
+
+[[package]]
+name = "fpline-time"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
+
+[[package]]
 name = "fpline-units"
 version = "0.0.1"
 dependencies = [

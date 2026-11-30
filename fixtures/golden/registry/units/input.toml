@@ -1,0 +1,121 @@
+# Synthetic schema fixture; no permission or source qualification is implied.
+registry = "units"
+schema_version = 1
+epoch = 1
+
+[[units]]
+id = "Dth"
+kind = "energy"
+exact_si = { numerator = "52752792631", denominator = "50" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "MMBtu"
+kind = "energy"
+exact_si = { numerator = "52752792631", denominator = "50" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "GJ"
+kind = "energy"
+exact_si = { numerator = "1000000000", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "Mcf"
+kind = "std_gas_volume"
+exact_si = { numerator = "55306341", denominator = "1953125" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "10^3m3"
+kind = "std_gas_volume"
+exact_si = { numerator = "1000", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "bbl"
+kind = "liq_volume"
+exact_si = { numerator = "9936705933", denominator = "62500000000" }
+representation = "scaled_decimal"
+target_scale = 2
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "m3"
+kind = "liq_volume"
+exact_si = { numerator = "1", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "bbl-mi"
+kind = "volume_distance"
+exact_si = { numerator = "124934203695609", denominator = "488281250000" }
+representation = "scaled_decimal"
+target_scale = 2
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "fraction"
+kind = "fraction"
+exact_si = { numerator = "1", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 9
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "fraction_delta"
+kind = "fraction_delta"
+exact_si = { numerator = "1", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 9
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "Pa"
+kind = "pressure"
+exact_si = { numerator = "1", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "K"
+kind = "temperature_absolute"
+exact_si = { numerator = "1", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+
+[[units]]
+id = "delta_K"
+kind = "temperature_delta"
+exact_si = { numerator = "1", denominator = "1" }
+representation = "scaled_decimal"
+target_scale = 3
+rounding = "ROUND-HALF-EVEN"
+source = { reference = "SPEC-FIXTURE-UNITS", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }

@@ -102,15 +102,31 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-formats` | Bounded binary framing, exact neutral quantities, version dispatch and canonical testlog codecs |
 | `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
 | `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
+| `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
+| `fpline-registry` | Strict typed registry loading for seven families, canonical TOML and BLAKE3 identities, scoped source metadata, and the `registry-check` command |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
 
 ```bash
-cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money
+rch exec --require-remote -- cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money -p fpline-time -p fpline-registry
 python3 scripts/check_core_clippy.py
-cargo test -p xtask --test e2e_bd_232
+rch exec --require-remote -- cargo test -p xtask --test e2e_bd_232
 ```
+
+The time library includes independently produced date and timezone regression fixtures. The registry loader
+includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require
+execution through the repository's `rch` build workflow; no gate or full bead qualification is claimed.
+
+Inspect a registry file and verify its canonical identity with:
+
+```bash
+rch exec --require-remote -- cargo run -p fpline-registry --bin registry-check -- fixtures/golden/registry/units/input.toml --digest
+```
+
+The supported registry schemas and their validation rules are documented in
+[`crates/fpline-registry/SCHEMA.md`](crates/fpline-registry/SCHEMA.md). Loading source permission metadata does not
+perform acquisition or authorize access.
 
 The capture integration test uses a local HTTP server and validates its structured testlog. It does not fetch
 production data. The negative Clippy probe checks that direct platform math calls cannot silently bypass `core::det`.
