@@ -28,6 +28,12 @@ also bind, and they win any conflict:
 4. **Check only.** You may run `cargo check -p <your crate> --all-targets` (rch offloads it). Do not run
    `cargo test`, `cargo build --workspace` or a workspace-wide clippy. The orchestrator runs tests centrally;
    this is the code-first rule, and it keeps the build fleet uncontended.
+   **E2E scripts run through cargo.** Local compiles are forbidden, and rch refuses to return a Linux binary to
+   this Mac, so a script that builds and runs a binary locally cannot run here. Give every `tests/e2e/*.sh` a cargo
+   integration test in the owning crate's `tests/` (for example `xtask/tests/e2e_bd_001.rs`). The test runs the
+   script with the binary path from `env!("CARGO_BIN_EXE_<bin>")` (for example `XTASK_BIN`) and asserts success.
+   The script must not call `cargo build` when that variable is set, and may use only tools a Linux worker has
+   (bash, python3 stdlib, coreutils).
 5. **Commit.** Commit only your bead's paths: `git add <explicit paths>`, never `-A` or `.`. Run
    `ubs <changed files>` first. The message is `BD-nnn: <what changed>`. Do not push; the orchestrator pushes after
    verification.
