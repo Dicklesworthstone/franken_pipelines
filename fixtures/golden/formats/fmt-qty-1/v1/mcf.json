@@ -1,0 +1,9 @@
+{
+  "mantissa": "1234567",
+  "scale": 3,
+  "kind": "std_gas_volume",
+  "basis": "BASE-US-1473-60F-DRY",
+  "source_scale": 6,
+  "reporting_scale": 3,
+  "currency": null
+}

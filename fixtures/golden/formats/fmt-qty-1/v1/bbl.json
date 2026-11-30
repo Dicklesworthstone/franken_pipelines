@@ -1,0 +1,9 @@
+{
+  "mantissa": "12345",
+  "scale": 2,
+  "kind": "liq_volume",
+  "basis": "BASE-BBL-60F-GSV",
+  "source_scale": 4,
+  "reporting_scale": 2,
+  "currency": null
+}

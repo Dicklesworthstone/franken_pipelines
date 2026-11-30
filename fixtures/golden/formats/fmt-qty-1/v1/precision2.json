@@ -1,0 +1,9 @@
+{
+  "mantissa": "150",
+  "scale": 2,
+  "kind": "energy",
+  "basis": "BTU-IT",
+  "source_scale": 2,
+  "reporting_scale": 3,
+  "currency": null
+}

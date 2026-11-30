@@ -9,8 +9,8 @@
 
 ## Purpose
 
-Supply shared identities, portable content hashes, deterministic arithmetic and determinism classes.
-No runtime, clock, filesystem, network or policy authority lives in this S0 crate.
+Supply typed identities, portable hashes, deterministic arithmetic and output classes.
+This S0 crate has no runtime, clock, I/O or policy authority.
 
 ## Inputs
 
@@ -60,18 +60,19 @@ seal8 is lowercase hexadecimal. Underflow may produce a retained subnormal or po
 
 ## Oracles
 
-The unchanged official BLAKE3 1.8.2 test_vectors.json under fixtures/blake3 supplies 35 independent
-cases for three modes; registries/fd-core-00.toml pins its SHA-256.
+Official BLAKE3 1.8.2 fixtures cover 35 cases in three modes; registries/fd-core-00.toml pins their SHA-256.
 Exact identities and ln(2^-1074) supply numerical edge answers.
 fixtures/worlds.tsv is the shared valid/malformed grammar corpus.
 Properties cover 4,098 hashing split boundaries, reductions with 1/2/8 workers, immutable tombstones
 and hidden/observable key separation at the actual 64-bit width over one million stream IDs.
+Pinned Linux x86_64 debug/release tests and strict Clippy pass.
+The negative Clippy probe rejects all 15 forbidden call sites.
 
 ## Known gaps
 
 **Partial BD-012 delivery.** No GATE-DET-01 PASS or bead closure is claimed.
 The independently frozen 10,000-input KA-SUB-12 corpus, aarch64-darwin debug/release observations,
-paired-lane collection, FMT-TESTLOG-1 evidence script, negative Clippy fixtures, downstream
+paired-lane collection, FMT-TESTLOG-1 evidence script, downstream
 unclassified-field scanner and upstream check-layers closure witness remain outstanding.
 The FD-CORE-00 package pins are recorded separately; per-profile admission of both packages
 through franken-stack.lock and check-stack-lock remains outstanding.
