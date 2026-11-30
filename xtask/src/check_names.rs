@@ -1222,14 +1222,65 @@ mod tests {
         fs::write(dir.join("xtask/src/main.rs"), "fn main() {}\n").expect("write xtask/src/main.rs");
     }
 
+    /// Writes a hermetic budgets fixture where ONLY `xtask` is `status = "active"` so minimal
+    /// `xtask`-only fixture workspaces never fire `active_budget_missing_manifest` as live crates
+    /// (e.g. `fpline-core`) activate in `registries/budgets.toml`.
+    fn write_xtask_only_budgets_fixture(root: &Path, dir: &Path) -> PathBuf {
+        fs::create_dir_all(dir).expect("mkdir budgets fixture dir");
+        let live = fs::read_to_string(root.join("registries/budgets.toml")).expect("read live budgets.toml");
+        let mut out = String::with_capacity(live.len());
+        let mut parts = live.split("[[crate]]");
+        if let Some(header) = parts.next() {
+            out.push_str(header);
+        }
+        for block in parts {
+            out.push_str("[[crate]]");
+            let is_xtask = block.lines().any(|l| l.trim() == "crate = \"xtask\"");
+            if is_xtask {
+                out.push_str(block);
+            } else {
+                for line in block.split_inclusive('\n') {
+                    let trimmed = line.trim();
+                    if trimmed == "status = \"active\"" {
+                        out.push_str("status = \"planned\"\n");
+                    } else if trimmed.starts_with("contract = ") {
+                        continue;
+                    } else {
+                        out.push_str(line);
+                    }
+                }
+            }
+        }
+        let path = dir.join("budgets-xtask-only.toml");
+        fs::write(&path, out).expect("write hermetic budgets fixture");
+        path
+    }
+
     #[test]
     fn neg_d32_manifest_checks_through_check_workspace_names_and_cli() {
         let root = repo_root();
         let (cw, cw_hex) = load_golden_crosswalk();
-        let budgets_path = root.join("registries/budgets.toml");
         let cw_path = root.join("data/golden/bd-006/crosswalk-42.1.toml");
-        let budgets = load_budgets_from_path(&budgets_path, None).expect("budgets");
         let base = std::env::temp_dir().join(format!("fpline-bd006-d32-{}", std::process::id()));
+        let budgets_path = write_xtask_only_budgets_fixture(&root, &base);
+        let budgets = load_budgets_from_path(&budgets_path, None).expect("hermetic budgets");
+
+        // Positive control: clean xtask-only workspace passes both check_workspace_names and CLI.
+        let ws_clean = base.join("ws-clean");
+        write_minimal_ws(
+            &ws_clean,
+            "[workspace]\nmembers = [\"xtask\"]\nresolver = \"2\"\n[workspace.package]\npublish = false\n",
+            "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n",
+        );
+        let rep_clean = check_workspace_names(&ws_clean, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), None);
+        assert!(rep_clean.passed(), "clean xtask-only fixture must pass hermetic budgets: {:?}", rep_clean.diagnostics);
+        let cli_clean = run(&[
+            "--root".into(), ws_clean.display().to_string(),
+            "--budgets".into(), budgets_path.display().to_string(),
+            "--crosswalk".into(), cw_path.display().to_string(),
+            "--no-contract-files".into(), "--json".into(),
+        ]);
+        assert_eq!(cli_clean, ExitCode::SUCCESS, "CLI check-names must pass on clean xtask-only fixture");
 
         // Case 1: publish = true violates D-32 (`d32_publish_not_false`)
         let ws_pub = base.join("ws-publish-true");
@@ -1270,6 +1321,10 @@ mod tests {
         assert!(
             rep_pre.diagnostics.iter().any(|d| d.code == "d32_bad_prefix" && d.subject == "fmine-core"),
             "expected d32_bad_prefix for fmine-core, got: {:?}", rep_pre.diagnostics
+        );
+        assert!(
+            !rep_pre.diagnostics.iter().any(|d| d.code == "active_budget_missing_manifest"),
+            "hermetic budgets fixture must not trigger active_budget_missing_manifest: {:?}", rep_pre.diagnostics
         );
         let cli_pre = run(&[
             "--root".into(), ws_pre.display().to_string(),
