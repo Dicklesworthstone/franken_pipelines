@@ -109,7 +109,56 @@ Calibration transport supports only exact positive affine re-expression with
 unchanged physical support and scope, a single input and a supplied admitted
 transform receipt. Uncertain factors, fitted maps, extrapolation and multi-input
 dependence require new qualification. It never adds observations. The NL-8 score
-uses the original exact cov80 and KS-PIT fractions.
+uses the original exact cov80 and KS-PIT fractions. Piecewise unsigned-fraction
+comparison avoids overflowing an intermediate when the final score is exactly
+representable.
+
+## Guarded numerical execution
+
+NumericClaim binds exact Rational cells to a ClaimInput, original Claim identities,
+vintages and uncertainty metadata. NumericProposition additionally binds the
+admitted Meaning and PropositionBasis. The explicit source constructor checks
+that gas-volume and energy meanings agree with their numerical dimensions.
+The compatibility constructor binds Other/NotApplicable and permits no implicit
+reinterpretation at display.
+
+| Numerical operation | Executed behavior |
+| --- | --- |
+| additive_union | Count identical source intervals once; refuse unequal or partial overlaps |
+| integrate | Multiply declared constant per-second rates by observed interval durations |
+| pointwise_heat | Multiply contemporaneous gas and positive heating values with explicit matching water conventions |
+| spatial_aggregate | Sum additive totals across distinct subject populations |
+| identity_join | Preserve both matched values and retain unmatched domain members as missing |
+| pushforward | Translate cells and retain the map receipt and exact shift |
+
+Every operation calls the existing qualified metadata composer. Numeric cells
+must exactly partition the admitted measured and imputed support. An interval
+total cannot be split by an integration, heating-value or join boundary without
+a separate qualified profile. Explicitly constant rates and intensive cells can
+be intersected. Gas and heating-value conventions survive the applicable
+operators; material imputation cannot be admitted at a measured, reported or
+calibrated source ceiling.
+
+render_numeric_total, render_numeric_series and render_numeric_join gate state
+and disclosure before use guards, coverage diagnostics and arithmetic. Complete
+totals refuse gaps. TotalScope::Covered explicitly requests a subtotal while
+retaining the entire declared support. Missing values and observed zeros stay
+distinct. NumericClaim and NumericJoin expose no unguarded values, equality
+oracle or diagnostic payload.
+
+Rendering takes source meaning, regulatory basis, temporal grain and data origin
+from the admitted binding, overriding contradictory request fields. Aggregation
+and joins require compatible propositions. Integration and shifts preserve
+them; heat conversion changes GasVolume to Energy while preserving stages such
+as Scheduled and Measured. A heating-value reference alone cannot render an
+unconverted volume as energy. Original source metadata, transform registry and
+qualification digests, and time-map parameters remain attached to rendered data.
+
+These scalar operations require values already normalized to the units of
+their declared bases. They neither validate source authority nor propagate a
+new probability distribution. The existing weighted_mix helper is separate
+from NumericClaim's additive spatial execution; a guarded numerical weighted
+heat pipeline and heterogeneous-dimension joins remain future work.
 
 ## Refusals
 
@@ -194,7 +243,15 @@ supersession, provisional/final state, source-validity binding and fallback
 receipt binding. Semantic negative cases exercise the distinct propositions
 and required acts, bases, heating-value Claims and refund exposure.
 
-Calibration regressions check the exact NL-8 formula, affine round trips and
+Numerical regression groups exercise the 805,000 and 2,412,000 totals, observed
+rate integration, eighteen-hour gas/heat intersection, partial and empty support,
+physical conventions, paired identity joins, hidden overflow, calibration color,
+immutable propositions and source-unit consistency. They include explicit forged
+display meaning and regulatory-basis cases.
+
+Calibration regressions include a 10,201-point independent integer oracle,
+large-denominator boundaries, analytical PIT and interval-hit preservation, and
+independently recomputed affine CRPS. They also check affine round trips and
 dimensional score scaling, unchanged sample counts, vintage/support binding,
 and refusal for uncertain, fitted, extrapolated, changed-domain or multi-input
 transports. Compile-fail doctests protect computed fields and the fallback
