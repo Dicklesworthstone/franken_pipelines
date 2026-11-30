@@ -1180,6 +1180,12 @@ recorded_at = "2026-11-29T19:45:00Z"
             "diagnostic must NEVER echo pasted credential: {err_secret}"
         );
         assert!(err_secret.contains("content redacted"));
+        assert!(
+            err_secret.contains("credential or key pattern detected")
+                || err_secret.contains("secret token pattern detected"),
+            "expected credential/secret detector diagnostic, got: {err_secret}"
+        );
+        assert!(!err_secret.contains("licence or permission prose"));
 
         let fake_pem = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
         let roster_with_pem = format!(
@@ -1196,6 +1202,7 @@ recorded_at = "2026-11-29T19:45:00Z"
         );
         let err_pem = parse_roster_str(&roster_with_pem, "pem.toml")
             .expect_err("pasted private key header must be rejected");
+        assert!(err_pem.contains("credential or key pattern detected"), "got: {err_pem}");
         assert!(!err_pem.contains(&fake_pem));
         assert!(!err_pem.contains("FPLINE-REF-"));
 
@@ -1221,6 +1228,12 @@ recorded_at = "2026-11-29T19:45:00Z"
             "diagnostic must NEVER echo pasted permission text: {err_perm}"
         );
         assert!(err_perm.contains("content redacted"));
+        assert!(
+            err_perm.contains("licence or permission prose detected"),
+            "expected permission prose diagnostic, got: {err_perm}"
+        );
+        assert!(!err_perm.contains("credential or key pattern"));
+        assert!(!err_perm.contains("secret token pattern"));
 
         // Multiline string blob must also be rejected without echoing.
         let unique_blob = "UNIQUE_MULTILINE_BLOB_NEVER_ECHO_7741";

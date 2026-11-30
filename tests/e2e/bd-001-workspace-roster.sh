@@ -584,20 +584,67 @@ record_step_outcome(
     observed_outcome=obs,
     exec_rec=exec_rec,
     elapsed_ms=ms,
-    extra_check_ok=("crates/fpline-seeded/Cargo.toml" in combined and "FPLINE-REF-" not in combined),
-    fail_reason="expected rejection naming crates/fpline-seeded/Cargo.toml without FPLINE-REF-",
+    extra_check_ok=(
+        "scaffold_publish_true_rejected" in combined
+        and "crates/fpline-seeded/Cargo.toml" in combined
+        and "FPLINE-REF-" not in combined
+    ),
+    fail_reason="expected scaffold_publish_true_rejected naming crates/fpline-seeded/Cargo.toml without FPLINE-REF-",
     fault_class="mutation.publish_true_manifest",
     fault_control="xtask:check-scaffold",
 )
 
-# Negative test: pasted synthetic secret & permission text rejected without echoing
+# Negative test (Item 3): reserved `fpipe` crate name rejected with scaffold_reserved_name_rejected
+# Use a manifest path that does NOT contain "fpipe" so only the real name check can match.
+fpipe_ws = WORK_DIR / "seeded-reserved-name"
+(fpipe_ws / "crates/member_a/src").mkdir(parents=True, exist_ok=True)
+(fpipe_ws / "Cargo.toml").write_text(
+    '[workspace]\nresolver = "3"\nmembers = ["crates/member_a"]\n\n'
+    '[workspace.package]\npublish = false\n',
+    encoding="utf-8",
+)
+(fpipe_ws / "rust-toolchain.toml").write_bytes((REPO_ROOT / "rust-toolchain.toml").read_bytes())
+(fpipe_ws / "franken-stack.lock").write_bytes((REPO_ROOT / "franken-stack.lock").read_bytes())
+fpipe_member = fpipe_ws / "crates/member_a/Cargo.toml"
+fpipe_member.write_text(
+    '[package]\nname = "fpipe"\nversion = "0.0.1"\nedition = "2024"\npublish = false\n',
+    encoding="utf-8",
+)
+(fpipe_ws / "crates/member_a/src/lib.rs").write_text("", encoding="utf-8")
+
+rc, stdout, stderr, exec_rec, ms = run_xtask(
+    ["check-scaffold", "--root", str(fpipe_ws), "--skip-fixtures", "--json"]
+)
+obs = "accepted" if rc == 0 else "refused"
+combined = stdout + "\n" + stderr
+record_step_outcome(
+    step="negative.reserved_name_fpipe",
+    inputs={
+        "seeded_member": blake3_file(fpipe_member),
+        "seeded_root": blake3_file(fpipe_ws / "Cargo.toml"),
+    },
+    expected_outcome="refused",
+    observed_outcome=obs,
+    exec_rec=exec_rec,
+    elapsed_ms=ms,
+    extra_check_ok=(
+        "scaffold_reserved_name_rejected" in combined
+        and "crate name `fpipe`" in combined
+        and "crates/member_a/Cargo.toml" in combined
+        and "FPLINE-REF-" not in combined
+    ),
+    fail_reason=f"expected scaffold_reserved_name_rejected for fpipe without FPLINE-REF-; got: {combined[:300]}",
+    fault_class="mutation.reserved_name_fpipe",
+    fault_control="xtask:check-scaffold",
+)
+
+# Negative test (Item 2a): pasted synthetic secret ONLY — rejected with credential/secret diagnostic, no echo
 syn_secret = "sk-" + "proj-" + "SYNTHETICE2E0000000000000000"
-syn_perm = "express prior written permission granted to Restricted Parties"
-forbidden_tokens_for_redaction_check.extend([syn_secret, syn_perm])
-secret_roster = WORK_DIR / "seeded-secret-roster.toml"
+forbidden_tokens_for_redaction_check.append(syn_secret)
+secret_roster = WORK_DIR / "seeded-secret-only-roster.toml"
 secret_roster.write_text(
-    f'schema = 1\n# {syn_secret}\n# {syn_perm}\n'
-    '[[runner]]\nrunner_id = "r-seeded"\noperator = "owner"\n'
+    f'schema = 1\n# {syn_secret}\n'
+    '[[runner]]\nrunner_id = "r-seeded-secret"\noperator = "owner"\n'
     'model_family = "gemini"\nassigned_scope = ["BD-001"]\n'
     'covered = false\nrecorded_at = "2026-11-29T19:45:00Z"\n',
     encoding="utf-8",
@@ -605,7 +652,14 @@ secret_roster.write_text(
 rc, stdout, stderr, exec_rec, ms = run_xtask(["check-roster", str(secret_roster), "--json"])
 obs = "accepted" if rc == 0 else "refused"
 combined = stdout + "\n" + stderr
-no_echo = (syn_secret not in combined) and (syn_perm not in combined)
+secret_diag_ok = (
+    (syn_secret not in combined)
+    and "roster_forbidden_content" in combined
+    and ("credential or key pattern detected" in combined or "secret token pattern detected" in combined)
+    and "licence or permission prose" not in combined
+    and "content redacted" in combined
+    and "FPLINE-REF-" not in combined
+)
 record_step_outcome(
     step="negative.roster_secret_no_echo",
     inputs={"seeded_roster": blake3_file(secret_roster)},
@@ -613,21 +667,57 @@ record_step_outcome(
     observed_outcome=obs,
     exec_rec=exec_rec,
     elapsed_ms=ms,
-    extra_check_ok=(no_echo and "content redacted" in combined and "FPLINE-REF-" not in combined),
-    fail_reason="secret/permission text was echoed or not rejected cleanly",
-    fault_class="mutation.roster_secret_and_permission_prose",
-    fault_control="xtask:check-roster",
+    extra_check_ok=secret_diag_ok,
+    fail_reason=f"secret detector diagnostic missing or token echoed: {combined[:300]}",
+    fault_class="mutation.roster_secret_credential",
+    fault_control="xtask:check-roster.secret_detector",
+)
+
+# Negative test (Item 2b): pasted permission prose ONLY — rejected with permission-prose diagnostic, no echo
+syn_perm = "express prior written permission granted to Restricted Parties"
+forbidden_tokens_for_redaction_check.append(syn_perm)
+perm_roster = WORK_DIR / "seeded-permission-only-roster.toml"
+perm_roster.write_text(
+    f'schema = 1\n# {syn_perm}\n'
+    '[[runner]]\nrunner_id = "r-seeded-perm"\noperator = "owner"\n'
+    'model_family = "gemini"\nassigned_scope = ["BD-001"]\n'
+    'covered = false\nrecorded_at = "2026-11-29T19:45:00Z"\n',
+    encoding="utf-8",
+)
+rc, stdout, stderr, exec_rec, ms = run_xtask(["check-roster", str(perm_roster), "--json"])
+obs = "accepted" if rc == 0 else "refused"
+combined = stdout + "\n" + stderr
+perm_diag_ok = (
+    (syn_perm not in combined)
+    and "roster_forbidden_content" in combined
+    and "licence or permission prose detected" in combined
+    and "credential or key pattern" not in combined
+    and "secret token pattern" not in combined
+    and "content redacted" in combined
+    and "FPLINE-REF-" not in combined
+)
+record_step_outcome(
+    step="negative.roster_permission_prose_no_echo",
+    inputs={"seeded_roster": blake3_file(perm_roster)},
+    expected_outcome="refused",
+    observed_outcome=obs,
+    exec_rec=exec_rec,
+    elapsed_ms=ms,
+    extra_check_ok=perm_diag_ok,
+    fail_reason=f"permission prose diagnostic missing or prose echoed: {combined[:300]}",
+    fault_class="mutation.roster_permission_prose",
+    fault_control="xtask:check-roster.permission_prose_detector",
 )
 
 # ----------------------------------------------------------------------------
 # Final record: run.end
 # ----------------------------------------------------------------------------
 total_steps = step_pass + step_fail + step_not_run
-end_verdict = "FAIL" if step_fail > 0 else "PASS"
+end_verdict = "FAIL" if (step_fail > 0 or step_not_run > 0 or step_pass == 0) else "PASS"
 crash_pack_digest = None
 if end_verdict == "FAIL":
     crash_info = canonical_json(
-        {"run_id": RUN_ID, "bead": "BD-001", "fail_count": step_fail}
+        {"run_id": RUN_ID, "bead": "BD-001", "fail_count": step_fail, "not_run_count": step_not_run}
     ).encode("utf-8")
     crash_pack_digest = blake3_bytes(crash_info)
 
@@ -645,7 +735,7 @@ make_record(
     cmp_op="none",
     verdict=end_verdict,
     decision="accepted" if end_verdict == "PASS" else "refused",
-    reason=None if end_verdict == "PASS" else f"{step_fail} step(s) failed",
+    reason=None if end_verdict == "PASS" else f"{step_fail} failed, {step_not_run} not_run, {step_pass} passed",
     exec_rec=None,
     elapsed_ms=(time.monotonic_ns() - t_start) / 1_000_000.0,
     crash_pack=crash_pack_digest,
@@ -706,7 +796,7 @@ for idx, line in enumerate(raw_lines):
         assert isinstance(obj["tolerance_id"], str) and obj["tolerance_id"], f"seq {idx}: tolerance_id required for cmp=tol"
     else:
         assert obj["tolerance_id"] is None, f"seq {idx}: tolerance_id must be null when cmp!=tol"
-    assert obj["verdict"] in ("PASS", "FAIL", "NOT-RUN"), f"seq {idx}: verdict"
+    assert obj["verdict"] in ("PASS", "FAIL"), f"seq {idx}: verdict must be PASS or FAIL (NOT-RUN forbidden): {obj['verdict']!r}"
     assert isinstance(obj["decision"], str) and DECISION_RE.match(obj["decision"]), f"seq {idx}: invalid decision"
     if obj["verdict"] == "PASS":
         assert obj["reason"] is None, f"seq {idx}: reason must be null on PASS"
@@ -732,6 +822,10 @@ for idx, line in enumerate(raw_lines):
     if idx == len(raw_lines) - 1:
         assert obj["step"] == "run.end"
         assert int(obj["observed"]["n"]) == len(raw_lines) - 2
+        if obj["verdict"] == "PASS":
+            assert int(obj["observed"]["not_run"]) == 0, "run.end PASS requires not_run == 0"
+            assert int(obj["observed"]["fail"]) == 0, "run.end PASS requires fail == 0"
+            assert int(obj["observed"]["pass"]) > 0, "run.end PASS requires pass > 0"
 
     # Build canonical trace representation (strip ts, run_id, elapsed_ms, crash_pack, host, runner)
     tr = {k: v for k, v in obj.items() if k not in ("ts", "run_id", "elapsed_ms", "crash_pack")}

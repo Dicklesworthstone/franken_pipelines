@@ -831,6 +831,10 @@ publish = true
         )
         .expect_err("publish = true must be rejected");
         assert!(
+            err.contains("scaffold_publish_true_rejected"),
+            "error must emit scaffold_publish_true_rejected diagnostic: {err}"
+        );
+        assert!(
             err.contains("crates/fpline-core/Cargo.toml"),
             "error must name offending manifest: {err}"
         );
@@ -924,9 +928,13 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 "#;
-        let err = validate_package_manifest_str(crate_manifest, "crates/fpipe/Cargo.toml", true)
+        let err = validate_package_manifest_str(crate_manifest, "crates/member_a/Cargo.toml", true)
             .expect_err("crate named fpipe must be rejected");
-        assert!(err.contains("fpipe"));
+        assert!(
+            err.contains("scaffold_reserved_name_rejected"),
+            "expected scaffold_reserved_name_rejected diagnostic: {err}"
+        );
+        assert!(err.contains("crate name `fpipe`"), "expected crate name `fpipe`: {err}");
         assert!(!err.contains("FPLINE-REF-"));
 
         let bin_manifest = r#"
@@ -943,7 +951,11 @@ path = "src/main.rs"
         let err_bin =
             validate_package_manifest_str(bin_manifest, "crates/fpline-cli/Cargo.toml", true)
                 .expect_err("binary named fpipe must be rejected");
-        assert!(err_bin.contains("fpipe"));
+        assert!(
+            err_bin.contains("scaffold_reserved_name_rejected"),
+            "expected scaffold_reserved_name_rejected diagnostic: {err_bin}"
+        );
+        assert!(err_bin.contains("binary name `fpipe`"), "expected binary name `fpipe`: {err_bin}");
         assert!(!err_bin.contains("FPLINE-REF-"));
     }
 
