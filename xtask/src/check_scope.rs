@@ -2953,15 +2953,105 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
         assert_eq!(r1.to_json_value().to_canonical_json(), r2.to_json_value().to_canonical_json());
         let _ = fs::remove_dir_all(&tmp);
 
-        // REVIEW-falsepass-4 3.2: Honest count AND budget comparison of live `xtask` itself
-        // against live `registries/budgets.toml` (zero exemptions; GATE-SCOPE-01 reports BLOCK
-        // while xtask exceeds its governing 1.15x ceiling).
+        // REVIEW-falsepass-4 3.2 + msg 40663: Honest count AND independent budget-verdict
+        // oracle for live `xtask` against live `registries/budgets.toml` and `docs/adr`.
+        // Tests verify the checker is correct (without hardcoding BLOCK); CI's live gate
+        // enforces repo compliance.
         let xtask_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let repo_root = xtask_dir.parent().expect("repo root");
         let (xtask_loc, files) = count_crate_non_test_loc(xtask_dir).expect("count live xtask");
         assert!(xtask_loc > 0 && !files.is_empty());
 
-        let live_adrs = load_budget_amend_adrs(&repo_root.join("docs/adr"));
+        // Independently parse `xtask`'s `kloc_target` directly from `registries/budgets.toml`.
+        let budgets_raw = fs::read_to_string(repo_root.join("registries/budgets.toml"))
+            .expect("read live registries/budgets.toml");
+        let mut expected_kloc: Option<f64> = None;
+        for block in budgets_raw.split("[[crate]]").skip(1) {
+            let mut is_xtask = false;
+            let mut kloc = None;
+            for line in block.lines() {
+                let t = line.trim();
+                if t == r#"crate = "xtask""# {
+                    is_xtask = true;
+                } else if let Some(rest) = t.strip_prefix("kloc_target")
+                    && let Some((_, val)) = rest.split_once('=')
+                {
+                    kloc = val.trim().parse::<f64>().ok();
+                }
+            }
+            if is_xtask {
+                expected_kloc = kloc;
+                break;
+            }
+        }
+        let expected_gov_loc = (expected_kloc.expect("xtask kloc_target in budgets.toml") * 1000.0).round() as u64;
+
+        // Independently scan `docs/adr/BUDGET-AMEND*.md` for any approved/accepted covering ADR.
+        let mut has_accepted_covering_amend = false;
+        let adr_dir_live = repo_root.join("docs/adr");
+        if let Ok(entries) = fs::read_dir(&adr_dir_live) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !fname.starts_with("BUDGET-AMEND")
+                    || !fname.ends_with(".md")
+                    || fname.eq_ignore_ascii_case("BUDGET-AMEND-template.md")
+                {
+                    continue;
+                }
+                let Ok(body) = fs::read_to_string(&p) else { continue };
+                let mut adr_crate = String::new();
+                let mut adr_status = String::new();
+                let mut adr_proposed: Option<f64> = None;
+                for raw in body.lines() {
+                    let t = raw.trim().trim_start_matches('-').trim();
+                    let lower = t.to_ascii_lowercase();
+                    if (lower.starts_with("**crate:**") || lower.starts_with("crate:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        adr_crate = v.replace(['`', '*'], "").trim().to_string();
+                    } else if (lower.starts_with("**status:**") || lower.starts_with("status:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        adr_status = v.replace(['`', '*'], "").trim().to_ascii_lowercase();
+                    } else if (lower.starts_with("**proposed kloc:**") || lower.starts_with("proposed kloc:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        let clean = v.replace(['`', '*'], "");
+                        adr_proposed = clean.split_whitespace().next().and_then(|s| s.parse::<f64>().ok());
+                    }
+                }
+                let status_approved = (adr_status.starts_with("approved") || adr_status.starts_with("accepted"))
+                    && !["proposed", "rejected", "superseded", "draft", "candidate", "pending", "denied", "not", "revoked"]
+                        .iter()
+                        .any(|bad| adr_status.contains(bad));
+                let covers = adr_proposed.is_some_and(|pk| {
+                    let p_loc = (pk * 1000.0).round() as u64;
+                    pk > 0.0 && p_loc >= xtask_loc && p_loc > expected_gov_loc
+                });
+                if adr_crate == "xtask" && status_approved && covers {
+                    has_accepted_covering_amend = true;
+                }
+            }
+        }
+
+        // Independent threshold & verdict derivation (0.8x warn, 1.0x ADR gate, 1.15x hard ceiling).
+        let (lhs, gov) = (u128::from(xtask_loc) * 100, u128::from(expected_gov_loc));
+        let (expected_threshold, expected_verdict) = if expected_gov_loc == 0 || lhs >= gov * 115 {
+            (ThresholdVerdict::BlockCeiling, "FAIL")
+        } else if lhs >= gov * 100 {
+            if has_accepted_covering_amend {
+                (ThresholdVerdict::PassAmended, "PASS")
+            } else {
+                (ThresholdVerdict::FailNoAdr, "FAIL")
+            }
+        } else if lhs >= gov * 80 {
+            (ThresholdVerdict::Warn, "PASS")
+        } else {
+            (ThresholdVerdict::Pass, "PASS")
+        };
+
+        let live_adrs = load_budget_amend_adrs(&adr_dir_live);
         let xtask_meta = single_crate_meta("xtask", xtask_dir);
         let live_report = evaluate_profile_scope(&xtask_meta, &ScopeEvalOptions {
             profile: &profile,
@@ -2969,7 +3059,7 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
             registry: &reg,
             variances: &BTreeMap::new(),
             budget_adrs: &live_adrs,
-            adr_dir: &repo_root.join("docs/adr"),
+            adr_dir: &adr_dir_live,
             repo_root,
             lifts_path: &repo_root.join("registries/lifts.toml"),
             budgets_digest: "blake3:live",
@@ -2984,15 +3074,43 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
             .find(|c| c.crate_name == "xtask")
             .expect("xtask usage row");
         assert_eq!(usage.non_test_loc, xtask_loc);
+        assert_eq!(usage.governing_budget_loc, expected_gov_loc);
+        assert_eq!(usage.threshold, expected_threshold);
         assert_eq!(
             live_report.verdict,
-            "PASS",
-            "GATE-SCOPE-01 BLOCK for live xtask: measured {} non-test LOC ({:.2}% of {} LOC governing target; threshold={}; diagnostics={:?})",
+            expected_verdict,
+            "live xtask verdict mismatch: measured={} gov={} expected_threshold={} diags={:?}",
             usage.non_test_loc,
-            usage.ratio_pct,
             usage.governing_budget_loc,
-            usage.threshold.as_str(),
+            expected_threshold.as_str(),
             live_report.diagnostics
         );
+        let loc_str = xtask_loc.to_string();
+        match expected_threshold {
+            ThresholdVerdict::BlockCeiling => assert!(
+                live_report.diagnostics.iter().any(|d| d.severity == "FAIL"
+                    && d.check == "check-scope::ceiling_exceeded"
+                    && d.crate_name == "xtask"
+                    && d.message.contains(&loc_str)),
+                "expected check-scope::ceiling_exceeded diagnostic citing xtask and {loc_str}, got {:?}",
+                live_report.diagnostics
+            ),
+            ThresholdVerdict::FailNoAdr => assert!(
+                live_report.diagnostics.iter().any(|d| d.severity == "FAIL"
+                    && d.check == "check-scope::over_budget_no_adr"
+                    && d.crate_name == "xtask"
+                    && d.message.contains(&loc_str)),
+                "expected check-scope::over_budget_no_adr diagnostic citing xtask and {loc_str}, got {:?}",
+                live_report.diagnostics
+            ),
+            ThresholdVerdict::Warn => assert!(
+                live_report.diagnostics.iter().any(|d| d.severity == "WARN"
+                    && d.check == "check-scope::warning_threshold_80pct"
+                    && d.crate_name == "xtask"),
+                "expected check-scope::warning_threshold_80pct diagnostic for xtask, got {:?}",
+                live_report.diagnostics
+            ),
+            ThresholdVerdict::Pass | ThresholdVerdict::PassAmended => {}
+        }
     }
 }

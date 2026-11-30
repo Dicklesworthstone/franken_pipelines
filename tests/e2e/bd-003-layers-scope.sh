@@ -1745,25 +1745,105 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         stage="GATE-SCOPE-01/live/loc-crosscheck",
     )
 
-    # Step 4b (§3.2): Live GATE-SCOPE-01 verdict against live registries/budgets.toml.
-    # Honest gate check: while `xtask` exceeds 115% of its 8.0 kLOC budget without an
-    # owner BUDGET-AMEND or split, GATE-SCOPE-01 MUST report BLOCK (verdict == FAIL).
+    # Step 4b (§3.2 + msg 40663): Live GATE-SCOPE-01 checker-correctness oracle against
+    # live registries/budgets.toml and docs/adr (independent of check-scope; CI's live
+    # check-scope step remains the hard compliance gate).
+    # Independently parse xtask's kloc_target from registries/budgets.toml.
+    py_xtask_gov = -1
+    with open(fpath("registries/budgets.toml"), "r", encoding="utf-8") as btf:
+        for block in btf.read().split("[[crate]]")[1:]:
+            if 'crate = "xtask"' in block:
+                m_kloc = re.search(r"kloc_target\s*=\s*([0-9]+(?:\.[0-9]+)?)", block)
+                if m_kloc:
+                    py_xtask_gov = int(round(float(m_kloc.group(1)) * 1000.0))
+                break
+
+    py_xtask_loc = py_counts["xtask"]
+    py_has_accepted_amend = False
+    adr_dir_live = fpath("docs/adr")
+    if os.path.isdir(adr_dir_live):
+        for fname in sorted(os.listdir(adr_dir_live)):
+            if (
+                not fname.startswith("BUDGET-AMEND")
+                or not fname.endswith(".md")
+                or fname.lower() == "budget-amend-template.md"
+            ):
+                continue
+            with open(os.path.join(adr_dir_live, fname), "r", encoding="utf-8") as af:
+                body = af.read()
+            adr_crate = ""
+            adr_status = ""
+            adr_proposed = None
+            for raw_line in body.splitlines():
+                t = raw_line.strip().lstrip("-").strip()
+                lo = t.lower()
+                if lo.startswith("**crate:**") or lo.startswith("crate:"):
+                    adr_crate = t.split(":", 1)[1].replace("`", "").replace("*", "").strip()
+                elif lo.startswith("**status:**") or lo.startswith("status:"):
+                    adr_status = t.split(":", 1)[1].replace("`", "").replace("*", "").strip().lower()
+                elif lo.startswith("**proposed kloc:**") or lo.startswith("proposed kloc:"):
+                    val_s = t.split(":", 1)[1].replace("`", "").replace("*", "").strip().split()
+                    if val_s:
+                        try:
+                            adr_proposed = float(val_s[0])
+                        except ValueError:
+                            adr_proposed = None
+            bad_statuses = ("proposed", "rejected", "superseded", "draft", "candidate", "pending", "denied", "not", "revoked")
+            status_ok = (adr_status.startswith("approved") or adr_status.startswith("accepted")) and not any(
+                b in adr_status for b in bad_statuses
+            )
+            covers = (
+                adr_proposed is not None
+                and adr_proposed > 0.0
+                and int(round(adr_proposed * 1000.0)) >= py_xtask_loc
+                and int(round(adr_proposed * 1000.0)) > py_xtask_gov
+            )
+            if adr_crate == "xtask" and status_ok and covers:
+                py_has_accepted_amend = True
+
+    if py_xtask_gov <= 0 or py_xtask_loc * 100 >= py_xtask_gov * 115:
+        exp_thr, exp_verdict, exp_exit, exp_diag_check = ("block_ceiling", "FAIL", 1, "check-scope::ceiling_exceeded")
+    elif py_xtask_loc * 100 >= py_xtask_gov * 100:
+        if py_has_accepted_amend:
+            exp_thr, exp_verdict, exp_exit, exp_diag_check = ("pass_amended", "PASS", 0, None)
+        else:
+            exp_thr, exp_verdict, exp_exit, exp_diag_check = ("fail_no_adr", "FAIL", 1, "check-scope::over_budget_no_adr")
+    elif py_xtask_loc * 100 >= py_xtask_gov * 80:
+        exp_thr, exp_verdict, exp_exit, exp_diag_check = ("warn", "PASS", 0, "check-scope::warning_threshold_80pct")
+    else:
+        exp_thr, exp_verdict, exp_exit, exp_diag_check = ("pass", "PASS", 0, None)
+
     live_verdict = str(live_parsed.get("verdict", "ERR"))
     xtask_row = live_rows.get("xtask", {})
     xtask_loc = int(xtask_row.get("non_test_loc", -1)) if xtask_row else -1
     xtask_gov = int(xtask_row.get("governing_budget_loc", -1)) if xtask_row else -1
     xtask_thr = str(xtask_row.get("threshold", "missing")) if xtask_row else "missing"
     xtask_ratio = str(xtask_row.get("ratio_pct", "missing")) if xtask_row else "missing"
+    live_diags = live_pr0.get("diagnostics", [])
     other_fails = [
         f"{d.get('crate')}:{d.get('check')}"
-        for d in live_pr0.get("diagnostics", [])
+        for d in live_diags
         if d.get("severity") == "FAIL" and d.get("crate") != "xtask"
     ]
+    diag_matches = True
+    if exp_diag_check is not None:
+        exp_sev = "FAIL" if exp_verdict == "FAIL" else "WARN"
+        diag_matches = any(
+            d.get("severity") == exp_sev
+            and d.get("check") == exp_diag_check
+            and d.get("crate") == "xtask"
+            and str(py_xtask_loc) in str(d.get("message", ""))
+            for d in live_diags
+        )
     live_gate_ok = (
-        proc_live.returncode == 0
-        and live_verdict == "PASS"
+        bool(live_parsed)
         and bool(xtask_row)
-        and xtask_thr not in ("block_ceiling", "fail_no_adr", "missing")
+        and proc_live.returncode == exp_exit
+        and live_verdict == exp_verdict
+        and xtask_gov == py_xtask_gov
+        and xtask_loc == py_xtask_loc
+        and xtask_thr == exp_thr
+        and diag_matches
         and not other_fails
     )
     writer.emit(
@@ -1776,9 +1856,12 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         expected={
             "t": "map",
             "v": {
-                "exit": {"t": "int", "v": "0"},
-                "verdict": {"t": "str", "v": "PASS"},
-                "xtask_blocked": {"t": "str", "v": "false"},
+                "exit": {"t": "int", "v": str(exp_exit)},
+                "verdict": {"t": "str", "v": exp_verdict},
+                "xtask_non_test_loc": {"t": "int", "v": str(py_xtask_loc)},
+                "xtask_governing_budget_loc": {"t": "int", "v": str(py_xtask_gov)},
+                "xtask_threshold": {"t": "str", "v": exp_thr},
+                "xtask_diag_present": {"t": "str", "v": "true"},
                 "other_crate_fails": {"t": "int", "v": "0"},
             },
             "src": f"registry:{budgets_digest}",
@@ -1788,11 +1871,10 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             "v": {
                 "exit": {"t": "int", "v": str(proc_live.returncode)},
                 "verdict": {"t": "str", "v": live_verdict},
-                "xtask_blocked": {"t": "str", "v": "true" if xtask_thr in ("block_ceiling", "fail_no_adr") else "false"},
                 "xtask_non_test_loc": {"t": "int", "v": str(xtask_loc)},
                 "xtask_governing_budget_loc": {"t": "int", "v": str(xtask_gov)},
                 "xtask_threshold": {"t": "str", "v": xtask_thr},
-                "xtask_ratio_pct": {"t": "str", "v": xtask_ratio},
+                "xtask_diag_present": {"t": "str", "v": "true" if diag_matches else "false"},
                 "other_crate_fails": {"t": "int", "v": str(len(other_fails))},
             },
         },
@@ -1800,9 +1882,9 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         verdict="PASS" if live_gate_ok else "FAIL",
         decision="accepted" if live_gate_ok else "refused",
         reason=None if live_gate_ok else (
-            f"GATE-SCOPE-01 live verdict={live_verdict} rc={proc_live.returncode} "
-            f"xtask={xtask_loc}/{xtask_gov} ({xtask_ratio}% threshold={xtask_thr}) "
-            f"other_fails={other_fails[:5]} stderr={live_err[:150]}"
+            f"expected(rc={exp_exit} verdict={exp_verdict} thr={exp_thr} loc={py_xtask_loc}/{py_xtask_gov}) "
+            f"observed(rc={proc_live.returncode} verdict={live_verdict} thr={xtask_thr} loc={xtask_loc}/{xtask_gov} "
+            f"ratio={xtask_ratio}% diag_ok={diag_matches} other_fails={other_fails[:5]}) stderr={live_err[:150]}"
         )[:500],
         refusal=None,
         fault=None,
