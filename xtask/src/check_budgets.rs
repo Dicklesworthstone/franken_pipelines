@@ -727,6 +727,101 @@ pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> R
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+/// Reads `[workspace].members` from `<repo_root>/Cargo.toml` and returns the set of
+/// member `[package].name` values. Fails closed if `Cargo.toml` or any member manifest
+/// is missing, malformed, or lacks `[package].name`.
+pub fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>, Vec<BudgetError>> {
+    let ws_path = repo_root.join("Cargo.toml");
+    let text = fs::read_to_string(&ws_path)
+        .map_err(|e| vec![BudgetError::new("Cargo.toml", format!("failed to read workspace manifest: {e}"))])?;
+    let doc = toml_lite::parse(&text)
+        .map_err(|e| vec![BudgetError::new("Cargo.toml", format!("failed to parse workspace manifest: {e}"))])?;
+    let members = doc
+        .root
+        .get("workspace")
+        .and_then(TomlValue::as_table)
+        .and_then(|w| w.get("members"))
+        .and_then(TomlValue::as_array)
+        .ok_or_else(|| vec![BudgetError::new("Cargo.toml", "missing `[workspace].members` array")])?;
+
+    let mut errs = Vec::new();
+    let mut names = BTreeSet::new();
+    for item in members {
+        let Some(rel) = item.as_str().filter(|s| !s.trim().is_empty()) else {
+            errs.push(BudgetError::new("Cargo.toml", "workspace member entry must be a non-empty string"));
+            continue;
+        };
+        if !is_safe_relative_contract_path(rel) {
+            errs.push(BudgetError::new("Cargo.toml", format!("unsafe workspace member path `{rel}`")));
+            continue;
+        }
+        let mpath = repo_root.join(rel).join("Cargo.toml");
+        let mtext = match fs::read_to_string(&mpath) {
+            Ok(s) => s,
+            Err(e) => {
+                errs.push(BudgetError::new(rel, format!("failed to read member manifest `{rel}/Cargo.toml`: {e}")));
+                continue;
+            }
+        };
+        let mdoc = match toml_lite::parse(&mtext) {
+            Ok(d) => d,
+            Err(e) => {
+                errs.push(BudgetError::new(rel, format!("failed to parse `{rel}/Cargo.toml`: {e}")));
+                continue;
+            }
+        };
+        match mdoc
+            .root
+            .get("package")
+            .and_then(TomlValue::as_table)
+            .and_then(|p| p.get("name"))
+            .and_then(TomlValue::as_str)
+        {
+            Some(pkg) if !pkg.trim().is_empty() => { names.insert(pkg.to_owned()); }
+            _ => errs.push(BudgetError::new(rel, format!("`{rel}/Cargo.toml` missing `[package].name`"))),
+        }
+    }
+    if errs.is_empty() { Ok(names) } else { Err(errs) }
+}
+
+/// Enforces the three-part BD-002 active-set invariant (§42.3, §42.4, L-5):
+/// 1. `active + planned == 75`;
+/// 2. the `status = "active"` set equals `[workspace].members` exactly (no extras, none missing);
+/// 3. every active crate has a filled ten-section `CONTRACT.md` on disk (L-5).
+pub fn verify_active_set_invariant(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
+    let mut errors = Vec::new();
+    let active_count = registry.active_crates().count();
+    let planned_count = registry.planned_crates().count();
+    if active_count + planned_count != 75 {
+        errors.push(BudgetError::new(
+            "active_set",
+            format!("active ({active_count}) + planned ({planned_count}) = {}, expected 75", active_count + planned_count),
+        ));
+    }
+    match load_workspace_member_names(repo_root) {
+        Ok(ws_members) => {
+            let active_set: BTreeSet<String> = registry.active_crates().map(|r| r.crate_name.clone()).collect();
+            for extra in active_set.difference(&ws_members) {
+                errors.push(BudgetError::new(
+                    extra,
+                    format!("crate `{extra}` is `status = \"active\"` in budgets.toml but absent from Cargo.toml [workspace].members"),
+                ));
+            }
+            for missing in ws_members.difference(&active_set) {
+                errors.push(BudgetError::new(
+                    missing,
+                    format!("workspace member `{missing}` in Cargo.toml is not `status = \"active\"` in budgets.toml"),
+                ));
+            }
+        }
+        Err(ws_errs) => errors.extend(ws_errs),
+    }
+    if let Err(c_errs) = verify_active_contracts(registry, repo_root) {
+        errors.extend(c_errs);
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
 /// Loads `registries/budgets.toml` from `path` and, if `repo_root` is provided, verifies
 /// every `status = "active"` row's `CONTRACT.md` on disk.
 pub fn load_budgets_from_path(path: &Path, repo_root: Option<&Path>) -> Result<BudgetRegistry, Vec<BudgetError>> {
@@ -1180,13 +1275,19 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
     }
 
     let mut errors: Vec<String> = Vec::new();
-    let registry = match load_budgets_from_path(&budgets_path, check_active.then_some(repo_root.as_path())) {
+    let registry = match load_budgets_from_path(&budgets_path, None) {
         Ok(reg) => reg,
         Err(errs) => {
             errors.extend(errs.into_iter().map(|e| e.to_string()));
             return emit_budgets_result(json_out, &budgets_path, None, &errors);
         }
     };
+
+    if check_active {
+        if let Err(active_errs) = verify_active_set_invariant(&registry, &repo_root) {
+            errors.extend(active_errs.into_iter().map(|e| e.to_string()));
+        }
+    }
 
     if verify_pin {
         if let Err(dig_errs) = verify_digests_manifest(&repo_root, &digests_path) {
@@ -1246,11 +1347,15 @@ fn emit_budgets_result(
         let es: Vec<String> = errors.iter().map(|e| json_escape(e)).collect();
         if let Some((reg, tot, digest)) = summary {
             let m0 = tot.by_milestone[&Milestone::M0];
+            let mut active_names: Vec<&str> = reg.active_crates().map(|r| r.crate_name.as_str()).collect();
+            active_names.sort();
+            let ac_json: Vec<String> = active_names.iter().map(|n| json_escape(n)).collect();
             println!(
-                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"{}\",\"crates\":{},\"active\":{},\"planned\":{},\"total_kloc_target\":{:.1},\"m0_crates\":{},\"m0_kloc_target\":{:.1},\"cx_crates\":{},\"cx_kloc_target\":{:.1},\"crate_map_blake3\":\"blake3:{digest}\",\"errors\":[{}]}}",
+                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"{}\",\"crates\":{},\"active\":{},\"planned\":{},\"active_crates\":[{}],\"total_kloc_target\":{:.1},\"m0_crates\":{},\"m0_kloc_target\":{:.1},\"cx_crates\":{},\"cx_kloc_target\":{:.1},\"crate_map_blake3\":\"blake3:{digest}\",\"errors\":[{}]}}",
                 json_escape(&budgets_path.display().to_string()),
                 if passed { "PASS" } else { "FAIL" },
                 tot.total_crates, reg.active_crates().count(), reg.planned_crates().count(),
+                ac_json.join(","),
                 tot.total_kloc_target, m0.crates, m0.kloc_target,
                 tot.cx_crates_count, tot.cx_kloc_target, es.join(",")
             );
@@ -1532,9 +1637,167 @@ mod tests {
         assert_eq!(totals.by_milestone[&Milestone::M0].kloc_target, 290.0);
         assert_eq!(totals.cx_crates_count, 8);
         assert_eq!(totals.cx_kloc_target, 75.0);
-        let active: Vec<&str> = reg.active_crates().map(|r| r.crate_name.as_str()).collect();
-        assert_eq!(active, vec!["xtask"]);
-        assert_eq!(reg.planned_crates().count(), 74);
+        let active_set: BTreeSet<String> = reg.active_crates().map(|r| r.crate_name.clone()).collect();
+        let planned_count = reg.planned_crates().count();
+        assert_eq!(active_set.len() + planned_count, 75, "active + planned must equal 75");
+        let ws_members = load_workspace_member_names(&root).expect("load Cargo.toml [workspace].members");
+        assert_eq!(
+            active_set, ws_members,
+            "budgets.toml status=\"active\" set must equal Cargo.toml [workspace].members exactly"
+        );
+        verify_active_set_invariant(&reg, &root)
+            .expect("active-set invariant (sum==75, active==workspace members, ten-section CONTRACT.md) must hold");
+    }
+
+    fn make_active_ws(base: &Path, members: &[(&str, &str, Option<&str>)]) {
+        fs::create_dir_all(base).expect("mkdir ws");
+        let mem_list: Vec<String> = members.iter().map(|(rel, _, _)| format!("\"{rel}\"")).collect();
+        fs::write(
+            base.join("Cargo.toml"),
+            format!("[workspace]\nresolver = \"3\"\nmembers = [{}]\n", mem_list.join(", ")),
+        ).expect("write root Cargo.toml");
+        for (rel, pkg, contract_opt) in members {
+            let mdir = base.join(rel);
+            fs::create_dir_all(&mdir).expect("mkdir member");
+            fs::write(
+                mdir.join("Cargo.toml"),
+                format!("[package]\nname = \"{pkg}\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n"),
+            ).expect("write member Cargo.toml");
+            if let Some(contract_body) = contract_opt {
+                fs::write(mdir.join("CONTRACT.md"), contract_body).expect("write member CONTRACT.md");
+            }
+        }
+    }
+
+    #[test]
+    fn neg_active_plus_planned_not_75() {
+        let root = repo_root();
+        let mut reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("load budgets");
+        let ws = std::env::temp_dir().join(format!("fpline-bd002-sum75-{}", std::process::id()));
+        let xtask_contract = fs::read_to_string(root.join("xtask/CONTRACT.md")).expect("read xtask CONTRACT.md");
+        // Align temp workspace with reg's active set so ONLY `active + planned != 75` fires.
+        let mut active_members: Vec<(String, String, String)> = Vec::new();
+        for row in reg.active_crates() {
+            let rel = row
+                .contract
+                .as_deref()
+                .and_then(|c| Path::new(c).parent())
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(row.crate_name.as_str())
+                .to_owned();
+            active_members.push((rel, row.crate_name.clone(), xtask_contract.clone()));
+        }
+        let refs: Vec<(&str, &str, Option<&str>)> = active_members
+            .iter()
+            .map(|(r, p, c)| (r.as_str(), p.as_str(), Some(c.as_str())))
+            .collect();
+        make_active_ws(&ws, &refs);
+
+        // Drop one planned row so active + planned == 74 != 75.
+        let drop_idx = reg.crates.iter().position(|r| r.status == CrateStatus::Planned).expect("a planned row");
+        reg.crates.remove(drop_idx);
+        let errs = verify_active_set_invariant(&reg, &ws)
+            .expect_err("active + planned == 74 must fail verify_active_set_invariant");
+        let _ = fs::remove_dir_all(&ws);
+        assert_eq!(errs.len(), 1, "expected only active_set sum error, got: {errs:?}");
+        assert_eq!(errs[0].context, "active_set");
+        assert!(errs[0].message.contains("expected 75"), "unexpected message: {}", errs[0].message);
+    }
+
+    #[test]
+    fn neg_active_set_workspace_member_mismatch() {
+        let root = repo_root();
+        let base_reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("load budgets");
+        let xtask_contract = fs::read_to_string(root.join("xtask/CONTRACT.md")).expect("read xtask CONTRACT.md");
+        let filled_contract = fs::read_to_string(root.join("data/fixtures/bd-002/contract-filled.md")).expect("read filled");
+        let tmp = std::env::temp_dir().join(format!("fpline-bd002-wsmismatch-{}", std::process::id()));
+
+        // Normalize a clean baseline registry with ONLY `xtask` active (so test works regardless of live M0 state).
+        let mut reg_only_xtask = base_reg.clone();
+        for row in &mut reg_only_xtask.crates {
+            if row.crate_name == "xtask" {
+                row.status = CrateStatus::Active;
+                row.contract = Some("xtask/CONTRACT.md".to_owned());
+            } else {
+                row.status = CrateStatus::Planned;
+                row.contract = None;
+            }
+        }
+
+        // Case A: Cargo.toml has an extra member (`fpline-core`) that is NOT `status = "active"` in budgets.toml.
+        let ws_extra_member = tmp.join("extra-ws-member");
+        make_active_ws(
+            &ws_extra_member,
+            &[
+                ("xtask", "xtask", Some(&xtask_contract)),
+                ("crates/fpline-core", "fpline-core", Some(&filled_contract)),
+            ],
+        );
+        let errs_a = verify_active_set_invariant(&reg_only_xtask, &ws_extra_member)
+            .expect_err("workspace member missing from active set must fail");
+        assert_eq!(errs_a.len(), 1, "Case A should trigger only the missing-active error: {errs_a:?}");
+        assert_eq!(errs_a[0].context, "fpline-core");
+        assert!(errs_a[0].message.contains("not `status = \"active\"`"), "got: {}", errs_a[0].message);
+
+        // Case B: budgets.toml marks `fpline-core` active (with valid CONTRACT.md), but Cargo.toml omits it.
+        let mut reg_extra_active = reg_only_xtask;
+        let fc = reg_extra_active.crates.iter_mut().find(|r| r.crate_name == "fpline-core").expect("fpline-core row");
+        fc.status = CrateStatus::Active;
+        fc.contract = Some("crates/fpline-core/CONTRACT.md".to_owned());
+        let ws_missing_member = tmp.join("missing-ws-member");
+        make_active_ws(&ws_missing_member, &[("xtask", "xtask", Some(&xtask_contract))]);
+        fs::create_dir_all(ws_missing_member.join("crates/fpline-core")).expect("mkdir fpline-core");
+        fs::write(ws_missing_member.join("crates/fpline-core/CONTRACT.md"), &filled_contract).expect("write contract");
+        let errs_b = verify_active_set_invariant(&reg_extra_active, &ws_missing_member)
+            .expect_err("extra active crate absent from Cargo.toml [workspace].members must fail");
+        assert_eq!(errs_b.len(), 1, "Case B should trigger only the absent-from-workspace error: {errs_b:?}");
+        assert_eq!(errs_b[0].context, "fpline-core");
+        assert!(errs_b[0].message.contains("absent from Cargo.toml [workspace].members"), "got: {}", errs_b[0].message);
+
+        // Positive control: when both Cargo.toml and budgets.toml have {xtask, fpline-core} with valid contracts, it passes.
+        verify_active_set_invariant(&reg_extra_active, &ws_extra_member)
+            .expect("matching {xtask, fpline-core} active set with valid contracts must pass");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn neg_active_crate_lacks_ten_section_contract_under_invariant() {
+        let root = repo_root();
+        let mut reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("load budgets");
+        let xtask_contract = fs::read_to_string(root.join("xtask/CONTRACT.md")).expect("read xtask CONTRACT.md");
+        let nine_sec = fs::read_to_string(root.join("data/fixtures/bd-002/contract-omitted-known-gaps.md")).expect("read 9-sec");
+        for row in &mut reg.crates {
+            if row.crate_name == "xtask" {
+                row.status = CrateStatus::Active;
+                row.contract = Some("xtask/CONTRACT.md".to_owned());
+            } else if row.crate_name == "fpline-core" {
+                row.status = CrateStatus::Active;
+                row.contract = Some("crates/fpline-core/CONTRACT.md".to_owned());
+            } else {
+                row.status = CrateStatus::Planned;
+                row.contract = None;
+            }
+        }
+        let tmp = std::env::temp_dir().join(format!("fpline-bd002-l5contract-{}", std::process::id()));
+        // Both `xtask` and `fpline-core` are workspace members AND active (sum == 75),
+        // so ONLY the L-5 ten-section CONTRACT.md guard fires.
+        let ws_missing = tmp.join("missing-file");
+        make_active_ws(&ws_missing, &[("xtask", "xtask", Some(&xtask_contract)), ("crates/fpline-core", "fpline-core", None)]);
+        let errs_missing = verify_active_set_invariant(&reg, &ws_missing)
+            .expect_err("active crate missing CONTRACT.md on disk must fail L-5");
+        assert_eq!(errs_missing.len(), 1, "expected only missing-contract error: {errs_missing:?}");
+        assert!(errs_missing[0].context.contains("fpline-core"));
+
+        let ws_nine = tmp.join("nine-sections");
+        make_active_ws(&ws_nine, &[("xtask", "xtask", Some(&xtask_contract)), ("crates/fpline-core", "fpline-core", Some(&nine_sec))]);
+        let errs_nine = verify_active_set_invariant(&reg, &ws_nine)
+            .expect_err("active crate with 9-section CONTRACT.md must fail L-5");
+        assert_eq!(errs_nine.len(), 1, "expected only missing-heading error: {errs_nine:?}");
+        assert!(errs_nine[0].context.contains("fpline-core") && errs_nine[0].message.contains("known gaps"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

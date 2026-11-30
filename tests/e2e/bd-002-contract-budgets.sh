@@ -17,7 +17,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
-LOG_PATH="${1:-$DEFAULT_LOG_DIR/bd-002-contract-budgets.ndjson}"
+LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-002-contract-budgets.ndjson}}"
 mkdir -p "$(dirname -- "$LOG_PATH")"
 
 if [[ -n "${XTASK_BIN:-}" ]]; then
@@ -46,9 +46,9 @@ python3 - <<'PY'
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
+import tomllib
 
 import testlog_v1 as tl
 
@@ -60,26 +60,31 @@ SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
 
-# Cross-check shared pure-Python BLAKE3 against `xtask check-budgets --hash`.
 golden_map_rel = "data/golden/bd-002/crate-map-42.3.md"
 py_map_digest = tl.blake3_file(fpath(golden_map_rel))
-xt_map_digest = subprocess.check_output(
-    [XTASK_BIN, "check-budgets", "--hash", golden_map_rel],
-    cwd=REPO_ROOT,
-    text=True,
-).strip()
-if py_map_digest != xt_map_digest:
-    print(f"FATAL: BLAKE3 mismatch between testlog_v1 ({py_map_digest}) and xtask ({xt_map_digest})", file=sys.stderr)
-    sys.exit(1)
-
 bin_digest = tl.blake3_file(XTASK_BIN)
 fixtures_digest = tl.blake3_file(fpath("data/golden/bd-002/digests.blake3"))
 stack_lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
 budgets_digest = tl.blake3_file(fpath("registries/budgets.toml"))
 totals_digest = tl.blake3_file(fpath("data/golden/bd-002/totals-42.4.json"))
+ws_cargo_digest = tl.blake3_file(fpath("Cargo.toml"))
 git_label, commit_dig = tl.commit_digest(
     REPO_ROOT, [stack_lock_digest, budgets_digest, fixtures_digest]
 )
+
+# Independently read workspace member package names from Cargo.toml and live active rows from registries/budgets.toml.
+with open(fpath("Cargo.toml"), "rb") as fh:
+    ws_member_dirs = tomllib.load(fh).get("workspace", {}).get("members", [])
+exp_ws_members: list[str] = []
+for mdir in ws_member_dirs:
+    with open(fpath(os.path.join(mdir, "Cargo.toml")), "rb") as fh:
+        exp_ws_members.append(tomllib.load(fh)["package"]["name"])
+exp_ws_members.sort()
+
+with open(fpath("registries/budgets.toml"), "rb") as fh:
+    live_budget_rows = tomllib.load(fh).get("crate", [])
+live_active_rows = [r for r in live_budget_rows if r.get("status") == "active"]
+live_planned_rows = [r for r in live_budget_rows if r.get("status") == "planned"]
 
 writer = tl.TestlogWriter(
     bead="BD-002",
@@ -94,6 +99,27 @@ writer = tl.TestlogWriter(
         "stack_lock": stack_lock_digest,
     },
     git_label=git_label,
+)
+
+# 0a. Cross-check shared pure-Python BLAKE3 against `xtask check-budgets --hash`.
+hash_proc, hash_exec, hash_dt = tl.run_binary(
+    "xtask", XTASK_BIN, bin_digest, ["check-budgets", "--hash", golden_map_rel], REPO_ROOT
+)
+xt_map_digest = hash_proc.stdout.strip()
+hash_ok = hash_proc.returncode == 0 and py_map_digest == xt_map_digest
+writer.emit(
+    step="blake3.cross_check_xtask",
+    inputs={"golden_map": py_map_digest},
+    expected={"t": "digest", "v": py_map_digest, "src": f"fixture:{fixtures_digest}"},
+    observed={"t": "digest", "v": xt_map_digest} if tl.BLAKE3_RE.match(xt_map_digest) else {"t": "str", "v": xt_map_digest or "missing"},
+    cmp_op="eq",
+    verdict="PASS" if hash_ok else "FAIL",
+    decision="accepted" if hash_ok else "refused",
+    reason=None if hash_ok else f"BLAKE3 mismatch: py={py_map_digest} xtask={xt_map_digest!r}",
+    refusal=None,
+    fault=None,
+    exec_rec=hash_exec,
+    elapsed_ms=hash_dt,
 )
 
 # 0. Parse and compare EVERY pin in data/golden/bd-002/digests.blake3 (all 8 files).
@@ -159,29 +185,41 @@ argv = [
 ]
 proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
 parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
+obs_active = parsed.get("active", -1)
+obs_planned = parsed.get("planned", -1)
+obs_active_crates = sorted(parsed.get("active_crates", []))
 ok = (
     proc.returncode == 0
     and parsed.get("verdict") == "PASS"
     and parsed.get("crates") == 75
-    and parsed.get("active") == 1
-    and parsed.get("planned") == 74
+    and obs_active + obs_planned == 75
+    and obs_active == len(exp_ws_members)
+    and obs_active_crates == exp_ws_members
     and parsed.get("total_kloc_target") == 653.0
     and parsed.get("m0_crates") == 31
     and parsed.get("m0_kloc_target") == 290.0
     and parsed.get("cx_crates") == 8
     and parsed.get("cx_kloc_target") == 75.0
 )
+active_contract_inputs = {
+    f"contract:{r['crate']}": tl.blake3_file(fpath(r["contract"]))
+    for r in live_active_rows
+    if r.get("contract") and os.path.isfile(fpath(r["contract"]))
+}
 writer.emit(
     step="budgets.load_and_reconcile",
     inputs={
         "budgets": budgets_digest,
         "golden_map": py_map_digest,
         "golden_totals": totals_digest,
-        "xtask_contract": tl.blake3_file(fpath("xtask/CONTRACT.md")),
+        "workspace_cargo": ws_cargo_digest,
+        **active_contract_inputs,
     },
     expected={
         "t": "map",
         "v": {
+            "active_crates": {"t": "str", "v": ",".join(exp_ws_members)},
+            "active_plus_planned": {"t": "int", "v": "75"},
             "crates": {"t": "int", "v": "75"},
             "m0_crates": {"t": "int", "v": "31"},
             "m0_kloc_target": {"t": "int", "v": "290"},
@@ -193,6 +231,8 @@ writer.emit(
     observed={
         "t": "map",
         "v": {
+            "active_crates": {"t": "str", "v": ",".join(obs_active_crates)},
+            "active_plus_planned": {"t": "int", "v": str(obs_active + obs_planned if obs_active >= 0 and obs_planned >= 0 else -1)},
             "crates": {"t": "int", "v": str(parsed.get("crates", -1))},
             "m0_crates": {"t": "int", "v": str(parsed.get("m0_crates", -1))},
             "m0_kloc_target": {"t": "int", "v": str(int(parsed.get("m0_kloc_target", -1)))},
@@ -210,12 +250,17 @@ writer.emit(
     elapsed_ms=dt,
 )
 
-# 2-4. Validate template (headings-only), filled fixture (--filled), and active xtask/CONTRACT.md (--filled)
-for step_name, rel_path, use_filled in [
+# 2-4. Validate template (headings-only), filled fixture (--filled), and every active crate's CONTRACT.md (--filled)
+contract_checks = [
     ("contract.validate_template", "docs/templates/CONTRACT.md", False),
     ("contract.validate_filled", "data/fixtures/bd-002/contract-filled.md", True),
-    ("contract.validate_xtask", "xtask/CONTRACT.md", True),
-]:
+]
+for row in sorted(live_active_rows, key=lambda r: r["crate"]):
+    cname = row["crate"].replace("-", "_")
+    cpath = row.get("contract", "")
+    contract_checks.append((f"contract.validate_active_{cname}", cpath, True))
+
+for step_name, rel_path, use_filled in contract_checks:
     argv = ["check-contract", "--filled", "--json", rel_path] if use_filled else ["check-contract", "--json", rel_path]
     proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
     parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -249,20 +294,21 @@ for step_name, rel_path, use_filled in [
         elapsed_ms=dt,
     )
 
-# 4b. No-argument check-contract passes on the clean repo (template headings + active xtask/CONTRACT.md filled)
+# 4b. No-argument check-contract passes on the clean repo (template headings + every active crate's CONTRACT.md filled)
+exp_default_files = 1 + len(live_active_rows)
 proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, ["check-contract", "--json"], REPO_ROOT)
 parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
 file_count = len(parsed.get("files", []))
-ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and file_count >= 2
+ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and file_count == exp_default_files
 writer.emit(
     step="contract.validate_default_no_args",
     inputs={
         "budgets": budgets_digest,
         "template": tl.blake3_file(fpath("docs/templates/CONTRACT.md")),
-        "xtask_contract": tl.blake3_file(fpath("xtask/CONTRACT.md")),
+        **active_contract_inputs,
     },
-    expected={"t": "str", "v": "PASS", "src": "spec:BD-002"},
-    observed={"t": "str", "v": str(parsed.get("verdict", "ERR")) if file_count >= 2 else "TOO_FEW_FILES"},
+    expected={"t": "str", "v": f"PASS:{exp_default_files}", "src": "spec:BD-002"},
+    observed={"t": "str", "v": f"{parsed.get('verdict', 'ERR')}:{file_count}"},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
@@ -461,33 +507,222 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
         elapsed_ms=dt,
     )
 
+    # 5f-5h. Three CLI negative mutations for the active-set invariant (msg 40294 item 1):
+    #   5f: active + planned != 75
+    #   5g: active set != Cargo.toml [workspace].members
+    #   5h: active crate lacks a filled ten-section CONTRACT.md (L-5)
+    with open(fpath("registries/budgets.toml"), "r", encoding="utf-8") as fh:
+        raw_budgets_text = fh.read()
+    with open(fpath("xtask/CONTRACT.md"), "r", encoding="utf-8") as fh:
+        xtask_contract_text = fh.read()
+    with open(fpath("data/fixtures/bd-002/contract-omitted-known-gaps.md"), "r", encoding="utf-8") as fh:
+        nine_sec_contract_text = fh.read()
+
+    def build_scratch_ws(sub: str, members: list[tuple[str, str, str | None]]) -> str:
+        ws_dir = os.path.join(tmpdir, sub)
+        os.makedirs(ws_dir, exist_ok=True)
+        mem_toml = ", ".join(f'"{rel}"' for rel, _, _ in members)
+        with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as fh:
+            fh.write(f'[workspace]\nresolver = "3"\nmembers = [{mem_toml}]\n')
+        for rel, pkg, contract_body in members:
+            mdir = os.path.join(ws_dir, rel)
+            os.makedirs(mdir, exist_ok=True)
+            with open(os.path.join(mdir, "Cargo.toml"), "w", encoding="utf-8") as fh:
+                fh.write(f'[package]\nname = "{pkg}"\nversion = "0.0.1"\nedition = "2024"\npublish = false\n')
+            if contract_body is not None:
+                with open(os.path.join(mdir, "CONTRACT.md"), "w", encoding="utf-8") as fh:
+                    fh.write(contract_body)
+        return ws_dir
+
+    # Pick a guaranteed planned crate from live_budget_rows so tests stay valid as M0..M6 activate crates.
+    target_planned = live_planned_rows[0]["crate"]
+    live_member_specs: list[tuple[str, str, str | None]] = []
+    for row in live_active_rows:
+        cpath = row.get("contract", f"crates/{row['crate']}/CONTRACT.md")
+        rel_dir = os.path.dirname(cpath) or row["crate"]
+        body = open(fpath(cpath), "r", encoding="utf-8").read() if os.path.isfile(fpath(cpath)) else xtask_contract_text
+        live_member_specs.append((rel_dir, row["crate"], body))
+
+    # 5f: active + planned == 74 != 75 (drop target_planned's [[crate]] block)
+    blocks = raw_budgets_text.split("\n[[crate]]\n")
+    kept_blocks = [blocks[0]] + [b for b in blocks[1:] if f'crate = "{target_planned}"' not in b]
+    sum74_path = os.path.join(tmpdir, "budgets-sum74.toml")
+    with open(sum74_path, "w", encoding="utf-8") as fh:
+        fh.write("\n[[crate]]\n".join(kept_blocks))
+    ws_sum74 = build_scratch_ws("ws-sum74", live_member_specs)
+    proc, exec_rec, dt = tl.run_binary(
+        "xtask", XTASK_BIN, bin_digest,
+        [
+            "check-budgets",
+            "--budgets", sum74_path,
+            "--golden-map", "data/golden/bd-002/crate-map-42.3.md",
+            "--golden-totals", "data/golden/bd-002/totals-42.4.json",
+            "--repo-root", ws_sum74,
+            "--no-pin-check",
+            "--json",
+        ],
+        REPO_ROOT,
+    )
+    parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    err_blob = " ".join(parsed.get("errors", []))
+    caught = proc.returncode != 0 and parsed.get("verdict") == "FAIL" and "expected 75" in err_blob
+    writer.emit(
+        step="mutation.active_set_sum_not_75",
+        inputs={"sum74_budgets": tl.blake3_file(sum74_path)},
+        expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-002"},
+        observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+        cmp_op="eq",
+        verdict="PASS" if caught else "FAIL",
+        decision="caught" if caught else "missed",
+        reason=None if caught else f"active+planned!=75 missed: {err_blob[:350]}",
+        refusal=None,
+        fault={
+            "class": "active_set_sum_not_75",
+            "library": fixtures_digest,
+            "trial": 5,
+            "control": "xtask.check-budgets" if caught else "missed",
+        },
+        exec_rec=exec_rec,
+        elapsed_ms=dt,
+    )
+
+    # 5g: workspace member in Cargo.toml absent from budgets.toml active set
+    ws_extra_mem = build_scratch_ws(
+        "ws-extra-member",
+        live_member_specs + [(f"crates/{target_planned}", target_planned, xtask_contract_text)],
+    )
+    proc, exec_rec, dt = tl.run_binary(
+        "xtask", XTASK_BIN, bin_digest,
+        [
+            "check-budgets",
+            "--budgets", "registries/budgets.toml",
+            "--golden-map", "data/golden/bd-002/crate-map-42.3.md",
+            "--golden-totals", "data/golden/bd-002/totals-42.4.json",
+            "--repo-root", ws_extra_mem,
+            "--no-pin-check",
+            "--json",
+        ],
+        REPO_ROOT,
+    )
+    parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    err_blob = " ".join(parsed.get("errors", []))
+    caught = (
+        proc.returncode != 0
+        and parsed.get("verdict") == "FAIL"
+        and target_planned in err_blob
+        and 'status = "active"' in err_blob
+    )
+    writer.emit(
+        step="mutation.active_set_workspace_member_mismatch",
+        inputs={
+            "budgets": budgets_digest,
+            "ws_cargo": tl.blake3_file(os.path.join(ws_extra_mem, "Cargo.toml")),
+        },
+        expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-002"},
+        observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+        cmp_op="eq",
+        verdict="PASS" if caught else "FAIL",
+        decision="caught" if caught else "missed",
+        reason=None if caught else f"workspace member mismatch missed: {err_blob[:350]}",
+        refusal=None,
+        fault={
+            "class": "active_set_workspace_member_mismatch",
+            "library": fixtures_digest,
+            "trial": 6,
+            "control": "xtask.check-budgets" if caught else "missed",
+        },
+        exec_rec=exec_rec,
+        elapsed_ms=dt,
+    )
+
+    # 5h: active crate in both Cargo.toml and budgets.toml lacks ten-section CONTRACT.md (L-5)
+    flipped_blocks = [blocks[0]]
+    for b in blocks[1:]:
+        if f'crate = "{target_planned}"' in b:
+            b = b.replace(
+                'status = "planned"',
+                f'status = "active"\ncontract = "crates/{target_planned}/CONTRACT.md"',
+                1,
+            )
+        flipped_blocks.append(b)
+    bad_l5_budgets = os.path.join(tmpdir, "budgets-bad-l5.toml")
+    with open(bad_l5_budgets, "w", encoding="utf-8") as fh:
+        fh.write("\n[[crate]]\n".join(flipped_blocks))
+    ws_bad_l5 = build_scratch_ws(
+        "ws-bad-l5",
+        live_member_specs + [(f"crates/{target_planned}", target_planned, nine_sec_contract_text)],
+    )
+    proc, exec_rec, dt = tl.run_binary(
+        "xtask", XTASK_BIN, bin_digest,
+        [
+            "check-budgets",
+            "--budgets", bad_l5_budgets,
+            "--golden-map", "data/golden/bd-002/crate-map-42.3.md",
+            "--golden-totals", "data/golden/bd-002/totals-42.4.json",
+            "--repo-root", ws_bad_l5,
+            "--no-pin-check",
+            "--json",
+        ],
+        REPO_ROOT,
+    )
+    parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    err_blob = " ".join(parsed.get("errors", []))
+    caught = (
+        proc.returncode != 0
+        and parsed.get("verdict") == "FAIL"
+        and target_planned in err_blob
+        and "known gaps" in err_blob
+    )
+    writer.emit(
+        step="mutation.active_set_incomplete_contract",
+        inputs={
+            "bad_l5_budgets": tl.blake3_file(bad_l5_budgets),
+            "bad_contract": tl.blake3_file(os.path.join(ws_bad_l5, "crates", target_planned, "CONTRACT.md")),
+        },
+        expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-002"},
+        observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+        cmp_op="eq",
+        verdict="PASS" if caught else "FAIL",
+        decision="caught" if caught else "missed",
+        reason=None if caught else f"incomplete active CONTRACT.md missed: {err_blob[:350]}",
+        refusal=None,
+        fault={
+            "class": "active_set_incomplete_contract",
+            "library": fixtures_digest,
+            "trial": 7,
+            "control": "xtask.check-budgets" if caught else "missed",
+        },
+        exec_rec=exec_rec,
+        elapsed_ms=dt,
+    )
+
 # 6-9. Negative mutations on budgets.toml
 budget_mutations = [
     (
         "mutation.budgets_76th_crate",
         "budgets_undeclared_76th_crate",
-        5,
+        8,
         "data/fixtures/bd-002/budgets-76th-crate.toml",
         ["fpline-wording", "BUDGET-AMEND"],
     ),
     (
         "mutation.budgets_swapped_milestone",
         "budgets_swapped_milestone",
-        6,
+        9,
         "data/fixtures/bd-002/budgets-swapped-milestone.toml",
         ["fpline-core", "fpline-crs", "first_ship"],
     ),
     (
         "mutation.budgets_equal_opposite_kloc",
         "budgets_equal_opposite_kloc",
-        7,
+        10,
         "data/fixtures/bd-002/budgets-equal-opposite-kloc.toml",
         ["fpline-core", "fpline-formats", "kloc_target"],
     ),
     (
         "mutation.budgets_dropped_dep_clause",
         "budgets_dropped_dep_clause",
-        8,
+        11,
         "data/fixtures/bd-002/budgets-dropped-dep-clause.toml",
         ["fpline-fa-bridge", "main_deps", "fpline-books"],
     ),
