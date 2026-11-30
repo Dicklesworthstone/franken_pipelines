@@ -613,7 +613,7 @@ Each scenario is an acceptance narrative. The milestone in brackets is where it 
   L act at dated events: expiries, §4 and §5 events, open seasons, offers and incidents. The sealed ensemble mints its
   tokens, and floors and walls hold. At each succession boundary a fresh agent in each function resumes from its walled
   checkpoint with the same due decisions, obligations, counterparties and accepted effects (D-22). The environment
-  computes terminal value from each arm's actual state, with K covering every open clock (B7 FINAL D-24). A private,
+  computes terminal value from each arm's actual state over the task-specific finite K and values eligible open balances under §33.4 (B7 FINAL D-24). A private,
   model-conditional debrief reports each D-21 column apart (ΔV against the strongest eligible null, the hazard
   integral, conduct and approval burden), each with its diagnostic or qualification status, and records the handoffs.
   A published rank or [G_lo, G_hi] at this horizon needs both `OPEN-GYM-STAT-1` closed and a qualified protocol

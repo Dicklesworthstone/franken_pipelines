@@ -1,0 +1,31 @@
+You are a bead-polishing worker for the franken_pipelines project, at /Users/jemanuel/projects/franken_pipelines. It is planning-only. It is now a git repository, but you must not run any git command: the lead commits. The plan is COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md, reassembled after review round 9 and the PR5 targeted pass. The beads are in .beads/ (prefix fpl) and are changed only with the br CLI. This is round PR6, batch B04.
+
+First read /Users/jemanuel/projects/AGENTS.md. Its hard rules: never delete any file, no destructive commands, never run cargo, no git. Then read planning/beads/POLISH_BRIEF.md and follow it exactly with n=6; it contains the beads-workflow standard polish prompt, which is your core instruction.
+
+Your beads are listed in planning/beads/batches/B04.md, including the sections for beads created in PR1 to PR5. Act on:
+1. Your own careful review of each bead against the plan and the section 0.8 binding files. This is the main work of this round.
+2. Every failure from python3 planning/tools/beads_check.py, run on your batch's BD ids.
+3. planning/beads/polish/PR5/APPLY.md, the rows for your batch's beads. PR5 applied round 9's bead actions there. Do not reverse a declined action unless you quote the plan text that supports it.
+4. The standing rulings in planning/review/R6_LEAD_DECISIONS.md to R9_LEAD_DECISIONS.md: statistics frozen (D-21/D-24; GATE-GYM-STATREV-01 open), owner decisions owner-gated with defaults, M0-M2 changes additive only, the section 57.6 firewalls intact, existing refusal codes and verb words reused, and chain length never a reason to decline a true dependency.
+5. planning/beads/polish/PR5/reviews/B04-review-unapplied.md: its 'Not applied' list. Stage keys and key scopes that section 52.3 or section 44.4 does not define are plan defects: record them in notes section 6, and do not invent them in a bead.
+
+The last full pass on this batch (PR4) was by a Claude worker, and PR5 was a targeted Claude pass. You are a fresh Gemini session, from a different model family; you have not seen these beads before. Read them as a skeptical new reviewer. The last cross-model round found real correctness defects: wrong known answers, wrong gate classes, stale quotes, wrong years. Check:
+- the arithmetic and known answers, recomputing every one you can;
+- that every quote marked exact matches the plan;
+- that stage classes and closure memberships match section 52.3 and section 55;
+- that the tests (unit, property, golden, e2e and negative) and their structured JSONL logging are concrete enough to implement mechanically;
+- that each bead is self-contained, with every upstream and downstream bead named by plan id and br id.
+
+Change only what is wrong, missing, unclear or improvable for users, and do not rewrite correct text. A 'marginal' or 'none' verdict is a valid, valued result: report it honestly. Never thin a bead or drop a feature, check, fixture or constraint. If you find a plan defect, record it in your notes; do not fix it only in a bead.
+
+Your new plan ids are BD-900..BD-911. Write outputs to planning/beads/polish/PR6/: B04/<plan-id>.md (the body files you applied), B04-notes.md (in the POLISH_BRIEF notes format, including section 6 'plan defects' and section 7 verdict), and B04-created.jsonl.
+
+Rules:
+- Never run bare bv; use only --robot-*.
+- Use --lock-timeout 60000 on every br call, and pass long text through a Python subprocess argument list.
+- Touch only your batch's beads and beads you create; other workers are editing other batches in parallel.
+- Do the review inline; do not spawn subagents.
+- Be careful with shell redirects: a bare > followed by a number creates a file.
+- Do not edit the plan or any file outside planning/beads/polish/PR6/ (br writes .beads/ itself).
+
+When done, reply in one line: DONE BEADS-POLISH-PR6-B04 <beads changed> <beads created> <edges added> <verdict>, then at most 5 lines naming the most important changes.

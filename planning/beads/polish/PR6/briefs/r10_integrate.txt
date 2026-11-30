@@ -1,0 +1,14 @@
+You are the round-10 integrator for the franken_pipelines plan, at /Users/jemanuel/projects/franken_pipelines. It is planning-only. It is a git repository, but you must not run any git command, not even read-only ones: the lead commits.
+
+First read /Users/jemanuel/projects/AGENTS.md (hard rules: never delete any file, no destructive commands, never run cargo, no git). Then read planning/review/R10_LEAD_DECISIONS.md (rulings L10-01..L10-10) and planning/review/R10-from-beads.md (the register they rule on). For the house style of a round's outputs, use planning/review/R6_SYNC_BRIEF.md (steps 2 to 6) and planning/review/R9-dispositions.md and R9-bead-actions.md as models.
+
+Work:
+1. Apply every ruling to the Part drafts planning/draft/P*.md and planning/draft/REGISTRIES.md. Locate text by section and content, never by line number. That means: the stage keys L10-03, -04, -05 and -07 in P7 section 52.3 (with the class section 52.3 or section 55.3 already gives that scope); their matching section 55.3 entries; the section 44.4 fc row (L10-06); the OPEN-GYM-17 and OPEN-HYD-8 wording and P4 section 34.9 (L10-08); and the BD-018/BD-421 handoff wording in P0 section 0.7 rule 7, P7 section 54.4 and P8 section 57.3 (L10-02). Then do a superseded-text sweep: grep every Part for statements a ruling changed, and update them.
+2. Allocate nothing the rulings do not allocate. A scope with no stated class, or any other id the rulings do not name, goes to 'Lead requests'.
+3. Do not edit PLAN_SPINE_D_*.md, planning/PLAN_SPINE.md, Appendix H, or any bead.
+4. python3 planning/tools/plan_lint.py planning/draft/P*.md --quiet must report 0 errors, the 22-warning baseline and 272 canonical codes.
+5. Write planning/review/R10-dispositions.md: per ruling, the files and sections changed, plus the sweep and the lint result.
+6. Write planning/review/R10-bead-actions.md: every bead consequence of L10-02..L10-09 and of the 25 class-M fixes where a bead quotes changed text. Order it by batch (## B01 .. ## B10), map plan ids to batches with planning/beads/batches/Bnn.md, and give br ids from .beads/issues.jsonl (external_ref). Each row gives the action, the bead, the ruling and the plan section. Include the edge BD-421 -> BD-047 (L10-02) as a bead action; do not add it yourself.
+7. Do the work inline; do not spawn subagents.
+
+When done, reply first with one line: DONE R10-INTEGRATE <draft sections changed> <bead actions> <lead requests>, then at most 5 lines.

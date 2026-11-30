@@ -1003,7 +1003,7 @@ statement. A row repeats its current form, with the same sign conventions and va
 | αᵢ = α/[i(i + 1)]; Σ over the board ledger ≤ α | Family-wise allowance for immutable confirmation attempt i, atomically debited before seeds or access to attempt evidence. The actual unspent balance may fund a preregistered finite schedule. Refusal 613 applies below α_min or on exhaustion. Identical crash resume reuses the debit (§35.9, AM-23) | §33.6 |
 | P[Bin(12, p) ≥ 10] = 0.80 → p = 0.869284; P[T₂₃(√24·d) > t₁₋ₐ,₂₃] = p | Noncentral-t reduced-gate sizing [HYP]: d = 0.582 SD at a = 0.05, 0.958 at 0.025/24, 1.055 at 0.025/72 | §33.6 |
 | Half-width_aux ≤ 0.1·η·H_hi with ≥10⁵ auxiliary seeds; confirmation seeds per cell even, ≥24 | 28 seeds is the ceiling before retry reserve at 10,000 tokens per call (483,840,000; 29 → 501,120,000) | §33.6 |
-| Tokens = cells × seeds × calls × 2 runs × tokens per call; 12 × 24 × 72 × 2 × 10,000 = 414,720,000 | ≤500,000,000 per arm [TARGET]; at 20,000 per call 829,440,000 (8 cells 552,960,000); break-even 12,056 per call | §33.6 |
+| Tokens = cells × seeds × calls × 2 runs × tokens per call; 12 × 24 × 72 × 2 × 10,000 = 414,720,000 | ≤500,000,000 per arm [TARGET]; at 20,000 per call 829,440,000 (8 cells 552,960,000); 12-cell break-even 500,000,000 ÷ 41,472 tokens per call (about 12,056.33) | §33.6 |
 | V* ≤ E[max_a Σ_t(r_t − z_t)] | Information-relaxation bound (Brown, Smith and Sun 2010) | §33.5 |
 | H = Σ_j ∫₀ᵁ Y_j(t−)·λ(FPR_j(t)) dt plus registered atoms, or Σ_steps E[ΔN_step \| sealed step-start history]; E[H] = E[N] | Predictable at-risk compensator, including interior-step births and replacement spells in discrete transitions; for marked harms use the conditional expected severity sum given pre-step history; U = T + K (R1 AM-06). For publication assess expected harm and separately registered tail predicates across every locked qualified cell and both full runs under §29.5’s margins and joint α ledger (AM-38) | §33.9 |
 
@@ -2388,5 +2388,4 @@ so baseload saturation excludes it from fuel discrimination. That role goes to V
 **Contrasts.** Viking (`C000581`) at Emerson I uses the posted constant 37.500 GJ/10³ m³. Its minimum is 80.66% in
 2025 Q1, and the 0.66 pp margin disappears under an adverse heat correction of 1 − 80/80.66 = 0.82% of the factor.
 Until that basis is bounded independently, energy parity stays provisional (`OPEN-VIKING-HEAT`). GTN fails on the
-data: 78.38% in 2024, 79.26% in 2025 and 5/12 quarters. Reaching 80% in 2024 would need a heat factor of 38.57
-GJ/10³ m³ (P6 §50.2).
+data: 78.38% in 2024, 79.26% in 2025 and 5/12 quarters. Reaching 80% in 2024 would need about 38.58 GJ/10³ m³ at the displayed annual share (37.80 × 80/78.38; P6 §50.3).

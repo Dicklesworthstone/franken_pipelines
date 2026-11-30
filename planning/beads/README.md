@@ -69,6 +69,7 @@ Gemini reached its quota on 2026-11-29; it resets in about four days. PR4's lead
 Claude, in fresh sessions per batch.
 | Round 9 | Plan round fed by PR4: 82 defects, 31 M, 21 R in 11 groups, 30 N; rulings L9-01 to L9-07 | — | — | — | — | — | — |
 | PR5 (targeted) | Five Claude workers, stopped early to save tokens (34 beads edited), then one agent applying the round-9 bead actions: 59 applied, 25 already applied, 5 declined | 361 (+3) | +27 / −0 | 0.0% | 0 | — | not a full review round; 109 beads changed. The lead then applied a read-only B04 review to 14 beads |
+| PR6 | Codex (all 10, fresh session per batch; agy hit its quota after two minutes and its three batches moved to Codex) | 362 (+1) | +15 / −1 (the lead removed one redundant edge) | 0.6% (mean 1.4%) | 2 | — | all 10 material: precision, thresholds, gate classes, test and log contracts |
+| Round 10 | Plan round fed by PR6: 51 defects, 25 M, 8 R, 18 N; rulings L10-01 to L10-11, which allocate six stage keys | — | — | — | — | — | — |
 
-Polishing stopped after PR5 at the owner's request to save tokens. Steady state is not met: PR4, the last full round,
-was material in all ten batches. One unapplied B04 review is in `polish/PR5/reviews/`.
+After PR5, polishing paused at the owner's request to save tokens. It resumed with PR6 on Codex. Steady state is not met: PR4 and PR6, the last full rounds, were material in all ten batches.

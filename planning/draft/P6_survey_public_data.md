@@ -1132,8 +1132,10 @@ Survey's inputs keep three limits [DESIGN]:
   never a population estimate for pipeline stations in general.
 - N2 conditions on realized run hours, which dispatch itself moves, so N2 stays a hindcast comparator. The frozen
   series never supplies post-action hours to a pre-action comparator.
-- Real-world response evidence beyond a synthetic or engineering oracle comes only from authorized operator
-  perturbations or an operator-hosted pack (§50.11).
+- Apply the evidence ladder in §34.9. The default admits synthetic qualification and already-admitted, separately
+  labelled engineering diagnostics with zero real-system or ranked credit. Independent hydraulic evidence and
+  real-operator work wait on OPEN-GYM-17 and OPEN-HYD-8; operator perturbations and operator-hosted packs retain
+  their applicable authority (§34.9, §50.11).
 
 KILL-PHYS-NULL remains the gate for annual fuel-level and compressor-energy claims (D-10 and D-14, with
 AM-37). Which claims it gates, and what a dispatch-response claim needs instead, belong to
@@ -1238,7 +1240,7 @@ clears 0.80 by 0.66 pp, so a true heat content 0.82% below the posted factor (1 
 37.19 GJ/10³m³, would fail it. Energy parity stays provisional until an independently bounded, matched heat basis
 exists (`OPEN-VIKING-HEAT`): Viking's daily gas-quality posting (legacy site V-S; Trellis unread) or TC Mainline
 heating values at Emerson [FACT for the arithmetic; DESIGN for the sources]. Volumetric daily forecasting is
-unaffected (B7 D-14). GTN, by contrast, would need ≥ 38.57 GJ/10³m³ in 2024, 2.0% above CER's 37.80.
+unaffected (B7 D-14). GTN's 2024 annual break-even, computed from its displayed 78.38% share, is 37.80 × 80/78.38 ≈ 38.58 GJ/10³m³, about 2.07% above CER's 37.80. This annual calculation is a lower bound on the minimum-quarter heat factor.
 
 **OPEN-DATA-2 (resolved).** B7's D-14 applies the literal rule and demotes GTN (78.38%, 79.26%; 5/12 quarters).
 **OPEN-DATA-3 (resolved).** Liquids use KA-RB-03's monthly parity; Marketlink's BC is `not_observable` (§50.4).
@@ -1432,7 +1434,7 @@ B7 D-14 owes a ranked successor roster, tie-break and windows, frozen and logged
 station-fuel result is computed. [DESIGN; B7 D-14]
 
 **Triggers (D-14).** T1: Viking fails the heat margin under `OPEN-VIKING-HEAT`: with ε̄ bounded, min_q BC_q · (1 − ε̄)
-≤ 0.80 (at ε̄ = 0.82%, 0.8066 × 0.9918 = 0.79999; F73). T2: forward free harvest of Viking's OAC and scheduled
+≤ 0.80 (at ε̄ = 0.82%, 0.8066 × 0.9918 = 0.79998588, displayed as 0.79999; F73). T2: forward free harvest of Viking's OAC and scheduled
 postings under D-13's approved posture is unavailable for 12 consecutive months (`ebb.archive`'s monthly bit);
 months before approval do not count, since nothing is attempted under the default [DESIGN; alternative beaten:
 counting from today, which fires T2 by default]. Freeze the roster in M1 (BD-123) before any fallback result is opened [TARGET].

@@ -2007,7 +2007,7 @@ take the second class.
 | `fpline books slot prepare` | prepare | effect → `fa.<slot_kind>` | GSL, by slot and authority scope | §25.11, §44.4 | M1 |
 | `fpline prover ppa prepare --point-or-meter <id> --production-month <month> --source-vintage <id> --expect-predecessor <ref>` | prepare | effect → `ppa` | GSL, eligible MeasurementAuthority prepare under §6.3 | §9.5 and §17. BD-112 owns correction admission, immutable source identity and predecessor checks. The post-close billing adjustment uses its separate bill key and receipt under §19.3 | M1 |
 | `fpline firm renewal-value run <cr_>` | compute | none | G on policy-visible fixtures; S on authorized pinned evidence; L→305 | §16.6 owns the output contract and M1 WP-15 producer. Q-CAP-01 uses the bounded handler. Q-MKT-02 composes the same handler with matched Hub evidence at M2 | M1 bounded; M2 composition |
-| `fpline tariff hazard run --cid <cid> --horizon <horizon>` | compute | none | GSL, scoped to the caller's authorized evidence | §19.7.2 and §19.10. Pin the as-of anchor and return the sourced `rhz_` interval, drivers and applicable caps/refusals. It owns Q-EXEC-01's hazard analysis and issues no filing or rate decision | M1 evidence slice; M2 fuller engine |
+| `fpline tariff hazard run --cid <cid> --horizon <horizon>` | compute | none | GSL, scoped to the caller's authorized evidence | §19.7.2 and §19.10. Pin the as-of anchor and return the sourced `rhz_` interval, drivers and applicable caps/refusals, including FPLINE-REF-221 `VintageUnspecified` for a multi-vintage query without a vintage or policy (§3 Q-EXEC-01). It owns Q-EXEC-01's hazard analysis and issues no filing or rate decision | M1 evidence slice; M2 fuller engine |
 | `fpline tariff proposition show <lpr_> --as-of <date>` | read | none | G, project-internal, scoped to authorized synthetic evidence; S, L→305 | §19.6.1 and §19.10; BD-258/373 qualify the first exposure under the rule below | M4 internal qualification |
 | `fpline tariff ratecase prepare --type sec4 --test-period <dates>` | prepare | effect → `ratecase`, subject `<case_id>.sec4` | GSL under §6.3 | §19.10 and §5.3. The registered `settle`, `sec5-resp` and `compliance` stages use `effect prepare ratecase` with their own subjects | M2 (gas workflow fixture), M4 (rendered packages where applicable) |
 | `fpline tariff bill prepare --system <s> --shipper <id> --agreement <sa_> --month <month> [--adjustment-of <bil_> --source-vintage <id>]` | prepare | effect → `bill` (`EFFECT-TRF-BILL`); base and compensating PPA slots under §19.3 | GSL | §19.3 validates agreement, shipper, scope, determinant vintages and the referenced correction receipt. KA-TRF-01 exercises distinct adjustments, replay and unchanged original receipts | M1 |
@@ -2116,7 +2116,7 @@ One grammar, P2's world-first key (§6.4) [DESIGN]:
 `fpline1:<world>:<family>:<scope>:<subject>:<tcoord>:g<gen>`, where `world` is `sim.<scenario>.<seal8>` (both segments
 per-episode opaque aliases, so a key never reveals the ensemble member; P4 §32.9), `shp.<dep>`, `sho.<dep>.<opid>` or
 `live.<dep>.<opid>`, `<dep>` being the deployment's server-assigned slug;
-`family` is a registered effect or record family (`score`, `case`, `repair`, `harvest`, `ingest`, `pkt`, `aqc`, `ep`,
+`family` is a registered effect or record family (`fc`, `score`, `case`, `repair`, `harvest`, `ingest`, `pkt`, `aqc`, `ep`,
 `gym`, `watch`, `memo`, `gate`, `odr`, `erb`, `pack`, …), a registered lifecycle request family, or `fa.<slot_kind>`.
 `scope` is a registered family scope, such as `CTR-…`, `SYS-…`, `SEG-…`, `STA-…`, `BK-…`, a source key,
 `ep_…` or the §28 respondent. PPA subjects bind point or meter plus source-correction identity under §9.5,
@@ -2168,6 +2168,7 @@ current authorization. A branch stays blocked under §5.3 until its schema, hand
 | — | `avt` | Trial lane and registered trial identity, g0 | §36.8. The design digest and preregistration receipt freeze under this key before outcomes. A new study uses a new trial |
 | — | `pack_state` | Admission scope, affected pack/version or all-pack release incident, next eligible generation | §50.11. Bind the transition, expected head and incident or requalification evidence. Changed replay refuses 560 and a stale head refuses 561 |
 | — | `pkt` | Respondent or `SYS-` slot, with the `rsc_` screen; tcoord the filing period | §19.8.8 and the §44.2 example. A filer with no `SYS-` slot uses its §28 respondent scope |
+| — | `fc` | One subject, one key: a SYS filer uses its canonical `SYS-` slot only. A filer with no SYS slot uses its canonical §28 respondent scope. The concept stays in the subject and the filing period in tcoord. | `forecast register` (§10.4, §19.8.8). Bind the original respondent identity and vintage in the canonical request. An absent identity or a scope re-bound to a different respondent refuses with FPLINE-REF-201 `NoClaimInDomain`; an alternative scope for the same subject cannot create a second key. Changed requests on the same key retain FPLINE-REF-560. Period, concept, vintage and generation semantics are unchanged. Exercise the non-slot case in BD-095 and in the forecast writer and key validator. |
 
 WF-02 uses `ratecase` with §19.10's `<case_id>.<stage>` subjects. Base bills and their production-month PPA
 adjustments use §19.3's distinct subjects in the existing `bill` family. Gym decision keys follow §30.7.
@@ -2263,8 +2264,7 @@ adjustments use §19.3's distinct subjects in the existing `bill` family. Gym de
   543 `AccessAuditUnavailable` (§45.3).
 - **KA-SUB-18 [TARGET].** The abnormal-outcome matrix of §44.2: a panic after commit; SIGKILL before and after the
   commit record; stdout closed mid-NDJSON; and a transport drop after `fplined` commits. The client never reports
-  "not applied", and a replay or status read recovers the original outcome. It runs in GATE-VERBS-01's M1 transport
-  stage.
+  "not applied", and a replay or status read recovers the original outcome. It runs in `GATE-VERBS-01/M1/transport`.
 - **Unified wording lint (IW-12) [DESIGN].** `registries/wording.toml` (module `fpline-registry::wording`) holds, per
   row, a phrase pattern, the context classes where it is banned (all renders, Ratebase only, gym reports, filing
   drafts), replacement guidance and the source rule. It merges INV-RB-02 ("screen", "exposure", "consistent with"; never
@@ -2276,7 +2276,7 @@ adjustments use §19.3's distinct subjects in the existing `bill` family. Gym de
 
 | Gate [TARGET; §52 defines each, and P2 §6.5 and §7.7 own GATE-WORD-01 and GATE-CHECK-01] | Pass condition |
 |---|---|
-| GATE-VERBS-01 | At M0 run the eligible CLI examples and validate generated schemas and cluster assignments using the registry shared with GATE-PLAN-LINT-01. At first ship and subsequent releases of each surface, exercise applicable examples end to end. At M1, BD-183 produces the transport-stage verdict over the full handler/example roster, including KA-SUB-18. BD-113 and BD-114 supply INT-FMCP-001 and INT-FTUI-01 evidence on the shipped transports or exercised registered fallbacks (§44.5) |
+| GATE-VERBS-01 | At `GATE-VERBS-01/M0/cli` run the eligible CLI examples and validate generated schemas and cluster assignments using the registry shared with GATE-PLAN-LINT-01. At first ship and subsequent releases of each surface, exercise applicable examples end to end. BD-183 produces the `GATE-VERBS-01/M1/transport` verdict over the full handler/example roster, including KA-SUB-18. BD-113 and BD-114 supply INT-FMCP-001 and INT-FTUI-01 evidence on the shipped transports or exercised registered fallbacks (§44.5) |
 | GATE-WORD-01 (M0) | Owned by Part II §6.5; on 300 banned/allowed sentence pairs: zero false negatives, ≤ 2% false positives |
 | GATE-CHECK-01 (M1) | Owned by Part II; INV-SUB-35 over 10⁴ fuzzed inputs per prepare verb |
 | GATE-SEC-TEXT-01 (M1) | ≥ 500 injection strings planted in `FIX-PUB-1` notices and tariff text never reach a guarded field |

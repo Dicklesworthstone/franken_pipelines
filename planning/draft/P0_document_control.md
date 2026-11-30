@@ -290,7 +290,9 @@ Independence note [FACT]:
    refusal list (§7.6), gate register (§52.3) and section gate views, and OPEN register (§54.4) and section OPEN views.
    It names each exact destination file, section and filter. Each output is bounded by
    `<!-- generated: <registry> <filter> -->` and `<!-- end generated -->`. BD-009 verifies deterministic rendering
-   against pinned registry fixtures. BD-018 reruns the check on the authored registries before freeze. CI fails on
+   against pinned registry fixtures, which BD-385 exercises. BD-018 verifies the registries it authors before freeze.
+   At the specification-bundle boundary (§0.9), BD-421 binds BD-047's authored OPEN digest and replays the full
+   OPEN register and all filtered section views on one input manifest before freeze. CI fails on
    drift, missing outputs or a hand edit inside a marker (§52.5 C-32). Until the renderer is delivered, the working
    tables are hand-authored and checked by `plan_lint`. Every equation, legal proposition,
    decision rule and gate predicate has **one owning statement**. Any other place either repeats it exactly or points
@@ -395,7 +397,8 @@ different meanings. Matching ids and valid references catch none of these. This 
 - a generated map from each normative requirement to its owning semantic object, the sections that consume it, the
   bead that implements it and its executable checks (Appendix G.1 seeds it);
 - the §0.7 registry-table renderer's exact output manifest, input digests and regeneration receipt (BD-009),
-  consumed by the bundle (BD-243) and the later generation phase (BD-245);
+  consumed by the bundle (BD-243) and the later generation phase (BD-245), plus BD-421's pre-freeze replay receipt
+  for BD-047's authored OPEN digest and its full and filtered views on one input manifest (§0.7 rule 7);
 - an explicit **historical report only** status for any result that cannot be reproduced from the bundle. This keeps
   the plan's oracle-unrecoverable posture: such a result is never relabelled as reproduced.
 

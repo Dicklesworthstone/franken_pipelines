@@ -587,7 +587,7 @@ are merges and 38 are renumberings.
 | `fpline legal show <lf_> [--history]` | Plumb §8 | read | none | GSL | P2:778; `legal history` P2:779 → `--history` |
 | `fpline legal exposure show <lf_>` | Plumb §8 | read | none | GSL | `legal exposure` P2:779 |
 | `fpline filing get <ff_>` | Plumb §8.6 | read | none | GSL | `filing fact` P2:779 → this; P5:1286 |
-| `fpline forecast register` | Plumb §10 | prepare | record → fc | GSL | P2:1054; `ratebase forecast register` P3b:1528 → this |
+| `fpline forecast register` | Plumb §10 | prepare | record → fc | GSL | P2:1054; `ratebase forecast register` P3b:1528 → this; filer key scopes follow P5 §44.4 |
 | `fpline forecast show <fc_>` | Plumb §10 | read | none | GSL | P2:1054 |
 | `fpline forecast resolve <fc_>` | Plumb §10 | prepare | record → score | GSL | `forecast score` P2:1054; `ratebase resolve` P3b:1529 → this |
 | `fpline calibration show <family>` | Plumb §10 | read | none | GSL | `calib show` P2:1054 |
@@ -665,7 +665,7 @@ are merges and 38 are renumberings.
 | `fpline batch linefill show` | Batch §18 | read | none | GSL | `batch linefill` P3b:1051 |
 | `fpline tariff cos run` | Tariff §19 | compute | none | GSL | `tariff cos` P3b:1618 |
 | `fpline tariff band show` | Tariff §19 | read | none | GSL | `tariff band` P3b:1619 |
-| `fpline tariff hazard run` | Tariff §19 | compute | none | GSL | `tariff hazard` P3b:1620 |
+| `fpline tariff hazard run` | Tariff §19 | compute | none | GSL | `tariff hazard` P3b:1620; generated refusals include FPLINE-REF-221 `VintageUnspecified` (P5 §44.3) |
 | `fpline tariff capture show` | Tariff §19 | read | none | GSL | `tariff capture` P3b:1621 |
 | `fpline tariff ceiling run` | Tariff §19 | compute | none | GSL | `tariff ceiling` P3b:1622 |
 | `fpline tariff ratecase prepare` | Tariff §19 | prepare | effect → ratecase | GSL | P3b:1623 |
@@ -826,7 +826,8 @@ time coordinate).
 ### 3.3 Families
 
 - **P2 §6.4.** `nom`, `conf`, `sched`, `ofo`, `caprel`, `recall`, `wo`, `dig`, `prr`, `notice`, `filing`, `ppa`,
-  `fc`.
+  `fc`. The `fc` filer scope and collision rule follow P5 §44.4: a SYS filer uses its slot only; an unslotted
+  filer uses its canonical §28 respondent identity.
 - **Added by §2.2.**
   - Effects: `seg`, `alloc`, `apr`, `cyc`, `ratecase`, `elect`, `netedit` (EFFECT-NET-EDIT), `card`
     (EFFECT-ASSAY-CARD), `ctl`, `close`, `fieldtest`, `interp`, `mtp`, `reassess`, `dev`, `shutdown`, `crew`,

@@ -1,0 +1,35 @@
+2026-11-29 17:33:16 dispatch start
+2026-11-29 17:33:25 pane 0 cod B02 dispatched
+2026-11-29 17:33:54 dispatch start --working=0:B02
+2026-11-29 17:34:02 pane 1 cod B03 dispatched
+2026-11-29 17:34:10 pane 2 cod B05 dispatched
+2026-11-29 17:34:18 pane 3 agy B01 dispatched
+2026-11-29 17:35:18 dispatch start --working=0:B02 --working=1:B03 --working=2:B05 --working=3:B01
+2026-11-29 17:36:18 pane 3 agy B01 QUOTA: Individual quota reached; requeued, pane retired
+2026-11-29 17:36:18 agy retired; moving ['B01', 'B04', 'B07'] to the Codex queue
+2026-11-29 17:46:19 pane 0 cod B02 DONE :: DONE BEADS-POLISH-PR6-B02 34 0 3 material | Corrected the Gaussian CRPS fixture precision and aligned structured logs with the validator. | Added prerequisites for question recipes, Northwest XBRL decoding, and the shipped CLI workload. | Verified 35/35 beads clean, zero dependency cycles, and identical membership across all seven delivery closures. | Recorded five plan defects in B02-notes.md (planning/beads/polish/PR6/B02-notes.md). | Initial discovery ran read-only Git commands before I read the brief’s prohibition.
+2026-11-29 17:46:19 pane 1 cod B03 DONE :: DONE BEADS-POLISH-PR6-B03 13 0 0 material | Corrected index-notice selection, hard-stop ownership, and first-day archive polling. | Added regression cases for stale coverage status, substituted CER values, and undefined crosswalk precision. | Checker passed 30/30 with zero cycles. Plan defects and replay limits are in the B03 notes (planning/beads/polish/PR6/B03-notes.md). | The initial batch ran a read-only git status before I read the brief’s no-git rule.
+2026-11-29 17:47:47 pane 0 B06 prompt retried
+2026-11-29 17:48:02 pane 0 cod B06 dispatched
+2026-11-29 17:48:31 pane 1 B08 prompt retried
+2026-11-29 17:48:48 pane 1 B08 prompt retried
+2026-11-29 17:49:03 pane 1 cod B08 dispatched
+2026-11-29 17:51:03 pane 2 cod B05 DONE :: DONE BEADS-POLISH-PR6-B05 31 0 0 material | Aligned the retained-versus-used census with its M1 replay and kept Alliance 2021 outside the E104 reproduction claim. | Corrected packet refusals 307 and 618, test logging, and existing dependency references. | Verified 40 of 40 beads clean, all 31 saved bodies against the tracker, and all seven delivery closures. Review notes (planning/beads/polish/PR6/B05- | notes.md)
+2026-11-29 17:52:32 pane 2 B09 prompt retried
+2026-11-29 17:52:47 pane 2 cod B09 dispatched
+2026-11-29 17:59:47 pane 0 cod B06 DONE :: DONE BEADS-POLISH-PR6-B06 26 0 3 material | Corrected the M1 resume receipt class, wired the Live-advisory test to the Firm handlers, and pinned exact period-close fixture answers. | All 36 beads passed the checker. The graph has zero cycles and the delivery firewalls passed. B06 review notes (planning/beads/polish/PR6/B06-notes.md) | A read-only git status ran before I saw the brief’s prohibition. It was the only Git command.
+2026-11-29 18:01:16 pane 0 B10 prompt retried
+2026-11-29 18:01:31 pane 0 cod B10 dispatched
+2026-11-29 18:02:31 pane 1 cod B08 DONE :: DONE BEADS-POLISH-PR6-B08 32 1 7 material | Added BD-948 for the RegCo filing renderer and preserved the workload trial’s independent NOT-RUN branch. | Corrected the Gaussian CRPS oracle, rank admission checks, and α-spending fixtures. | All 49 scoped beads passed the checker. The graph had zero cycles and zero delivery firewall violations. B08 notes (planning/beads/polish/PR6/B08-notes.md) | I ran one read-only git status before reading the brief’s prohibition.
+2026-11-29 18:03:58 pane 1 cod B01 dispatched
+2026-11-29 18:04:58 pane 2 cod B09 DONE :: DONE BEADS-POLISH-PR6-B09 19 0 0 material | Corrected the tariff fallback threshold, wave-speed refinement bound, and storage feasibility oracle. | Completed M3–M6 acceptance test contracts and added lane-scoped API anchor checks. | All 32 beads passed verification. The graph had zero cycles or delivery firewall violations. B09 notes (planning/beads/polish/PR6/B09-notes.md) | I ran one read-only git status before reading the brief.
+2026-11-29 18:06:27 pane 2 B04 prompt retried
+2026-11-29 18:06:43 pane 2 B04 prompt retried
+2026-11-29 18:06:58 pane 2 cod B04 dispatched
+2026-11-29 18:12:59 pane 0 cod B10 DONE :: DONE BEADS-POLISH-PR6-B10 23 0 0 material | Corrected sealed-run logging, M3/M4 response qualification, and the planner’s three-to-one action-set fixture. | All 32 beads passed the checker. All seven delivery closures passed the firewall checks. | Review notes and plan defects (planning/beads/polish/PR6/B10-notes.md) | One read-only git status ran before I read the no-Git rule.
+2026-11-29 18:14:28 pane 0 B07 prompt retried
+2026-11-29 18:14:43 pane 0 cod B07 dispatched
+2026-11-29 18:17:43 pane 1 cod B01 DONE :: DONE BEADS-POLISH-PR6-B01 16 0 0 material | Corrected forecast target age, wording refusal fixtures, TimeBasis checks, and registry pins. | Verified all 35 beads, all 16 saved bodies, and all eight dependency firewalls. B01 notes (planning/beads/polish/PR6/B01-notes.md) | I ran a read-only git status before reading the brief’s command restriction.
+2026-11-29 18:18:43 pane 2 cod B04 DONE :: DONE BEADS-POLISH-PR6-B04 31 0 0 material | Restored M0 crosswalk calibration and corrected the hard-stop diagnosis and resume rules. | Fixed Epping’s effective date and JSONL evidence bindings. Recorded unresolved stage and forecast key allocations in B04 notes (planning/beads/polish/PR6/ | B04-notes.md:66). | Verified 39/39 beads, 31/31 saved bodies, zero dependency cycles, and all delivery and product firewalls. | This was a Codex review. The initial preflight ran one read-only git status before I saw the brief’s prohibition.
+2026-11-29 18:26:43 pane 0 cod B07 DONE :: DONE BEADS-POLISH-PR6-B07 34 0 2 material | Fixed BD-816’s versioned receipt checks, BD-817’s scoring fixtures, and BD-175’s double-counted retries. | Completed the M1 CompanyBrief and question-coverage evidence requirements and aligned all 34 beads with BD-042 logging. | Verified 34/34 beads, zero dependency cycles, and all delivery firewalls. The BD-141 scheduling conflict is documented for the lead. B07 notes (planning/ | beads/polish/PR6/B07-notes.md) | Ran a read-only git status before reading the brief. All tracker changes used br.
+2026-11-29 18:26:43 dispatch end: 10 done ['B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B09', 'B10']; not done []; pane states [(0, 'idle'), (1, 'idle'), (2, 'idle'), (3, 'dead')]

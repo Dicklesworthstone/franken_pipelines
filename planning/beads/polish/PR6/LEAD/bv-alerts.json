@@ -1,0 +1,30 @@
+{
+  "generated_at": "2026-11-29T23:45:10Z",
+  "data_hash": "521d132651d75587",
+  "alerts": [
+    {
+      "type": "blocking_cascade",
+      "severity": "info",
+      "message": "Completing fpl-bd-001-gvy unblocks 3 downstream item(s)",
+      "details": [
+        "fpl-bd-002-2v7",
+        "fpl-bd-004-1sv",
+        "fpl-bd-232-ze8"
+      ],
+      "issue_id": "fpl-bd-001-gvy",
+      "detected_at": "2026-11-29T23:45:10.38191Z",
+      "unblocks_count": 3
+    }
+  ],
+  "summary": {
+    "total": 1,
+    "critical": 0,
+    "warning": 0,
+    "info": 1
+  },
+  "usage_hints": [
+    "--severity=warning --alert-type=stale_issue   # stale warnings only",
+    "--alert-type=blocking_cascade                 # high-unblock opportunities",
+    "jq '.alerts | map(.issue_id)'                # list impacted issues"
+  ]
+}
