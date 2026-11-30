@@ -17,6 +17,12 @@ pub enum RefusalCode {
     Laundering,
     WorldMismatch,
     BasisSubstitution,
+    GrantConditionsExceeded,
+    RealPipelineNamed,
+    LaneDowngrade,
+    CeiiAtIngest,
+    DeclassifyWithoutToken,
+    AccessClassViolation,
 }
 impl RefusalCode {
     pub const fn number(self) -> u16 {
@@ -35,6 +41,12 @@ impl RefusalCode {
             Self::Laundering => 223,
             Self::WorldMismatch => 305,
             Self::BasisSubstitution => 412,
+            Self::GrantConditionsExceeded => 344,
+            Self::RealPipelineNamed => 346,
+            Self::LaneDowngrade => 380,
+            Self::CeiiAtIngest => 382,
+            Self::DeclassifyWithoutToken => 384,
+            Self::AccessClassViolation => 602,
         }
     }
     pub const fn title(self) -> &'static str {
@@ -53,11 +65,23 @@ impl RefusalCode {
             Self::Laundering => "Laundering",
             Self::WorldMismatch => "WorldMismatch",
             Self::BasisSubstitution => "BasisSubstitution",
+            Self::GrantConditionsExceeded => "GrantConditionsExceeded",
+            Self::RealPipelineNamed => "RealPipelineNamed",
+            Self::LaneDowngrade => "LaneDowngrade",
+            Self::CeiiAtIngest => "CeiiAtIngest",
+            Self::DeclassifyWithoutToken => "DeclassifyWithoutToken",
+            Self::AccessClassViolation => "AccessClassViolation",
         }
     }
     pub const fn exit_code(self) -> u8 {
         match self {
-            Self::WorldMismatch | Self::BasisSubstitution => 7,
+            Self::WorldMismatch | Self::BasisSubstitution
+                | Self::GrantConditionsExceeded
+                | Self::RealPipelineNamed
+                | Self::LaneDowngrade
+                | Self::CeiiAtIngest
+                | Self::DeclassifyWithoutToken
+                | Self::AccessClassViolation => 7,
             _ => 3,
         }
     }

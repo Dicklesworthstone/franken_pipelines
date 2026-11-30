@@ -70,6 +70,7 @@
 
 mod calibration;
 mod charges;
+mod confidentiality;
 mod error;
 mod evidence;
 mod fallback;
@@ -83,6 +84,7 @@ mod transform;
 
 pub use calibration::*;
 pub use charges::*;
+pub use confidentiality::*;
 pub use error::*;
 pub use evidence::*;
 pub use fallback::*;

@@ -4,8 +4,8 @@
 - Layer: K
 - Owners: comprehensive plan §§7–8
 - First ship: M0
-- Bead: BD-032 (partial implementation; qualification remains open)
-- Direct dependencies: fpline-units and fpline-time
+- Beads: BD-032, BD-033 and BD-037 (partial implementation; qualification remains open)
+- Direct dependencies: fpline-units, fpline-money and fpline-time
 
 ## Purpose
 
@@ -17,6 +17,11 @@ primitive for downstream Claim, query and reporting owners.
 
 This library consumes explicit admission handoffs. It neither persists a Claim
 nor manufactures authority, qualification, calibration observations or access.
+
+The confidentiality slice adds the set-valued Label algebra, monotone sender
+taint, current compartment and transitive source-right checks, lazy read/export
+projections, self-redacted logs and stable unnamed public aliases. It consumes
+admitted policy facts and does not authenticate a principal or issue grants.
 
 ## Inputs
 
@@ -40,6 +45,13 @@ mandatory. A separate TransformWitness binds the registry digest, contract
 digest, receipt, applicable domain, status, authority cut and availability.
 Loading the manifest alone never qualifies a transform.
 
+DisclosurePolicy supplies a current world-label map, explicit entitlement rows
+and independent source-right grants. ViewerContext binds the resolved principal,
+world, purpose and time; DisclosureUse names the actual recipient venue, form,
+fields, bytes, reconstruction inputs and condition evidence. RightsManifest
+retains every material source and terms reference. Authentication, policy
+admission, grant evidence and required durable access audit remain external.
+
 ## Outputs
 
 Private computed Evidence and ClaimState values; normalized interval Support;
@@ -55,8 +67,16 @@ windows; a signature leaves evidence unchanged.
 
 ExactSeries and additive_union aggregate checked typed quantities by source
 cell. ExactAffineMap and CalibrationTransport preserve the original scored
-record, sample count, support and scope. AppliedFallback retains the entire
-actual DerivedState of the declared qualified fallback and the original refusal.
+record, sample count, support and scope. AppliedFallback retains the actual executed NumericClaim, its final producer,
+qualification, pinned cut, mapping parameters and original refusal. Payload and
+refusal render together only after the numeric disclosure and semantic guards.
+
+Projected returns Visible, private digest-only Redacted or NotFound. Missing,
+hidden and wrong-world records share the suppressed protocol form and timing
+class. Public recipients never receive restricted-content fingerprints.
+UnnamedView exposes only release-pinned SYS/OPID aliases, not raw identifiers,
+table pins, source digests, names, locators or identifying numerical values.
+The alias projection makes no claim of anonymity.
 
 ## Invariants
 
@@ -113,7 +133,7 @@ uses the original exact cov80 and KS-PIT fractions. Piecewise unsigned-fraction
 comparison avoids overflowing an intermediate when the final score is exactly
 representable.
 
-## Guarded numerical execution
+### Guarded numerical execution
 
 NumericClaim binds exact Rational cells to a ClaimInput, original Claim identities,
 vintages and uncertainty metadata. NumericProposition additionally binds the
@@ -160,6 +180,19 @@ new probability distribution. The existing weighted_mix helper is separate
 from NumericClaim's additive spatial execution; a guarded numerical weighted
 heat pipeline and heterogeneous-dimension joins remain future work.
 
+Confidentiality is a set of required compartments and purpose caveats. Union
+preserves each shipper/operator restriction and the sender's active taint.
+The whole label, including the world's inherited label, must be satisfied at
+the current viewer cut. A synthetic world calibrated from private inputs stays
+private. Public leaderboard, replay and robot-docs paths require public worlds.
+
+The lazy guard checks world and existence eligibility before rights diagnostics
+or payload construction. Source-right checks are independent of compartment
+access and include every transitive source. No public export relaxes a lane,
+and restricted log values remain digest-only even for their authorized author.
+M0 CEII ingest, declassification and public real-pipeline naming follow their
+explicit refusal paths; constructors never invent tokens or owner decisions.
+
 ## Refusals
 
 Typed registered codes include 103 SupportMismatch, 105 NonAdditiveAggregate,
@@ -174,6 +207,14 @@ Malformed inputs, registry errors with row/field context, empty domains, invalid
 probabilities and checked arithmetic overflow remain explicit errors. Unsupported
 manifest syntax is rejected instead of silently accepted. No unregistered
 refusal number is invented.
+
+Confidentiality adds the existing exit-7 identities: 344 GrantConditionsExceeded
+for an out-of-grant operation, 346 RealPipelineNamed for unavailable scoped
+public naming authority, 380 LaneDowngrade for a lower-lane export,
+382 CeiiAtIngest for CEII-marked input, 384 DeclassifyWithoutToken for every M0
+declassification request, and 602 AccessClassViolation at the internal
+WorldChallenge publication boundary. Hidden read results suppress content and
+existence without leaking their underlying rights or label diagnostics.
 
 ## Determinism class
 
@@ -257,9 +298,16 @@ and refusal for uncertain, fitted, extrapolated, changed-domain or multi-input
 transports. Compile-fail doctests protect computed fields and the fallback
 source boundary.
 
+Confidentiality regressions exercise multi-shipper joins, CEII purpose
+intersection, sender and synthetic-world taint, current entitlement revocation,
+transitive rights, lazy payload suppression, private redaction versus absence,
+log self-redaction, pinned alias stability, forbidden naming/declassification,
+and the internal WorldChallenge boundary. These are synthetic library fixtures;
+they do not qualify a production audience, licence, naming decision or export.
+
 ## Known gaps
 
-BD-032 remains open. This is a reusable in-memory kernel, not the complete
+BD-032, BD-033 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
 persisted Claim/query product or production no-laundering qualification.
 
 Authority-store resolution, append-only Claim lineage, canonical Claim wire
@@ -286,5 +334,13 @@ Rust compilation, runtime tests, compile-fail doctests, rustfmt and Clippy were
 not run in this authoring session: the executor became unavailable and the
 required rch execution path could not be used. Source and API usage received
 independent static review. Test source is not a passing test result. No
-candidate-bound FMT-TESTLOG-1/CAS witness, full BD-032 acceptance, gate pass or
+candidate-bound FMT-TESTLOG-1/CAS witness, full bead acceptance, gate pass or
 bead closure is claimed.
+
+Confidentiality integration into all product renderers, indexes, cursors, caches,
+logs and transport remains open. The caller must pass the complete source
+manifest and admitted current policy; these value constructors cannot establish
+its authenticity. BD-034 owns sessions/principals, BD-149 owns SoC walls and
+tokens, BD-040 owns the export proof, and BD-042 owns validated log storage.
+Protocol timing classes are not a constant-time transport guarantee. No scoped
+owner naming decision or declassification token has been fabricated.
