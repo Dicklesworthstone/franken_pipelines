@@ -5,7 +5,9 @@
 //! Runs the BD-003 end-to-end script on the build worker with `XTASK_BIN` pointed at
 //! Cargo's freshly built `xtask` executable (`CARGO_BIN_EXE_xtask`), verifying clean M0
 //! profiles, every seeded violation fixture, clean restoration, and PR7 FMT-TESTLOG-1
-//! (`fpline.testlog/1`) 24-key completeness and log/trace digests.
+//! (`fpline.testlog/1`) via the shared `common::assert_testlog_pass` helper.
+
+mod common;
 
 use std::fs;
 use std::path::Path;
@@ -49,18 +51,17 @@ fn e2e_bd_003_layers_scope() {
         "BD-003 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
 
-    let log_text = fs::read_to_string(&log_path)
-        .expect("BD-003 e2e script must emit a readable FMT-TESTLOG-1 NDJSON log");
-    let lines: Vec<&str> = log_text.lines().collect();
+    let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     // run.start + 1 pin/template check + 4 clean + 12 seeded mutations + 4 restored clean + run.end = 23 records
     assert!(
-        lines.len() >= 23,
-        "expected >= 23 FMT-TESTLOG-1 records, got {}",
-        lines.len()
+        pass_count >= 21 && total_lines >= 23,
+        "expected >= 21 passed BD-003 steps (>= 23 records), got pass={pass_count}, lines={total_lines}"
     );
-    for (idx, line) in lines.iter().enumerate() {
+
+    let log_text = fs::read_to_string(&log_path)
+        .expect("BD-003 e2e script must emit a readable FMT-TESTLOG-1 NDJSON log");
+    for (idx, line) in log_text.lines().enumerate() {
         for required_key in [
-            "\"schema\":\"fpline.testlog/1\"",
             "\"bead\":\"BD-003\"",
             "\"seed\":{\"kind\":",
             "\"inputs\":{",
@@ -83,24 +84,5 @@ fn e2e_bd_003_layers_scope() {
             "seq {idx} must not emit product FPLINE-REF-* refusal codes for BD-003 CI checks"
         );
     }
-    assert!(
-        lines[0].contains("\"step\":\"run.start\""),
-        "first NDJSON record must be run.start"
-    );
-    let last = lines[lines.len() - 1];
-    assert!(
-        last.contains("\"step\":\"run.end\"") && last.contains("\"verdict\":\"PASS\""),
-        "final NDJSON record must be run.end with PASS verdict; got: {last}"
-    );
-    assert!(
-        last.contains("\"not_run\":{\"t\":\"int\",\"v\":\"0\"}")
-            && !last.contains("\"pass\":{\"t\":\"int\",\"v\":\"0\"}"),
-        "run.end must record not_run == 0 and pass > 0; got: {last}"
-    );
-    for (idx, line) in lines.iter().enumerate() {
-        assert!(
-            line.contains("\"verdict\":\"PASS\"") || line.contains("\"verdict\":\"FAIL\""),
-            "seq {idx} must carry explicit PASS/FAIL verdict (never missing or NOT-RUN): {line}"
-        );
-    }
+    let _ = fs::remove_file(&log_path);
 }
