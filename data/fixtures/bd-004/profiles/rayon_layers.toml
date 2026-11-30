@@ -1,0 +1,43 @@
+schema = 1
+
+[[profile]]
+id = "k-claim"
+binaries = ["fpline-claim"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M0"
+fallbacks = []
+edge_classes_allowed = ["normal", "build"]
+
+[profile.features]
+fpline-claim = []
+
+[profile.process]
+fpline-claim = { os_user = "fpline", role = "kernel", package = "fpline-claim", uses_runtime = false }
+
+[[profile]]
+id = "t-lab"
+binaries = ["fpline-lab"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M0"
+fallbacks = []
+edge_classes_allowed = ["normal", "build", "lab-only"]
+
+[profile.features]
+fpline-lab = []
+
+[profile.process]
+fpline-lab = { os_user = "fpline", role = "lab", package = "fpline-lab", uses_runtime = false }
+
+[[profile]]
+id = "s0-time"
+binaries = ["fpline-time"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M0"
+fallbacks = []
+edge_classes_allowed = ["normal", "build"]
+
+[profile.features]
+fpline-time = []
+
+[profile.process]
+fpline-time = { os_user = "fpline", role = "substrate", package = "fpline-time", uses_runtime = false }

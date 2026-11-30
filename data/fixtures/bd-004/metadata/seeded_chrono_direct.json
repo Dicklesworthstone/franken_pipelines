@@ -1,0 +1,139 @@
+{
+  "packages": [
+    {
+      "name": "fpline-time",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "description": "",
+      "source": null,
+      "dependencies": [
+        {
+          "name": "chrono",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.4.38",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fpline_time",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-time/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-time/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "chrono",
+      "version": "0.4.38",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#chrono@0.4.38",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "description": "",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "chrono",
+          "src_path": "${FIXTURE_ROOT}/vendor/chrono-0.4.38/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/vendor/chrono-0.4.38/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1"
+  ],
+  "workspace_default_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1"
+  ],
+  "resolve": {
+    "root": "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1",
+    "nodes": [
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#chrono@0.4.38"
+        ],
+        "deps": [
+          {
+            "name": "chrono",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#chrono@0.4.38",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#chrono@0.4.38",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      }
+    ]
+  },
+  "target_directory": "${FIXTURE_ROOT}/target",
+  "version": 1,
+  "workspace_root": "${FIXTURE_ROOT}",
+  "metadata": null
+}

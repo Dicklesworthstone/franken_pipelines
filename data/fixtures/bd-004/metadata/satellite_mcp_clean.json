@@ -1,0 +1,226 @@
+{
+  "packages": [
+    {
+      "name": "fpline-mcp",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-mcp#fpline-mcp@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "description": "",
+      "source": null,
+      "dependencies": [
+        {
+          "name": "fastmcp",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.14.0",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fpline_mcp",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-mcp/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "crate_types": [
+            "bin"
+          ],
+          "name": "fpline-mcp",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-mcp/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-mcp/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "fastmcp",
+      "version": "0.14.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#fastmcp@0.14.0",
+      "license": "MIT",
+      "license_file": null,
+      "description": "",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [
+        {
+          "name": "asupersync",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.6.2",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fastmcp",
+          "src_path": "${FIXTURE_ROOT}/vendor/fastmcp-0.14.0/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/vendor/fastmcp-0.14.0/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "asupersync",
+      "version": "0.6.2",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2",
+      "license": null,
+      "license_file": "LICENSE",
+      "description": "",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "asupersync",
+          "src_path": "${FIXTURE_ROOT}/vendor/asupersync-0.6.2/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/vendor/asupersync-0.6.2/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-mcp#fpline-mcp@0.0.1"
+  ],
+  "workspace_default_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-mcp#fpline-mcp@0.0.1"
+  ],
+  "resolve": {
+    "root": "path+file://${FIXTURE_ROOT}/crates/fpline-mcp#fpline-mcp@0.0.1",
+    "nodes": [
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-mcp#fpline-mcp@0.0.1",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#fastmcp@0.14.0"
+        ],
+        "deps": [
+          {
+            "name": "fastmcp",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#fastmcp@0.14.0",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#fastmcp@0.14.0",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2"
+        ],
+        "deps": [
+          {
+            "name": "asupersync",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      }
+    ]
+  },
+  "target_directory": "${FIXTURE_ROOT}/target",
+  "version": 1,
+  "workspace_root": "${FIXTURE_ROOT}",
+  "metadata": null
+}

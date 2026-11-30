@@ -1,0 +1,355 @@
+# cargo-deny v2 policy for franken_pipelines (BD-004, §42.2 L-4, §45.6–§45.7, §52.4 INT-AS-001).
+#
+# LICENCE RIDER NOTICE (RISK-01, OPEN-FSIM-LICENSE / OPEN-001 (b)):
+# An allow-list or clarification entry in this file admits the unmodified licence text for static
+# auditing only. It is NEVER licence permission for covered work. Any build, test, benchmark or
+# execution of code derived from asupersync, frankensqlite or frankensim requires the owner's
+# recorded prior written decision on OPEN-001 (b) and a matching row in docs/delivery/roster.toml.
+
+[graph]
+# PO-NUM-3 determinism lanes (§43.6).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Explicitly allowed SPDX licences plus the unmodified sibling rider (frankensim/LICENSE:18-44,
+# byte-identical to repo root LICENSE, cargo-deny text hash 0x3e2e0c66).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "OpenSSL",
+    # Unmodified MIT License (with OpenAI/Anthropic Rider). Allow-list entry != permission.
+    "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = false
+
+# Workspace and sibling crates carrying the unmodified MIT-with-OpenAI/Anthropic-Rider LICENSE.
+# Any modification to the rider text changes the hash (0x3e2e0c66) and causes cargo-deny to reject
+# the crate as unlicensed.
+[[licenses.clarify]]
+crate = "xtask"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "asupersync"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-core"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-runtime"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-projection"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-service"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-cli"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-tui"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-claim"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-units"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-time"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-hydro"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-lab"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-coupon"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-formats"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-money"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-registry"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-envelope"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-ledger"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-object"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-authz"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-automata"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-forecast"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-cos"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-regscreen"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-ratebase"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-tariff"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-stamp"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-harvest"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-filing"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-xbrl"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-crosswalk"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-fa-bridge"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-verbs"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fpline-mcp"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[bans]
+# Duplicate versions warn here; duplicate asupersync / fsqlite / fnx package identities are
+# hard-rejected per process profile by `xtask check-deps` (FPLINE-REF-501 exit 8 for asupersync).
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+# Rule L-4 (§42.2) and INT-AS-001 clause (c) (§52.4) unconditional production closure bans.
+# Contextual bans (`chrono` and `time` as direct dependencies; `rayon` in K and E layers) are
+# enforced with crate/layer context by `xtask check-deps`.
+deny = [
+    { name = "tokio", reason = "L-4 / INT-AS-001 (c): asupersync is the sole async runtime (D-27)" },
+    { name = "hyper", reason = "L-4 / INT-AS-001 (c): banned HTTP stack in production closures" },
+    { name = "reqwest", reason = "L-4 / INT-AS-001 (c): banned HTTP client in production closures" },
+    { name = "axum", reason = "L-4 / INT-AS-001 (c): banned web framework in production closures" },
+    { name = "async-std", reason = "L-4 / INT-AS-001 (c): banned async runtime in production closures" },
+    { name = "smol", reason = "INT-AS-001 (c): banned async runtime in production closures" },
+    { name = "rusqlite", reason = "L-4 / INT-AS-001 (c): fsqlite or KILL-FSQL segment files only" },
+    { name = "sqlx", reason = "L-4 / INT-AS-001 (c): banned SQL runtime in production closures" },
+    { name = "arrow", reason = "L-4: banned analytics stack in production closures" },
+    { name = "parquet", reason = "L-4: banned analytics stack in production closures" },
+    { name = "polars", reason = "L-4: banned analytics stack in production closures" },
+    { name = "petgraph", reason = "L-4: use admitted fnx (M3) or own deterministic graph code" },
+    { name = "ort", reason = "L-4: banned ML runtime in production closures" },
+    { name = "fastembed", reason = "L-4: banned embedding stack in production closures" },
+    { name = "tantivy", reason = "L-4: banned embedded search library (use fsfs subprocess or fsqlite FTS5)" },
+    { name = "highs", reason = "L-4: HiGHS solver is banned in production closures" },
+    { name = "highs-sys", reason = "L-4: HiGHS native binding is banned in production closures" },
+    { name = "rand", reason = "L-4 / §43.4: banned; single deterministic Philox stream only" },
+]
+
+[sources]
+# Permit crates.io (checksummed) and explicitly allow-listed immutable 40-hex git revisions only.
+# Reject floating branches/tags and unknown registries or git repositories.
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Note: listing a git repository here permits immutable ?rev=<40-hex> source checks only;
+# covered sibling dependencies still require OPEN-001 (b) approval and BD-025/later admission.
+allow-git = [
+    "https://github.com/Dicklesworthstone/frankensqlite",
+]
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

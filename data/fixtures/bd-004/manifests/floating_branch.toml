@@ -1,0 +1,8 @@
+[package]
+name = "fpline-projection"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+fsqlite = { git = "https://github.com/Dicklesworthstone/frankensqlite", branch = "main" }

@@ -1,0 +1,1143 @@
+#!/usr/bin/env bash
+# BD-004 end-to-end verification script (`xtask check-deps` + `cargo deny`).
+# Emits canonical FMT-TESTLOG-1 (`fpline.testlog/1`) NDJSON, one record per step,
+# carrying PR7/BD-042 fields (`decision`, `observed`, `verdict`, `inputs`, `inputs_digest`,
+# typed nullable `refusal` & `fault`, and top-level tagged `seed: {kind, value}`),
+# self-validates every record (V-01..V-22 baseline), and prints exact log and trace digests.
+#
+# When `XTASK_BIN` is provided (e.g. from `xtask/tests/e2e_bd_004.rs`), this script NEVER
+# invokes `cargo build` and uses only bash, python3 stdlib, and coreutils (plus `cargo-deny`
+# when present in PATH; if absent on a worker, `cargo-deny` steps are logged honestly as
+# `NOT-RUN` unless `BD004_REQUIRE_CARGO_DENY=1`).
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
+FIXTURE_DIR="${REPO_ROOT}/data/fixtures/bd-004"
+DENY_TOML="${REPO_ROOT}/deny.toml"
+PROFILES_TOML="${REPO_ROOT}/registries/build_profiles.toml"
+STACK_LOCK="${REPO_ROOT}/franken-stack.lock"
+
+XTASK_BIN="${XTASK_BIN:-}"
+LOG_OUT="${FPLINE_TESTLOG_OUT:-}"
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --xtask-bin)
+            XTASK_BIN="$2"
+            shift 2
+            ;;
+        --log-out)
+            LOG_OUT="$2"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--xtask-bin <path>] [--log-out <path>] [<log_out>]"
+            exit 0
+            ;;
+        *)
+            if [[ -z "${LOG_OUT}" ]]; then
+                LOG_OUT="$1"
+                shift
+            else
+                echo "bd-004-check-deps.sh: unknown argument: $1" >&2
+                exit 2
+            fi
+            ;;
+    esac
+done
+
+UTC_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+RUN_HEX="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+RUN_ID="BD-004.${UTC_STAMP}.${RUN_HEX}"
+
+WORK_BASE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/bd-004-e2e-${RUN_ID}"
+mkdir -p "${WORK_BASE}/expanded"
+if [[ -z "${LOG_OUT}" ]]; then
+    LOG_OUT="${WORK_BASE}/bd-004.testlog.ndjson"
+else
+    mkdir -p "$(dirname "${LOG_OUT}")"
+fi
+
+if [[ -z "${XTASK_BIN}" ]]; then
+    (cd "${REPO_ROOT}" && cargo build -p xtask --quiet)
+    TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
+    XTASK_BIN="${TARGET_DIR}/debug/xtask"
+fi
+
+if [[ ! -x "${XTASK_BIN}" ]]; then
+    echo "bd-004-check-deps.sh: xtask binary not executable at ${XTASK_BIN}" >&2
+    exit 1
+fi
+
+HAS_CARGO_DENY=0
+if command -v cargo-deny >/dev/null 2>&1; then
+    HAS_CARGO_DENY=1
+elif [[ "${BD004_REQUIRE_CARGO_DENY:-0}" == "1" ]]; then
+    echo "bd-004-check-deps.sh: cargo-deny is required (BD004_REQUIRE_CARGO_DENY=1) but not in PATH" >&2
+    exit 1
+fi
+
+exec python3 - \
+    "${REPO_ROOT}" \
+    "${FIXTURE_DIR}" \
+    "${DENY_TOML}" \
+    "${PROFILES_TOML}" \
+    "${STACK_LOCK}" \
+    "${XTASK_BIN}" \
+    "${WORK_BASE}" \
+    "${LOG_OUT}" \
+    "${RUN_ID}" \
+    "${BASH_SOURCE[0]}" \
+    "${HAS_CARGO_DENY}" \
+    "${BD004_REQUIRE_CARGO_DENY:-0}" <<'PY'
+import copy
+import datetime
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import unicodedata
+
+(
+    repo_root_s,
+    fixture_dir_s,
+    deny_toml_s,
+    profiles_toml_s,
+    stack_lock_s,
+    xtask_bin_s,
+    work_base_s,
+    log_out_s,
+    run_id,
+    script_path_s,
+    has_cargo_deny_s,
+    require_cargo_deny_s,
+) = sys.argv[1:13]
+
+repo_root = pathlib.Path(repo_root_s)
+fixture_dir = pathlib.Path(fixture_dir_s)
+deny_toml = pathlib.Path(deny_toml_s)
+profiles_toml = pathlib.Path(profiles_toml_s)
+stack_lock = pathlib.Path(stack_lock_s)
+xtask_bin = pathlib.Path(xtask_bin_s)
+work_base = pathlib.Path(work_base_s)
+log_out = pathlib.Path(log_out_s)
+expanded_dir = work_base / "expanded"
+has_cargo_deny = has_cargo_deny_s == "1"
+require_cargo_deny = require_cargo_deny_s == "1"
+
+KEY_ORDER = [
+    "schema", "ts", "run_id", "seq", "bead", "gate", "stage", "step",
+    "seed", "inputs", "inputs_digest", "expected", "observed", "cmp",
+    "tolerance_id", "verdict", "decision", "reason", "refusal", "fault",
+    "exec", "vt_ns", "elapsed_ms", "crash_pack",
+]
+
+HAS_B3SUM = shutil.which("b3sum") is not None
+
+
+def blake3_bytes(data: bytes) -> str:
+    if HAS_B3SUM:
+        out = subprocess.check_output(["b3sum", "--no-names", "-"], input=data)
+        return "blake3:" + out.decode().strip()
+    tmp = work_base / "hash_input.bin"
+    tmp.write_bytes(data)
+    out = subprocess.check_output([str(xtask_bin), "check-deps", "--print-blake3", str(tmp)])
+    return out.decode().strip()
+
+
+def blake3_file(path: pathlib.Path) -> str:
+    if HAS_B3SUM:
+        out = subprocess.check_output(["b3sum", "--no-names", str(path)])
+        return "blake3:" + out.decode().strip()
+    out = subprocess.check_output([str(xtask_bin), "check-deps", "--print-blake3", str(path)])
+    return out.decode().strip()
+
+
+def canon_json(obj) -> str:
+    return unicodedata.normalize(
+        "NFC", json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    )
+
+
+def canon_record(rec: dict) -> str:
+    parts = []
+    for k in KEY_ORDER:
+        parts.append(json.dumps(k, ensure_ascii=False) + ":" + canon_json(rec[k]))
+    return unicodedata.normalize("NFC", "{" + ",".join(parts) + "}")
+
+
+def trace_record_canonical(rec: dict) -> str:
+    # BD-042 canonical trace identity: remove ts, run_id, elapsed_ms, crash_pack,
+    # and run.start.observed.v.host / run.start.observed.v.runner.
+    stripped_keys = {"ts", "run_id", "elapsed_ms", "crash_pack"}
+    clone = copy.deepcopy(rec)
+    if clone.get("step") == "run.start" and isinstance(clone.get("observed"), dict):
+        obs_v = clone["observed"].get("v")
+        if isinstance(obs_v, dict):
+            obs_v.pop("host", None)
+            obs_v.pop("runner", None)
+    parts = []
+    for k in KEY_ORDER:
+        if k in stripped_keys:
+            continue
+        parts.append(json.dumps(k, ensure_ascii=False) + ":" + canon_json(clone[k]))
+    return unicodedata.normalize("NFC", "{" + ",".join(parts) + "}")
+
+
+def now_rfc3339_ms() -> str:
+    dt = datetime.datetime.now(datetime.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def detect_lane() -> str:
+    sysname = platform.system().lower()
+    mach = platform.machine().lower()
+    if sysname == "darwin" and mach in ("arm64", "aarch64"):
+        return "aarch64-darwin"
+    if sysname == "linux" and mach in ("x86_64", "amd64"):
+        return "x86_64-linux"
+    return f"{mach}-{sysname}"
+
+
+def git_head_digest() -> str:
+    r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True)
+    sha = r.stdout.strip() if r.returncode == 0 else "uncommitted"
+    return blake3_bytes(sha.encode())
+
+
+bin_xtask_digest = blake3_file(xtask_bin)
+stack_lock_digest = blake3_file(stack_lock)
+profiles_digest = blake3_file(profiles_toml)
+deny_digest = blake3_file(deny_toml)
+fixture_manifest_path = fixture_dir / "manifest.json"
+fixture_manifest_digest = blake3_file(fixture_manifest_path)
+script_digest = blake3_file(pathlib.Path(script_path_s).resolve())
+commit_digest = git_head_digest()
+
+records = []
+seq = 0
+pass_count = 0
+fail_count = 0
+not_run_count = 0
+
+
+def emit(
+    step: str,
+    seed: dict,
+    inputs: dict,
+    expected,
+    observed,
+    cmp_op: str,
+    verdict: str,
+    decision: str,
+    reason,
+    refusal,
+    fault,
+    exec_rec,
+    elapsed_ms: float,
+    crash_pack=None,
+):
+    global seq, pass_count, fail_count, not_run_count
+    sorted_inputs = {k: inputs[k] for k in sorted(inputs.keys())}
+    inp_digest = blake3_bytes(canon_json(sorted_inputs).encode())
+    rec = {
+        "schema": "fpline.testlog/1",
+        "ts": now_rfc3339_ms(),
+        "run_id": run_id,
+        "seq": seq,
+        "bead": "BD-004",
+        "gate": None,
+        "stage": None,
+        "step": step,
+        "seed": seed,
+        "inputs": sorted_inputs,
+        "inputs_digest": inp_digest,
+        "expected": expected,
+        "observed": observed,
+        "cmp": cmp_op,
+        "tolerance_id": None,
+        "verdict": verdict,
+        "decision": decision,
+        "reason": reason,
+        "refusal": refusal,
+        "fault": fault,
+        "exec": exec_rec,
+        "vt_ns": None,
+        "elapsed_ms": round(max(0.0, elapsed_ms), 3),
+        "crash_pack": crash_pack,
+    }
+    if step not in ("run.start", "run.end"):
+        if verdict == "PASS":
+            pass_count += 1
+        elif verdict == "FAIL":
+            fail_count += 1
+        else:
+            not_run_count += 1
+    records.append(rec)
+    seq += 1
+
+
+def make_xtask_exec(argv: list, exit_code: int) -> dict:
+    return {
+        "anchor_after": None,
+        "anchor_before": None,
+        "argv": argv,
+        "bin": "xtask",
+        "bin_digest": bin_xtask_digest,
+        "certs": [],
+        "env": {
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "TZ": os.environ.get("TZ", "UTC"),
+        },
+        "envelope_digest": None,
+        "envelope_event": None,
+        "exit": exit_code,
+        "outcome": "exit_no_envelope",
+        "signal": None,
+    }
+
+
+def run_xtask_step(
+    step: str,
+    argv_tail: list,
+    inputs: dict,
+    expected_exit: int,
+    expected_refusal=None,
+    expected_diag=None,
+    fault_class=None,
+    fault_control=None,
+    fixture_seed=None,
+):
+    cmd = [str(xtask_bin), "check-deps"] + argv_tail
+    t0 = time.monotonic()
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+
+    parsed = None
+    if proc.stdout.strip():
+        try:
+            parsed = json.loads(proc.stdout.strip())
+        except Exception:
+            parsed = None
+
+    obs_refusals = parsed.get("refusal_codes", []) if isinstance(parsed, dict) else []
+    obs_diags = (
+        [d.get("code", "") for d in parsed.get("diagnostics", []) if isinstance(d, dict)]
+        if isinstance(parsed, dict)
+        else []
+    )
+    obs_graph_digest = parsed.get("resolved_graph_digest", "") if isinstance(parsed, dict) else ""
+
+    ok = proc.returncode == expected_exit
+    if expected_refusal is not None and expected_refusal not in obs_refusals:
+        ok = False
+    if expected_diag is not None and expected_diag not in obs_diags:
+        ok = False
+
+    verdict = "PASS" if ok else "FAIL"
+    if fault_class is not None:
+        decision = "refused" if expected_refusal else ("caught" if ok else "missed")
+        fault_obj = {
+            "class": fault_class,
+            "control": fault_control if ok else "missed",
+            "library": fixture_manifest_digest,
+            "trial": 0,
+        }
+    else:
+        decision = "accepted" if proc.returncode == 0 else "refused"
+        fault_obj = None
+
+    refusal_obj = None
+    if "FPLINE-REF-501" in obs_refusals:
+        refusal_obj = {"code": "FPLINE-REF-501", "title": "SecondAsupersyncId"}
+
+    if expected_refusal is not None:
+        exp_val = {
+            "code": expected_refusal,
+            "src": "spec:BD-004",
+            "t": "refusal",
+            "title": "SecondAsupersyncId",
+        }
+    else:
+        exp_val = {
+            "of": "check_outcome",
+            "src": "spec:BD-004",
+            "t": "enum",
+            "v": "admitted" if expected_exit == 0 else "rejected",
+        }
+
+    obs_map = {
+        "diagnostics": {"t": "list", "v": [{"t": "str", "v": c} for c in sorted(set(obs_diags))]},
+        "exit": {"t": "int", "v": str(proc.returncode)},
+        "outcome": {"t": "enum", "of": "check_outcome", "v": "admitted" if proc.returncode == 0 else "rejected"},
+    }
+    if obs_graph_digest:
+        obs_map["resolved_graph_digest"] = {"t": "digest", "v": obs_graph_digest}
+    obs_val = {"t": "map", "v": obs_map}
+
+    reason = (
+        None
+        if ok
+        else f"exit={proc.returncode} expected={expected_exit} diags={obs_diags} stderr={proc.stderr.strip()[:200]}"[:512]
+    )
+    seed = (
+        {"kind": "fixture", "value": fixture_seed}
+        if fixture_seed is not None
+        else {"kind": "none", "value": None}
+    )
+
+    emit(
+        step=step,
+        seed=seed,
+        inputs=inputs,
+        expected=exp_val,
+        observed=obs_val,
+        cmp_op="eq",
+        verdict=verdict,
+        decision=decision,
+        reason=reason,
+        refusal=refusal_obj,
+        fault=fault_obj,
+        exec_rec=make_xtask_exec(["xtask", "check-deps"] + argv_tail, proc.returncode),
+        elapsed_ms=elapsed_ms,
+    )
+
+
+def run_cargo_deny_step(
+    step: str,
+    meta_rel,
+    expected_exit: int,
+    fault_class=None,
+    fault_control=None,
+    fixture_seed=None,
+):
+    inputs = {"deny_policy": deny_digest}
+    if meta_rel is not None:
+        meta_path = fixture_dir / meta_rel
+        inputs["metadata"] = blake3_file(meta_path)
+    seed = (
+        {"kind": "fixture", "value": fixture_seed}
+        if fixture_seed is not None
+        else {"kind": "none", "value": None}
+    )
+    exp_val = {
+        "of": "cargo_deny_outcome",
+        "src": "spec:BD-004",
+        "t": "enum",
+        "v": "clean" if expected_exit == 0 else "denied",
+    }
+
+    if not has_cargo_deny:
+        emit(
+            step=step,
+            seed=seed,
+            inputs=inputs,
+            expected=exp_val,
+            observed=None,
+            cmp_op="eq",
+            verdict="NOT-RUN",
+            decision="none",
+            reason="tool_unavailable:cargo-deny",
+            refusal=None,
+            fault=None,
+            exec_rec=None,
+            elapsed_ms=0.0,
+        )
+        return
+
+    cmd = ["cargo", "deny", "--offline", "--config", str(deny_toml)]
+    if meta_rel is not None:
+        meta_path = fixture_dir / meta_rel
+        raw = meta_path.read_text().replace("${FIXTURE_ROOT}", str(fixture_dir))
+        exp_path = expanded_dir / (step.replace(".", "_") + ".json")
+        exp_path.write_text(raw)
+        cmd.extend(["--metadata-path", str(exp_path)])
+    cmd.extend(["check", "-A", "unmatched-source", "bans", "licenses", "sources"])
+
+    t0 = time.monotonic()
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
+    elapsed_ms = (time.monotonic() - t0) * 1000.0
+
+    ok = proc.returncode == expected_exit
+    verdict = "PASS" if ok else "FAIL"
+    if fault_class is not None:
+        decision = "caught" if ok else "missed"
+        fault_obj = {
+            "class": fault_class,
+            "control": fault_control if ok else "missed",
+            "library": fixture_manifest_digest,
+            "trial": 0,
+        }
+    else:
+        decision = "accepted" if proc.returncode == 0 else "refused"
+        fault_obj = None
+
+    obs_val = {
+        "t": "map",
+        "v": {
+            "exit": {"t": "int", "v": str(proc.returncode)},
+            "outcome": {
+                "t": "enum",
+                "of": "cargo_deny_outcome",
+                "v": "clean" if proc.returncode == 0 else "denied",
+            },
+            "summary": {
+                "t": "str",
+                "v": (proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "denied")[:200],
+            },
+        },
+    }
+    reason = None if ok else f"cargo-deny exit={proc.returncode} expected={expected_exit}"
+
+    emit(
+        step=step,
+        seed=seed,
+        inputs=inputs,
+        expected=exp_val,
+        observed=obs_val,
+        cmp_op="eq",
+        verdict=verdict,
+        decision=decision,
+        reason=reason,
+        refusal=None,
+        fault=fault_obj,
+        exec_rec=None,
+        elapsed_ms=elapsed_ms,
+    )
+
+
+# 1. Bracket: run.start
+t_run_start = time.monotonic()
+emit(
+    step="run.start",
+    seed={"kind": "none", "value": None},
+    inputs={
+        "bin:xtask": bin_xtask_digest,
+        "commit": commit_digest,
+        "deny_policy": deny_digest,
+        "fixtures": fixture_manifest_digest,
+        "mutation_library": fixture_manifest_digest,
+        "registry": profiles_digest,
+        "stack_lock": stack_lock_digest,
+    },
+    expected=None,
+    observed={
+        "t": "map",
+        "v": {
+            "build_profile": {"t": "str", "v": "m0"},
+            "determinism_lane": {"t": "str", "v": detect_lane()},
+            "harness": {"t": "digest", "v": script_digest},
+            "host": {"t": "str", "v": socket.gethostname()},
+            "runner": {
+                "t": "map",
+                "v": {
+                    "model_family": {"t": "str", "v": "gemini"},
+                    "odr": {"t": "str", "v": "none-uncovered"},
+                    "operator": {"t": "str", "v": "owner"},
+                },
+            },
+        },
+    },
+    cmp_op="none",
+    verdict="PASS",
+    decision="none",
+    reason=None,
+    refusal=None,
+    fault=None,
+    exec_rec=None,
+    elapsed_ms=0.0,
+)
+
+# 2. Live workspace checks (`xtask check-deps` + `cargo deny`)
+run_xtask_step(
+    step="workspace.live_check_deps",
+    argv_tail=["--json"],
+    inputs={"deny_policy": deny_digest, "registry": profiles_digest},
+    expected_exit=0,
+)
+run_cargo_deny_step(
+    step="workspace.live_cargo_deny",
+    meta_rel=None,
+    expected_exit=0,
+)
+
+# 3. Clean isolated M0 profile (`m0`)
+run_xtask_step(
+    step="profile.m0.check_deps",
+    argv_tail=[
+        "--profile", "m0",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--receipt", str(fixture_dir / "receipts/m0_valid.json"),
+        "--json",
+    ],
+    inputs={
+        "lock": blake3_file(fixture_dir / "locks/m0.lock"),
+        "metadata": blake3_file(fixture_dir / "metadata/m0_clean.json"),
+        "receipt": blake3_file(fixture_dir / "receipts/m0_valid.json"),
+        "registry": profiles_digest,
+    },
+    expected_exit=0,
+    fixture_seed="m0_isolated_clean",
+)
+run_cargo_deny_step(
+    step="profile.m0.cargo_deny",
+    meta_rel="metadata/m0_clean.json",
+    expected_exit=0,
+    fixture_seed="m0_isolated_clean",
+)
+
+# 4. Clean isolated M0 KILL-FSQL lawful-absence profile (`m0-kill-fsql`)
+run_xtask_step(
+    step="profile.m0_kill_fsql.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_kill_fsql_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--receipt", str(fixture_dir / "receipts/m0_kill_fsql_valid.json"),
+        "--json",
+    ],
+    inputs={
+        "lock": blake3_file(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "metadata": blake3_file(fixture_dir / "metadata/m0_kill_fsql_clean.json"),
+        "receipt": blake3_file(fixture_dir / "receipts/m0_kill_fsql_valid.json"),
+        "registry": profiles_digest,
+    },
+    expected_exit=0,
+    fixture_seed="m0_kill_fsql_lawful_absence",
+)
+run_cargo_deny_step(
+    step="profile.m0_kill_fsql.cargo_deny",
+    meta_rel="metadata/m0_kill_fsql_clean.json",
+    expected_exit=0,
+    fixture_seed="m0_kill_fsql_lawful_absence",
+)
+
+# 5. Isolated satellite (`sat-mcp`)
+run_xtask_step(
+    step="profile.satellite_mcp.check_deps",
+    argv_tail=[
+        "--profiles", str(fixture_dir / "profiles/satellite_mcp.toml"),
+        "--profile", "sat-mcp",
+        "--satellite",
+        "--metadata", str(fixture_dir / "metadata/satellite_mcp_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--json",
+    ],
+    inputs={
+        "metadata": blake3_file(fixture_dir / "metadata/satellite_mcp_clean.json"),
+        "profiles": blake3_file(fixture_dir / "profiles/satellite_mcp.toml"),
+    },
+    expected_exit=0,
+    fixture_seed="satellite_mcp_isolated_clean",
+)
+run_cargo_deny_step(
+    step="profile.satellite_mcp.cargo_deny",
+    meta_rel="metadata/satellite_mcp_clean.json",
+    expected_exit=0,
+    fixture_seed="satellite_mcp_isolated_clean",
+)
+
+# 6. Seeded faults & refusal cases
+run_xtask_step(
+    step="fault.tokio_direct.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_tokio_direct.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_tokio_direct.json")},
+    expected_exit=1,
+    expected_diag="l4_banned_crate",
+    fault_class="bd004.l4.tokio_direct",
+    fault_control="xtask.check_deps.l4_bans",
+    fixture_seed="seeded_tokio_direct",
+)
+run_cargo_deny_step(
+    step="fault.tokio_direct.cargo_deny",
+    meta_rel="metadata/seeded_tokio_direct.json",
+    expected_exit=2,
+    fault_class="bd004.l4.tokio_direct",
+    fault_control="cargo_deny.bans",
+    fixture_seed="seeded_tokio_direct",
+)
+
+run_xtask_step(
+    step="fault.tokio_build_dep.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_tokio_build_dep.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_tokio_build_dep.json")},
+    expected_exit=1,
+    expected_diag="l4_banned_crate",
+    fault_class="bd004.l4.tokio_build_dep",
+    fault_control="xtask.check_deps.l4_bans",
+    fixture_seed="seeded_tokio_build_dep",
+)
+run_cargo_deny_step(
+    step="fault.tokio_build_dep.cargo_deny",
+    meta_rel="metadata/seeded_tokio_build_dep.json",
+    expected_exit=2,
+    fault_class="bd004.l4.tokio_build_dep",
+    fault_control="cargo_deny.bans",
+    fixture_seed="seeded_tokio_build_dep",
+)
+
+run_xtask_step(
+    step="fault.smol_banned.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_smol.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_smol.json")},
+    expected_exit=1,
+    expected_diag="smol_banned",
+    fault_class="bd004.int_as_001_c.smol",
+    fault_control="xtask.check_deps.int_as_001_c",
+    fixture_seed="seeded_smol_banned",
+)
+run_cargo_deny_step(
+    step="fault.smol_banned.cargo_deny",
+    meta_rel="metadata/seeded_smol.json",
+    expected_exit=2,
+    fault_class="bd004.int_as_001_c.smol",
+    fault_control="cargo_deny.bans",
+    fixture_seed="seeded_smol_banned",
+)
+
+run_xtask_step(
+    step="fault.second_asupersync_501",
+    argv_tail=[
+        "--profile", "m0",
+        "--metadata", str(fixture_dir / "metadata/seeded_second_asupersync.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_second_asupersync.json")},
+    expected_exit=8,
+    expected_refusal="FPLINE-REF-501",
+    expected_diag="second_asupersync_id",
+    fault_class="bd004.int_as_001_a.second_asupersync_id",
+    fault_control="xtask.check_deps.one_package_id_501",
+    fixture_seed="seeded_second_asupersync_501",
+)
+
+run_xtask_step(
+    step="fault.ftui_off_profile_executor",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_ftui_executor.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_ftui_executor.json")},
+    expected_exit=1,
+    expected_diag="unadmitted_feature_activation",
+    fault_class="bd004.a08.ftui_asupersync_executor",
+    fault_control="xtask.check_deps.feature_admission",
+    fixture_seed="seeded_ftui_off_profile_executor",
+)
+
+run_xtask_step(
+    step="fault.floating_branch.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_floating_branch.json"),
+        "--manifest", str(fixture_dir / "manifests/floating_branch.toml"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={
+        "manifest": blake3_file(fixture_dir / "manifests/floating_branch.toml"),
+        "metadata": blake3_file(fixture_dir / "metadata/seeded_floating_branch.json"),
+    },
+    expected_exit=1,
+    expected_diag="floating_source",
+    fault_class="bd004.sources.floating_branch",
+    fault_control="xtask.check_deps.source_policy",
+    fixture_seed="seeded_floating_branch",
+)
+run_cargo_deny_step(
+    step="fault.floating_branch.cargo_deny",
+    meta_rel="metadata/seeded_floating_branch.json",
+    expected_exit=8,
+    fault_class="bd004.sources.floating_branch",
+    fault_control="cargo_deny.sources",
+    fixture_seed="seeded_floating_branch",
+)
+
+run_xtask_step(
+    step="fault.local_sibling_path",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_local_sibling.json"),
+        "--manifest", str(fixture_dir / "manifests/local_sibling.toml"),
+        "--fixture-root", str(fixture_dir),
+        "--json",
+    ],
+    inputs={
+        "manifest": blake3_file(fixture_dir / "manifests/local_sibling.toml"),
+        "metadata": blake3_file(fixture_dir / "metadata/seeded_local_sibling.json"),
+    },
+    expected_exit=1,
+    expected_diag="local_sibling_path",
+    fault_class="bd004.sources.local_sibling_path",
+    fault_control="xtask.check_deps.source_policy",
+    fixture_seed="seeded_local_sibling_path",
+)
+
+run_xtask_step(
+    step="fault.unapproved_licence.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_unapproved_licence.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_unapproved_licence.json")},
+    expected_exit=1,
+    expected_diag="unapproved_licence",
+    fault_class="bd004.licenses.unapproved_spdx",
+    fault_control="xtask.check_deps.license_policy",
+    fixture_seed="seeded_unapproved_licence",
+)
+run_cargo_deny_step(
+    step="fault.unapproved_licence.cargo_deny",
+    meta_rel="metadata/seeded_unapproved_licence.json",
+    expected_exit=4,
+    fault_class="bd004.licenses.unapproved_spdx",
+    fault_control="cargo_deny.licenses",
+    fixture_seed="seeded_unapproved_licence",
+)
+
+run_xtask_step(
+    step="fault.modified_rider.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_modified_rider.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_modified_rider.json")},
+    expected_exit=1,
+    expected_diag="modified_rider_text",
+    fault_class="bd004.licenses.modified_rider",
+    fault_control="xtask.check_deps.rider_integrity",
+    fixture_seed="seeded_modified_rider_text",
+)
+run_cargo_deny_step(
+    step="fault.modified_rider.cargo_deny",
+    meta_rel="metadata/seeded_modified_rider.json",
+    expected_exit=4,
+    fault_class="bd004.licenses.modified_rider",
+    fault_control="cargo_deny.licenses",
+    fixture_seed="seeded_modified_rider_text",
+)
+
+run_xtask_step(
+    step="fault.first_party_unsafe",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/m0_kill_fsql_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--source-root", str(fixture_dir / "sources"),
+        "--json",
+    ],
+    inputs={"source": blake3_file(fixture_dir / "sources/fpline-units/src/lib.rs")},
+    expected_exit=1,
+    expected_diag="first_party_unsafe",
+    fault_class="bd004.l3.first_party_unsafe",
+    fault_control="xtask.check_deps.l3_scanner",
+    fixture_seed="seeded_first_party_unsafe",
+)
+
+run_xtask_step(
+    step="fault.missing_fallback_row",
+    argv_tail=[
+        "--profiles", str(fixture_dir / "profiles/m0_missing_fallback.toml"),
+        "--profile", "m0",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--json",
+    ],
+    inputs={"profiles": blake3_file(fixture_dir / "profiles/m0_missing_fallback.toml")},
+    expected_exit=1,
+    expected_diag="missing_required_profile",
+    fault_class="bd004.profiles.missing_fallback_row",
+    fault_control="xtask.check_deps.profile_binding",
+    fixture_seed="seeded_missing_fallback_row",
+)
+
+run_xtask_step(
+    step="fault.swapped_graph_receipt",
+    argv_tail=[
+        "--profile", "m0",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--receipt", str(fixture_dir / "receipts/m0_swapped_graph.json"),
+        "--json",
+    ],
+    inputs={"receipt": blake3_file(fixture_dir / "receipts/m0_swapped_graph.json")},
+    expected_exit=1,
+    expected_diag="resolved_graph_digest_mismatch",
+    fault_class="bd004.profiles.swapped_graph_receipt",
+    fault_control="xtask.check_deps.receipt_binding",
+    fixture_seed="seeded_swapped_graph_receipt",
+)
+
+run_xtask_step(
+    step="fault.declared_features_drift",
+    argv_tail=[
+        "--profiles", str(fixture_dir / "profiles/m0_drifted_features.toml"),
+        "--profile", "m0",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--receipt", str(fixture_dir / "receipts/m0_valid.json"),
+        "--json",
+    ],
+    inputs={
+        "profiles": blake3_file(fixture_dir / "profiles/m0_drifted_features.toml"),
+        "receipt": blake3_file(fixture_dir / "receipts/m0_valid.json"),
+    },
+    expected_exit=1,
+    expected_diag="profile_row_digest_mismatch",
+    fault_class="bd004.profiles.declared_features_drift",
+    fault_control="xtask.check_deps.receipt_binding",
+    fixture_seed="seeded_declared_features_drift",
+)
+
+run_xtask_step(
+    step="fault.workspace_union",
+    argv_tail=[
+        "--profile", "m0",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--receipt", str(fixture_dir / "receipts/m0_workspace_union.json"),
+        "--json",
+    ],
+    inputs={"receipt": blake3_file(fixture_dir / "receipts/m0_workspace_union.json")},
+    expected_exit=1,
+    expected_diag="workspace_union_invocation",
+    fault_class="bd004.profiles.workspace_union",
+    fault_control="xtask.check_deps.receipt_binding",
+    fixture_seed="seeded_workspace_union",
+)
+
+# 7. Complete pinned fixture suite check
+run_xtask_step(
+    step="fixtures.verify_suite",
+    argv_tail=["--verify-fixtures", str(fixture_dir), "--json"],
+    inputs={"fixtures": fixture_manifest_digest, "deny_policy": deny_digest},
+    expected_exit=0,
+    fixture_seed="bd004_manifest_v1",
+)
+
+# 8. Bracket: run.end
+total_steps = pass_count + fail_count + not_run_count
+overall_verdict = "FAIL" if fail_count > 0 else ("NOT-RUN" if not_run_count > 0 else "PASS")
+crash_pack_digest = None
+if overall_verdict == "FAIL":
+    cp_path = work_base / "crash_pack.json"
+    cp_obj = {
+        "bead": "BD-004",
+        "failed_steps": [r["step"] for r in records if r["verdict"] == "FAIL"],
+        "reproduce": f"XTASK_BIN={xtask_bin} bash tests/e2e/bd-004-check-deps.sh",
+        "run_id": run_id,
+    }
+    cp_bytes = (canon_json(cp_obj) + "\n").encode()
+    cp_path.write_bytes(cp_bytes)
+    crash_pack_digest = blake3_bytes(cp_bytes)
+
+end_reason = None
+if overall_verdict == "FAIL":
+    end_reason = f"{fail_count} step(s) failed"
+elif overall_verdict == "NOT-RUN":
+    end_reason = "tool_unavailable:cargo-deny"
+
+emit(
+    step="run.end",
+    seed={"kind": "none", "value": None},
+    inputs={"fixtures": fixture_manifest_digest},
+    expected=None,
+    observed={
+        "fail": str(fail_count),
+        "n": str(total_steps),
+        "not_run": str(not_run_count),
+        "pass": str(pass_count),
+        "t": "counts",
+    },
+    cmp_op="none",
+    verdict=overall_verdict,
+    decision="none",
+    reason=end_reason,
+    refusal=None,
+    fault=None,
+    exec_rec=None,
+    elapsed_ms=(time.monotonic() - t_run_start) * 1000.0,
+    crash_pack=crash_pack_digest,
+)
+
+# Write canonical NDJSON (LF terminated, no BOM, NFC) and compute log + trace digests
+lines = [canon_record(r) for r in records]
+ndjson_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+log_out.write_bytes(ndjson_bytes)
+log_digest = blake3_bytes(ndjson_bytes)
+
+trace_lines = [trace_record_canonical(r) for r in records]
+trace_digest = blake3_bytes(("\n".join(trace_lines) + "\n").encode("utf-8"))
+
+
+# 9. Pre-harness FMT-TESTLOG-1 self-validator (BD-042 / PR7 rules V-01..V-22 baseline)
+def check_no_forbidden_numbers(val, path=""):
+    if isinstance(val, bool) or val is None or isinstance(val, str):
+        return
+    if isinstance(val, (int, float)):
+        allowed_num_paths = {".seq", ".elapsed_ms", ".fault.trial", ".exec.exit", ".exec.signal"}
+        if path not in allowed_num_paths:
+            raise AssertionError(f"V-17 forbidden JSON number at {path}: {val!r}")
+        return
+    if isinstance(val, list):
+        for idx, item in enumerate(val):
+            check_no_forbidden_numbers(item, f"{path}[{idx}]")
+    elif isinstance(val, dict):
+        for k, v in val.items():
+            check_no_forbidden_numbers(v, f"{path}.{k}")
+
+
+raw_lines = log_out.read_text(encoding="utf-8").splitlines()
+assert len(raw_lines) >= 3, "V-05: log must contain run.start, >=1 step, and run.end"
+step_re = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
+digest_re = re.compile(r"^(blake3|sha256):[0-9a-f]{64}$")
+ts_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+refusal_code_re = re.compile(r"^FPLINE-REF-\d{3}$")
+secret_re = re.compile(r"(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{36})")
+allowed_seed_kinds = {"lab", "generator", "fixture", "commitment", "none"}
+allowed_decisions = {
+    "accepted", "refused", "warned", "already_prepared", "withheld",
+    "voided", "stored_nowcast", "caught", "missed", "measured",
+    "indeterminate", "none",
+}
+
+parsed_recs = []
+for idx, raw_line in enumerate(raw_lines):
+    assert not secret_re.search(raw_line), f"V-14: secret pattern matched on line {idx}"
+    obj = json.loads(raw_line)
+    # V-01 & V-20: exact 24 keys in exact table order, canonical encoding
+    assert list(obj.keys()) == KEY_ORDER, f"V-01/V-20 key order mismatch at seq {idx}"
+    assert raw_line == canon_record(obj), f"V-20 non-canonical line at seq {idx}"
+    assert obj["schema"] == "fpline.testlog/1", f"V-03 schema mismatch at seq {idx}"
+    assert ts_re.match(obj["ts"]), f"V-02 bad ts at seq {idx}"
+    assert obj["run_id"] == run_id, f"V-06 run_id changed at seq {idx}"
+    assert obj["seq"] == idx, f"V-04 seq gap at {idx}"
+    assert obj["bead"] == "BD-004", f"V-06 bead changed at seq {idx}"
+    assert step_re.match(obj["step"]), f"V-02 bad step at seq {idx}"
+
+    # Tagged top-level seed: {kind, value}
+    seed = obj["seed"]
+    assert isinstance(seed, dict) and set(seed.keys()) == {"kind", "value"}, f"V-02 seed at {idx}"
+    assert seed["kind"] in allowed_seed_kinds, f"V-02 seed.kind at {idx}"
+    if seed["kind"] == "commitment":
+        assert digest_re.match(str(seed["value"])), f"V-16 sealed seed must be commitment digest at {idx}"
+
+    # V-18: inputs + inputs_digest exact recomputation
+    assert isinstance(obj["inputs"], dict), f"V-02 inputs at {idx}"
+    for role, dig in obj["inputs"].items():
+        assert digest_re.match(str(dig)), f"V-02 bad digest for input {role} at {idx}"
+    exp_in_d = blake3_bytes(canon_json(obj["inputs"]).encode())
+    assert obj["inputs_digest"] == exp_in_d, f"V-18 inputs_digest mismatch at seq {idx}"
+
+    # V-08: tolerance_id null when cmp != tol
+    assert obj["tolerance_id"] is None and obj["cmp"] != "tol", f"V-08 tolerance violation at seq {idx}"
+
+    # PR7 decision / observed / verdict / reason contract
+    assert obj["verdict"] in {"PASS", "FAIL", "NOT-RUN"}, f"V-02 verdict at {idx}"
+    assert obj["decision"] in allowed_decisions, f"V-02 decision at {idx}"
+    if obj["verdict"] == "PASS":
+        assert obj["reason"] is None, f"V-02 PASS must have null reason at {idx}"
+        assert obj["observed"] is not None, f"V-02 PASS must have observed at {idx}"
+    elif obj["verdict"] == "NOT-RUN":
+        assert isinstance(obj["reason"], str) and 0 < len(obj["reason"]) <= 512, f"V-22 NOT-RUN reason at {idx}"
+        if obj["step"] != "run.end":
+            assert obj["observed"] is None, f"V-02 NOT-RUN step must have null observed at {idx}"
+    else:
+        assert isinstance(obj["reason"], str) and 0 < len(obj["reason"]) <= 512, f"V-02 FAIL reason at {idx}"
+
+    # Typed nullable refusal & fault
+    if obj["refusal"] is not None:
+        ref = obj["refusal"]
+        assert isinstance(ref, dict) and set(ref.keys()) == {"code", "title"}, f"V-09 refusal shape at {idx}"
+        assert refusal_code_re.match(ref["code"]), f"V-09 refusal code at {idx}"
+    if obj["fault"] is not None:
+        flt = obj["fault"]
+        assert isinstance(flt, dict) and set(flt.keys()) == {"class", "control", "library", "trial"}, f"V-10 fault shape at {idx}"
+        assert flt["library"] == fixture_manifest_digest, f"V-10 fault.library mismatch at {idx}"
+
+    # V-12: exec.bin_digest matches run.start.inputs["bin:xtask"]
+    if obj["exec"] is not None:
+        assert obj["exec"]["bin_digest"] == bin_xtask_digest, f"V-12 bin_digest mismatch at seq {idx}"
+
+    # V-19: expected.src present whenever expected is non-null
+    if obj["expected"] is not None:
+        assert "src" in obj["expected"] and obj["expected"]["src"], f"V-19 missing expected.src at seq {idx}"
+
+    # V-17: numeric discipline
+    check_no_forbidden_numbers(obj)
+    parsed_recs.append(obj)
+
+assert parsed_recs[0]["step"] == "run.start", "V-05 first record must be run.start"
+assert parsed_recs[-1]["step"] == "run.end", "V-05 last record must be run.end"
+end_obs = parsed_recs[-1]["observed"]
+assert end_obs["t"] == "counts"
+assert int(end_obs["n"]) == len(parsed_recs) - 2, "V-22 count mismatch"
+assert int(end_obs["pass"]) == pass_count
+assert int(end_obs["fail"]) == fail_count
+assert int(end_obs["not_run"]) == not_run_count
+
+print(
+    f"bd-004-check-deps.sh: {overall_verdict} "
+    f"(steps={total_steps}, pass={pass_count}, fail={fail_count}, not_run={not_run_count}, "
+    f"cargo_deny={'present' if has_cargo_deny else 'absent-not-run'}, "
+    f"log={log_out}, log_digest={log_digest}, trace_digest={trace_digest})"
+)
+
+if fail_count > 0:
+    sys.exit(1)
+if require_cargo_deny and not_run_count > 0:
+    sys.exit(1)
+sys.exit(0)
+PY

@@ -1,0 +1,15 @@
+schema = 1
+
+[[profile]]
+id = "sat-mcp"
+binaries = ["fpline-mcp"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M1"
+fallbacks = []
+edge_classes_allowed = ["normal", "build", "separate-process"]
+
+[profile.features]
+fpline-mcp = []
+
+[profile.process]
+fpline-mcp = { os_user = "fpline-mcp", role = "satellite", package = "fpline-mcp", uses_runtime = true, satellite = true }
