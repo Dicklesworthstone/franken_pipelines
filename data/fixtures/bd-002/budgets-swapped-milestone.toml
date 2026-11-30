@@ -1,0 +1,767 @@
+# BD-002 negative fixture: swapped milestones (fpline-core <-> fpline-crs), totals unchanged
+# Canonical crate map and LOC budget registry (§42.3, §42.4, BD-002).
+# All kLOC values are [TARGET] scope ceilings at M6 (non-test Rust), never completion (A-11).
+# Planned rows remain data until their earliest consuming bead activates them (§42.4 timing rule).
+schema = 1
+
+[targets]
+total_crates = 75
+total_kloc_target = 653.0
+ceiling_multiplier = 1.15
+ceiling_kloc_target = 751.0
+m0_first_ship_crates = 31
+m0_full_budget_kloc_target = 290.0
+m0_slice_kloc_target = 115.0
+cx_crates = ["fpline-runtime", "fpline-ledger", "fpline-object", "fpline-projection", "fpline-service", "fpline-lab", "fpline-tui", "fpline-cli"]
+cx_kloc_target = 75.0
+
+[[crate]]
+crate = "fpline-core"
+layer = "S0"
+subsystem = "Trench, Plumb (shared `WorldId` and `EffectDigest` value types)"
+main_deps = ["std", "`blake3`, and `libm` if chosen (FD-CORE-00, §41.7)"]
+kloc_target = 8.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-formats"
+layer = "S0"
+subsystem = "Trench"
+main_deps = ["core"]
+kloc_target = 14.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-units"
+layer = "S0"
+subsystem = "§38"
+main_deps = ["core", "formats (checked FMT-QTY-1 adapter)"]
+kloc_target = 10.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-money"
+layer = "S0"
+subsystem = "§38, Ledger"
+main_deps = ["units", "formats (checked FMT-QTY-1 adapter)"]
+kloc_target = 4.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-time"
+layer = "S0"
+subsystem = "§9, §38"
+main_deps = ["core"]
+kloc_target = 7.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-crs"
+layer = "S0"
+subsystem = "§38, Alignment"
+main_deps = ["units"]
+kloc_target = 8.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-registry"
+layer = "S0"
+subsystem = "Faceplate, Coupon; shared production gate catalogue and evaluator (§51.10)"
+main_deps = ["formats"]
+kloc_target = 6.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-envelope"
+layer = "S0"
+subsystem = "Faceplate"
+main_deps = ["registry", "serde"]
+kloc_target = 3.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-runtime"
+layer = "R"
+subsystem = "Trench"
+main_deps = ["asupersync =0.7.0", "core"]
+kloc_target = 8.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-ledger"
+layer = "R"
+subsystem = "Trench (authority log)"
+main_deps = ["runtime", "formats"]
+kloc_target = 12.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-object"
+layer = "R"
+subsystem = "Trench (CAS)"
+main_deps = ["runtime", "formats"]
+kloc_target = 7.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-projection"
+layer = "R"
+subsystem = "Trench"
+main_deps = ["runtime", "fsqlite rev"]
+kloc_target = 10.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-claim"
+layer = "K"
+subsystem = "Plumb"
+main_deps = ["units", "money", "time"]
+kloc_target = 14.0
+first_ship = "M0"
+first_ship_slices = ["M0, including the shared `TransformContract` and calibration transport (§7.4)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-authz"
+layer = "K"
+subsystem = "Plumb (§6: principals, `RoleRegistry`, token verification over core's `WorldId` and `EffectDigest`, SoC functions, taint)"
+main_deps = ["claim"]
+kloc_target = 6.0
+first_ship = "M0"
+first_ship_slices = ["M0 (worlds, principals)", "M1 (tokens, walls)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-automata"
+layer = "K"
+subsystem = "Trench, Plumb"
+main_deps = ["registry"]
+kloc_target = 5.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-forecast"
+layer = "K"
+subsystem = "Plumb, Hydrotest"
+main_deps = ["claim"]
+kloc_target = 9.0
+first_ship = "M0"
+first_ship_slices = ["M0, with typed forecast registrations and score representations staged per §10.4–§10.5"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-cos"
+layer = "K"
+subsystem = "Tariff (CosShadow, D-39; until KA-RB-05's row oracle (the recovered B3 export, else the preregistered official row oracle) and GATE-TRF-COS (≥ 95% of complete records within $1) pass, CosShadow outputs and anything relying on them stay `screen-only` with the gate status, D-11)"
+main_deps = ["claim", "money"]
+kloc_target = 9.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-regscreen"
+layer = "K"
+subsystem = "Tariff (Ratebase)"
+main_deps = ["cos", "claim"]
+kloc_target = 10.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-ratebase"
+layer = "K"
+subsystem = "Tariff, Manifold (Ratebase)"
+main_deps = ["regscreen", "forecast"]
+kloc_target = 8.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-tariff"
+layer = "K"
+subsystem = "Tariff"
+main_deps = ["claim", "money", "time"]
+kloc_target = 14.0
+first_ship = "M0"
+first_ship_slices = ["M0 (ceiling slice)", "M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-decide"
+layer = "K"
+subsystem = "Manifold"
+main_deps = ["claim", "forecast"]
+kloc_target = 10.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-books"
+layer = "K"
+subsystem = "Ledger"
+main_deps = ["money", "claim"]
+kloc_target = 8.0
+first_ship = "M1"
+first_ship_slices = ["M1 (synthetic v0)", "M2"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-alignment"
+layer = "K"
+subsystem = "Alignment"
+main_deps = ["claim", "crs"]
+kloc_target = 14.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-materials"
+layer = "K"
+subsystem = "Assay (fs-matdb adapter)"
+main_deps = ["fs-matdb rev"]
+kloc_target = 3.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-thermo"
+layer = "K"
+subsystem = "Assay (fs-thermochem adapter)"
+main_deps = ["fs-thermochem rev"]
+kloc_target = 4.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-eos"
+layer = "K"
+subsystem = "Assay (GERG-2008, AGA-8)"
+main_deps = ["units (suite integration after clean-room attempt)"]
+kloc_target = 9.0
+first_ship = "M1"
+first_ship_slices = ["M1 (isolated, unqualified clean-room attempt)", "M3 claim gate"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-assay"
+layer = "K"
+subsystem = "Assay (gas objects and law resolution, WP-22; liquids, WP-25)"
+main_deps = ["thermo", "eos"]
+kloc_target = 7.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-evidence"
+layer = "K"
+subsystem = "Plumb (adapter for fs-evidence, fs-eproc, fs-voi, fs-robust)"
+main_deps = ["fs-* revs"]
+kloc_target = 3.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-numerics"
+layer = "K"
+subsystem = "Linepack (fs-sparse, surrogate, ladder adapter)"
+main_deps = ["fs-* revs", "fsci"]
+kloc_target = 9.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-prover"
+layer = "K"
+subsystem = "Prover"
+main_deps = ["claim", "eos"]
+kloc_target = 14.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-hub"
+layer = "E"
+subsystem = "Hub"
+main_deps = ["forecast", "formats (typed market inputs)"]
+kloc_target = 12.0
+first_ship = "M1"
+first_ship_slices = ["M1 (`MarketDraw`)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-hydro"
+layer = "E"
+subsystem = "Linepack (gas)"
+main_deps = ["numerics", "eos", "alignment", "formats (liquid interchange)"]
+kloc_target = 22.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-liquids"
+layer = "E"
+subsystem = "Linepack (liquids)"
+main_deps = ["numerics", "assay", "formats (liquid interchange)"]
+kloc_target = 12.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-surrogate"
+layer = "E"
+subsystem = "Linepack (S* rungs)"
+main_deps = ["numerics"]
+kloc_target = 5.0
+first_ship = "M4"
+first_ship_slices = ["M4"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gasday"
+layer = "K"
+subsystem = "Gasday"
+main_deps = ["claim", "time", "tariff"]
+kloc_target = 14.0
+first_ship = "M1"
+first_ship_slices = ["M1 (Timely)", "M2"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-batch"
+layer = "K"
+subsystem = "Batch"
+main_deps = ["claim", "tariff", "assay from M3"]
+kloc_target = 12.0
+first_ship = "M1"
+first_ship_slices = ["M1 (rules)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-firm"
+layer = "K"
+subsystem = "Firm"
+main_deps = ["claim", "tariff"]
+kloc_target = 12.0
+first_ship = "M1"
+first_ship_slices = ["M1 (algebra)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-cushion"
+layer = "E"
+subsystem = "Cushion"
+main_deps = ["hydro"]
+kloc_target = 6.0
+first_ship = "M4"
+first_ship_slices = ["M4"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-cryo"
+layer = "K"
+subsystem = "Cryo"
+main_deps = ["assay", "money"]
+kloc_target = 5.0
+first_ship = "M4"
+first_ship_slices = ["M4"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-blowdown"
+layer = "K"
+subsystem = "Blowdown"
+main_deps = ["claim"]
+kloc_target = 7.0
+first_ship = "M1"
+first_ship_slices = ["M1 (regime rows)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-openseason"
+layer = "K"
+subsystem = "Openseason"
+main_deps = ["decide", "cos"]
+kloc_target = 8.0
+first_ship = "M4"
+first_ship_slices = ["M4"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-dealroom"
+layer = "K"
+subsystem = "Dealroom"
+main_deps = ["openseason", "books"]
+kloc_target = 6.0
+first_ship = "M4"
+first_ship_slices = ["M4 (`aqc_` and the diligence twin, GATE-CAPX-02)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-pigtrap"
+layer = "K"
+subsystem = "Pigtrap"
+main_deps = ["claim", "alignment from M3"]
+kloc_target = 9.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-girth"
+layer = "K"
+subsystem = "Girth"
+main_deps = ["pigtrap", "materials from M3"]
+kloc_target = 12.0
+first_ship = "M1"
+first_ship_slices = ["M1", "profile M2"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-integrity"
+layer = "K"
+subsystem = "Hoop (B31G, RSTRENG)"
+main_deps = ["units", "claim", "materials from M3"]
+kloc_target = 5.0
+first_ship = "M1"
+first_ship_slices = ["M1 (closed-form cards)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-hoop"
+layer = "E"
+subsystem = "Hoop"
+main_deps = ["girth", "integrity"]
+kloc_target = 12.0
+first_ship = "M1"
+first_ship_slices = ["M1 (regime rows)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-console"
+layer = "E"
+subsystem = "Console (gym only, D-04)"
+main_deps = ["claim", "hydro from M3"]
+kloc_target = 9.0
+first_ship = "M1"
+first_ship_slices = ["M1 (alarm automaton, gym)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-tailboard"
+layer = "K"
+subsystem = "Tailboard"
+main_deps = ["claim"]
+kloc_target = 5.0
+first_ship = "M1"
+first_ship_slices = ["M1 (reportability automaton)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-stamp"
+layer = "K"
+subsystem = "Stamp"
+main_deps = ["claim", "ratebase"]
+kloc_target = 10.0
+first_ship = "M0"
+first_ship_slices = ["M0 (Page 700 re-render)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-harvest"
+layer = "V"
+subsystem = "Survey (sans-I/O harvesters)"
+main_deps = ["claim", "formats"]
+kloc_target = 16.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-filing"
+layer = "V"
+subsystem = "Survey, Stamp (Ratebase facts)"
+main_deps = ["harvest", "xbrl"]
+kloc_target = 18.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-xbrl"
+layer = "V"
+subsystem = "Survey (XBRL, VFP DBF)"
+main_deps = ["core"]
+kloc_target = 9.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-crosswalk"
+layer = "V"
+subsystem = "Survey"
+main_deps = ["claim", "alignment from M3"]
+kloc_target = 9.0
+first_ship = "M0"
+first_ship_slices = ["M0 (identity slice)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-synth"
+layer = "E"
+subsystem = "Survey (synthesis)"
+main_deps = ["claim"]
+kloc_target = 8.0
+first_ship = "M1"
+first_ship_slices = ["M1 (raking cards)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-fa-bridge"
+layer = "V"
+subsystem = "Ledger (outbox, shadow executor)"
+main_deps = ["formats (neutral money-only intent, §25.15)", "no `fpline-books` edge"]
+kloc_target = 9.0
+first_ship = "M0"
+first_ship_slices = ["M0 (optional shadow)", "M1 (internal adapter)", "M2–M3 (subprocess bridge)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-simworker"
+layer = "V"
+subsystem = "Assay, Girth (FMT-SIMJOB-1)"
+main_deps = ["formats"]
+kloc_target = 3.0
+first_ship = "M4"
+first_ship_slices = ["M4"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-retrieve"
+layer = "V"
+subsystem = "Faceplate (fsfs adapter)"
+main_deps = ["formats"]
+kloc_target = 3.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-contract"
+layer = "K"
+subsystem = "Hydrotest"
+main_deps = ["claim", "forecast"]
+kloc_target = 5.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-world"
+layer = "E"
+subsystem = "Hydrotest (episode engine, DES clock)"
+main_deps = ["gym-contract", "domain K/E"]
+kloc_target = 18.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-shadow"
+layer = "E"
+subsystem = "Hydrotest (ensemble, scenarios)"
+main_deps = ["gym-world", "synth"]
+kloc_target = 12.0
+first_ship = "M2"
+first_ship_slices = ["M2"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-scored"
+layer = "K"
+subsystem = "Hydrotest (scorer logic; binary `fpline-scored`, §42.2)"
+main_deps = ["gym-contract", "forecast"]
+kloc_target = 7.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-battery"
+layer = "E"
+subsystem = "Hydrotest (null arms, baselines)"
+main_deps = ["gym-world"]
+kloc_target = 6.0
+first_ship = "M1"
+first_ship_slices = ["M1 (first null arms)"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-reallane"
+layer = "K"
+subsystem = "Hydrotest (reality lane)"
+main_deps = ["forecast"]
+kloc_target = 5.0
+first_ship = "M2"
+first_ship_slices = ["M2"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-gym-verify"
+layer = "T"
+subsystem = "Hydrotest (replay)"
+main_deps = ["gym-world"]
+kloc_target = 4.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-service"
+layer = "H"
+subsystem = "Trench, Faceplate (fplined)"
+main_deps = ["R", "V, E and K behind milestone-profile features (§42.2)"]
+kloc_target = 12.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-verbs"
+layer = "U"
+subsystem = "Faceplate (verb registry)"
+main_deps = ["registry", "envelope"]
+kloc_target = 8.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-cli"
+layer = "U"
+subsystem = "Faceplate (fpline)"
+main_deps = ["verbs", "runtime"]
+kloc_target = 9.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-tui"
+layer = "U"
+subsystem = "Faceplate (fpline-tui)"
+main_deps = ["verbs", "ftui 0.11.1"]
+kloc_target = 9.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-lab"
+layer = "T"
+subsystem = "Coupon (LabRuntime)"
+main_deps = ["runtime", "asupersync lab"]
+kloc_target = 8.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-coupon"
+layer = "T"
+subsystem = "Coupon (KA, conformance, metamorphic)"
+main_deps = ["all, behind milestone-profile features (§42.2)"]
+kloc_target = 10.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-matdb-pack"
+layer = "T"
+subsystem = "Assay (lifted pack compiler)"
+main_deps = ["core"]
+kloc_target = 9.0
+first_ship = "M3"
+first_ship_slices = ["M3"]
+status = "planned"
+
+[[crate]]
+crate = "xtask"
+layer = "T"
+subsystem = "Coupon (checks and scoped bootstrap capture)"
+main_deps = ["std", "capture invokes the pinned external HTTPS client below"]
+kloc_target = 8.0
+first_ship = "M0"
+first_ship_slices = ["M0"]
+status = "active"
+contract = "xtask/CONTRACT.md"
+
+[[crate]]
+crate = "fpline-mcp"
+layer = "satellite"
+subsystem = "Faceplate (MCP clusters)"
+main_deps = ["fastmcp =0.14.0", "registry", "envelope"]
+kloc_target = 5.0
+first_ship = "M1"
+first_ship_slices = ["M1"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-fa-conformance"
+layer = "satellite"
+subsystem = "Ledger"
+main_deps = ["FA kit"]
+kloc_target = 3.0
+first_ship = "M2"
+first_ship_slices = ["M2"]
+status = "planned"
+
+[[crate]]
+crate = "fpline-simbridge"
+layer = "satellite"
+subsystem = "Linepack (fs-exec solvers)"
+main_deps = ["frankensim rev"]
+kloc_target = 4.0
+first_ship = "M4"
+first_ship_slices = ["M4"]
+status = "planned"

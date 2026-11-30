@@ -1,0 +1,112 @@
+{
+  "source": "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md#42.4",
+  "crate_map_golden": "data/golden/bd-002/crate-map-42.3.md",
+  "crate_map_blake3": "blake3:77e05836778474599faf4da22e9330b00da821824253b9b91b8e15dda5cad9cd",
+  "by_layer": {
+    "S0": {
+      "crates": 8,
+      "kloc_target": 60
+    },
+    "R": {
+      "crates": 4,
+      "kloc_target": 37
+    },
+    "K": {
+      "crates": 33,
+      "kloc_target": 278
+    },
+    "E": {
+      "crates": 11,
+      "kloc_target": 122
+    },
+    "V": {
+      "crates": 7,
+      "kloc_target": 67
+    },
+    "H": {
+      "crates": 1,
+      "kloc_target": 12
+    },
+    "U": {
+      "crates": 3,
+      "kloc_target": 26
+    },
+    "T": {
+      "crates": 5,
+      "kloc_target": 39
+    },
+    "U+T": {
+      "crates": 8,
+      "kloc_target": 65
+    },
+    "satellite": {
+      "crates": 3,
+      "kloc_target": 12
+    },
+    "total": {
+      "crates": 75,
+      "kloc_target": 653
+    }
+  },
+  "by_first_ship_milestone": {
+    "M0": {
+      "crates": 31,
+      "kloc_target": 290,
+      "cumulative_kloc_target": 290
+    },
+    "M1": {
+      "crates": 24,
+      "kloc_target": 215,
+      "cumulative_kloc_target": 505
+    },
+    "M2": {
+      "crates": 3,
+      "kloc_target": 20,
+      "cumulative_kloc_target": 525
+    },
+    "M3": {
+      "crates": 10,
+      "kloc_target": 91,
+      "cumulative_kloc_target": 616
+    },
+    "M4": {
+      "crates": 7,
+      "kloc_target": 37,
+      "cumulative_kloc_target": 653
+    },
+    "M5": {
+      "crates": 0,
+      "kloc_target": 0,
+      "cumulative_kloc_target": 653
+    },
+    "M6": {
+      "crates": 0,
+      "kloc_target": 0,
+      "cumulative_kloc_target": 653
+    },
+    "total": {
+      "crates": 75,
+      "kloc_target": 653
+    }
+  },
+  "targets": {
+    "total_kloc_target": 653,
+    "ceiling_multiplier": 1.15,
+    "ceiling_kloc_target": 751,
+    "m0_first_ship_crates": 31,
+    "m0_full_budget_kloc_target": 290,
+    "m0_slice_kloc_target": 115,
+    "cx_crates": [
+      "fpline-runtime",
+      "fpline-ledger",
+      "fpline-object",
+      "fpline-projection",
+      "fpline-service",
+      "fpline-lab",
+      "fpline-tui",
+      "fpline-cli"
+    ],
+    "cx_crates_count": 8,
+    "cx_kloc_target": 75
+  }
+}

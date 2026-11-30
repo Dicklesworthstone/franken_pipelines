@@ -1,0 +1,8 @@
+blake3:77e05836778474599faf4da22e9330b00da821824253b9b91b8e15dda5cad9cd  data/golden/bd-002/crate-map-42.3.md
+blake3:6ac0ab7deb51a1fdbea8e993b2d5da6f99c310111bc9e3b59d1461682b349c7b  data/golden/bd-002/totals-42.4.json
+blake3:fbb548fe09c633b2af536b64601d317e80a4a9a7ee228028e11f93b3ca0ec7af  data/fixtures/bd-002/contract-filled.md
+blake3:a27b486ecae2fbf84692f25bbca39a81370423b5b999667e1dd67e29176f87ee  data/fixtures/bd-002/contract-omitted-known-gaps.md
+blake3:155a76af8daa2ed9b1e6c25d9dc7c3b2948122ac34c3e8444cebebf9f97d5247  data/fixtures/bd-002/budgets-76th-crate.toml
+blake3:d550c7bb08cec3a7568c5ad21b45a7265d6096c9790d7d803ec22ee962b4b7fb  data/fixtures/bd-002/budgets-swapped-milestone.toml
+blake3:862286a52fc9d36c948151b343fbf5aa8f416efa321eab3a710b9a831559ec7e  data/fixtures/bd-002/budgets-equal-opposite-kloc.toml
+blake3:ebd26a179f342aa2ecf19e7650b2b2856fac3f418764f926fdef02a09c483aa2  data/fixtures/bd-002/budgets-dropped-dep-clause.toml
