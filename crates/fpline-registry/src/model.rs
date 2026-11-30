@@ -14,7 +14,8 @@ macro_rules! text_enum {
 }
 text_enum!(RegistryKind {
     Units => "units", Bases => "bases", GasDayCalendars => "gas_day_calendars",
-    Tolerances => "tolerances", SourceSchema => "source_schema", Refusals => "refusals", Verbs => "verbs"
+    Tolerances => "tolerances", SourceSchema => "source_schema", Refusals => "refusals", Verbs => "verbs",
+    Transforms => "transforms"
 });
 text_enum!(UnitKind {
     Energy => "energy", GasVolume => "std_gas_volume", LiquidVolume => "liq_volume",
@@ -45,6 +46,25 @@ text_enum!(VerbClass { Read => "read", Compute => "compute", Prepare => "prepare
 text_enum!(VerbEffect { None => "none", Derived => "derived", Draft => "draft", Authority => "authority", Administrative => "administrative" });
 text_enum!(Mode { Gym => "G", Shadow => "S", Live => "L" });
 text_enum!(Idempotency { None => "none", Required => "required" });
+text_enum!(TransformOperator {
+    Pointwise => "pointwise", AdditiveUnion => "additive_union", Integrate => "integrate",
+    SpatialAggregate => "spatial_aggregate", IdentityJoin => "identity_join", Pushforward => "pushforward"
+});
+
+/// Neutral BD-032 contract data. These fields register the algebra's rules;
+/// they are not a gate PASS or a qualification of a particular input or map.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TransformRow {
+    pub id: String,
+    pub operator: TransformOperator,
+    pub support_mapping: String,
+    pub required_input_roles: Vec<String>,
+    pub coverage_rule: String,
+    pub validity_rule: String,
+    pub dimensional_contract: String,
+    pub uncertainty_dependence: String,
+    pub spec_ref: String,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContentDigest {
@@ -320,6 +340,7 @@ pub enum Rows {
     },
     Refusals(Vec<RefusalRow>),
     Verbs(Vec<VerbRow>),
+    Transforms(Vec<TransformRow>),
 }
 impl Rows {
     pub fn len(&self) -> usize {
@@ -337,6 +358,7 @@ impl Rows {
             } => sources.len() + access_terms.len(),
             Self::Refusals(rows) => rows.len(),
             Self::Verbs(rows) => rows.len(),
+            Self::Transforms(rows) => rows.len(),
         }
     }
     pub fn is_empty(&self) -> bool {

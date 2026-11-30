@@ -19,6 +19,7 @@ The supported registry names and required row arrays are:
 | source_schema | sources, access_terms | source_key; id |
 | refusals | refusals | numeric code |
 | verbs | verbs | id |
+| transforms | transforms | id |
 
 Each row array is required; empty arrays are written explicitly, for example
 `refusals = []`. Nonempty arrays can use `[[units]]` sections or inline
@@ -156,11 +157,43 @@ At least two distinct examples are required; each has description and argv.
 Argv starts with fpline followed by this verb's command words. Ordered
 arguments are preserved exactly; the loader does not execute examples.
 
+## Transform contracts (BD-032)
+
+Version 1 has exactly six distinct `transform.<operator>` identities. Each row
+requires `id`, `operator`, `spec_ref = "spec:BD-032"` and all six contract fields:
+`support_mapping`, `required_input_roles`, `coverage_rule`, `validity_rule`,
+`dimensional_contract`, and `uncertainty_dependence`. A missing field, unknown
+rule, duplicate role or rule copied from a different operator refuses. The
+input-role array is a set, normalized before validation.
+
+| operator | support mapping | coverage rule | dimensions |
+|---|---|---|---|
+| pointwise | intersection | shared_support | volume_times_heating_value |
+| additive_union | union | overlap_once | same_additive_kind_and_basis |
+| integrate | interval | measured_duration | rate_times_duration |
+| spatial_aggregate | disjoint_union | populations_preserve_gaps | additive_or_energy_weighted_heat |
+| identity_join | matching_identities | unmatched_are_missing | preserve_operand_kinds |
+| pushforward | declared_map | mapped_coverage | map_preserves_kind_and_basis |
+
+All validity rules are `intersection` except pushforward's `qualified_map`.
+Dependence is `qualified_joint_law` for pointwise and spatial aggregation,
+`qualified_map` for pushforward and `dependence_retained` for the other three.
+The manifest `registries/transforms.toml` supplies the exact required role sets.
+No `qualified = true` escape hatch exists. Loading a contract registers its
+rule and bytes; it does not qualify its inputs, a physical map or a prediction.
+Those witnesses remain with the support and evidence owners in `fpline-claim`.
+
+The K-layer transform reader accepts a narrower bounded ASCII interchange
+profile than this general S0 loader: single-line unescaped token strings,
+single-line role arrays and `[[transforms]]` tables. Canonical output for the six
+contracts belongs to both profiles and has the same BLAKE3 digest. No dependency
+from S0 to K, or unlisted `fpline-claim` to `fpline-registry` edge, is introduced.
+
 ## Canonical output and checker
 
 Top-level scalar keys and table groups sort lexically. Rows sort by identity.
 Declared sets (modes, weekend, feeds, parser_ids, robots disallow, permission and
-owner-ruling references, refusals, cycles, holidays, action arguments and grants)
+owner-ruling references, required input roles, refusals, cycles, holidays, action arguments and grants)
 sort and refuse duplicates. Examples, argv, conditions and fallback-action order
 remain meaningful. Strings escape controls; all metadata integers use decimal
 notation. Epoch, schema, registry family and every data field are in the hash.

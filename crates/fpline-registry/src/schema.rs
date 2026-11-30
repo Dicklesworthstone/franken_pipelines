@@ -1114,6 +1114,83 @@ pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
     })
 }
 
+/// This is a schema check, not the implementation of the support algebra. The
+/// K-layer owner interprets these fixed version-1 contracts in fpline-claim.
+pub(crate) fn transform(r: Reader<'_>) -> Result<TransformRow, RegistryError> {
+    r.fields(&[
+        "id", "operator", "support_mapping", "required_input_roles", "coverage_rule",
+        "validity_rule", "dimensional_contract", "uncertainty_dependence", "spec_ref",
+    ])?;
+    let operator = r.enumeration("operator", TransformOperator::parse)?;
+    let expected_id = format!("transform.{}", operator.as_str());
+    let transform_id = dotted_id(&r, "id")?;
+    if transform_id != expected_id {
+        return Err(r.invalid("id", "version 1 uses the operator's transform.<operator> identity"));
+    }
+    let (support, roles, coverage, validity, dimensions, dependence):
+        (&str, &[&str], &str, &str, &str, &str) = match operator {
+        TransformOperator::Pointwise => (
+            "intersection", &["flow", "heating_value"], "shared_support", "intersection",
+            "volume_times_heating_value", "qualified_joint_law",
+        ),
+        TransformOperator::AdditiveUnion => (
+            "union", &["series"], "overlap_once", "intersection",
+            "same_additive_kind_and_basis", "dependence_retained",
+        ),
+        TransformOperator::Integrate => (
+            "interval", &["rate"], "measured_duration", "intersection",
+            "rate_times_duration", "dependence_retained",
+        ),
+        TransformOperator::SpatialAggregate => (
+            "disjoint_union", &["population"], "populations_preserve_gaps", "intersection",
+            "additive_or_energy_weighted_heat", "qualified_joint_law",
+        ),
+        TransformOperator::IdentityJoin => (
+            "matching_identities", &["left", "right"], "unmatched_are_missing", "intersection",
+            "preserve_operand_kinds", "dependence_retained",
+        ),
+        TransformOperator::Pushforward => (
+            "declared_map", &["input", "map"], "mapped_coverage", "qualified_map",
+            "map_preserves_kind_and_basis", "qualified_map",
+        ),
+    };
+    for (field, expected) in [
+        ("support_mapping", support), ("coverage_rule", coverage),
+        ("validity_rule", validity), ("dimensional_contract", dimensions),
+        ("uncertainty_dependence", dependence), ("spec_ref", "spec:BD-032"),
+    ] {
+        if r.text(field)? != expected {
+            return Err(r.invalid(field, "field disagrees with the registered version-1 operator"));
+        }
+    }
+    let input_roles = r.strings("required_input_roles")?;
+    if !input_roles.iter().map(String::as_str).eq(roles.iter().copied()) {
+        return Err(r.invalid("required_input_roles", "input role set disagrees with the operator"));
+    }
+    Ok(TransformRow {
+        id: transform_id,
+        operator,
+        support_mapping: support.into(),
+        required_input_roles: input_roles,
+        coverage_rule: coverage.into(),
+        validity_rule: validity.into(),
+        dimensional_contract: dimensions.into(),
+        uncertainty_dependence: dependence.into(),
+        spec_ref: "spec:BD-032".into(),
+    })
+}
+
+pub(crate) fn transforms_complete(name: &str, rows: &[TransformRow]) -> Result<(), RegistryError> {
+    // Fixed identities plus duplicate checks in group imply one of each here.
+    if rows.len() != 6 {
+        return Err(error(
+            name, "<document>", "transforms", ErrorKind::InvalidValue,
+            "version 1 requires all six distinct operator contracts",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn calendar_editions(
     name: &str,
     calendars: &[GasDayCalendarRow],
@@ -1190,7 +1267,7 @@ pub(crate) fn normalize(
                 };
                 match key.as_str() {
                     "modes" | "weekend" | "feeds" | "parser_ids" | "disallow"
-                    | "permission_refs" | "owner_ruling_refs" => {
+                    | "permission_refs" | "owner_ruling_refs" | "required_input_roles" => {
                         let Value::Array(items) = child else {
                             return Err(error(
                                 name,

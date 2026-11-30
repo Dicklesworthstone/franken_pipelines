@@ -9,7 +9,7 @@
 
 ## Purpose
 
-Load the seven bootstrap registry families into checked typed records. Produce one
+Load the seven bootstrap registry families and BD-032 transform contracts into checked typed records. Produce one
 canonical representation with a BLAKE3 digest and explicit schema/epoch so replay
 can identify the exact rules it consumed. The library CLI entry point
 `fpline_registry::run_cli` inspects a local file through this same library path;
@@ -26,7 +26,7 @@ The library reads no filesystem, clock, environment, network or credentials.
 ## Outputs
 
 Registry exposes its family, epoch, typed Rows, canonical TOML and BLAKE3 digest.
-All seven families retain their full validated data: units, bases, gas-day and
+The bootstrap families retain their full validated data: units, bases, gas-day and
 business-day calendars, tolerances, source cards with access terms, refusals and
 verbs. The empty refusal and verb skeletons validate; nonempty rows use the same
 complete schemas. Diagnostics name the input registry, row identity and field.
@@ -86,7 +86,7 @@ execution in this crate.
 
 ## Validity domain
 
-Version 1 supports the seven named families and the documented TOML subset:
+Version 1 supports the seven bootstrap families plus the transforms family and the documented TOML subset:
 bare keys, simple array-of-table headers, strings, decimal i64 metadata,
 booleans, arrays and inline records. Unsupported grammar refuses. Exact ratios
 use strings and preserve the full i128/u128 ranges. Files and canonical output
@@ -113,6 +113,13 @@ invariance, typed values and rational extrema, malformed nested records,
 duplicate identities, scope/edition boundaries, source permissions, nonempty
 skeletons, parser bounds and the `fpline_registry::run_cli` library entry point
 (no standalone binary under D-32 until the `fpline` CLI lands).
+
+The transform family adds six fixed version-1 operators, all six required contract
+fields, operator/field consistency checks and a pinned canonical digest. Both the
+neutral S0 loader and the K-layer reader consume that manifest; the latter uses a
+narrow ASCII profile to preserve the crate dependency boundary. The new Rust
+transform tests are written but have not executed through rch. Loading spec
+contracts never grants qualification to their inputs or physical maps.
 
 ## Known gaps
 
