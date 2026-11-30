@@ -11,56 +11,10 @@ mod toml;
 pub use cli::run_cli;
 pub use model::*;
 
-use fpline_core::{Digest, hash::hash};
-use std::{collections::BTreeSet, fmt};
-use toml::{Table, Value};
-
-pub const SCHEMA_VERSION: u32 = 1;
-pub const MAX_REGISTRY_BYTES: usize = toml::MAX_BYTES;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ErrorKind {
-    Syntax,
-    MissingField,
-    UnknownField,
-    WrongType,
-    InvalidValue,
-    DuplicateIdentity,
-    UnsupportedSchema,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RegistryError {
-    pub registry: String,
-    pub row: String,
-    pub field: String,
-    pub kind: ErrorKind,
-    pub message: String,
-}
-impl fmt::Display for RegistryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "registry {}, row {}, field {}: {}",
-            self.registry, self.row, self.field, self.message
-        )
-    }
-}
-impl std::error::Error for RegistryError {}
-fn error(
-    registry: &str,
-    row: &str,
-    field: &str,
-    kind: ErrorKind,
-    message: impl Into<String>,
-) -> RegistryError {
-    RegistryError {
-        registry: registry.into(),
-        row: row.into(),
-        field: field.into(),
-        kind,
-        message: message.into(),
-    }
-}
+// Registry consumers use the same identities and digest implementation as the
+// catalog itself. These reexports do not admit a source, world or authority.
+pub use fpline_core::{Digest, EffectDigest, WorldId, ids::RuntimeId};
+pub use fpline_core::hash::{hash, keyed_hash};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Registry {

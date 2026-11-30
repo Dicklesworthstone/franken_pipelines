@@ -98,7 +98,8 @@ main_deps = ["registry", "serde"]
 kloc_target = 3.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-envelope/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-runtime"

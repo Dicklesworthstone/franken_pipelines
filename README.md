@@ -34,7 +34,7 @@ The plan describes a system that keeps the evidence attached, end to end:
 ## Honest status
 
 - **Implementation has started.** The Rust workspace contains shared identity, deterministic arithmetic and
-  serialization libraries, plus the bootstrap capture and repository checks in `xtask`. The integrated simulator,
+  serialization libraries, a typed response protocol, plus the bootstrap capture and repository checks in `xtask`. The integrated simulator,
   agent gym, product CLI and production qualification gates remain incomplete. Each crate's `CONTRACT.md` records
   its working scope and remaining gaps; library tests do not imply a completed milestone.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
@@ -103,16 +103,22 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
 | `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
 | `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
-| `fpline-registry` | Strict typed registry loading for seven families, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point (no standalone binary under D-32 until the `fpline` CLI lands) |
+| `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point (no standalone binary under D-32 until the `fpline` CLI lands) |
+| `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
 
 ```bash
-rch exec --require-remote -- cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money -p fpline-time -p fpline-registry
+rch exec --require-remote -- cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money -p fpline-time -p fpline-registry -p fpline-envelope
 python3 scripts/check_core_clippy.py
 rch exec --require-remote -- cargo test -p xtask --test e2e_bd_232
 ```
+
+The response protocol includes independently authored JSON fixtures, flag and framing negatives,
+and a deterministic 10,000-case mutation smoke harness. Its Rust tests still require execution;
+no BD-020 closure or GATE-CORE-02 PASS is claimed. Decoding an action does not authorize it:
+the consuming surface must bind its schema, routing, principal and world to trusted state.
 
 The time library includes independently produced date and timezone regression fixtures. The registry loader
 includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require
