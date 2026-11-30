@@ -101,12 +101,13 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-core` | Typed IDs and worlds, portable BLAKE3, canonical finite floats, checked reductions, deterministic math and output classes |
 | `fpline-formats` | Bounded binary framing, exact neutral quantities, version dispatch and canonical testlog codecs |
 | `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
+| `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
 
 ```bash
-cargo test -p fpline-core -p fpline-formats -p fpline-units
+cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money
 python3 scripts/check_core_clippy.py
 cargo test -p xtask --test e2e_bd_232
 ```

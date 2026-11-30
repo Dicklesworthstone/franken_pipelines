@@ -71,6 +71,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-money"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-formats",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-units"
 version = "0.0.1"
 dependencies = [

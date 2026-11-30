@@ -55,7 +55,8 @@ main_deps = ["units", "formats (checked FMT-QTY-1 adapter)"]
 kloc_target = 4.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-money/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-time"

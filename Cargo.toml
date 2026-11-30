@@ -5,6 +5,7 @@ members = [
     "crates/fpline-core",
     "crates/fpline-formats",
     "crates/fpline-units",
+    "crates/fpline-money",
 ]
 
 [workspace.package]

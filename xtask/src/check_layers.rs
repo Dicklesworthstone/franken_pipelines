@@ -1474,7 +1474,10 @@ mod tests {
 
     #[test]
     fn contract_or_budget_missing() {
-        let reg = load_repo_budgets();
+        let mut reg = load_repo_budgets();
+        // This temporary workspace has only these budgeted crates; activation of
+        // unrelated real workspace crates must not add missing fixture contracts.
+        reg.crates.retain(|row| matches!(row.crate_name.as_str(), "fpline-core" | "fpline-formats" | "xtask"));
         let tmp = temp_test_dir("l5");
         let filled = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("xtask/CONTRACT.md")).unwrap();
         for d in ["crates/fpline-core", "crates/fpline-formats", "crates/fpline-unbudgeted", "xtask"] {
