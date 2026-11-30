@@ -1,0 +1,37 @@
+# Negative fixture (8.7): references static data/fixtures/bd-003 inside live CI workflow.
+name: BD-008 Workflow Fixture Base
+on: [push]
+permissions:
+  contents: read
+env:
+  FD_RUST_TOOLCHAIN: nightly-2026-08-31
+  CARGO_DENY_VERSION: "0.20.2"
+  BD004_REQUIRE_CARGO_DENY: "1"
+  COVERED_BUILD: "false"
+jobs:
+  lane:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane_id: L1, target: x86_64-unknown-linux-gnu, mode: debug, cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f }
+          - { lane_id: L2, target: x86_64-unknown-linux-gnu, mode: release, cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f }
+          - { lane_id: L3, target: aarch64-apple-darwin, mode: debug, cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 }
+          - { lane_id: L4, target: aarch64-apple-darwin, mode: release, cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 }
+    steps:
+      - run: curl -fsSL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny.tar.gz -o cd.tar.gz && sha256sum cd.tar.gz
+      - run: xtask check-roster && xtask check-ci --check-runner --declared-covered "${COVERED_BUILD}"
+      - run: xtask check-scaffold --target x86_64-unknown-linux-gnu
+      - run: xtask check-contract && xtask check-budgets && xtask check-layers --live && xtask check-scope --live && xtask check-layers --metadata-dir data/fixtures/bd-003/metadata && xtask check-deps && cargo-deny --locked --config deny.toml check advisories licenses bans sources && xtask check-stack-lock && xtask check-cx && xtask check-names && xtask check-lifts && xtask check-flags && xtask check-claims && xtask check-ci --verify-all
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test -p fpline-core && cargo test -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture
+      - run: cargo test -p xtask
+      - run: xtask check-ci --emit-receipt out.json --ka-sub-12-digest "${KA_SUB_12_DIGEST}"
+  aggregate:
+    needs: [lane]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.lane.result }}" = 'success'
+      - run: xtask check-ci --aggregate-receipts ci-receipts

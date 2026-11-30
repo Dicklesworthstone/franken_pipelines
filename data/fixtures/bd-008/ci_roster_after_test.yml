@@ -1,5 +1,5 @@
-# Negative fixture: ONLY roster-first ordering is broken (cargo test precedes check-roster).
-name: Broken CI Roster After Test
+# Negative fixture (8.8): ONLY roster-first ordering is broken (cargo test precedes check-roster).
+name: BD-008 Workflow Fixture Base
 on: [push]
 permissions:
   contents: read
@@ -20,14 +20,18 @@ jobs:
           - { lane_id: L3, target: aarch64-apple-darwin, mode: debug, cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 }
           - { lane_id: L4, target: aarch64-apple-darwin, mode: release, cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 }
     steps:
+      - run: curl -fsSL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny.tar.gz -o cd.tar.gz && sha256sum cd.tar.gz
+      - run: xtask check-contract && xtask check-budgets && xtask check-layers --live && xtask check-scope --live && xtask check-deps && cargo-deny --locked --config deny.toml check advisories licenses bans sources && xtask check-stack-lock && xtask check-cx && xtask check-names && xtask check-lifts && xtask check-flags && xtask check-claims && xtask check-ci --verify-all
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test -p fpline-core && cargo test -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture
       - run: cargo test -p xtask
-      - run: xtask check-roster && xtask check-ci --check-runner
+      - run: xtask check-roster && xtask check-ci --check-runner --declared-covered "${COVERED_BUILD}"
       - run: xtask check-scaffold --target x86_64-unknown-linux-gnu
-      - run: xtask check-contract && xtask check-budgets && xtask check-layers && xtask check-scope && xtask check-deps && xtask check-stack-lock && xtask check-cx && xtask check-names && xtask check-lifts && xtask check-flags && xtask check-claims && xtask check-ci --verify-all
-      - run: xtask check-ci --emit-receipt out.json
+      - run: xtask check-ci --emit-receipt out.json --ka-sub-12-digest "${KA_SUB_12_DIGEST}"
   aggregate:
     needs: [lane]
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - run: test "${{ needs.lane.result }}" = 'success'
       - run: xtask check-ci --aggregate-receipts ci-receipts

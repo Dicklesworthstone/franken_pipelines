@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "bead": "BD-008",
-  "purpose": "BLAKE3-pinned positive metamorphic and negative CI-diagnostic fixtures for xtask check-ci.",
+  "purpose": "BLAKE3-pinned positive metamorphic and negative CI-diagnostic fixtures for xtask check-ci (hardened for REVIEW-falsepass-3 findings 8.1-8.8).",
   "files": [
     {
       "path": "adr_lead_01_bad_rts.md",
@@ -26,7 +26,14 @@
     },
     {
       "path": "adr_lead_05_bad_dedicated_code.md",
-      "blake3": "blake3:3f08809e6763a7702432551428d7fa44013f65bf7d95ecf39a68bbc9600e3ac4",
+      "blake3": "blake3:e59eb7e9a25df013ca1eea836d696bd864d27a03f2dee916a81bc1abe5074493",
+      "kind": "adr_single",
+      "adr_id": "ADR-LEAD-05",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "adr_lead_05_missing_no_dedicated.md",
+      "blake3": "blake3:f4dccd82aea1ba475ca2903efd84e33156613ad6c47094f562cc0bb1ac84e1e8",
       "kind": "adr_single",
       "adr_id": "ADR-LEAD-05",
       "expected_verdict": "FAIL"
@@ -46,14 +53,39 @@
       "expected_verdict": "FAIL"
     },
     {
+      "path": "adr_rng_01_shared_key_truncation.md",
+      "blake3": "blake3:da28faf68fe383686bd8644b500469c7077d203e70f58d8cc6b05851919c8b7e",
+      "kind": "adr_single",
+      "adr_id": "ADR-RNG-01",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "ci_cargo_deny_env_only.yml",
+      "blake3": "blake3:8ff41944f93fd4afd2022cedabb9fcf902d5e033449872116d36682076502e0b",
+      "kind": "workflow",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "ci_fixture_in_live_ci.yml",
+      "blake3": "blake3:70e0f33de204d839db7780cdc2248bedbfe3aa775e4f55d101620df769aa2ce1",
+      "kind": "workflow",
+      "expected_verdict": "FAIL"
+    },
+    {
       "path": "ci_missing_cargo_deny_guard.yml",
-      "blake3": "blake3:b5aa36782fa50ef55b9dc393bea3a3831f137a94cd8ba8997267afc024020360",
+      "blake3": "blake3:560c916d6da2f7c3222741ff44bddbb3edb0588f9de5eeaef85456634de9acac",
+      "kind": "workflow",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "ci_missing_needs_lane_result.yml",
+      "blake3": "blake3:dc8767f7dc8b7c100505ad4e45570b65fd6101694a43afb97405758abe738de1",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_roster_after_test.yml",
-      "blake3": "blake3:4546b70ebfb09ac7a865ff39436cd8bd77e51e59d4ecf6e6d817c77a3a69b4a7",
+      "blake3": "blake3:e1c2709f3231be0a6bf3ce0203813688f5a7f390bf0cdafa1e821572f41db8e2",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
@@ -70,26 +102,38 @@
       "expected_verdict": "PASS"
     },
     {
+      "path": "receipt_empty_checks.json",
+      "blake3": "blake3:a9bf6f0d88c842f1258793d6afac63299473f37285b02076473728db0fe24cd8",
+      "kind": "receipt_aggregate_fail",
+      "expected_verdict": "FAIL"
+    },
+    {
       "path": "receipt_l2_stale_lock.json",
-      "blake3": "blake3:20723a5487f8bef9394e4454ab878396708476c7b30a8a1734facdd5094ba202",
+      "blake3": "blake3:8e23583fd7f245ecc8f107b2abc80f156f7a9fd181489cad4b65c85e349be352",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     },
     {
       "path": "receipt_l3_seeded_fail.json",
-      "blake3": "blake3:797d04a9f5d03edf9141b4585415b64e75363f29cc31a19ba32def5fa208b62e",
+      "blake3": "blake3:8212d0ac0dda7468a6db4629744f36415ff94d4f5dcc76f3be289025ddd91165",
+      "kind": "receipt_aggregate_fail",
+      "expected_verdict": "FAIL"
+    },
+    {
+      "path": "receipt_missing_required_check.json",
+      "blake3": "blake3:ea05bc2577a5b9acbf9d58295db5f662b63338ad9ed6efb63250b9a45d71f273",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     },
     {
       "path": "receipt_missing_toolchain.json",
-      "blake3": "blake3:ad54664680a48f6960daeba8113fb47f7b57cac38cbdc25454c479b4f8107682",
+      "blake3": "blake3:9d87a4c030c69b93ece7395895935b857cb04e0801363e2a21945a8ffa9447b2",
       "kind": "receipt_single",
       "expected_verdict": "FAIL"
     },
     {
       "path": "receipt_unadmitted_runner.json",
-      "blake3": "blake3:f9b28999f33a805ba10c5605b8e87a8e7288ce137576eb1e9b40155e01a2b010",
+      "blake3": "blake3:b911bbf9a4ccbc736a9c0a74464d19d1b35e53ddbac97a6e9728312a453adf04",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     }
