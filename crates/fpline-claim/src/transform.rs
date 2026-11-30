@@ -474,13 +474,7 @@ pub fn compose(
         _ => roles == expected,
     };
     if !roles_ok { return Err(refuse(RefusalCode::Laundering, "NL-2", "required input roles are missing, duplicated or unexpected")); }
-    for input in inputs {
-        let p = &input.parts;
-        if p.world != first.parts.world { return Err(refuse(RefusalCode::WorldMismatch, "NL-2", "cross-world input composition")); }
-        if p.state.cut() != &transform.cut || p.evidence.scope() != &transform.scope || p.evidence.purpose() != transform.purpose {
-            return Err(refuse(RefusalCode::Laundering, "NL-2", "input cut, purpose or scope differs from the transform qualification"));
-        }
-    }
+    validate_material_inputs(inputs, transform)?;
     let coverage_inputs: Vec<_> = inputs.iter().map(|i| &i.parts.coverage).collect();
     let mut union = Support::empty();
     for input in &coverage_inputs { union = union.union(input.domain())?; }
@@ -550,6 +544,33 @@ pub fn compose(
         }
         _ => return Err(ClaimError::invalid("mapping", "mapping request does not match the registered operator")),
     };
+    compose_material(inputs, transform, coverage, validity, dimension, output_resolution)
+}
+
+fn validate_material_inputs(inputs: &[&ClaimInput], transform: &QualifiedTransform) -> Result<(), ClaimError> {
+    if inputs.len() > crate::MAX_SUPPORT_CELLS {
+        return Err(ClaimError::invalid("inputs", "too many material transform inputs"));
+    }
+    let first = inputs.first().ok_or_else(|| ClaimError::invalid("inputs", "empty transform input"))?;
+    for input in inputs {
+        let p = &input.parts;
+        if p.world != first.parts.world { return Err(refuse(RefusalCode::WorldMismatch, "NL-2", "cross-world input composition")); }
+        if p.state.cut() != &transform.cut || p.evidence.scope() != &transform.scope || p.evidence.purpose() != transform.purpose {
+            return Err(refuse(RefusalCode::Laundering, "NL-2", "input cut, purpose or scope differs from the transform qualification"));
+        }
+    }
+    Ok(())
+}
+
+// One material-evidence path for ordinary transforms and auxiliary numerical
+// operands such as energy weights. The caller supplies only registered support
+// operations; it cannot choose an independent evidence cap or state.
+fn compose_material(
+    inputs: &[&ClaimInput], transform: &QualifiedTransform, coverage: Coverage,
+    validity: TimeInterval, dimension: Dimension, output_resolution: TemporalResolution,
+) -> Result<DerivedState, ClaimError> {
+    validate_material_inputs(inputs, transform)?;
+    let first = inputs.first().ok_or_else(|| ClaimError::invalid("inputs", "empty material input"))?;
     let mut cap = Ceiling::Measured;
     if !coverage.imputed().is_empty() { cap = Ceiling::Uncalibrated; }
     let input_ceiling = inputs.iter().map(|i| i.parts.evidence.ceiling()).min().ok_or_else(|| ClaimError::invalid("inputs", "empty evidence"))?;
@@ -572,6 +593,58 @@ pub fn compose(
         evidence, state, coverage, validity, dimension, world: first.parts.world.clone(), origin, resolution: output_resolution,
         transform: transform.contract.id.clone(), registry_digest: transform.registry_digest, qualification: transform.witness,
     })
+}
+
+/// Compose an energy-weighted heating-value population with its actual weight
+/// Claims. Each Population operand has one Input weight operand on the same
+/// complete known support. Weights remain material even when their value is zero.
+/// The mix rule's auxiliary weights participate in state, evidence, validity,
+/// public temporal resolution and coverage; they are never recast as heat values.
+pub fn compose_weighted_heat(
+    populations: &[&ClaimInput], energy_weights: &[&ClaimInput], transform: &QualifiedTransform,
+    rule: &MixRule, output_resolution: TemporalResolution,
+) -> Result<DerivedState, ClaimError> {
+    if populations.is_empty() || populations.len() != energy_weights.len() {
+        return Err(ClaimError::invalid("weights", "one energy weight is required for each heating-value population"));
+    }
+    let count = populations.len().checked_add(energy_weights.len()).ok_or(ClaimError::Arithmetic)?;
+    if count > crate::MAX_SUPPORT_CELLS {
+        return Err(ClaimError::invalid("inputs", "too many material weighted-mix inputs"));
+    }
+    let population = compose(populations, transform, MappingRequest::WeightedMix { rule: rule.clone() }, output_resolution)?;
+    if population.dimension.gas_water_basis().is_none() || population.dimension.heating_value_basis().is_none() {
+        return Err(refuse(RefusalCode::HeatingValueOrEosMismatch, "NL-19", "weighted heat requires explicit water and heating-value conventions"));
+    }
+    let (_, energy_basis) = population.dimension.heating_bases()
+        .ok_or_else(|| refuse(RefusalCode::NonAdditiveAggregate, "NL-2", "this mixing rule requires heating-value populations"))?;
+    let weight_dimension = common_dimension(energy_weights)?;
+    let weight_basis = match &weight_dimension.kind {
+        DimensionKind::Quantity { kind: KindId::Energy, basis }
+        | DimensionKind::Rate { total: KindId::Energy, basis } => basis,
+        _ => return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "heating-value weights must be energy totals or energy rates")),
+    };
+    if weight_basis != energy_basis {
+        return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "energy weights and heating values use different energy bases"));
+    }
+    let material: Vec<_> = populations.iter().chain(energy_weights).copied().collect();
+    validate_material_inputs(&material, transform)?;
+    let mut validity = population.validity;
+    let mut coverage = Vec::with_capacity(populations.len());
+    for (heat, weight) in populations.iter().zip(energy_weights) {
+        if weight.parts.role != InputRole::Input {
+            return Err(refuse(RefusalCode::Laundering, "NL-2", "the mixing rule requires an explicit Input weight operand"));
+        }
+        let h = &heat.parts.coverage;
+        let w = &weight.parts.coverage;
+        if h.domain() != w.domain() || !h.missing().is_empty() || !w.missing().is_empty() {
+            return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "heat and energy weights need identical complete known support"));
+        }
+        validity = validity.intersection(weight.parts.validity)
+            .ok_or_else(|| refuse(RefusalCode::OutsideValidity, "NL-2", "energy weights have no common validity with the heat population"))?;
+        coverage.push(Coverage::pointwise(&[h, w], h.domain().clone(), transform.contract.id.clone(), transform.witness)?);
+    }
+    let coverage = Coverage::union(&coverage.iter().collect::<Vec<_>>(), population.coverage.domain().clone())?;
+    compose_material(&material, transform, coverage, validity, population.dimension, output_resolution)
 }
 
 /// The actual weighted arithmetic for a declared nonadditive mix. Weights must

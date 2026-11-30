@@ -7,7 +7,7 @@
 //! # Execute numbers with their evidence
 //!
 //! NumericClaim binds values to admitted support, state, source vintages and
-//! uncertainty metadata. Its six operator methods consume QualifiedTransform
+//! uncertainty metadata. Its operator methods consume QualifiedTransform
 //! objects from the same registry and query cut used by metadata composition.
 //! Rates explicitly mean a constant value per second; interval totals remain
 //! indivisible. Gas/heat operations require explicit water and heating-value
@@ -21,6 +21,15 @@
 //!
 //! Complete totals refuse missing support. Covered subtotals are explicit and
 //! retain the entire declared domain, missing coverage and every source witness.
+//! Energy-weighted heating-value mixes retain both heat and weight evidence,
+//! with each interval's participating subjects and the admitted mixing rule.
+//! Mixes use render_numeric_mix so a population mean cannot masquerade as each
+//! member's own heating value. Interval-total weights remain indivisible.
+//!
+//! Declared fallbacks bind actual NumericClaim execution, its final producer,
+//! pinned query cut and map parameters. Their values and original refusals are
+//! disclosed together only through render_fallback_total or render_fallback_series.
+//!
 //! All numeric renderers apply G-EXEC before semantic checks and arithmetic;
 //! private numerical payloads are absent from Debug and equality APIs.
 //!

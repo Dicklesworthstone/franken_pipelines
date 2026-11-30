@@ -7,9 +7,9 @@
 use crate::{
     BlockingAxis, Ceiling, ClaimError, ClaimInput, ClaimInputParts, Color, Coverage,
     DataOrigin, DerivedState, Dimension, InputRole, Knowledge, MappingRequest, Meaning,
-    Operator, PropositionBasis, QualifiedTransform, QueryCut, RefusalCode, RenderMetadata, Rendered,
-    Support, SupportCell, TemporalResolution, TransformId, UseAdmission, UseRequest,
-    MAX_SUPPORT_CELLS, compose, error::refuse, guard_use, render,
+    MixRule, Operator, PropositionBasis, QualifiedTransform, QueryCut, RefusalCode, RenderMetadata, Rendered,
+    ScopeId, Support, SupportCell, TemporalResolution, TransformId, UseAdmission, UseRequest,
+    MAX_SUPPORT_CELLS, compose, compose_weighted_heat, error::refuse, guard_use, render, weighted_mix,
 };
 use fpline_time::TimeInterval;
 use fpline_units::{ClaimId, ClassifiedOutput, Digest, OutputClass, Rational};
@@ -43,12 +43,16 @@ pub struct NumericTransform {
     registry: Digest,
     qualification: Digest,
     shift: Option<(i64, Digest)>,
+    mix_rule: Option<(ScopeId, Digest)>,
 }
 impl NumericTransform {
     pub fn id(&self) -> &TransformId { &self.id }
     pub const fn registry(&self) -> Digest { self.registry }
     pub const fn qualification(&self) -> Digest { self.qualification }
     pub const fn shift(&self) -> Option<(i64, Digest)> { self.shift }
+    pub fn mix_rule(&self) -> Option<(&ScopeId, Digest)> {
+        self.mix_rule.as_ref().map(|(id, witness)| (id, *witness))
+    }
 }
 
 /// Values and their metadata are private and move through composition together.
@@ -278,6 +282,17 @@ impl NumericClaim {
         inputs: &[&Self], transform: &QualifiedTransform, shift: Option<(i64, Digest)>,
     ) -> Result<Self, ClaimError> {
         let proposition = Self::composed_proposition(inputs, transform.contract().operator())?;
+        let producer = NumericTransform {
+            id: transform.contract().id().clone(),
+            registry: transform.registry_digest(), qualification: transform.witness(), shift, mix_rule: None,
+        };
+        Self::finish_material(derived, semantics, values, inputs, proposition, producer)
+    }
+
+    fn finish_material(
+        derived: DerivedState, semantics: ScalarSemantics, values: BTreeMap<SupportCell, Rational>,
+        inputs: &[&Self], proposition: NumericProposition, producer: NumericTransform,
+    ) -> Result<Self, ClaimError> {
         validate_values(derived.coverage(), &values)?;
         let mut sources = BTreeMap::new();
         let mut transforms = BTreeSet::new();
@@ -290,10 +305,6 @@ impl NumericClaim {
             }
             transforms.extend(input.transforms.iter().cloned());
         }
-        let producer = NumericTransform {
-            id: transform.contract().id().clone(),
-            registry: transform.registry_digest(), qualification: transform.witness(), shift,
-        };
         transforms.insert(producer.clone());
         Ok(Self { input: derived.into_input(InputRole::Series), semantics, proposition, values, sources, transforms, producer: Some(producer) })
     }
@@ -307,6 +318,85 @@ impl NumericClaim {
         inputs: &[&Self], transform: &QualifiedTransform, resolution: TemporalResolution,
     ) -> Result<Self, ClaimError> {
         Self::aggregate(inputs, transform, resolution, Operator::SpatialAggregate, InputRole::Population)
+    }
+
+    /// Mix disjoint heating-value populations with their admitted energy weights.
+    /// Each pair is (heating value, energy weight) on identical complete support.
+    /// Rates are explicitly constant; interval totals cannot be split at any
+    /// population or heating-value boundary. Zero weights remain material inputs.
+    /// The result names its participating subjects per interval, rather than
+    /// assigning the population mean back to each subject's original heat value.
+    pub fn weighted_heat_mix(
+        pairs: &[(&Self, &Self)], transform: &QualifiedTransform, rule: &MixRule,
+        resolution: TemporalResolution,
+    ) -> Result<NumericMix, ClaimError> {
+        bounded(pairs.len().checked_mul(2).ok_or(ClaimError::Arithmetic)?)?;
+        let material: Vec<_> = pairs.iter().flat_map(|(heat, weight)| [*heat, *weight]).collect();
+        Self::preflight(&material)?;
+        if transform.contract().operator() != Operator::SpatialAggregate {
+            return Err(refuse(RefusalCode::Laundering, "NL-2", "weighted heat requires its qualified spatial-aggregate contract"));
+        }
+        bounded(material.iter().try_fold(0_usize, |sum, input|
+            sum.checked_add(input.values.len()).ok_or(ClaimError::Arithmetic))?)?;
+        let weights = pairs.first().ok_or_else(|| invalid_series("empty weighted population"))?.1.semantics;
+        if !matches!(weights, ScalarSemantics::IntervalTotal | ScalarSemantics::ConstantRatePerSecond)
+            || pairs.iter().any(|(heat, weight)| heat.semantics != ScalarSemantics::ConstantIntensive || weight.semantics != weights) {
+            return Err(invalid_series("mixing requires constant heat and one common energy-weight semantics"));
+        }
+        let populations: Vec<_> = pairs.iter().map(|(heat, _)| *heat).collect();
+        let proposition = Self::composed_proposition(&populations, Operator::SpatialAggregate)?;
+        for (_, weight) in pairs {
+            if weight.proposition.basis != proposition.basis {
+                return Err(refuse(RefusalCode::BasisSubstitution, "NL-21", "energy weights use a different admitted proposition basis"));
+            }
+            if !matches!(weight.proposition.meaning, Meaning::Other | Meaning::Energy)
+                && weight.proposition.meaning != proposition.meaning {
+                return Err(refuse(RefusalCode::Laundering, "NL-2", "energy weights have an incompatible admitted proposition"));
+            }
+        }
+        let heat_inputs = pairs.iter().map(|(heat, _)| heat.with_role(InputRole::Population))
+            .collect::<Result<Vec<_>, _>>()?;
+        let weight_inputs = pairs.iter().map(|(_, weight)| weight.with_role(InputRole::Input))
+            .collect::<Result<Vec<_>, _>>()?;
+        let derived = compose_weighted_heat(
+            &heat_inputs.iter().collect::<Vec<_>>(), &weight_inputs.iter().collect::<Vec<_>>(),
+            transform, rule, resolution,
+        )?;
+        let mut original_values = BTreeMap::new();
+        let mut frames = Vec::new();
+        let mut inputs = Vec::with_capacity(pairs.len());
+        for (heat, weight) in pairs {
+            if heat.input.parts().coverage.domain().is_empty() {
+                return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "an empty population cannot supply a heating-value weight"));
+            }
+            for (cell, value) in &heat.values { insert(&mut original_values, cell.clone(), *value)?; }
+            inputs.push(NumericMixInput {
+                support: heat.input.parts().coverage.domain().clone(),
+                heating_sources: heat.sources.keys().cloned().collect(),
+                energy_sources: weight.sources.keys().cloned().collect(),
+            });
+            overlaps(
+                heat.values.iter().map(|(cell, value)| (cell, *value)),
+                weight.values.iter().map(|(cell, value)| (cell, *value)),
+                |heat, value, weight, energy, interval| {
+                    bounded(frames.len().checked_add(1).ok_or(ClaimError::Arithmetic)?)?;
+                    frames.push(MixFrame {
+                        cell: SupportCell::new(heat.subject().clone(), interval),
+                        heat: value, energy, weight_interval: weight.interval(),
+                    });
+                    Ok(())
+                },
+            )?;
+        }
+        inputs.sort_by(|a, b| a.support.cells().cmp(b.support.cells()));
+        let values = mix_frames(&frames, weights, rule)?;
+        let producer = NumericTransform {
+            id: transform.contract().id().clone(), registry: transform.registry_digest(),
+            qualification: transform.witness(), shift: None, mix_rule: Some((rule.id.clone(), rule.witness)),
+        };
+        let population = Self::finish_material(derived, ScalarSemantics::ConstantIntensive,
+            original_values, &material, proposition, producer)?;
+        Ok(NumericMix { population, values, weights, rule: rule.clone(), inputs })
     }
     fn aggregate(
         inputs: &[&Self], transform: &QualifiedTransform, resolution: TemporalResolution,
@@ -438,6 +528,101 @@ impl std::fmt::Debug for NumericJoin {
     }
 }
 
+struct MixFrame {
+    cell: SupportCell,
+    heat: Rational,
+    energy: Rational,
+    weight_interval: TimeInterval,
+}
+
+// Refine constant operands only at observed source/population boundaries.
+// Bound the actual subject fragments, not just the number of mean values: a
+// staggered population can otherwise expand quadratically while looking small.
+fn mix_frames(
+    frames: &[MixFrame], semantics: ScalarSemantics, rule: &MixRule,
+) -> Result<BTreeMap<TimeInterval, NumericMixCell>, ClaimError> {
+    let mut events: BTreeMap<_, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+    for (index, frame) in frames.iter().enumerate() {
+        events.entry(frame.cell.interval().start()).or_default().0.push(index);
+        events.entry(frame.cell.interval().end()).or_default().1.push(index);
+    }
+    let mut previous = None;
+    let mut active = BTreeMap::new();
+    let mut values = BTreeMap::new();
+    let mut fragments = 0_usize;
+    for (at, (starts, ends)) in events {
+        if let Some(start) = previous
+            && !active.is_empty() {
+            fragments = fragments.checked_add(active.len()).ok_or(ClaimError::Arithmetic)?;
+            bounded(fragments)?;
+            let interval = TimeInterval::new(start, at)?;
+            let mut operands = Vec::with_capacity(active.len());
+            let mut support = Vec::with_capacity(active.len());
+            for index in active.values() {
+                let frame: &MixFrame = &frames[*index];
+                if semantics == ScalarSemantics::IntervalTotal && frame.weight_interval != interval {
+                    return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "an energy interval total cannot be split at a heat or population boundary"));
+                }
+                operands.push((frame.heat, frame.energy));
+                support.push(SupportCell::new(frame.cell.subject().clone(), interval));
+            }
+            values.insert(interval, NumericMixCell {
+                value: weighted_mix(&operands, rule)?, support: Support::new(support)?,
+            });
+        }
+        for index in ends { active.remove(frames[index].cell.subject()); }
+        for index in starts {
+            if active.insert(frames[index].cell.subject().clone(), index).is_some() {
+                return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "one subject has overlapping weighted heat values"));
+            }
+        }
+        previous = Some(at);
+    }
+    Ok(values)
+}
+
+/// An unrendered population mix. Its private carrier holds all material state
+/// and lineage; it cannot be extracted as a per-subject heating-value Claim.
+#[derive(Clone)]
+pub struct NumericMix {
+    population: NumericClaim,
+    values: BTreeMap<TimeInterval, NumericMixCell>,
+    weights: ScalarSemantics,
+    rule: MixRule,
+    inputs: Vec<NumericMixInput>,
+}
+impl std::fmt::Debug for NumericMix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NumericMix").finish_non_exhaustive()
+    }
+}
+
+/// The subjects contributing to one authorized population mean. Support is
+/// explicit even when a subject's energy weight is zero or the cohort changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NumericMixCell {
+    value: Rational,
+    support: Support,
+}
+impl NumericMixCell {
+    pub const fn value(&self) -> Rational { self.value }
+    pub fn support(&self) -> &Support { &self.support }
+}
+
+/// Role-specific source lineage for an admitted (heat, energy-weight) pair.
+/// Source metadata and ancestor transform receipts remain in NumericMetadata.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NumericMixInput {
+    support: Support,
+    heating_sources: BTreeSet<ClaimId>,
+    energy_sources: BTreeSet<ClaimId>,
+}
+impl NumericMixInput {
+    pub fn support(&self) -> &Support { &self.support }
+    pub fn heating_sources(&self) -> &BTreeSet<ClaimId> { &self.heating_sources }
+    pub fn energy_sources(&self) -> &BTreeSet<ClaimId> { &self.energy_sources }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TotalScope {
     #[default]
@@ -501,6 +686,24 @@ pub struct NumericJoinView {
 impl NumericJoinView {
     pub fn values(&self) -> &BTreeMap<SupportCell, (Rational, Rational)> { &self.values }
     pub const fn semantics(&self) -> ScalarSemantics { self.semantics }
+    pub fn metadata(&self) -> &NumericMetadata { &self.metadata }
+}
+
+/// A gated intensive population series; it is not additive over subjects or
+/// time. Its weight semantics and rule receipt are part of the exposed result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NumericMixView {
+    values: BTreeMap<TimeInterval, NumericMixCell>,
+    weight_semantics: ScalarSemantics,
+    rule: MixRule,
+    inputs: Vec<NumericMixInput>,
+    metadata: NumericMetadata,
+}
+impl NumericMixView {
+    pub fn values(&self) -> &BTreeMap<TimeInterval, NumericMixCell> { &self.values }
+    pub const fn weight_semantics(&self) -> ScalarSemantics { self.weight_semantics }
+    pub fn rule(&self) -> &MixRule { &self.rule }
+    pub fn inputs(&self) -> &[NumericMixInput] { &self.inputs }
     pub fn metadata(&self) -> &NumericMetadata { &self.metadata }
 }
 
@@ -614,6 +817,25 @@ pub fn render_numeric_join(
     render_value(&claim.left, NumericJoinView { values, semantics: claim.left.semantics, metadata }, ceiling)
 }
 
+/// Gate the entire heat/weight lineage before exposing a population mean,
+/// participating support, or the role-specific source identities.
+pub fn render_numeric_mix(
+    claim: Option<&NumericMix>, request: &UseRequest,
+) -> Result<Rendered<NumericMixView>, ClaimError> {
+    let Some(claim) = claim else { return Ok(Rendered::NotFound); };
+    match gate(&claim.population)? {
+        Rendered::NotFound => return Ok(Rendered::NotFound),
+        Rendered::State { blocking } => return Ok(Rendered::State { blocking }),
+        Rendered::Value { .. } => {},
+    }
+    let metadata = numeric_metadata(&claim.population, request)?;
+    let ceiling = metadata.admission.ceiling();
+    render_value(&claim.population, NumericMixView {
+        values: claim.values.clone(), weight_semantics: claim.weights, rule: claim.rule.clone(),
+        inputs: claim.inputs.clone(), metadata,
+    }, ceiling)
+}
+
 macro_rules! exact_numeric {
     ($($name:ty),+ $(,)?) => {$(
         impl ClassifiedOutput for $name { const OUTPUT_CLASS: OutputClass = OutputClass::Exact; }
@@ -621,4 +843,4 @@ macro_rules! exact_numeric {
 }
 exact_numeric!(NumericClaim, ScalarSemantics, NumericProposition, NumericTransform, NumericMetadata, NumericTotal, NumericSeriesView, TotalScope);
 exact_numeric!(NumericJoin, NumericJoinView);
-
+exact_numeric!(NumericMix, NumericMixCell, NumericMixInput, NumericMixView);
