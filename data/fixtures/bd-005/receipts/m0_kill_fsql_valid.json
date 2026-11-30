@@ -1,0 +1,32 @@
+{
+  "profile_id": "m0-kill-fsql",
+  "invocation_mode": "isolated",
+  "cargo_argv": [
+    "cargo",
+    "metadata",
+    "--format-version",
+    "1",
+    "--locked",
+    "--filter-platform",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "manifest_digest": "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67",
+  "profile_row_digest": "blake3:94b4fb6dccb49fe0826b19200b40e6aa69f284a0f164dfb682530e8c37465164",
+  "resolved_graph_digest": "blake3:6c5adea5915341d0fe81ffd09ff842b61b9b7d608d512f76ba70beda0c8bdc95",
+  "lock_digest": "blake3:ef1691be35439fa4e93ea3ca9150702d9b5949678227d4c150f6eed803c9d867",
+  "declared_features": {
+    "fpline-cli": [
+      "m0"
+    ],
+    "fpline-projection": [
+      "segments-only"
+    ],
+    "fpline-runtime": [
+      "m0"
+    ],
+    "fpline-service": [
+      "m0",
+      "projection-segments"
+    ]
+  }
+}

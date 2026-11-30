@@ -1,0 +1,312 @@
+{
+  "workspace_root": "${FIXTURE_ROOT}",
+  "workspace_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-service#0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-cli#0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-projection#0.0.1"
+  ],
+  "packages": [
+    {
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#0.0.1",
+      "name": "fpline-service",
+      "version": "0.0.1",
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_service"
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "name": "fplined"
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "fpline-runtime"
+        },
+        {
+          "name": "fpline-projection"
+        }
+      ]
+    },
+    {
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#0.0.1",
+      "name": "fpline-cli",
+      "version": "0.0.1",
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_cli"
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "name": "fpline"
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "fpline-runtime"
+        }
+      ]
+    },
+    {
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#0.0.1",
+      "name": "fpline-runtime",
+      "version": "0.0.1",
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_runtime"
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "asupersync"
+        }
+      ]
+    },
+    {
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#0.0.1",
+      "name": "fpline-projection",
+      "version": "0.0.1",
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_projection"
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "asupersync"
+        },
+        {
+          "name": "fsqlite"
+        }
+      ]
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+      "name": "asupersync",
+      "version": "0.7.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "asupersync"
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "ring"
+        }
+      ]
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+      "name": "ring",
+      "version": "0.17.8",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "links": "ring_core_0_17_8",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "ring"
+        },
+        {
+          "kind": [
+            "custom-build"
+          ],
+          "name": "build-script-build"
+        }
+      ],
+      "dependencies": []
+    },
+    {
+      "id": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f7a7525f4676f46830df2226406b5f74c#fsqlite@0.5.1",
+      "name": "fsqlite",
+      "version": "0.5.1",
+      "source": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f7a7525f4676f46830df2226406b5f74c#2fd94f0f7a7525f4676f46830df2226406b5f74c",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fsqlite"
+        }
+      ],
+      "dependencies": [
+        {
+          "name": "asupersync"
+        }
+      ]
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2",
+      "name": "asupersync",
+      "version": "0.6.2",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "asupersync"
+        }
+      ],
+      "dependencies": []
+    }
+  ],
+  "resolve": {
+    "root": null,
+    "nodes": [
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#0.0.1",
+        "features": [
+          "m0",
+          "projection-fsqlite"
+        ],
+        "deps": [
+          {
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#0.0.1",
+            "name": "fpline_runtime",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          },
+          {
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#0.0.1",
+            "name": "fpline_projection",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#0.0.1",
+        "features": [
+          "m0"
+        ],
+        "deps": [
+          {
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#0.0.1",
+            "name": "fpline_runtime",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#0.0.1",
+        "features": [
+          "m0"
+        ],
+        "deps": [
+          {
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+            "name": "asupersync",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#0.0.1",
+        "features": [
+          "fsqlite"
+        ],
+        "deps": [
+          {
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+            "name": "asupersync",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          },
+          {
+            "pkg": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f7a7525f4676f46830df2226406b5f74c#fsqlite@0.5.1",
+            "name": "fsqlite",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+        "features": [],
+        "deps": [
+          {
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+            "name": "ring",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+        "features": [],
+        "deps": []
+      },
+      {
+        "id": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f7a7525f4676f46830df2226406b5f74c#fsqlite@0.5.1",
+        "features": [],
+        "deps": [
+          {
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2",
+            "name": "asupersync",
+            "dep_kinds": [
+              {
+                "kind": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2",
+        "features": [],
+        "deps": []
+      }
+    ]
+  }
+}

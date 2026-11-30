@@ -358,7 +358,7 @@ for step_name, triple in [
 ]:
     target_fixture = REPO_ROOT / "data/fixtures/bd-001/targets" / f"{triple}.toml"
     rc, stdout, stderr, exec_rec, ms = run_xtask(
-        ["check-scaffold", "--root", str(REPO_ROOT), "--target", triple, "--json"]
+        ["check-scaffold", "--root", str(REPO_ROOT), "--target", triple, "--allow-populated-lock", "--json"]
     )
     obs = "accepted" if rc == 0 else "refused"
     record_step_outcome(
@@ -377,10 +377,64 @@ for step_name, triple in [
     )
 
 # ----------------------------------------------------------------------------
-# Step 2: diff franken-stack.lock and rust-toolchain.toml against golden files
+# Step 2: verify empty-lock scaffold fixture (positive + negative) and golden toolchain diff
 # ----------------------------------------------------------------------------
+empty_lock_fixture = REPO_ROOT / "data/fixtures/bd-001/stack-lock-empty.toml"
+empty_lock_ws = WORK_DIR / "empty-lock-scaffold"
+empty_lock_ws.mkdir(parents=True, exist_ok=True)
+(empty_lock_ws / "Cargo.toml").write_text(
+    '[workspace]\nresolver = "3"\nmembers = []\n\n[workspace.package]\npublish = false\n',
+    encoding="utf-8",
+)
+(empty_lock_ws / "rust-toolchain.toml").write_bytes((REPO_ROOT / "rust-toolchain.toml").read_bytes())
+(empty_lock_ws / "franken-stack.lock").write_bytes(empty_lock_fixture.read_bytes())
+
+rc, stdout, stderr, exec_rec, ms = run_xtask(
+    ["check-scaffold", "--root", str(empty_lock_ws), "--skip-fixtures", "--json"]
+)
+obs = "accepted" if rc == 0 else "refused"
+record_step_outcome(
+    step="golden.lock_empty_scaffold",
+    inputs={
+        "empty_lock_fixture": blake3_file(empty_lock_fixture),
+        "toolchain": blake3_file(REPO_ROOT / "rust-toolchain.toml"),
+    },
+    expected_outcome="accepted",
+    observed_outcome=obs,
+    exec_rec=exec_rec,
+    elapsed_ms=ms,
+    extra_check_ok=("FPLINE-REF-" not in (stdout + stderr)),
+    fail_reason=stderr.strip(),
+)
+
+nonempty_lock_ws = WORK_DIR / "nonempty-lock-scaffold"
+nonempty_lock_ws.mkdir(parents=True, exist_ok=True)
+(nonempty_lock_ws / "Cargo.toml").write_bytes((empty_lock_ws / "Cargo.toml").read_bytes())
+(nonempty_lock_ws / "rust-toolchain.toml").write_bytes((REPO_ROOT / "rust-toolchain.toml").read_bytes())
+nonempty_lock_file = nonempty_lock_ws / "franken-stack.lock"
+nonempty_lock_file.write_text(
+    empty_lock_fixture.read_text(encoding="utf-8") + '\n[[foundation]]\nid = "FD-SEEDED-00"\n',
+    encoding="utf-8",
+)
+rc, stdout, stderr, exec_rec, ms = run_xtask(
+    ["check-scaffold", "--root", str(nonempty_lock_ws), "--skip-fixtures", "--json"]
+)
+obs = "accepted" if rc == 0 else "refused"
+combined = stdout + "\n" + stderr
+record_step_outcome(
+    step="negative.lock_empty_rejects_row",
+    inputs={"seeded_nonempty_lock": blake3_file(nonempty_lock_file)},
+    expected_outcome="refused",
+    observed_outcome=obs,
+    exec_rec=exec_rec,
+    elapsed_ms=ms,
+    extra_check_ok=("scaffold_lock_not_empty" in combined and "FPLINE-REF-" not in combined),
+    fail_reason=f"expected scaffold_lock_not_empty rejection without FPLINE-REF-; stderr={stderr.strip()}",
+    fault_class="mutation.nonempty_scaffold_lock",
+    fault_control="xtask:check-scaffold",
+)
+
 for step_name, live_rel, golden_rel in [
-    ("golden.lock_diff", "franken-stack.lock", "data/fixtures/bd-001/stack-lock-empty.toml"),
     ("golden.toolchain_diff", "rust-toolchain.toml", "data/fixtures/bd-001/toolchain.toml"),
 ]:
     t0 = time.monotonic_ns()

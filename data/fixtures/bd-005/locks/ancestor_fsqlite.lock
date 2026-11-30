@@ -1,0 +1,19 @@
+# BD-005 pinned Cargo.lock excerpt for M0 (FD-AS-00 + FD-FSQL-00 + ring TLS boundary).
+version = 4
+
+[[package]]
+name = "asupersync"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2"
+
+[[package]]
+name = "fsqlite"
+version = "0.5.1"
+source = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=6d8fa72cd16e64c9d363f1b0e8e2bd240f2bfa04#6d8fa72cd16e64c9d363f1b0e8e2bd240f2bfa04"
+
+[[package]]
+name = "ring"
+version = "0.17.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c17fa4cb658e3583423e915b9f3acc01cceaee1860e33d59ebae66adc3a2dc0d"

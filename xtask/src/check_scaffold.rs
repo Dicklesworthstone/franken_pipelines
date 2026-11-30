@@ -1966,11 +1966,48 @@ path = "src/main.rs"
             .parent()
             .expect("xtask sits under workspace root");
         let fixture_dir = repo_root.join("data/fixtures/bd-001");
-        let report = check_workspace_scaffold(repo_root, Some(&fixture_dir), None, true)
+        let report = check_workspace_scaffold(repo_root, Some(&fixture_dir), None, false)
             .expect("live BD-001 workspace and fixtures must pass check-scaffold");
         assert_eq!(report.toolchain_channel, "nightly-2026-08-31");
         assert_eq!(report.lock_schema, 1);
-        assert_eq!(report.lock_foundation_rows, 0);
+        assert_eq!(report.lock_foundation_rows, 3);
+        let lock_src = fs::read_to_string(repo_root.join("franken-stack.lock"))
+            .expect("live franken-stack.lock must be readable");
+        let stack_lock = crate::check_stack_lock::parse_stack_lock_toml(&lock_src)
+            .expect("live franken-stack.lock must parse under FMT-LOCK-1");
+        assert_eq!(stack_lock.schema, 1);
+        let row_ids: Vec<&str> = stack_lock.rows.keys().map(String::as_str).collect();
+        assert_eq!(
+            row_ids,
+            vec!["FD-AS-00", "FD-FSQL-00", "FD-RUST-00"],
+            "live franken-stack.lock must contain exactly FD-RUST-00, FD-AS-00, and FD-FSQL-00"
+        );
+        let tc_src = fs::read_to_string(repo_root.join("rust-toolchain.toml"))
+            .expect("live rust-toolchain.toml must be readable");
+        let profiles_src = fs::read_to_string(repo_root.join("registries/build_profiles.toml"))
+            .expect("live registries/build_profiles.toml must be readable");
+        let stack_rep = crate::check_stack_lock::evaluate_stack_lock(
+            &crate::check_stack_lock::StackCheckInput {
+                stack_lock_src: &lock_src,
+                toolchain_src: &tc_src,
+                profiles_src: &profiles_src,
+                profile_id: None,
+                metadata_src: None,
+                lock_bytes: None,
+                inventory_src: None,
+                receipt_src: None,
+                fixture_root: None,
+                as_of_date: Some("2026-11-30"),
+                require_fresh: true,
+                require_resolved_invocation: false,
+            },
+        );
+        assert_eq!(
+            stack_rep.exit_code(),
+            0,
+            "every live franken-stack.lock row must pass check-stack-lock: {:?}",
+            stack_rep.diagnostics
+        );
         assert_eq!(
             report.targets_checked,
             vec![

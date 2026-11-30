@@ -1,0 +1,44 @@
+# Authoritative BuildProfile manifest (BD-004, §40.2, BDF-008, §52.4 INT-AS-001).
+#
+# Every dependency, layer, stack-lock and INT-AS-001 check evaluates a named profile in its own
+# isolated cargo invocation — never over the workspace union (A-04, A-08).
+# Schema validated independently by BD-005 (`xtask check-stack-lock`); consumed by BD-003, BD-004,
+# BD-022, BD-097, BD-100 and BD-238.
+#
+# Allowed fallback identifiers: "KILL-FSQL", "cli-only-tui", "KILL-MCP".
+schema = 1
+
+[[profile]]
+id = "m0"
+binaries = ["fplined", "fpline"]
+milestone = "M0"
+fallbacks = []
+edge_classes_allowed = ["normal", "build"]
+
+[profile.features]
+fpline-service = ["m0", "projection-fsqlite"]
+fpline-projection = ["fsqlite"]
+fpline-runtime = ["m0"]
+fpline-cli = ["m0"]
+
+[profile.process]
+fplined = { os_user = "fplined", role = "daemon", package = "fpline-service", uses_runtime = true }
+fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", uses_runtime = true }
+
+[[profile]]
+id = "m0-kill-fsql"
+binaries = ["fplined", "fpline"]
+target_triple = "x86_64-unknown-linux-gnu"
+milestone = "M0"
+fallbacks = ["KILL-FSQL"]
+edge_classes_allowed = ["normal", "build"]
+
+[profile.features]
+fpline-service = ["m0", "projection-segments"]
+fpline-projection = ["segments-only"]
+fpline-runtime = ["m0"]
+fpline-cli = ["m0"]
+
+[profile.process]
+fplined = { os_user = "fplined", role = "daemon", package = "fpline-service", uses_runtime = true }
+fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", uses_runtime = true }

@@ -1,0 +1,5 @@
+[package]
+name = "fpline-runtime"
+version = "0.0.1"
+edition = "2024"
+publish = false

@@ -1,0 +1,310 @@
+{
+  "schema": 1,
+  "bead": "BD-005",
+  "stack_lock_digest": "blake3:7a8aa8d65d6b657c7b412c07ae9a6c112594111f56cb73390ebc49b66f7a9999",
+  "manifest_digest": "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67",
+  "expected_inventories": {
+    "m0": {
+      "stage_key": "M0/profile:m0",
+      "inventory_digest": "blake3:83eb404235a2a8c97ba9eeadfb2d92994f26907b139ae5366da3a10a8e2b6013",
+      "resolved_graph_digest": "blake3:aa3d3f95f096968a681b83c60e68f2e33c0de1b8d269358e1253203c3fd34fd8",
+      "lock_digest": "blake3:cbc13fb6067e950b9c76cfe8740d2ebe2f914cec1db45275a2601382ae9a41e7"
+    },
+    "m0-kill-fsql": {
+      "stage_key": "M0/profile:m0-kill-fsql",
+      "inventory_digest": "blake3:ab7a19165ad3c2f0c80c59c3ca88db8d6afae99cf85a35241c36641aed979fe4",
+      "resolved_graph_digest": "blake3:6c5adea5915341d0fe81ffd09ff842b61b9b7d608d512f76ba70beda0c8bdc95",
+      "lock_digest": "blake3:ef1691be35439fa4e93ea3ca9150702d9b5949678227d4c150f6eed803c9d867"
+    }
+  },
+  "pinned_files": {
+    "inventories/m0_golden.json": "blake3:eabf0f8c5159cc8b7c24cbc4499ff906a3d95abef84a4f08ccab789015d4b3cb",
+    "inventories/m0_kill_fsql_golden.json": "blake3:e601ab09a43e630fd1a351abaa2518c6422fc7909509d302f28c5d1555675203",
+    "locks/ancestor_fsqlite.lock": "blake3:ce1b18704bcd288164bf8a40c57646ba39c8d6f408d1553dd11106dc6231b3e7",
+    "locks/bitflip_asupersync.lock": "blake3:27546570bb005725c0de604085c4bf60a0b1b2802bf904d8a9aaef40794b7bbc",
+    "locks/m0-kill-fsql.lock": "blake3:ef1691be35439fa4e93ea3ca9150702d9b5949678227d4c150f6eed803c9d867",
+    "locks/m0.lock": "blake3:cbc13fb6067e950b9c76cfe8740d2ebe2f914cec1db45275a2601382ae9a41e7",
+    "locks/m0_edited_stale.lock": "blake3:10a9cb50a957358c3479c8436d23378359e998605946b074608cd6f54a67c0b7",
+    "locks/m0_with_ftui.lock": "blake3:3c49e8ea34e22722f8d7f9e0382514b53acde43f388b38e3ff2be4cf2be76ab5",
+    "locks/stack_with_ftui.lock": "blake3:e8ccc4595fe4b4257950ce706fb6f51042c92c2b654f6b1f86bd81f9a418afd2",
+    "metadata/ancestor_fsqlite.json": "blake3:6b1fe727ab5fffad4ba982658a8bf5a67d7e70d80a8753831d7bbe1e410ecb27",
+    "metadata/confined_to_breach.json": "blake3:c502df0cf527eebdfb75fa7004c7fa2ba9c5e011670501a992d89579def8d6e1",
+    "metadata/ftui_asupersync_executor.json": "blake3:f09f6eed8ea8c70151c50f4f057525948259e0638dd88677573ae05e59b35fcf",
+    "metadata/m0_clean.json": "blake3:2f111c712c05adcaf29f2d3b6cddb2f0689a7bccd8d1ccab37020357c6da9c91",
+    "metadata/m0_kill_fsql_clean.json": "blake3:7b40b154c3c84b8452c0ed15dfa925907925912999631c1900711993028e4ff6",
+    "metadata/m0_reordered.json": "blake3:5206fe0b767a1941a239be778436f6c9f101598a4cc6dc8ba61dcc8e49153a0f",
+    "metadata/m0_with_dev_edge.json": "blake3:de99e9894834d9c632e2fbb3476ba45eae864eb007218c6bd6db2893239af86c",
+    "metadata/no_admission_route.json": "blake3:c2e43cd5409d06793142031dbdfe885f829ca51824cf35d2864d3b71cf2badf3",
+    "metadata/second_asupersync_id.json": "blake3:85c1736efc8f91eb9c2742091ed671a5e9e7a19185cac38eab758adc30186420",
+    "metadata/wrong_source_git_asupersync.json": "blake3:cd81dc72ff5d85aad9651049f917cf26ad83a24f19d012f33154c7c5152e9b19",
+    "profiles/missing_triple.toml": "blake3:b8e8785de7aa56e640b22c4b458e9e590f2bcaf854a4730e972d96926f4b5c7e",
+    "profiles/unknown_fallback.toml": "blake3:4e110f67a1f695ca5185693053890c72c1164cbf032be25dac60ed14d7823a44",
+    "profiles/unknown_field.toml": "blake3:c7e1753e3776fb5ec17cda0a400ff3c6a423a4dbf614b20c442b737bcd1ba03f",
+    "receipts/m0_kill_fsql_valid.json": "blake3:d8ead36c8af174bb3726b5108756bb43cb12b89eef770acef612a0c5b32fa471",
+    "receipts/m0_missing_invocation.json": "blake3:009730fd23d740f4f829c37668990f172a036f1cb2aec391d73cf685e4b81efc",
+    "receipts/m0_valid.json": "blake3:e27058278bd6c5ba295e64cfd7df7ab557c9d84d0667d89d231d4278dc3d90e8",
+    "receipts/m0_wrong_lock.json": "blake3:4b849d165b4cd91b318164d3e0a89e4e2f6bc86d9e3aab73595353e90a60a45f",
+    "receipts/m0_wrong_manifest.json": "blake3:f2e8fac3290c9fe64cf3278c3971919239bcc65e5d5174256cf4bdf64335b4a9",
+    "sources/clean_workspace/crates/fpline-runtime/Cargo.toml": "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279",
+    "sources/clean_workspace/crates/fpline-runtime/src/lib.rs": "blake3:0e626c2722260d76982c052439c3341fdbf2dd7e55c05da2c852a00d81ba2e87",
+    "sources/clean_workspace/crates/fpline-simbridge/Cargo.toml": "blake3:632a03973d9ef71f4ecb428658ab328138310016de63baf4cc8b18bfcecb1c5b",
+    "sources/clean_workspace/crates/fpline-simbridge/src/lib.rs": "blake3:11cfc729c09e35000fe8ad89d64a8e88c10c2d7a04a8a41d68d241716a463c97",
+    "sources/clean_workspace/crates/fpline-tariff/Cargo.toml": "blake3:868793eda858441410e72b9aeec04704bae9367978b9b916d52029e3c07016d9",
+    "sources/clean_workspace/crates/fpline-tariff/src/lib.rs": "blake3:dd0a2ab3fef790dbeeef554d883512d9bd0aa598e62102fa72ef948ddcc7f9c0",
+    "sources/cx_alias_rename/crates/fpline-tariff/Cargo.toml": "blake3:868793eda858441410e72b9aeec04704bae9367978b9b916d52029e3c07016d9",
+    "sources/cx_alias_rename/crates/fpline-tariff/src/lib.rs": "blake3:cebcd13d471ad0b5c4cd69e439eccbdf5e2e8979c586b75738fe0aade2da3f98",
+    "sources/cx_outside_confined/crates/fpline-tariff/Cargo.toml": "blake3:868793eda858441410e72b9aeec04704bae9367978b9b916d52029e3c07016d9",
+    "sources/cx_outside_confined/crates/fpline-tariff/src/lib.rs": "blake3:9d52a6d1b48af5f200e2e247ae2ae7b42b49c46613ed832557ee554c85256499",
+    "sources/franken_kernel_cx/crates/fpline-runtime/Cargo.toml": "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279",
+    "sources/franken_kernel_cx/crates/fpline-runtime/src/lib.rs": "blake3:ded3134f9feb05b4b7ecdcaf348f0622f43e6c2d3f94b5b1eab99e65f2696651",
+    "sources/fs_exec_outside_simbridge/crates/fpline-runtime/Cargo.toml": "blake3:6ef51ef3d0577a32ee99f07d165ed7f5fdcaf57ad8ddbbc4d801753284b78279",
+    "sources/fs_exec_outside_simbridge/crates/fpline-runtime/src/lib.rs": "blake3:9d01dd066ea2c9206031b1b283aeadf3affe723404765e8167e2cc498cbcc36b",
+    "toolchain/drifted_2026_09_15.toml": "blake3:6be0fefa243b0157cf7a894bd4070b05c4651327b33393793005fae73a7ed1c5"
+  },
+  "cases": [
+    {
+      "id": "m0_clean_golden_inventory_and_receipt",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/m0.lock",
+      "inventory": "inventories/m0_golden.json",
+      "receipt": "receipts/m0_valid.json",
+      "as_of": "2026-11-30",
+      "require_fresh": true,
+      "require_resolved_invocation": true,
+      "expected_exit": 0,
+      "expected_inventory_digest": "blake3:83eb404235a2a8c97ba9eeadfb2d92994f26907b139ae5366da3a10a8e2b6013"
+    },
+    {
+      "id": "m0_reordered_metamorphic_same_digest",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_reordered.json",
+      "lock": "locks/m0.lock",
+      "inventory": "inventories/m0_golden.json",
+      "as_of": "2026-11-30",
+      "expected_exit": 0,
+      "expected_inventory_digest": "blake3:83eb404235a2a8c97ba9eeadfb2d92994f26907b139ae5366da3a10a8e2b6013"
+    },
+    {
+      "id": "m0_dev_edge_metamorphic_same_verdict",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_with_dev_edge.json",
+      "lock": "locks/m0.lock",
+      "inventory": "inventories/m0_golden.json",
+      "as_of": "2026-11-30",
+      "expected_exit": 0,
+      "expected_inventory_digest": "blake3:83eb404235a2a8c97ba9eeadfb2d92994f26907b139ae5366da3a10a8e2b6013"
+    },
+    {
+      "id": "m0_kill_fsql_lawful_absence",
+      "profile_id": "m0-kill-fsql",
+      "metadata": "metadata/m0_kill_fsql_clean.json",
+      "lock": "locks/m0-kill-fsql.lock",
+      "inventory": "inventories/m0_kill_fsql_golden.json",
+      "receipt": "receipts/m0_kill_fsql_valid.json",
+      "as_of": "2026-11-30",
+      "require_fresh": true,
+      "expected_exit": 0,
+      "expected_inventory_digest": "blake3:ab7a19165ad3c2f0c80c59c3ca88db8d6afae99cf85a35241c36641aed979fe4"
+    },
+    {
+      "id": "pin_checksum_bitflip_500",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/bitflip_asupersync.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "pin_checksum_mismatch"
+    },
+    {
+      "id": "pin_wrong_source_500",
+      "profile_id": "m0",
+      "metadata": "metadata/wrong_source_git_asupersync.json",
+      "lock": "locks/m0.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "pin_wrong_source"
+    },
+    {
+      "id": "pin_rev_mismatch_ancestor_500",
+      "profile_id": "m0",
+      "metadata": "metadata/ancestor_fsqlite.json",
+      "lock": "locks/ancestor_fsqlite.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "pin_rev_mismatch"
+    },
+    {
+      "id": "inventory_stale_500",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/m0_edited_stale.lock",
+      "inventory": "inventories/m0_golden.json",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "inventory_stale"
+    },
+    {
+      "id": "confined_to_breach_500",
+      "profile_id": "m0",
+      "metadata": "metadata/confined_to_breach.json",
+      "lock": "locks/m0.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "confined_to_breach"
+    },
+    {
+      "id": "no_admission_route_500",
+      "profile_id": "m0",
+      "metadata": "metadata/no_admission_route.json",
+      "lock": "locks/m0.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "no_admission_route"
+    },
+    {
+      "id": "second_identity_501",
+      "profile_id": "m0",
+      "metadata": "metadata/second_asupersync_id.json",
+      "lock": "locks/m0.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-501",
+      "expect_second_identities_retained": true
+    },
+    {
+      "id": "toolchain_drift_509",
+      "toolchain": "toolchain/drifted_2026_09_15.toml",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-509",
+      "expected_diagnostic": "toolchain_drift"
+    },
+    {
+      "id": "stale_foundation_warn_507",
+      "as_of": "2026-12-15",
+      "require_fresh": false,
+      "expected_exit": 0,
+      "expected_warning_refusal": "FPLINE-REF-507"
+    },
+    {
+      "id": "stale_foundation_strict_507",
+      "as_of": "2026-12-15",
+      "require_fresh": true,
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-507"
+    },
+    {
+      "id": "accidental_ftui_executor_activation",
+      "stack_lock": "locks/stack_with_ftui.lock",
+      "profile_id": "m0",
+      "metadata": "metadata/ftui_asupersync_executor.json",
+      "lock": "locks/m0_with_ftui.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "unadmitted_feature_activation"
+    },
+    {
+      "id": "profile_schema_unknown_fallback",
+      "profiles": "profiles/unknown_fallback.toml",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "profile_schema_invalid"
+    },
+    {
+      "id": "profile_schema_unknown_field",
+      "profiles": "profiles/unknown_field.toml",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "profile_schema_invalid"
+    },
+    {
+      "id": "profile_schema_missing_triple",
+      "profiles": "profiles/missing_triple.toml",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "profile_schema_invalid"
+    },
+    {
+      "id": "profile_empty_scaffold_rejected",
+      "profiles": "data/fixtures/bd-001/build_profiles.toml",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "missing_profile"
+    },
+    {
+      "id": "receipt_wrong_manifest_rejected",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/m0.lock",
+      "receipt": "receipts/m0_wrong_manifest.json",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "receipt_manifest_mismatch"
+    },
+    {
+      "id": "receipt_wrong_lock_rejected",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/m0.lock",
+      "receipt": "receipts/m0_wrong_lock.json",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "receipt_lock_mismatch"
+    },
+    {
+      "id": "receipt_missing_invocation_rejected",
+      "profile_id": "m0",
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/m0.lock",
+      "receipt": "receipts/m0_missing_invocation.json",
+      "as_of": "2026-11-30",
+      "expected_exit": 1,
+      "expected_diagnostic": "profile_lacks_resolved_invocation"
+    },
+    {
+      "id": "cx_clean_workspace_pass",
+      "kind": "check_cx",
+      "source_root": "sources/clean_workspace/crates",
+      "expected_exit": 0
+    },
+    {
+      "id": "cx_outside_confined_502",
+      "kind": "check_cx",
+      "source_root": "sources/cx_outside_confined/crates",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-502",
+      "expected_crate": "fpline-tariff"
+    },
+    {
+      "id": "cx_alias_rename_invariance_502",
+      "kind": "check_cx",
+      "source_root": "sources/cx_alias_rename/crates",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-502",
+      "expected_crate": "fpline-tariff"
+    },
+    {
+      "id": "cx_fs_exec_outside_simbridge_502",
+      "kind": "check_cx",
+      "source_root": "sources/fs_exec_outside_simbridge/crates",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-502",
+      "expected_crate": "fpline-runtime"
+    },
+    {
+      "id": "cx_franken_kernel_forbidden_502",
+      "kind": "check_cx",
+      "source_root": "sources/franken_kernel_cx/crates",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-502",
+      "expected_crate": "fpline-runtime"
+    }
+  ]
+}
