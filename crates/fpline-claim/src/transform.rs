@@ -4,7 +4,7 @@ use crate::{
 };
 use fpline_units::{BasisId, Digest, WorldId, hash};
 use fpline_time::{AvailabilityTime, TimeInterval};
-use fpline_units::{KindId, Rational};
+use fpline_units::{HvBasis, KindId, Rational, WaterBasis};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -287,12 +287,47 @@ enum DimensionKind {
     Rate { total: KindId, basis: BasisId },
     HeatingValue { gas_basis: BasisId, energy_basis: BasisId },
 }
+/// A declared dimension. Legacy constructors leave gas water and heating-value
+/// bases unspecified; numerical gas/heat conversion must require the explicit
+/// constructors below instead of treating absence as a dry or gross basis.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Dimension { kind: DimensionKind }
+pub struct Dimension {
+    kind: DimensionKind,
+    gas_water: Option<WaterBasis>,
+    heating_basis: Option<HvBasis>,
+}
 impl Dimension {
-    pub const fn quantity(kind: KindId, basis: BasisId) -> Self { Self { kind: DimensionKind::Quantity { kind, basis } } }
-    pub const fn rate(total: KindId, basis: BasisId) -> Self { Self { kind: DimensionKind::Rate { total, basis } } }
-    pub const fn heating_value(gas_basis: BasisId, energy_basis: BasisId) -> Self { Self { kind: DimensionKind::HeatingValue { gas_basis, energy_basis } } }
+    pub const fn quantity(kind: KindId, basis: BasisId) -> Self {
+        Self { kind: DimensionKind::Quantity { kind, basis }, gas_water: None, heating_basis: None }
+    }
+    pub const fn rate(total: KindId, basis: BasisId) -> Self {
+        Self { kind: DimensionKind::Rate { total, basis }, gas_water: None, heating_basis: None }
+    }
+    pub const fn heating_value(gas_basis: BasisId, energy_basis: BasisId) -> Self {
+        Self { kind: DimensionKind::HeatingValue { gas_basis, energy_basis }, gas_water: None, heating_basis: None }
+    }
+    pub const fn gas_volume(basis: BasisId, water: WaterBasis) -> Self {
+        Self { kind: DimensionKind::Quantity { kind: KindId::GasVolume, basis }, gas_water: Some(water), heating_basis: None }
+    }
+    pub const fn gas_volume_rate(basis: BasisId, water: WaterBasis) -> Self {
+        Self { kind: DimensionKind::Rate { total: KindId::GasVolume, basis }, gas_water: Some(water), heating_basis: None }
+    }
+    pub const fn heating_value_with_basis(
+        gas_basis: BasisId, energy_basis: BasisId, water: WaterBasis, heat: HvBasis,
+    ) -> Self {
+        Self { kind: DimensionKind::HeatingValue { gas_basis, energy_basis }, gas_water: Some(water), heating_basis: Some(heat) }
+    }
+    pub fn quantity_kind_and_basis(&self) -> Option<(KindId, &BasisId)> {
+        match &self.kind { DimensionKind::Quantity { kind, basis } => Some((*kind, basis)), _ => None }
+    }
+    pub fn rate_kind_and_basis(&self) -> Option<(KindId, &BasisId)> {
+        match &self.kind { DimensionKind::Rate { total, basis } => Some((*total, basis)), _ => None }
+    }
+    pub fn heating_bases(&self) -> Option<(&BasisId, &BasisId)> {
+        match &self.kind { DimensionKind::HeatingValue { gas_basis, energy_basis } => Some((gas_basis, energy_basis)), _ => None }
+    }
+    pub const fn gas_water_basis(&self) -> Option<WaterBasis> { self.gas_water }
+    pub const fn heating_value_basis(&self) -> Option<HvBasis> { self.heating_basis }
     pub fn additive(&self) -> bool {
         matches!(self.kind, DimensionKind::Quantity { kind: KindId::GasVolume | KindId::Energy | KindId::LiquidVolume | KindId::VolumeDistance | KindId::FractionDelta | KindId::TempDelta, .. })
     }
@@ -318,6 +353,12 @@ impl ClaimInput {
     pub fn new(parts: ClaimInputParts) -> Result<Self, ClaimError> {
         if !parts.state.matches_evidence(&parts.evidence) || !parts.state.matches_validity(parts.validity) {
             return Err(refuse(RefusalCode::Laundering, "NL-5", "state was not computed from this evidence and validity snapshot"));
+        }
+        // Coverage is not an input to ClaimState::evaluate or guard_use. Enforce
+        // its evidence cap here before the source can enter either numeric or
+        // metadata composition, without silently rebinding its admitted state.
+        if !parts.coverage.imputed().is_empty() && parts.evidence.ceiling() > Ceiling::Uncalibrated {
+            return Err(refuse(RefusalCode::Laundering, "NL-2", "imputed coverage requires admitted evidence at or below the uncalibrated ceiling"));
         }
         if let Some(record) = parts.calibration.original()
             && (record.scope() != parts.evidence.scope() || record.support() != parts.coverage.domain()) {
@@ -382,27 +423,34 @@ impl DerivedState {
 
 fn common_dimension(inputs: &[&ClaimInput]) -> Result<Dimension, ClaimError> {
     let dimension = inputs[0].parts.dimension.clone();
-    if inputs.iter().any(|input| input.parts.dimension != dimension) {
+    if inputs.iter().any(|input| input.parts.dimension.kind != dimension.kind) {
         return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "input dimensions or registered bases differ"));
+    }
+    if inputs.iter().any(|input| input.parts.dimension.gas_water != dimension.gas_water
+        || input.parts.dimension.heating_basis != dimension.heating_basis) {
+        return Err(refuse(RefusalCode::HeatingValueOrEosMismatch, "NL-19", "input water or heating-value bases differ or are incompletely specified"));
     }
     Ok(dimension)
 }
 fn pointwise_dimension(inputs: &[&ClaimInput]) -> Result<Dimension, ClaimError> {
-    let left = inputs.iter().find(|i| i.parts.role == InputRole::Flow).ok_or_else(|| ClaimError::invalid("roles", "flow input missing"))?;
-    let right = inputs.iter().find(|i| i.parts.role == InputRole::HeatingValue).ok_or_else(|| ClaimError::invalid("roles", "heating value input missing"))?;
-    match (&left.parts.dimension.kind, &right.parts.dimension.kind) {
-        (DimensionKind::Quantity { kind: KindId::GasVolume, basis }, DimensionKind::HeatingValue { gas_basis, energy_basis })
-        | (DimensionKind::HeatingValue { gas_basis, energy_basis }, DimensionKind::Quantity { kind: KindId::GasVolume, basis }) => {
-            if basis != gas_basis { return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "pointwise gas and heating-value bases differ")); }
-            Ok(Dimension::quantity(KindId::Energy, energy_basis.clone()))
-        }
-        (DimensionKind::Rate { total: KindId::GasVolume, basis }, DimensionKind::HeatingValue { gas_basis, energy_basis })
-        | (DimensionKind::HeatingValue { gas_basis, energy_basis }, DimensionKind::Rate { total: KindId::GasVolume, basis }) => {
-            if basis != gas_basis { return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "pointwise gas and heating-value bases differ")); }
-            Ok(Dimension::rate(KindId::Energy, energy_basis.clone()))
-        }
-        _ => Err(refuse(RefusalCode::BasisMismatch, "NL-19", "this pointwise product requires gas volume/rate and a heating-value input")),
+    let flow = inputs.iter().find(|i| i.parts.role == InputRole::Flow).ok_or_else(|| ClaimError::invalid("roles", "flow input missing"))?;
+    let heat = inputs.iter().find(|i| i.parts.role == InputRole::HeatingValue).ok_or_else(|| ClaimError::invalid("roles", "heating value input missing"))?;
+    let DimensionKind::HeatingValue { gas_basis, energy_basis } = &heat.parts.dimension.kind else {
+        return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "the heating-value role requires a heating-value dimension"));
+    };
+    let (basis, is_rate) = match &flow.parts.dimension.kind {
+        DimensionKind::Quantity { kind: KindId::GasVolume, basis } => (basis, false),
+        DimensionKind::Rate { total: KindId::GasVolume, basis } => (basis, true),
+        _ => return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "the flow role requires gas volume or a gas-volume rate")),
+    };
+    if basis != gas_basis {
+        return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "pointwise gas and heating-value bases differ"));
     }
+    if flow.parts.dimension.gas_water != heat.parts.dimension.gas_water {
+        return Err(refuse(RefusalCode::HeatingValueOrEosMismatch, "NL-19", "pointwise gas and heating-value water bases differ or are incompletely specified"));
+    }
+    Ok(if is_rate { Dimension::rate(KindId::Energy, energy_basis.clone()) }
+        else { Dimension::quantity(KindId::Energy, energy_basis.clone()) })
 }
 
 /// Compose metadata; numerical calculations stay in the existing typed units
@@ -410,6 +458,9 @@ fn pointwise_dimension(inputs: &[&ClaimInput]) -> Result<Dimension, ClaimError> 
 pub fn compose(
     inputs: &[&ClaimInput], transform: &QualifiedTransform, request: MappingRequest, output_resolution: TemporalResolution,
 ) -> Result<DerivedState, ClaimError> {
+    if inputs.len() > crate::MAX_SUPPORT_CELLS {
+        return Err(ClaimError::invalid("inputs", "too many material transform inputs"));
+    }
     let first = inputs.first().ok_or_else(|| ClaimError::invalid("inputs", "empty transform input"))?;
     let op = transform.contract.operator;
     let mut roles: Vec<_> = inputs.iter().map(|i| i.parts.role).collect();
@@ -456,13 +507,22 @@ pub fn compose(
             let DimensionKind::Rate { total, basis } = &first.parts.dimension.kind else {
                 return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "integration requires a rate dimension"));
             };
-            (first.parts.coverage.restrict(domain)?, Dimension::quantity(*total, basis.clone()))
+            let mut dimension = Dimension::quantity(*total, basis.clone());
+            if !dimension.additive() {
+                return Err(refuse(RefusalCode::NonAdditiveAggregate, "NL-2", "integration requires a rate of an additive total kind"));
+            }
+            dimension.gas_water = first.parts.dimension.gas_water;
+            (first.parts.coverage.restrict(domain)?, dimension)
         }
         (Operator::SpatialAggregate, mapping) => {
-            for (i, a) in coverage_inputs.iter().enumerate() {
-                for b in &coverage_inputs[i+1..] {
-                    if !a.domain().intersection(b.domain())?.is_empty() {
-                        return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "spatial aggregation requires disjoint subject support"));
+            // Disjoint dates for the same subject are temporal union, not a
+            // disjoint population. Check subject ownership independently of time.
+            let mut owners = BTreeMap::new();
+            for (index, coverage) in coverage_inputs.iter().enumerate() {
+                for cell in coverage.domain().cells() {
+                    if let Some(previous) = owners.insert(cell.subject(), index)
+                        && previous != index {
+                        return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "spatial aggregation requires disjoint subject identities"));
                     }
                 }
             }
@@ -530,3 +590,4 @@ pub fn weighted_mix(values: &[(Rational, Rational)], rule: &MixRule) -> Result<R
     if !total_weight.is_positive() { return Err(ClaimError::invalid("weight", "zero total mixing weight")); }
     Ok(weighted.checked_div(total_weight)?)
 }
+
