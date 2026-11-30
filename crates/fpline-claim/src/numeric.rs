@@ -844,3 +844,21 @@ macro_rules! exact_numeric {
 exact_numeric!(NumericClaim, ScalarSemantics, NumericProposition, NumericTransform, NumericMetadata, NumericTotal, NumericSeriesView, TotalScope);
 exact_numeric!(NumericJoin, NumericJoinView);
 exact_numeric!(NumericMix, NumericMixCell, NumericMixInput, NumericMixView);
+
+
+// Private record codec access preserves the public numerical rendering boundary.
+impl NumericClaim {
+    pub(crate) fn record_input(&self) -> &ClaimInput { &self.input }
+    pub(crate) fn record_source_ids(&self) -> impl Iterator<Item = &ClaimId> {
+        self.sources.keys()
+    }
+    pub(crate) fn encode_record_payload(
+        &self, out: &mut crate::record::Canonical,
+    ) -> Result<(), crate::record::RecordError> {
+        crate::record::encode_numeric(out, crate::record::RecordNumericSnapshot {
+            input: &self.input, semantics: self.semantics, proposition: &self.proposition,
+            values: &self.values, sources: &self.sources, transforms: &self.transforms,
+            producer: self.producer.as_ref(),
+        })
+    }
+}

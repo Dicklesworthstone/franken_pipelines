@@ -243,7 +243,7 @@ fn transitive_rights_intersect_and_cannot_be_omitted_from_manifest() {
 fn lower_lane_ceii_ingest_and_m0_declassification_refuse() {
     let private=shipper("private");let w=world();let existence=Existence::ContentOnly;let rights=RightsManifest::default();
     let public=public_viewer();let policy=policy(Vec::new());let usage=public_use(DisclosureForm::Artifact);
-    let result=guard_export(Some(output(&w,&private,&existence,&rights)).unwrap(),&ViewContext{viewer:&public,policy:&policy,usage:&usage},||panic!("lower lane"));
+    let result=guard_export(output(&w,&private,&existence,&rights),&ViewContext{viewer:&public,policy:&policy,usage:&usage},||panic!("lower lane"));
     assert_eq!(code(result.unwrap_err()),RefusalCode::LaneDowngrade);
     assert_eq!(code(check_ingest_label(&label([Restriction::Ceii(id("review"))])).unwrap_err()),RefusalCode::CeiiAtIngest);
     assert!(check_ingest_label(&Label::public()).is_ok());

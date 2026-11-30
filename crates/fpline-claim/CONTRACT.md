@@ -23,6 +23,12 @@ taint, current compartment and transitive source-right checks, lazy read/export
 projections, self-redacted logs and stable unnamed public aliases. It consumes
 admitted policy facts and does not authenticate a principal or issue grants.
 
+The record slice represents exact numeric Claim snapshots and issuer-backed
+LegalFacts as immutable, content-addressed values. Pure history projection
+selects externally admitted versions at separate effective and knowledge cuts.
+Legal status and act handoffs share the charge kernel's types. This library
+constructs validated value records; it does not commit them to an authority log.
+
 ## Inputs
 
 SourceEvidence identifies measured verification, as-filed FilingFact, scored
@@ -52,6 +58,20 @@ fields, bytes, reconstruction inputs and condition evidence. RightsManifest
 retains every material source and terms reference. Authentication, policy
 admission, grant evidence and required durable access audit remain external.
 
+ClaimDescriptor supplies subject, physical/source clocks, provenance, authority
+and forecast references. Every material numeric source and additional
+Claim/LegalFact provenance input supplies its label and source-right handoff.
+Physical observation support and qualification applicability remain separate.
+The record binds exact numerical values, support, evidence, query state,
+proposition, source vintages, every transform and its final producer.
+
+LegalFactSpec requires a validated RecordedIssuerAct, exact unit/money/rate or
+source-reference payload, legal clocks, issuer/instrument, status, jurisdiction,
+retroactivity, record-support facets, conditions, provenance and restrictions.
+Shadow/Live acts must be ingested; simulated acts remain in their Sim world.
+LegalHistory consumes complete immutable records with externally admitted
+sequences, decider availability and witness invalidation facts.
+
 ## Outputs
 
 Private computed Evidence and ClaimState values; normalized interval Support;
@@ -77,6 +97,18 @@ class. Public recipients never receive restricted-content fingerprints.
 UnnamedView exposes only release-pinned SYS/OPID aliases, not raw identifiers,
 table pins, source digests, names, locators or identifying numerical values.
 The alias projection makes no claim of anonymity.
+
+Claim and LegalFact identities are clm_/lf_ plus the BLAKE3 of their complete
+versioned canonical bodies. Payloads, raw body bytes and value-bearing Debug
+output remain private. Current disclosure precedes guarded numerical views,
+legal payloads and legal-use diagnostics. Corrections construct new identities
+and retain immutable predecessor references and all material restrictions.
+
+LegalView separates operability, refund conditions, review/finality and ordinary
+conditions. A selected history view can produce a typed charge-status handoff;
+source, act and legal-use admission remain explicit. An ordinary calculation
+does not acquire issuer authority. The existing exact charge/refund kernels
+retain their own typed calculation results and production prerequisites.
 
 ## Invariants
 
@@ -193,6 +225,25 @@ and restricted log values remain digest-only even for their authorized author.
 M0 CEII ingest, declassification and public real-pipeline naming follow their
 explicit refusal paths; constructors never invent tokens or owner decisions.
 
+Canonical record fields have explicit tags and bounded length prefixes, ordered
+sets/maps, exact integer/rational encodings and domain/version separation.
+No Debug string or floating-point conversion determines content identity.
+Changes to clocks, metadata, material provenance or restrictions change identity.
+
+A legal correction replaces the predecessor over the predecessor's effective
+extent; a status transition applies over its own effective extent. History
+considers those replacement edges even when a successor's payload excludes the
+queried instant, preventing old records from silently becoming applicable again.
+Earlier knowledge cuts retain their earlier answer. Conditions and refund
+exposure survive remand without vacatur; vacatur removes billing operability.
+Invalidated witnesses and conflicting operative leaves cannot produce an
+eligible legal-use handoff. Current label/rights checks include every record
+that affects selection before those diagnostics are exposed.
+
+The local transition-shape check enforces the explicit section 8.4 edges only.
+It does not replace fpline-automata's registered per-kind automaton, statutory
+clock proof, issuer authentication or authority admission.
+
 ## Refusals
 
 Typed registered codes include 103 SupportMismatch, 105 NonAdditiveAggregate,
@@ -215,6 +266,12 @@ public naming authority, 380 LaneDowngrade for a lower-lane export,
 declassification request, and 602 AccessClassViolation at the internal
 WorldChallenge publication boundary. Hidden read results suppress content and
 existence without leaking their underlying rights or label diagnostics.
+
+RecordError preserves 108 EditNotSupersede for attempted in-place authority
+edits, 222 LegalStatusInsufficient for an unavailable/conflicted/nonoperative
+legal basis, 305 WorldMismatch and 561 StaleAnchor for invalidated history
+witnesses. Shape and encoding errors are separate typed diagnostics. A
+computed-only value cannot pass a constructor requiring a RecordedIssuerAct.
 
 ## Determinism class
 
@@ -305,15 +362,24 @@ log self-redaction, pinned alias stability, forbidden naming/declassification,
 and the internal WorldChallenge boundary. These are synthetic library fixtures;
 they do not qualify a production audience, licence, naming decision or export.
 
+Record tests compare content identities after meaningful changes, canonical
+input ordering, immutable supersession, producer/mix-rule retention, full
+provenance restrictions, physical time versus applicability and disclosure
+before numerical errors. Legal tests cover mandatory issuer acts, shared
+charge types, the transition table, two knowledge cuts, future availability,
+operative remand/refund exposure, vacatur, conflicts, invalidated witnesses,
+narrowed corrections and future-effective transitions. Eight record and
+thirteen legal integration tests are authored, with native execution pending.
+
 ## Known gaps
 
 BD-032, BD-033 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
 persisted Claim/query product or production no-laundering qualification.
 
-Authority-store resolution, append-only Claim lineage, canonical Claim wire
-formats, production query/CLI integration, survey output, viewer policy
-resolution, independent reviewed source packs and calibration scoring campaigns
-remain with their downstream owners. The library does not verify signatures,
+Authority-store resolution, durable append/replay of record lineage, canonical
+record decoding/storage transport, production query/CLI integration, survey
+output, authenticated viewer-policy resolution, independent reviewed source
+packs and calibration scoring campaigns remain with their downstream owners. The library does not verify signatures,
 gate records, admitted acts, visibility decisions, tolerance registries or
 calibration datasets. A production caller must perform these handoffs.
 
@@ -344,3 +410,12 @@ its authenticity. BD-034 owns sessions/principals, BD-149 owns SoC walls and
 tokens, BD-040 owns the export proof, and BD-042 owns validated log storage.
 Protocol timing classes are not a constant-time transport guarantee. No scoped
 owner naming decision or declassification token has been fabricated.
+
+The canonical Claim record currently covers the closed exact NumericClaim
+series. Ensemble/distribution/category representations, complete validity
+domain cards, all calculated-charge/refund-to-Claim adapters and the complete
+show/explain/exposure product models remain open. Public named record views are
+withheld under the existing naming default. Per-kind registered automata and
+the durable authority log are not supplied by an in-memory LegalHistory.
+Canonical encodings have no persistence decoder or N-1 migration guarantee
+yet; published content identities bind this explicit v1 body.
