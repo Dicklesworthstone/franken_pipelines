@@ -70,6 +70,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-formats"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

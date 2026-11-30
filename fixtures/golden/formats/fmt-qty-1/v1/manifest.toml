@@ -1,0 +1,104 @@
+# Golden fixtures for FMT-QTY-1 v1 (BD-013, §38.2, §39.12).
+# Generated independently by Python reference encoder; never edit v1 files after ship.
+schema = 1
+format = "FMT-QTY-1"
+version = 1
+
+[[fixture]]
+name = "dth_1234_567"
+bin_file = "dth_1234_567.bin"
+json_file = "dth_1234_567.json"
+bin_sha256 = "2fc193c046490f48f78fe94ff5bfe6c2edc53e18954b230cf627ce2e081006b1"
+bin_blake3 = "blake3:1032db3212aab8c5a51f2b0553b553f434f265c00b4696719ddccd2de4b81fbc"
+json_sha256 = "5d42539ff370bd53321d6346115e54c8253195dc27a0c3e572344f6712d56335"
+json_blake3 = "blake3:c8cde68b7abbaf4e058b37b44a76bb6c15a477fd68dc5559a645203cf2d99a38"
+
+[[fixture]]
+name = "mcf_10_3"
+bin_file = "mcf_10_3.bin"
+json_file = "mcf_10_3.json"
+bin_sha256 = "2439b20cac5fc6393d19ac4b6647d3ede5d828b1118ccce56043519f152c5654"
+bin_blake3 = "blake3:9a9e01c7f5715af79570c36d52826c6ccd1aa74eb726227597d751ec273b7ffc"
+json_sha256 = "afc6ab8d060cd9601a36396044f23ccdbe1972ab186305a5fb702168306de235"
+json_blake3 = "blake3:a0e2c20a7756925db48fc80991b33586c62f2f5b6e5d7a352d4da07ddd080cff"
+
+[[fixture]]
+name = "bbl_10_2"
+bin_file = "bbl_10_2.bin"
+json_file = "bbl_10_2.json"
+bin_sha256 = "44e2c0f354952def8ced97c35996e4fbc3b411dce83ac7611d5d852e417e5f9c"
+bin_blake3 = "blake3:a06883f65dbca887b61cbbc165f33b412147456fb36b32266375f594c52056e8"
+json_sha256 = "5a8d42f0df5711e01779fb20659741f587f5d203e6d6e75a9f1a00e3c5d02c29"
+json_blake3 = "blake3:14e7d6b120cd88b05754f7b03a5f542e78efe1dcdc6d11eefcb970bd3ba76b5d"
+
+[[fixture]]
+name = "fraction_10_9"
+bin_file = "fraction_10_9.bin"
+json_file = "fraction_10_9.json"
+bin_sha256 = "3cf817d122995107ff447e9e742eacebd7cf8849f80e457e0cd63335e9e197d2"
+bin_blake3 = "blake3:c6c2bba4121607fca07a163ac219e21b67a385f99ce64f92923354543a0f1572"
+json_sha256 = "27a93a50469ff47acd05df9846a5295d469dda8d17ef7a44c18cab017b6a4d83"
+json_blake3 = "blake3:43a4cd88e25f12d0a47529f0cf97da2bd60077a81949a27c641a56f1ec455f3e"
+
+[[fixture]]
+name = "scale_distinct_1_50"
+bin_file = "scale_distinct_1_50.bin"
+json_file = "scale_distinct_1_50.json"
+bin_sha256 = "6759789fe50a24f5f3f11c859bdd0d96694546cd42123db0b4b57e9d2fde473b"
+bin_blake3 = "blake3:60bb1cce0f35f0e6512138be3b9561ea576ffae12220150ea295aafc84e26625"
+json_sha256 = "aa96f49f93205e5001a3049042975fc64f37916a6cb042f4d7705eb906d7abe0"
+json_blake3 = "blake3:ce65961e8c267e89541c317294559aef74e74d72e5e07eb33830294c1e33917b"
+
+[[fixture]]
+name = "scale_distinct_1_500"
+bin_file = "scale_distinct_1_500.bin"
+json_file = "scale_distinct_1_500.json"
+bin_sha256 = "99040a3769f07784c0047c2a7ae63783f861c28bffbf55841713e732782052ae"
+bin_blake3 = "blake3:1a6f9a69801bcee3d3f6c98c485ea8154ca61e42f6d81dfc62dc3c8a55b5b540"
+json_sha256 = "e1cc4ef91b54a157ee27d26faeef2f27f98f09dc91bec94ce92340704458d400"
+json_blake3 = "blake3:f931c0cfcd57c88e84ac854cae95cf17751fe59cc89fe327eddb20e818c090f3"
+
+[[fixture]]
+name = "negative_small_dth"
+bin_file = "negative_small_dth.bin"
+json_file = "negative_small_dth.json"
+bin_sha256 = "e750aed51c5ef7f764bdb10f01e4c494f3685d57055c7a7860cec42c6253cb7d"
+bin_blake3 = "blake3:cdbad09490d793bce7191f755f8fd29dfa00f4892ebd4b043a3deb0131b787f6"
+json_sha256 = "5e47ead86987d3c206b850015d74303168f1586c87142585d302b8d8d964a8d9"
+json_blake3 = "blake3:fe1ee80677e9302ee00250cfaa3a476829e99afbb35af6c1dca822bb806f7ce1"
+
+[[fixture]]
+name = "money_cad_123_45"
+bin_file = "money_cad_123_45.bin"
+json_file = "money_cad_123_45.json"
+bin_sha256 = "f8dad120d2621b608d2f6924ec5f72bfdad550654f0fdbf310f96288ff2e6229"
+bin_blake3 = "blake3:9b9b1bef6548c19fa7e0c070dcc07a41ea9a6730e89d79ab5c5ecc8fa6f47837"
+json_sha256 = "72c2248bcef01a2f593a6d475eeae853ba9ac26837830730ce6e28256b8aca4f"
+json_blake3 = "blake3:31054187d9ab1ccad3c42de6bb7044ea40c48a5363cc4697b026d8514077a79f"
+
+[[fixture]]
+name = "money_usd_neg_5_00"
+bin_file = "money_usd_neg_5_00.bin"
+json_file = "money_usd_neg_5_00.json"
+bin_sha256 = "121ec7791088c76d1b365e42bfcc977646aa1a7c97fe9e58b2259f1160c22f07"
+bin_blake3 = "blake3:fab17f596f8a80e53b7db88e93ae6f446b6394eb6c2a8a1d7f3a0843b7665207"
+json_sha256 = "fed2289a2d05cab9ed09596a75b56d2a5719881e91d5ce7c735cab50949319c4"
+json_blake3 = "blake3:d07009ff9a738260e82ea7df5e13247bf8e84b97ca3a566d5b9356a03ba5d329"
+
+[[fixture]]
+name = "i128_min"
+bin_file = "i128_min.bin"
+json_file = "i128_min.json"
+bin_sha256 = "44c7f6bef9eb37458ec89d4a1972331dfe401d570429fe3c0268e3fde0b7e2ec"
+bin_blake3 = "blake3:217ef22c27b2bc74a8a2935b72365245b68d95eff3ce66f7dcd5c2cb1272c89b"
+json_sha256 = "17c8b00b75c0f9e3bdf749f0780ab77c150245f3fe422bcb356bc973b9ebbe74"
+json_blake3 = "blake3:a0153be6ef0d580afcf6cb6538fe5dcc81697a04a80b00f063b3b66070222732"
+
+[[fixture]]
+name = "i128_max"
+bin_file = "i128_max.bin"
+json_file = "i128_max.json"
+bin_sha256 = "75455b0674a63adc6dddc18a281ebf612fc4299e1c28a4c9508c1a4bbda4ce69"
+bin_blake3 = "blake3:37c75c4c084344ebbd87aed1c5472dac950d113b39736adb4333282d177546eb"
+json_sha256 = "72c14f3a34bdb530273f5e3c621d7f582e834cb9eff4aa992292807bcabec6e6"
+json_blake3 = "blake3:2b018fe7ba49a8b4d34dc5512f7789737d849bfca8828907600d84d418c7c961"

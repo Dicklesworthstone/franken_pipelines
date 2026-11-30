@@ -1,0 +1,11 @@
+# Golden canonical FMT-TESTLOG-1 v1 stream (BD-013 PR2; shared hand-off to BD-042).
+schema = 1
+format = "FMT-TESTLOG-1"
+wire_schema = "fpline.testlog/1"
+version = 1
+file = "sample_run.ndjson"
+sha256 = "afd58abd8535ac001d6c139ad9438abbbd5ecfb1271df8b6ff7b12119da0b7b2"
+blake3 = "blake3:c44a0cec851d910c255f02823b59be82389d8c7004628de281179dea060aa832"
+log_digest = "blake3:c44a0cec851d910c255f02823b59be82389d8c7004628de281179dea060aa832"
+trace_digest = "blake3:899b08d87730577a9428f9665c70a01edb768e3621f5aadcaf80e8d5270cde8a"
+sealed_commitment = "blake3:504c9d7c8b18efcd107edbc77cafc9c797a5ef97575d2146bf36f91aa44c38a7"

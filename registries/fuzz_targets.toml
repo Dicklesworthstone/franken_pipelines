@@ -45,8 +45,8 @@ target_id = "fpln_codec"
 crate = "fpline-formats"
 owner_bead = "BD-013"
 kind = "durable_codec"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -54,12 +54,12 @@ optional_outside_m0 = false
 separate_24h_receipt = true
 smoke_inputs_target = 1000
 closure_inputs_target = 1000000
-corpus_digest = "unpopulated"
+corpus_digest = "blake3:684a90f7bbf377345c2ce965e5409d6bb2b312087a73ccc2f67ffd8f5a6e9cbd"
 inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "FPLN magic, little-endian, CRC32C, canonical order, FMT-QTY-1, N and N-1 readers; BD-013 owns separate 24 h codec fuzz receipt."
+note = "FPLN magic, little-endian, CRC32C, canonical order, FMT-QTY-1, FMT-TESTLOG-1, N and N-1 readers; real harness landed in BD-013, 24 h soak receipt pending external campaign host."
 
 [[target]]
 target_id = "xbrl_form2"
