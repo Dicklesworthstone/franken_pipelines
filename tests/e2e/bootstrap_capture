@@ -530,7 +530,7 @@ def make_record(
     return rec
 
 
-def run_xtask(argv: list) -> tuple:
+def run_xtask(argv: list, extra_env: dict | None = None) -> tuple:
     env_allow = allowed_env()
     t0 = time.monotonic_ns()
     proc = subprocess.run(
@@ -538,6 +538,7 @@ def run_xtask(argv: list) -> tuple:
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        env={**os.environ, **(extra_env or {})},
     )
     elapsed_ms = (time.monotonic_ns() - t0) / 1_000_000.0
     sig = -proc.returncode if proc.returncode < 0 else None
@@ -1312,6 +1313,77 @@ record_check(
     },
 )
 
+
+# Ambient curl configuration must not expand the approved endpoint set.
+ambient_home = WORK_DIR / "ambient-curl"
+ambient_home.mkdir()
+ambient_config = ambient_home / ".curlrc"
+ambient_config.write_text(
+    f'url = "http://127.0.0.1:{SERVER_PORT}/off-list-from-config"\nretry = 3\n',
+    encoding="utf-8",
+)
+hits_before = total_server_hits()
+rc, out, err, ex, ms = run_xtask([
+    "capture", "poll", "--feed", "ferc.ecollection.rss",
+    "--manifest", str(MANIFEST_PATH), "--terms-dir", str(TERMS_DIR),
+    "--capture-dir", str(WORK_DIR / "cap-ambient"), "--now", "2026-11-29T12:00:00Z",
+    "--jitter-seed", JITTER_SEED,
+], extra_env={
+    "CURL_HOME": str(ambient_home), "XDG_CONFIG_HOME": str(ambient_home),
+    "http_proxy": f"http://127.0.0.1:{SERVER_PORT}",
+    "all_proxy": f"http://127.0.0.1:{SERVER_PORT}", "NO_PROXY": "", "no_proxy": "",
+})
+ambient_entry = json.loads(out.strip()) if out.strip() else {}
+hits_delta = total_server_hits() - hits_before
+ambient_ok = rc == 0 and ambient_entry.get("outcome") == "captured" and hits_delta == 1
+record_check(
+    step="capture.ambient_client_config",
+    inputs={"manifest": sha256_file(MANIFEST_PATH), "curl_config": sha256_file(ambient_config)},
+    expected={"t": "int", "v": "1", "src": "spec:BD-232"},
+    observed={"t": "int", "v": str(hits_delta)}, cmp_op="eq", ok=ambient_ok,
+    decision="caught" if ambient_ok else "missed",
+    fail_reason=f"ambient curl configuration escaped invocation: rc={rc} hits={hits_delta} err={err.strip()}",
+    exec_rec=ex, elapsed_ms=ms,
+    fault={"class": "client.ambient_configuration", "library": HARNESS_DIGEST, "trial": 0,
+           "control": "xtask:capture.client_profile" if ambient_ok else "missed"},
+)
+
+# The burst is shared across feeds and survives independent process restarts.
+rate_cap = WORK_DIR / "cap-rate"
+for trial, (feed, stamp, expected_sent) in enumerate([
+    ("ferc.ecollection.rss", "2026-11-29T23:59:59Z", True),
+    ("eia.wngsr", "2026-11-29T23:59:59Z", True),
+    ("ferc.ecollection.rss", "2026-11-29T23:59:59Z", False),
+    ("eia.wngsr", "2026-11-30T00:00:00Z", False),
+    ("ferc.ecollection.rss", "2026-11-30T00:00:01Z", True),
+]):
+    hits_before = total_server_hits()
+    rc, out, err, ex, ms = run_xtask([
+        "capture", "poll", "--feed", feed, "--manifest", str(MANIFEST_PATH),
+        "--terms-dir", str(TERMS_DIR), "--capture-dir", str(rate_cap),
+        "--now", stamp, "--jitter-seed", JITTER_SEED,
+    ])
+    rate_entry = json.loads(out.strip()) if out.strip() else {}
+    hits_delta = total_server_hits() - hits_before
+    rate_ok = (
+        hits_delta == int(expected_sent)
+        and ((rc == 0 and rate_entry.get("outcome") in ("captured", "not_modified"))
+             if expected_sent else
+             (rc != 0 and rate_entry.get("refusal_code") == 345
+              and rate_entry.get("budget_before") == rate_entry.get("budget_after")))
+    )
+    record_check(
+        step=f"capture.shared_host_rate.{trial}",
+        inputs={"manifest": sha256_file(MANIFEST_PATH)},
+        expected={"t": "int", "v": str(int(expected_sent)), "src": "spec:BD-232"},
+        observed={"t": "int", "v": str(hits_delta)}, cmp_op="eq", ok=rate_ok,
+        decision=("accepted" if expected_sent else "refused") if rate_ok else "missed",
+        fail_reason=f"host rate/restart boundary failed: {rate_entry} err={err.strip()}",
+        exec_rec=ex, elapsed_ms=ms,
+        refusal={"code": "FPLINE-REF-345", "title": "HostBudgetExceeded"}
+                if rate_entry.get("refusal_code") == 345 else None,
+    )
+
 # ----------------------------------------------------------------------------
 # 6. Fence, drain, restart-during-drain, freeze, after-fence
 # ----------------------------------------------------------------------------
@@ -1516,6 +1588,92 @@ record_check(
     fail_reason=f"chain.verify failed: {err.strip()}",
     exec_rec=ex,
     elapsed_ms=ms,
+)
+
+
+# Re-chain mutated receipts so these are semantic failures, not hash mismatches.
+original_entries = [json.loads(line) for line in main_log.read_text(encoding="utf-8").splitlines()]
+cursor_index = next(i for i, row in enumerate(original_entries) if row["event"] == "cursor")
+
+def write_rechained_capture(path: Path, rows: list) -> None:
+    previous = None
+    lines = []
+    for index, row in enumerate(rows):
+        row["seq"] = index
+        row["prev"] = previous
+        row["request_id"] = f'req-{row["feed"]}-{index:06}'
+        line = canonical_json(row)
+        previous = sha256_bytes(line.encode("utf-8"))
+        lines.append(line)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+def foreign_endpoint(rows: list) -> None:
+    rows[0]["url"] += "?off-list"
+    rows[0]["client_exec"]["argv"][-1] = rows[0]["url"]
+
+for trial, (name, mutate, expected_error) in enumerate([
+    ("foreign_endpoint", foreign_endpoint, "capture_receipt_invalid"),
+    ("foreign_manifest", lambda rows: rows[0].update(manifest_sha256="sha256:" + "0" * 64), "capture_receipt_invalid"),
+    ("cursor_slot", lambda rows: rows[cursor_index].update(slot="2026-11-29T11:30:00Z"), "capture_receipt_invalid"),
+    ("cursor_retry", lambda rows: rows[cursor_index].update(retry_after_until="2026-12-01T00:00:00Z"), "capture_receipt_invalid"),
+    ("missing_drain", lambda rows: rows.pop(next(i for i, row in enumerate(rows) if row["event"] == "fence_requested")), "capture_receipt_invalid"),
+    ("extra_client_url", lambda rows: rows[0]["client_exec"]["argv"].__setitem__(slice(1, 1), ["--url", "https://offlist.invalid/"]), "client_exec_profile_drift"),
+    ("extra_client_retry", lambda rows: rows[0]["client_exec"]["argv"].__setitem__(slice(1, 1), ["--retry", "3"]), "client_exec_profile_drift"),
+    ("missing_client_disable", lambda rows: rows[0]["client_exec"]["argv"].pop(0), "client_exec_profile_drift"),
+]):
+    changed_cap = WORK_DIR / f"cap-semantic-{name}"
+    shutil.copytree(CAP_MAIN, changed_cap)
+    rows = json.loads(json.dumps(original_entries))
+    mutate(rows)
+    changed_log = changed_cap / "ferc.ecollection.rss/requests.ndjson"
+    write_rechained_capture(changed_log, rows)
+    rc, out, err, ex, ms = run_xtask([
+        "capture", "verify", "--capture-dir", str(changed_cap),
+        "--feed", "ferc.ecollection.rss", "--manifest", str(MANIFEST_PATH), "--check-handoff",
+    ])
+    caught = rc != 0 and expected_error in err
+    record_check(
+        step=f"handoff.semantic.{name}",
+        inputs={"manifest": sha256_file(MANIFEST_PATH), "capture_log": sha256_file(changed_log)},
+        expected={"t": "bool", "v": True, "src": "spec:BD-232"},
+        observed={"t": "bool", "v": caught}, cmp_op="eq", ok=caught,
+        decision="caught" if caught else "missed",
+        fail_reason=f"re-chained invalid receipt admitted: {name} rc={rc} err={err.strip()}",
+        exec_rec=ex, elapsed_ms=ms,
+        fault={"class": f"handoff.{name}", "library": HARNESS_DIGEST, "trial": trial,
+               "control": "xtask:capture.receipt_semantics" if caught else "missed"},
+    )
+
+# Restart exactly after the cursor fsync, on a different budget-window day.
+cursor_crash_cap = WORK_DIR / "cap-cursor-crash"
+shutil.copytree(CAP_MAIN, cursor_crash_cap)
+cursor_crash_log = cursor_crash_cap / "ferc.ecollection.rss/requests.ndjson"
+prefix = json.loads(json.dumps(original_entries[:cursor_index + 1]))
+write_rechained_capture(cursor_crash_log, prefix)
+frozen_bytes = cursor_crash_log.read_bytes()
+frozen_budget = prefix[-1]["budget_after"]
+hits_before = total_server_hits()
+rc, out, err, ex, ms = run_xtask([
+    "capture", "fence", "ferc.ecollection.rss", "--manifest", str(MANIFEST_PATH),
+    "--capture-dir", str(cursor_crash_cap), "--now", "2026-11-30T12:00:00Z",
+    "--simulate-inflight-timeout", "--jitter-seed", JITTER_SEED,
+])
+frozen_resume = json.loads(out.strip()) if out.strip() else {}
+resumed_lines = cursor_crash_log.read_text(encoding="utf-8").splitlines()
+resume_ok = (
+    rc == 0 and frozen_resume.get("event") == "fenced"
+    and frozen_resume.get("budget_after") == frozen_budget
+    and cursor_crash_log.read_bytes().startswith(frozen_bytes)
+    and len(resumed_lines) == len(prefix) + 1 and total_server_hits() == hits_before
+)
+record_check(
+    step="fence.restart_after_cursor",
+    inputs={"manifest": sha256_file(MANIFEST_PATH), "capture_log": sha256_file(cursor_crash_log)},
+    expected={"t": "bool", "v": True, "src": "spec:BD-232"},
+    observed={"t": "bool", "v": resume_ok}, cmp_op="eq", ok=resume_ok,
+    decision="accepted" if resume_ok else "missed",
+    fail_reason=f"frozen cursor changed across restart: rc={rc} err={err.strip()}",
+    exec_rec=ex, elapsed_ms=ms,
 )
 
 # Tampered copy of log -> must fail verification with capturelog_chain_broken at seq 1
