@@ -41,8 +41,9 @@ const FD_FSQL_00_ANCESTORS: &[&str] = &[
 const ROW_KEYS: &[&str] = &[
     "id", "name", "posture", "source", "pin", "git_rev", "checksum", "toolchain", "features",
     "confined_to", "closure_paths", "admission_gate", "receipt", "drift_gate", "cadence",
-    "last_verified", "fallback", "kill", "first_needed", "critical_path", "upstream_asks",
+    "last_verified", "fallback", "kill", "first_needed", "critical_path", "upstream_asks", "crates",
 ];
+const CRATE_KEYS: &[&str] = &["name", "posture", "source", "pin", "checksum", "features", "license"];
 
 fn jopt(o: &Option<String>) -> JsonValue {
     o.as_ref().map_or(JsonValue::Null, |s| JsonValue::Str(s.clone()))
@@ -127,6 +128,26 @@ fn norm_git_url(url: &str) -> String {
 // FMT-LOCK-1 (`franken-stack.lock`) & BuildProfiles Schema
 // ============================================================================
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FoundationCrate {
+    pub name: String, pub posture: String, pub source: String, pub pin: String,
+    pub checksum: String, pub features: Vec<String>, pub license: String,
+}
+
+impl FoundationCrate {
+    pub fn to_canonical_json_value(&self) -> JsonValue {
+        let mut feats = self.features.clone();
+        feats.sort(); feats.dedup();
+        jobj(vec![
+            ("checksum", jstr(&self.checksum)), ("features", jstr_arr(&feats)),
+            ("license", jstr(&self.license)), ("name", jstr(&self.name)),
+            ("pin", jstr(&self.pin)), ("posture", jstr(&self.posture)),
+            ("source", jstr(&self.source)),
+        ])
+    }
+    pub fn pinned_version_exact(&self) -> &str { self.pin.strip_prefix('=').unwrap_or(&self.pin) }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundationRow {
     pub id: String, pub name: String, pub posture: String, pub source: String,
@@ -134,13 +155,13 @@ pub struct FoundationRow {
     pub features: Vec<String>, pub confined_to: Vec<String>, pub closure_paths: Vec<String>,
     pub admission_gate: String, pub receipt: String, pub drift_gate: String, pub cadence: String,
     pub last_verified: String, pub fallback: String, pub kill: String, pub first_needed: String,
-    pub critical_path: bool, pub upstream_asks: Vec<String>,
+    pub critical_path: bool, pub upstream_asks: Vec<String>, pub crates: Vec<FoundationCrate>,
 }
 
 impl FoundationRow {
     pub fn to_canonical_json_value(&self) -> JsonValue {
         let sv = |v: &[String]| { let mut c = v.to_vec(); c.sort(); c.dedup(); jstr_arr(&c) };
-        jobj(vec![
+        let mut fields = vec![
             ("admission_gate", jstr(&self.admission_gate)), ("cadence", jstr(&self.cadence)),
             ("checksum", jstr(&self.checksum)), ("closure_paths", sv(&self.closure_paths)),
             ("confined_to", sv(&self.confined_to)), ("critical_path", JsonValue::Bool(self.critical_path)),
@@ -151,7 +172,13 @@ impl FoundationRow {
             ("pin", jstr(&self.pin)), ("posture", jstr(&self.posture)),
             ("receipt", jstr(&self.receipt)), ("source", jstr(&self.source)),
             ("toolchain", jstr(&self.toolchain)), ("upstream_asks", sv(&self.upstream_asks)),
-        ])
+        ];
+        if !self.crates.is_empty() {
+            let mut cs = self.crates.clone();
+            cs.sort();
+            fields.push(("crates", JsonValue::Array(cs.iter().map(FoundationCrate::to_canonical_json_value).collect())));
+        }
+        jobj(fields)
     }
     pub fn pinned_version_exact(&self) -> &str { self.pin.strip_prefix('=').unwrap_or(&self.pin) }
 }
@@ -164,7 +191,14 @@ pub struct StackLock {
 }
 impl StackLock {
     pub fn find_by_crate_name(&self, name: &str) -> Option<&FoundationRow> {
-        self.rows.values().find(|r| r.name == name)
+        self.rows.values().find(|r| r.name == name || r.crates.iter().any(|c| c.name == name))
+    }
+    pub fn find_crate_entry(&self, name: &str) -> Option<(&FoundationRow, Option<&FoundationCrate>)> {
+        for r in self.rows.values() {
+            if let Some(c) = r.crates.iter().find(|c| c.name == name) { return Some((r, Some(c))); }
+            if r.name == name { return Some((r, None)); }
+        }
+        None
     }
 }
 
@@ -227,6 +261,42 @@ fn parse_foundation_row(tbl: &BTreeMap<String, TomlValue>, idx: usize) -> Result
     let critical_path = tbl.get("critical_path").and_then(TomlValue::as_bool)
         .ok_or_else(|| format!("row '{id}' missing bool 'critical_path'"))?;
     let upstream_asks = req_arr("upstream_asks")?;
+    let mut crates = Vec::new();
+    if let Some(cval) = tbl.get("crates") {
+        let carr = cval.as_array().ok_or_else(|| format!("row '{id}' field 'crates' must be an array of inline tables"))?;
+        let mut seen_crates = BTreeSet::new();
+        for (cidx, item) in carr.iter().enumerate() {
+            let ct = item.as_table().ok_or_else(|| format!("row '{id}' crates[{cidx}] must be an inline table"))?;
+            for k in ct.keys() {
+                if !CRATE_KEYS.contains(&k.as_str()) {
+                    return Err(format!("row '{id}' crates[{cidx}] unknown field '{k}'"));
+                }
+            }
+            let cs = |k: &str| -> Result<String, String> {
+                ct.get(k).and_then(TomlValue::as_str).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("row '{id}' crates[{cidx}] missing non-empty string '{k}'"))
+            };
+            let (cname, cposture, csource, cpin, cchecksum, clicense) =
+                (cs("name")?, cs("posture")?, cs("source")?, cs("pin")?, cs("checksum")?, cs("license")?);
+            if !ALLOWED_POSTURES.contains(&cposture.as_str()) {
+                return Err(format!("row '{id}' crates[{cidx}] unknown posture '{cposture}'"));
+            }
+            let cfeatures: Vec<String> = ct.get("features").and_then(TomlValue::as_array)
+                .ok_or_else(|| format!("row '{id}' crates[{cidx}] missing array 'features'"))?
+                .iter().map(|v| v.as_str().map(ToOwned::to_owned).ok_or_else(|| format!("row '{id}' crates[{cidx}].features must contain strings")))
+                .collect::<Result<_, _>>()?;
+            if cfeatures.iter().any(|f| f == "default") {
+                return Err(format!("row '{id}' crates[{cidx}] ('{cname}') enables 'default' feature"));
+            }
+            if cposture == "consume-registry" && csource.starts_with("registry+") && !is_64_hex(&cchecksum) {
+                return Err(format!("row '{id}' crates[{cidx}] ('{cname}') requires 64-hex crates.io checksum"));
+            }
+            if !seen_crates.insert(cname.clone()) {
+                return Err(format!("row '{id}' duplicate crate '{cname}' in crates[]"));
+            }
+            crates.push(FoundationCrate { name: cname, posture: cposture, source: csource, pin: cpin, checksum: cchecksum, features: cfeatures, license: clicense });
+        }
+    }
 
     if features.iter().any(|f| f == "default") {
         return Err(format!("row '{id}' enables 'default' feature (defaults must stay off)"));
@@ -234,7 +304,7 @@ fn parse_foundation_row(tbl: &BTreeMap<String, TomlValue>, idx: usize) -> Result
     if (!git_rev.is_empty() || posture == "consume-git") && !is_full_40_hex(&git_rev) {
         return Err(format!("row '{id}' requires full 40-hex git_rev, got '{git_rev}'"));
     }
-    if posture == "consume-registry" && source.starts_with("registry+") && !is_64_hex(&checksum) {
+    if posture == "consume-registry" && source.starts_with("registry+") && crates.is_empty() && !is_64_hex(&checksum) {
         return Err(format!("consume-registry row '{id}' requires 64-hex crates.io checksum"));
     }
     if !checksum.is_empty() && !is_64_hex(&checksum) && !checksum.strip_prefix("blake3:").is_some_and(is_64_hex) {
@@ -245,7 +315,7 @@ fn parse_foundation_row(tbl: &BTreeMap<String, TomlValue>, idx: usize) -> Result
     Ok(FoundationRow {
         id, name, posture, source, pin, git_rev, checksum, toolchain, features, confined_to,
         closure_paths, admission_gate, receipt, drift_gate, cadence, last_verified, fallback,
-        kill, first_needed, critical_path, upstream_asks,
+        kill, first_needed, critical_path, upstream_asks, crates,
     })
 }
 
@@ -743,6 +813,14 @@ pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
         return rep;
     }
 
+    // 4b. Cross-check optional `crates[]` pins and checksums (e.g., FD-CORE-00) against Cargo.lock.
+    if let Some(lbytes) = inp.lock_bytes
+        && !lbytes.is_empty()
+        && sl.rows.values().any(|r| !r.crates.is_empty())
+    {
+        verify_crates_against_cargo_lock(&mut rep, &sl, lbytes);
+    }
+
     // 5. Resolved metadata + lock + inventory + receipt checks.
     if let (Some(meta_src), Some(prof)) = (inp.metadata_src, sel) {
         let meta = match parse_cargo_metadata_json(meta_src, inp.fixture_root) {
@@ -773,8 +851,8 @@ pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
             let Some(pkg) = meta.packages.get(pid) else { continue };
             if pkg.source.is_none() && (pkg.name.starts_with("fpline-") || pkg.name == "xtask") { continue; }
             if pkg.name == "fsqlite" { saw_fsql = true; fsql_ids.push(pid.clone()); }
-            if let Some(row) = sl.find_by_crate_name(&pkg.name) {
-                verify_pkg_row(&mut rep, row, pkg, &meta, prof, &lcs);
+            if let Some((row, sub_crate)) = sl.find_crate_entry(&pkg.name) {
+                verify_pkg_row(&mut rep, row, sub_crate, pkg, &meta, prof, &lcs);
             } else if !routes.get(pid).is_some_and(|r| r.iter().any(|x| x != "WORKSPACE")) {
                 add_diag(&mut rep, "no_admission_route", R500, None, Some(&pkg.name), format!("'{}@{}' has no admission route under franken-stack.lock (INV-SUB-15)", pkg.name, pkg.version));
             }
@@ -836,33 +914,70 @@ pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
     rep
 }
 
+fn verify_crates_against_cargo_lock(rep: &mut StackCheckReport, sl: &StackLock, lock_bytes: &[u8]) {
+    let lcs = match std::str::from_utf8(lock_bytes).map_err(|e| e.to_string()).and_then(parse_cargo_lock_checksums) {
+        Ok(c) => c,
+        Err(e) => { add_diag(rep, "cargo_lock_parse_error", R500, None, None, e); return; }
+    };
+    for row in sl.rows.values() {
+        for cr in &row.crates {
+            let matches: Vec<(&(String, String, String), &String)> = lcs.iter().filter(|((n, _, _), _)| n == &cr.name).collect();
+            if matches.is_empty() {
+                add_diag(rep, "crate_pin_missing_in_lock", R500, Some(&row.id), Some(&cr.name),
+                    format!("row '{}' crates[] entry '{}@{}' absent from Cargo.lock", row.id, cr.name, cr.pinned_version_exact()));
+                continue;
+            }
+            let exp_ver = cr.pinned_version_exact();
+            for ((_, ver, src), lock_cs) in &matches {
+                if ver != exp_ver {
+                    add_diag(rep, "crate_pin_version_mismatch", R500, Some(&row.id), Some(&cr.name),
+                        format!("row '{}' crate '{}' pins '{}', Cargo.lock resolves '{ver}'", row.id, cr.name, cr.pin));
+                } else if src != &cr.source {
+                    add_diag(rep, "crate_pin_source_mismatch", R500, Some(&row.id), Some(&cr.name),
+                        format!("row '{}' crate '{}@{ver}' expects source '{}', Cargo.lock has '{src}'", row.id, cr.name, cr.source));
+                } else if *lock_cs != &cr.checksum {
+                    add_diag(rep, "crate_pin_checksum_mismatch", R500, Some(&row.id), Some(&cr.name),
+                        format!("row '{}' crate '{}@{ver}' checksum mismatch: stack lock '{}' != Cargo.lock '{lock_cs}'", row.id, cr.name, cr.checksum));
+                }
+            }
+        }
+    }
+}
+
 fn verify_pkg_row(
-    rep: &mut StackCheckReport, row: &FoundationRow, pkg: &MetaPackage, meta: &CargoMetadata,
-    prof: &BuildProfile, lcs: &BTreeMap<(String, String, String), String>,
+    rep: &mut StackCheckReport, row: &FoundationRow, sub_crate: Option<&FoundationCrate>,
+    pkg: &MetaPackage, meta: &CargoMetadata, prof: &BuildProfile, lcs: &BTreeMap<(String, String, String), String>,
 ) {
+    let posture = sub_crate.map_or(row.posture.as_str(), |c| c.posture.as_str());
+    let source = sub_crate.map_or(row.source.as_str(), |c| c.source.as_str());
+    let pin = sub_crate.map_or(row.pin.as_str(), |c| c.pin.as_str());
+    let pinned_exact = sub_crate.map_or_else(|| row.pinned_version_exact(), FoundationCrate::pinned_version_exact);
+    let checksum = sub_crate.map_or(row.checksum.as_str(), |c| c.checksum.as_str());
+    let row_features = sub_crate.map_or(&row.features, |c| &c.features);
+
     let Some(src) = pkg.source.as_deref() else {
-        add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("'{}' resolved from path instead of {}", pkg.name, row.posture));
+        add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("'{}' resolved from path instead of {posture}", pkg.name));
         return;
     };
-    match row.posture.as_str() {
+    match posture {
         "consume-registry" => {
-            if !src.starts_with("registry+") || src != row.source {
-                add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' expects consume-registry '{}', got '{src}'", row.id, row.source));
+            if !src.starts_with("registry+") || src != source {
+                add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' expects consume-registry '{source}', got '{src}'", row.id));
                 return;
             }
-            if pkg.version != row.pinned_version_exact() {
-                add_diag(rep, "pin_version_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' pins '{}', got '{}'", row.id, row.pin, pkg.version));
+            if pkg.version != pinned_exact {
+                add_diag(rep, "pin_version_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' pins '{pin}', got '{}'", row.id, pkg.version));
             }
             let cs = lcs.get(&(pkg.name.clone(), pkg.version.clone(), src.to_string())).cloned().or_else(|| pkg.checksum.clone());
             match cs {
-                Some(c) if c == row.checksum => {}
-                Some(c) => add_diag(rep, "pin_checksum_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' checksum mismatch: expected '{}', got '{c}'", row.id, row.checksum)),
+                Some(c) if c == checksum => {}
+                Some(c) => add_diag(rep, "pin_checksum_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' checksum mismatch: expected '{checksum}', got '{c}'", row.id)),
                 None => add_diag(rep, "pin_checksum_missing", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' missing crates.io checksum for '{}@{}'", row.id, pkg.name, pkg.version)),
             }
         }
         "consume-git" => {
-            if !src.starts_with("git+") || norm_git_url(src) != norm_git_url(&row.source) {
-                add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' expects consume-git '{}', got '{src}'", row.id, row.source));
+            if !src.starts_with("git+") || norm_git_url(src) != norm_git_url(source) {
+                add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' expects consume-git '{source}', got '{src}'", row.id));
                 return;
             }
             match parse_git_source_rev(src) {
@@ -870,14 +985,14 @@ fn verify_pkg_row(
                 Ok((_, rev)) => add_diag(rep, "pin_rev_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' pins rev '{}', got '{rev}'", row.id, row.git_rev)),
                 Err(e) => add_diag(rep, "pin_rev_mismatch", R500, Some(&row.id), Some(&pkg.name), e),
             }
-            if !row.pin.is_empty() && pkg.version != row.pinned_version_exact() {
-                add_diag(rep, "pin_version_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' pins '{}', got '{}'", row.id, row.pin, pkg.version));
+            if !pin.is_empty() && pkg.version != pinned_exact {
+                add_diag(rep, "pin_version_mismatch", R500, Some(&row.id), Some(&pkg.name), format!("row '{}' pins '{pin}', got '{}'", row.id, pkg.version));
             }
         }
         other => add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("non-library posture '{other}' cannot link '{}'", pkg.name)),
     }
     if let Some(node) = meta.resolve_nodes.get(&pkg.id) {
-        let mut ok: BTreeSet<&str> = row.features.iter().map(String::as_str).collect();
+        let mut ok: BTreeSet<&str> = row_features.iter().map(String::as_str).collect();
         if let Some(pf) = prof.features.get(&pkg.name) { ok.extend(pf.iter().map(String::as_str)); }
         for f in node.features.iter().filter(|f| !ok.contains(f.as_str())) {
             add_diag(rep, "unadmitted_feature_activation", None, Some(&row.id), Some(&pkg.name), format!("foundation '{}' activated unadmitted feature '{f}'", row.id));
@@ -977,11 +1092,14 @@ pub(crate) fn verify_bd_005_manifest_str(repo: &Path, fdir: &Path, manifest_src:
     let resolve = |raw: &str| { let p = fdir.join(raw); if p.exists() { p } else { repo.join(raw) } };
     let (mut pinned_ok, mut passed, mut failed, mut failures) = (0usize, 0usize, 0usize, Vec::new());
 
-    // Verify top-level stack_lock_digest and manifest_digest pins against live repo files.
-    let live_sl = parse_stack_lock_toml(&fs::read_to_string(repo.join("franken-stack.lock")).map_err(|e| e.to_string())?)?;
+    // Verify top-level stack_lock_digest (against pinned 3-row fixture lock, decoupled from live lock)
+    // and manifest_digest pins against registries/build_profiles.toml.
+    let pinned_three_row_sl = parse_stack_lock_toml(
+        &fs::read_to_string(fdir.join("locks/stack_m0_three_rows.lock")).map_err(|e| e.to_string())?,
+    )?;
     match doc.get("stack_lock_digest").and_then(JsonValue::as_str) {
-        Some(exp) if exp == live_sl.canonical_digest => {}
-        Some(exp) => failures.push(format!("manifest.stack_lock_digest mismatch ({exp} != {})", live_sl.canonical_digest)),
+        Some(exp) if exp == pinned_three_row_sl.canonical_digest => {}
+        Some(exp) => failures.push(format!("manifest.stack_lock_digest mismatch ({exp} != {})", pinned_three_row_sl.canonical_digest)),
         None => failures.push("manifest missing stack_lock_digest pin".into()),
     }
     let live_mf = validate_build_profiles_schema(&fs::read_to_string(repo.join("registries/build_profiles.toml")).map_err(|e| e.to_string())?)?;
@@ -1030,7 +1148,7 @@ pub(crate) fn verify_bd_005_manifest_str(repo: &Path, fdir: &Path, manifest_src:
         let read_s = |k: &str, def: &str| fs::read_to_string(resolve(c.get(k).and_then(JsonValue::as_str).unwrap_or(def))).map_err(|e| format!("{cid}.{k}: {e}"));
         let opt_s = |k: &str| -> Result<Option<String>, String> { c.get(k).and_then(JsonValue::as_str).map(|r| fs::read_to_string(resolve(r)).map_err(|e| format!("{cid}.{k}: {e}"))).transpose() };
         let opt_b = |k: &str| -> Result<Option<Vec<u8>>, String> { c.get(k).and_then(JsonValue::as_str).map(|r| fs::read(resolve(r)).map_err(|e| format!("{cid}.{k}: {e}"))).transpose() };
-        let (sl, tc, pr) = (read_s("stack_lock", "franken-stack.lock")?, read_s("toolchain", "rust-toolchain.toml")?, read_s("profiles", "registries/build_profiles.toml")?);
+        let (sl, tc, pr) = (read_s("stack_lock", "locks/stack_m0_three_rows.lock")?, read_s("toolchain", "rust-toolchain.toml")?, read_s("profiles", "registries/build_profiles.toml")?);
         let (meta, lock, inv, rec) = (opt_s("metadata")?, opt_b("lock")?, opt_s("inventory")?, opt_s("receipt")?);
         let rep = evaluate_stack_lock(&StackCheckInput {
             stack_lock_src: &sl, toolchain_src: &tc, profiles_src: &pr,
@@ -1199,7 +1317,12 @@ pub fn run(args: &[String]) -> ExitCode {
         (Ok(m), Ok(iv), Ok(r)) => (m, iv, r),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => { eprintln!("check-stack-lock: {e}"); return ExitCode::FAILURE; }
     };
-    let lock_bytes = match lock_p.map(|p| fs::read(&p).map_err(|e| format!("failed reading {}: {e}", p.display()))).transpose() {
+    let effective_lock_p = lock_p.or_else(|| {
+        if meta_src.is_some() { return None; }
+        let def = sl_p.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")).join("Cargo.lock");
+        def.is_file().then_some(def)
+    });
+    let lock_bytes = match effective_lock_p.map(|p| fs::read(&p).map_err(|e| format!("failed reading {}: {e}", p.display()))).transpose() {
         Ok(b) => b,
         Err(e) => { eprintln!("check-stack-lock: {e}"); return ExitCode::FAILURE; }
     };
@@ -1253,9 +1376,13 @@ mod tests {
         })
     }
 
+    fn pinned_three_row_lock() -> String {
+        read_fix("locks/stack_m0_three_rows.lock")
+    }
+
     #[test]
     fn pin_checksum_bitflip() {
-        let (sl, tc, pr, meta, lock) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/bitflip_asupersync.lock"));
+        let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/bitflip_asupersync.lock"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("pin_checksum_mismatch"));
@@ -1263,7 +1390,7 @@ mod tests {
 
     #[test]
     fn pin_wrong_source() {
-        let (sl, tc, pr, meta, lock) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/wrong_source_git_asupersync.json"), read_fix("locks/m0.lock"));
+        let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/wrong_source_git_asupersync.json"), read_fix("locks/m0.lock"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("pin_wrong_source"));
@@ -1271,7 +1398,7 @@ mod tests {
 
     #[test]
     fn pin_rev_mismatch() {
-        let (sl, tc, pr, meta, lock) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/ancestor_fsqlite.json"), read_fix("locks/ancestor_fsqlite.lock"));
+        let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/ancestor_fsqlite.json"), read_fix("locks/ancestor_fsqlite.lock"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("pin_rev_mismatch"));
@@ -1279,7 +1406,7 @@ mod tests {
 
     #[test]
     fn inventory_stale() {
-        let (sl, tc, pr, meta, lock, inv) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/m0_edited_stale.lock"), read_fix("inventories/m0_golden.json"));
+        let (sl, tc, pr, meta, lock, inv) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/m0_edited_stale.lock"), read_fix("inventories/m0_golden.json"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("inventory_stale"));
@@ -1287,7 +1414,7 @@ mod tests {
 
     #[test]
     fn confined_to_breach() {
-        let (sl, tc, pr, meta, lock) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/confined_to_breach.json"), read_fix("locks/m0.lock"));
+        let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/confined_to_breach.json"), read_fix("locks/m0.lock"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("confined_to_breach"));
@@ -1295,7 +1422,7 @@ mod tests {
 
     #[test]
     fn second_identity() {
-        let (sl, tc, pr, meta, lock) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/second_asupersync_id.json"), read_fix("locks/m0.lock"));
+        let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/second_asupersync_id.json"), read_fix("locks/m0.lock"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_SECOND_ASUPERSYNC_ID));
@@ -1304,7 +1431,7 @@ mod tests {
 
     #[test]
     fn toolchain_drift() {
-        let (sl, tc, pr) = (read_fix("franken-stack.lock"), read_fix("toolchain/drifted_2026_09_15.toml"), read_fix("registries/build_profiles.toml"));
+        let (sl, tc, pr) = (pinned_three_row_lock(), read_fix("toolchain/drifted_2026_09_15.toml"), read_fix("registries/build_profiles.toml"));
         let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_TOOLCHAIN_MISMATCH) && r.has_diagnostic("toolchain_drift"));
@@ -1312,7 +1439,7 @@ mod tests {
 
     #[test]
     fn stale_foundation() {
-        let (sl, tc, pr) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
+        let (sl, tc, pr) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
         let warn = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-12-15", false, false);
         assert_eq!(warn.exit_code(), 0);
         assert!(warn.has_warning_refusal(REFUSAL_FOUNDATION_STALE) && warn.stale_rows.iter().any(|r| r.row_id == "FD-FSQL-00"));
@@ -1323,7 +1450,7 @@ mod tests {
 
     #[test]
     fn profile_schema() {
-        let (sl, tc) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"));
+        let (sl, tc) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"));
         for bad in ["profiles/unknown_fallback.toml", "profiles/unknown_field.toml", "profiles/missing_triple.toml"] {
             let pr = read_fix(bad);
             let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
@@ -1360,7 +1487,7 @@ mod tests {
     #[test]
     fn kill_fsql_fallback_breach_isolated() {
         let (sl, tc, pr, meta, lock) = (
-            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"),
+            pinned_three_row_lock(), read_fix("rust-toolchain.toml"),
             read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_kill_fsql_breach.json"),
             read_fix("locks/m0.lock"),
         );
@@ -1383,7 +1510,7 @@ mod tests {
     #[test]
     fn split_cx_coupled_bump_isolated() {
         let (sl, tc, pr, meta, lock) = (
-            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"),
+            pinned_three_row_lock(), read_fix("rust-toolchain.toml"),
             read_fix("registries/build_profiles.toml"), read_fix("metadata/split_cx_coupled_bump.json"),
             read_fix("locks/split_cx_coupled_bump.lock"),
         );
@@ -1395,7 +1522,7 @@ mod tests {
 
     #[test]
     fn validate_build_profiles_schema_post_parse_guards() {
-        let (sl, tc) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"));
+        let (sl, tc) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"));
         for (fixture, expected_substr) in [
             ("profiles/malformed_triple.toml", "malformed target_triple"),
             ("profiles/undeclared_process_bin.toml", "not listed in binaries"),
@@ -1414,7 +1541,7 @@ mod tests {
     #[test]
     fn verify_receipt_invocation_halves_isolated() {
         let (sl, tc, pr, meta, lock) = (
-            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"),
+            pinned_three_row_lock(), read_fix("rust-toolchain.toml"),
             read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"),
             read_fix("locks/m0.lock"),
         );
@@ -1458,7 +1585,7 @@ mod tests {
 
     #[test]
     fn kill_fsql_lawful_absence_accepted() {
-        let (sl, tc, pr, meta, lock, inv, rec) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_kill_fsql_clean.json"), read_fix("locks/m0-kill-fsql.lock"), read_fix("inventories/m0_kill_fsql_golden.json"), read_fix("receipts/m0_kill_fsql_valid.json"));
+        let (sl, tc, pr, meta, lock, inv, rec) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_kill_fsql_clean.json"), read_fix("locks/m0-kill-fsql.lock"), read_fix("inventories/m0_kill_fsql_golden.json"), read_fix("receipts/m0_kill_fsql_valid.json"));
         let r = eval_fix(&sl, &tc, &pr, Some("m0-kill-fsql"), Some(&meta), Some(lock.as_bytes()), Some(&inv), Some(&rec), "2026-11-30", true, true);
         assert_eq!(r.exit_code(), 0, "{:?}", r.diagnostics);
         assert_eq!(r.stage_key.as_deref(), Some("M0/profile:m0-kill-fsql"));
@@ -1467,7 +1594,7 @@ mod tests {
     #[test]
     fn metamorphic_reorder_feature_source_and_dev_edge() {
         let (sl, tc, pr, m_base, m_reord, m_dev, lock, inv) = (
-            read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"),
+            pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"),
             read_fix("metadata/m0_clean.json"), read_fix("metadata/m0_reordered.json"), read_fix("metadata/m0_with_dev_edge.json"),
             read_fix("locks/m0.lock"), read_fix("inventories/m0_golden.json"),
         );
@@ -1493,7 +1620,7 @@ mod tests {
 
     #[test]
     fn version_subject_bindings_round_trip_and_slo_sub_05() {
-        let (sl, tc, pr, meta, lock, inv) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/m0.lock"), read_fix("inventories/m0_golden.json"));
+        let (sl, tc, pr, meta, lock, inv) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/m0.lock"), read_fix("inventories/m0_golden.json"));
         let no_inv = eval_fix(&sl, &tc, &pr, Some("m0"), None, None, None, None, "2026-11-30", false, true);
         assert_eq!(no_inv.exit_code(), 1);
         assert!(no_inv.has_diagnostic("profile_lacks_resolved_invocation"));
@@ -1523,12 +1650,69 @@ mod tests {
     }
 
     #[test]
+    fn fd_core_00_crates_and_cargo_lock_crosscheck() {
+        let (sl, tc, pr) = (read_fix("locks/stack_with_fd_core_00.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
+        let parsed = parse_stack_lock_toml(&sl).expect("FD-CORE-00 with crates[] must parse");
+        let core_row = parsed.rows.get("FD-CORE-00").expect("FD-CORE-00 row present");
+        assert_eq!(core_row.crates.len(), 2);
+        assert_eq!(core_row.crates[0].name, "blake3");
+        assert_eq!(core_row.crates[1].name, "libm");
+
+        // Matching Cargo.lock -> PASS (exit 0).
+        let clean_lock = read_fix("locks/cargo_fd_core_00_clean.lock");
+        let ok = eval_fix(&sl, &tc, &pr, None, None, Some(clean_lock.as_bytes()), None, None, "2026-11-30", true, false);
+        assert_eq!(ok.exit_code(), 0, "{:?}", ok.diagnostics);
+
+        // Checksum mismatch between FD-CORE-00 crates[] and Cargo.lock -> FAIL (FPLINE-REF-500, ONLY crate_pin_checksum_mismatch).
+        let bad_cs_lock = read_fix("locks/cargo_fd_core_00_bad_checksum.lock");
+        let r_cs = eval_fix(&sl, &tc, &pr, None, None, Some(bad_cs_lock.as_bytes()), None, None, "2026-11-30", false, false);
+        assert_eq!(r_cs.exit_code(), 8);
+        assert!(r_cs.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
+        assert_eq!(r_cs.diagnostics.len(), 1, "expected ONLY crate_pin_checksum_mismatch, got {:?}", r_cs.diagnostics);
+        assert_eq!(r_cs.diagnostics[0].code, "crate_pin_checksum_mismatch");
+
+        // Version mismatch between FD-CORE-00 crates[] pin and Cargo.lock -> FAIL (FPLINE-REF-500, ONLY crate_pin_version_mismatch).
+        let wrong_ver_lock = read_fix("locks/cargo_fd_core_00_wrong_version.lock");
+        let r_ver = eval_fix(&sl, &tc, &pr, None, None, Some(wrong_ver_lock.as_bytes()), None, None, "2026-11-30", false, false);
+        assert_eq!(r_ver.exit_code(), 8);
+        assert!(r_ver.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
+        assert_eq!(r_ver.diagnostics.len(), 1, "expected ONLY crate_pin_version_mismatch, got {:?}", r_ver.diagnostics);
+        assert_eq!(r_ver.diagnostics[0].code, "crate_pin_version_mismatch");
+
+        // Schema rejects unknown key and "default" feature inside crates[].
+        let bad_key = sl.replace("license = \"MIT\"", "license = \"MIT\", bogus = \"x\"");
+        assert!(parse_stack_lock_toml(&bad_key).is_err());
+        let bad_def = sl.replace("features = []", "features = [\"default\"]");
+        assert!(parse_stack_lock_toml(&bad_def).is_err());
+    }
+
+    #[test]
+    fn live_lock_missing_required_row_rejected() {
+        let (sl, tc, pr) = (read_fix("locks/stack_missing_required_row.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
+        let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+        assert_eq!(r.exit_code(), 8);
+        assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
+        assert_eq!(r.diagnostics.len(), 1, "expected ONLY missing_foundation_row, got {:?}", r.diagnostics);
+        assert_eq!(r.diagnostics[0].code, "missing_foundation_row");
+    }
+
+    #[test]
     fn golden_bd_005_fixtures_and_live_repo_clean() {
         let (sl, tc, pr) = (read_fix("franken-stack.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
-        let live = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", true, false);
+        let parsed = parse_stack_lock_toml(&sl).expect("live franken-stack.lock must parse");
+        assert_eq!(parsed.schema, 1);
+        for req_id in ["FD-RUST-00", "FD-AS-00", "FD-FSQL-00"] {
+            assert!(parsed.rows.contains_key(req_id), "live franken-stack.lock missing {req_id}");
+        }
+        let cargo_toml = fs::read_to_string(repo_root().join("Cargo.toml")).expect("Cargo.toml");
+        if cargo_toml.contains("crates/fpline-core") {
+            assert!(parsed.rows.contains_key("FD-CORE-00"), "live franken-stack.lock missing FD-CORE-00 while crates/fpline-core is active");
+        }
+        let cargo_lock = fs::read(repo_root().join("Cargo.lock")).ok();
+        let live = eval_fix(&sl, &tc, &pr, None, None, cargo_lock.as_deref(), None, None, "2026-11-30", true, false);
         assert_eq!(live.exit_code(), 0, "{:?}", live.diagnostics);
         let summary = verify_bd_005_fixture_suite(repo_root(), &repo_root().join("data/fixtures/bd-005")).unwrap();
         assert!(summary.failures.is_empty() && summary.cases_failed == 0, "{:?}", summary.failures);
-        assert!(summary.pinned_files_verified >= 51 && summary.cases_passed >= 36);
+        assert!(summary.pinned_files_verified >= 57 && summary.cases_passed >= 40);
     }
 }

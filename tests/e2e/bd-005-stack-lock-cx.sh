@@ -298,6 +298,8 @@ def run_step(
 # ----------------------------------------------------------------------------
 gen_m0_out = work_base / "m0_generated_inventory.json"
 gen_kill_out = work_base / "m0_kill_fsql_generated_inventory.json"
+three_row_lock = fixture_dir / "locks/stack_m0_three_rows.lock"
+three_row_lock_digest = tl.blake3_file(str(three_row_lock))
 
 
 def opt_blake3_file(path: Path) -> str:
@@ -309,6 +311,7 @@ run_step(
     step="inventory.generate_m0",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -320,7 +323,7 @@ run_step(
         "lock": tl.blake3_file(str(fixture_dir / "locks/m0.lock")),
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_clean.json")),
         "registry": profiles_digest,
-        "stack_lock": stack_lock_digest,
+        "stack_lock": three_row_lock_digest,
     },
     expected_exit=0,
     expected_inv_digest=exp_m0_inv,
@@ -336,6 +339,7 @@ run_step(
     step="inventory.generate_m0_kill_fsql",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0-kill-fsql",
         "--metadata", str(fixture_dir / "metadata/m0_kill_fsql_clean.json"),
         "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
@@ -347,7 +351,7 @@ run_step(
         "lock": tl.blake3_file(str(fixture_dir / "locks/m0-kill-fsql.lock")),
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_kill_fsql_clean.json")),
         "registry": profiles_digest,
-        "stack_lock": stack_lock_digest,
+        "stack_lock": three_row_lock_digest,
     },
     expected_exit=0,
     expected_inv_digest=exp_kill_inv,
@@ -360,17 +364,31 @@ run_step(
 )
 
 # ----------------------------------------------------------------------------
-# 2. Run `check-stack-lock` (show + verify) and `check-cx`, timing against SLO-SUB-05 (<= 10 s)
+# 2. Run `check-stack-lock` (show + live verify + fixture verify) and `check-cx`
 # ----------------------------------------------------------------------------
+root_cargo_text = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
+req_live_ids = {"FD-RUST-00", "FD-AS-00", "FD-FSQL-00"}
+if "crates/fpline-core" in root_cargo_text:
+    req_live_ids.add("FD-CORE-00")
+
 run_step(
     step="stack.show_read_surface",
     argv_tail=["check-stack-lock", "--show", "--as-of", "2026-11-30", "--json"],
     inputs={"stack_lock": stack_lock_digest},
     expected_exit=0,
     extra_check=lambda p, _: (
-        isinstance(p, dict) and len(p.get("rows", [])) == 3,
-        "stack show must list exactly 3 M0 foundation rows",
+        isinstance(p, dict)
+        and p.get("schema") == 1
+        and req_live_ids.issubset({r.get("id") for r in p.get("rows", []) if isinstance(r, dict)}),
+        f"stack show must list schema=1 and required rows {sorted(req_live_ids)}",
     ),
+)
+
+run_step(
+    step="live.stack_lock_verify",
+    argv_tail=["check-stack-lock", "--verify", "--as-of", "2026-11-30", "--require-fresh", "--json"],
+    inputs={"registry": profiles_digest, "stack_lock": stack_lock_digest, "toolchain": toolchain_digest},
+    expected_exit=0,
 )
 
 _, t_stack_ms = run_step(
@@ -378,6 +396,7 @@ _, t_stack_ms = run_step(
     argv_tail=[
         "check-stack-lock",
         "--verify",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -395,7 +414,7 @@ _, t_stack_ms = run_step(
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_clean.json")),
         "receipt": tl.blake3_file(str(fixture_dir / "receipts/m0_valid.json")),
         "registry": profiles_digest,
-        "stack_lock": stack_lock_digest,
+        "stack_lock": three_row_lock_digest,
         "toolchain": toolchain_digest,
     },
     expected_exit=0,
@@ -456,6 +475,7 @@ run_step(
     step="mutation.pin_checksum_bitflip_500",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
         "--lock", str(fixture_dir / "locks/bitflip_asupersync.lock"),
@@ -463,7 +483,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"lock": tl.blake3_file(str(fixture_dir / "locks/bitflip_asupersync.lock")), "stack_lock": stack_lock_digest},
+    inputs={"lock": tl.blake3_file(str(fixture_dir / "locks/bitflip_asupersync.lock")), "stack_lock": three_row_lock_digest},
     expected_exit=8,
     expected_refusal="FPLINE-REF-500",
     expected_diag="pin_checksum_mismatch",
@@ -476,6 +496,7 @@ run_step(
     step="mutation.pin_wrong_source_500",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/wrong_source_git_asupersync.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -483,7 +504,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/wrong_source_git_asupersync.json")), "stack_lock": stack_lock_digest},
+    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/wrong_source_git_asupersync.json")), "stack_lock": three_row_lock_digest},
     expected_exit=8,
     expected_refusal="FPLINE-REF-500",
     expected_diag="pin_wrong_source",
@@ -496,6 +517,7 @@ run_step(
     step="mutation.pin_rev_mismatch_500",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/ancestor_fsqlite.json"),
         "--lock", str(fixture_dir / "locks/ancestor_fsqlite.lock"),
@@ -516,6 +538,7 @@ run_step(
     step="mutation.inventory_stale_500",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
         "--lock", str(fixture_dir / "locks/m0_edited_stale.lock"),
@@ -537,6 +560,7 @@ run_step(
     step="mutation.confined_to_breach_500",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/confined_to_breach.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -544,7 +568,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/confined_to_breach.json")), "stack_lock": stack_lock_digest},
+    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/confined_to_breach.json")), "stack_lock": three_row_lock_digest},
     expected_exit=8,
     expected_refusal="FPLINE-REF-500",
     expected_diag="confined_to_breach",
@@ -557,6 +581,7 @@ run_step(
     step="mutation.no_admission_route_500",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/no_admission_route.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -564,7 +589,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/no_admission_route.json")), "stack_lock": stack_lock_digest},
+    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/no_admission_route.json")), "stack_lock": three_row_lock_digest},
     expected_exit=8,
     expected_refusal="FPLINE-REF-500",
     expected_diag="no_admission_route",
@@ -577,6 +602,7 @@ run_step(
     step="mutation.second_identity_501",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/second_asupersync_id.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -584,7 +610,7 @@ run_step(
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/second_asupersync_id.json")), "stack_lock": stack_lock_digest},
+    inputs={"metadata": tl.blake3_file(str(fixture_dir / "metadata/second_asupersync_id.json")), "stack_lock": three_row_lock_digest},
     expected_exit=8,
     expected_refusal="FPLINE-REF-501",
     extra_check=lambda p, _: (
@@ -691,11 +717,12 @@ run_step(
     step="mutation.toolchain_drift_509",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--toolchain", str(fixture_dir / "toolchain/drifted_2026_09_15.toml"),
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"stack_lock": stack_lock_digest, "toolchain": tl.blake3_file(str(fixture_dir / "toolchain/drifted_2026_09_15.toml"))},
+    inputs={"stack_lock": three_row_lock_digest, "toolchain": tl.blake3_file(str(fixture_dir / "toolchain/drifted_2026_09_15.toml"))},
     expected_exit=8,
     expected_refusal="FPLINE-REF-509",
     expected_diag="toolchain_drift",
@@ -708,10 +735,11 @@ run_step(
     step="mutation.stale_foundation_warn_507",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--as-of", "2026-12-15",
         "--json",
     ],
-    inputs={"stack_lock": stack_lock_digest, "toolchain": toolchain_digest},
+    inputs={"stack_lock": three_row_lock_digest, "toolchain": toolchain_digest},
     expected_exit=0,
     expected_warning_refusal="FPLINE-REF-507",
     fault_class="bd005.ob_pin.stale_cadence_warn",
@@ -723,16 +751,55 @@ run_step(
     step="mutation.stale_foundation_strict_507",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--as-of", "2026-12-15",
         "--require-fresh",
         "--json",
     ],
-    inputs={"stack_lock": stack_lock_digest, "toolchain": toolchain_digest},
+    inputs={"stack_lock": three_row_lock_digest, "toolchain": toolchain_digest},
     expected_exit=8,
     expected_refusal="FPLINE-REF-507",
     fault_class="bd005.ob_pin.stale_cadence_strict",
     fault_control="xtask.check_stack_lock.ob_pin_require_fresh",
     fixture_seed="stale_foundation_strict_507",
+)
+
+run_step(
+    step="mutation.missing_required_row_500",
+    argv_tail=[
+        "check-stack-lock",
+        "--stack-lock", str(fixture_dir / "locks/stack_missing_required_row.lock"),
+        "--as-of", "2026-11-30",
+        "--json",
+    ],
+    inputs={"stack_lock": tl.blake3_file(str(fixture_dir / "locks/stack_missing_required_row.lock"))},
+    expected_exit=8,
+    expected_refusal="FPLINE-REF-500",
+    expected_diag="missing_foundation_row",
+    fault_class="bd005.lock.missing_required_row",
+    fault_control="xtask.check_stack_lock.required_rows",
+    fixture_seed="missing_required_row_500",
+)
+
+run_step(
+    step="mutation.fd_core_00_crates_checksum_mismatch_500",
+    argv_tail=[
+        "check-stack-lock",
+        "--stack-lock", str(fixture_dir / "locks/stack_with_fd_core_00.lock"),
+        "--lock", str(fixture_dir / "locks/cargo_fd_core_00_bad_checksum.lock"),
+        "--as-of", "2026-11-30",
+        "--json",
+    ],
+    inputs={
+        "lock": tl.blake3_file(str(fixture_dir / "locks/cargo_fd_core_00_bad_checksum.lock")),
+        "stack_lock": tl.blake3_file(str(fixture_dir / "locks/stack_with_fd_core_00.lock")),
+    },
+    expected_exit=8,
+    expected_refusal="FPLINE-REF-500",
+    expected_diag="crate_pin_checksum_mismatch",
+    fault_class="bd005.fd_core_00.cargo_lock_checksum_mismatch",
+    fault_control="xtask.check_stack_lock.crates_cargo_lock_crosscheck",
+    fixture_seed="fd_core_00_crates_checksum_mismatch_500",
 )
 
 run_step(
@@ -762,6 +829,7 @@ run_step(
     step="mutation.profile_unknown_fallback",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profiles", str(fixture_dir / "profiles/unknown_fallback.toml"),
         "--as-of", "2026-11-30",
         "--json",
@@ -778,6 +846,7 @@ run_step(
     step="mutation.profile_empty_scaffold",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profiles", str(repo_root / "data/fixtures/bd-001/build_profiles.toml"),
         "--as-of", "2026-11-30",
         "--json",
@@ -794,6 +863,7 @@ run_step(
     step="mutation.receipt_wrong_manifest",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -814,6 +884,7 @@ run_step(
     step="mutation.receipt_wrong_lock",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -834,12 +905,13 @@ run_step(
     step="mutation.profile_lacks_invocation",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--require-resolved-invocation",
         "--as-of", "2026-11-30",
         "--json",
     ],
-    inputs={"registry": profiles_digest, "stack_lock": stack_lock_digest},
+    inputs={"registry": profiles_digest, "stack_lock": three_row_lock_digest},
     expected_exit=1,
     expected_diag="profile_lacks_resolved_invocation",
     fault_class="bd005.binding.missing_resolved_invocation",
@@ -855,6 +927,7 @@ run_step(
     argv_tail=[
         "check-stack-lock",
         "--verify",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0-kill-fsql",
         "--metadata", str(fixture_dir / "metadata/m0_kill_fsql_clean.json"),
         "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
@@ -872,7 +945,7 @@ run_step(
         "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_kill_fsql_clean.json")),
         "receipt": tl.blake3_file(str(fixture_dir / "receipts/m0_kill_fsql_valid.json")),
         "registry": profiles_digest,
-        "stack_lock": stack_lock_digest,
+        "stack_lock": three_row_lock_digest,
     },
     expected_exit=0,
     expected_inv_digest=exp_kill_inv,
@@ -890,6 +963,7 @@ run_step(
     step="metamorphic.reordered_packages",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_reordered.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),
@@ -908,6 +982,7 @@ run_step(
     step="metamorphic.dev_only_edge",
     argv_tail=[
         "check-stack-lock",
+        "--stack-lock", str(three_row_lock),
         "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/m0_with_dev_edge.json"),
         "--lock", str(fixture_dir / "locks/m0.lock"),

@@ -22,12 +22,18 @@
     "inventories/m0_kill_fsql_golden.json": "blake3:e601ab09a43e630fd1a351abaa2518c6422fc7909509d302f28c5d1555675203",
     "locks/ancestor_fsqlite.lock": "blake3:ce1b18704bcd288164bf8a40c57646ba39c8d6f408d1553dd11106dc6231b3e7",
     "locks/bitflip_asupersync.lock": "blake3:27546570bb005725c0de604085c4bf60a0b1b2802bf904d8a9aaef40794b7bbc",
+    "locks/cargo_fd_core_00_bad_checksum.lock": "blake3:a0bdae8d83af6ffbe8a034bc6be32e845d0c93ec1f002a2265c3bb678f880c42",
+    "locks/cargo_fd_core_00_clean.lock": "blake3:148abd8bf85422bb2d2ed5144b279b19d25eed6746876e48d2fb59eaa00a7859",
+    "locks/cargo_fd_core_00_wrong_version.lock": "blake3:abcf81bf4e4a719c494a503faeca99424a07f19432f86194b852f98fd0455fe5",
     "locks/m0-kill-fsql.lock": "blake3:ef1691be35439fa4e93ea3ca9150702d9b5949678227d4c150f6eed803c9d867",
     "locks/m0.lock": "blake3:cbc13fb6067e950b9c76cfe8740d2ebe2f914cec1db45275a2601382ae9a41e7",
     "locks/m0_edited_stale.lock": "blake3:10a9cb50a957358c3479c8436d23378359e998605946b074608cd6f54a67c0b7",
     "locks/m0_with_ftui.lock": "blake3:3c49e8ea34e22722f8d7f9e0382514b53acde43f388b38e3ff2be4cf2be76ab5",
     "locks/split_cx_coupled_bump.lock": "blake3:8a5d78f7dc3613b804a2a3bd4a3f8d6de69248681cf4441d13562e970fc97bfa",
-    "locks/stack_ancestor_fsql_floor.lock": "blake3:b4ab0bd1cbd96c0f9f0bb8b1cb54b3a467824399300d8c3fb783ff51057cf14d",
+    "locks/stack_ancestor_fsql_floor.lock": "blake3:5222f0d2c8e87b1bbb026df856f93563443590581df4290ca0a79961a16e4813",
+    "locks/stack_m0_three_rows.lock": "blake3:458a60fbafa817bbf29a73cd2f128b1003276c4db9104c1192e325b80c27dd40",
+    "locks/stack_missing_required_row.lock": "blake3:66556599b6a10262f5585991d02bbb67a5e93e8f9f1b2b3d8a5397b97ea6a831",
+    "locks/stack_with_fd_core_00.lock": "blake3:0efcd87c6e581c81d6b6a58c8481f5a3cd70a909751fdcb97b620f2ebc8e4bf9",
     "locks/stack_with_ftui.lock": "blake3:e8ccc4595fe4b4257950ce706fb6f51042c92c2b654f6b1f86bd81f9a418afd2",
     "locks/stack_with_ftui_row_allows_exec.lock": "blake3:6706d3649bcdf74a42c9426e6456b6a9daaa0aca78356f07159ac360903d3a10",
     "metadata/ancestor_fsqlite.json": "blake3:6b1fe727ab5fffad4ba982658a8bf5a67d7e70d80a8753831d7bbe1e410ecb27",
@@ -394,6 +400,40 @@
       "profile_id": "m0",
       "expected_exit": 8,
       "expected_refusal": "FPLINE-REF-501"
+    },
+    {
+      "id": "fd_core_00_crates_clean",
+      "stack_lock": "locks/stack_with_fd_core_00.lock",
+      "lock": "locks/cargo_fd_core_00_clean.lock",
+      "as_of": "2026-11-30",
+      "require_fresh": true,
+      "expected_exit": 0
+    },
+    {
+      "id": "fd_core_00_crates_checksum_mismatch_500",
+      "stack_lock": "locks/stack_with_fd_core_00.lock",
+      "lock": "locks/cargo_fd_core_00_bad_checksum.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "crate_pin_checksum_mismatch"
+    },
+    {
+      "id": "fd_core_00_crates_version_mismatch_500",
+      "stack_lock": "locks/stack_with_fd_core_00.lock",
+      "lock": "locks/cargo_fd_core_00_wrong_version.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "crate_pin_version_mismatch"
+    },
+    {
+      "id": "missing_required_row_500",
+      "stack_lock": "locks/stack_missing_required_row.lock",
+      "as_of": "2026-11-30",
+      "expected_exit": 8,
+      "expected_refusal": "FPLINE-REF-500",
+      "expected_diagnostic": "missing_foundation_row"
     }
   ]
 }
