@@ -11,6 +11,12 @@
 //! Synthetic refund receipts retain all operands and can be recomputed; they
 //! cannot authorize a payment or supply a production convention.
 //!
+//! Meter corrections bind an admitted measurement vintage to its sourced
+//! reading/true factor at the same knowledge cut. They preserve the exact
+//! correction and signed imbalance delta, with one registered posting round.
+//! Admitting a new vintage or issuing a prior-period allocation remains an
+//! explicit action by the appropriate owner.
+//!
 //! # Execute numbers with their evidence
 //!
 //! NumericClaim binds values to admitted support, state, source vintages and
@@ -69,6 +75,7 @@ mod evidence;
 mod fallback;
 mod guards;
 mod identity;
+mod meter_correction;
 mod numeric;
 mod state;
 mod support;
@@ -81,6 +88,7 @@ pub use evidence::*;
 pub use fallback::*;
 pub use guards::*;
 pub use identity::*;
+pub use meter_correction::*;
 pub use numeric::*;
 pub use state::*;
 pub use support::*;
