@@ -1096,12 +1096,49 @@ root_cargo_digest = tl.blake3_file(fpath("Cargo.toml"))
 core_cargo_digest = tl.blake3_file(fpath("crates/fpline-core/Cargo.toml"))
 core_contract_digest = tl.blake3_file(fpath("crates/fpline-core/CONTRACT.md"))
 
-with open(fpath("registries/lifts.toml"), "rb") as f:
-    lifts_doc = tomllib.load(f)
-if lifts_doc.get("schema_version") != 2:
-    d12_errors.append("lifts.toml schema_version != 2")
-if lifts_doc.get("lift"):
-    d12_errors.append(f"M0 lifts.toml must have 0 [[lift]] rows, found {len(lifts_doc['lift'])}")
+def check_zero_lifts_toml(raw_text: str) -> tuple[bool, str]:
+    """Real stdlib tomllib check: `lift` must be absent or an empty list (never non-list or non-empty)."""
+    try:
+        doc = tomllib.loads(raw_text)
+    except Exception as exc:
+        return False, f"invalid TOML: {exc}"
+    if "lift" not in doc:
+        return True, "absent"
+    lift_val = doc.get("lift", [])
+    if isinstance(lift_val, list) and len(lift_val) == 0:
+        return True, "empty_array"
+    return False, f"forbidden `lift` entry ({type(lift_val).__name__}: {lift_val!r})"
+
+
+with open(fpath("registries/lifts.toml"), "r", encoding="utf-8") as f:
+    lifts_raw = f.read()
+lifts_ok, lifts_detail = check_zero_lifts_toml(lifts_raw)
+if not lifts_ok:
+    d12_errors.append(f"M0 lifts.toml failed zero-lift check: {lifts_detail}")
+else:
+    lifts_doc = tomllib.loads(lifts_raw)
+    if lifts_doc.get("schema_version") != 2:
+        d12_errors.append("lifts.toml schema_version != 2")
+
+# Verify the real tomllib zero-lift predicate against the full TOML edge matrix.
+for edge_label, edge_src, expect_ok in [
+    ("comment_only", "# [[lift]] comment\nschema_version = 2\n", True),
+    ("single_quoted_hash", "schema_version = 2\nnote = 'a # [[lift]]'\n", True),
+    ("single_quoted_dquote_comment", "schema_version = 2\nnote = 'a\"b' # [[lift]]\n", True),
+    ("multiline_basic_lift", 'schema_version = 2\nnote = """\n[[lift]]\n"""\n', True),
+    ("multiline_literal_lift", "schema_version = 2\nnote = '''\n[[lift]]\n'''\n", True),
+    ("empty_lift_array", "schema_version = 2\nlift = []\n", True),
+    ("standard_lift", 'schema_version = 2\n[[lift]]\nsource = "a"\n', False),
+    ("spaced_brackets_lift", 'schema_version = 2\n[[ lift ]]\nsource = "a"\n', False),
+    ("quoted_table_key_lift", 'schema_version = 2\n[["lift"]]\nsource = "a"\n', False),
+    ("empty_lift_table", "schema_version = 2\n[lift]\n", False),
+    ("dotted_lift_subtable", 'schema_version = 2\n[lift.sub]\nsource = "a"\n', False),
+    ("inline_lift_array", 'schema_version = 2\nlift = [{ source = "a" }]\n', False),
+    ("scalar_empty_string_lift", 'schema_version = 2\nlift = ""\n', False),
+]:
+    got_ok, got_msg = check_zero_lifts_toml(edge_src)
+    if got_ok != expect_ok:
+        d12_errors.append(f"lifts edge matrix `{edge_label}` expected ok={expect_ok}, got ok={got_ok} ({got_msg})")
 
 for pkg in cl_doc.get("package", []):
     pname = pkg.get("name", "")

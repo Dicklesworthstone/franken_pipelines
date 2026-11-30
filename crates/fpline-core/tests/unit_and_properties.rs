@@ -18,6 +18,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
+#[allow(dead_code)]
+#[path = "../../../xtask/src/toml_lite.rs"]
+mod toml_lite;
+
 use fpline_core::det::{atan2, cbrt, cos, exp, ln, pow, sin};
 use fpline_core::determinism::{
     BitwisePortable, Classified, ClassifiedOutput, Exact, OutputClass, ThreadVariant,
@@ -398,21 +402,24 @@ fn verify_ka_sub_12_delta(
     Ok(())
 }
 
-fn toml_has_lift_table(src: &str) -> bool {
-    for raw_line in src.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
+/// Verifies a `lifts.toml` document contains zero `lift` entries using BD-006's real std-only
+/// TOML parser (`xtask/src/toml_lite.rs`, no new crate added to `Cargo.lock`).
+///
+/// Succeeds only when `src` parses cleanly and the top-level `lift` key is either absent or an
+/// empty array; any `[[lift]]`, `[[ lift ]]`, `[["lift"]]`, `[lift]`, `[lift.sub]`, non-empty
+/// `lift = [...]`, non-array `lift` scalar/table, or TOML parse error fails closed.
+fn check_zero_lifts_toml(src: &str) -> Result<toml_lite::Document, String> {
+    let doc = toml_lite::parse(src)?;
+    match doc.root.get("lift") {
+        None => Ok(doc),
+        Some(toml_lite::Value::Array(arr)) if arr.is_empty() => Ok(doc),
+        Some(toml_lite::Value::Array(arr)) => {
+            Err(format!("M0 lifts.toml must have 0 lift rows, found {}", arr.len()))
         }
-        if line == "[[lift]]"
-            || line == "[lift]"
-            || line.starts_with("lift =")
-            || line.starts_with("lift=")
-        {
-            return true;
-        }
+        Some(other) => Err(format!(
+            "`lift` key must be absent or an empty array, found non-array value: {other:?}"
+        )),
     }
-    false
 }
 
 fn cargo_lock_package_checksum(lock_text: &str, pkg_name: &str, pkg_version: &str) -> Option<String> {
@@ -1009,24 +1016,94 @@ fn output_classification_and_ids_smoke() {
 fn neg_no_lift_row_and_no_frankensim_deps() {
     let root = repo_root();
     let lifts = fs::read_to_string(root.join("registries/lifts.toml")).expect("read lifts.toml");
-    // Parse non-comment TOML lines rather than raw substring search, because
-    // `registries/lifts.toml` documents `[[lift]]` inside header `#` comments (int2 failure 1).
-    assert!(
-        !toml_has_lift_table(&lifts),
-        "M0 lifts.toml must contain zero [[lift]] rows (D-12 / L-6)"
+    // Parse with BD-006's real TOML parser (`xtask/src/toml_lite.rs`) rather than a hand-rolled
+    // line scanner so comments, literal/multiline strings, quoted/spaced table headers, dotted
+    // subtables, and inline arrays are all handled faithfully (int2 failure 1).
+    let live_doc = check_zero_lifts_toml(&lifts)
+        .expect("M0 lifts.toml must parse cleanly with zero [[lift]] rows (D-12 / L-6)");
+    assert_eq!(
+        live_doc.root.get("schema_version").and_then(toml_lite::Value::as_i64),
+        Some(2),
+        "M0 lifts.toml must declare schema_version = 2"
     );
-    assert!(
-        !toml_has_lift_table("# [[lift]] comment only\nschema_version = 2\n"),
-        "comment mentioning [[lift]] must not trigger lift-row detection"
-    );
-    assert!(
-        toml_has_lift_table("schema_version = 2\n[[lift]]\nsource = \"a\"\n"),
-        "actual [[lift]] row must be caught"
-    );
-    assert!(
-        toml_has_lift_table("schema_version = 2\n[[lift]] # trailing comment\n"),
-        "[[lift]] with trailing comment must be caught"
-    );
+
+    // Edge matrix — cases that MUST pass with zero lifts:
+    let clean_cases: &[(&str, &str, Option<(&str, &str)>)] = &[
+        (
+            "comment_only",
+            "# [[lift]] comment only\nschema_version = 2\n",
+            None,
+        ),
+        (
+            "double_quoted_hash",
+            "schema_version = 2\nnote = \"a # [[lift]]\"\n",
+            Some(("note", "a # [[lift]]")),
+        ),
+        (
+            "single_quoted_hash",
+            "schema_version = 2\nnote = 'a # [[lift]]'\n",
+            Some(("note", "a # [[lift]]")),
+        ),
+        (
+            "single_quoted_dquote_with_trailing_comment",
+            "schema_version = 2\nnote = 'a\"b' # [[lift]]\n",
+            Some(("note", "a\"b")),
+        ),
+        (
+            "multiline_basic_string_holding_lift",
+            "schema_version = 2\nnote = \"\"\"\n[[lift]]\n\"\"\"\n",
+            Some(("note", "[[lift]]\n")),
+        ),
+        (
+            "multiline_literal_string_holding_lift",
+            "schema_version = 2\nnote = '''\n[[lift]]\n'''\n",
+            Some(("note", "[[lift]]\n")),
+        ),
+        (
+            "explicit_empty_lift_array",
+            "schema_version = 2\nlift = []\n",
+            None,
+        ),
+    ];
+    for (label, sample, exp_kv) in clean_cases {
+        let doc = check_zero_lifts_toml(sample)
+            .unwrap_or_else(|e| panic!("clean TOML edge case `{label}` must pass: {e}"));
+        if let Some((k, exp_v)) = exp_kv {
+            assert_eq!(
+                doc.root.get(*k).and_then(toml_lite::Value::as_str),
+                Some(*exp_v),
+                "clean TOML edge case `{label}` misparsed `{k}`"
+            );
+        }
+    }
+
+    // Edge matrix — cases that MUST fail closed (non-empty lift array, non-array lift key, or parse error):
+    let rejected_cases: &[(&str, &str)] = &[
+        ("standard_lift_row", "schema_version = 2\n[[lift]]\nsource = \"a\"\n"),
+        (
+            "lift_row_trailing_comment",
+            "schema_version = 2\n[[lift]] # trailing comment\nsource = \"a\"\n",
+        ),
+        ("spaced_brackets_lift", "schema_version = 2\n[[ lift ]]\nsource = \"a\"\n"),
+        ("double_quoted_table_key", "schema_version = 2\n[[\"lift\"]]\nsource = \"a\"\n"),
+        ("single_quoted_table_key", "schema_version = 2\n[['lift']]\nsource = \"a\"\n"),
+        ("empty_lift_table", "schema_version = 2\n[lift]\n"),
+        ("dotted_lift_subtable", "schema_version = 2\n[lift.sub]\nsource = \"a\"\n"),
+        ("inline_lift_array", "schema_version = 2\nlift = [{ source = \"a\" }]\n"),
+        (
+            "inline_lift_array_extra_spaces",
+            "schema_version = 2\nlift  = [{ source = \"a\" }]\n",
+        ),
+        ("scalar_empty_string_lift", "schema_version = 2\nlift = \"\"\n"),
+        ("malformed_toml", "schema_version = 2\n[[lift\n"),
+    ];
+    for (label, sample) in rejected_cases {
+        assert!(
+            check_zero_lifts_toml(sample).is_err(),
+            "TOML lift case `{label}` MUST be rejected"
+        );
+    }
+
     let lock = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
     for forbidden in ["name = \"fs-blake3\"", "name = \"fs-math\"", "name = \"frankensim"] {
         assert!(

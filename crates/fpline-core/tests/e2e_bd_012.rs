@@ -266,7 +266,7 @@ fn opcode_name(opcode: u8) -> &'static str {
 }
 
 #[test]
-#[ignore = "probe invoked by tests/e2e/bd-012-core-determinism.sh and .github/workflows/ci.yml:193"]
+#[ignore = "probe invoked by tests/e2e/bd-012-core-determinism.sh and .github/workflows/ci.yml:200"]
 fn bd012_probe_ka_sub_12() {
     let dir = repo_root().join("fixtures/golden/det/ka-sub-12");
     let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read inputs.bin");

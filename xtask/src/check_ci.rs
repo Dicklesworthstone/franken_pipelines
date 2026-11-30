@@ -253,9 +253,15 @@ fn trim_yaml_scalar(s: &str) -> &str {
     }
 }
 
-/// Extracts the `aggregate:` job byte span under `jobs:` and parses its `needs:`
-/// dependency list whether written as a YAML flow sequence (`needs: [lane, plan_lint]`),
+/// Extracts the `aggregate:` job byte span under top-level `jobs:` and parses its direct
+/// `needs:` property whether written as a YAML flow sequence (`needs: [lane, plan_lint]`),
 /// a scalar (`needs: lane`), or a YAML block sequence (`needs:\n  - lane\n  - plan_lint`).
+///
+/// Strict YAML indentation scoping:
+/// - `jobs:` must sit at top-level indent 0;
+/// - `aggregate:` must sit at the direct job indent (the first non-empty child indent under `jobs:`);
+/// - `needs:` must sit at the direct property indent of `aggregate:` (the first non-empty child
+///   indent under `aggregate:`), so nested step scripts/mappings cannot forge `aggregate:` or `needs:`.
 pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Vec<String>)> {
     let mut lines: Vec<(usize, usize, &str)> = Vec::new();
     let mut off = 0usize;
@@ -268,6 +274,7 @@ pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Ve
 
     let mut in_jobs = false;
     let mut jobs_indent = 0usize;
+    let mut job_indent: Option<usize> = None;
     let mut agg_line_idx: Option<usize> = None;
     let mut agg_indent = 0usize;
     let mut agg_end = clean.len();
@@ -278,14 +285,13 @@ pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Ve
             continue;
         }
         if !in_jobs {
-            if trimmed == "jobs:" {
+            if indent == 0 && trimmed == "jobs:" {
                 in_jobs = true;
                 jobs_indent = indent;
             }
             continue;
         }
-        if let Some(a_idx) = agg_line_idx {
-            let _ = a_idx;
+        if agg_line_idx.is_some() {
             if indent <= agg_indent {
                 agg_end = byte_off;
                 break;
@@ -294,7 +300,8 @@ pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Ve
             if indent <= jobs_indent {
                 break;
             }
-            if trimmed == "aggregate:" {
+            let direct_job_indent = *job_indent.get_or_insert(indent);
+            if indent == direct_job_indent && trimmed == "aggregate:" {
                 agg_line_idx = Some(idx);
                 agg_indent = indent;
             }
@@ -303,6 +310,7 @@ pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Ve
 
     let start_idx = agg_line_idx?;
     let agg_start = lines[start_idx].0;
+    let mut prop_indent: Option<usize> = None;
     let mut needs = Vec::new();
     let mut idx = start_idx + 1;
     while idx < lines.len() && lines[idx].0 < agg_end {
@@ -312,7 +320,11 @@ pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Ve
             idx += 1;
             continue;
         }
-        if indent > agg_indent && let Some(rest_raw) = trimmed.strip_prefix("needs:") {
+        let direct_prop_indent = *prop_indent.get_or_insert(indent);
+        if indent == direct_prop_indent
+            && let Some(rest_raw) = trimmed.strip_prefix("needs:")
+            && (rest_raw.is_empty() || rest_raw.starts_with([' ', '\t']))
+        {
             let rest = rest_raw.trim();
             if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
                 for item in inner.split(',') {
@@ -1669,5 +1681,103 @@ mod tests {
         let e4 = validate_workflow_yaml(&no_fuzz, &cfg, "no_fuzz.yml");
         assert_eq!(e4.len(), 1, "expected only ci_wf_fuzz_check, got: {e4:?}");
         assert!(e4[0].contains("ci_wf_fuzz_check"));
+    }
+
+    #[test]
+    fn aggregate_scoping_and_guard_deletion_negatives() {
+        let cfg = load_live_lanes();
+        let live = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("live ci.yml");
+
+        // (a) Isolated missing `needs.lane.result` while `needs.plan_lint.result` and `"success"`
+        // remain present: fails with ONLY `ci_wf_aggregate_needs_result`.
+        // Guard-deletion proof: deleting `!agg_sec.contains("needs.lane.result")` lets this pass.
+        let no_lane_res = live.replace("needs.lane.result", "needs.other.result");
+        assert_ne!(no_lane_res, live);
+        assert!(no_lane_res.contains("needs.plan_lint.result"));
+        let ea = validate_workflow_yaml(&no_lane_res, &cfg, "missing_lane_result_only.yml");
+        assert_eq!(ea.len(), 1, "(a) expected only ci_wf_aggregate_needs_result, got: {ea:?}");
+        assert!(ea[0].contains("ci_wf_aggregate_needs_result"));
+        assert_no_product_refusal(&ea);
+
+        // (b1) `needs.*.result` placed ONLY in a sibling job AFTER `aggregate:` (`plan_lint:`):
+        // fails with ONLY `ci_wf_aggregate_needs_result`.
+        // Guard-deletion proof: removing `agg_end` (`&clean[agg_start..]`) or the whole slice
+        // (`&clean`) lets this pass.
+        let agg_without_res = live
+            .replace("needs.lane.result", "needs.other_lane.result")
+            .replace("needs.plan_lint.result", "needs.other_pl.result");
+        let sibling_after = agg_without_res.replacen(
+            "          python3 --version",
+            "          python3 --version\n          echo \"${{ needs.lane.result }} ${{ needs.plan_lint.result }} 'success'\"",
+            1,
+        );
+        assert_ne!(sibling_after, agg_without_res);
+        let eb1 = validate_workflow_yaml(&sibling_after, &cfg, "sibling_after_needs_result.yml");
+        assert_eq!(eb1.len(), 1, "(b1) expected only ci_wf_aggregate_needs_result, got: {eb1:?}");
+        assert!(eb1[0].contains("ci_wf_aggregate_needs_result"));
+        assert_no_product_refusal(&eb1);
+
+        // (b2) `needs.*.result` placed ONLY in a sibling job BEFORE `aggregate:` (`lane:`):
+        // fails with ONLY `ci_wf_aggregate_needs_result`.
+        // Guard-deletion proof: removing `agg_start` (`&clean[..agg_end]`) or the whole slice
+        // (`&clean`) lets this pass.
+        let sibling_before = agg_without_res.replacen(
+            "          echo \"rustc: ${rustc_ver}\"",
+            "          echo \"rustc: ${rustc_ver}\"\n          echo \"${{ needs.lane.result }} ${{ needs.plan_lint.result }} 'success'\"",
+            1,
+        );
+        assert_ne!(sibling_before, agg_without_res);
+        let eb2 = validate_workflow_yaml(&sibling_before, &cfg, "sibling_before_needs_result.yml");
+        assert_eq!(eb2.len(), 1, "(b2) expected only ci_wf_aggregate_needs_result, got: {eb2:?}");
+        assert!(eb2[0].contains("ci_wf_aggregate_needs_result"));
+        assert_no_product_refusal(&eb2);
+
+        // (c) Bad `needs` AND missing `needs.lane.result` together: MUST emit BOTH
+        // `ci_wf_aggregate_job` AND `ci_wf_aggregate_needs_result`.
+        // Guard-deletion proof: gating `ci_wf_aggregate_needs_result` on `has_lane && has_plan_lint`
+        // (or on `clean.find("needs: [lane]")`) suppresses the second error and fails this test.
+        let bad_needs_and_no_res = live
+            .replacen("needs: [lane, plan_lint]", "needs: [lane]", 1)
+            .replace("needs.lane.result", "needs.other.result");
+        let ec = validate_workflow_yaml(&bad_needs_and_no_res, &cfg, "bad_needs_and_missing_res.yml");
+        assert_eq!(ec.len(), 2, "(c) expected both aggregate job and result errors, got: {ec:?}");
+        assert!(ec.iter().any(|e| e.contains("ci_wf_aggregate_job")));
+        assert!(ec.iter().any(|e| e.contains("ci_wf_aggregate_needs_result")));
+        assert_no_product_refusal(&ec);
+
+        // (d) Nested `aggregate:` decoy inside `lane:` step (indent 10) while real direct-child
+        // `aggregate:` (indent 2) omits `plan_lint` from `needs:`: fails with ONLY `ci_wf_aggregate_job`.
+        // Guard-deletion proof: dropping `indent == direct_job_indent` hijacks onto the decoy
+        // inside `lane:` (which carries both `needs: [lane, plan_lint]` and `needs.*.result`)
+        // and returns 0 errors.
+        let nested_agg_hijack = live
+            .replacen("\n    needs: [lane, plan_lint]\n", "\n    needs: [lane]\n", 1)
+            .replacen(
+                "          echo \"rustc: ${rustc_ver}\"",
+                "          echo \"rustc: ${rustc_ver}\"\n          aggregate:\n            needs: [lane, plan_lint]\n            run: test \"${{ needs.lane.result }}\" = 'success' && test \"${{ needs.plan_lint.result }}\" = 'success'",
+                1,
+            );
+        assert_ne!(nested_agg_hijack, live);
+        let ed = validate_workflow_yaml(&nested_agg_hijack, &cfg, "nested_aggregate_hijack.yml");
+        assert_eq!(ed.len(), 1, "(d) expected only ci_wf_aggregate_job, got: {ed:?}");
+        assert!(ed[0].contains("ci_wf_aggregate_job"));
+        assert_no_product_refusal(&ed);
+
+        // (e) Nested `needs: [lane, plan_lint]` decoy inside `aggregate.steps[*].run` (indent 10)
+        // while direct job-level `needs:` (indent 4) is absent: fails with ONLY `ci_wf_aggregate_job`.
+        // Guard-deletion proof: dropping `indent == direct_prop_indent` (reverting to `indent > agg_indent`)
+        // accepts the decoy inside `steps:` and returns 0 errors.
+        let nested_needs_hijack = live
+            .replacen("    needs: [lane, plan_lint]\n", "", 1)
+            .replacen(
+                "          if [ \"${{ needs.lane.result }}\" != \"success\" ]; then",
+                "          needs: [lane, plan_lint]\n          if [ \"${{ needs.lane.result }}\" != \"success\" ]; then",
+                1,
+            );
+        assert_ne!(nested_needs_hijack, live);
+        let ee = validate_workflow_yaml(&nested_needs_hijack, &cfg, "nested_needs_hijack.yml");
+        assert_eq!(ee.len(), 1, "(e) expected only ci_wf_aggregate_job, got: {ee:?}");
+        assert!(ee[0].contains("ci_wf_aggregate_job"));
+        assert_no_product_refusal(&ee);
     }
 }
