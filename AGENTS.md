@@ -34,6 +34,11 @@ also bind, and they win any conflict:
    script with the binary path from `env!("CARGO_BIN_EXE_<bin>")` (for example `XTASK_BIN`) and asserts success.
    The script must not call `cargo build` when that variable is set, and may use only tools a Linux worker has
    (bash, python3 stdlib, coreutils).
+   **Smoke-run every e2e script before hand-off.** Run it once on this Mac as
+   `XTASK_BIN=/usr/bin/false FPLINE_TESTLOG_OUT=<scratch path> bash tests/e2e/<script>`. This compiles nothing.
+   Every xtask step fails, which is expected; what you are looking for is a Python or bash error (a traceback, a
+   wrong name, a validator assertion), which must not occur. Report the smoke run under "ran". It is not evidence
+   that any step passes.
 5. **Commit.** Commit only your bead's paths: `git add <explicit paths>`, never `-A` or `.`. Run
    `ubs <changed files>` first. The message is `BD-nnn: <what changed>`. Do not push; the orchestrator pushes after
    verification.
