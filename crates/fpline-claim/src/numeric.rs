@@ -7,7 +7,7 @@
 use crate::{
     BlockingAxis, Ceiling, ClaimError, ClaimInput, ClaimInputParts, Color, Coverage,
     DataOrigin, DerivedState, Dimension, InputRole, Knowledge, MappingRequest, Meaning,
-    Operator, PropositionBasis, QualifiedTransform, RefusalCode, RenderMetadata, Rendered,
+    Operator, PropositionBasis, QualifiedTransform, QueryCut, RefusalCode, RenderMetadata, Rendered,
     Support, SupportCell, TemporalResolution, TransformId, UseAdmission, UseRequest,
     MAX_SUPPORT_CELLS, compose, error::refuse, guard_use, render,
 };
@@ -61,6 +61,7 @@ pub struct NumericClaim {
     values: BTreeMap<SupportCell, Rational>,
     sources: BTreeMap<ClaimId, RenderMetadata>,
     transforms: BTreeSet<NumericTransform>,
+    producer: Option<NumericTransform>,
 }
 impl std::fmt::Debug for NumericClaim {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -189,8 +190,14 @@ impl NumericClaim {
         }
         Ok(Self {
             input, semantics, proposition, values,
-            sources: BTreeMap::from([(source, metadata)]), transforms: BTreeSet::new(),
+            sources: BTreeMap::from([(source, metadata)]), transforms: BTreeSet::new(), producer: None,
         })
+    }
+
+    /// The producing step, distinct from the set of ancestral transforms.
+    /// Only execution can create this binding; admitting a source cannot.
+    pub(crate) fn fallback_binding(&self) -> Option<(&NumericTransform, &QueryCut)> {
+        self.producer.as_ref().map(|producer| (producer, self.input.parts().state.cut()))
     }
 
     fn preflight(inputs: &[&Self]) -> Result<(), ClaimError> {
@@ -283,11 +290,12 @@ impl NumericClaim {
             }
             transforms.extend(input.transforms.iter().cloned());
         }
-        transforms.insert(NumericTransform {
+        let producer = NumericTransform {
             id: transform.contract().id().clone(),
             registry: transform.registry_digest(), qualification: transform.witness(), shift,
-        });
-        Ok(Self { input: derived.into_input(InputRole::Series), semantics, proposition, values, sources, transforms })
+        };
+        transforms.insert(producer.clone());
+        Ok(Self { input: derived.into_input(InputRole::Series), semantics, proposition, values, sources, transforms, producer: Some(producer) })
     }
 
     pub fn additive_union(

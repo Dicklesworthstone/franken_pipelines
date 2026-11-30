@@ -1,4 +1,4 @@
-use crate::{Ceiling, ClaimError, DerivedState, Evidence, Purpose, QualifiedTransform, QueryCut, Refusal, RefusalCode, ScopeId, TransformId, error::refuse};
+use crate::{Ceiling, ClaimError, Evidence, Purpose, Refusal, RefusalCode, ScopeId, error::refuse};
 use fpline_units::{BasisId, ClaimId, Digest};
 
 /// Distinct propositions, not coercible aliases of the same number.
@@ -156,55 +156,3 @@ pub fn require_inputs<T>(inputs: Vec<Result<T, Refusal>>) -> Result<Vec<T>, Refu
     failures.sort_by(|a, b| (a.code, a.rule, &a.reason).cmp(&(b.code, b.rule, &b.reason)));
     match failures.into_iter().next() { Some(refusal) => Err(refusal), None => Ok(values) }
 }
-
-/// A fallback is a separately qualified transformation with its own evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FallbackDeclaration {
-    for_code: RefusalCode,
-    transform: TransformId,
-    registry_digest: Digest,
-    qualification: Digest,
-    cut: QueryCut,
-}
-impl FallbackDeclaration {
-    pub fn new(for_code: RefusalCode, transform: &QualifiedTransform) -> Self {
-        Self { for_code, transform: transform.contract().id().clone(),
-            registry_digest: transform.registry_digest(), qualification: transform.witness(), cut: transform.cut().clone() }
-    }
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AppliedFallback<T> {
-    value: T,
-    derived: DerivedState,
-    original_refusal: Refusal,
-}
-impl<T> AppliedFallback<T> {
-    pub fn value(&self) -> &T { &self.value }
-    pub fn derived(&self) -> &DerivedState { &self.derived }
-    pub fn evidence(&self) -> &Evidence { self.derived.evidence() }
-    pub fn original_refusal(&self) -> &Refusal { &self.original_refusal }
-}
-/// Apply only the actual output of this qualified fallback, retaining every
-/// state axis and its support. A source Evidence cannot stand in for that output.
-///
-/// ```compile_fail
-/// use fpline_claim::*;
-/// fn unrelated(r: Refusal, d: &FallbackDeclaration, t: &QualifiedTransform, e: &Evidence) {
-///     let _ = apply_fallback(r, d, t, 0, e);
-/// }
-/// ```
-pub fn apply_fallback<T>(
-    refused: Refusal, declaration: &FallbackDeclaration, transform: &QualifiedTransform,
-    value: T, derived: &DerivedState,
-) -> Result<AppliedFallback<T>, ClaimError> {
-    if refused.code != declaration.for_code || declaration.transform != *transform.contract().id()
-        || declaration.registry_digest != transform.registry_digest()
-        || declaration.qualification != transform.witness() || declaration.cut != *transform.cut()
-        || derived.transform() != transform.contract().id()
-        || derived.registry_digest() != transform.registry_digest()
-        || derived.qualification() != transform.witness() || derived.state().cut() != transform.cut() {
-        return Err(refuse(RefusalCode::Laundering, "NL-6", "the fallback output does not belong to this declared refusal, qualified transform and query cut"));
-    }
-    Ok(AppliedFallback { value, derived: derived.clone(), original_refusal: refused })
-}
-

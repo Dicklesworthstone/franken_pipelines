@@ -49,6 +49,7 @@
 mod calibration;
 mod error;
 mod evidence;
+mod fallback;
 mod guards;
 mod identity;
 mod numeric;
@@ -59,6 +60,7 @@ mod transform;
 pub use calibration::*;
 pub use error::*;
 pub use evidence::*;
+pub use fallback::*;
 pub use guards::*;
 pub use identity::*;
 pub use numeric::*;

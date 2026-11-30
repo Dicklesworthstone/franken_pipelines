@@ -215,26 +215,37 @@ fn refusal_is_absorbing_and_explicit_fallback_keeps_own_evidence() {
     assert_eq!(require_inputs(vec![Ok(12), Err(original.clone()), Ok(99)]), Err(original.clone()));
     let transform = qualified("transform.additive_union");
     let fallback = FallbackDeclaration::new(original.code, &transform);
-    let input = member(source(SourceEvidence::Assumed), Coverage::complete(domain("meter", 0, 86_400)).unwrap());
-    let output = compose(&[&input], &transform, MappingRequest::Natural, RES).unwrap();
-    let applied = apply_fallback(original.clone(), &fallback, &transform, 42, &output).unwrap();
-    assert_eq!(applied.original_refusal(), &original);
-    assert_eq!(applied.evidence().ceiling(), Ceiling::Assumed);
-    assert_eq!(applied.derived(), &output);
+    let coverage = Coverage::complete(domain("meter", 0, 86_400)).unwrap();
+    let input = NumericClaim::from_admitted(
+        member(source(SourceEvidence::Assumed), coverage.clone()), ScalarSemantics::IntervalTotal,
+        vec![(SupportCell::new(scope("meter"), interval(0, 86_400)), rat(42, 1))],
+        ClaimId::parse("clm_fallback").unwrap(), metadata(),
+    ).unwrap();
+    let output = NumericClaim::additive_union(&[&input], &transform, RES).unwrap();
+    let applied = apply_fallback(original.clone(), &fallback, &transform, output.clone()).unwrap();
+    let Rendered::Value { value, ceiling, .. } = render_fallback_total(
+        Some(&applied), &request(Meaning::Other, Meaning::Other), TotalScope::Complete,
+    ).unwrap() else { panic!("the executed fallback must render with its own evidence") };
+    assert_eq!(value.original_refusal(), &original);
+    assert_eq!(value.value().value(), rat(42, 1));
+    assert_eq!(ceiling, Ceiling::Assumed);
+    assert_eq!(value.value().metadata().admission().ceiling(), Ceiling::Assumed);
+    assert_eq!(value.value().metadata().coverage(), &coverage);
+    assert!(value.value().metadata().transforms().iter().any(|receipt|
+        receipt.id() == transform.contract().id() && receipt.qualification() == transform.witness()));
     let wrong = Refusal { code: RefusalCode::Stale, ..original.clone() };
-    assert!(apply_fallback(wrong, &fallback, &transform, 42, &output).is_err());
+    assert!(apply_fallback(wrong, &fallback, &transform, output.clone()).is_err());
 
     let registry = registry();
     let id = TransformId::parse("transform.additive_union").unwrap();
     let mut another_receipt = witness(&registry, &id);
     another_receipt.receipt = digest("different fallback qualification");
     let another = registry.qualify(&id, &another_receipt, &cut(10)).unwrap();
-    let unrelated = compose(&[&input], &another, MappingRequest::Natural, RES).unwrap();
-    assert!(apply_fallback(original.clone(), &fallback, &transform, 42, &unrelated).is_err());
+    let unrelated = NumericClaim::additive_union(&[&input], &another, RES).unwrap();
+    assert!(apply_fallback(original.clone(), &fallback, &transform, unrelated).is_err());
     let different_transform = qualified("transform.spatial_aggregate");
-    let population = output.into_input(InputRole::Population);
-    let other_output = compose(&[&population], &different_transform, MappingRequest::Natural, RES).unwrap();
-    assert!(apply_fallback(original, &fallback, &transform, 42, &other_output).is_err());
+    let other_output = NumericClaim::spatial_aggregate(&[&output], &different_transform, RES).unwrap();
+    assert!(apply_fallback(original, &fallback, &transform, other_output).is_err());
 }
 
 #[test]
