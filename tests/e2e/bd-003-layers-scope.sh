@@ -131,10 +131,10 @@ writer = tl.TestlogWriter(
     build_profile="m0",
     start_inputs={
         "bin:xtask": bin_digest,
-        "budgets": budgets_digest,
-        "build_profiles": profiles_digest,
         "commit": commit_dig,
         "fixtures": manifest_digest,
+        "registry": budgets_digest,
+        "registry:build_profiles": profiles_digest,
         "stack_lock": stack_lock_digest,
         "template": template_digest,
     },
@@ -299,7 +299,7 @@ def run_case(case: dict, step_prefix: str, trial_idx: int | None) -> None:
     is_mutation = expected_verdict == "FAIL"
     step_name = f"{step_prefix}.{case['id']}"
     inputs_map = {
-        "budgets": budgets_digest,
+        "budgets": tl.blake3_file(fpath(budgets_rel)),
         "expected_verdicts": py_expected_digest,
         "metadata": tl.blake3_file(fpath(meta_rel)),
         "profiles": tl.blake3_file(fpath(profiles_rel)),
