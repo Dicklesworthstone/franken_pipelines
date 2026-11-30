@@ -1,9 +1,16 @@
-//! Local registry inspection. This command reads one explicit file; it does not
-//! collect data, mutate registries or grant access.
+//! Local registry inspection CLI module (`fpline_registry::run_cli`).
+//!
+//! This file is compiled as the `fpline-registry` library's `cli` module via
+//! `#[path = "bin/registry-check.rs"]` (with `autobins = false` in `Cargo.toml`,
+//! so no standalone binary is built under D-32 until the `fpline` CLI lands).
+//! It is kept at this path under the workspace no-delete rule until the owner
+//! relocates it.
+//!
+//! This entry point reads one explicit file; it does not collect data, mutate
+//! registries or grant access.
+use crate::{MAX_REGISTRY_BYTES, Registry};
 use fpline_core::Digest;
-use fpline_registry::{MAX_REGISTRY_BYTES, Registry};
 use std::{
-    ffi::OsString,
     fs::File,
     io::{Read, Write},
     path::PathBuf,
@@ -22,50 +29,51 @@ impl Failure {
     }
 }
 const USAGE: &str = "registry-check <file.toml> [--canonical | --digest] [--expect-digest <blake3>] [--tolerance <id>]\n\nLoads and validates one registry. Default output is canonical TOML with a digest comment.\n--digest prints the BLAKE3 of the canonical bytes only. --expect-digest refuses a mismatch.\n--tolerance requires a registered tolerance and returns FPLINE-REF-187/exit 3 if absent.\n";
-fn run() -> Result<(), Failure> {
-    let mut args = std::env::args_os().skip(1);
-    let first = args.next().ok_or_else(|| Failure::usage(USAGE))?;
+
+fn run(args: &[String], out: &mut dyn Write) -> Result<(), Failure> {
+    let mut iter = args.iter();
+    let first = iter.next().ok_or_else(|| Failure::usage(USAGE))?;
     if first == "--help" || first == "-h" {
-        if args.next().is_some() {
+        if iter.next().is_some() {
             return Err(Failure::usage("help takes no arguments"));
         }
-        return output(USAGE);
+        return output(out, USAGE);
     }
     let path = PathBuf::from(first);
     let mut digest_only = false;
     let mut output_option = false;
     let mut expected = None;
     let mut tolerance = None;
-    fn text(value: Option<OsString>, option: &str) -> Result<String, Failure> {
+    fn text<'a>(value: Option<&'a String>, option: &str) -> Result<&'a str, Failure> {
         value
-            .and_then(|v| v.into_string().ok())
+            .map(String::as_str)
             .ok_or_else(|| Failure::usage(format!("{option} needs a UTF-8 value")))
     }
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--digest" | "--canonical") => {
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--digest" | "--canonical" => {
                 if output_option {
                     return Err(Failure::usage("output option specified more than once"));
                 }
                 output_option = true;
                 digest_only = arg == "--digest";
             }
-            Some("--expect-digest") => {
+            "--expect-digest" => {
                 if expected.is_some() {
                     return Err(Failure::usage("--expect-digest specified more than once"));
                 }
-                let value = text(args.next(), "--expect-digest")?;
+                let value = text(iter.next(), "--expect-digest")?;
                 expected = Some(
                     value
                         .parse::<Digest>()
                         .map_err(|e| Failure::usage(e.to_string()))?,
                 );
             }
-            Some("--tolerance") => {
+            "--tolerance" => {
                 if tolerance.is_some() {
                     return Err(Failure::usage("--tolerance specified more than once"));
                 }
-                tolerance = Some(text(args.next(), "--tolerance")?);
+                tolerance = Some(text(iter.next(), "--tolerance")?.to_owned());
             }
             _ => return Err(Failure::usage("unknown option; use registry-check --help")),
         }
@@ -94,24 +102,37 @@ fn run() -> Result<(), Failure> {
         })?;
     }
     if digest_only {
-        output(&format!("{}\n", registry.digest()))
+        output(out, &format!("{}\n", registry.digest()))
     } else {
-        output(&format!(
-            "# canonical_blake3 = \"{}\"\n{}",
-            registry.digest(),
-            registry.canonical_toml()
-        ))
+        output(
+            out,
+            &format!(
+                "# canonical_blake3 = \"{}\"\n{}",
+                registry.digest(),
+                registry.canonical_toml()
+            ),
+        )
     }
 }
-fn output(text: &str) -> Result<(), Failure> {
-    std::io::stdout()
-        .lock()
-        .write_all(text.as_bytes())
+
+fn output(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
+    out.write_all(text.as_bytes())
         .map_err(|e| Failure::usage(format!("output: {e}")))
 }
-fn main() {
-    if let Err(error) = run() {
-        eprintln!("{}", error.message);
-        std::process::exit(i32::from(error.code));
+
+/// Executes the `registry-check` CLI entry point against `args` (without program name),
+/// writing accepted output to `out` and diagnostics to `err`.
+///
+/// Exit codes match the original command contract:
+/// - `0` on valid registry inspection or `--help`
+/// - `2` on usage, I/O, malformed input, unsupported schema, or digest mismatch
+/// - `3` on missing tolerance (`FPLINE-REF-187`)
+pub fn run_cli(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    match run(args, out) {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(err, "{}", error.message);
+            i32::from(error.code)
+        }
     }
 }

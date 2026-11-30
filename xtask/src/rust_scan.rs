@@ -1011,6 +1011,95 @@ pub fn clean_path(path: &Path) -> PathBuf {
     out
 }
 
+pub fn discover_cargo_bin_names(
+    crate_dir: &Path,
+    doc: &toml_lite::Document,
+) -> Result<Vec<String>, String> {
+    let root = &doc.root;
+    let mut pkg_name = String::new();
+    let mut autobins = true;
+    if let Some(pkg) = root.get("package").and_then(TomlValue::as_table) {
+        if let Some(name) = pkg.get("name").and_then(TomlValue::as_str) {
+            pkg_name = name.to_string();
+        }
+        if let Some(ab) = pkg.get("autobins").and_then(TomlValue::as_bool) {
+            autobins = ab;
+        }
+    }
+
+    let mut names = Vec::new();
+    let mut seen_names = BTreeSet::new();
+    let mut claimed_paths = BTreeSet::new();
+
+    if let Some(bins) = root.get("bin").and_then(TomlValue::as_array) {
+        for item in bins {
+            let Some(bt) = item.as_table() else { continue };
+            if let Some(bname) = bt.get("name").and_then(TomlValue::as_str) {
+                if seen_names.insert(bname.to_string()) {
+                    names.push(bname.to_string());
+                }
+                if let Some(bp) = bt.get("path").and_then(TomlValue::as_str) {
+                    claimed_paths.insert(clean_path(&crate_dir.join(bp)));
+                } else {
+                    let c1 = clean_path(&crate_dir.join("src/bin").join(format!("{bname}.rs")));
+                    let c2 = clean_path(&crate_dir.join("src/bin").join(bname).join("main.rs"));
+                    let c3 = clean_path(&crate_dir.join("src/main.rs"));
+                    if c1.is_file() {
+                        claimed_paths.insert(c1);
+                    } else if c2.is_file() {
+                        claimed_paths.insert(c2);
+                    } else if bname == pkg_name && c3.is_file() {
+                        claimed_paths.insert(c3);
+                    }
+                }
+            } else if let Some(bp) = bt.get("path").and_then(TomlValue::as_str) {
+                claimed_paths.insert(clean_path(&crate_dir.join(bp)));
+            }
+        }
+    }
+
+    if autobins {
+        let def_main = clean_path(&crate_dir.join("src/main.rs"));
+        if def_main.is_file()
+            && !claimed_paths.contains(&def_main)
+            && !pkg_name.is_empty()
+            && seen_names.insert(pkg_name.clone())
+        {
+            names.push(pkg_name);
+        }
+        let bin_dir = crate_dir.join("src/bin");
+        if bin_dir.is_dir() {
+            let mut entries: Vec<PathBuf> = fs::read_dir(&bin_dir)
+                .map_err(|e| format!("failed to read {}: {e}", bin_dir.display()))?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    let cp = clean_path(&p);
+                    if !claimed_paths.contains(&cp)
+                        && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                        && seen_names.insert(stem.to_string())
+                    {
+                        names.push(stem.to_string());
+                    }
+                } else if p.is_dir() && p.join("main.rs").is_file() {
+                    let cp = clean_path(&p.join("main.rs"));
+                    if !claimed_paths.contains(&cp)
+                        && let Some(stem) = p.file_name().and_then(|s| s.to_str())
+                        && seen_names.insert(stem.to_string())
+                    {
+                        names.push(stem.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(names)
+}
+
 pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let mut roots = BTreeSet::new();
     let cargo_toml = crate_dir.join("Cargo.toml");
@@ -1344,4 +1433,67 @@ pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autobins_false_produces_no_binary_and_default_autobins_discovers_src_bin() {
+        let base = std::env::temp_dir().join(format!(
+            "fpline-rust-scan-autobins-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let crate_dir = base.join("fpline-registry");
+        fs::create_dir_all(crate_dir.join("src/bin")).expect("mkdir src/bin");
+        fs::write(
+            crate_dir.join("src/lib.rs"),
+            "#[path = \"bin/registry-check.rs\"]\nmod cli;\n",
+        )
+        .expect("write lib.rs");
+        fs::write(
+            crate_dir.join("src/bin/registry-check.rs"),
+            "pub fn run_cli() -> i32 { 0 }\n",
+        )
+        .expect("write src/bin/registry-check.rs");
+
+        // Negative: `autobins = false` + file under `src/bin/` produces NO binary target.
+        let toml_disabled = "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\nautobins = false\n";
+        fs::write(crate_dir.join("Cargo.toml"), toml_disabled).expect("write Cargo.toml");
+        let doc_disabled = toml_lite::parse(toml_disabled).expect("parse disabled toml");
+        let bins_disabled = discover_cargo_bin_names(&crate_dir, &doc_disabled).expect("discover disabled");
+        assert!(
+            bins_disabled.is_empty(),
+            "autobins = false must produce no binary targets, got {bins_disabled:?}"
+        );
+        let roots_disabled = discover_cargo_target_roots(&crate_dir).expect("roots disabled");
+        assert!(
+            roots_disabled.contains(&clean_path(&crate_dir.join("src/lib.rs"))),
+            "lib.rs must still be a target root"
+        );
+        assert!(
+            !roots_disabled.contains(&clean_path(&crate_dir.join("src/bin/registry-check.rs"))),
+            "autobins = false must not add src/bin/registry-check.rs as a binary target root"
+        );
+
+        // Positive: default autobins (omitted) still discovers `src/bin/registry-check.rs`.
+        let toml_default = "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n";
+        fs::write(crate_dir.join("Cargo.toml"), toml_default).expect("write default Cargo.toml");
+        let doc_default = toml_lite::parse(toml_default).expect("parse default toml");
+        let bins_default = discover_cargo_bin_names(&crate_dir, &doc_default).expect("discover default");
+        assert_eq!(
+            bins_default,
+            vec!["registry-check".to_string()],
+            "default autobins must discover src/bin/registry-check.rs"
+        );
+        let roots_default = discover_cargo_target_roots(&crate_dir).expect("roots default");
+        assert!(
+            roots_default.contains(&clean_path(&crate_dir.join("src/bin/registry-check.rs"))),
+            "default autobins must include src/bin/registry-check.rs as a target root"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

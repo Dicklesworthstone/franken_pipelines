@@ -11,8 +11,9 @@
 
 Load the seven bootstrap registry families into checked typed records. Produce one
 canonical representation with a BLAKE3 digest and explicit schema/epoch so replay
-can identify the exact rules it consumed. The registry-check executable inspects
-a local file through this same library path.
+can identify the exact rules it consumed. The library CLI entry point
+`fpline_registry::run_cli` inspects a local file through this same library path;
+there is no standalone binary under D-32 until the `fpline` CLI lands.
 
 ## Inputs
 
@@ -63,8 +64,10 @@ Missing tolerance lookup is FPLINE-REF-187, ToleranceUnregistered, exit 3.
 Unavailable business-day selection is typed
 unavailable{missing_business_day_calendar}. Structural errors are RegistryError
 values with contextual ErrorKind, not invented product refusal codes.
-registry-check exits 2 on malformed input, unsupported schema, digest mismatch
-or I/O/usage errors, and emits no accepted canonical output on failure.
+`fpline_registry::run_cli` returns exit code 2 on malformed input, unsupported
+schema, digest mismatch or I/O/usage errors, and emits no accepted canonical
+output on failure (no standalone binary is shipped under D-32 until the `fpline`
+CLI lands).
 
 ## Determinism class
 
@@ -108,7 +111,8 @@ its tariff and holiday rules remain explicitly synthetic.
 The integration corpus covers exact canonical bytes/digests, row-order
 invariance, typed values and rational extrema, malformed nested records,
 duplicate identities, scope/edition boundaries, source permissions, nonempty
-skeletons, parser bounds and the real registry-check binary.
+skeletons, parser bounds and the `fpline_registry::run_cli` library entry point
+(no standalone binary under D-32 until the `fpline` CLI lands).
 
 ## Known gaps
 

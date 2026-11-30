@@ -1,5 +1,5 @@
 use fpline_registry::*;
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
 
 struct Fixture {
     name: &'static str,
@@ -502,48 +502,71 @@ fn unsupported_syntax_and_resource_bounds_fail_closed() {
 }
 
 #[test]
-fn registry_check_runs_real_binary_on_all_seven_families() {
+fn registry_check_cli_runs_on_all_seven_families() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/registry");
-    let binary = env!("CARGO_BIN_EXE_registry-check");
+    let invoke = |args: &[String]| -> (i32, String, String) {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(args, &mut out, &mut err);
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    };
     for f in FIXTURES {
-        let result = Command::new(binary)
-            .arg(root.join(f.name).join("input.toml"))
-            .args(["--digest", "--expect-digest", digest(f.name)])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}: {}",
-            f.name,
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let input_path = root.join(f.name).join("input.toml").display().to_string();
+        let (code, stdout, stderr) = invoke(&[
+            input_path.clone(),
+            "--digest".into(),
+            "--expect-digest".into(),
+            digest(f.name).into(),
+        ]);
+        assert_eq!(code, 0, "{}: {stderr}", f.name);
+        assert!(stderr.is_empty(), "{}: unexpected stderr {stderr}", f.name);
+        assert_eq!(stdout, format!("{}\n", digest(f.name)));
+
+        let (canon_code, canon_out, canon_err) = invoke(&[input_path]);
+        assert_eq!(canon_code, 0, "{}: {canon_err}", f.name);
+        assert!(canon_err.is_empty());
         assert_eq!(
-            String::from_utf8(result.stdout).unwrap(),
-            format!("{}\n", digest(f.name))
+            canon_out,
+            format!("# canonical_blake3 = \"{}\"\n{}", digest(f.name), f.canonical)
         );
-        let invalid = Command::new(binary)
-            .arg(root.join(f.name).join("invalid.toml"))
-            .output()
-            .unwrap();
-        assert_eq!(invalid.status.code(), Some(2));
-        assert!(invalid.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&invalid.stderr).contains("field"));
+
+        let invalid_path = root.join(f.name).join("invalid.toml").display().to_string();
+        let (inv_code, inv_out, inv_err) = invoke(&[invalid_path]);
+        assert_eq!(inv_code, 2, "{}: expected exit 2 on invalid.toml", f.name);
+        assert!(inv_out.is_empty());
+        assert!(inv_err.contains("field"), "{}: {inv_err}", f.name);
     }
-    let missing = Command::new(binary)
-        .arg(root.join("tolerances/input.toml"))
-        .args(["--tolerance", "TOL-NOPE"])
-        .output()
-        .unwrap();
-    assert_eq!(missing.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("FPLINE-REF-187"));
-    assert!(missing.stdout.is_empty());
-    let mismatch = Command::new(binary)
-        .arg(root.join("units/input.toml"))
-        .args(["--expect-digest", &"0".repeat(64)])
-        .output()
-        .unwrap();
-    assert_eq!(mismatch.status.code(), Some(2));
-    assert!(mismatch.stdout.is_empty());
+    let (miss_code, miss_out, miss_err) = invoke(&[
+        root.join("tolerances/input.toml").display().to_string(),
+        "--tolerance".into(),
+        "TOL-NOPE".into(),
+    ]);
+    assert_eq!(miss_code, 3);
+    assert!(miss_err.contains("FPLINE-REF-187"));
+    assert!(miss_out.is_empty());
+
+    let (mis_code, mis_out, mis_err) = invoke(&[
+        root.join("units/input.toml").display().to_string(),
+        "--expect-digest".into(),
+        "0".repeat(64),
+    ]);
+    assert_eq!(mis_code, 2);
+    assert!(mis_out.is_empty());
+    assert!(mis_err.contains("canonical digest mismatch"));
+
+    let (help_code, help_out, help_err) = invoke(&["--help".into()]);
+    assert_eq!(help_code, 0);
+    assert!(help_out.contains("registry-check"));
+    assert!(help_err.is_empty());
+
+    let (empty_code, empty_out, empty_err) = invoke(&[]);
+    assert_eq!(empty_code, 2);
+    assert!(empty_out.is_empty());
+    assert!(empty_err.contains("registry-check"));
 }
 
 #[test]

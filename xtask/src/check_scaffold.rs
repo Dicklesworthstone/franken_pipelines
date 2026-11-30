@@ -276,7 +276,7 @@ pub(crate) fn validate_root_workspace_manifest_str(
 
     // If root Cargo.toml also has a [package] section, validate it too.
     if doc.root.contains_key("package") {
-        validate_package_manifest_doc(&doc, file_label, ws_publish_false)?;
+        validate_package_manifest_doc(&doc, None, file_label, ws_publish_false)?;
     }
 
     Ok((members, ws_publish_false))
@@ -285,6 +285,7 @@ pub(crate) fn validate_root_workspace_manifest_str(
 /// Validates a member package `Cargo.toml` string:
 /// - `publish = false` (or `publish.workspace = true` when `[workspace.package].publish = false`)
 /// - D-32 reserved names (rejects `fpipe` / `fpipe-*`; requires `xtask` or `fpline-*` crate names)
+#[cfg(test)]
 pub(crate) fn validate_package_manifest_str(
     content: &str,
     file_label: &str,
@@ -292,11 +293,25 @@ pub(crate) fn validate_package_manifest_str(
 ) -> Result<String, String> {
     let doc = toml_lite::parse(content)
         .map_err(|e| format!("scaffold_manifest_invalid ({file_label}): {e}"))?;
-    validate_package_manifest_doc(&doc, file_label, workspace_publish_false)
+    validate_package_manifest_doc(&doc, None, file_label, workspace_publish_false)
+}
+
+/// Validates a member package `Cargo.toml` string along with Cargo's on-disk `autobins`
+/// binary target discovery under `crate_dir`.
+pub(crate) fn validate_package_manifest_in_dir(
+    crate_dir: &Path,
+    content: &str,
+    file_label: &str,
+    workspace_publish_false: bool,
+) -> Result<String, String> {
+    let doc = toml_lite::parse(content)
+        .map_err(|e| format!("scaffold_manifest_invalid ({file_label}): {e}"))?;
+    validate_package_manifest_doc(&doc, Some(crate_dir), file_label, workspace_publish_false)
 }
 
 fn validate_package_manifest_doc(
     doc: &toml_lite::Document,
+    crate_dir: Option<&Path>,
     file_label: &str,
     workspace_publish_false: bool,
 ) -> Result<String, String> {
@@ -336,8 +351,14 @@ fn validate_package_manifest_doc(
         }
     }
 
-    // Check any [[bin]] target names against D-32.
-    if let Some(bins) = doc.root.get("bin").and_then(toml_lite::Value::as_array) {
+    // Check explicit [[bin]] and (when crate_dir is known) Cargo autobins targets against D-32.
+    if let Some(dir) = crate_dir {
+        let bin_names = crate::rust_scan::discover_cargo_bin_names(dir, doc)
+            .map_err(|e| format!("scaffold_manifest_bin_discovery ({file_label}): {e}"))?;
+        for bin_name in bin_names {
+            validate_reserved_binary_name(&bin_name, file_label)?;
+        }
+    } else if let Some(bins) = doc.root.get("bin").and_then(toml_lite::Value::as_array) {
         for bin in bins {
             if let Some(bin_name) = bin
                 .as_table()
@@ -536,11 +557,12 @@ pub(crate) fn check_workspace_scaffold(
                 "scaffold_member_path_unsafe ({root_cargo_label}): workspace member path `{member}` must be a clean relative path"
             ));
         }
-        let member_manifest = root.join(member).join("Cargo.toml");
+        let member_dir = root.join(member);
+        let member_manifest = member_dir.join("Cargo.toml");
         let label = member_manifest.display().to_string();
         let content = fs::read_to_string(&member_manifest)
             .map_err(|e| format!("scaffold_member_manifest_read ({label}): {e}"))?;
-        let pkg_name = validate_package_manifest_str(&content, &label, ws_publish_false)?;
+        let pkg_name = validate_package_manifest_in_dir(&member_dir, &content, &label, ws_publish_false)?;
         checked_members.push(format!("{member} ({pkg_name})"));
     }
 
@@ -559,7 +581,7 @@ pub(crate) fn check_workspace_scaffold(
                 let label = manifest.display().to_string();
                 let content = fs::read_to_string(&manifest)
                     .map_err(|e| format!("scaffold_crate_manifest_read ({label}): {e}"))?;
-                let pkg_name = validate_package_manifest_str(&content, &label, ws_publish_false)?;
+                let pkg_name = validate_package_manifest_in_dir(&dir, &content, &label, ws_publish_false)?;
                 let entry_desc = format!("{} ({pkg_name})", dir.display());
                 if !checked_members.contains(&entry_desc) {
                     checked_members.push(entry_desc);
@@ -1085,5 +1107,49 @@ path = "src/main.rs"
             );
             assert!(!err.contains("FPLINE-REF-"));
         }
+    }
+
+    #[test]
+    fn autobins_false_hides_src_bin_and_default_autobins_rejects_it() {
+        let base = std::env::temp_dir().join(format!(
+            "fpline-bd001-autobins-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let crate_dir = base.join("crates/fpline-registry");
+        fs::create_dir_all(crate_dir.join("src/bin")).expect("mkdir src/bin");
+        fs::write(
+            crate_dir.join("src/bin/registry-check.rs"),
+            "pub fn run_cli() -> i32 { 0 }\n",
+        )
+        .expect("write src/bin/registry-check.rs");
+
+        // Negative: `autobins = false` + `src/bin/registry-check.rs` produces NO binary target.
+        let disabled = "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\nautobins = false\n";
+        let pkg = validate_package_manifest_in_dir(
+            &crate_dir,
+            disabled,
+            "crates/fpline-registry/Cargo.toml",
+            true,
+        )
+        .expect("autobins = false must produce no binary and pass D-32 scaffold check");
+        assert_eq!(pkg, "fpline-registry");
+
+        // Positive: default autobins (omitted) discovers `src/bin/registry-check.rs` and rejects it.
+        let default_manifest = "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n";
+        let err = validate_package_manifest_in_dir(
+            &crate_dir,
+            default_manifest,
+            "crates/fpline-registry/Cargo.toml",
+            true,
+        )
+        .expect_err("default autobins must discover and reject src/bin/registry-check.rs");
+        assert!(
+            err.contains("scaffold_reserved_name_rejected") && err.contains("registry-check"),
+            "expected scaffold_reserved_name_rejected for registry-check, got: {err}"
+        );
+        assert!(!err.contains("FPLINE-REF-"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

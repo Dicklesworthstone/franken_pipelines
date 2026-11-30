@@ -3,9 +3,12 @@
 //! Canonical bytes retain schema, epoch and every validated field. Loading a row
 //! checks its data contract; it does not verify its cited source or authorize use.
 #![forbid(unsafe_code)]
+#[path = "bin/registry-check.rs"]
+mod cli;
 mod model;
 mod schema;
 mod toml;
+pub use cli::run_cli;
 pub use model::*;
 
 use fpline_core::{Digest, hash::hash};

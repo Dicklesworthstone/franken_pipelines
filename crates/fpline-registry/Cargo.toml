@@ -5,14 +5,11 @@ edition.workspace = true
 publish.workspace = true
 license-file = "../../LICENSE"
 repository.workspace = true
+autobins = false
 
 [dependencies]
 fpline-core = { path = "../fpline-core" }
 fpline-formats = { path = "../fpline-formats" }
-
-[[bin]]
-name = "registry-check"
-path = "src/bin/registry-check.rs"
 
 [lints]
 workspace = true

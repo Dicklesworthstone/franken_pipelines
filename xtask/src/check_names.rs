@@ -409,14 +409,9 @@ fn parse_manifest_file(
         _ => false,
     };
 
-    let mut bin_names = Vec::new();
-    if let Some(bins) = doc.root.get("bin").and_then(toml_lite::Value::as_array) {
-        for b in bins {
-            if let Some(name) = b.as_table().and_then(|t| t.get("name")).and_then(toml_lite::Value::as_str) {
-                bin_names.push(name.to_owned());
-            }
-        }
-    }
+    let crate_dir = abs_path.parent().unwrap_or_else(|| Path::new("."));
+    let bin_names = crate::rust_scan::discover_cargo_bin_names(crate_dir, &doc)
+        .map_err(|e| format!("failed to discover binaries for `{rel_path}`: {e}"))?;
 
     Ok(DiscoveredManifest {
         rel_path,
@@ -1433,6 +1428,117 @@ mod tests {
         let missing = base.join("verbs-does-not-exist.toml");
         let rep_missing = check_workspace_names(&root, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), Some(&missing));
         assert!(rep_missing.diagnostics.iter().any(|d| d.code == "verbs_read_error"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn autobins_false_produces_no_binary_and_default_autobins_catches_src_bin() {
+        let root = repo_root();
+        let (cw, cw_hex) = load_golden_crosswalk();
+        let base = std::env::temp_dir().join(format!("fpline-bd006-autobins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // Activate `xtask` and `fpline-registry` in a hermetic budgets copy.
+        fs::create_dir_all(&base).expect("mkdir base");
+        let live = fs::read_to_string(root.join("registries/budgets.toml")).expect("read live budgets");
+        let mut out = String::with_capacity(live.len());
+        let mut parts = live.split("[[crate]]");
+        if let Some(header) = parts.next() {
+            out.push_str(header);
+        }
+        for block in parts {
+            out.push_str("[[crate]]");
+            let keep_active = block
+                .lines()
+                .any(|l| matches!(l.trim(), "crate = \"xtask\"" | "crate = \"fpline-registry\""));
+            if keep_active {
+                out.push_str(block);
+            } else {
+                for line in block.split_inclusive('\n') {
+                    let trimmed = line.trim();
+                    if trimmed == "status = \"active\"" {
+                        out.push_str("status = \"planned\"\n");
+                    } else if trimmed.starts_with("contract = ") {
+                        continue;
+                    } else {
+                        out.push_str(line);
+                    }
+                }
+            }
+        }
+        let budgets_path = base.join("budgets-reg.toml");
+        fs::write(&budgets_path, out).expect("write hermetic budgets");
+        let budgets = load_budgets_from_path(&budgets_path, None).expect("load hermetic budgets");
+
+        let ws_root_toml = "[workspace]\nmembers = [\"xtask\", \"crates/fpline-registry\"]\nresolver = \"3\"\n[workspace.package]\npublish = false\n";
+        let xtask_toml = "[package]\nname = \"xtask\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish.workspace = true\n";
+
+        // Negative: `autobins = false` + `src/bin/registry-check.rs` produces NO binary target.
+        let ws_disabled = base.join("ws-autobins-false");
+        write_minimal_ws(&ws_disabled, ws_root_toml, xtask_toml);
+        fs::create_dir_all(ws_disabled.join("crates/fpline-registry/src/bin")).expect("mkdir reg src/bin");
+        fs::write(
+            ws_disabled.join("crates/fpline-registry/Cargo.toml"),
+            "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish.workspace = true\nautobins = false\n",
+        )
+        .expect("write reg Cargo.toml");
+        fs::write(
+            ws_disabled.join("crates/fpline-registry/src/bin/registry-check.rs"),
+            "pub fn run_cli() -> i32 { 0 }\n",
+        )
+        .expect("write registry-check.rs");
+        let rep_disabled = check_workspace_names(
+            &ws_disabled,
+            &budgets,
+            "blake3:0".to_owned(),
+            &cw,
+            format!("blake3:{cw_hex}"),
+            None,
+        );
+        assert!(
+            rep_disabled.passed(),
+            "autobins = false with src/bin/registry-check.rs must pass check-names: {:?}",
+            rep_disabled.diagnostics
+        );
+
+        // Positive: default autobins (omitted) discovers `src/bin/registry-check.rs` and flags `d32_undeclared_binary`.
+        let ws_default = base.join("ws-autobins-default");
+        write_minimal_ws(&ws_default, ws_root_toml, xtask_toml);
+        fs::create_dir_all(ws_default.join("crates/fpline-registry/src/bin")).expect("mkdir reg src/bin");
+        fs::write(
+            ws_default.join("crates/fpline-registry/Cargo.toml"),
+            "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish.workspace = true\n",
+        )
+        .expect("write default reg Cargo.toml");
+        fs::write(
+            ws_default.join("crates/fpline-registry/src/bin/registry-check.rs"),
+            "pub fn run_cli() -> i32 { 0 }\n",
+        )
+        .expect("write default registry-check.rs");
+        let rep_default = check_workspace_names(
+            &ws_default,
+            &budgets,
+            "blake3:0".to_owned(),
+            &cw,
+            format!("blake3:{cw_hex}"),
+            None,
+        );
+        assert!(!rep_default.passed(), "default autobins must reject src/bin/registry-check.rs");
+        assert!(
+            rep_default
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "d32_undeclared_binary" && d.subject == "registry-check"),
+            "expected d32_undeclared_binary for registry-check, got: {:?}",
+            rep_default.diagnostics
+        );
+        assert_eq!(
+            rep_default.diagnostics.len(),
+            1,
+            "expected isolated single d32_undeclared_binary diagnostic: {:?}",
+            rep_default.diagnostics
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

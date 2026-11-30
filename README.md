@@ -103,7 +103,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
 | `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
 | `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
-| `fpline-registry` | Strict typed registry loading for seven families, canonical TOML and BLAKE3 identities, scoped source metadata, and the `registry-check` command |
+| `fpline-registry` | Strict typed registry loading for seven families, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point (no standalone binary under D-32 until the `fpline` CLI lands) |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
@@ -118,10 +118,10 @@ The time library includes independently produced date and timezone regression fi
 includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require
 execution through the repository's `rch` build workflow; no gate or full bead qualification is claimed.
 
-Inspect a registry file and verify its canonical identity with:
+There is no standalone `registry-check` binary under D-32 until the `fpline` CLI lands; registry inspection is exposed through the `fpline_registry::run_cli` library entry point and exercised across all seven golden families by:
 
 ```bash
-rch exec --require-remote -- cargo run -p fpline-registry --bin registry-check -- fixtures/golden/registry/units/input.toml --digest
+rch exec --require-remote -- cargo test -p fpline-registry --test registry_contract
 ```
 
 The supported registry schemas and their validation rules are documented in
