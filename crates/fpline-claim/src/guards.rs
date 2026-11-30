@@ -72,11 +72,14 @@ pub struct Proxy { pub of: Meaning, pub by: Meaning }
 /// Necessary semantic conditions for using a value. Success is not a source
 /// admission, authority act, or a replacement for unit/domain validation.
 pub fn guard_use(evidence: &Evidence, request: &UseRequest) -> Result<UseAdmission, ClaimError> {
+    if evidence.ceiling() == Ceiling::Assertion {
+        return Err(refuse(RefusalCode::Laundering, "NL-1", "an unreviewed assertion has no admitted colour leaf or numeric use"));
+    }
     let mut ceiling = evidence.ceiling();
     let mut proxy = None;
     let mut refund_exposure = None;
     let pair = (request.from, request.to);
-    if matches!(pair, (Meaning::Scheduled | Meaning::Confirmed, Meaning::Measured))
+    if matches!(pair, (Meaning::Scheduled | Meaning::Confirmed | Meaning::FlowEstimate | Meaning::FlowPosterior, Meaning::Measured))
         || (request.requirement == UseRequirement::MeasurementBalance && (request.from != Meaning::Measured || evidence.ceiling() < Ceiling::Measured)) {
         return Err(refuse(RefusalCode::Laundering, "NL-9", "scheduled, confirmed, allocated and posterior quantities are not measurement evidence"));
     }
@@ -128,11 +131,11 @@ pub fn guard_use(evidence: &Evidence, request: &UseRequest) -> Result<UseAdmissi
     if matches!(request.required_basis, PropositionBasis::Regulatory { .. }) && request.required_basis != request.supplied_basis {
         return Err(refuse(RefusalCode::BasisSubstitution, "NL-21", "the required regulatory rule and edition cannot be supplied by a BestEstimate or another basis"));
     }
-    if request.requirement == UseRequirement::QualifiedConclusion && evidence.screen_only() {
+    if matches!(request.requirement, UseRequirement::MeasurementBalance | UseRequirement::QualifiedConclusion) && evidence.screen_only() {
         return Err(refuse(RefusalCode::Laundering, "NL-22", "a pending or failed qualification remains screen-only in every descendant"));
     }
     let intervention = matches!(request.to, Meaning::InterventionOutcome | Meaning::PolicyValue | Meaning::IndividualCounterfactual);
-    if intervention && (request.from == Meaning::Prediction || evidence.purpose() == Purpose::Prediction) {
+    if intervention && (request.from == Meaning::Prediction || evidence.purpose() == Purpose::Prediction || evidence.has_predictive_lineage()) {
         return Err(refuse(RefusalCode::Laundering, "NL-23", "prediction calibration is not intervention qualification"));
     }
     if ceiling < request.minimum_ceiling {
@@ -204,3 +207,4 @@ pub fn apply_fallback<T>(
     }
     Ok(AppliedFallback { value, derived: derived.clone(), original_refusal: refused })
 }
+
