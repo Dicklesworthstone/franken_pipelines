@@ -302,7 +302,7 @@ impl Envelope {
             SimAct::from_value(value.clone())?;
         }
         // Validate caller-constructed JSON before any recursive output walk.
-        json::encode(&JsonValue::Object(self.data.clone()))?;
+        json::encode_object(&self.data)?;
         Ok(())
     }
     pub fn to_value(&self)->Result<JsonValue,EnvelopeError>{

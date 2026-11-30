@@ -37,7 +37,19 @@ pub struct TerminalStream {
     error: Option<EnvelopeError>,
 }
 impl TerminalStream {
+    /// Validate a standalone stream without an originating request.
     pub fn new() -> Self { Self::default() }
+    /// Bind a response to the request that actually produced it. An absent
+    /// anchor may resolve on the first anchored frame; once resolved it cannot
+    /// change or disappear. A pinned request requires its anchor immediately.
+    pub fn for_request(verb: impl Into<String>, mode: Mode, anchor: Option<String>)
+        -> Result<Self, EnvelopeError>
+    {
+        let verb=verb.into();
+        crate::action::verb_name(&verb)?;
+        if let Some(anchor)=&anchor{crate::anchored(anchor)?;}
+        Ok(Self{context:Some((verb,mode)),anchor,..Self::default()})
+    }
     pub fn push_line(&mut self, bytes: &[u8]) -> Result<(), EnvelopeError> {
         if let Some(error)=&self.error{return Err(error.clone());}
         let result=Envelope::decode_line(bytes).and_then(|envelope|self.accept(envelope));

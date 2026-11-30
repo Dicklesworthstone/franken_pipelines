@@ -285,6 +285,9 @@ impl Action {
         Ok(AuthorizedAction{action:self})
     }
     fn validate(&self)->Result<(),EnvelopeError>{
+        // ActionSpec accepts in-process values as well as bounded decoded input.
+        // Refuse excessive depth/size before to_value can clone the argument tree.
+        crate::json::encode_object(&self.args)?;
         token(&self.why,"why")?;
         self.bindings.validate(&self.args)?;
         if let Some(anchor)=&self.anchor {

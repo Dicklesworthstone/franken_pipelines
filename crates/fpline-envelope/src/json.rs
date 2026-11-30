@@ -40,6 +40,13 @@ pub fn encode(value: &Value) -> Result<Vec<u8>, EnvelopeError> {
     writer.value(value, 0)?;
     Ok(writer.0)
 }
+/// Encode an existing object by reference, checking bounds before any clone of
+/// caller-constructed nested values. Owners use this at construction boundaries.
+pub fn encode_object(map: &BTreeMap<String, Value>) -> Result<Vec<u8>, EnvelopeError> {
+    let mut writer = Writer(Vec::new());
+    writer.object(map, 0)?;
+    Ok(writer.0)
+}
 struct Parser<'a> { input: &'a str, pos: usize }
 impl Parser<'_> {
     fn error(&self, message: &str) -> EnvelopeError {
@@ -251,15 +258,19 @@ impl Writer {
                 }
                 self.add(b"]")
             }
-            Value::Object(map) => {
-                self.add(b"{")?;
-                for (i, (key, value)) in map.iter().enumerate() {
-                    if i != 0 { self.add(b",")?; }
-                    self.string(key)?; self.add(b":")?;
-                    self.value(value, depth + 1)?;
-                }
-                self.add(b"}")
-            }
+            Value::Object(map) => self.object(map, depth),
         }
+    }
+    fn object(&mut self, map: &BTreeMap<String, Value>, depth: usize)
+        -> Result<(), EnvelopeError>
+    {
+        if depth > MAX_DEPTH { return Err(EnvelopeError::Limit); }
+        self.add(b"{")?;
+        for (i, (key, value)) in map.iter().enumerate() {
+            if i != 0 { self.add(b",")?; }
+            self.string(key)?; self.add(b":")?;
+            self.value(value, depth + 1)?;
+        }
+        self.add(b"}")
     }
 }

@@ -294,3 +294,74 @@ fn continuation_tokens_retain_the_original_cut_and_reject_any_authority_change()
     assert_eq!(codec.resume(std::str::from_utf8(&forged).unwrap(),&scope),Err(PageError::InvalidToken));
     assert!(!format!("{codec:?}").contains("7, 7"));
 }
+
+#[test]
+fn request_bound_stream_rejects_an_unrelated_single_terminal(){
+    let result=frame(Event::Result);
+    for (field,value) in [("verb","other.run"),("mode","gym"),("anchor","anc_unrelated")] {
+        let mut unrelated=result.to_value().unwrap();
+        map(&mut unrelated).insert(field.into(),JsonValue::string(value));
+        // Each response is a valid standalone terminal; only the request binding
+        // can reject the misattribution.
+        let unrelated=decode(&unrelated).unwrap().encode_line().unwrap();
+        assert!(validate_ndjson(&unrelated).is_ok());
+        let mut stream=TerminalStream::for_request(
+            "query.run",Mode::Shadow,Some("anc_snapshot".into())).unwrap();
+        assert_eq!(stream.push_line(&unrelated),Err(EnvelopeError::StreamContextChanged));
+        assert!(matches!(stream.finish(Completion::Exited(0),InvocationKind::KeyedWrite),
+            InvocationOutcome::Unknown{
+                recovery:Recovery::ReconcileSameKeyAndBody,
+                protocol_error:Some(EnvelopeError::StreamContextChanged),..
+            }));
+    }
+    let mut matching=TerminalStream::for_request(
+        "query.run",Mode::Shadow,Some("anc_snapshot".into())).unwrap();
+    matching.push_line(&result.encode_line().unwrap()).unwrap();
+    assert_eq!(matching.finish_valid().unwrap(),result);
+}
+
+#[test]
+fn an_unresolved_request_anchor_can_resolve_once_but_a_pinned_anchor_cannot_disappear(){
+    let mut unresolved=frame(Event::Progress).to_value().unwrap();
+    map(&mut unresolved).insert("anchor".into(),JsonValue::Null);
+    let unresolved=decode(&unresolved).unwrap().encode_line().unwrap();
+    let progress=frame(Event::Progress).encode_line().unwrap();
+    let result=frame(Event::Result).encode_line().unwrap();
+    let mut stream=TerminalStream::for_request("query.run",Mode::Shadow,None).unwrap();
+    stream.push_line(&unresolved).unwrap();
+    stream.push_line(&progress).unwrap();
+    stream.push_line(&result).unwrap();
+    assert_eq!(stream.finish_valid().unwrap(),frame(Event::Result));
+
+    let mut no_progress=TerminalStream::for_request("query.run",Mode::Shadow,None).unwrap();
+    no_progress.push_line(&result).unwrap();
+    assert!(no_progress.finish_valid().is_ok());
+
+    let mut pinned=TerminalStream::for_request(
+        "query.run",Mode::Shadow,Some("anc_snapshot".into())).unwrap();
+    assert_eq!(pinned.push_line(&unresolved),Err(EnvelopeError::StreamContextChanged));
+
+    let mut resolved=TerminalStream::for_request("query.run",Mode::Shadow,None).unwrap();
+    resolved.push_line(&progress).unwrap();
+    assert_eq!(resolved.push_line(&unresolved),Err(EnvelopeError::StreamContextChanged));
+
+    assert!(TerminalStream::for_request("not a verb",Mode::Shadow,None).is_err());
+    assert!(TerminalStream::for_request(
+        "query.run",Mode::Shadow,Some("clm_wrong_kind".into())).is_err());
+}
+
+#[test]
+fn caller_constructed_action_arguments_are_bounded_before_they_can_be_cloned(){
+    let world=WorldId::parse("shp.demo").unwrap();
+    let context=ActionContext{world:&world,mode:Mode::Shadow,principal:"alice",interactive:false,
+        expected_schema_version:1};
+    let mut nested=JsonValue::unsigned(1);
+    for _ in 0..=json::MAX_DEPTH {nested=JsonValue::Array(vec![nested]);}
+    let mut request=spec();
+    request.args.insert("payload".into(),nested);
+    assert_eq!(Action::from_registry(&row(),request,&context).err(),Some(EnvelopeError::Limit));
+
+    let mut expanded=spec();
+    expanded.args.insert("payload".into(),JsonValue::string("\0".repeat(json::MAX_BYTES/3)));
+    assert_eq!(Action::from_registry(&row(),expanded,&context).err(),Some(EnvelopeError::Limit));
+}

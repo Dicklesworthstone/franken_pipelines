@@ -51,10 +51,16 @@ Actor-visible data rejects structured sealed audit fields.
 The decoder rejects duplicate object keys, unknown protocol fields, unsupported
 versions, invalid UTF-8, malformed escapes, unpaired surrogates, trailing input,
 event/refusal disagreement and unterminated NDJSON frames. Numeric tokens retain
-their exact decimal spelling; no parsed quantity passes through f64.
+their exact decimal spelling; no parsed quantity passes through f64. Caller-built
+action arguments and envelope data are checked by a borrowed, bounded object
+encoder before any recursive clone for output.
 
-A stream accepts progress followed by exactly one terminal. Verb, mode and a
-resolved anchor cannot drift. A rejected frame poisons subsequent admission.
+A stream accepts progress followed by exactly one terminal. Client callers use
+TerminalStream::for_request to bind the expected verb, mode and optional anchor
+before the first response, so a standalone-valid terminal for another request
+cannot become this call's outcome. An unresolved anchor may resolve once; a
+pinned or resolved anchor cannot change or disappear. new and validate_ndjson
+remain standalone stream validators. A rejected frame poisons subsequent admission.
 A process exit, including zero, is not evidence of a successful or absent write.
 
 Actions use structured arguments and exclusive key_spec/idempotency_key forms.

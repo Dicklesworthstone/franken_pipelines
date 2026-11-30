@@ -124,7 +124,7 @@ fn hex(bytes:&[u8])->String{
     value
 }
 fn unhex(value:&str)->Result<Vec<u8>,PageError>{
-    if value.is_empty()||value.len()%2!=0{return Err(PageError::InvalidToken);}
+    if value.is_empty()||!value.len().is_multiple_of(2){return Err(PageError::InvalidToken);}
     fn nibble(byte:u8)->Result<u8,PageError>{
         match byte {b'0'..=b'9'=>Ok(byte-b'0'),b'a'..=b'f'=>Ok(byte-b'a'+10),_=>Err(PageError::InvalidToken)}
     }

@@ -42,8 +42,10 @@ try:
     for group in ("files", "invalid_files"):
         for name, hashes in manifest.get(group, {}).items():
             raw = (FIXTURES / name).read_bytes()
-            assert hashlib.sha256(raw).hexdigest() == hashes["sha256"], name
-            assert tl.blake3_hex(raw) == hashes["blake3"], name
+            if hashlib.sha256(raw).hexdigest() != hashes["sha256"]:
+                raise ValueError(f"{name}: SHA-256 fixture digest mismatch")
+            if tl.blake3_hex(raw) != hashes["blake3"]:
+                raise ValueError(f"{name}: BLAKE3 fixture digest mismatch")
     emit("fixtures.digests", True, (time.monotonic_ns() - started) / 1e6)
 except (AssertionError, OSError, ValueError) as error:
     emit("fixtures.digests", False, (time.monotonic_ns() - started) / 1e6, str(error))
