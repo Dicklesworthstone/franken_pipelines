@@ -1,0 +1,29 @@
+# registries/lifts.toml — Provenance registry for lifted code (§41.7, rule L-6, INV-SUB-22, BD-006)
+#
+# Schema version 2 (matching franken_mining/registries/lifts.toml @ 1ea859e77):
+#
+# [[lift]]: a file that derives from an upstream sibling source file at a pinned 40-hex commit.
+#   Required fields:
+#     source         = "<upstream relative path>"
+#     commit         = "<40 lowercase hex git commit SHA>"
+#     sha256_at_lift = "<64 lowercase hex SHA-256 of source at commit>"
+#     licence        = "<SPDX or LicenseRef identifier>"
+#     target         = "<local workspace relative path>"
+#     guard_test     = "<Rust test path guarding behavioral parity>"
+#   Target file line 1 MUST be:
+#     //! Provenance: frankensim <source> @ <commit>; licence <licence>; Changes: <...>; Left out: <...>
+#
+# [[analogue]]: original franken_pipelines code with an upstream counterpart to watch.
+#   Required fields:
+#     target   = "<local workspace relative path>"
+#     upstream = "<upstream relative path>"
+#     note     = "<why original and what to watch>"
+#
+# M0–M2 policy (B7 FINAL D-12, L2-01, L-6):
+# - Zero frankensim code (copied or linked) enters any M0–M2 closure.
+# - `fpline-core::hash` (portable crates.io `blake3`) and `fpline-core::det` (rider-free
+#   pure Rust / pinned `libm` per BD-012 ADR-SUB) receive NO `[[lift]]` row.
+# - The only conditional lift (`xtask/src/matdb_pack.rs` -> `fpline-matdb-pack`) is gated
+#   on M3 and INT-FSIM-PACK-00 failure, subject to OPEN-001.
+
+schema_version = 2

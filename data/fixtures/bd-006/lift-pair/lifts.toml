@@ -1,0 +1,10 @@
+# Synthetic schema-2 lift fixture for BD-006 (zero frankensim bytes).
+schema_version = 2
+
+[[lift]]
+source = "crates/synthetic-demo/src/math.rs"
+commit = "0123456789abcdef0123456789abcdef01234567"
+sha256_at_lift = "aaf211beb6d0844b634dbd1c64827088db81e09fd0efcec603a95a89f9dd192c"
+licence = "LicenseRef-Synthetic-Test-Only"
+target = "crates/fpline-synth-demo/src/math.rs"
+guard_test = "math::tests::synthetic_guard_identity"

@@ -1,0 +1,1221 @@
+#![forbid(unsafe_code)]
+
+//! BD-006: `xtask check-names` (GATE-NAME-01 pre-verb stage, §42.1, D-32, ADR-LEAD-02/03).
+//!
+//! Reuses `check_budgets` for the 75-row `registries/budgets.toml` registry and
+//! `check_scaffold::toml_lite` for TOML parsing — zero duplicated loaders.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::check_budgets::{blake3_hex, load_budgets_from_path, BudgetRegistry, CrateStatus};
+use crate::check_scaffold::toml_lite;
+
+/// Pinned BLAKE3 digest of `data/golden/bd-006/crosswalk-42.1.toml`.
+pub const PINNED_CROSSWALK_BLAKE3: &str =
+    "714db3dc7adcf19eeec3881e85eb509d753bf1446152786cc5e279c0913fd7ff";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct D32Policy {
+    pub crate_prefix: String,
+    pub publish: bool,
+    pub binaries: Vec<String>,
+    pub env_prefix: String,
+    pub format_magic: String,
+    pub forbidden_cli_nouns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubsystemMapping {
+    pub name: String,
+    pub primary_crate: String,
+    pub cli_noun: Option<String>,
+    pub crates: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SynonymEntry {
+    pub draft: String,
+    pub canonical: String,
+    pub canonical_crate: String,
+    pub part: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotACrateEntry {
+    pub name: String,
+    pub kind: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameCrosswalk {
+    pub schema: i64,
+    pub d32: D32Policy,
+    pub subsystems: BTreeMap<String, SubsystemMapping>,
+    pub crates: BTreeSet<String>,
+    pub synonyms: BTreeMap<String, SynonymEntry>,
+    pub not_a_crate: BTreeMap<String, NotACrateEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanonicalNameResult {
+    Canonical(String),
+    RetiredSynonym {
+        draft: String,
+        canonical: String,
+        canonical_crate: String,
+        part: String,
+    },
+    NotACrate {
+        name: String,
+        kind: String,
+        note: String,
+    },
+    Undeclared(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameDiagnostic {
+    pub code: &'static str,
+    pub subject: String,
+    pub message: String,
+}
+
+impl fmt::Display for NameDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({}): {}", self.code, self.subject, self.message)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamesReport {
+    pub total_budget_rows: usize,
+    pub active_rows: usize,
+    pub planned_rows: usize,
+    pub synonym_count: usize,
+    pub active_manifests: Vec<String>,
+    pub budgets_digest: String,
+    pub crosswalk_digest: String,
+    pub candidate_digest: String,
+    pub diagnostics: Vec<NameDiagnostic>,
+}
+
+impl NamesReport {
+    pub fn passed(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+}
+
+fn req_str(tbl: &BTreeMap<String, toml_lite::Value>, key: &str, ctx: &str) -> Result<String, String> {
+    tbl.get(key)
+        .and_then(toml_lite::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{ctx}: missing or empty string `{key}`"))
+}
+
+fn req_str_arr(tbl: &BTreeMap<String, toml_lite::Value>, key: &str, ctx: &str) -> Result<Vec<String>, String> {
+    let arr = tbl
+        .get(key)
+        .and_then(toml_lite::Value::as_array)
+        .ok_or_else(|| format!("{ctx}: missing array `{key}`"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| format!("{ctx}: `{key}` must contain non-empty strings"))?;
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
+/// Parses `data/golden/bd-006/crosswalk-42.1.toml` into a typed `NameCrosswalk`.
+pub fn parse_crosswalk_str(text: &str) -> Result<NameCrosswalk, String> {
+    let doc = toml_lite::parse(text).map_err(|e| format!("crosswalk parse error: {e}"))?;
+    let schema = doc
+        .root
+        .get("schema")
+        .and_then(toml_lite::Value::as_i64)
+        .ok_or_else(|| "crosswalk: missing integer `schema = 1`".to_string())?;
+    if schema != 1 {
+        return Err(format!("crosswalk: expected `schema = 1`, got {schema}"));
+    }
+
+    let d32_tbl = doc
+        .root
+        .get("d32")
+        .and_then(toml_lite::Value::as_table)
+        .ok_or_else(|| "crosswalk: missing `[d32]` table".to_string())?;
+    let d32 = D32Policy {
+        crate_prefix: req_str(d32_tbl, "crate_prefix", "[d32]")?,
+        publish: d32_tbl
+            .get("publish")
+            .and_then(toml_lite::Value::as_bool)
+            .ok_or_else(|| "[d32]: missing bool `publish`".to_string())?,
+        binaries: req_str_arr(d32_tbl, "binaries", "[d32]")?,
+        env_prefix: req_str(d32_tbl, "env_prefix", "[d32]")?,
+        format_magic: req_str(d32_tbl, "format_magic", "[d32]")?,
+        forbidden_cli_nouns: req_str_arr(d32_tbl, "forbidden_cli_nouns", "[d32]")?,
+    };
+    if d32.publish {
+        return Err("[d32]: publish must be false".to_string());
+    }
+
+    let mut subsystems = BTreeMap::new();
+    for item in doc
+        .root
+        .get("subsystem")
+        .and_then(toml_lite::Value::as_array)
+        .ok_or_else(|| "crosswalk: missing `[[subsystem]]` rows".to_string())?
+    {
+        let tbl = item
+            .as_table()
+            .ok_or_else(|| "crosswalk: `[[subsystem]]` entry must be a table".to_string())?;
+        let name = req_str(tbl, "name", "[[subsystem]]")?;
+        let primary_crate = req_str(tbl, "primary_crate", &format!("[[subsystem]] {name}"))?;
+        let cli_noun = tbl
+            .get("cli_noun")
+            .and_then(toml_lite::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        let crates = req_str_arr(tbl, "crates", &format!("[[subsystem]] {name}"))?;
+        if subsystems
+            .insert(
+                name.clone(),
+                SubsystemMapping {
+                    name: name.clone(),
+                    primary_crate,
+                    cli_noun,
+                    crates,
+                },
+            )
+            .is_some()
+        {
+            return Err(format!("crosswalk: duplicate subsystem `{name}`"));
+        }
+    }
+
+    let mut crates = BTreeSet::new();
+    for item in doc
+        .root
+        .get("crate")
+        .and_then(toml_lite::Value::as_array)
+        .ok_or_else(|| "crosswalk: missing `[[crate]]` rows".to_string())?
+    {
+        let tbl = item
+            .as_table()
+            .ok_or_else(|| "crosswalk: `[[crate]]` entry must be a table".to_string())?;
+        let name = req_str(tbl, "name", "[[crate]]")?;
+        if !crates.insert(name.clone()) {
+            return Err(format!("crosswalk: duplicate crate `{name}`"));
+        }
+    }
+
+    let mut synonyms = BTreeMap::new();
+    for item in doc
+        .root
+        .get("synonym")
+        .and_then(toml_lite::Value::as_array)
+        .ok_or_else(|| "crosswalk: missing `[[synonym]]` rows".to_string())?
+    {
+        let tbl = item
+            .as_table()
+            .ok_or_else(|| "crosswalk: `[[synonym]]` entry must be a table".to_string())?;
+        let draft = req_str(tbl, "draft", "[[synonym]]")?;
+        let canonical = req_str(tbl, "canonical", &format!("[[synonym]] {draft}"))?;
+        let canonical_crate = req_str(tbl, "canonical_crate", &format!("[[synonym]] {draft}"))?;
+        let part = req_str(tbl, "part", &format!("[[synonym]] {draft}"))?;
+        if !crates.contains(&canonical_crate) {
+            return Err(format!(
+                "crosswalk: synonym `{draft}` maps to unknown canonical_crate `{canonical_crate}`"
+            ));
+        }
+        if crates.contains(&draft) {
+            return Err(format!("crosswalk: synonym `{draft}` collides with canonical crate"));
+        }
+        if synonyms
+            .insert(
+                draft.clone(),
+                SynonymEntry {
+                    draft: draft.clone(),
+                    canonical,
+                    canonical_crate,
+                    part,
+                },
+            )
+            .is_some()
+        {
+            return Err(format!("crosswalk: duplicate synonym `{draft}`"));
+        }
+    }
+
+    let mut not_a_crate = BTreeMap::new();
+    for item in doc
+        .root
+        .get("not_a_crate")
+        .and_then(toml_lite::Value::as_array)
+        .ok_or_else(|| "crosswalk: missing `[[not_a_crate]]` rows".to_string())?
+    {
+        let tbl = item
+            .as_table()
+            .ok_or_else(|| "crosswalk: `[[not_a_crate]]` entry must be a table".to_string())?;
+        let name = req_str(tbl, "name", "[[not_a_crate]]")?;
+        let kind = req_str(tbl, "kind", &format!("[[not_a_crate]] {name}"))?;
+        let note = req_str(tbl, "note", &format!("[[not_a_crate]] {name}"))?;
+        not_a_crate.insert(name.clone(), NotACrateEntry { name, kind, note });
+    }
+
+    Ok(NameCrosswalk {
+        schema,
+        d32,
+        subsystems,
+        crates,
+        synonyms,
+        not_a_crate,
+    })
+}
+
+impl NameCrosswalk {
+    /// Resolve an S2 subsystem name (`Ledger` -> `fpline-books`, `Trench` -> `fpline-ledger`, ...).
+    pub fn resolve_subsystem(&self, subsystem: &str) -> Option<&SubsystemMapping> {
+        self.subsystems.get(subsystem)
+    }
+
+    /// Classify a candidate crate name against the 75 canonical crates, 21 retired synonyms,
+    /// and non-crate names (§42.1, D-32).
+    pub fn canonicalize_crate_name(&self, name: &str) -> CanonicalNameResult {
+        if self.crates.contains(name) {
+            return CanonicalNameResult::Canonical(name.to_owned());
+        }
+        if let Some(syn) = self.synonyms.get(name) {
+            return CanonicalNameResult::RetiredSynonym {
+                draft: syn.draft.clone(),
+                canonical: syn.canonical.clone(),
+                canonical_crate: syn.canonical_crate.clone(),
+                part: syn.part.clone(),
+            };
+        }
+        if let Some(nc) = self.not_a_crate.get(name) {
+            return CanonicalNameResult::NotACrate {
+                name: nc.name.clone(),
+                kind: nc.kind.clone(),
+                note: nc.note.clone(),
+            };
+        }
+        CanonicalNameResult::Undeclared(name.to_owned())
+    }
+
+    /// Validate a single CLI noun against ADR-LEAD-03 (`ledger` is never a CLI noun;
+    /// accounting uses `books`, Trench uses `log`).
+    pub fn check_cli_noun(&self, noun: &str) -> Result<(), NameDiagnostic> {
+        if self.d32.forbidden_cli_nouns.iter().any(|f| f == noun) {
+            return Err(NameDiagnostic {
+                code: "forbidden_cli_noun",
+                subject: noun.to_owned(),
+                message: format!(
+                    "`{noun}` is not a valid CLI noun (ADR-LEAD-03: use `books` for Ledger/fpline-books and `log` for Trench/fpline-ledger)"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Validate an environment variable name against D-32 (`FPLINE_*`).
+    pub fn check_env_var(&self, env_var: &str) -> Result<(), NameDiagnostic> {
+        let valid_suffix = env_var
+            .strip_prefix(&self.d32.env_prefix)
+            .is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            });
+        if !valid_suffix {
+            return Err(NameDiagnostic {
+                code: "d32_bad_env_var",
+                subject: env_var.to_owned(),
+                message: format!(
+                    "environment variable `{env_var}` must start with `{}` followed by uppercase ASCII/digits/underscores (D-32)",
+                    self.d32.env_prefix
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Validate a binary/wire format magic against D-32 (`FPLN`).
+    pub fn check_format_magic(&self, magic: &str) -> Result<(), NameDiagnostic> {
+        if magic != self.d32.format_magic {
+            return Err(NameDiagnostic {
+                code: "d32_bad_format_magic",
+                subject: magic.to_owned(),
+                message: format!(
+                    "format magic `{magic}` must equal `{}` (D-32)",
+                    self.d32.format_magic
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn is_safe_rel_path(s: &str) -> bool {
+    let p = Path::new(s);
+    !s.is_empty()
+        && !p.is_absolute()
+        && p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+struct DiscoveredManifest {
+    rel_path: String,
+    pkg_name: String,
+    publish_false: bool,
+    bin_names: Vec<String>,
+    raw_bytes: Vec<u8>,
+}
+
+fn parse_manifest_file(
+    abs_path: &Path,
+    rel_path: String,
+    ws_publish_false: bool,
+) -> Result<DiscoveredManifest, String> {
+    let raw_bytes = fs::read(abs_path)
+        .map_err(|e| format!("failed to read `{rel_path}`: {e}"))?;
+    let text = String::from_utf8(raw_bytes.clone())
+        .map_err(|e| format!("`{rel_path}` is not UTF-8: {e}"))?;
+    let doc = toml_lite::parse(&text)
+        .map_err(|e| format!("failed to parse `{rel_path}`: {e}"))?;
+    let pkg = doc
+        .root
+        .get("package")
+        .and_then(toml_lite::Value::as_table)
+        .ok_or_else(|| format!("`{rel_path}` missing `[package]` section"))?;
+    let pkg_name = req_str(pkg, "name", &rel_path)?;
+
+    let publish_false = match pkg.get("publish") {
+        Some(toml_lite::Value::Bool(false)) => true,
+        Some(toml_lite::Value::Table(t))
+            if t.get("workspace") == Some(&toml_lite::Value::Bool(true)) && ws_publish_false =>
+        {
+            true
+        }
+        _ => false,
+    };
+
+    let mut bin_names = Vec::new();
+    if let Some(bins) = doc.root.get("bin").and_then(toml_lite::Value::as_array) {
+        for b in bins {
+            if let Some(name) = b.as_table().and_then(|t| t.get("name")).and_then(toml_lite::Value::as_str) {
+                bin_names.push(name.to_owned());
+            }
+        }
+    }
+
+    Ok(DiscoveredManifest {
+        rel_path,
+        pkg_name,
+        publish_false,
+        bin_names,
+        raw_bytes,
+    })
+}
+
+fn discover_workspace_manifests(
+    root: &Path,
+    diags: &mut Vec<NameDiagnostic>,
+) -> Vec<DiscoveredManifest> {
+    let mut manifests = Vec::new();
+    let mut seen_rel: BTreeSet<String> = BTreeSet::new();
+
+    let root_cargo = root.join("Cargo.toml");
+    let mut ws_publish_false = false;
+    let mut members: Vec<String> = Vec::new();
+
+    match fs::read_to_string(&root_cargo) {
+        Ok(text) => match toml_lite::parse(&text) {
+            Ok(doc) => {
+                if let Some(ws) = doc.root.get("workspace").and_then(toml_lite::Value::as_table) {
+                    if let Some(ws_pkg) = ws.get("package").and_then(toml_lite::Value::as_table) {
+                        ws_publish_false = ws_pkg.get("publish") == Some(&toml_lite::Value::Bool(false));
+                    }
+                    if let Some(arr) = ws.get("members").and_then(toml_lite::Value::as_array) {
+                        for m in arr {
+                            if let Some(s) = m.as_str() {
+                                members.push(s.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => diags.push(NameDiagnostic {
+                code: "manifest_parse_error",
+                subject: "Cargo.toml".to_owned(),
+                message: e,
+            }),
+        },
+        Err(e) => diags.push(NameDiagnostic {
+            code: "manifest_read_error",
+            subject: "Cargo.toml".to_owned(),
+            message: e.to_string(),
+        }),
+    }
+
+    for member in members {
+        if !is_safe_rel_path(&member) || member.contains('*') {
+            diags.push(NameDiagnostic {
+                code: "unsafe_member_path",
+                subject: member.clone(),
+                message: "workspace member path must be a clean relative path without globs".to_owned(),
+            });
+            continue;
+        }
+        let rel = format!("{member}/Cargo.toml");
+        if seen_rel.insert(rel.clone()) {
+            match parse_manifest_file(&root.join(&rel), rel.clone(), ws_publish_false) {
+                Ok(m) => manifests.push(m),
+                Err(msg) => diags.push(NameDiagnostic {
+                    code: "manifest_parse_error",
+                    subject: rel,
+                    message: msg,
+                }),
+            }
+        }
+    }
+
+    // Also scan `crates/*/Cargo.toml` and `satellites/*/Cargo.toml` so undeclared crates
+    // omitted from `workspace.members` cannot hide from GATE-NAME-01.
+    for parent in ["crates", "satellites"] {
+        let dir = root.join(parent);
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&dir) {
+            let mut subdirs: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                let rel = format!("{parent}/{sub}/Cargo.toml");
+                let abs = root.join(&rel);
+                if abs.is_file() && seen_rel.insert(rel.clone()) {
+                    match parse_manifest_file(&abs, rel.clone(), ws_publish_false) {
+                        Ok(m) => manifests.push(m),
+                        Err(msg) => diags.push(NameDiagnostic {
+                            code: "manifest_parse_error",
+                            subject: rel,
+                            message: msg,
+                        }),
+                    }
+                }
+            }
+        }
+    }
+
+    manifests.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    manifests
+}
+
+/// Runs GATE-NAME-01 (pre-verb stage) over `root` against `budgets` and `crosswalk`.
+pub fn check_workspace_names(
+    root: &Path,
+    budgets: &BudgetRegistry,
+    budgets_digest: String,
+    crosswalk: &NameCrosswalk,
+    crosswalk_digest: String,
+    verbs_path: Option<&Path>,
+) -> NamesReport {
+    let mut diags = Vec::new();
+
+    // 1. Cross-check 75 canonical rows and 21 retired synonyms
+    if budgets.crates.len() != 75 {
+        diags.push(NameDiagnostic {
+            code: "budget_row_count",
+            subject: "registries/budgets.toml".to_owned(),
+            message: format!("GATE-NAME-01 requires exactly 75 rows, found {}", budgets.crates.len()),
+        });
+    }
+    if crosswalk.crates.len() != 75 {
+        diags.push(NameDiagnostic {
+            code: "crosswalk_crate_count",
+            subject: "crosswalk-42.1.toml".to_owned(),
+            message: format!("crosswalk must declare exactly 75 crates, found {}", crosswalk.crates.len()),
+        });
+    }
+    if crosswalk.synonyms.len() != 21 {
+        diags.push(NameDiagnostic {
+            code: "crosswalk_synonym_count",
+            subject: "crosswalk-42.1.toml".to_owned(),
+            message: format!("crosswalk must declare exactly 21 retired synonyms, found {}", crosswalk.synonyms.len()),
+        });
+    }
+
+    // Verify Ledger -> fpline-books (`books`) and Trench -> fpline-ledger (`log`) + D-32 policy
+    match crosswalk.resolve_subsystem("Ledger") {
+        Some(s) if s.primary_crate == "fpline-books" && s.cli_noun.as_deref() == Some("books") => {}
+        _ => diags.push(NameDiagnostic {
+            code: "crosswalk_ledger_mismatch",
+            subject: "Ledger".to_owned(),
+            message: "Ledger subsystem must map to primary crate `fpline-books` and CLI noun `books` (ADR-LEAD-03)".to_owned(),
+        }),
+    }
+    match crosswalk.resolve_subsystem("Trench") {
+        Some(s) if s.primary_crate == "fpline-ledger" && s.cli_noun.as_deref() == Some("log") => {}
+        _ => diags.push(NameDiagnostic {
+            code: "crosswalk_trench_mismatch",
+            subject: "Trench".to_owned(),
+            message: "Trench subsystem must map to primary crate `fpline-ledger` and CLI noun `log` (§42.1)".to_owned(),
+        }),
+    }
+    if crosswalk.d32.crate_prefix != "fpline-"
+        || crosswalk.d32.env_prefix != "FPLINE_"
+        || crosswalk.d32.format_magic != "FPLN"
+        || !crosswalk.d32.forbidden_cli_nouns.iter().any(|n| n == "ledger")
+        || crosswalk.d32.binaries.as_slice()
+            != ["fpline", "fplined", "fpline-mcp", "fpline-tui", "fpline-scored"]
+    {
+        diags.push(NameDiagnostic {
+            code: "d32_policy_mismatch",
+            subject: "crosswalk-42.1.toml".to_owned(),
+            message: "D-32 table must match fpline- prefix, publish=false, 5 reserved binaries, FPLINE_ env prefix, FPLN magic, and forbidden CLI noun `ledger`".to_owned(),
+        });
+    }
+    if let Err(d) = crosswalk.check_env_var("FPLINE_CAS_ROOT") {
+        diags.push(d);
+    }
+    if let Err(d) = crosswalk.check_format_magic("FPLN") {
+        diags.push(d);
+    }
+
+    // Reconcile 75 names 1-to-1 between budgets.toml and crosswalk-42.1.toml
+    let budget_names: BTreeSet<&str> = budgets.crates.iter().map(|r| r.crate_name.as_str()).collect();
+    for name in &crosswalk.crates {
+        if !budget_names.contains(name.as_str()) {
+            diags.push(NameDiagnostic {
+                code: "budget_missing_canonical",
+                subject: name.clone(),
+                message: "canonical crate in crosswalk is missing from registries/budgets.toml".to_owned(),
+            });
+        }
+    }
+    for row in &budgets.crates {
+        if !crosswalk.crates.contains(&row.crate_name) {
+            diags.push(NameDiagnostic {
+                code: "budget_undeclared_crate",
+                subject: row.crate_name.clone(),
+                message: "crate in registries/budgets.toml is not in canonical §42.1 crosswalk".to_owned(),
+            });
+        }
+    }
+
+    // 2. Discover active workspace manifests and validate every single one
+    let manifests = discover_workspace_manifests(root, &mut diags);
+    let mut candidate_hash_material = Vec::new();
+    let mut found_active_pkgs: BTreeSet<String> = BTreeSet::new();
+    let mut active_manifest_labels = Vec::new();
+
+    for m in &manifests {
+        candidate_hash_material.extend_from_slice(m.rel_path.as_bytes());
+        candidate_hash_material.push(0);
+        candidate_hash_material.extend_from_slice(&m.raw_bytes);
+        candidate_hash_material.push(0);
+        active_manifest_labels.push(format!("{} ({})", m.rel_path, m.pkg_name));
+
+        // D-32 publish = false check
+        if !m.publish_false {
+            diags.push(NameDiagnostic {
+                code: "d32_publish_not_false",
+                subject: m.rel_path.clone(),
+                message: format!("crate `{}` must set `publish = false` (D-32)", m.pkg_name),
+            });
+        }
+
+        // D-32 prefix check (`xtask` or `fpline-*`)
+        if m.pkg_name != "xtask" && !m.pkg_name.starts_with(&crosswalk.d32.crate_prefix) {
+            diags.push(NameDiagnostic {
+                code: "d32_bad_prefix",
+                subject: m.pkg_name.clone(),
+                message: format!(
+                    "crate `{}` in `{}` violates D-32 prefix `{}`",
+                    m.pkg_name, m.rel_path, crosswalk.d32.crate_prefix
+                ),
+            });
+        }
+
+        // D-32 binary names check
+        for bin in &m.bin_names {
+            if bin != "xtask" && !crosswalk.d32.binaries.iter().any(|b| b == bin) {
+                diags.push(NameDiagnostic {
+                    code: "d32_undeclared_binary",
+                    subject: bin.clone(),
+                    message: format!(
+                        "binary `{bin}` in `{}` is not in D-32 reserved binaries {:?}",
+                        m.rel_path, crosswalk.d32.binaries
+                    ),
+                });
+            }
+        }
+
+        // Canonical / synonym / not-a-crate / planned-in-active check
+        match crosswalk.canonicalize_crate_name(&m.pkg_name) {
+            CanonicalNameResult::Canonical(cname) => {
+                found_active_pkgs.insert(cname.clone());
+                match budgets.by_name(&cname) {
+                    Some(row) if row.status == CrateStatus::Planned => {
+                        diags.push(NameDiagnostic {
+                            code: "active_name_planned_crate",
+                            subject: cname.clone(),
+                            message: format!(
+                                "planned crate `{cname}` appears in active workspace closure (`{}`); activate its registries/budgets.toml row with a valid CONTRACT.md first (§42.4 timing rule)",
+                                m.rel_path
+                            ),
+                        });
+                    }
+                    Some(_) => {}
+                    None => {
+                        diags.push(NameDiagnostic {
+                            code: "undeclared_crate",
+                            subject: cname,
+                            message: format!("crate in `{}` has no row in registries/budgets.toml", m.rel_path),
+                        });
+                    }
+                }
+            }
+            CanonicalNameResult::RetiredSynonym {
+                draft,
+                canonical,
+                canonical_crate,
+                part,
+            } => {
+                diags.push(NameDiagnostic {
+                    code: "retired_synonym_crate",
+                    subject: draft.clone(),
+                    message: format!(
+                        "crate `{draft}` in `{}` is a retired {part} draft synonym; canonical target is `{canonical}` (crate `{canonical_crate}`)",
+                        m.rel_path
+                    ),
+                });
+            }
+            CanonicalNameResult::NotACrate { name, kind, note } => {
+                diags.push(NameDiagnostic {
+                    code: "not_a_crate",
+                    subject: name.clone(),
+                    message: format!(
+                        "`{name}` in `{}` is a {kind}, not a crate ({note})",
+                        m.rel_path
+                    ),
+                });
+            }
+            CanonicalNameResult::Undeclared(name) => {
+                diags.push(NameDiagnostic {
+                    code: "undeclared_crate",
+                    subject: name.clone(),
+                    message: format!(
+                        "undeclared crate `{name}` in `{}` is outside the 75-crate §42.3 map (L-7)",
+                        m.rel_path
+                    ),
+                });
+            }
+        }
+    }
+
+    // 3. Every `status = "active"` row in registries/budgets.toml must resolve in the workspace
+    for row in budgets.active_crates() {
+        if !found_active_pkgs.contains(&row.crate_name) {
+            diags.push(NameDiagnostic {
+                code: "active_budget_missing_manifest",
+                subject: row.crate_name.clone(),
+                message: "row has `status = \"active\"` in registries/budgets.toml but no active manifest was found in workspace".to_owned(),
+            });
+        }
+    }
+
+    // 4. Optional generated-verb crosswalk check (BD-044 / BD-102 extension point)
+    if let Some(vp) = verbs_path {
+        match fs::read_to_string(vp) {
+            Ok(vtext) => match toml_lite::parse(&vtext) {
+                Ok(vdoc) => {
+                    if let Some(verbs) = vdoc.root.get("verb").and_then(toml_lite::Value::as_array) {
+                        for item in verbs {
+                            if let Some(vt) = item.as_table() {
+                                if let Some(noun) = vt.get("noun").and_then(toml_lite::Value::as_str) {
+                                    if let Err(d) = crosswalk.check_cli_noun(noun) {
+                                        diags.push(d);
+                                    }
+                                }
+                                if let Some(env_vars) = vt.get("env_vars").and_then(toml_lite::Value::as_array) {
+                                    for ev in env_vars {
+                                        if let Some(ev_name) = ev.as_str() {
+                                            if let Err(d) = crosswalk.check_env_var(ev_name) {
+                                                diags.push(d);
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(magic) = vt.get("format_magic").and_then(toml_lite::Value::as_str) {
+                                    if let Err(d) = crosswalk.check_format_magic(magic) {
+                                        diags.push(d);
+                                    }
+                                }
+                                if let Some(owner) = vt.get("crate").and_then(toml_lite::Value::as_str) {
+                                    if !matches!(crosswalk.canonicalize_crate_name(owner), CanonicalNameResult::Canonical(_)) {
+                                        diags.push(NameDiagnostic {
+                                            code: "verb_non_canonical_crate",
+                                            subject: owner.to_owned(),
+                                            message: format!("verb owner `{owner}` in `{}` does not resolve to a canonical crate", vp.display()),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => diags.push(NameDiagnostic {
+                    code: "verbs_parse_error",
+                    subject: vp.display().to_string(),
+                    message: e,
+                }),
+            },
+            Err(e) => diags.push(NameDiagnostic {
+                code: "verbs_read_error",
+                subject: vp.display().to_string(),
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    diags.sort_by(|a, b| (a.code, &a.subject, &a.message).cmp(&(b.code, &b.subject, &b.message)));
+
+    NamesReport {
+        total_budget_rows: budgets.crates.len(),
+        active_rows: budgets.active_crates().count(),
+        planned_rows: budgets.planned_crates().count(),
+        synonym_count: crosswalk.synonyms.len(),
+        active_manifests: active_manifest_labels,
+        budgets_digest,
+        crosswalk_digest,
+        candidate_digest: format!("blake3:{}", blake3_hex(&candidate_hash_material)),
+        diagnostics: diags,
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn next_arg(args: &[String], i: &mut usize, flag: &str) -> Result<PathBuf, ExitCode> {
+    *i += 1;
+    args.get(*i).map(PathBuf::from).ok_or_else(|| {
+        eprintln!("check-names: {flag} requires a path");
+        ExitCode::from(2)
+    })
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let mut root = PathBuf::from(".");
+    let mut budgets_path = PathBuf::from("registries/budgets.toml");
+    let mut crosswalk_path = PathBuf::from("data/golden/bd-006/crosswalk-42.1.toml");
+    let mut verbs_path: Option<PathBuf> = None;
+    let mut verify_pin = true;
+    let mut check_contract_files = true;
+    let mut json_out = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--root" => match next_arg(args, &mut i, "--root") { Ok(p) => root = p, Err(c) => return c },
+            "--budgets" => match next_arg(args, &mut i, "--budgets") { Ok(p) => budgets_path = p, Err(c) => return c },
+            "--crosswalk" => match next_arg(args, &mut i, "--crosswalk") { Ok(p) => crosswalk_path = p, Err(c) => return c },
+            "--verbs" => match next_arg(args, &mut i, "--verbs") { Ok(p) => verbs_path = Some(p), Err(c) => return c },
+            "--no-pin-check" => verify_pin = false,
+            "--no-contract-files" => check_contract_files = false,
+            "--json" => json_out = true,
+            "-h" | "--help" => {
+                eprintln!("Usage: cargo run -p xtask -- check-names [--root <dir>] [--budgets <p>] [--crosswalk <p>] [--verbs <p>] [--no-pin-check] [--no-contract-files] [--json]");
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("check-names: unknown argument `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    let budgets_bytes = match fs::read(&budgets_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("FAIL check-names: failed to read `{}`: {e}", budgets_path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let budgets_digest = format!("blake3:{}", blake3_hex(&budgets_bytes));
+    let budgets = match load_budgets_from_path(&budgets_path, check_contract_files.then_some(root.as_path())) {
+        Ok(r) => r,
+        Err(errs) => {
+            if json_out {
+                let es: Vec<String> = errs.iter().map(|e| json_escape(&e.to_string())).collect();
+                println!("{{\"check\":\"check-names\",\"gate\":\"GATE-NAME-01\",\"verdict\":\"FAIL\",\"errors\":[{}]}}", es.join(","));
+            } else {
+                eprintln!("FAIL check-names: budgets validation failed:");
+                for e in errs { eprintln!("  - {e}"); }
+            }
+            return ExitCode::from(1);
+        }
+    };
+
+    let cw_bytes = match fs::read(&crosswalk_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("FAIL check-names: failed to read `{}`: {e}", crosswalk_path.display());
+            return ExitCode::from(1);
+        }
+    };
+    let cw_hex = blake3_hex(&cw_bytes);
+    let cw_digest = format!("blake3:{cw_hex}");
+    if verify_pin && cw_hex != PINNED_CROSSWALK_BLAKE3 {
+        let msg = format!(
+            "crosswalk BLAKE3 pin mismatch: expected blake3:{PINNED_CROSSWALK_BLAKE3}, observed {cw_digest}"
+        );
+        if json_out {
+            println!("{{\"check\":\"check-names\",\"gate\":\"GATE-NAME-01\",\"verdict\":\"FAIL\",\"errors\":[{}]}}", json_escape(&msg));
+        } else {
+            eprintln!("FAIL check-names: {msg}");
+        }
+        return ExitCode::from(1);
+    }
+    let cw_text = match String::from_utf8(cw_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("FAIL check-names: crosswalk not UTF-8: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let crosswalk = match parse_crosswalk_str(&cw_text) {
+        Ok(c) => c,
+        Err(e) => {
+            if json_out {
+                println!("{{\"check\":\"check-names\",\"gate\":\"GATE-NAME-01\",\"verdict\":\"FAIL\",\"errors\":[{}]}}", json_escape(&e));
+            } else {
+                eprintln!("FAIL check-names: {e}");
+            }
+            return ExitCode::from(1);
+        }
+    };
+
+    let report = check_workspace_names(
+        &root,
+        &budgets,
+        budgets_digest,
+        &crosswalk,
+        cw_digest,
+        verbs_path.as_deref(),
+    );
+    let passed = report.passed();
+
+    if json_out {
+        let es: Vec<String> = report.diagnostics.iter().map(|d| json_escape(&d.to_string())).collect();
+        let ms: Vec<String> = report.active_manifests.iter().map(|m| json_escape(m)).collect();
+        println!(
+            "{{\"check\":\"check-names\",\"gate\":\"GATE-NAME-01\",\"stage\":\"pre-verb\",\"verdict\":\"{}\",\"total_rows\":{},\"active_rows\":{},\"planned_rows\":{},\"synonyms\":{},\"budgets_digest\":{},\"crosswalk_digest\":{},\"candidate_digest\":{},\"active_manifests\":[{}],\"errors\":[{}]}}",
+            if passed { "PASS" } else { "FAIL" },
+            report.total_budget_rows,
+            report.active_rows,
+            report.planned_rows,
+            report.synonym_count,
+            json_escape(&report.budgets_digest),
+            json_escape(&report.crosswalk_digest),
+            json_escape(&report.candidate_digest),
+            ms.join(","),
+            es.join(",")
+        );
+    } else if passed {
+        println!(
+            "PASS check-names (GATE-NAME-01 pre-verb): {} rows ({} active, {} planned), {} retired synonyms, budgets={} crosswalk={} candidate={}",
+            report.total_budget_rows,
+            report.active_rows,
+            report.planned_rows,
+            report.synonym_count,
+            report.budgets_digest,
+            report.crosswalk_digest,
+            report.candidate_digest
+        );
+    } else {
+        eprintln!("FAIL check-names (GATE-NAME-01 pre-verb):");
+        for d in &report.diagnostics {
+            eprintln!("  - {d}");
+        }
+    }
+
+    if passed { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+// ---------------------------------------------------------------------------
+// Tests: Unit, Property/Metamorphic, Golden, and Negative (BD-006 check-names)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask sits directly under repository root")
+            .to_path_buf()
+    }
+
+    fn load_golden_crosswalk() -> (NameCrosswalk, String) {
+        let path = repo_root().join("data/golden/bd-006/crosswalk-42.1.toml");
+        let bytes = fs::read(&path).expect("read crosswalk-42.1.toml");
+        let hex = blake3_hex(&bytes);
+        let text = String::from_utf8(bytes).expect("UTF-8 crosswalk");
+        let cw = parse_crosswalk_str(&text).expect("parse crosswalk-42.1.toml");
+        (cw, hex)
+    }
+
+    #[test]
+    fn subsystem_crosswalk_ledger() {
+        let (cw, _) = load_golden_crosswalk();
+        let m = cw.resolve_subsystem("Ledger").expect("Ledger subsystem must exist");
+        assert_eq!(m.primary_crate, "fpline-books");
+        assert_eq!(m.cli_noun.as_deref(), Some("books"));
+        assert!(!m.crates.contains(&"fpline-ledger".to_owned()));
+    }
+
+    #[test]
+    fn subsystem_crosswalk_trench() {
+        let (cw, _) = load_golden_crosswalk();
+        let m = cw.resolve_subsystem("Trench").expect("Trench subsystem must exist");
+        assert_eq!(m.primary_crate, "fpline-ledger");
+        assert_eq!(m.cli_noun.as_deref(), Some("log"));
+        assert!(!m.crates.contains(&"fpline-books".to_owned()));
+    }
+
+    #[test]
+    fn undeclared_name() {
+        let root = repo_root();
+        let (cw, cw_hex) = load_golden_crosswalk();
+        let budgets = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("budgets");
+        let ws = root.join("data/fixtures/bd-006/ws-synonym-survey-calib");
+        let report = check_workspace_names(
+            &ws,
+            &budgets,
+            "blake3:0".to_owned(),
+            &cw,
+            format!("blake3:{cw_hex}"),
+            None,
+        );
+        assert!(!report.passed(), "fpline-survey-calib manifest must be rejected");
+        assert!(
+            report.diagnostics.iter().any(|d| d.code == "retired_synonym_crate"
+                && d.subject == "fpline-survey-calib"
+                && d.message.contains("fpline-harvest::calib")),
+            "expected diagnostic naming fpline-harvest::calib, got: {:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn synonym_all_21() {
+        let (cw, _) = load_golden_crosswalk();
+        let expected: &[(&str, &str, &str)] = &[
+            ("fpline-claim::envelope", "fpline-envelope", "fpline-envelope"),
+            ("fpline-effect", "fpline-automata", "fpline-automata"),
+            ("fpline-calib", "fpline-forecast", "fpline-forecast"),
+            ("fpline-linepack", "fpline-hydro", "fpline-hydro"),
+            ("fpline-verify", "fpline-gym-verify", "fpline-gym-verify"),
+            ("fpline-lrs", "fpline-alignment", "fpline-alignment"),
+            ("fpline-net", "fpline-alignment", "fpline-alignment"),
+            ("fpline-meter", "fpline-prover", "fpline-prover"),
+            ("fpline-parcel", "fpline-hydro", "fpline-hydro"),
+            ("fpline-station", "fpline-hydro", "fpline-hydro"),
+            ("fpline-fidelity", "fpline-numerics", "fpline-numerics"),
+            ("fpline-acct-pack", "fpline-books", "fpline-books"),
+            ("fpline-metrics", "fpline-books", "fpline-books"),
+            ("fpline-acct-outbox", "fpline-fa-bridge", "fpline-fa-bridge"),
+            ("fpline-acct-shadow", "fpline-fa-bridge", "fpline-fa-bridge"),
+            ("fpline-capital", "fpline-openseason", "fpline-openseason"),
+            ("fpline-survey-core", "fpline-harvest", "fpline-harvest"),
+            ("fpline-survey-harvest", "fpline-harvest", "fpline-harvest"),
+            ("fpline-survey-xwalk", "fpline-crosswalk", "fpline-crosswalk"),
+            ("fpline-survey-synth", "fpline-synth", "fpline-synth"),
+            ("fpline-survey-calib", "fpline-harvest::calib", "fpline-harvest"),
+        ];
+        assert_eq!(expected.len(), 21);
+        assert_eq!(cw.synonyms.len(), 21);
+        for &(draft, canon, canon_crate) in expected {
+            match cw.canonicalize_crate_name(draft) {
+                CanonicalNameResult::RetiredSynonym {
+                    draft: d,
+                    canonical: c,
+                    canonical_crate: cc,
+                    ..
+                } => {
+                    assert_eq!(d, draft);
+                    assert_eq!(c, canon);
+                    assert_eq!(cc, canon_crate);
+                }
+                other => panic!("expected RetiredSynonym for `{draft}`, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn not_a_crate() {
+        let (cw, _) = load_golden_crosswalk();
+        for bad in ["fpline-gym", "fpline-v1", "fpline-scored", "fpline-survey", "fpline-registry::wording"] {
+            assert!(
+                matches!(cw.canonicalize_crate_name(bad), CanonicalNameResult::NotACrate { .. }),
+                "`{bad}` must be classified as NotACrate"
+            );
+        }
+
+        // Also test workspace fixture carrying a crate named `fpline-scored`
+        let root = repo_root();
+        let budgets = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("budgets");
+        let ws = root.join("data/fixtures/bd-006/ws-not-a-crate-scored");
+        let report = check_workspace_names(&ws, &budgets, "blake3:0".to_owned(), &cw, "blake3:0".to_owned(), None);
+        assert!(!report.passed());
+        assert!(report.diagnostics.iter().any(|d| d.code == "not_a_crate" && d.subject == "fpline-scored"));
+    }
+
+    #[test]
+    fn planned_crate_in_active_closure_rejected() {
+        let root = repo_root();
+        let (cw, cw_hex) = load_golden_crosswalk();
+        let budgets = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("budgets");
+        let ws = root.join("data/fixtures/bd-006/ws-planned-in-active");
+        let report = check_workspace_names(
+            &ws,
+            &budgets,
+            "blake3:0".to_owned(),
+            &cw,
+            format!("blake3:{cw_hex}"),
+            None,
+        );
+        assert!(!report.passed());
+        assert!(
+            report.diagnostics.iter().any(|d| d.code == "active_name_planned_crate" && d.subject == "fpline-cryo"),
+            "expected active_name_planned_crate for fpline-cryo, got: {:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn forbidden_cli_noun_ledger_rejected() {
+        let (cw, _) = load_golden_crosswalk();
+        assert!(cw.check_cli_noun("ledger").is_err());
+        assert!(cw.check_cli_noun("books").is_ok());
+        assert!(cw.check_cli_noun("log").is_ok());
+    }
+
+    #[test]
+    fn d32_naming_conventions_enforced() {
+        let (cw, _) = load_golden_crosswalk();
+        assert!(cw.check_env_var("FPLINE_CAS_ROOT").is_ok());
+        assert!(cw.check_env_var("FPLINE_").is_err());
+        assert!(cw.check_env_var("FMINE_CAS_ROOT").is_err());
+        assert!(cw.check_format_magic("FPLN").is_ok());
+        assert!(cw.check_format_magic("FMNE").is_err());
+
+        // Also test undeclared crate fixture (`fpline-mystery`)
+        let root = repo_root();
+        let budgets = load_budgets_from_path(&root.join("registries/budgets.toml"), None).expect("budgets");
+        let ws = root.join("data/fixtures/bd-006/ws-undeclared-crate");
+        let report = check_workspace_names(&ws, &budgets, "blake3:0".to_owned(), &cw, "blake3:0".to_owned(), None);
+        assert!(!report.passed());
+        assert!(
+            report.diagnostics.iter().any(|d| d.code == "undeclared_crate" && d.subject == "fpline-mystery"),
+            "expected undeclared_crate for fpline-mystery, got: {:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn prop_canonicalize_canonical_is_idempotent() {
+        let (cw, _) = load_golden_crosswalk();
+        assert_eq!(cw.crates.len(), 75);
+        for name in &cw.crates {
+            let first = cw.canonicalize_crate_name(name);
+            assert_eq!(first, CanonicalNameResult::Canonical(name.clone()));
+            if let CanonicalNameResult::Canonical(c) = first {
+                assert_eq!(cw.canonicalize_crate_name(&c), CanonicalNameResult::Canonical(name.clone()));
+            }
+        }
+    }
+
+    #[test]
+    fn prop_alias_never_materializes_second_crate() {
+        let (cw, _) = load_golden_crosswalk();
+        let mut materialized: BTreeSet<String> = cw.crates.clone();
+        for syn in cw.synonyms.values() {
+            materialized.insert(syn.canonical_crate.clone());
+        }
+        assert_eq!(materialized.len(), 75, "synonyms must never materialize a 76th crate");
+    }
+
+    #[test]
+    fn prop_synonym_double_map_yields_same_crate() {
+        let (cw, _) = load_golden_crosswalk();
+        for draft in cw.synonyms.keys() {
+            match cw.canonicalize_crate_name(draft) {
+                CanonicalNameResult::RetiredSynonym { canonical_crate, .. } => {
+                    assert_eq!(
+                        cw.canonicalize_crate_name(&canonical_crate),
+                        CanonicalNameResult::Canonical(canonical_crate)
+                    );
+                }
+                other => panic!("expected synonym for {draft}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn golden_crosswalk_42_1_pin_and_clean_workspace() {
+        let root = repo_root();
+        let (cw, cw_hex) = load_golden_crosswalk();
+        assert_eq!(cw_hex, PINNED_CROSSWALK_BLAKE3, "crosswalk-42.1.toml BLAKE3 pin mismatch");
+        assert_eq!(cw.crates.len(), 75);
+        assert_eq!(cw.synonyms.len(), 21);
+
+        let budgets = load_budgets_from_path(&root.join("registries/budgets.toml"), Some(&root))
+            .expect("registries/budgets.toml must load");
+        let b_bytes = fs::read(root.join("registries/budgets.toml")).expect("read budgets");
+        let report = check_workspace_names(
+            &root,
+            &budgets,
+            format!("blake3:{}", blake3_hex(&b_bytes)),
+            &cw,
+            format!("blake3:{cw_hex}"),
+            None,
+        );
+        assert!(
+            report.passed(),
+            "clean workspace must pass GATE-NAME-01 pre-verb stage; diagnostics: {:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.total_budget_rows, 75);
+        assert!(report.active_rows >= 1, "at least xtask must be active");
+        assert_eq!(report.active_rows + report.planned_rows, 75);
+    }
+}

@@ -5,6 +5,8 @@ use std::process::ExitCode;
 mod capture;
 mod check_budgets;
 mod check_deps;
+mod check_lifts;
+mod check_names;
 mod check_roster;
 mod check_scaffold;
 
@@ -22,6 +24,8 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-contract", summary: "Validate ten-section CONTRACT.md files (§0.2, BD-002)", run: check_budgets::run_check_contract },
     Command { name: "check-budgets", summary: "Validate and reconcile registries/budgets.toml (§42.3/§42.4, BD-002)", run: check_budgets::run_check_budgets },
     Command { name: "check-deps", summary: "Verify deny.toml, L-3/L-4 bans, BuildProfiles, and INT-AS-001 one-package-id (BD-004)", run: check_deps::run },
+    Command { name: "check-names", summary: "Verify GATE-NAME-01 subsystem/crate crosswalk, 21 synonyms, and D-32 rules (BD-006)", run: check_names::run },
+    Command { name: "check-lifts", summary: "Verify registries/lifts.toml (schema 2) bidirectional headers and M0 zero-lift rule (BD-006)", run: check_lifts::run },
 ];
 
 fn print_usage() {

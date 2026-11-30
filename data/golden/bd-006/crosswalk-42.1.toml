@@ -1,0 +1,679 @@
+# Pinned §42.1 / §42.3 naming crosswalk golden (BD-006, GATE-NAME-01).
+# 75 canonical crates + 21 retired draft synonyms + S2 subsystem crosswalk + D-32 rules.
+schema = 1
+
+[d32]
+crate_prefix = "fpline-"
+publish = false
+binaries = ["fpline", "fplined", "fpline-mcp", "fpline-tui", "fpline-scored"]
+env_prefix = "FPLINE_"
+format_magic = "FPLN"
+forbidden_cli_nouns = ["ledger"]
+
+[[subsystem]]
+name = "Ledger"
+primary_crate = "fpline-books"
+cli_noun = "books"
+crates = ["fpline-books", "fpline-money", "fpline-fa-bridge", "fpline-fa-conformance"]
+
+[[subsystem]]
+name = "Trench"
+primary_crate = "fpline-ledger"
+cli_noun = "log"
+crates = ["fpline-ledger", "fpline-core", "fpline-formats", "fpline-runtime", "fpline-object", "fpline-projection", "fpline-automata", "fpline-service"]
+
+[[subsystem]]
+name = "Plumb"
+primary_crate = "fpline-claim"
+crates = ["fpline-claim", "fpline-authz", "fpline-core", "fpline-automata", "fpline-forecast", "fpline-evidence"]
+
+[[subsystem]]
+name = "Alignment"
+primary_crate = "fpline-alignment"
+crates = ["fpline-alignment", "fpline-crs"]
+
+[[subsystem]]
+name = "Assay"
+primary_crate = "fpline-assay"
+crates = ["fpline-assay", "fpline-materials", "fpline-thermo", "fpline-eos", "fpline-simworker", "fpline-matdb-pack"]
+
+[[subsystem]]
+name = "Linepack"
+primary_crate = "fpline-hydro"
+crates = ["fpline-hydro", "fpline-liquids", "fpline-numerics", "fpline-surrogate", "fpline-simbridge"]
+
+[[subsystem]]
+name = "Prover"
+primary_crate = "fpline-prover"
+crates = ["fpline-prover"]
+
+[[subsystem]]
+name = "Hub"
+primary_crate = "fpline-hub"
+crates = ["fpline-hub"]
+
+[[subsystem]]
+name = "Firm"
+primary_crate = "fpline-firm"
+crates = ["fpline-firm"]
+
+[[subsystem]]
+name = "Gasday"
+primary_crate = "fpline-gasday"
+crates = ["fpline-gasday"]
+
+[[subsystem]]
+name = "Batch"
+primary_crate = "fpline-batch"
+crates = ["fpline-batch"]
+
+[[subsystem]]
+name = "Tariff"
+primary_crate = "fpline-tariff"
+crates = ["fpline-tariff", "fpline-cos", "fpline-regscreen", "fpline-ratebase"]
+
+[[subsystem]]
+name = "Cushion"
+primary_crate = "fpline-cushion"
+crates = ["fpline-cushion"]
+
+[[subsystem]]
+name = "Cryo"
+primary_crate = "fpline-cryo"
+crates = ["fpline-cryo"]
+
+[[subsystem]]
+name = "Pigtrap"
+primary_crate = "fpline-pigtrap"
+crates = ["fpline-pigtrap"]
+
+[[subsystem]]
+name = "Girth"
+primary_crate = "fpline-girth"
+crates = ["fpline-girth", "fpline-simworker"]
+
+[[subsystem]]
+name = "Hoop"
+primary_crate = "fpline-hoop"
+crates = ["fpline-hoop", "fpline-integrity"]
+
+[[subsystem]]
+name = "Console"
+primary_crate = "fpline-console"
+crates = ["fpline-console"]
+
+[[subsystem]]
+name = "Tailboard"
+primary_crate = "fpline-tailboard"
+crates = ["fpline-tailboard"]
+
+[[subsystem]]
+name = "Blowdown"
+primary_crate = "fpline-blowdown"
+crates = ["fpline-blowdown"]
+
+[[subsystem]]
+name = "Manifold"
+primary_crate = "fpline-decide"
+crates = ["fpline-decide", "fpline-ratebase"]
+
+[[subsystem]]
+name = "Openseason"
+primary_crate = "fpline-openseason"
+crates = ["fpline-openseason"]
+
+[[subsystem]]
+name = "Dealroom"
+primary_crate = "fpline-dealroom"
+crates = ["fpline-dealroom"]
+
+[[subsystem]]
+name = "Stamp"
+primary_crate = "fpline-stamp"
+crates = ["fpline-stamp", "fpline-filing"]
+
+[[subsystem]]
+name = "Hydrotest"
+primary_crate = "fpline-gym-world"
+crates = ["fpline-gym-contract", "fpline-gym-world", "fpline-gym-shadow", "fpline-gym-scored", "fpline-gym-battery", "fpline-gym-reallane", "fpline-gym-verify", "fpline-forecast"]
+
+[[subsystem]]
+name = "Survey"
+primary_crate = "fpline-harvest"
+crates = ["fpline-harvest", "fpline-filing", "fpline-xbrl", "fpline-crosswalk", "fpline-synth"]
+
+[[subsystem]]
+name = "Faceplate"
+primary_crate = "fpline-cli"
+crates = ["fpline-registry", "fpline-envelope", "fpline-retrieve", "fpline-service", "fpline-verbs", "fpline-cli", "fpline-tui", "fpline-mcp"]
+
+[[subsystem]]
+name = "Coupon"
+primary_crate = "xtask"
+crates = ["fpline-registry", "fpline-lab", "fpline-coupon", "xtask"]
+
+[[crate]]
+name = "fpline-core"
+layer = "S0"
+subsystem = "Trench, Plumb (shared `WorldId` and `EffectDigest` value types)"
+
+[[crate]]
+name = "fpline-formats"
+layer = "S0"
+subsystem = "Trench"
+
+[[crate]]
+name = "fpline-units"
+layer = "S0"
+subsystem = "§38"
+
+[[crate]]
+name = "fpline-money"
+layer = "S0"
+subsystem = "§38, Ledger"
+
+[[crate]]
+name = "fpline-time"
+layer = "S0"
+subsystem = "§9, §38"
+
+[[crate]]
+name = "fpline-crs"
+layer = "S0"
+subsystem = "§38, Alignment"
+
+[[crate]]
+name = "fpline-registry"
+layer = "S0"
+subsystem = "Faceplate, Coupon; shared production gate catalogue and evaluator (§51.10)"
+
+[[crate]]
+name = "fpline-envelope"
+layer = "S0"
+subsystem = "Faceplate"
+
+[[crate]]
+name = "fpline-runtime"
+layer = "R"
+subsystem = "Trench"
+
+[[crate]]
+name = "fpline-ledger"
+layer = "R"
+subsystem = "Trench (authority log)"
+
+[[crate]]
+name = "fpline-object"
+layer = "R"
+subsystem = "Trench (CAS)"
+
+[[crate]]
+name = "fpline-projection"
+layer = "R"
+subsystem = "Trench"
+
+[[crate]]
+name = "fpline-claim"
+layer = "K"
+subsystem = "Plumb"
+
+[[crate]]
+name = "fpline-authz"
+layer = "K"
+subsystem = "Plumb (§6: principals, `RoleRegistry`, token verification over core's `WorldId` and `EffectDigest`, SoC functions, taint)"
+
+[[crate]]
+name = "fpline-automata"
+layer = "K"
+subsystem = "Trench, Plumb"
+
+[[crate]]
+name = "fpline-forecast"
+layer = "K"
+subsystem = "Plumb, Hydrotest"
+
+[[crate]]
+name = "fpline-cos"
+layer = "K"
+subsystem = "Tariff (CosShadow, D-39; until KA-RB-05's row oracle (the recovered B3 export, else the preregistered official row oracle) and GATE-TRF-COS (≥ 95% of complete records within $1) pass, CosShadow outputs and anything relying on them stay `screen-only` with the gate status, D-11)"
+
+[[crate]]
+name = "fpline-regscreen"
+layer = "K"
+subsystem = "Tariff (Ratebase)"
+
+[[crate]]
+name = "fpline-ratebase"
+layer = "K"
+subsystem = "Tariff, Manifold (Ratebase)"
+
+[[crate]]
+name = "fpline-tariff"
+layer = "K"
+subsystem = "Tariff"
+
+[[crate]]
+name = "fpline-decide"
+layer = "K"
+subsystem = "Manifold"
+
+[[crate]]
+name = "fpline-books"
+layer = "K"
+subsystem = "Ledger"
+
+[[crate]]
+name = "fpline-alignment"
+layer = "K"
+subsystem = "Alignment"
+
+[[crate]]
+name = "fpline-materials"
+layer = "K"
+subsystem = "Assay (fs-matdb adapter)"
+
+[[crate]]
+name = "fpline-thermo"
+layer = "K"
+subsystem = "Assay (fs-thermochem adapter)"
+
+[[crate]]
+name = "fpline-eos"
+layer = "K"
+subsystem = "Assay (GERG-2008, AGA-8)"
+
+[[crate]]
+name = "fpline-assay"
+layer = "K"
+subsystem = "Assay (gas objects and law resolution, WP-22; liquids, WP-25)"
+
+[[crate]]
+name = "fpline-evidence"
+layer = "K"
+subsystem = "Plumb (adapter for fs-evidence, fs-eproc, fs-voi, fs-robust)"
+
+[[crate]]
+name = "fpline-numerics"
+layer = "K"
+subsystem = "Linepack (fs-sparse, surrogate, ladder adapter)"
+
+[[crate]]
+name = "fpline-prover"
+layer = "K"
+subsystem = "Prover"
+
+[[crate]]
+name = "fpline-hub"
+layer = "E"
+subsystem = "Hub"
+
+[[crate]]
+name = "fpline-hydro"
+layer = "E"
+subsystem = "Linepack (gas)"
+
+[[crate]]
+name = "fpline-liquids"
+layer = "E"
+subsystem = "Linepack (liquids)"
+
+[[crate]]
+name = "fpline-surrogate"
+layer = "E"
+subsystem = "Linepack (S* rungs)"
+
+[[crate]]
+name = "fpline-gasday"
+layer = "K"
+subsystem = "Gasday"
+
+[[crate]]
+name = "fpline-batch"
+layer = "K"
+subsystem = "Batch"
+
+[[crate]]
+name = "fpline-firm"
+layer = "K"
+subsystem = "Firm"
+
+[[crate]]
+name = "fpline-cushion"
+layer = "E"
+subsystem = "Cushion"
+
+[[crate]]
+name = "fpline-cryo"
+layer = "K"
+subsystem = "Cryo"
+
+[[crate]]
+name = "fpline-blowdown"
+layer = "K"
+subsystem = "Blowdown"
+
+[[crate]]
+name = "fpline-openseason"
+layer = "K"
+subsystem = "Openseason"
+
+[[crate]]
+name = "fpline-dealroom"
+layer = "K"
+subsystem = "Dealroom"
+
+[[crate]]
+name = "fpline-pigtrap"
+layer = "K"
+subsystem = "Pigtrap"
+
+[[crate]]
+name = "fpline-girth"
+layer = "K"
+subsystem = "Girth"
+
+[[crate]]
+name = "fpline-integrity"
+layer = "K"
+subsystem = "Hoop (B31G, RSTRENG)"
+
+[[crate]]
+name = "fpline-hoop"
+layer = "E"
+subsystem = "Hoop"
+
+[[crate]]
+name = "fpline-console"
+layer = "E"
+subsystem = "Console (gym only, D-04)"
+
+[[crate]]
+name = "fpline-tailboard"
+layer = "K"
+subsystem = "Tailboard"
+
+[[crate]]
+name = "fpline-stamp"
+layer = "K"
+subsystem = "Stamp"
+
+[[crate]]
+name = "fpline-harvest"
+layer = "V"
+subsystem = "Survey (sans-I/O harvesters)"
+
+[[crate]]
+name = "fpline-filing"
+layer = "V"
+subsystem = "Survey, Stamp (Ratebase facts)"
+
+[[crate]]
+name = "fpline-xbrl"
+layer = "V"
+subsystem = "Survey (XBRL, VFP DBF)"
+
+[[crate]]
+name = "fpline-crosswalk"
+layer = "V"
+subsystem = "Survey"
+
+[[crate]]
+name = "fpline-synth"
+layer = "E"
+subsystem = "Survey (synthesis)"
+
+[[crate]]
+name = "fpline-fa-bridge"
+layer = "V"
+subsystem = "Ledger (outbox, shadow executor)"
+
+[[crate]]
+name = "fpline-simworker"
+layer = "V"
+subsystem = "Assay, Girth (FMT-SIMJOB-1)"
+
+[[crate]]
+name = "fpline-retrieve"
+layer = "V"
+subsystem = "Faceplate (fsfs adapter)"
+
+[[crate]]
+name = "fpline-gym-contract"
+layer = "K"
+subsystem = "Hydrotest"
+
+[[crate]]
+name = "fpline-gym-world"
+layer = "E"
+subsystem = "Hydrotest (episode engine, DES clock)"
+
+[[crate]]
+name = "fpline-gym-shadow"
+layer = "E"
+subsystem = "Hydrotest (ensemble, scenarios)"
+
+[[crate]]
+name = "fpline-gym-scored"
+layer = "K"
+subsystem = "Hydrotest (scorer logic; binary `fpline-scored`, §42.2)"
+
+[[crate]]
+name = "fpline-gym-battery"
+layer = "E"
+subsystem = "Hydrotest (null arms, baselines)"
+
+[[crate]]
+name = "fpline-gym-reallane"
+layer = "K"
+subsystem = "Hydrotest (reality lane)"
+
+[[crate]]
+name = "fpline-gym-verify"
+layer = "T"
+subsystem = "Hydrotest (replay)"
+
+[[crate]]
+name = "fpline-service"
+layer = "H"
+subsystem = "Trench, Faceplate (fplined)"
+
+[[crate]]
+name = "fpline-verbs"
+layer = "U"
+subsystem = "Faceplate (verb registry)"
+
+[[crate]]
+name = "fpline-cli"
+layer = "U"
+subsystem = "Faceplate (fpline)"
+
+[[crate]]
+name = "fpline-tui"
+layer = "U"
+subsystem = "Faceplate (fpline-tui)"
+
+[[crate]]
+name = "fpline-lab"
+layer = "T"
+subsystem = "Coupon (LabRuntime)"
+
+[[crate]]
+name = "fpline-coupon"
+layer = "T"
+subsystem = "Coupon (KA, conformance, metamorphic)"
+
+[[crate]]
+name = "fpline-matdb-pack"
+layer = "T"
+subsystem = "Assay (lifted pack compiler)"
+
+[[crate]]
+name = "xtask"
+layer = "T"
+subsystem = "Coupon (checks and scoped bootstrap capture)"
+
+[[crate]]
+name = "fpline-mcp"
+layer = "satellite"
+subsystem = "Faceplate (MCP clusters)"
+
+[[crate]]
+name = "fpline-fa-conformance"
+layer = "satellite"
+subsystem = "Ledger"
+
+[[crate]]
+name = "fpline-simbridge"
+layer = "satellite"
+subsystem = "Linepack (fs-exec solvers)"
+
+[[synonym]]
+draft = "fpline-claim::envelope"
+canonical = "fpline-envelope"
+canonical_crate = "fpline-envelope"
+part = "P2"
+
+[[synonym]]
+draft = "fpline-effect"
+canonical = "fpline-automata"
+canonical_crate = "fpline-automata"
+part = "P2"
+
+[[synonym]]
+draft = "fpline-calib"
+canonical = "fpline-forecast"
+canonical_crate = "fpline-forecast"
+part = "P2"
+
+[[synonym]]
+draft = "fpline-linepack"
+canonical = "fpline-hydro"
+canonical_crate = "fpline-hydro"
+part = "P2"
+
+[[synonym]]
+draft = "fpline-verify"
+canonical = "fpline-gym-verify"
+canonical_crate = "fpline-gym-verify"
+part = "P2"
+
+[[synonym]]
+draft = "fpline-lrs"
+canonical = "fpline-alignment"
+canonical_crate = "fpline-alignment"
+part = "P3a"
+
+[[synonym]]
+draft = "fpline-net"
+canonical = "fpline-alignment"
+canonical_crate = "fpline-alignment"
+part = "P3a"
+
+[[synonym]]
+draft = "fpline-meter"
+canonical = "fpline-prover"
+canonical_crate = "fpline-prover"
+part = "P3a"
+
+[[synonym]]
+draft = "fpline-parcel"
+canonical = "fpline-hydro"
+canonical_crate = "fpline-hydro"
+part = "P3a"
+
+[[synonym]]
+draft = "fpline-station"
+canonical = "fpline-hydro"
+canonical_crate = "fpline-hydro"
+part = "P3a"
+
+[[synonym]]
+draft = "fpline-fidelity"
+canonical = "fpline-numerics"
+canonical_crate = "fpline-numerics"
+part = "P3a"
+
+[[synonym]]
+draft = "fpline-acct-pack"
+canonical = "fpline-books"
+canonical_crate = "fpline-books"
+part = "P3d"
+
+[[synonym]]
+draft = "fpline-metrics"
+canonical = "fpline-books"
+canonical_crate = "fpline-books"
+part = "P3d"
+
+[[synonym]]
+draft = "fpline-acct-outbox"
+canonical = "fpline-fa-bridge"
+canonical_crate = "fpline-fa-bridge"
+part = "P3d"
+
+[[synonym]]
+draft = "fpline-acct-shadow"
+canonical = "fpline-fa-bridge"
+canonical_crate = "fpline-fa-bridge"
+part = "P3d"
+
+[[synonym]]
+draft = "fpline-capital"
+canonical = "fpline-openseason"
+canonical_crate = "fpline-openseason"
+part = "P3d"
+
+[[synonym]]
+draft = "fpline-survey-core"
+canonical = "fpline-harvest"
+canonical_crate = "fpline-harvest"
+part = "P6"
+
+[[synonym]]
+draft = "fpline-survey-harvest"
+canonical = "fpline-harvest"
+canonical_crate = "fpline-harvest"
+part = "P6"
+
+[[synonym]]
+draft = "fpline-survey-xwalk"
+canonical = "fpline-crosswalk"
+canonical_crate = "fpline-crosswalk"
+part = "P6"
+
+[[synonym]]
+draft = "fpline-survey-synth"
+canonical = "fpline-synth"
+canonical_crate = "fpline-synth"
+part = "P6"
+
+[[synonym]]
+draft = "fpline-survey-calib"
+canonical = "fpline-harvest::calib"
+canonical_crate = "fpline-harvest"
+part = "P6"
+
+[[not_a_crate]]
+name = "fpline-registry::wording"
+kind = "module"
+note = "IW-12 wording lint module of fpline-registry, not a 76th crate"
+
+[[not_a_crate]]
+name = "fpline-v1"
+kind = "data_dir"
+note = "matdb data directory under data/matdb/fpline-v1, not a crate"
+
+[[not_a_crate]]
+name = "fpline-scored"
+kind = "binary"
+note = "feature-gated binary of fpline-service; a separate scorer crate would add a ninth Cx crate (§42.2, OPEN-SUB-8)"
+
+[[not_a_crate]]
+name = "fpline-gym"
+kind = "glob"
+note = "glob prefix over fpline-gym-* crates, not a crate"
+
+[[not_a_crate]]
+name = "fpline-survey"
+kind = "retired_name"
+note = "there is no fpline-survey crate; ADR-LEAD-02 as amended places calib in fpline-harvest::calib"

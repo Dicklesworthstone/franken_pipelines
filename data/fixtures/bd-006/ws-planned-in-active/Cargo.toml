@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["crates/fpline-core", "crates/fpline-cryo"]
+
+[workspace.package]
+publish = false
