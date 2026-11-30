@@ -372,7 +372,9 @@ pub(crate) fn validate_single_adr(adr_id: &str, text: &str) -> Vec<String> {
 
     match adr_id {
         "ADR-RNG-01" => {
-            if !sentences.iter().any(|s| s.contains("truncation") && (s.contains("share no") || s.contains("no philox key"))) {
+            if norm.contains("truncation")
+                && !sentences.iter().any(|s| s.contains("truncation") && (s.contains("share no") || s.contains("no philox key")))
+            {
                 errs.push(format!("adr_rng_01_truncation ({adr_id}): truncation clause must forbid sharing a Philox key with exposed/invertible streams"));
             }
         }
@@ -1388,14 +1390,16 @@ mod tests {
         assert_eq!(e5b.len(), 1, "ADR-LEAD-05 guard B must trip alone, got: {e5b:?}");
         assert!(e5b[0].contains("adr_lead_05_missing_no_dedicated_clause"));
 
-        // ADR-RNG-01 token guard vs semantic truncation guard isolated:
+        // ADR-RNG-01 token guard vs semantic truncation guard isolated (each trips alone):
         let fr_tok = fs::read_to_string(repo_root().join("data/fixtures/bd-008/adr_rng_01_missing_truncation.md")).expect("fr_tok");
-        assert!(validate_single_adr("ADR-RNG-01", &fr_tok).iter().any(|e| e.contains("adr_clause_missing")));
+        let er_tok = validate_single_adr("ADR-RNG-01", &fr_tok);
+        assert_eq!(er_tok.len(), 1, "ADR-RNG-01 token guard must trip alone, got: {er_tok:?}");
+        assert!(er_tok[0].contains("adr_clause_missing"), "expected adr_clause_missing, got: {er_tok:?}");
 
         let fr_sem = fs::read_to_string(repo_root().join("data/fixtures/bd-008/adr_rng_01_shared_key_truncation.md")).expect("fr_sem");
         let er_sem = validate_single_adr("ADR-RNG-01", &fr_sem);
         assert_eq!(er_sem.len(), 1, "ADR-RNG-01 semantic truncation guard must trip alone, got: {er_sem:?}");
-        assert!(er_sem[0].contains("adr_rng_01_truncation"));
+        assert!(er_sem[0].contains("adr_rng_01_truncation"), "expected adr_rng_01_truncation, got: {er_sem:?}");
 
         // Provenance ADRs:
         let f3 = fs::read_to_string(repo_root().join("data/fixtures/bd-008/adr_lead_03_missing_provenance.md")).expect("f3");

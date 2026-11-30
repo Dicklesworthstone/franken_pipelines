@@ -47,7 +47,7 @@
     },
     {
       "path": "adr_rng_01_missing_truncation.md",
-      "blake3": "blake3:95597f25741c52f6de038fd4c5a85edf685b073710d29b261f593d86f2237d02",
+      "blake3": "blake3:38de09078cffd8e9c88104089efa9effcb2d51026c4562efc479af35a2bc337d",
       "kind": "adr_single",
       "adr_id": "ADR-RNG-01",
       "expected_verdict": "FAIL"
