@@ -149,7 +149,7 @@ pub struct StateFacts {
 /// use fpline_claim::{ClaimState, Knowledge};
 /// fn upgrade(state: &mut ClaimState) { state.knowledge = Knowledge::Known; }
 /// ```
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ClaimState {
     observability: Observability,
     knowledge: Knowledge,
@@ -163,6 +163,23 @@ pub struct ClaimState {
     binding: Option<Evidence>,
     bound_validity: Option<TimeInterval>,
     cut: QueryCut,
+}
+impl std::fmt::Debug for ClaimState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Internal evidence bindings can name restricted source records. Keep
+        // routine diagnostics subject to the same visibility-first boundary.
+        match self.blocking_axis() {
+            Some(BlockingAxis::HiddenExistence) => f.write_str("ClaimState(NotFound)"),
+            Some(BlockingAxis::Visibility(_)) => f.write_str("ClaimState(Redacted)"),
+            Some(blocking) => f.debug_tuple("ClaimState").field(&blocking).finish(),
+            None => f.debug_struct("ClaimState")
+                .field("knowledge", &self.knowledge)
+                .field("ceiling", &self.ceiling)
+                .field("finality", &self.finality)
+                .field("cut", &self.cut)
+                .finish(),
+        }
+    }
 }
 impl ClaimState {
     pub fn evaluate(evidence: &Evidence, facts: &StateFacts, cut: &QueryCut, viewer: ViewDecision) -> Self {
@@ -345,11 +362,17 @@ pub enum Rendered<T> {
     NotFound,
 }
 /// The single G-EXEC gate. Suppressed variants contain no numeric payload.
+/// A missing payload does not prove that a known record is absent: its blocking
+/// state still renders, or it remains unknown if no value was materialized.
 pub fn render<T>(value: Option<T>, state: Option<&ClaimState>, metadata: RenderMetadata) -> Rendered<T> {
-    let (Some(value), Some(state)) = (value, state) else { return Rendered::NotFound; };
+    let Some(state) = state else { return Rendered::NotFound; };
     match state.blocking_axis() {
         Some(BlockingAxis::HiddenExistence) => Rendered::NotFound,
         Some(blocking) => Rendered::State { blocking },
-        None => Rendered::Value { value, anchor: state.cut.anchor.clone(), metadata, finality: state.finality.clone(), qualification_restrictions: state.restrictions.clone(), knowledge: state.knowledge, ceiling: state.ceiling },
+        None => match value {
+            Some(value) => Rendered::Value { value, anchor: state.cut.anchor.clone(), metadata, finality: state.finality.clone(), qualification_restrictions: state.restrictions.clone(), knowledge: state.knowledge, ceiling: state.ceiling },
+            None => Rendered::State { blocking: BlockingAxis::Knowledge(Knowledge::Unknown) },
+        },
     }
 }
+
