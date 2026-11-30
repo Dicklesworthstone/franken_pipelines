@@ -1,8 +1,15 @@
-//! Local evidence algebra and qualified support transformations (BD-032).
+//! Local evidence algebra, qualified support and charge calculations (BD-032/033).
 //!
 //! These pure functions consume explicit evidence and query cuts. They do not
 //! author authority records, validate external witnesses, read a clock or grant
 //! confidentiality access. Computed state and ceilings have no public setters.
+//!
+//! Charge and refund functions consume immutable handoffs from the legal-status,
+//! issuer-act and measurement owners. They bind effective intervals and pinned
+//! knowledge cuts, preserve refund/review exposure, and round exact arithmetic
+//! once. Reservation uses an explicit source-bearing civil accounting period.
+//! Synthetic refund receipts retain all operands and can be recomputed; they
+//! cannot authorize a payment or supply a production convention.
 //!
 //! # Execute numbers with their evidence
 //!
@@ -56,6 +63,7 @@
 #![forbid(unsafe_code)]
 
 mod calibration;
+mod charges;
 mod error;
 mod evidence;
 mod fallback;
@@ -67,6 +75,7 @@ mod support;
 mod transform;
 
 pub use calibration::*;
+pub use charges::*;
 pub use error::*;
 pub use evidence::*;
 pub use fallback::*;
