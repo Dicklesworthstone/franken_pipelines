@@ -10,38 +10,107 @@
   "manifest_canonical_digest": "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67",
   "m0_row_digest": "blake3:3fa57ac5d8255a98ab326367949d5ec1a224f0715ba143649e93c5d215008599",
   "m0_kill_fsql_row_digest": "blake3:94b4fb6dccb49fe0826b19200b40e6aa69f284a0f164dfb682530e8c37465164",
-  "m0_resolved_graph_digest": "blake3:63e4e95bd2ec117ea2f10057af991123d737c24f1a7b907e35afb328c6472166",
-  "m0_kill_fsql_resolved_graph_digest": "blake3:4aac38c74b5ba6f4ff061d68c99af8c799fafcf3d1aeb13087203f5e7087b987",
+  "m0_resolved_graph_digest": "blake3:ef73c24c484ca1deba0560ee2ac01582417c56d6f87a9e2f89313384116a8353",
+  "m0_kill_fsql_resolved_graph_digest": "blake3:b79f52624fe9d23b0c62af756de77fcafde53f06d22981479bea1162c195b7fa",
   "pinned_files": {
+    "Cargo.toml": "blake3:430517c6e8aa5ca654a3576f9f3ee437ce2a1e1b3a99b5edca2310e08c5aa310",
     "LICENSE": "blake3:1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d",
-    "locks/m0-kill-fsql.lock": "blake3:5118f731f6622010330155f4cc9e06a74c5e065c1e753e04bf713a05b4e5fabd",
-    "locks/m0.lock": "blake3:f9b5305439102fe1182d3000ccbaca07c123f7a5f8f9a1b6c66898f115de60fd",
+    "crates/fpline-claim/Cargo.toml": "blake3:81bffdd8149a0299f81f2550f0c04d4c2669267f09ea2ad1a25bcd61d312b390",
+    "crates/fpline-claim/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-cli/Cargo.toml": "blake3:46f10f8ff5388791954b7d03389b308019675d4a82ec2207321a9863c86b55fb",
+    "crates/fpline-cli/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-lab/Cargo.toml": "blake3:bc6886dadadbe2818631e162c9c8bd2d15317f70288fbd4b9d5c546069dbd2c0",
+    "crates/fpline-lab/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-mcp/Cargo.toml": "blake3:43005d00b103cc79e3ab6532f6db104f88cdff5eabe24cb5a64a7e7fd84158ee",
+    "crates/fpline-mcp/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-projection/Cargo.toml": "blake3:162f1a6803a1df4963b65a312af782dfbec601db4c7a7fc7df165a5c5df61b10",
+    "crates/fpline-projection/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-runtime/Cargo.toml": "blake3:d090fc349305e6e6b9bc6b26225b93f0405699de01e91d8f40b69ca2465b8a97",
+    "crates/fpline-runtime/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-service/Cargo.toml": "blake3:8cee8237c04b67d31ba88c0c7c9ca6975fffe256a34efd86ccb68a0b2e2ec1e2",
+    "crates/fpline-service/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "crates/fpline-time/Cargo.toml": "blake3:609017bcde42783ce2164cd4811e7f37d48364a4430e1121e79f2ed6ccdbe004",
+    "crates/fpline-time/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "locks/m0-kill-fsql.lock": "blake3:3fc48f8cc205e79434a1fc59d312204ed498e0e705207a44884c91ccdc6964e7",
+    "locks/m0.lock": "blake3:a9a6ade57539cc6ec6c705d5d736090d5418c3157e7f119828be6869b2335f91",
     "manifests/floating_branch.toml": "blake3:f4d1b176583a8c6c43af7d36154c81d6679c79629964c63f4f62bd3acd0f4755",
     "manifests/local_sibling.toml": "blake3:6b208f2d59ffa471810bacf2948f40654153655d5161454da28f41e7fb84414b",
     "metadata/lab_rayon_allowed.json": "blake3:81e673a6b431630972c08ccd38c943a47f6f067a4deaf8649fdf0763fd2f4e8c",
-    "metadata/m0_clean.json": "blake3:51aba2d8e289e27023ee96225fca933a9232c592107d59e00dd6bfb479b6584c",
-    "metadata/m0_kill_fsql_clean.json": "blake3:701809e17a1aa83f63627c2d480f598816eee768dd1eb8765f8ea704d737b8d6",
+    "metadata/m0_clean.json": "blake3:7dabd6a2e359a1609e15abe052eaab87132c586f9e1320853b2286e587fe6d7a",
+    "metadata/m0_kill_fsql_clean.json": "blake3:1c307a40d3cc509aaa0ff92552213cbc80420c5e742232232928fe3fdd79895a",
     "metadata/satellite_mcp_clean.json": "blake3:791bfd2a0a2b3636d34c6740d38d6984727080e3a45acc341c9fcd049f165df4",
     "metadata/seeded_chrono_direct.json": "blake3:e224eba49dd72405d18f28c3620b104e825a46f0666fbc84e1c7e8cea5ff9714",
-    "metadata/seeded_floating_branch.json": "blake3:d806822287301cf356f821eefadb16d07853e0611ae6db6e22f1526dc78a7db5",
-    "metadata/seeded_ftui_executor.json": "blake3:1b73c1d65a9374ee5c6b6d68851f4d718b94984435a89e045ef57bce46d0597a",
-    "metadata/seeded_local_sibling.json": "blake3:5273d4fb6e7338df4806c93d16c75b755582ea7ed6dcc6034efe94045a687eea",
-    "metadata/seeded_modified_rider.json": "blake3:5cc8359681dece3e04dd1cf687dbe55f5edcb1464b9d4f79a2a53ee4978ee3d6",
+    "metadata/seeded_floating_bare.json": "blake3:c8256d3c6ba55a9da388e66cae1713b9c052861d440d10f25daf04c874cdacb8",
+    "metadata/seeded_floating_branch.json": "blake3:ec1ee152b8f1097971c5fa35bebb3c452d18b032302e60e69d2fae642410676f",
+    "metadata/seeded_floating_tag.json": "blake3:d7c9d49375eac71521e4c0e8a16e9a65e05e95e339188a7222a0da05933037d6",
+    "metadata/seeded_ftui_executor.json": "blake3:c39e5bc73968df7ac2022c60fbf020154e6ae6c3dc308ed522b4a671bf995719",
+    "metadata/seeded_local_sibling.json": "blake3:550391f9d417f50d8582bca65e69544b1fb586e2c065259e193ce6336fd17b15",
+    "metadata/seeded_modified_rider.json": "blake3:219f14bed1594174ba477a9336e0d45166428eef07d94226f7bb5e7f01029674",
     "metadata/seeded_rayon_in_k.json": "blake3:01342165ceb9bee34bc8ad119968f81b8df82ef1f13d0231b3b128a0d0641aa6",
-    "metadata/seeded_second_asupersync.json": "blake3:d05bc8ec6ed950bfbdbd77eaf07a114382563e519a499d2725078b2f46536766",
-    "metadata/seeded_smol.json": "blake3:8d48cf50dc8d127323b11f18375140c88d6387b5703c8caed2eb22cd2edc3be4",
-    "metadata/seeded_tokio_build_dep.json": "blake3:d836f13815bd2420d3360b00876311cafa9efe9ef2d4426d918798e1641318d6",
-    "metadata/seeded_tokio_direct.json": "blake3:dc22a7d981c74d99f61c134c678fe753a14e10c6581b235bfc59a2adc45f6b12",
-    "metadata/seeded_unapproved_licence.json": "blake3:c71c75c4f1e92c5b98eebc48e4f9635f32b958723d0886bc4b527249feb389ab",
+    "metadata/seeded_rogue_rider.json": "blake3:4994ffc5cc1e45e8ba67222cd26f7234579f361a89063557f9d9c16fc165b769",
+    "metadata/seeded_second_asupersync.json": "blake3:2285ab91f6e9e6f65189d2442bbf3273ec9561d492de0d19f5d1dd814fd98af5",
+    "metadata/seeded_smol.json": "blake3:c3be0bcecacc1799fa35d75a838cafb362583a00f1a6e8842549343338991fad",
+    "metadata/seeded_tokio_build_dep.json": "blake3:4b11e8305b79d19ea78baf6f5f8409da7561ed0c1d051be6f50156d843aabd1e",
+    "metadata/seeded_tokio_direct.json": "blake3:67f9917f7ee46e818e162bcb379a7416a1d273c5202be748aca387c82498ce1e",
+    "metadata/seeded_unapproved_licence.json": "blake3:8e970e13c3e405a5eb4084a36ee5ac1f426c21781055d8392610f484600805d7",
+    "metadata/seeded_unknown_registry.json": "blake3:11a05c799a445c21f7fda1b278965d2b26a066fbbb894fb291bb9db13efd15cd",
+    "metadata/seeded_vulnerable_ring.json": "blake3:701809e17a1aa83f63627c2d480f598816eee768dd1eb8765f8ea704d737b8d6",
     "profiles/m0_drifted_features.toml": "blake3:b7ba834a2d1df1a0b40df85b37037c1a1aab37331371a163b436005165831c33",
     "profiles/m0_missing_fallback.toml": "blake3:91ab47c231ceecd3137104b58161a76180ac44666c491c5e513c976b3e087fd0",
     "profiles/rayon_layers.toml": "blake3:0029b59f20c50e98fe59524e53c89c3922eb4c579d6db227c7326649858afb86",
     "profiles/satellite_mcp.toml": "blake3:72c4ecea078084df24be25b1deceebec569433131dee69e184aef9a5417cf600",
-    "receipts/m0_kill_fsql_valid.json": "blake3:ae90726a06387c78a5e0323f7cae8ffbc42675bd0b0938f5bf9489fc98d4bd25",
-    "receipts/m0_swapped_graph.json": "blake3:c38f6c0b4e54811dd510d7dbd333356119928a47894483f73ed32369a0ba4738",
-    "receipts/m0_valid.json": "blake3:c4f4b664a9ba14cba9a45676ccd2a4f61d4d5a3e1a97a706acfb6282ded956f0",
-    "receipts/m0_workspace_union.json": "blake3:1ae06000c49eddc65c59ed2a20d742597d6d7adbd256580e0e3fcdc849479e46",
-    "sources/fpline-units/src/lib.rs": "blake3:9f8334b228d2e23ba4daa9e0acf7351c9cadb290470c780d6d90f1d8a181e541"
+    "receipts/m0_all_features.json": "blake3:c3429138a08fef5f3612d48089564630f4770e4aaa2ac33e1959286ccfadbd82",
+    "receipts/m0_kill_fsql_valid.json": "blake3:e681f2424e9ff03390f3d759f1dabec5995d942e29ed545948337d9194a80e3b",
+    "receipts/m0_swapped_graph.json": "blake3:ae126a51d35b664ea0de1d646a00a444d2b46b747dbd884f7d36f38ed3f5fcfa",
+    "receipts/m0_valid.json": "blake3:8eca7f0e0ac19ffdebfa3ba914cdd5c611f1979c8ef79fdddddc4d3ecb5549d8",
+    "receipts/m0_workspace_union.json": "blake3:263bfc31131d640dc9f83c48fe96da2f8dceff60b436084cf6f03016d894f457",
+    "sources/fpline-units/src/lib.rs": "blake3:9f8334b228d2e23ba4daa9e0acf7351c9cadb290470c780d6d90f1d8a181e541",
+    "vendor/alt-reg-crate-0.1.0/Cargo.toml": "blake3:2c7eec9e5bedba3b65e02de22810b3d4c69992b19f2b9863baa3348c75fe7f24",
+    "vendor/alt-reg-crate-0.1.0/src/lib.rs": "blake3:e236a15985142d41a996af15667e85858499aa78ae09fa7926f524a2a5f3d282",
+    "vendor/asupersync-0.6.2/Cargo.toml": "blake3:1cec5ef0d8d2b1c77c7dc65396ef01b11cb65442cf11cb9b4fb44e7d386cd01c",
+    "vendor/asupersync-0.6.2/LICENSE": "blake3:1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d",
+    "vendor/asupersync-0.6.2/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/asupersync-0.7.0/Cargo.toml": "blake3:77095968e9202c4dd446b0acdc16d6d5884c446d21b27633d6c62713156a2572",
+    "vendor/asupersync-0.7.0/LICENSE": "blake3:1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d",
+    "vendor/asupersync-0.7.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/asupersync-0.7.0-git/Cargo.toml": "blake3:77095968e9202c4dd446b0acdc16d6d5884c446d21b27633d6c62713156a2572",
+    "vendor/asupersync-0.7.0-git/LICENSE": "blake3:1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d",
+    "vendor/asupersync-0.7.0-git/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/asupersync-mod-rider/Cargo.toml": "blake3:77095968e9202c4dd446b0acdc16d6d5884c446d21b27633d6c62713156a2572",
+    "vendor/asupersync-mod-rider/LICENSE": "blake3:e1566cc61a2b81ff5ecf5bdb0d41760e0499bb7ae234c209967e7ef1ce61f74e",
+    "vendor/asupersync-mod-rider/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/build-helper-0.2.0/Cargo.toml": "blake3:3f835e902fe4d5ef63ea4e517994aeeb331aaea7a34ef15ddca43686d3ef73dd",
+    "vendor/build-helper-0.2.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/chrono-0.4.38/Cargo.toml": "blake3:c74eaf0157aba0248720f8082069af9a1af70b6b9625ce47c14435a080a17efe",
+    "vendor/chrono-0.4.38/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/fastmcp-0.14.0/Cargo.toml": "blake3:c9966451ea08c0a0100ec8675444afc0a3468e041e86fca8179a4081ea8ceebd",
+    "vendor/fastmcp-0.14.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/floating-dep-0.1.0/Cargo.toml": "blake3:e16e482e9a161e6fc828f1cabc177d7ece9c6915cec99f7c865eeb6434ace239",
+    "vendor/floating-dep-0.1.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/fsqlite-0.5.1/Cargo.toml": "blake3:fa092926cf385a15bff1c879555b501dfb6f4426acc0c66eb9e600c1640eb572",
+    "vendor/fsqlite-0.5.1/LICENSE": "blake3:1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d",
+    "vendor/fsqlite-0.5.1/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/ftui-runtime-0.11.1/Cargo.toml": "blake3:3ac9604a778496c7d742e4a91d94afabb82233b03ebb96c1089a0d101d2c18f8",
+    "vendor/ftui-runtime-0.11.1/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/gpl-crate-0.1.0/Cargo.toml": "blake3:d72d52179a4f147a1c3926d55c7bd1659e40ed2663ee1c7fbaac12734aeb171a",
+    "vendor/gpl-crate-0.1.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/rayon-1.10.0/Cargo.toml": "blake3:a7cdaabb04a774c93a85141a3b9e83eff4ef811ccb5432c1dba08047775e2972",
+    "vendor/rayon-1.10.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/ring-0.17.14/Cargo.toml": "blake3:8fbd4bec7d2658be6363124aecd8e052a9ce9aea9fd4191be77175cd2496783d",
+    "vendor/ring-0.17.14/src/lib.rs": "blake3:ddae69a5edfff4c90b80fbb39c2c4fd45c3a7cc46ab709af373ef46f77deb8cc",
+    "vendor/ring-0.17.8/Cargo.toml": "blake3:0039b525ac1be0b55398eaa784891be0f4c669bc47114ae10cc6916728fde014",
+    "vendor/ring-0.17.8/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/rogue-rider-0.1.0/Cargo.toml": "blake3:041bce8ad0fc0039b514f8cd6ce5c6d7cb1fcdb87dfeaa0d77d069cd158ae2af",
+    "vendor/rogue-rider-0.1.0/LICENSE": "blake3:1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d",
+    "vendor/rogue-rider-0.1.0/src/lib.rs": "blake3:75eb03e5c17fdac3fb9533dfca580bc5b1a63fcfbb4f799572bbbe7edc663029",
+    "vendor/smol-2.0.0/Cargo.toml": "blake3:f945fd349c3383eff64f31a3be1fedf2b9d52b0f11ec95b0b5cdc93eb5bc858e",
+    "vendor/smol-2.0.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/tokio-1.40.0/Cargo.toml": "blake3:bd344b82be95ba733217df82834f0954b5836a37f6beb651cbeb55827db14756",
+    "vendor/tokio-1.40.0/src/lib.rs": "blake3:58d5fe57af41977f9b56ff3e8c79746de155e47e42ef3608553b3d627d5b822b",
+    "vendor/tokio-1.54.0/Cargo.toml": "blake3:ddefdb7c1acb036fe41bb51952f268dad4109f6ca8b2c3e9fd57c772cc76c4f4",
+    "vendor/tokio-1.54.0/src/lib.rs": "blake3:25bb78fe14298516087a74b6875453e120e66847d76a25d559a2d892e6432d44",
+    "vendor/tokio-1.54.1/Cargo.toml": "blake3:6b38c492cda8d940a5f7a02c24e4c30ebb234829c207db1aab4a6acb1d7c2a01",
+    "vendor/tokio-1.54.1/src/lib.rs": "blake3:2d38967684fee4bef11f622a2912755c7ba33d39d607cc33933501f16dca7767"
   },
   "cases": [
     {
@@ -53,7 +122,9 @@
       "lock": "locks/m0.lock",
       "receipt": "receipts/m0_valid.json",
       "expected_verdict": "PASS",
-      "expected_exit": 0
+      "expected_exit": 0,
+      "expected_diagnostics": [],
+      "expected_refusals": []
     },
     {
       "id": "m0_kill_fsql_lawful_absence",
@@ -64,7 +135,9 @@
       "lock": "locks/m0-kill-fsql.lock",
       "receipt": "receipts/m0_kill_fsql_valid.json",
       "expected_verdict": "PASS",
-      "expected_exit": 0
+      "expected_exit": 0,
+      "expected_diagnostics": [],
+      "expected_refusals": []
     },
     {
       "id": "satellite_mcp_isolated_clean",
@@ -73,7 +146,9 @@
       "satellite": true,
       "metadata": "metadata/satellite_mcp_clean.json",
       "expected_verdict": "PASS",
-      "expected_exit": 0
+      "expected_exit": 0,
+      "expected_diagnostics": [],
+      "expected_refusals": []
     },
     {
       "id": "seeded_tokio_direct",
@@ -83,7 +158,10 @@
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "l4_banned_crate"
+      "expected_diagnostics": [
+        "l4_banned_crate"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_tokio_build_dep",
@@ -93,7 +171,10 @@
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "l4_banned_crate"
+      "expected_diagnostics": [
+        "l4_banned_crate"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_smol_banned",
@@ -103,7 +184,10 @@
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "smol_banned"
+      "expected_diagnostics": [
+        "smol_banned"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_second_asupersync_501",
@@ -113,8 +197,13 @@
       "lock": "locks/m0.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 8,
-      "expected_refusal": "FPLINE-REF-501",
-      "expected_diagnostic": "second_asupersync_id"
+      "expected_diagnostics": [
+        "second_asupersync_id",
+        "unapproved_git_repo"
+      ],
+      "expected_refusals": [
+        "FPLINE-REF-501"
+      ]
     },
     {
       "id": "seeded_ftui_off_profile_executor",
@@ -124,18 +213,63 @@
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "unadmitted_feature_activation"
+      "expected_diagnostics": [
+        "unadmitted_feature_activation"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_floating_branch",
       "profiles": "registries/build_profiles.toml",
-      "profile_id": "m0-kill-fsql",
+      "profile_id": "m0",
       "metadata": "metadata/seeded_floating_branch.json",
       "raw_manifest": "manifests/floating_branch.toml",
+      "lock": "locks/m0.lock",
+      "expected_verdict": "FAIL",
+      "expected_exit": 1,
+      "expected_diagnostics": [
+        "floating_source"
+      ],
+      "expected_refusals": []
+    },
+    {
+      "id": "seeded_floating_tag",
+      "profiles": "registries/build_profiles.toml",
+      "profile_id": "m0",
+      "metadata": "metadata/seeded_floating_tag.json",
+      "lock": "locks/m0.lock",
+      "expected_verdict": "FAIL",
+      "expected_exit": 1,
+      "expected_diagnostics": [
+        "floating_source"
+      ],
+      "expected_refusals": []
+    },
+    {
+      "id": "seeded_floating_bare",
+      "profiles": "registries/build_profiles.toml",
+      "profile_id": "m0",
+      "metadata": "metadata/seeded_floating_bare.json",
+      "lock": "locks/m0.lock",
+      "expected_verdict": "FAIL",
+      "expected_exit": 1,
+      "expected_diagnostics": [
+        "floating_source"
+      ],
+      "expected_refusals": []
+    },
+    {
+      "id": "seeded_unknown_registry",
+      "profiles": "registries/build_profiles.toml",
+      "profile_id": "m0-kill-fsql",
+      "metadata": "metadata/seeded_unknown_registry.json",
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "floating_source"
+      "expected_diagnostics": [
+        "unapproved_registry"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_local_sibling_path",
@@ -145,7 +279,10 @@
       "raw_manifest": "manifests/local_sibling.toml",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "local_sibling_path"
+      "expected_diagnostics": [
+        "local_sibling_path"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_unapproved_licence",
@@ -155,7 +292,10 @@
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "unapproved_licence"
+      "expected_diagnostics": [
+        "unapproved_licence"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_modified_rider_text",
@@ -165,7 +305,23 @@
       "lock": "locks/m0-kill-fsql.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "modified_rider_text"
+      "expected_diagnostics": [
+        "modified_rider_text"
+      ],
+      "expected_refusals": []
+    },
+    {
+      "id": "seeded_rogue_rider",
+      "profiles": "registries/build_profiles.toml",
+      "profile_id": "m0-kill-fsql",
+      "metadata": "metadata/seeded_rogue_rider.json",
+      "lock": "locks/m0-kill-fsql.lock",
+      "expected_verdict": "FAIL",
+      "expected_exit": 1,
+      "expected_diagnostics": [
+        "unapproved_licence"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_first_party_unsafe",
@@ -176,7 +332,10 @@
       "source_root": "sources",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "first_party_unsafe"
+      "expected_diagnostics": [
+        "first_party_unsafe"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_missing_fallback_row",
@@ -187,7 +346,10 @@
       "lock": "locks/m0.lock",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "missing_required_profile"
+      "expected_diagnostics": [
+        "missing_required_profile"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_swapped_graph_receipt",
@@ -199,7 +361,10 @@
       "receipt": "receipts/m0_swapped_graph.json",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "resolved_graph_digest_mismatch"
+      "expected_diagnostics": [
+        "resolved_graph_digest_mismatch"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_declared_features_drift",
@@ -211,7 +376,12 @@
       "receipt": "receipts/m0_valid.json",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "profile_row_digest_mismatch"
+      "expected_diagnostics": [
+        "declared_features_drift",
+        "manifest_digest_mismatch",
+        "profile_row_digest_mismatch"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_workspace_union",
@@ -223,7 +393,25 @@
       "receipt": "receipts/m0_workspace_union.json",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "workspace_union_invocation"
+      "expected_diagnostics": [
+        "workspace_union_invocation"
+      ],
+      "expected_refusals": []
+    },
+    {
+      "id": "seeded_all_features_receipt",
+      "profiles": "registries/build_profiles.toml",
+      "profile_id": "m0",
+      "require_m0_pair": true,
+      "metadata": "metadata/m0_clean.json",
+      "lock": "locks/m0.lock",
+      "receipt": "receipts/m0_all_features.json",
+      "expected_verdict": "FAIL",
+      "expected_exit": 1,
+      "expected_diagnostics": [
+        "workspace_union_invocation"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "seeded_rayon_in_k",
@@ -232,7 +420,10 @@
       "metadata": "metadata/seeded_rayon_in_k.json",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "rayon_in_k_or_e"
+      "expected_diagnostics": [
+        "rayon_in_k_or_e"
+      ],
+      "expected_refusals": []
     },
     {
       "id": "t_lab_rayon_allowed",
@@ -240,7 +431,9 @@
       "profile_id": "t-lab",
       "metadata": "metadata/lab_rayon_allowed.json",
       "expected_verdict": "PASS",
-      "expected_exit": 0
+      "expected_exit": 0,
+      "expected_diagnostics": [],
+      "expected_refusals": []
     },
     {
       "id": "seeded_chrono_direct",
@@ -249,7 +442,10 @@
       "metadata": "metadata/seeded_chrono_direct.json",
       "expected_verdict": "FAIL",
       "expected_exit": 1,
-      "expected_diagnostic": "chrono_or_time_direct"
+      "expected_diagnostics": [
+        "chrono_or_time_direct"
+      ],
+      "expected_refusals": []
     }
   ]
 }

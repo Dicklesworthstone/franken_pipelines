@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/fpline-claim",
+    "crates/fpline-cli",
+    "crates/fpline-lab",
+    "crates/fpline-mcp",
+    "crates/fpline-projection",
+    "crates/fpline-runtime",
+    "crates/fpline-service",
+    "crates/fpline-time",
+]

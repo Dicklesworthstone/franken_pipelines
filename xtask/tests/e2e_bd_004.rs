@@ -4,20 +4,26 @@
 //!
 //! Runs the BD-004 end-to-end script on the remote rch worker with `XTASK_BIN`
 //! pointed at Cargo's freshly built `xtask` executable (`CARGO_BIN_EXE_xtask`),
-//! avoiding any local compilation on macOS and asserting both exit success and
-//! FMT-TESTLOG-1 NDJSON record completeness.
+//! avoiding any local compilation on macOS and strictly enforcing FMT-TESTLOG-1
+//! via `common::assert_testlog_pass` (rejecting any `NOT-RUN`, `FAIL`, or count drift).
+
+#[path = "common/mod.rs"]
+mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+fn repo_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask crate must reside directly under repository root")
+}
 
 #[test]
 fn e2e_bd_004_check_deps() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .expect("xtask crate must reside directly under repository root");
-    let script = repo_root.join("tests/e2e/bd-004-check-deps.sh");
+    let root = repo_root();
+    let script = root.join("tests/e2e/bd-004-check-deps.sh");
     assert!(
         script.is_file(),
         "expected BD-004 e2e script at {}",
@@ -31,7 +37,7 @@ fn e2e_bd_004_check_deps() {
 
     let status = Command::new("bash")
         .arg(&script)
-        .current_dir(repo_root)
+        .current_dir(root)
         .env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"))
         .env("FPLINE_TESTLOG_OUT", &log_out)
         .stdout(Stdio::inherit())
@@ -41,41 +47,145 @@ fn e2e_bd_004_check_deps() {
 
     assert!(
         status.success(),
-        "tests/e2e/bd-004-check-deps.sh exited with {status} (log: {})",
-        log_out.display()
+        "tests/e2e/bd-004-check-deps.sh exited with {status} (log: {})\nNon-PASS steps:\n{}",
+        log_out.display(),
+        common::format_non_pass_steps(&log_out)
+    );
+
+    let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
+    assert!(
+        total_lines >= 35 && pass_count >= 33,
+        "expected >= 33 passing steps (>= 35 NDJSON lines), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_out)
         .expect("BD-004 e2e script must write a readable FMT-TESTLOG-1 NDJSON log");
-    let lines: Vec<&str> = log_text.lines().collect();
+    for required_step in [
+        "\"step\":\"workspace.live_check_deps\"",
+        "\"step\":\"workspace.live_cargo_deny\"",
+        "\"step\":\"profile.m0.check_deps\"",
+        "\"step\":\"profile.m0.cargo_deny\"",
+        "\"step\":\"profile.m0_kill_fsql.check_deps\"",
+        "\"step\":\"profile.m0_kill_fsql.cargo_deny\"",
+        "\"step\":\"fault.second_asupersync_501\"",
+        "\"code\":\"FPLINE-REF-501\"",
+        "\"step\":\"fault.floating_branch.cargo_deny\"",
+        "\"step\":\"fault.floating_tag.cargo_deny\"",
+        "\"step\":\"fault.floating_bare.cargo_deny\"",
+        "\"step\":\"fault.unknown_registry.check_deps\"",
+        "\"step\":\"fault.unknown_registry.cargo_deny\"",
+        "\"step\":\"fault.rogue_rider.check_deps\"",
+        "\"step\":\"fault.rogue_rider.cargo_deny\"",
+        "\"step\":\"fault.vulnerable_ring.cargo_deny\"",
+        "\"step\":\"fault.cargo_deny_wrong_arg_order\"",
+        "\"step\":\"fault.cargo_deny_log_error\"",
+        "\"step\":\"fault.cargo_deny_advisory_db_error\"",
+        "\"step\":\"fault.all_features_receipt\"",
+        "\"step\":\"fixtures.verify_suite\"",
+    ] {
+        assert!(
+            log_text.contains(required_step),
+            "BD-004 e2e log missing required record marker: {required_step}"
+        );
+    }
+}
+
+#[test]
+fn wrapper_rejects_not_run_log() {
+    let tmp = std::env::temp_dir().join(format!(
+        "fpline-e2e-bd-004-not-run-neg-{}.ndjson",
+        std::process::id()
+    ));
+    let fake_not_run = concat!(
+        "{\"schema\":\"fpline.testlog/1\",\"seq\":0,\"step\":\"run.start\",\"verdict\":\"PASS\"}\n",
+        "{\"schema\":\"fpline.testlog/1\",\"seq\":1,\"step\":\"workspace.live_cargo_deny\",\"verdict\":\"NOT-RUN\",\"decision\":\"none\",\"reason\":\"tool_unavailable:cargo-deny\"}\n",
+        "{\"schema\":\"fpline.testlog/1\",\"seq\":2,\"step\":\"run.end\",\"verdict\":\"NOT-RUN\",\"observed\":{\"fail\":\"0\",\"n\":\"1\",\"not_run\":\"1\",\"pass\":\"0\",\"t\":\"counts\"}}\n",
+    );
+    fs::write(&tmp, fake_not_run).expect("write synthetic NOT-RUN log");
+    let err = common::validate_testlog_pass(&tmp)
+        .expect_err("assert_testlog_pass / validate_testlog_pass MUST reject NOT-RUN logs");
     assert!(
-        lines.len() >= 25,
-        "expected >= 25 FMT-TESTLOG-1 NDJSON lines (run.start + steps + run.end), got {}",
-        lines.len()
+        err.contains("NOT-RUN"),
+        "rejection diagnostic must mention NOT-RUN, got: {err}"
+    );
+}
+
+#[cfg(unix)]
+fn find_in_path(tool: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(tool);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_cargo_deny_fails_honestly_without_not_run() {
+    use std::os::unix::fs::symlink;
+
+    let root = repo_root();
+    let script = root.join("tests/e2e/bd-004-check-deps.sh");
+    let unique = format!(
+        "fpline-e2e-bd-004-no-cd-{}",
+        std::process::id()
+    );
+    let fake_bin = std::env::temp_dir().join(format!("{unique}-bin"));
+    let _ = fs::create_dir_all(&fake_bin);
+
+    // Populate fake_bin with required POSIX/Python/Cargo utilities ONLY — intentionally omitting `cargo-deny`.
+    for tool in [
+        "bash", "sh", "env", "python3", "date", "mkdir", "dirname", "git", "cargo", "rustc", "b3sum",
+    ] {
+        let dst = fake_bin.join(tool);
+        if !dst.exists()
+            && let Some(src) = find_in_path(tool)
+        {
+            let _ = symlink(&src, &dst);
+        }
+    }
+    assert!(
+        !fake_bin.join("cargo-deny").exists(),
+        "fake_bin must not contain cargo-deny"
+    );
+
+    let log_out = std::env::temp_dir().join(format!("{unique}.ndjson"));
+    let output = Command::new(fake_bin.join("bash"))
+        .arg(&script)
+        .current_dir(root)
+        .env("PATH", &fake_bin)
+        .env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"))
+        .env("FPLINE_TESTLOG_OUT", &log_out)
+        .env_remove("BD004_REQUIRE_CARGO_DENY")
+        .output()
+        .expect("failed to execute bd-004-check-deps.sh without cargo-deny");
+
+    assert!(
+        !output.status.success(),
+        "bd-004-check-deps.sh MUST exit non-zero when cargo-deny is absent (stdout={}, stderr={})",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let log_text = fs::read_to_string(&log_out)
+        .expect("bd-004-check-deps.sh must still emit FMT-TESTLOG-1 log when cargo-deny is absent");
+    assert!(
+        log_text.contains("\"reason\":\"cargo-deny not found\""),
+        "absent cargo-deny steps must fail with reason 'cargo-deny not found'"
     );
     assert!(
-        lines[0].contains("\"schema\":\"fpline.testlog/1\"")
-            && lines[0].contains("\"step\":\"run.start\""),
-        "first record must be fpline.testlog/1 run.start"
-    );
-    let last = lines[lines.len() - 1];
-    assert!(
-        last.contains("\"step\":\"run.end\"") && last.contains("\"fail\":\"0\""),
-        "final record must be run.end with zero failures, got: {last}"
+        log_text.contains("\"not_run\":\"0\""),
+        "absent cargo-deny must record FAIL, never NOT-RUN"
     );
     assert!(
-        log_text.contains("\"step\":\"fault.second_asupersync_501\"")
-            && log_text.contains("\"code\":\"FPLINE-REF-501\""),
-        "log must record the FPLINE-REF-501 refusal step"
+        !log_text.contains("\"verdict\":\"NOT-RUN\""),
+        "no record may have verdict NOT-RUN when cargo-deny is absent"
     );
     assert!(
-        log_text.contains("\"step\":\"fault.cargo_deny_wrong_arg_order\""),
-        "log must record the cargo-deny wrong-argument-order negative step"
-    );
-    assert!(
-        log_text.contains("\"step\":\"profile.m0.check_deps\"")
-            && log_text.contains("\"step\":\"profile.m0_kill_fsql.check_deps\"")
-            && log_text.contains("\"step\":\"fixtures.verify_suite\""),
-        "log must record m0, m0-kill-fsql, and fixture verification steps"
+        common::validate_testlog_pass(&log_out).is_err(),
+        "validate_testlog_pass must reject the failed absent-cargo-deny log"
     );
 }

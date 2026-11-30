@@ -6,9 +6,8 @@
 # self-validates every record (V-01..V-22 baseline), and prints exact log and trace digests.
 #
 # When `XTASK_BIN` is provided (e.g. from `xtask/tests/e2e_bd_004.rs`), this script NEVER
-# invokes `cargo build` and uses only bash, python3 stdlib, and coreutils (plus `cargo-deny`
-# when present in PATH; if absent on a worker, `cargo-deny` steps are logged honestly as
-# `NOT-RUN` unless `BD004_REQUIRE_CARGO_DENY=1`).
+# invokes `cargo build` and uses only bash, python3 stdlib, coreutils, and `cargo-deny`.
+# Missing `cargo-deny` is ALWAYS a hard FAIL ("cargo-deny not found"), never NOT-RUN.
 
 set -euo pipefail
 
@@ -76,9 +75,6 @@ CARGO_DENY_BIN=""
 if command -v cargo-deny >/dev/null 2>&1; then
     HAS_CARGO_DENY=1
     CARGO_DENY_BIN="$(command -v cargo-deny)"
-elif [[ "${BD004_REQUIRE_CARGO_DENY:-0}" == "1" ]]; then
-    echo "bd-004-check-deps.sh: cargo-deny is required (BD004_REQUIRE_CARGO_DENY=1) but not in PATH" >&2
-    exit 1
 fi
 
 exec python3 - \
@@ -93,7 +89,6 @@ exec python3 - \
     "${RUN_ID}" \
     "${BASH_SOURCE[0]}" \
     "${HAS_CARGO_DENY}" \
-    "${BD004_REQUIRE_CARGO_DENY:-0}" \
     "${CARGO_DENY_BIN}" <<'PY'
 import copy
 import datetime
@@ -121,9 +116,8 @@ import unicodedata
     run_id,
     script_path_s,
     has_cargo_deny_s,
-    require_cargo_deny_s,
     cargo_deny_bin_s,
-) = sys.argv[1:14]
+) = sys.argv[1:13]
 
 repo_root = pathlib.Path(repo_root_s)
 fixture_dir = pathlib.Path(fixture_dir_s)
@@ -135,7 +129,6 @@ work_base = pathlib.Path(work_base_s)
 log_out = pathlib.Path(log_out_s)
 expanded_dir = work_base / "expanded"
 has_cargo_deny = has_cargo_deny_s == "1"
-require_cargo_deny = require_cargo_deny_s == "1"
 
 KEY_ORDER = [
     "schema", "ts", "run_id", "seq", "bead", "gate", "stage", "step",
@@ -314,11 +307,12 @@ def run_xtask_step(
     argv_tail: list,
     inputs: dict,
     expected_exit: int,
-    expected_refusal=None,
-    expected_diag=None,
+    expected_refusals=None,
+    expected_diags=None,
     fault_class=None,
     fault_control=None,
     fixture_seed=None,
+    check_exact_diags: bool = True,
 ):
     cmd = [str(xtask_bin), "check-deps"] + argv_tail
     t0 = time.monotonic()
@@ -332,23 +326,27 @@ def run_xtask_step(
         except Exception:
             parsed = None
 
-    obs_refusals = parsed.get("refusal_codes", []) if isinstance(parsed, dict) else []
+    obs_refusals = sorted(set(parsed.get("refusal_codes", []))) if isinstance(parsed, dict) else []
     obs_diags = (
-        [d.get("code", "") for d in parsed.get("diagnostics", []) if isinstance(d, dict)]
+        sorted(set(d.get("code", "") for d in parsed.get("diagnostics", []) if isinstance(d, dict)))
         if isinstance(parsed, dict)
         else []
     )
     obs_graph_digest = parsed.get("resolved_graph_digest", "") if isinstance(parsed, dict) else ""
 
-    ok = proc.returncode == expected_exit
-    if expected_refusal is not None and expected_refusal not in obs_refusals:
-        ok = False
-    if expected_diag is not None and expected_diag not in obs_diags:
-        ok = False
+    exp_refusals = sorted(set(expected_refusals or []))
+    exp_diags = sorted(set(expected_diags or []))
+
+    ok = (proc.returncode == expected_exit) and (parsed is not None)
+    if check_exact_diags:
+        if obs_refusals != exp_refusals:
+            ok = False
+        if obs_diags != exp_diags:
+            ok = False
 
     verdict = "PASS" if ok else "FAIL"
     if fault_class is not None:
-        decision = "refused" if expected_refusal else ("caught" if ok else "missed")
+        decision = "refused" if exp_refusals else ("caught" if ok else "missed")
         fault_obj = {
             "class": fault_class,
             "control": fault_control if ok else "missed",
@@ -363,9 +361,9 @@ def run_xtask_step(
     if "FPLINE-REF-501" in obs_refusals:
         refusal_obj = {"code": "FPLINE-REF-501", "title": "SecondAsupersyncId"}
 
-    if expected_refusal is not None:
+    if exp_refusals:
         exp_val = {
-            "code": expected_refusal,
+            "code": exp_refusals[0],
             "src": "spec:BD-004",
             "t": "refusal",
             "title": "SecondAsupersyncId",
@@ -379,7 +377,7 @@ def run_xtask_step(
         }
 
     obs_map = {
-        "diagnostics": {"t": "list", "v": [{"t": "str", "v": c} for c in sorted(set(obs_diags))]},
+        "diagnostics": {"t": "list", "v": [{"t": "str", "v": c} for c in obs_diags]},
         "exit": {"t": "int", "v": str(proc.returncode)},
         "outcome": {"t": "enum", "of": "check_outcome", "v": "admitted" if proc.returncode == 0 else "rejected"},
     }
@@ -390,7 +388,12 @@ def run_xtask_step(
     reason = (
         None
         if ok
-        else f"exit={proc.returncode} expected={expected_exit} diags={obs_diags} stderr={proc.stderr.strip()[:200]}"[:512]
+        else (
+            f"exit={proc.returncode} expected={expected_exit} "
+            f"diags={obs_diags} expected_diags={exp_diags} "
+            f"refusals={obs_refusals} expected_refusals={exp_refusals} "
+            f"stderr={proc.stderr.strip()[:200]}"
+        )[:512]
     )
     seed = (
         {"kind": "fixture", "value": fixture_seed}
@@ -419,9 +422,15 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 USAGE_ERR_RE = re.compile(
     r"(?m)(^error:\s+(unexpected argument|unrecognized subcommand|a value is required|invalid value|found argument|the argument)|^Usage:\s+cargo[- ]deny|failed to parse .*deny\.toml|unable to (find|parse|read) .*config)"
 )
+CARGO_DENY_LOG_ERROR_RE = re.compile(r"(?m)(?:^|\s)\[ERROR\]")
+ADVISORY_DB_ERR_RE = re.compile(
+    r"(?i)(advisory[- ]db|FETCH_HEAD|rustsec|failed to (load|fetch|update|open|clone)[^\n]*advisory|unable to (fetch|open|load)[^\n]*(advisory|database))"
+)
+SUMMARY_ADVISORIES_RE = re.compile(r"\badvisories (ok|FAILED)\b")
 SUMMARY_BANS_RE = re.compile(r"\bbans (ok|FAILED)\b")
 SUMMARY_LICENSES_RE = re.compile(r"\blicenses (ok|FAILED)\b")
 SUMMARY_SOURCES_RE = re.compile(r"\bsources (ok|FAILED)\b")
+ALL_SECTIONS = ("advisories", "bans", "licenses", "sources")
 
 
 def probe_cargo_deny_cli():
@@ -439,8 +448,6 @@ def probe_cargo_deny_cli():
     top_help = top_help_proc.stdout + "\n" + top_help_proc.stderr
     chk_help = chk_help_proc.stdout + "\n" + chk_help_proc.stderr
 
-    # Detect exact flag placement from live CLI help (0.19.8 puts --config after `check`;
-    # 0.20.2 puts --config before `check`). Fall back to semver when help is ambiguous.
     if "--config" in chk_help and "--config" not in top_help:
         config_before_check = False
     elif "--config" in top_help and "--config" not in chk_help:
@@ -450,6 +457,7 @@ def probe_cargo_deny_cli():
 
     metadata_before_check = not ("--metadata-path" in chk_help and "--metadata-path" not in top_help)
     offline_before_check = not ("--offline" in chk_help and "--offline" not in top_help)
+    locked_before_check = not ("--locked" in chk_help and "--locked" not in top_help)
     color_before_check = "--color" in top_help
     color_after_check = (not color_before_check) and ("--color" in chk_help)
 
@@ -462,6 +470,7 @@ def probe_cargo_deny_cli():
         "config_before_check": config_before_check,
         "metadata_before_check": metadata_before_check,
         "offline_before_check": offline_before_check,
+        "locked_before_check": locked_before_check,
         "color_before_check": color_before_check,
         "color_after_check": color_after_check,
     }
@@ -470,15 +479,30 @@ def probe_cargo_deny_cli():
 CARGO_DENY_INFO = probe_cargo_deny_cli()
 
 
-def build_cargo_deny_cmd(exp_path, invert_config_order: bool = False) -> list:
+def build_cargo_deny_cmd(
+    exp_path,
+    invert_config_order: bool = False,
+    config_path=None,
+    use_offline: bool = True,
+    use_locked: bool = False,
+    allow_unmatched_source: bool = True,
+) -> list:
     assert CARGO_DENY_INFO is not None
+    cfg = str(config_path if config_path is not None else deny_toml)
     pre = [CARGO_DENY_INFO["bin_path"], "deny"]
     post = ["check"]
 
-    if CARGO_DENY_INFO["offline_before_check"]:
-        pre.append("--offline")
-    else:
-        post.append("--offline")
+    if use_locked:
+        if CARGO_DENY_INFO["locked_before_check"]:
+            pre.append("--locked")
+        else:
+            post.append("--locked")
+
+    if use_offline:
+        if CARGO_DENY_INFO["offline_before_check"]:
+            pre.append("--offline")
+        else:
+            post.append("--offline")
 
     if CARGO_DENY_INFO["color_before_check"]:
         pre.extend(["--color", "never"])
@@ -489,9 +513,9 @@ def build_cargo_deny_cmd(exp_path, invert_config_order: bool = False) -> list:
     if invert_config_order:
         place_config_before = not place_config_before
     if place_config_before:
-        pre.extend(["--config", str(deny_toml)])
+        pre.extend(["--config", cfg])
     else:
-        post.extend(["--config", str(deny_toml)])
+        post.extend(["--config", cfg])
 
     if exp_path is not None:
         if CARGO_DENY_INFO["metadata_before_check"]:
@@ -499,7 +523,9 @@ def build_cargo_deny_cmd(exp_path, invert_config_order: bool = False) -> list:
         else:
             post.extend(["--metadata-path", str(exp_path)])
 
-    post.extend(["-A", "unmatched-source", "bans", "licenses", "sources"])
+    if allow_unmatched_source:
+        post.extend(["-A", "unmatched-source"])
+    post.extend(["advisories", "bans", "licenses", "sources"])
     return pre + post
 
 
@@ -510,23 +536,57 @@ def classify_cargo_deny(
     expected_exit: int,
     expected_diag_regex=None,
     expected_section_failed=None,
+    forbidden_diag_regex=None,
 ):
-    """Classify cargo-deny output strictly; exit codes alone are never evidence."""
+    """Classify cargo-deny output strictly; any [ERROR] line or advisory DB failure fails."""
     clean_out = ANSI_RE.sub("", stdout or "")
     clean_err = ANSI_RE.sub("", stderr or "")
     combined = (clean_out + "\n" + clean_err).strip()
     non_empty_lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
 
+    # Any [ERROR] log line from cargo-deny itself is NEVER clean (4.2):
+    # classify advisory DB fetch/read failures as `advisory_db_error`, all others as `tool_invocation`.
+    log_err_line = next((ln for ln in non_empty_lines if CARGO_DENY_LOG_ERROR_RE.search(ln)), None)
+    if log_err_line is not None:
+        if ADVISORY_DB_ERR_RE.search(combined):
+            return {
+                "classification": "advisory_db_error",
+                "ok": False,
+                "reason": f"advisory_db_error: {log_err_line}"[:512],
+                "matched_diag": log_err_line[:200],
+                "summary": log_err_line[:200],
+            }
+        return {
+            "classification": "tool_invocation",
+            "ok": False,
+            "reason": f"tool_invocation: {log_err_line}"[:512],
+            "matched_diag": log_err_line[:200],
+            "summary": log_err_line[:200],
+        }
+
     has_summary = bool(
-        SUMMARY_BANS_RE.search(combined)
+        SUMMARY_ADVISORIES_RE.search(combined)
+        and SUMMARY_BANS_RE.search(combined)
         and SUMMARY_LICENSES_RE.search(combined)
         and SUMMARY_SOURCES_RE.search(combined)
     )
     usage_match = USAGE_ERR_RE.search(combined)
     if usage_match or not has_summary:
+        if ADVISORY_DB_ERR_RE.search(combined):
+            first_err = next(
+                (ln for ln in non_empty_lines if ADVISORY_DB_ERR_RE.search(ln)),
+                non_empty_lines[0] if non_empty_lines else f"exit={returncode} advisory DB error",
+            )
+            return {
+                "classification": "advisory_db_error",
+                "ok": False,
+                "reason": f"advisory_db_error: {first_err}"[:512],
+                "matched_diag": first_err[:200],
+                "summary": first_err[:200],
+            }
         first_err = next(
             (ln for ln in non_empty_lines if ln.startswith("error:") or ln.startswith("Usage:")),
-            non_empty_lines[0] if non_empty_lines else f"exit={returncode} without check summary",
+            non_empty_lines[0] if non_empty_lines else f"exit={returncode} without 4-section check summary",
         )
         return {
             "classification": "tool_invocation",
@@ -540,18 +600,17 @@ def classify_cargo_deny(
         (
             ln
             for ln in reversed(non_empty_lines)
-            if SUMMARY_BANS_RE.search(ln) and SUMMARY_LICENSES_RE.search(ln) and SUMMARY_SOURCES_RE.search(ln)
+            if SUMMARY_ADVISORIES_RE.search(ln)
+            and SUMMARY_BANS_RE.search(ln)
+            and SUMMARY_LICENSES_RE.search(ln)
+            and SUMMARY_SOURCES_RE.search(ln)
         ),
         non_empty_lines[-1] if non_empty_lines else "",
     )
 
     if expected_exit == 0:
         has_error_diag = "error[" in combined
-        all_ok = (
-            "bans ok" in combined
-            and "licenses ok" in combined
-            and "sources ok" in combined
-        )
+        all_ok = all(f"{sec} ok" in combined for sec in ALL_SECTIONS)
         if returncode == 0 and not has_error_diag and all_ok:
             return {
                 "classification": "clean",
@@ -564,19 +623,31 @@ def classify_cargo_deny(
         return {
             "classification": "denied",
             "ok": False,
-            "reason": f"expected clean exit=0 with no error[, got exit={returncode} ({err_line})"[:512],
+            "reason": f"expected clean exit=0 with all 4 sections ok and no error[, got exit={returncode} ({err_line})"[:512],
             "matched_diag": err_line[:200],
             "summary": summary_line[:200],
         }
 
-    # Negative denial case: MUST match exit code, failed section, AND seeded diagnostic regex.
-    section_ok = True if not expected_section_failed else (f"{expected_section_failed} FAILED" in combined)
+    # Negative denial case: MUST match exit code, isolated failed section (all other sections ok),
+    # seeded diagnostic regex, and must NOT trigger any forbidden diagnostic regex.
+    if expected_section_failed:
+        section_ok = (f"{expected_section_failed} FAILED" in combined) and all(
+            f"{sec} ok" in combined for sec in ALL_SECTIONS if sec != expected_section_failed
+        )
+    else:
+        section_ok = True
+
     diag_match = None
     if expected_diag_regex is not None:
         diag_match = re.search(expected_diag_regex, combined, re.MULTILINE)
     diag_ok = (expected_diag_regex is None) or (diag_match is not None)
 
-    if returncode == expected_exit and section_ok and diag_ok:
+    forbidden_hit = None
+    if forbidden_diag_regex is not None:
+        forbidden_hit = re.search(forbidden_diag_regex, combined, re.MULTILINE)
+    forbidden_ok = forbidden_hit is None
+
+    if returncode == expected_exit and section_ok and diag_ok and forbidden_ok:
         matched_text = diag_match.group(0).splitlines()[0].strip() if diag_match else summary_line
         return {
             "classification": "denied",
@@ -591,11 +662,47 @@ def classify_cargo_deny(
         "ok": False,
         "reason": (
             f"exit={returncode} expected={expected_exit} section_ok={section_ok} "
-            f"diag_ok={diag_ok} summary={summary_line}"
+            f"diag_ok={diag_ok} forbidden_ok={forbidden_ok} summary={summary_line}"
         )[:512],
         "matched_diag": summary_line[:200],
         "summary": summary_line[:200],
     }
+
+
+def emit_cargo_deny_missing(step: str, seed: dict, inputs: dict, exp_val: dict, fault_class=None):
+    """Missing cargo-deny is ALWAYS a hard FAIL ('cargo-deny not found'), never NOT-RUN (4.1)."""
+    fault_obj = None
+    if fault_class is not None:
+        fault_obj = {
+            "class": fault_class,
+            "control": "missed",
+            "library": fixture_manifest_digest,
+            "trial": 0,
+        }
+    emit(
+        step=step,
+        seed=seed,
+        inputs=inputs,
+        expected=exp_val,
+        observed={
+            "t": "map",
+            "v": {
+                "outcome": {
+                    "t": "enum",
+                    "of": "cargo_deny_outcome",
+                    "v": "tool_missing",
+                },
+            },
+        },
+        cmp_op="eq",
+        verdict="FAIL",
+        decision="missed" if fault_class is not None else "refused",
+        reason="cargo-deny not found",
+        refusal=None,
+        fault=fault_obj,
+        exec_rec=None,
+        elapsed_ms=0.0,
+    )
 
 
 def run_cargo_deny_step(
@@ -604,9 +711,11 @@ def run_cargo_deny_step(
     expected_exit: int,
     expected_diag_regex=None,
     expected_section_failed=None,
+    forbidden_diag_regex=None,
     fault_class=None,
     fault_control=None,
     fixture_seed=None,
+    live_workspace: bool = False,
 ):
     inputs = {"deny_policy": deny_digest}
     if meta_rel is not None:
@@ -630,21 +739,7 @@ def run_cargo_deny_step(
     }
 
     if not has_cargo_deny or CARGO_DENY_INFO is None:
-        emit(
-            step=step,
-            seed=seed,
-            inputs=inputs,
-            expected=exp_val,
-            observed=None,
-            cmp_op="eq",
-            verdict="NOT-RUN",
-            decision="none",
-            reason="tool_unavailable:cargo-deny",
-            refusal=None,
-            fault=None,
-            exec_rec=None,
-            elapsed_ms=0.0,
-        )
+        emit_cargo_deny_missing(step, seed, inputs, exp_val, fault_class=fault_class)
         return
 
     exp_path = None
@@ -653,7 +748,24 @@ def run_cargo_deny_step(
         raw = meta_path.read_text().replace("${FIXTURE_ROOT}", str(fixture_dir))
         exp_path = expanded_dir / (step.replace(".", "_") + ".json")
         exp_path.write_text(raw)
-    cmd = build_cargo_deny_cmd(exp_path, invert_config_order=False)
+
+    if live_workspace:
+        # Live workspace check matches CI: `--locked`, all 4 checks (`advisories`, `bans`, `licenses`, `sources`).
+        cmd = build_cargo_deny_cmd(
+            None,
+            invert_config_order=False,
+            use_offline=False,
+            use_locked=True,
+            allow_unmatched_source=False,
+        )
+    else:
+        cmd = build_cargo_deny_cmd(
+            exp_path,
+            invert_config_order=False,
+            use_offline=True,
+            use_locked=False,
+            allow_unmatched_source=True,
+        )
 
     t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
@@ -666,6 +778,7 @@ def run_cargo_deny_step(
         expected_exit=expected_exit,
         expected_diag_regex=expected_diag_regex,
         expected_section_failed=expected_section_failed,
+        forbidden_diag_regex=forbidden_diag_regex,
     )
     ok = classified["ok"]
     verdict = "PASS" if ok else "FAIL"
@@ -713,9 +826,19 @@ def run_cargo_deny_step(
     )
 
 
-def run_cargo_deny_wrong_arg_order_step(step: str, meta_rel: str):
-    """Negative self-test: run cargo-deny with wrong --config position and verify
-    the classifier reports `tool_invocation` FAIL rather than mistaking exit 2 for a ban denial."""
+def run_cargo_deny_classifier_selftest(
+    step: str,
+    meta_rel: str,
+    expected_class: str,
+    fault_class: str,
+    fixture_seed: str,
+    mode: str,
+):
+    """Negative self-tests for cargo-deny classifier (4.2):
+    - mode='wrong_arg_order': inverted --config order -> tool_invocation (not bans denial)
+    - mode='workspace_read_error': missing workspace Cargo.toml produces [ERROR] -> tool_invocation (never clean)
+    - mode='advisory_db_error': missing advisory DB path -> advisory_db_error (never clean)
+    """
     meta_path = fixture_dir / meta_rel
     inputs = {
         "deny_policy": deny_digest,
@@ -726,61 +849,80 @@ def run_cargo_deny_wrong_arg_order_step(step: str, meta_rel: str):
         inputs["cargo_deny_version"] = CARGO_DENY_INFO["version_digest"]
         inputs[f"tool:cargo-deny:{CARGO_DENY_INFO['version_slug']}"] = CARGO_DENY_INFO["version_digest"]
 
-    seed = {"kind": "fixture", "value": "seeded_wrong_arg_order"}
+    seed = {"kind": "fixture", "value": fixture_seed}
     exp_val = {
         "of": "cargo_deny_outcome",
         "src": "spec:BD-004",
         "t": "enum",
-        "v": "tool_invocation",
+        "v": expected_class,
     }
 
     if not has_cargo_deny or CARGO_DENY_INFO is None:
-        emit(
-            step=step,
-            seed=seed,
-            inputs=inputs,
-            expected=exp_val,
-            observed=None,
-            cmp_op="eq",
-            verdict="NOT-RUN",
-            decision="none",
-            reason="tool_unavailable:cargo-deny",
-            refusal=None,
-            fault=None,
-            exec_rec=None,
-            elapsed_ms=0.0,
-        )
+        emit_cargo_deny_missing(step, seed, inputs, exp_val, fault_class=fault_class)
         return
 
     raw = meta_path.read_text().replace("${FIXTURE_ROOT}", str(fixture_dir))
+    cfg_override = None
+    invert_order = False
+    if mode == "wrong_arg_order":
+        invert_order = True
+    elif mode == "workspace_read_error":
+        missing_ws = work_base / "nonexistent_workspace_root"
+        patched = raw.replace(f'"workspace_root": "{fixture_dir}"', f'"workspace_root": "{missing_ws}"')
+        assert patched != raw, "workspace_read_error self-test failed to patch workspace_root"
+        raw = patched
+    elif mode == "advisory_db_error":
+        missing_db = work_base / "nonexistent_advisory_db"
+        orig_cfg = deny_toml.read_text()
+        cfg_text = orig_cfg.replace(
+            '[advisories]\nyanked = "deny"',
+            f'[advisories]\ndb-path = "{missing_db}"\nyanked = "deny"',
+        )
+        assert cfg_text != orig_cfg, "advisory_db_error self-test failed to patch deny.toml db-path"
+        cfg_override = expanded_dir / (step.replace(".", "_") + "_deny.toml")
+        cfg_override.write_text(cfg_text)
+
     exp_path = expanded_dir / (step.replace(".", "_") + ".json")
     exp_path.write_text(raw)
-    cmd = build_cargo_deny_cmd(exp_path, invert_config_order=True)
+    cmd = build_cargo_deny_cmd(
+        exp_path,
+        invert_config_order=invert_order,
+        config_path=cfg_override,
+        use_offline=True,
+        use_locked=False,
+        allow_unmatched_source=True,
+    )
 
     t0 = time.monotonic()
     proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
 
-    # Feed into the exact same classifier as `tokio_direct` (which expects exit=2 banned):
-    # a clap usage error (also exit=2!) MUST be classified as `tool_invocation` (ok=False),
-    # NEVER as a ban denial!
-    classified = classify_cargo_deny(
-        proc.returncode,
-        proc.stdout,
-        proc.stderr,
-        expected_exit=2,
-        expected_diag_regex=r"error\[banned\][^\n]*tokio",
-        expected_section_failed="bans",
-    )
+    if mode == "wrong_arg_order":
+        classified = classify_cargo_deny(
+            proc.returncode,
+            proc.stdout,
+            proc.stderr,
+            expected_exit=2,
+            expected_diag_regex=r"error\[banned\][^\n]*tokio",
+            expected_section_failed="bans",
+        )
+    else:
+        classified = classify_cargo_deny(
+            proc.returncode,
+            proc.stdout,
+            proc.stderr,
+            expected_exit=0,
+        )
+
     caught = (
         (not classified["ok"])
-        and classified["classification"] == "tool_invocation"
-        and str(classified["reason"] or "").startswith("tool_invocation")
+        and classified["classification"] == expected_class
+        and str(classified["reason"] or "").startswith(expected_class)
     )
     verdict = "PASS" if caught else "FAIL"
     decision = "caught" if caught else "missed"
     fault_obj = {
-        "class": "bd004.tool.wrong_arg_order",
+        "class": fault_class,
         "control": "cargo_deny.diagnostic_classifier" if caught else "missed",
         "library": fixture_manifest_digest,
         "trial": 0,
@@ -801,7 +943,7 @@ def run_cargo_deny_wrong_arg_order_step(step: str, meta_rel: str):
     reason = (
         None
         if caught
-        else f"wrong --config order was NOT rejected as tool_invocation (got {classified['classification']!r}, rc={proc.returncode})"
+        else f"mode={mode} was NOT classified as {expected_class} (got {classified['classification']!r}, rc={proc.returncode}, reason={classified['reason']!r})"[:512]
     )
 
     emit(
@@ -863,17 +1005,19 @@ emit(
     elapsed_ms=0.0,
 )
 
-# 2. Live workspace checks (`xtask check-deps` + `cargo deny`)
+# 2. Live workspace checks (`xtask check-deps` + `cargo deny` requiring advisories, bans, licenses, sources all ok)
 run_xtask_step(
     step="workspace.live_check_deps",
     argv_tail=["--json"],
     inputs={"deny_policy": deny_digest, "registry": profiles_digest},
     expected_exit=0,
+    expected_diags=[],
 )
 run_cargo_deny_step(
     step="workspace.live_cargo_deny",
     meta_rel=None,
     expected_exit=0,
+    live_workspace=True,
 )
 
 # 3. Clean isolated M0 profile (`m0`)
@@ -895,6 +1039,7 @@ run_xtask_step(
         "registry": profiles_digest,
     },
     expected_exit=0,
+    expected_diags=[],
     fixture_seed="m0_isolated_clean",
 )
 run_cargo_deny_step(
@@ -923,6 +1068,7 @@ run_xtask_step(
         "registry": profiles_digest,
     },
     expected_exit=0,
+    expected_diags=[],
     fixture_seed="m0_kill_fsql_lawful_absence",
 )
 run_cargo_deny_step(
@@ -948,6 +1094,7 @@ run_xtask_step(
         "profiles": blake3_file(fixture_dir / "profiles/satellite_mcp.toml"),
     },
     expected_exit=0,
+    expected_diags=[],
     fixture_seed="satellite_mcp_isolated_clean",
 )
 run_cargo_deny_step(
@@ -969,7 +1116,7 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_tokio_direct.json")},
     expected_exit=1,
-    expected_diag="l4_banned_crate",
+    expected_diags=["l4_banned_crate"],
     fault_class="bd004.l4.tokio_direct",
     fault_control="xtask.check_deps.l4_bans",
     fixture_seed="seeded_tokio_direct",
@@ -996,7 +1143,7 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_tokio_build_dep.json")},
     expected_exit=1,
-    expected_diag="l4_banned_crate",
+    expected_diags=["l4_banned_crate"],
     fault_class="bd004.l4.tokio_build_dep",
     fault_control="xtask.check_deps.l4_bans",
     fixture_seed="seeded_tokio_build_dep",
@@ -1023,7 +1170,7 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_smol.json")},
     expected_exit=1,
-    expected_diag="smol_banned",
+    expected_diags=["smol_banned"],
     fault_class="bd004.int_as_001_c.smol",
     fault_control="xtask.check_deps.int_as_001_c",
     fixture_seed="seeded_smol_banned",
@@ -1050,8 +1197,8 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_second_asupersync.json")},
     expected_exit=8,
-    expected_refusal="FPLINE-REF-501",
-    expected_diag="second_asupersync_id",
+    expected_refusals=["FPLINE-REF-501"],
+    expected_diags=["second_asupersync_id", "unapproved_git_repo"],
     fault_class="bd004.int_as_001_a.second_asupersync_id",
     fault_control="xtask.check_deps.one_package_id_501",
     fixture_seed="seeded_second_asupersync_501",
@@ -1068,20 +1215,21 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_ftui_executor.json")},
     expected_exit=1,
-    expected_diag="unadmitted_feature_activation",
+    expected_diags=["unadmitted_feature_activation"],
     fault_class="bd004.a08.ftui_asupersync_executor",
     fault_control="xtask.check_deps.feature_admission",
     fixture_seed="seeded_ftui_off_profile_executor",
 )
 
+# 4.4: Isolated required-git-spec negatives on the ALLOWED frankensqlite repo (?branch=, ?tag=, bare)
 run_xtask_step(
     step="fault.floating_branch.check_deps",
     argv_tail=[
-        "--profile", "m0-kill-fsql",
+        "--profile", "m0",
         "--metadata", str(fixture_dir / "metadata/seeded_floating_branch.json"),
         "--manifest", str(fixture_dir / "manifests/floating_branch.toml"),
         "--fixture-root", str(fixture_dir),
-        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
         "--json",
     ],
     inputs={
@@ -1089,7 +1237,7 @@ run_xtask_step(
         "metadata": blake3_file(fixture_dir / "metadata/seeded_floating_branch.json"),
     },
     expected_exit=1,
-    expected_diag="floating_source",
+    expected_diags=["floating_source"],
     fault_class="bd004.sources.floating_branch",
     fault_control="xtask.check_deps.source_policy",
     fixture_seed="seeded_floating_branch",
@@ -1098,11 +1246,96 @@ run_cargo_deny_step(
     step="fault.floating_branch.cargo_deny",
     meta_rel="metadata/seeded_floating_branch.json",
     expected_exit=8,
-    expected_diag_regex=r"error\[[^\]]*(git|source|branch|unknown)[^\]]*\][\s\S]*?(branch|floating-dep)",
+    expected_diag_regex=r"error\[git-source-underspecified\][^\n]*expected 'rev', but found 'branch'",
+    forbidden_diag_regex=r"error\[source-not-allowed\]",
     expected_section_failed="sources",
     fault_class="bd004.sources.floating_branch",
-    fault_control="cargo_deny.sources",
+    fault_control="cargo_deny.sources.required_git_spec",
     fixture_seed="seeded_floating_branch",
+)
+
+run_xtask_step(
+    step="fault.floating_tag.check_deps",
+    argv_tail=[
+        "--profile", "m0",
+        "--metadata", str(fixture_dir / "metadata/seeded_floating_tag.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_floating_tag.json")},
+    expected_exit=1,
+    expected_diags=["floating_source"],
+    fault_class="bd004.sources.floating_tag",
+    fault_control="xtask.check_deps.source_policy",
+    fixture_seed="seeded_floating_tag",
+)
+run_cargo_deny_step(
+    step="fault.floating_tag.cargo_deny",
+    meta_rel="metadata/seeded_floating_tag.json",
+    expected_exit=8,
+    expected_diag_regex=r"error\[git-source-underspecified\][^\n]*expected 'rev', but found 'tag'",
+    forbidden_diag_regex=r"error\[source-not-allowed\]",
+    expected_section_failed="sources",
+    fault_class="bd004.sources.floating_tag",
+    fault_control="cargo_deny.sources.required_git_spec",
+    fixture_seed="seeded_floating_tag",
+)
+
+run_xtask_step(
+    step="fault.floating_bare.check_deps",
+    argv_tail=[
+        "--profile", "m0",
+        "--metadata", str(fixture_dir / "metadata/seeded_floating_bare.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_floating_bare.json")},
+    expected_exit=1,
+    expected_diags=["floating_source"],
+    fault_class="bd004.sources.floating_bare",
+    fault_control="xtask.check_deps.source_policy",
+    fixture_seed="seeded_floating_bare",
+)
+run_cargo_deny_step(
+    step="fault.floating_bare.cargo_deny",
+    meta_rel="metadata/seeded_floating_bare.json",
+    expected_exit=8,
+    expected_diag_regex=r"error\[git-source-underspecified\][^\n]*expected 'rev', but found 'any'",
+    forbidden_diag_regex=r"error\[source-not-allowed\]",
+    expected_section_failed="sources",
+    fault_class="bd004.sources.floating_bare",
+    fault_control="cargo_deny.sources.required_git_spec",
+    fixture_seed="seeded_floating_bare",
+)
+
+# 4.4: Unknown registry e2e step
+run_xtask_step(
+    step="fault.unknown_registry.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_unknown_registry.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_unknown_registry.json")},
+    expected_exit=1,
+    expected_diags=["unapproved_registry"],
+    fault_class="bd004.sources.unknown_registry",
+    fault_control="xtask.check_deps.source_policy",
+    fixture_seed="seeded_unknown_registry",
+)
+run_cargo_deny_step(
+    step="fault.unknown_registry.cargo_deny",
+    meta_rel="metadata/seeded_unknown_registry.json",
+    expected_exit=8,
+    expected_diag_regex=r"error\[source-not-allowed\][^\n]*'registry' source not explicitly allowed",
+    expected_section_failed="sources",
+    fault_class="bd004.sources.unknown_registry",
+    fault_control="cargo_deny.sources",
+    fixture_seed="seeded_unknown_registry",
 )
 
 run_xtask_step(
@@ -1119,7 +1352,7 @@ run_xtask_step(
         "metadata": blake3_file(fixture_dir / "metadata/seeded_local_sibling.json"),
     },
     expected_exit=1,
-    expected_diag="local_sibling_path",
+    expected_diags=["local_sibling_path"],
     fault_class="bd004.sources.local_sibling_path",
     fault_control="xtask.check_deps.source_policy",
     fixture_seed="seeded_local_sibling_path",
@@ -1136,7 +1369,7 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_unapproved_licence.json")},
     expected_exit=1,
-    expected_diag="unapproved_licence",
+    expected_diags=["unapproved_licence"],
     fault_class="bd004.licenses.unapproved_spdx",
     fault_control="xtask.check_deps.license_policy",
     fixture_seed="seeded_unapproved_licence",
@@ -1145,7 +1378,7 @@ run_cargo_deny_step(
     step="fault.unapproved_licence.cargo_deny",
     meta_rel="metadata/seeded_unapproved_licence.json",
     expected_exit=4,
-    expected_diag_regex=r"error\[(rejected|unlicensed)\]",
+    expected_diag_regex=r"error\[rejected\]",
     expected_section_failed="licenses",
     fault_class="bd004.licenses.unapproved_spdx",
     fault_control="cargo_deny.licenses",
@@ -1163,7 +1396,7 @@ run_xtask_step(
     ],
     inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_modified_rider.json")},
     expected_exit=1,
-    expected_diag="modified_rider_text",
+    expected_diags=["modified_rider_text"],
     fault_class="bd004.licenses.modified_rider",
     fault_control="xtask.check_deps.rider_integrity",
     fixture_seed="seeded_modified_rider_text",
@@ -1172,18 +1405,77 @@ run_cargo_deny_step(
     step="fault.modified_rider.cargo_deny",
     meta_rel="metadata/seeded_modified_rider.json",
     expected_exit=4,
-    expected_diag_regex=r"error\[(rejected|unlicensed)\]",
+    expected_diag_regex=r"error\[unlicensed\]",
     expected_section_failed="licenses",
     fault_class="bd004.licenses.modified_rider",
     fault_control="cargo_deny.licenses",
     fixture_seed="seeded_modified_rider_text",
 )
 
-# Negative self-test: mis-ordered --config flag MUST be classified as tool_invocation FAIL,
-# never mistaken for a bans denial despite sharing exit code 2.
-run_cargo_deny_wrong_arg_order_step(
+# 4.3: Unlisted third-party crate declaring the rider LicenseRef MUST be rejected (no global allow)
+run_xtask_step(
+    step="fault.rogue_rider.check_deps",
+    argv_tail=[
+        "--profile", "m0-kill-fsql",
+        "--metadata", str(fixture_dir / "metadata/seeded_rogue_rider.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0-kill-fsql.lock"),
+        "--json",
+    ],
+    inputs={"metadata": blake3_file(fixture_dir / "metadata/seeded_rogue_rider.json")},
+    expected_exit=1,
+    expected_diags=["unapproved_licence"],
+    fault_class="bd004.licenses.rogue_rider",
+    fault_control="xtask.check_deps.rider_named_only",
+    fixture_seed="seeded_rogue_rider",
+)
+run_cargo_deny_step(
+    step="fault.rogue_rider.cargo_deny",
+    meta_rel="metadata/seeded_rogue_rider.json",
+    expected_exit=4,
+    expected_diag_regex=r"error\[rejected\]",
+    expected_section_failed="licenses",
+    fault_class="bd004.licenses.rogue_rider",
+    fault_control="cargo_deny.licenses.no_global_rider_allow",
+    fixture_seed="seeded_rogue_rider",
+)
+
+# 4.2: Advisories negative (ring 0.17.8 RUSTSEC-2025-0009)
+run_cargo_deny_step(
+    step="fault.vulnerable_ring.cargo_deny",
+    meta_rel="metadata/seeded_vulnerable_ring.json",
+    expected_exit=1,
+    expected_diag_regex=r"error\[vulnerability\][\s\S]*RUSTSEC-2025-0009",
+    expected_section_failed="advisories",
+    fault_class="bd004.advisories.rustsec_ring",
+    fault_control="cargo_deny.advisories",
+    fixture_seed="seeded_vulnerable_ring",
+)
+
+# 4.2: Negative classifier self-tests (wrong --config order, [ERROR] log line, advisory DB error)
+run_cargo_deny_classifier_selftest(
     step="fault.cargo_deny_wrong_arg_order",
     meta_rel="metadata/seeded_tokio_direct.json",
+    expected_class="tool_invocation",
+    fault_class="bd004.tool.wrong_arg_order",
+    fixture_seed="seeded_wrong_arg_order",
+    mode="wrong_arg_order",
+)
+run_cargo_deny_classifier_selftest(
+    step="fault.cargo_deny_log_error",
+    meta_rel="metadata/m0_clean.json",
+    expected_class="tool_invocation",
+    fault_class="bd004.tool.log_error_not_clean",
+    fixture_seed="seeded_log_error",
+    mode="workspace_read_error",
+)
+run_cargo_deny_classifier_selftest(
+    step="fault.cargo_deny_advisory_db_error",
+    meta_rel="metadata/m0_clean.json",
+    expected_class="advisory_db_error",
+    fault_class="bd004.tool.advisory_db_error",
+    fixture_seed="seeded_advisory_db_error",
+    mode="advisory_db_error",
 )
 
 run_xtask_step(
@@ -1198,7 +1490,7 @@ run_xtask_step(
     ],
     inputs={"source": blake3_file(fixture_dir / "sources/fpline-units/src/lib.rs")},
     expected_exit=1,
-    expected_diag="first_party_unsafe",
+    expected_diags=["first_party_unsafe"],
     fault_class="bd004.l3.first_party_unsafe",
     fault_control="xtask.check_deps.l3_scanner",
     fixture_seed="seeded_first_party_unsafe",
@@ -1217,7 +1509,7 @@ run_xtask_step(
     ],
     inputs={"profiles": blake3_file(fixture_dir / "profiles/m0_missing_fallback.toml")},
     expected_exit=1,
-    expected_diag="missing_required_profile",
+    expected_diags=["missing_required_profile"],
     fault_class="bd004.profiles.missing_fallback_row",
     fault_control="xtask.check_deps.profile_binding",
     fixture_seed="seeded_missing_fallback_row",
@@ -1236,7 +1528,7 @@ run_xtask_step(
     ],
     inputs={"receipt": blake3_file(fixture_dir / "receipts/m0_swapped_graph.json")},
     expected_exit=1,
-    expected_diag="resolved_graph_digest_mismatch",
+    expected_diags=["resolved_graph_digest_mismatch"],
     fault_class="bd004.profiles.swapped_graph_receipt",
     fault_control="xtask.check_deps.receipt_binding",
     fixture_seed="seeded_swapped_graph_receipt",
@@ -1259,7 +1551,7 @@ run_xtask_step(
         "receipt": blake3_file(fixture_dir / "receipts/m0_valid.json"),
     },
     expected_exit=1,
-    expected_diag="profile_row_digest_mismatch",
+    expected_diags=["declared_features_drift", "manifest_digest_mismatch", "profile_row_digest_mismatch"],
     fault_class="bd004.profiles.declared_features_drift",
     fault_control="xtask.check_deps.receipt_binding",
     fixture_seed="seeded_declared_features_drift",
@@ -1278,10 +1570,29 @@ run_xtask_step(
     ],
     inputs={"receipt": blake3_file(fixture_dir / "receipts/m0_workspace_union.json")},
     expected_exit=1,
-    expected_diag="workspace_union_invocation",
+    expected_diags=["workspace_union_invocation"],
     fault_class="bd004.profiles.workspace_union",
     fault_control="xtask.check_deps.receipt_binding",
     fixture_seed="seeded_workspace_union",
+)
+
+run_xtask_step(
+    step="fault.all_features_receipt",
+    argv_tail=[
+        "--profile", "m0",
+        "--require-m0-pair",
+        "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+        "--fixture-root", str(fixture_dir),
+        "--lock", str(fixture_dir / "locks/m0.lock"),
+        "--receipt", str(fixture_dir / "receipts/m0_all_features.json"),
+        "--json",
+    ],
+    inputs={"receipt": blake3_file(fixture_dir / "receipts/m0_all_features.json")},
+    expected_exit=1,
+    expected_diags=["workspace_union_invocation"],
+    fault_class="bd004.profiles.all_features_receipt",
+    fault_control="xtask.check_deps.receipt_binding",
+    fixture_seed="seeded_all_features_receipt",
 )
 
 # 7. Complete pinned fixture suite check
@@ -1290,18 +1601,19 @@ run_xtask_step(
     argv_tail=["--verify-fixtures", str(fixture_dir), "--json"],
     inputs={"fixtures": fixture_manifest_digest, "deny_policy": deny_digest},
     expected_exit=0,
+    check_exact_diags=False,
     fixture_seed="bd004_manifest_v1",
 )
 
 # 8. Bracket: run.end
 total_steps = pass_count + fail_count + not_run_count
-overall_verdict = "FAIL" if fail_count > 0 else ("NOT-RUN" if not_run_count > 0 else "PASS")
+overall_verdict = "FAIL" if (fail_count > 0 or not_run_count > 0) else "PASS"
 crash_pack_digest = None
 if overall_verdict == "FAIL":
     cp_path = work_base / "crash_pack.json"
     cp_obj = {
         "bead": "BD-004",
-        "failed_steps": [r["step"] for r in records if r["verdict"] == "FAIL"],
+        "failed_steps": [r["step"] for r in records if r["verdict"] != "PASS"],
         "reproduce": f"XTASK_BIN={xtask_bin} bash tests/e2e/bd-004-check-deps.sh",
         "run_id": run_id,
     }
@@ -1311,9 +1623,7 @@ if overall_verdict == "FAIL":
 
 end_reason = None
 if overall_verdict == "FAIL":
-    end_reason = f"{fail_count} step(s) failed"
-elif overall_verdict == "NOT-RUN":
-    end_reason = "tool_unavailable:cargo-deny"
+    end_reason = f"{fail_count} step(s) failed, {not_run_count} not-run"
 
 emit(
     step="run.end",
@@ -1383,7 +1693,6 @@ parsed_recs = []
 for idx, raw_line in enumerate(raw_lines):
     assert not secret_re.search(raw_line), f"V-14: secret pattern matched on line {idx}"
     obj = json.loads(raw_line)
-    # V-01 & V-20: exact 24 keys in exact table order, canonical encoding
     assert list(obj.keys()) == KEY_ORDER, f"V-01/V-20 key order mismatch at seq {idx}"
     assert raw_line == canon_record(obj), f"V-20 non-canonical line at seq {idx}"
     assert obj["schema"] == "fpline.testlog/1", f"V-03 schema mismatch at seq {idx}"
@@ -1393,24 +1702,20 @@ for idx, raw_line in enumerate(raw_lines):
     assert obj["bead"] == "BD-004", f"V-06 bead changed at seq {idx}"
     assert step_re.match(obj["step"]), f"V-02 bad step at seq {idx}"
 
-    # Tagged top-level seed: {kind, value}
     seed = obj["seed"]
     assert isinstance(seed, dict) and set(seed.keys()) == {"kind", "value"}, f"V-02 seed at {idx}"
     assert seed["kind"] in allowed_seed_kinds, f"V-02 seed.kind at {idx}"
     if seed["kind"] == "commitment":
         assert digest_re.match(str(seed["value"])), f"V-16 sealed seed must be commitment digest at {idx}"
 
-    # V-18: inputs + inputs_digest exact recomputation
     assert isinstance(obj["inputs"], dict), f"V-02 inputs at {idx}"
     for role, dig in obj["inputs"].items():
         assert digest_re.match(str(dig)), f"V-02 bad digest for input {role} at {idx}"
     exp_in_d = blake3_bytes(canon_json(obj["inputs"]).encode())
     assert obj["inputs_digest"] == exp_in_d, f"V-18 inputs_digest mismatch at seq {idx}"
 
-    # V-08: tolerance_id null when cmp != tol
     assert obj["tolerance_id"] is None and obj["cmp"] != "tol", f"V-08 tolerance violation at seq {idx}"
 
-    # PR7 decision / observed / verdict / reason contract
     assert obj["verdict"] in {"PASS", "FAIL", "NOT-RUN"}, f"V-02 verdict at {idx}"
     assert obj["decision"] in allowed_decisions, f"V-02 decision at {idx}"
     if obj["verdict"] == "PASS":
@@ -1423,7 +1728,6 @@ for idx, raw_line in enumerate(raw_lines):
     else:
         assert isinstance(obj["reason"], str) and 0 < len(obj["reason"]) <= 512, f"V-02 FAIL reason at {idx}"
 
-    # Typed nullable refusal & fault
     if obj["refusal"] is not None:
         ref = obj["refusal"]
         assert isinstance(ref, dict) and set(ref.keys()) == {"code", "title"}, f"V-09 refusal shape at {idx}"
@@ -1433,15 +1737,12 @@ for idx, raw_line in enumerate(raw_lines):
         assert isinstance(flt, dict) and set(flt.keys()) == {"class", "control", "library", "trial"}, f"V-10 fault shape at {idx}"
         assert flt["library"] == fixture_manifest_digest, f"V-10 fault.library mismatch at {idx}"
 
-    # V-12: exec.bin_digest matches run.start.inputs["bin:xtask"]
     if obj["exec"] is not None:
         assert obj["exec"]["bin_digest"] == bin_xtask_digest, f"V-12 bin_digest mismatch at seq {idx}"
 
-    # V-19: expected.src present whenever expected is non-null
     if obj["expected"] is not None:
         assert "src" in obj["expected"] and obj["expected"]["src"], f"V-19 missing expected.src at seq {idx}"
 
-    # V-17: numeric discipline
     check_no_forbidden_numbers(obj)
     parsed_recs.append(obj)
 
@@ -1457,13 +1758,11 @@ assert int(end_obs["not_run"]) == not_run_count
 print(
     f"bd-004-check-deps.sh: {overall_verdict} "
     f"(steps={total_steps}, pass={pass_count}, fail={fail_count}, not_run={not_run_count}, "
-    f"cargo_deny={'present' if has_cargo_deny else 'absent-not-run'}, "
+    f"cargo_deny={'present' if has_cargo_deny else 'missing-fail'}, "
     f"log={log_out}, log_digest={log_digest}, trace_digest={trace_digest})"
 )
 
-if fail_count > 0:
-    sys.exit(1)
-if require_cargo_deny and not_run_count > 0:
+if fail_count > 0 or not_run_count > 0:
     sys.exit(1)
 sys.exit(0)
 PY

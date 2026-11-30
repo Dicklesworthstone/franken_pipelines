@@ -23,8 +23,10 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# Explicitly allowed SPDX licences plus the unmodified sibling rider (frankensim/LICENSE:18-44,
-# byte-identical to repo root LICENSE, cargo-deny text hash 0x3e2e0c66).
+# Explicitly allowed SPDX licences. The unmodified sibling rider
+# (frankensim/LICENSE:18-44, byte-identical to repo root LICENSE, cargo-deny full-file hash
+# 0x3e2e0c66) is NEVER globally allowed here — it is accepted ONLY for explicitly named
+# crates via [[licenses.exceptions]] paired with a full-file hash in [[licenses.clarify]].
 allow = [
     "MIT",
     "Apache-2.0",
@@ -39,11 +41,156 @@ allow = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "OpenSSL",
-    # Unmodified MIT License (with OpenAI/Anthropic Rider). Allow-list entry != permission.
-    "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
 ]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"
+
+# Per-crate exceptions admitting LicenseRef-MIT-With-OpenAI-Anthropic-Rider ONLY for
+# named workspace and foundation crates whose full LICENSE file matches hash 0x3e2e0c66
+# in [[licenses.clarify]] below. Allow-list / exception entry != licence permission.
+[[licenses.exceptions]]
+crate = "xtask"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "asupersync"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-core"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-formats"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-units"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-money"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-runtime"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-projection"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-service"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-cli"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-tui"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-claim"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-time"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-hydro"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-lab"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-coupon"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-registry"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-envelope"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-ledger"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-object"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-authz"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-automata"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-forecast"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-cos"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-regscreen"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-ratebase"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-tariff"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-stamp"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-harvest"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-filing"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-xbrl"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-crosswalk"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-fa-bridge"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-verbs"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fpline-mcp"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 
 [licenses.private]
 ignore = false
@@ -308,6 +455,7 @@ license-files = [
 # hard-rejected per process profile by `xtask check-deps` (FPLINE-REF-501 exit 8 for asupersync).
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"

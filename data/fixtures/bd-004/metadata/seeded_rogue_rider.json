@@ -1,0 +1,593 @@
+{
+  "packages": [
+    {
+      "name": "fpline-service",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "description": "",
+      "source": null,
+      "dependencies": [
+        {
+          "name": "fpline-runtime",
+          "source": null,
+          "req": "=0.0.1",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "fpline-projection",
+          "source": null,
+          "req": "=0.0.1",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "ring",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.17.14",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        },
+        {
+          "name": "rogue-rider",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.1.0",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fpline_service",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-service/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "crate_types": [
+            "bin"
+          ],
+          "name": "fplined",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-service/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {
+        "m0": [],
+        "projection-fsqlite": [],
+        "projection-segments": []
+      },
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-service/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "fpline-cli",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "description": "",
+      "source": null,
+      "dependencies": [
+        {
+          "name": "fpline-runtime",
+          "source": null,
+          "req": "=0.0.1",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fpline_cli",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-cli/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "crate_types": [
+            "bin"
+          ],
+          "name": "fpline",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-cli/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {
+        "m0": []
+      },
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-cli/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "fpline-runtime",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "description": "",
+      "source": null,
+      "dependencies": [
+        {
+          "name": "asupersync",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "req": "=0.7.0",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fpline_runtime",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-runtime/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {
+        "m0": []
+      },
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-runtime/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "fpline-projection",
+      "version": "0.0.1",
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+      "license": null,
+      "license_file": "../../LICENSE",
+      "description": "",
+      "source": null,
+      "dependencies": [
+        {
+          "name": "fpline-runtime",
+          "source": null,
+          "req": "=0.0.1",
+          "kind": null,
+          "rename": null,
+          "optional": false,
+          "uses_default_features": false,
+          "features": [],
+          "target": null,
+          "registry": null
+        }
+      ],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "fpline_projection",
+          "src_path": "${FIXTURE_ROOT}/crates/fpline-projection/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {
+        "fsqlite": [],
+        "segments-only": []
+      },
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-projection/Cargo.toml",
+      "metadata": null,
+      "publish": [],
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "ring",
+      "version": "0.17.14",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
+      "license": "ISC AND MIT AND OpenSSL",
+      "license_file": null,
+      "description": "",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "ring",
+          "src_path": "${FIXTURE_ROOT}/vendor/ring-0.17.14/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": [
+            "custom-build"
+          ],
+          "crate_types": [
+            "bin"
+          ],
+          "name": "build-script-build",
+          "src_path": "${FIXTURE_ROOT}/vendor/ring-0.17.14/src/lib.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": false
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/vendor/ring-0.17.14/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": "ring_core_0_17_14",
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "asupersync",
+      "version": "0.7.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+      "license": null,
+      "license_file": "LICENSE",
+      "description": "",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "asupersync",
+          "src_path": "${FIXTURE_ROOT}/vendor/asupersync-0.7.0/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {
+        "runtime-core": []
+      },
+      "manifest_path": "${FIXTURE_ROOT}/vendor/asupersync-0.7.0/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "rogue-rider",
+      "version": "0.1.0",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#rogue-rider@0.1.0",
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "license_file": "LICENSE",
+      "description": "",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "rogue_rider",
+          "src_path": "${FIXTURE_ROOT}/vendor/rogue-rider-0.1.0/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "${FIXTURE_ROOT}/vendor/rogue-rider-0.1.0/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1"
+  ],
+  "workspace_default_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1"
+  ],
+  "resolve": {
+    "nodes": [
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+        "dependencies": [
+          "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+          "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+          "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
+          "registry+https://github.com/rust-lang/crates.io-index#rogue-rider@0.1.0"
+        ],
+        "deps": [
+          {
+            "name": "fpline_runtime",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          },
+          {
+            "name": "fpline_projection",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          },
+          {
+            "name": "ring",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          },
+          {
+            "name": "rogue_rider",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#rogue-rider@0.1.0",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": [
+          "m0",
+          "projection-segments"
+        ]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+        "dependencies": [
+          "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1"
+        ],
+        "deps": [
+          {
+            "name": "fpline_runtime",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": [
+          "m0"
+        ]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+        "dependencies": [
+          "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0"
+        ],
+        "deps": [
+          {
+            "name": "asupersync",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": [
+          "m0"
+        ]
+      },
+      {
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+        "dependencies": [
+          "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1"
+        ],
+        "deps": [
+          {
+            "name": "fpline_runtime",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ]
+          }
+        ],
+        "features": [
+          "segments-only"
+        ]
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+        "dependencies": [],
+        "deps": [],
+        "features": [
+          "runtime-core"
+        ]
+      },
+      {
+        "id": "registry+https://github.com/rust-lang/crates.io-index#rogue-rider@0.1.0",
+        "dependencies": [],
+        "deps": [],
+        "features": []
+      }
+    ],
+    "root": null
+  },
+  "target_directory": "${FIXTURE_ROOT}/target",
+  "version": 1,
+  "workspace_root": "${FIXTURE_ROOT}",
+  "metadata": null
+}

@@ -1,0 +1,6 @@
+[package]
+name = "ring"
+version = "0.17.14"
+edition = "2024"
+publish = false
+license = "ISC AND MIT AND OpenSSL"
