@@ -120,6 +120,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-verbs"
+version = "0.0.1"
+dependencies = [
+ "fpline-envelope",
+ "fpline-registry",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

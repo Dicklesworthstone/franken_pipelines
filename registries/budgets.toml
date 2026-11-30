@@ -680,7 +680,8 @@ main_deps = ["registry", "envelope"]
 kloc_target = 8.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-verbs/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-cli"
