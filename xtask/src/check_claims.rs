@@ -96,7 +96,7 @@ pub struct ClaimsReport {
 }
 
 impl ClaimsReport {
-    pub fn passed(&self) -> bool { self.violations.is_empty() }
+    pub fn passed(&self) -> bool { self.scanned_files > 0 && self.violations.is_empty() }
 
     pub fn to_json_value(&self) -> Json {
         jobj(vec![
@@ -1562,7 +1562,7 @@ pub fn run(args: &[String]) -> ExitCode {
             report.scanned_files, report.exemptions.len()
         );
     } else {
-        eprintln!("FAIL check-claims: violations={} exemptions={}", report.violations.len(), report.exemptions.len());
+        eprintln!("FAIL check-claims: files={} violations={} exemptions={}", report.scanned_files, report.violations.len(), report.exemptions.len());
         for v in &report.violations {
             eprintln!("  - [{}] {}[{}] ({}:{}:{}): {}", v.code, v.crate_name, v.layer, v.file, v.line, v.col, v.detail);
         }

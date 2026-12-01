@@ -1088,7 +1088,8 @@ pub fn evaluate_gate_core_02_conjunction(
                     let all_ok = !prof_rows.is_empty()
                         && prof_rows
                             .iter()
-                            .all(|p| p.stage_id == stage_id && p.eligible && p.verdict == "PASS");
+                            .all(|p| p.stage_id == stage_id && p.eligible && p.verdict == "PASS"
+                                && p.resolution_mode == "resolved_closure");
                     if !all_ok {
                         diags.push((
                             "missing_shipped_profile".to_owned(),
@@ -1175,6 +1176,7 @@ pub struct FlagsReport {
     pub parity: ParityReport,
     pub scanned_crates: Vec<String>,
     pub scanned_files: usize,
+    pub resolved_profiles: bool,
     pub violations: Vec<FlagViolation>,
     pub witness: Option<StageWitness>,
     pub filing_claim_violations: usize,
@@ -1183,12 +1185,13 @@ pub struct FlagsReport {
 impl FlagsReport {
     pub fn passed(&self) -> bool {
         self.parity.ok
+            && self.scanned_files > 0
             && self.violations.is_empty()
-            && self.witness.as_ref().is_some_and(|w| w.eligible)
+            && self.witness.as_ref().is_some_and(|w| !self.resolved_profiles || w.eligible)
     }
 
     pub fn to_json_value(&self) -> Json {
-        let filing_pass = self.parity.ok && self.filing_claim_violations == 0;
+        let filing_pass = self.parity.ok && self.scanned_files > 0 && self.filing_claim_violations == 0;
         let witness_json = match &self.witness {
             Some(w) => jobj(vec![
                 ("acceptance_class", jstr("pass")),
@@ -1197,6 +1200,7 @@ impl FlagsReport {
                 ("eligible", Json::Bool(w.eligible)),
                 ("gate_id", jstr("GATE-CORE-02")),
                 ("profiles_digest", jstr(&w.profiles_digest)),
+                ("reason", if self.resolved_profiles { Json::Null } else { jstr("no_resolved_m0_roots") }),
                 ("registry_digest", jstr(&w.registry_digest)),
                 ("shipped_profiles", Json::Array(w.shipped_profiles.iter().map(|p| {
                     jobj(vec![
@@ -1242,6 +1246,7 @@ impl FlagsReport {
             ])),
             ("scanned_crates", jstr_arr(&self.scanned_crates)),
             ("scanned_files", jnum(self.scanned_files)),
+            ("scan_scope", jstr(if self.resolved_profiles { "resolved_closure" } else { "workspace_bootstrap" })),
             ("verdict", jstr(if self.passed() { "PASS" } else { "FAIL" })),
             ("violations", Json::Array(self.violations.iter().map(FlagViolation::to_json_value).collect())),
             ("witness", witness_json),
@@ -1360,6 +1365,11 @@ pub fn check_workspace_flags_with_profiles(
             let raw = fs::read_to_string(mp)
                 .map_err(|e| format!("failed to read metadata `{}`: {e}", mp.display()))?;
             let meta: CargoMetadata = parse_cargo_metadata_json(&raw, fixture_root.or(Some(root)))?;
+            for process in profile.process.values() {
+                meta.profile_package_id(&process.package).map_err(|error| {
+                    format!("profile `{}` missing resolved process root `{}`: {error}", profile.id, process.package)
+                })?;
+            }
             let roots = select_profile_root_ids(&meta, profile);
             let reachable = reachable_resolved_ids(&meta, &roots, profile);
             let mut closure_crates = Vec::new();
@@ -1398,7 +1408,7 @@ pub fn check_workspace_flags_with_profiles(
                 prof_violations.extend(vs);
                 prof_material.extend_from_slice(&mat);
             }
-            let prof_clean = prof_violations.is_empty() && !closure_crates.is_empty();
+            let prof_clean = prof_violations.is_empty() && !prof_material.is_empty();
             let closure_digest = blake3_digest(&prof_material);
             candidate_material.extend_from_slice(profile.id.as_bytes());
             candidate_material.push(0);
@@ -1428,15 +1438,14 @@ pub fn check_workspace_flags_with_profiles(
             candidate_material.extend_from_slice(&mat);
         }
         let ws_digest = blake3_digest(&candidate_material);
-        let clean = violations.is_empty();
         for p in manifest.profiles.values() {
             per_profile_results.push(ProfileStaticResult {
                 profile_id: p.id.clone(),
                 milestone: p.milestone.clone(),
                 target_triple: p.target_triple.clone(),
                 stage_id: "GATE-CORE-02/M0/static".to_owned(),
-                verdict: if clean { "PASS" } else { "FAIL" }.to_owned(),
-                eligible: clean,
+                verdict: "FAIL".to_owned(),
+                eligible: false,
                 resolution_mode: "workspace_bootstrap".to_owned(),
                 closure_crates: scanned_crates.clone(),
                 closure_digest: ws_digest.clone(),
@@ -1476,6 +1485,7 @@ pub fn check_workspace_flags_with_profiles(
         parity: loaded.parity,
         scanned_crates,
         scanned_files,
+        resolved_profiles: has_resolved_profiles,
         violations,
         witness,
         filing_claim_violations,
@@ -1587,9 +1597,10 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("{}", report.to_json_value().to_canonical_json());
     } else if report.passed() {
         println!(
-            "PASS check-flags: source={} ({}) flags={} crates={} files={} violations=0 GATE-CORE-02/M0/static=eligible",
+            "PASS check-flags: source={} ({}) flags={} crates={} files={} violations=0 GATE-CORE-02/M0/static={}",
             report.source_kind, report.source_digest, report.ordered_flags.len(),
-            report.scanned_crates.len(), report.scanned_files
+            report.scanned_crates.len(), report.scanned_files,
+            if report.resolved_profiles { "eligible" } else { "ineligible (no resolved M0 roots)" }
         );
     } else {
         eprintln!("FAIL check-flags: source={} parity_ok={} violations={}", report.source_kind, report.parity.ok, report.violations.len());
@@ -2086,7 +2097,16 @@ impl serde::Serialize for Flags {
             &root, None, None, &root.join("registries/build_profiles.toml"), &[], "cut-m0",
         ).expect("live repo check-flags");
         assert!(report.passed());
-        let w_static = report.witness.clone().expect("eligible static witness");
+        let workspace = report.witness.clone().expect("workspace scan witness");
+        assert!(!workspace.eligible);
+        let mut w_static = workspace.clone();
+        w_static.eligible = true;
+        w_static.verdict = "PASS".to_owned();
+        for p in &mut w_static.shipped_profiles {
+            p.eligible = true;
+            p.verdict = "PASS".to_owned();
+            p.resolution_mode = "resolved_closure".to_owned();
+        }
         assert_eq!(w_static.stage_id, "GATE-CORE-02/M0/static");
         assert_eq!(w_static.shipped_profiles.len(), 2, "must cover all shipped profiles (m0, m0-kill-fsql)");
         let json_val = report.to_json_value();
@@ -2110,6 +2130,12 @@ impl serde::Serialize for Flags {
 
         let ok = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[w_static.clone(), w_golden.clone(), w_fuzz.clone()]);
         assert!(ok.eligible, "valid 3-stage conjunction must pass: {ok:?}");
+        let mut spoofed = w_static.clone();
+        spoofed.shipped_profiles[0].resolution_mode = "workspace_bootstrap".to_owned();
+        let r = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[spoofed, w_golden.clone(), w_fuzz.clone()]);
+        assert!(!r.eligible && r.diagnostics.iter().any(|(c, _)| c == "missing_shipped_profile"), "{r:?}");
+        let r = evaluate_gate_core_02_conjunction(&cut, &req_profs, &[workspace, w_golden.clone(), w_fuzz.clone()]);
+        assert!(!r.eligible && r.diagnostics.iter().any(|(c, _)| c == "ineligible_stage_witness"), "{r:?}");
 
         let mut missing_prof = w_static.clone();
         missing_prof.shipped_profiles.retain(|p| p.profile_id != "m0-kill-fsql");

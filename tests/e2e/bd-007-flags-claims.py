@@ -106,8 +106,8 @@ proc, exec_rec, dt = tl.run_binary(
     "xtask", XTASK_BIN, bin_digest, ["check-flags", "--root", ".", "--anchor", "e2e-bd007", "--json"], REPO_ROOT
 )
 cf_boot = parse_json_out(proc)
-witness_static = cf_boot.get("witness") or {}
-shipped_ids = sorted(p.get("profile_id", "") for p in witness_static.get("shipped_profiles", []))
+workspace_witness = cf_boot.get("witness") or {}
+shipped_ids = sorted(p.get("profile_id", "") for p in workspace_witness.get("shipped_profiles", []))
 gf04 = cf_boot.get("gate_file_04_filing_claim") or {}
 boot_ok = (
     proc.returncode == 0
@@ -116,8 +116,11 @@ boot_ok = (
     and cf_boot.get("flag_source", {}).get("kind") == "registries_md_bootstrap"
     and cf_boot.get("flag_source", {}).get("ordered_flags_6_5") == CANONICAL_TEN
     and cf_boot.get("parity", {}).get("ok") is True
-    and witness_static.get("stage_id") == "GATE-CORE-02/M0/static"
-    and witness_static.get("eligible") is True
+    and cf_boot.get("scanned_files", 0) > 0
+    and cf_boot.get("scan_scope") == "workspace_bootstrap"
+    and workspace_witness.get("stage_id") == "GATE-CORE-02/M0/static"
+    and workspace_witness.get("eligible") is False
+    and workspace_witness.get("reason") == "no_resolved_m0_roots"
     and shipped_ids == ["m0", "m0-kill-fsql"]
     and gf04.get("gate_id") == "GATE-FILE-04"
     and gf04.get("verdict") == "PASS"
@@ -126,10 +129,10 @@ boot_ok = (
 writer.emit(
     step="clean.check_flags_bootstrap",
     inputs={"build_profiles": profiles_digest, "registries_md": registries_digest},
-    expected={"t": "str", "v": "registries_md_bootstrap:PASS:2profiles", "src": "spec:BD-007"},
+    expected={"t": "str", "v": "registries_md_bootstrap:PASS:no_resolved_m0_roots", "src": "spec:BD-007"},
     observed={
         "t": "str",
-        "v": f"{cf_boot.get('flag_source', {}).get('kind')}:{cf_boot.get('verdict')}:{len(shipped_ids)}profiles",
+        "v": f"{cf_boot.get('flag_source', {}).get('kind')}:{cf_boot.get('verdict')}:{workspace_witness.get('reason')}",
     },
     cmp_op="eq",
     verdict="PASS" if boot_ok else "FAIL",
@@ -196,6 +199,7 @@ cc_ok = (
     and no_refusal_leak(proc)
     and cc_live.get("verdict") == "PASS"
     and cc_live.get("registered_ke_crate_count") == 44
+    and cc_live.get("scanned_files", 0) > 0
     and len(cc_live.get("violations", [])) == 0
 )
 writer.emit(
@@ -224,6 +228,24 @@ try:
     shutil.copy2(fpath("registries/budgets.toml"), os.path.join(tmp_root, "registries/budgets.toml"))
     shutil.copy2(fpath("registries/build_profiles.toml"), os.path.join(tmp_root, "registries/build_profiles.toml"))
     shutil.copy2(fpath("planning/draft/REGISTRIES.md"), os.path.join(tmp_root, "planning/draft/REGISTRIES.md"))
+
+    for checker, pin in [("check-flags", registries_digest), ("check-claims", budgets_digest)]:
+        proc, exec_rec, dt = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest, [checker, "--root", tmp_root, "--json"], REPO_ROOT
+        )
+        report = parse_json_out(proc)
+        ok = proc.returncode != 0 and report.get("verdict") == "FAIL" and report.get("scanned_files") == 0
+        writer.emit(
+            step=f"negative.{checker.replace('-', '_')}_zero_work",
+            inputs={"registry": pin},
+            expected={"t": "str", "v": "FAIL:0", "src": "spec:BD-007"},
+            observed={"t": "str", "v": f"{report.get('verdict')}:{report.get('scanned_files')}"},
+            cmp_op="eq",
+            verdict="PASS" if ok else "FAIL",
+            decision="accept" if ok else "reject",
+            reason=None if ok else f"zero-work scan was not refused: {proc.stdout[:350]}",
+            refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=dt,
+        )
 
     def seed_crate_file(crate_name: str, src_text: str, rel_path: str = "src/lib.rs") -> str:
         fp = os.path.join(tmp_root, "crates", crate_name, rel_path)
@@ -726,15 +748,66 @@ try:
     )
 
     # ---------------------------------------------------------------------------
-    # 6. PR2 Stage Conjunction: positive + 4 required stage negative controls
+    # 6. PR2 Stage Conjunction: fixture control and stage negative controls
     # ---------------------------------------------------------------------------
     zero_dig = "blake3:" + "0" * 64
-    cut = {
-        "anchor": witness_static.get("anchor", "missing"),
-        "candidate_digest": witness_static.get("candidate_digest", zero_dig),
-        "profiles_digest": witness_static.get("profiles_digest", zero_dig),
-        "registry_digest": witness_static.get("registry_digest", zero_dig),
-    }
+    packages = []
+    for crate in ("fpline-service", "fpline-cli"):
+        seed_crate_file(crate, "pub fn fixture_control() {}\n")
+        crate_manifest = seed_crate_file(
+            crate, f'[package]\nname = "{crate}"\nversion = "0.0.1"\n', "Cargo.toml"
+        )
+        packages.append(dict(id=f"{crate} 0.0.1", name=crate, version="0.0.1", manifest_path=crate_manifest))
+
+    def run_fixture_metadata(name, rows):
+        ids = [p["id"] for p in rows]
+        metadata = dict(
+            packages=rows, workspace_members=ids,
+            resolve=dict(root=None, nodes=[dict(id=p, deps=[], features=[]) for p in ids]),
+        )
+        path = os.path.join(tmp_root, f"{name}.json")
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(metadata, out)
+        proc, exe, dt = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest,
+            ["check-flags", "--root", tmp_root, "--metadata", f"*={path}", "--json"], REPO_ROOT,
+        )
+        return path, proc, exe, dt
+
+    path, proc, exe, dt = run_fixture_metadata("synthetic-resolved-profile", packages)
+    witness_static = parse_json_out(proc).get("witness") or {}
+    expected_fixture = {"evidence_class": "fixture", "source_path": path, "eligible": True}
+    fixture_source = {"evidence_class": "fixture", "source_path": path}
+    observed_fixture = {**fixture_source, "eligible": witness_static.get("eligible") is True}
+    fixture_ok = proc.returncode == 0 and observed_fixture == expected_fixture
+    writer.emit(
+        step="stage.synthetic_resolved_fixture_source",
+        inputs={"cargo_metadata": tl.blake3_file(path)},
+        expected={"t": "obj", "v": expected_fixture, "src": "spec:BD-007"},
+        observed={"t": "obj", "v": observed_fixture},
+        cmp_op="eq", verdict="PASS" if fixture_ok else "FAIL",
+        decision="accept" if fixture_ok else "reject",
+        reason=None if fixture_ok else f"resolved fixture refused: {proc.stdout[:200]} {proc.stderr[:200]}",
+        refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt,
+    )
+    partial_path, proc, exe, dt = run_fixture_metadata("synthetic-missing-process", packages[:1])
+    missing_root = "missing resolved process root `fpline-cli`"
+    refused = proc.returncode != 0 and missing_root in proc.stderr
+    writer.emit(
+        step="stage.negative_missing_resolved_process_root",
+        inputs={"cargo_metadata": tl.blake3_file(partial_path)},
+        expected={"t": "str", "v": missing_root, "src": "spec:BD-007"},
+        observed={"t": "str", "v": missing_root if refused else "missing diagnostic"},
+        cmp_op="eq", verdict="PASS" if refused else "FAIL",
+        decision="accept" if refused else "reject", reason=None if refused else proc.stderr[:350],
+        refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt,
+    )
+
+    def witness_cut(witness):
+        return {key: witness.get(key, "missing" if key == "anchor" else zero_dig)
+                for key in ("anchor", "candidate_digest", "profiles_digest", "registry_digest")}
+
+    cut = witness_cut(witness_static)
     w_golden = {
         **cut,
         "eligible": True,
@@ -752,9 +825,10 @@ try:
         "verdict": "PASS",
     }
 
-    def run_conj(name: str, witnesses_list: list, expect_ok: bool, want_code: str | None, trial_idx: int) -> None:
+    def run_conj(name: str, witnesses_list: list, expect_ok: bool, want_code: str | None, trial_idx: int,
+                 active_cut=None) -> None:
         payload = {
-            "cut": cut,
+            "cut": cut if active_cut is None else active_cut,
             "required_profiles": ["m0", "m0-kill-fsql"],
             "witnesses": witnesses_list,
         }
@@ -771,8 +845,8 @@ try:
             writer.emit(
                 step=f"stage.{name}",
                 inputs={"conjunction_payload": tl.blake3_file(cpath)},
-                expected={"t": "bool", "v": "true", "src": "spec:BD-007"},
-                observed={"t": "bool", "v": str(bool(jc.get("eligible"))).lower()},
+                expected={"t": "obj", "v": expected_fixture, "src": "spec:BD-007"},
+                observed={"t": "obj", "v": {**fixture_source, "eligible": jc.get("eligible") is True}},
                 cmp_op="eq",
                 verdict="PASS" if ok else "FAIL",
                 decision="accept" if ok else "reject",
@@ -804,7 +878,10 @@ try:
                 elapsed_ms=dtc,
             )
 
-    run_conj("conjunction_positive", [copy.deepcopy(witness_static), w_golden, w_fuzz], True, None, 0)
+    run_conj("synthetic_fixture_conjunction_positive", [copy.deepcopy(witness_static), w_golden, w_fuzz], True, None, 0)
+    boot_cut = witness_cut(workspace_witness)
+    run_conj("neg_workspace_witness", [workspace_witness, {**w_golden, **boot_cut}, {**w_fuzz, **boot_cut}],
+             False, "ineligible_stage_witness", 5, boot_cut)
 
     w_miss = copy.deepcopy(witness_static)
     w_miss["shipped_profiles"] = [
