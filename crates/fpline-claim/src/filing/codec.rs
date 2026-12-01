@@ -32,6 +32,7 @@ impl FilingFact {
             1 => FilingValue::money(decode_money(&mut input)?),
             2 => FilingValue::nil(input.scope()?),
             3 => FilingValue::withdrawn(input.scope()?),
+            4 => FilingValue::date_support(read_date_support(&mut input)?)?,
             _ => return Err(RecordError::Invalid("filing archive value tag")),
         };
         let publication_time = input.availability()?;
@@ -104,6 +105,26 @@ impl FilingFact {
             digest: self.digest, rights: self.rights(),
         }, RecordArchiveKind::FilingFact, self.id.as_str(), &self.body, context)
     }
+}
+
+fn read_date(input: &mut Reader<'_>) -> Result<CivilDate, RecordError> {
+    input.text()?.parse().map_err(|_| RecordError::Invalid("filing archive civil date"))
+}
+fn read_date_support(input: &mut Reader<'_>) -> Result<FilingDateSupport, RecordError> {
+    Ok(match input.tag()? {
+        0 => FilingDateSupport::Single(read_date(input)?),
+        1 => {
+            let count = input.count()?;
+            if count == 0 || count > MAX_FILING_DATE_MEMBERS {
+                return Err(RecordError::Invalid("filing archive date list bound"));
+            }
+            let mut dates = Vec::with_capacity(count);
+            for _ in 0..count { dates.push(read_date(input)?); }
+            FilingDateSupport::List(dates)
+        }
+        2 => FilingDateSupport::InclusiveRange { start: read_date(input)?, end: read_date(input)? },
+        _ => return Err(RecordError::Invalid("filing archive date support tag")),
+    })
 }
 
 fn read_name(input: &mut Reader<'_>) -> Result<FilingQName, RecordError> {

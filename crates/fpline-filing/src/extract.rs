@@ -40,7 +40,7 @@ pub struct ExtractionLimits {
     pub max_value_bytes: usize,
     pub max_retained_value_bytes: usize,
     /// Cumulative canonical dimensional keys and their working storage. Source
-    /// context IDs and a numeric fact's language cannot split one reported cell.
+    /// context IDs and a typed value's language cannot split one reported cell.
     pub max_scope_identity_bytes: usize,
 }
 impl Default for ExtractionLimits {
@@ -337,7 +337,7 @@ pub fn extract_xbrl_with_limits<'a>(
             cells[candidate].facts.push(ExtractedFact { fact_index, context_index, value, issues });
         }
     }
-    mark_numeric_scope_collisions(&document, &selected, &mut cells, limits.max_scope_identity_bytes)?;
+    mark_typed_scope_collisions(&document, &selected, &mut cells, limits.max_scope_identity_bytes)?;
     // Selected rules inherit the map's stable id order; no value sorting erases
     // a duplicate or changes its original source location.
     Ok(ExtractionBatch { document, mapping: mapping.clone(), request: request.clone(), cells, unmapped })
@@ -423,11 +423,11 @@ fn same_measures(a: &UnitMeasures, b: &UnitMeasures) -> bool {
     same(an, bn) && same(ad, bd)
 }
 // The decoder preserves language as an aspect because it also handles textual
-// facts. A numeric schedule cell cannot use language to select two values. A map
+// facts. A quantity or observed-date cell cannot use language to select two values. A map
 // row already fixes concept, entity, exact period and unit; complete dimensional
 // scope is the remaining identity. Compute it once per source context, ignoring
 // context IDs and fact language but preserving every typed-domain distinction.
-fn mark_numeric_scope_collisions(
+fn mark_typed_scope_collisions(
     document: &XbrlDocument<'_>, rules: &[&MappingRule], cells: &mut [MappedCell],
     mut remaining: usize,
 ) -> Result<(), ExtractionError> {
@@ -437,7 +437,7 @@ fn mark_numeric_scope_collisions(
     let mut context_classes = vec![None; document.contexts.len()];
     let mut classes = BTreeMap::<Vec<u8>, usize>::new();
     for (rule, cell) in rules.iter().zip(cells) {
-        if !matches!(rule.transform(), Some(ValueTransform::Decimal | ValueTransform::DurationHours)) { continue; }
+        if !matches!(rule.transform(), Some(ValueTransform::Decimal | ValueTransform::DurationHours | ValueTransform::DateSupport)) { continue; }
         let mut groups = BTreeMap::<usize, Vec<usize>>::new();
         for (position, mapped) in cell.facts.iter().enumerate() {
             let source = &document.facts[mapped.fact_index];
@@ -465,7 +465,7 @@ fn mark_numeric_scope_collisions(
                 if !mapped.issues.iter().any(|issue| matches!(issue.kind, ExtractionIssueKind::Duplicate(_))) {
                     mapped.issues.insert(0, ExtractionIssue {
                         kind: ExtractionIssueKind::Duplicate(DuplicateStatus::RequiresAnalysis),
-                        detail: "Conflicted: numeric observations share complete mapped scope regardless of source language or context ID",
+                        detail: "Conflicted: typed observations share complete mapped scope regardless of source language or context ID",
                     });
                 }
             }

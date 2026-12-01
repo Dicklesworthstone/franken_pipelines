@@ -7,11 +7,11 @@
 use crate::{
     dbf::{DbfExtractionBatch, DbfExtractionError, DBF_SCHEDULE_PARSER_ID, DBF_SCHEDULE_PARSER_VERSION},
     extract::{ExtractionBatch, ExtractionUseError, MappedValue, FILING_PARSER_ID, FILING_PARSER_VERSION},
-    lexical::{Decimal, LexicalError},
+    lexical::{DateSupport, Decimal, LexicalError},
     mapping::{MemberRole, ScheduleAddress},
 };
 use fpline_claim::{
-    Existence, FilingCell, FilingDimensionValue, FilingExtraction, FilingFact,
+    Existence, FilingCell, FilingDateSupport, FilingDimensionValue, FilingExtraction, FilingFact,
     FilingFactSpec, FilingKey, FilingLocator, FilingPeriod, FilingQName,
     FilingRespondent, FilingValue, FilingVintage, Label, LegalFact, RecordError,
     RightsManifest, ScopeId, SourceRestrictions, SourceSha256,
@@ -212,8 +212,13 @@ fn build_xbrl(
             if unit.unit != "h" { return Err(AdmissionError::UndeclaredUnit); }
             exact_value(*decimal, &unit.unit, unit.basis.as_deref(), unit.currency.as_deref(), decimal.scale, registry)?
         }
-        // Civil date support and free text remain explicit extraction outputs
-        // until the core can preserve those nonnumeric value shapes.
+        MappedValue::DateSupport(support) => FilingValue::date_support(match support {
+            DateSupport::Single(date) => FilingDateSupport::Single(*date),
+            DateSupport::List(dates) => FilingDateSupport::List(dates.clone()),
+            DateSupport::InclusiveRange { start, end } => FilingDateSupport::InclusiveRange { start: *start, end: *end },
+        })?,
+        // Free text remains an explicit extraction output until the core can
+        // preserve its nonnumeric value shape without conferring numeric use.
         _ => return Err(AdmissionError::UnsupportedValue),
     };
     let mut dimensions = BTreeMap::new();
