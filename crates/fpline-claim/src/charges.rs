@@ -11,7 +11,7 @@ use fpline_units::{
     ClaimId, ClassifiedOutput, Digest, EnergyKind, ExactQty, KindAndBasis, OutputClass,
     Rational, RoundedInteger, RoundingRule, RuntimeId, Source, UnitError, WorldId,
 };
-use std::{collections::{BTreeMap, BTreeSet}, fmt};
+use std::{collections::{BTreeMap, BTreeSet}, fmt, sync::Arc};
 
 /// Bounds work and receipts before walking a user-supplied refund timeline.
 pub const MAX_REFUND_DAYS: usize = 36_600;
@@ -199,7 +199,13 @@ pub struct LegalChargeInputSpec {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AdmittedLegalChargeInput { spec: LegalChargeInputSpec }
+pub struct AdmittedLegalChargeInput {
+    spec: LegalChargeInputSpec,
+    // A bridge-derived status is qualified only on the actual selected support,
+    // which can be narrower than the immutable source's effective interval.
+    // None preserves the explicit legacy source-owner admission boundary.
+    selected_support: Option<Arc<[TimeInterval]>>,
+}
 impl AdmittedLegalChargeInput {
     /// Validates handoff consistency; source, act and witness qualification stay
     /// with their owners. Private storage prevents later payload/status edits.
@@ -229,10 +235,37 @@ impl AdmittedLegalChargeInput {
             }
             _ => {}
         }
-        Ok(Self { spec })
+        Ok(Self { spec, selected_support: None })
     }
     pub fn spec(&self) -> &LegalChargeInputSpec { &self.spec }
-    fn check(&self, context: &ChargeContext) -> Result<(), ChargeError> {
+    /// Actual selection-qualified support when this input came from a legal
+    /// history bridge. The original source's LegalTime is retained in `spec()`.
+    pub fn selected_support(&self) -> Option<&[TimeInterval]> { self.selected_support.as_deref() }
+
+    pub(crate) fn bind_selected_support(mut self, mut spans: Vec<TimeInterval>) -> Result<Self, ChargeError> {
+        if spans.is_empty() || spans.len() > MAX_RESERVATION_SEGMENTS {
+            return Err(ChargeError::Invalid("selected legal support count"));
+        }
+        spans.sort_by_key(|span| (span.start(), span.end()));
+        let mut normalized: Vec<TimeInterval> = Vec::with_capacity(spans.len());
+        for span in spans {
+            if !self.spec.time.effective().contains_interval(span)
+                || self.selected_support.as_ref().is_some_and(|existing|
+                    !existing.iter().any(|qualified| qualified.contains_interval(span))) {
+                return Err(ChargeError::LegalStatusInsufficient("selected legal support exceeds its admitted source"));
+            }
+            if let Some(previous) = normalized.last_mut()
+                && span.start() <= previous.end() {
+                *previous = TimeInterval::new(previous.start(), previous.end().max(span.end()))?;
+            } else {
+                normalized.push(span);
+            }
+        }
+        self.selected_support = Some(normalized.into());
+        Ok(self)
+    }
+
+    pub(crate) fn check(&self, context: &ChargeContext) -> Result<(), ChargeError> {
         let s = &self.spec;
         if s.witness.state == LegalWitnessState::Invalidated { return Err(ChargeError::InvalidatedWitness); }
         if &s.act.world != context.world() || &s.basis != context.basis() {
@@ -240,6 +273,10 @@ impl AdmittedLegalChargeInput {
         }
         if &s.witness.cut != context.known() {
             return Err(ChargeError::LegalStatusInsufficient("status lookup is bound to a different knowledge cut"));
+        }
+        if self.selected_support.as_ref().is_some_and(|spans|
+            !spans.iter().any(|span| span.contains_interval(context.effective()))) {
+            return Err(ChargeError::LegalStatusInsufficient("charge exceeds its selected legal support"));
         }
         if s.witness.state == LegalWitnessState::Conflicted || !s.witness.status.operative() {
             return Err(ChargeError::LegalStatusInsufficient("operative basis is absent, vacated or conflicted"));

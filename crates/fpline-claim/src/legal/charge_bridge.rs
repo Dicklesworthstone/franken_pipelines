@@ -10,7 +10,8 @@ use crate::{
     AdmittedLegalChargeInput, AdmittedReceipt, ChargeContext, ChargeError,
     ChargeRateKind, ComputedCharge, ComputedChargeKind, LegalChargeInputSpec,
     LegalChargeOperand, LegalStatusWitness, LegalWitnessState, PropositionBasis,
-    RefundCondition, reservation_charge, usage_charge,
+    RefundCondition, ReservationChargeSegment, MAX_RESERVATION_SEGMENTS,
+    reservation_charge, reservation_charge_schedule, usage_charge,
 };
 use fpline_time::{AccountingPeriod, TimeInterval};
 use fpline_units::{EnergyKind, Registry, RoundingMode, RuleId, UnitError};
@@ -82,6 +83,19 @@ pub struct UsageChargeRequest<'a> {
     pub rate_interpretation: &'a LegalChargeInterpretation,
     pub receipt: &'a LegalChargeReceipt,
     pub exposures: &'a BTreeMap<LegalFactId, LegalChargeExposure>,
+    pub rules: &'a LegalChargeRules<'a>,
+}
+
+/// A complete reservation period with independently changing rate and MDQ
+/// records. Each map must contain exactly the distinct selected facts of its
+/// own legal history. Interpretations qualify each fact's selected intervals;
+/// they do not have to claim applicability outside those intervals.
+pub struct ReservationScheduleRequest<'a> {
+    pub rate_interpretations: &'a BTreeMap<LegalFactId, LegalChargeInterpretation>,
+    pub mdq: &'a LegalIntervalSelection,
+    pub mdq_interpretations: &'a BTreeMap<LegalFactId, LegalChargeInterpretation>,
+    pub exposures: &'a BTreeMap<LegalFactId, LegalChargeExposure>,
+    pub period: &'a AccountingPeriod,
     pub rules: &'a LegalChargeRules<'a>,
 }
 
@@ -193,6 +207,55 @@ impl LegalIntervalSelection {
             receipt: Some(request.receipt), period: None, rules: request.rules,
         }.project(context)
     }
+
+    /// Merge complete rate and contractual-MDQ timelines at their exact civil
+    /// boundaries, then sum their exact products and round the complete charge
+    /// once. Every segment consumes the actual selected fact and its qualified
+    /// role. A partial timeline, missing interpretation, absent exposure or
+    /// non-civil change refuses the whole calculation.
+    pub fn project_reservation_schedule(
+        &self, request: &ReservationScheduleRequest<'_>, context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<LegalChargeCalculation, LegalChargeError>>, ClaimError> {
+        if request.mdq.world() != self.world()
+            || request.rate_interpretations.len() > MAX_LEGAL_VERSIONS
+            || request.mdq_interpretations.len() > MAX_LEGAL_VERSIONS
+            || request.exposures.len() > MAX_LEGAL_VERSIONS
+            || request.rules.source_restrictions.len() > crate::record::MAX_RECORD_ITEMS {
+            return Ok(Projected::NotFound);
+        }
+        let floors = [&self.restrictions, &request.mdq.restrictions].into_iter()
+            .chain(request.rate_interpretations.values().map(|i| &i.restrictions))
+            .chain(request.mdq_interpretations.values().map(|i| &i.restrictions))
+            .chain(request.exposures.values().map(|e| &e.restrictions))
+            .chain(request.rules.source_restrictions.values());
+        project_calculation(self.world(), self.fingerprint(), floors, context,
+            || execute_schedule(self, request))
+    }
+}
+
+fn project_calculation<'a>(
+    world: &WorldId, selection_digest: Digest,
+    floors: impl IntoIterator<Item = &'a SourceRestrictions>, context: &ViewContext<'_>,
+    execute: impl FnOnce() -> Result<LegalChargeCalculationView, LegalChargeError>,
+) -> Result<Projected<Result<LegalChargeCalculation, LegalChargeError>>, ClaimError> {
+    let mut label = Label::public();
+    let mut rights = RightsManifest::new([])?;
+    for floor in floors {
+        let (Ok(next_label), Ok(next_rights)) = (label.join(&floor.label), rights.join(&floor.rights))
+            else { return Ok(Projected::NotFound); };
+        label = next_label; rights = next_rights;
+    }
+    guard(Some(GuardedOutput {
+        world, label: &label, existence: &Existence::ContentOnly,
+        digest: selection_digest, rights: &rights,
+    }), context, || {
+        guard_named_record(context)?;
+        let mut view = execute()?;
+        view.fingerprint = fingerprint(&view)?;
+        Ok(LegalChargeCalculation { view, restrictions: SourceRestrictions {
+            label: label.clone(), rights: rights.clone(),
+        } })
+    })
 }
 
 struct ChargePlan<'a> {
@@ -222,24 +285,7 @@ impl ChargePlan<'_> {
             .chain(self.exposures.values().map(|e| &e.restrictions))
             .chain(self.receipt.iter().map(|r| &r.restrictions))
             .chain(self.rules.source_restrictions.values());
-        let mut label = Label::public();
-        let mut rights = RightsManifest::new([])?;
-        for floor in floors {
-            let (Ok(next_label), Ok(next_rights)) = (label.join(&floor.label), rights.join(&floor.rights))
-                else { return Ok(Projected::NotFound); };
-            label = next_label; rights = next_rights;
-        }
-        guard(Some(GuardedOutput {
-            world: primary.world(), label: &label, existence: &Existence::ContentOnly,
-            digest: primary.fingerprint(), rights: &rights,
-        }), context, || {
-            guard_named_record(context)?;
-            let mut view = self.execute()?;
-            view.fingerprint = fingerprint(&view)?;
-            Ok(LegalChargeCalculation { view, restrictions: SourceRestrictions {
-                label: label.clone(), rights: rights.clone(),
-            } })
-        })
+        project_calculation(primary.world(), primary.fingerprint(), floors, context, || self.execute())
     }
 
     fn execute(&self) -> Result<LegalChargeCalculationView, LegalChargeError> {
@@ -270,7 +316,7 @@ impl ChargePlan<'_> {
                 || !view.status().operative() || view.jurisdiction() == &Jurisdiction::Undetermined {
                 return Err(RecordError::LegalStatusInsufficient.into());
             }
-            interpretation.check(view, selection, *role)?;
+            interpretation.check(view, selection, segment.interval(), *role)?;
             if interpretation.basis != self.interpretations[0].basis {
                 return Err(ChargeError::InputMismatch("legal operands use different governing rule editions").into());
             }
@@ -281,13 +327,7 @@ impl ChargePlan<'_> {
         if self.exposures.keys().any(|fact| !facts.contains(fact)) {
             return Err(RecordError::LegalStatusInsufficient.into());
         }
-        let mut exposures_by_claim = BTreeMap::new();
-        for binding in self.exposures.values() {
-            if let Some(previous) = exposures_by_claim.insert(&binding.exposure.reference.claim, &binding.exposure)
-                && previous != &binding.exposure {
-                return Err(RecordError::LegalStatusInsufficient.into());
-            }
-        }
+        check_exposure_identities(self.exposures)?;
         let charge_context = ChargeContext::new(primary.world().clone(), primary.interval(),
             primary.cut().clone(), self.interpretations[0].basis.clone())?;
         let inputs: Vec<_> = selected.into_iter().map(|(selection, view, operand)|
@@ -296,7 +336,7 @@ impl ChargePlan<'_> {
         let charge = if let Some(period) = self.period {
             nonzero(period.source_digest())?;
             expected_sources.insert(period.source_digest());
-            self.check_sources(&expected_sources)?;
+            check_sources(self.rules, &expected_sources)?;
             reservation_charge(&charge_context, &inputs[0], &inputs[1], period, rounding)?
         } else {
             let receipt = self.receipt.ok_or(RecordError::Invalid("missing usage receipt"))?;
@@ -311,7 +351,7 @@ impl ChargePlan<'_> {
             }
             nonzero(registered.source().digest())?;
             expected_sources.insert(registered.source().digest());
-            self.check_sources(&expected_sources)?;
+            check_sources(self.rules, &expected_sources)?;
             usage_charge(&charge_context, &inputs[0], &receipt.receipt, rounding)?
         };
         Ok(LegalChargeCalculationView {
@@ -323,22 +363,145 @@ impl ChargePlan<'_> {
         })
     }
 
-    fn check_sources(&self, expected: &BTreeSet<Digest>) -> Result<(), LegalChargeError> {
-        if self.rules.source_restrictions.keys().copied().collect::<BTreeSet<_>>() != *expected {
-            return Err(RecordError::Invalid("calculation sources need their exact complete restriction handoff").into());
-        }
-        Ok(())
+}
+
+fn check_sources(rules: &LegalChargeRules<'_>, expected: &BTreeSet<Digest>) -> Result<(), LegalChargeError> {
+    if rules.source_restrictions.keys().copied().collect::<BTreeSet<_>>() != *expected {
+        return Err(RecordError::Invalid("calculation sources need their exact complete restriction handoff").into());
     }
+    Ok(())
+}
+
+fn check_exposure_identities(exposures: &BTreeMap<LegalFactId, LegalChargeExposure>) -> Result<(), LegalChargeError> {
+    let mut by_claim = BTreeMap::new();
+    for binding in exposures.values() {
+        if let Some(previous) = by_claim.insert(&binding.exposure.reference.claim, &binding.exposure)
+            && previous != &binding.exposure {
+            return Err(RecordError::LegalStatusInsufficient.into());
+        }
+    }
+    Ok(())
+}
+
+fn check_interpretation_keys(selection: &LegalIntervalSelection,
+    interpretations: &BTreeMap<LegalFactId, LegalChargeInterpretation>) -> Result<(), LegalChargeError> {
+    let selected: BTreeSet<_> = selection.segments().iter().map(|s| s.view().id()).collect();
+    if selected.is_empty() || interpretations.keys().copied().collect::<BTreeSet<_>>() != selected {
+        return Err(RecordError::LegalStatusInsufficient.into());
+    }
+    Ok(())
+}
+
+fn execute_schedule(rate: &LegalIntervalSelection, request: &ReservationScheduleRequest<'_>)
+    -> Result<LegalChargeCalculationView, LegalChargeError> {
+    check_interpretation_keys(rate, request.rate_interpretations)?;
+    check_interpretation_keys(request.mdq, request.mdq_interpretations)?;
+    let basis = &request.rate_interpretations.values().next()
+        .ok_or(RecordError::LegalStatusInsufficient)?.basis;
+    if !matches!(basis, PropositionBasis::Regulatory { .. }) {
+        return Err(RecordError::LegalStatusInsufficient.into());
+    }
+    let context = ChargeContext::new(rate.world().clone(), rate.interval(), rate.cut().clone(), basis.clone())?;
+    let facts: BTreeSet<_> = request.rate_interpretations.keys()
+        .chain(request.mdq_interpretations.keys()).copied().collect();
+    if request.exposures.keys().any(|fact| !facts.contains(fact)) {
+        return Err(RecordError::LegalStatusInsufficient.into());
+    }
+    check_exposure_identities(request.exposures)?;
+    let rounding = request.rules.registry.rounding(request.rules.rounding)?;
+    nonzero(rounding.source().digest())?; nonzero(request.period.source_digest())?;
+    let mut sources = BTreeSet::from([rounding.source().digest(), request.period.source_digest()]);
+    let rates = schedule_inputs(rate, request.rate_interpretations, LegalChargeRole::ReservationRatePerCivilDay,
+        &context, request.exposures, request.rules.registry, &mut sources)?;
+    let mdqs = schedule_inputs(request.mdq, request.mdq_interpretations, LegalChargeRole::MdqPerCivilDay,
+        &context, request.exposures, request.rules.registry, &mut sources)?;
+    check_sources(request.rules, &sources)?;
+    let mut merged = Vec::new();
+    let (mut rate_index, mut mdq_index) = (0, 0);
+    let mut cursor = context.effective().start();
+    while let (Some((rate_span, rate_input)), Some((mdq_span, mdq_input))) =
+        (rates.get(rate_index), mdqs.get(mdq_index)) {
+        let from = rate_span.start().max(mdq_span.start());
+        let to = rate_span.end().min(mdq_span.end());
+        if from != cursor || to <= from {
+            return Err(RecordError::LegalStatusInsufficient.into());
+        }
+        if merged.len() >= MAX_RESERVATION_SEGMENTS {
+            return Err(ChargeError::Invalid("reservation segment count").into());
+        }
+        let interval = TimeInterval::new(from, to).map_err(ChargeError::from)?;
+        // Reuse each original admitted input unchanged. A split is an arithmetic
+        // boundary, not a new LegalFact, witness or admission clock.
+        merged.push(ReservationChargeSegment::from_admitted(interval, rate_input.clone(), mdq_input.clone()));
+        cursor = to;
+        if to == rate_span.end() { rate_index += 1; }
+        if to == mdq_span.end() { mdq_index += 1; }
+    }
+    if cursor != context.effective().end() || rate_index != rates.len() || mdq_index != mdqs.len() {
+        return Err(RecordError::LegalStatusInsufficient.into());
+    }
+    let charge = reservation_charge_schedule(&context, &merged, request.period, rounding)?;
+    Ok(LegalChargeCalculationView {
+        charge, selections: vec![rate.clone(), request.mdq.clone()],
+        interpretations: request.rate_interpretations.values().chain(request.mdq_interpretations.values()).cloned().collect(),
+        exposures: request.exposures.clone(), receipt: None,
+        calculation_sources: request.rules.source_restrictions.clone(), fingerprint: rate.fingerprint(),
+    })
+}
+
+fn schedule_inputs(selection: &LegalIntervalSelection,
+    interpretations: &BTreeMap<LegalFactId, LegalChargeInterpretation>, role: LegalChargeRole,
+    context: &ChargeContext, exposures: &BTreeMap<LegalFactId, LegalChargeExposure>,
+    registry: &Registry, sources: &mut BTreeSet<Digest>)
+    -> Result<Vec<(TimeInterval, AdmittedLegalChargeInput)>, LegalChargeError> {
+    if selection.world() != context.world() || selection.cut() != context.known()
+        || selection.interval() != context.effective()
+        || selection.sources().iter().any(|source| source.admitted_sequence() > context.known().sequence()
+            || !source.available_to_decider().available_by(context.known().at())) {
+        return Err(RecordError::LegalStatusInsufficient.into());
+    }
+    let mut result = Vec::with_capacity(selection.segments().len());
+    let mut admitted: BTreeMap<LegalFactId, AdmittedLegalChargeInput> = BTreeMap::new();
+    for segment in selection.segments() {
+        let view = segment.view();
+        if !view.status().operative() || view.jurisdiction() == &Jurisdiction::Undetermined
+            || !view.time().effective().contains_interval(segment.interval()) {
+            return Err(RecordError::LegalStatusInsufficient.into());
+        }
+        let interpretation = interpretations.get(&view.id()).ok_or(RecordError::LegalStatusInsufficient)?;
+        interpretation.check(view, selection, segment.interval(), role)?;
+        if &interpretation.basis != context.basis() {
+            return Err(ChargeError::InputMismatch("legal operands use different governing rule editions").into());
+        }
+        // Admission and exposure must cover this whole original selected span,
+        // before a different operand's boundaries subdivide it for arithmetic.
+        let local = ChargeContext::new(context.world().clone(), segment.interval(), context.known().clone(),
+            context.basis().clone())?;
+        let input = if let Some(input) = admitted.get(&view.id()) {
+            input.clone()
+        } else {
+            let operand = operand(view, role, registry, sources)?;
+            let input = admitted_input(selection, view, operand, &local, exposures.get(&view.id()))?;
+            admitted.insert(view.id(), input.clone());
+            input
+        };
+        // Repeated appearances of one immutable fact share the complete support
+        // binding, but each original span still needs its own exposure/time
+        // check. Caching must not validate only the first appearance.
+        input.check(&local)?;
+        result.push((segment.interval(), input));
+    }
+    Ok(result)
 }
 
 impl LegalChargeInterpretation {
-    fn check(&self, view: &LegalView, selection: &LegalIntervalSelection, role: LegalChargeRole)
+    fn check(&self, view: &LegalView, selection: &LegalIntervalSelection, support: TimeInterval, role: LegalChargeRole)
         -> Result<(), LegalChargeError> {
         nonzero(self.source)?; nonzero(self.witness)?;
         if self.fact != view.id() || self.instrument != view.instrument().identity
             || self.instrument_version != view.instrument().version || self.role != role
             || self.world != *selection.world() || self.cut != *selection.cut()
-            || !self.support.contains_interval(selection.interval())
+            || !self.support.contains_interval(support)
             || self.admitted_sequence > selection.cut().sequence()
             || !self.available_to_decider.available_by(selection.cut().at())
             || !matches!(self.basis, PropositionBasis::Regulatory { .. }) {
@@ -402,19 +565,26 @@ fn admitted_input(selection: &LegalIntervalSelection, view: &LegalView, operand:
         exposure_witnesses.insert(reference.claim.clone(), reference.clone());
     }
     let fact = view.id().as_charge_reference()?;
-    // This witness is justified by the complete one-segment interval selection,
+    // This witness is justified by the actual selected spans for this fact,
     // not by widening LegalView::status_witness's point-only contract.
     let witness = LegalStatusWitness {
         fact: fact.clone(), source: view.id().digest(), status: view.status(),
         cut: selection.cut().clone(), receipt: source.status_witness(), state: LegalWitnessState::Admitted,
     };
-    Ok(AdmittedLegalChargeInput::from_admitted(LegalChargeInputSpec {
+    let input = AdmittedLegalChargeInput::from_admitted(LegalChargeInputSpec {
         fact, source: view.id().digest(), instrument: view.instrument().identity.clone(),
         act: view.act().admitted().clone(), time: view.time(),
         admitted_sequence: source.admitted_sequence(), basis: context.basis().clone(), witness,
         restrictions: view.conditions().clone(), refund_conditions, review_exposure,
         exposure_witnesses, operand,
-    })?)
+    })?;
+    // Source LegalTime can extend into a period masked by a successor. Retain
+    // the complete selected support, including disjoint spans, so a cloned
+    // emitted operand cannot later reapply that source across a masked gap.
+    let selected_support = selection.segments().iter()
+        .filter(|segment| segment.view().id() == view.id())
+        .map(|segment| segment.interval()).collect();
+    Ok(input.bind_selected_support(selected_support)?)
 }
 
 fn put_restrictions(out: &mut Canonical, restrictions: &SourceRestrictions) {
@@ -424,11 +594,22 @@ fn put_cut(out: &mut Canonical, cut: &QueryCut) {
     out.text(cut.anchor().as_str()); out.u64(cut.sequence()); out.i64(cut.at().unix_seconds());
 }
 fn fingerprint(view: &LegalChargeCalculationView) -> Result<Digest, RecordError> {
-    let mut out = Canonical::new(b"fpline.legal-charge-calculation/1\0");
+    let scheduled = !view.charge.reservation_segments().is_empty();
+    let domain: &[u8] = if scheduled { b"fpline.legal-charge-schedule/1\0" }
+        else { b"fpline.legal-charge-calculation/1\0" };
+    let mut out = Canonical::new(domain);
     out.tag(match view.charge.kind() {
         ComputedChargeKind::Reservation => 0, ComputedChargeKind::Usage => 1, ComputedChargeKind::FuelInKind => 2,
     });
     out.rational(view.charge.exact());
+    if scheduled {
+        out.count(view.charge.reservation_segments().len());
+        for segment in view.charge.reservation_segments() {
+            put_interval(&mut out, segment.interval());
+            out.text(segment.rate().spec().fact.id().as_str());
+            out.text(segment.mdq().spec().fact.id().as_str());
+        }
+    }
     out.count(view.selections.len());
     for selection in &view.selections { out.digest(selection.fingerprint()); }
     out.count(view.interpretations.len());

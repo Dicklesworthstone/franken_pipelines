@@ -129,6 +129,17 @@ impl Rules {
             rate_interpretation, receipt, exposures, rules: &rules,
         }, &reader.context())
     }
+    fn schedule(&self, rate: &LegalIntervalSelection,
+        rate_interpretations: &BTreeMap<LegalFactId,LegalChargeInterpretation>,
+        mdq: &LegalIntervalSelection, mdq_interpretations: &BTreeMap<LegalFactId,LegalChargeInterpretation>,
+        exposures: &BTreeMap<LegalFactId,LegalChargeExposure>, reader: &Disclosure)
+        -> Result<Projected<Result<LegalChargeCalculation,LegalChargeError>>,ClaimError> {
+        let rules = LegalChargeRules { registry: &self.registry, rounding: &self.rounding,
+            source_restrictions: &self.reservation_sources };
+        rate.project_reservation_schedule(&ReservationScheduleRequest {
+            rate_interpretations,mdq,mdq_interpretations,exposures,period:&self.period,rules:&rules,
+        },&reader.context())
+    }
 }
 
 #[test]
@@ -462,4 +473,322 @@ fn consumed_ancestor_admissions_survive_and_later_invalidation_cannot_reprice_an
         other => panic!("invalidated consumed ancestor should refuse: {other:?}"),
     }
     assert_eq!(show(&calculation,&reader).charge().context().known(),&known(50,1000));
+}
+
+fn in_span(mut spec: LegalFactSpec, span: TimeInterval) -> LegalFactSpec {
+    spec.time = fpline_time::LegalTime::new(spec.time.act_time(),span,
+        spec.time.publication_time(),spec.time.record_time());
+    spec
+}
+fn rate_part(from: i64, to: i64, amount: i128, scale: u8, status: LegalStatus) -> LegalFactSpec {
+    in_span(rate_spec(status,amount,scale),interval(from,to))
+}
+fn mdq_part(from: i64, to: i64, amount: i128) -> LegalFactSpec {
+    let mut spec = legal_spec(&world(),-1000,final_status());
+    spec.instrument.identity = scope("contract-mdq");
+    spec.payload = LegalPayload::quantity(&energy(amount)).unwrap();
+    spec.refund_conditions.clear();
+    in_span(spec,interval(from,to))
+}
+fn timeline(specs: Vec<LegalFactSpec>, requested: TimeInterval, cut: QueryCut, reader: &Disclosure) -> LegalIntervalSelection {
+    let versions = specs.into_iter().enumerate().map(|(i,spec)| {
+        let fact = LegalFact::from_admitted_act(spec,&Label::public()).unwrap();
+        version(fact,3+i as u64,-900+i as i64)
+    }).collect();
+    let history = LegalHistory::from_admitted(versions).unwrap();
+    match history.project_interval(&world(),requested,&cut,&reader.context()).unwrap() {
+        Projected::Visible(Ok(selection)) => selection, other => panic!("expected timeline: {other:?}"),
+    }
+}
+fn interpretations(selection: &LegalIntervalSelection, role: LegalChargeRole) -> BTreeMap<LegalFactId,LegalChargeInterpretation> {
+    selection.segments().iter().map(|segment| {
+        let view = segment.view();
+        let mut admission = interpretation(selection,role);
+        admission.fact = view.id(); admission.instrument = view.instrument().identity.clone();
+        admission.instrument_version = view.instrument().version.clone(); admission.support = segment.interval();
+        (view.id(),admission)
+    }).collect()
+}
+
+#[test]
+fn schedule_merges_independently_changing_rates_and_contractual_mdq() {
+    let reader = disclosure(&world(),false);
+    let day = 86_400;
+    let rate = timeline(vec![rate_part(0,10*day,40,2,final_status()),rate_part(10*day,31*day,50,2,final_status())],
+        span(),known(50,1000),&reader);
+    let mdq = timeline(vec![mdq_part(0,20*day,500_000),mdq_part(20*day,31*day,600_000)],
+        span(),known(50,1000),&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let calculation = visible(Rules::new().schedule(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap();
+    let view = show(&calculation,&reader);
+    assert_eq!(minor(&view),780_000_000);
+    assert_eq!(view.charge().exact(),Rational::from_integer(7_800_000));
+    let segments = view.charge().reservation_segments();
+    assert_eq!(segments.iter().map(|segment| segment.interval()).collect::<Vec<_>>(),
+        vec![interval(0,10*day),interval(10*day,20*day),interval(20*day,31*day)]);
+    assert_eq!(segments[0].mdq().spec(),segments[1].mdq().spec());
+    assert_eq!(segments[1].rate().spec(),segments[2].rate().spec());
+    assert_eq!(segments[1].rate().spec().time.effective(),interval(10*day,31*day));
+    assert_eq!(segments[1].rate().spec().admitted_sequence,4);
+    assert_eq!(view.selections()[1].sources()[0].available_to_decider(),AvailabilityTime::at(time(-900)));
+    assert_eq!(view.interpretations().len(),4);
+    assert!(view.charge().measurement().is_none());
+}
+
+#[test]
+fn schedule_rounds_the_entire_exact_total_instead_of_each_legal_segment() {
+    let reader = disclosure(&world(),false);
+    let day = 86_400;
+    let rate = timeline(vec![rate_part(0,day,5,3,final_status()),rate_part(day,31*day,5,3,final_status())],
+        span(),known(50,1000),&reader);
+    let mdq = select(mdq(1,Label::public()),4,&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let view = show(&visible(Rules::new().schedule(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap(),&reader);
+    assert_eq!(view.charge().exact(),Rational::new(31,200).unwrap());
+    assert_eq!(minor(&view),16);
+    // Rounding each legal segment would yield 0 + 15 cents instead.
+    assert_ne!(minor(&view),15);
+}
+
+#[test]
+fn schedule_requires_the_exact_per_fact_interpretation_maps() {
+    let reader = disclosure(&world(),false);
+    let rate = timeline(vec![rate_part(0,86_400,40,2,final_status()),rate_part(86_400,31*86_400,50,2,final_status())],
+        span(),known(50,1000),&reader);
+    let mdq = select(mdq(500_000,Label::public()),4,&reader);
+    let good = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let rules = Rules::new();
+    let mut missing = good.clone(); missing.pop_first();
+    for bad in [BTreeMap::new(),missing] {
+        assert_eq!(visible(rules.schedule(&rate,&bad,&mdq,&mi,&BTreeMap::new(),&reader).unwrap())
+            .unwrap_err().refusal_code(),Some(222));
+    }
+    let mut substituted = good.clone();
+    substituted.values_mut().next().unwrap().fact = mdq.segments()[0].view().id();
+    assert_eq!(visible(rules.schedule(&rate,&substituted,&mdq,&mi,&BTreeMap::new(),&reader).unwrap())
+        .unwrap_err().refusal_code(),Some(222));
+    let mut extra = good.clone();
+    let mut hidden = good.values().next().unwrap().clone(); hidden.restrictions = internal();
+    extra.insert(mdq.segments()[0].view().id(),hidden);
+    assert!(matches!(rules.schedule(&rate,&extra,&mdq,&mi,&BTreeMap::new(),&reader).unwrap(),Projected::NotFound));
+    let authorized = disclosure(&world(),true);
+    assert_eq!(visible(rules.schedule(&rate,&extra,&mdq,&mi,&BTreeMap::new(),&authorized).unwrap())
+        .unwrap_err().refusal_code(),Some(222));
+}
+
+#[test]
+fn schedule_checks_original_selected_support_before_intersecting_other_determinants() {
+    let reader = disclosure(&world(),false);
+    let rate = select(rate(LegalStatus::EffectiveSubjectToRefund,40,2),3,&reader);
+    let mdq = timeline(vec![mdq_part(0,10*86_400,500_000),mdq_part(10*86_400,31*86_400,600_000)],
+        span(),known(50,1000),&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let fact = rate.segments()[0].view().id();
+    let short = BTreeMap::from([(fact,exposure(&rate,interval(0,10*86_400)))]);
+    let full = BTreeMap::from([(fact,exposure(&rate,span()))]);
+    let rules = Rules::new();
+    assert_eq!(visible(rules.schedule(&rate,&ri,&mdq,&mi,&short,&reader).unwrap())
+        .unwrap_err().refusal_code(),Some(222));
+    let mut short_interpretation = ri.clone();
+    short_interpretation.values_mut().next().unwrap().support = interval(0,10*86_400);
+    assert_eq!(visible(rules.schedule(&rate,&short_interpretation,&mdq,&mi,&full,&reader).unwrap())
+        .unwrap_err().refusal_code(),Some(222));
+    let view = show(&visible(rules.schedule(&rate,&ri,&mdq,&mi,&full,&reader).unwrap()).unwrap(),&reader);
+    assert_eq!(view.charge().reservation_segments()[0].rate().spec(),view.charge().reservation_segments()[1].rate().spec());
+    assert_eq!(view.charge().refund_conditions().len(),1);
+}
+
+#[test]
+fn schedule_accepts_segment_scoped_exposure_and_retains_it_for_the_total() {
+    let reader = disclosure(&world(),false);
+    let day = 86_400;
+    let rate = timeline(vec![rate_part(0,10*day,40,2,LegalStatus::EffectiveSubjectToRefund),
+        rate_part(10*day,31*day,50,2,final_status())],span(),known(50,1000),&reader);
+    let mdq = select(mdq(500_000,Label::public()),4,&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let exposures = BTreeMap::from([(rate.segments()[0].view().id(),exposure(&rate,interval(0,10*day)))]);
+    let view = show(&visible(Rules::new().schedule(&rate,&ri,&mdq,&mi,&exposures,&reader).unwrap()).unwrap(),&reader);
+    assert_eq!(minor(&view),725_000_000);
+    assert_eq!(view.charge().refund_conditions().len(),1);
+    assert_eq!(view.charge().check_earned_revenue(),Ok(()));
+    assert_eq!(view.charge().reservation_segments()[0].rate().spec().witness.status,LegalStatus::EffectiveSubjectToRefund);
+    assert_eq!(view.charge().reservation_segments()[1].rate().spec().witness.status,final_status());
+}
+
+#[test]
+fn schedule_cannot_mix_original_cuts_effective_periods_or_intraday_rate_changes() {
+    let reader = disclosure(&world(),false);
+    let rate = select(rate(final_status(),40,2),3,&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let rules = Rules::new();
+    for (period,cut) in [(span(),known(49,1000)),(interval(0,30*86_400),known(50,1000))] {
+        let mdq = timeline(vec![mdq_part(0,31*86_400,500_000)],period,cut,&reader);
+        let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+        assert_eq!(visible(rules.schedule(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap())
+            .unwrap_err().refusal_code(),Some(222));
+    }
+    let at = 10*86_400+3600;
+    let rate = timeline(vec![rate_part(0,at,40,2,final_status()),rate_part(at,31*86_400,50,2,final_status())],
+        span(),known(50,1000),&reader);
+    let mdq = select(mdq(500_000,Label::public()),4,&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let error = visible(rules.schedule(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap_err();
+    assert!(matches!(error,LegalChargeError::Charge(ChargeError::InputMismatch(_))));
+}
+
+#[test]
+fn schedule_preserves_noninitial_source_rights_through_cached_projection() {
+    let source = licensed("second-period rate source");
+    let mut reader = disclosure(&world(),false); grant(&mut reader,&[source]);
+    let first = rate_part(0,10*86_400,40,2,final_status());
+    let mut second = rate_part(10*86_400,31*86_400,50,2,final_status());
+    second.rights = RightsManifest::new([source]).unwrap();
+    let rate = timeline(vec![first,second],span(),known(50,1000),&reader);
+    let mdq = select(mdq(500_000,Label::public()),4,&reader);
+    let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let rules = Rules::new();
+    let calculation = visible(rules.schedule(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap();
+    assert_eq!(minor(&show(&calculation,&reader)),725_000_000);
+    let revoked = disclosure(&world(),false);
+    assert!(matches!(calculation.project(&revoked.context()),
+        Err(ClaimError::Refused(Refusal { code:RefusalCode::GrantConditionsExceeded,.. }))));
+    assert!(matches!(rules.schedule(&rate,&BTreeMap::new(),&mdq,&mi,&BTreeMap::new(),&revoked),
+        Err(ClaimError::Refused(Refusal { code:RefusalCode::GrantConditionsExceeded,.. }))));
+}
+
+#[test]
+fn schedule_fingerprint_binds_partitions_even_when_total_is_equal_and_map_insertion_order_is_irrelevant() {
+    let reader = disclosure(&world(),false);
+    let mdq = select(mdq(500_000,Label::public()),4,&reader);
+    let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let rules = Rules::new();
+    let mut results = Vec::new();
+    for boundary in [10*86_400,20*86_400] {
+        let rate = timeline(vec![rate_part(0,boundary,40,2,final_status()),
+            rate_part(boundary,31*86_400,40,2,final_status())],span(),known(50,1000),&reader);
+        let ri = interpretations(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+        let reversed: BTreeMap<_,_> = ri.iter().rev().map(|(key,value)| (*key,value.clone())).collect();
+        let view = show(&visible(rules.schedule(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap(),&reader);
+        let again = show(&visible(rules.schedule(&rate,&reversed,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap(),&reader);
+        assert_eq!(view.fingerprint(),again.fingerprint());
+        results.push(view);
+    }
+    assert_eq!(minor(&results[0]),620_000_000); assert_eq!(minor(&results[0]),minor(&results[1]));
+    assert_ne!(results[0].fingerprint(),results[1].fingerprint());
+}
+
+fn charge_context(interval: TimeInterval) -> ChargeContext {
+    ChargeContext::new(world(),interval,known(50,1000),basis()).unwrap()
+}
+fn accounting_period(interval: TimeInterval, rules: &Rules) -> AccountingPeriod {
+    AccountingPeriod::new(interval.start().to_utc().unwrap().date(),interval.end().to_utc().unwrap().date(),
+        rules.period.rule().clone(),rules.period.source_digest()).unwrap()
+}
+fn charged_minor(charge: &ComputedCharge) -> i128 {
+    match charge.amount() { ChargeAmount::Money(money) => money.minor(), _ => panic!("expected money") }
+}
+
+#[test]
+fn emitted_single_span_operands_keep_their_query_support_when_reused() {
+    let reader = disclosure(&world(),false);
+    let narrow = interval(0,10*86_400);
+    let rate = timeline(vec![rate_spec(final_status(),40,2)],narrow,known(50,1000),&reader);
+    let mdq = timeline(vec![mdq_part(0,31*86_400,500_000)],narrow,known(50,1000),&reader);
+    let ri = interpretation(&rate,LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretation(&mdq,LegalChargeRole::MdqPerCivilDay);
+    let mut rules = Rules::new(); rules.period = accounting_period(narrow,&rules);
+    let view = show(&visible(rules.reservation(&rate,&ri,&mdq,&mi,&BTreeMap::new(),&reader).unwrap()).unwrap(),&reader);
+    let rate_input = &view.charge().inputs()[0];
+    let mdq_input = &view.charge().inputs()[1];
+    assert_eq!(rate_input.spec().time.effective(),span());
+    assert_eq!(rate_input.selected_support(),Some(&[narrow][..]));
+    let rounding = rules.registry.rounding(&rules.rounding).unwrap();
+    let valid = reservation_charge(&charge_context(narrow),rate_input,mdq_input,&rules.period,rounding).unwrap();
+    assert_eq!(charged_minor(&valid),200_000_000);
+    let whole_period = accounting_period(span(),&rules);
+    assert_eq!(reservation_charge(&charge_context(span()),rate_input,mdq_input,&whole_period,rounding)
+        .unwrap_err().code(),Some("FPLINE-REF-222"));
+    let widened = ReservationChargeSegment::from_admitted(span(),rate_input.clone(),mdq_input.clone());
+    assert_eq!(reservation_charge_schedule(&charge_context(span()),&[widened],&whole_period,rounding)
+        .unwrap_err().code(),Some("FPLINE-REF-222"));
+
+    let usage = interpretation(&rate,LegalChargeRole::UsageRate);
+    let mut measured = receipt(100);
+    measured.receipt = AdmittedReceipt::from_admitted(ClaimId::parse("clm_ten_day_receipt").unwrap(),
+        digest("ten day receipt"),world(),known(50,1000),narrow,energy(100)).unwrap();
+    let usage_view = show(&visible(rules.usage(&rate,&usage,&measured,&BTreeMap::new(),&reader).unwrap()).unwrap(),&reader);
+    let usage_input = &usage_view.charge().inputs()[0];
+    assert_eq!(charged_minor(&usage_charge(&charge_context(narrow),usage_input,&measured.receipt,rounding).unwrap()),4_000);
+    assert_eq!(usage_charge(&charge_context(span()),usage_input,&receipt(100).receipt,rounding)
+        .unwrap_err().code(),Some("FPLINE-REF-222"));
+}
+
+#[test]
+fn true_supersession_prevents_wider_reuse_even_with_a_whole_period_refund_exposure() {
+    let reader = disclosure(&world(),false);
+    for successor_end in [31,20] {
+        let original = rate(LegalStatus::EffectiveSubjectToRefund,40,2);
+        let mut next = rate_part(10*86_400,successor_end*86_400,50,2,final_status());
+        next.instrument.version = scope("final-rate-v2");
+        // Keep the condition; this fixture does not invent a resolving order.
+        next.refund_conditions = BTreeSet::from([scope("refund-condition")]);
+        next.act = RecordedIssuerAct::from_admitted(IssuerAct {
+            actor:scope("synthetic-regulator"),role:scope("tariff-officer"),world:world(),at:time(-500),
+            receipt:digest("temporary final rate act"),origin:IssuerActOrigin::Simulated,
+        },SupportedTime::at(time(-500))).unwrap();
+        next.time = fpline_time::LegalTime::new(next.act.time(),next.time.effective(),AvailabilityTime::at(time(-499)),
+            fpline_time::TimeEvidence::new(fpline_time::TimeSource::Filing,time(-499),Some(0)).unwrap());
+        let successor = LegalFact::supersede(&original,next,LegalChange::StatusTransition,
+            BTreeSet::new(),&Label::public()).unwrap();
+        let history = LegalHistory::from_admitted(vec![version(original.clone(),3,-900),version(successor.clone(),4,-400)]).unwrap();
+        let selected = match history.project_interval(&world(),span(),&known(50,1000),&reader.context()).unwrap() {
+            Projected::Visible(Ok(selection)) => selection, other => panic!("expected supersession timeline: {other:?}"),
+        };
+        let mdq = select(mdq(500_000,Label::public()),4,&reader);
+        let mut ri = interpretations(&selected,LegalChargeRole::ReservationRatePerCivilDay);
+        // The same admitted interpretation covers both old-rate spans in the
+        // bounded-transition case. Legal applicability still retains the gap.
+        ri.get_mut(&original.id()).unwrap().support = span();
+        let mi = interpretations(&mdq,LegalChargeRole::MdqPerCivilDay);
+        let broad = LegalChargeExposure {
+            exposure: AdmittedLegalExposure::from_admitted(AdmittedExposureRef {
+                claim:ClaimId::parse("clm_full_period_refund").unwrap(),source:digest("full period refund scenario"),
+                world:world(),cut:known(50,1000),support:span(),
+                available:AvailabilityTime::at(time(-300)),admitted_sequence:10,
+            },BTreeSet::from([original.id(),successor.id()]),BTreeSet::from([scope("refund-condition")])).unwrap(),
+            restrictions:floor(),
+        };
+        let exposures = BTreeMap::from([(original.id(),broad.clone()),(successor.id(),broad)]);
+        let rules = Rules::new();
+        let view = show(&visible(rules.schedule(&selected,&ri,&mdq,&mi,&exposures,&reader).unwrap()).unwrap(),&reader);
+        assert_eq!(minor(&view),if successor_end == 31 {725_000_000} else {670_000_000});
+        let old_rate = view.charge().reservation_segments()[0].rate();
+        let old_mdq = view.charge().reservation_segments()[0].mdq();
+        let mut expected = vec![interval(0,10*86_400)];
+        if successor_end == 20 { expected.push(interval(20*86_400,31*86_400)); }
+        assert_eq!(old_rate.spec().time.effective(),span());
+        assert_eq!(old_rate.selected_support(),Some(expected.as_slice()));
+        assert_eq!(old_rate.spec().exposure_witnesses.values().next().unwrap().support,span());
+        let rounding = rules.registry.rounding(&rules.rounding).unwrap();
+        assert_eq!(reservation_charge(&charge_context(span()),old_rate,old_mdq,&rules.period,rounding)
+            .unwrap_err().code(),Some("FPLINE-REF-222"));
+        for allowed in expected {
+            let period = accounting_period(allowed,&rules);
+            let reused = reservation_charge(&charge_context(allowed),old_rate,old_mdq,&period,rounding).unwrap();
+            assert_eq!(charged_minor(&reused),20_000_000*i128::from(period.civil_days()));
+        }
+        if successor_end == 20 {
+            assert_eq!(old_rate,view.charge().reservation_segments()[2].rate());
+            let masked = interval(10*86_400,20*86_400);
+            assert_eq!(reservation_charge(&charge_context(masked),old_rate,old_mdq,&accounting_period(masked,&rules),rounding)
+                .unwrap_err().code(),Some("FPLINE-REF-222"));
+        }
+    }
 }

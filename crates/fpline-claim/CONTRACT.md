@@ -342,6 +342,28 @@ source restrictions, actual amount, rounding and source identities into a
 deterministic fingerprint. It remains a calculation, not an issuer act, Claim
 record, billing authorization or authority-store admission.
 
+A separate guarded reservation-schedule projection accepts independent complete
+rate and MDQ histories. It requires exactly one admitted role interpretation for
+each selected fact, qualifies every original selected span, and merges the two
+timelines at all their boundaries. The resulting chronological intersections
+carry unchanged source operands into the exact reservation schedule kernel.
+It cannot use the first rate for later days, clip an exposure to hide missing
+coverage, fill a legal gap, or borrow a mapping from another fact or cut. All
+original selections and restriction floors remain material, including an input
+that applies to only part of the period. The final amount rounds once after
+the full exact sum. Usage totals remain indivisible and refuse changing rates.
+Schedule fingerprints use fpline.legal-charge-schedule/1 and explicitly bind
+each chronological interval to its selected rate and MDQ identities. Existing
+single-span calculation fingerprint bytes retain their original domain.
+
+Bridge-derived legal inputs also retain a private selection-support bound. Their
+original LegalTime remains unchanged, but cloning an input from a calculation
+and passing it to any bare charge kernel cannot extend the selected status over
+a superseded interval or a gap between selected spans. Narrower requests within
+a selected span remain valid. The legacy from_admitted constructor is still an
+explicit trusted-owner admission boundary; this support bound does not claim to
+authenticate a newly supplied handoff.
+
 The local transition-shape check enforces the explicit section 8.4 edges only.
 It does not replace fpline-automata's registered per-kind automaton, statutory
 clock proof, issuer authentication or authority admission.
@@ -625,6 +647,13 @@ binding, indivisible receipt support, changing-rate refusal, complete basis rows
 one final rounding, source-right revocation, hidden operands and diagnostics,
 complete source manifests, review/remand/vacatur, public naming, fingerprint
 binding and consumed-ancestor invalidation. Native execution remains pending.
+
+Additional reservation bridge tests cover independently changing rate/MDQ
+timelines, complete-total rounding, exact per-fact interpretation maps, original
+selected-span qualification, period-scoped refund exposure, cut/period/intraday
+refusals, noninitial source-right revocation and deterministic partition-bound
+fingerprints. Reuse regressions keep a superseded source's original dates while
+refusing to widen its selected legal status through the bare charge kernels.
 
 Fifteen FilingFact record tests cover generated identity stability, exact printed
 scales, every material field, XBRL dimension ordering, source/issuer/world binding,
