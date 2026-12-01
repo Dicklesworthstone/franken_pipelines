@@ -17,11 +17,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
-use std::thread;
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::capture::parse_rfc3339_utc_secs;
@@ -565,7 +565,7 @@ pub fn build_live_workspace_sbom(
     for k in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
         cmd.env_remove(k);
     }
-    let out = cmd.output().map_err(|e| {
+    let out = timed_output(&mut cmd, CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo::Capture).map_err(|e| {
         vec![SecurityDiag::ci(
             "live_sbom_cargo_metadata",
             root.display().to_string(),
@@ -2390,8 +2390,111 @@ pub enum HarnessOutcome {
     Timeout,
 }
 
+pub(crate) const CARGO_METADATA_ONLINE_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const CARGO_METADATA_OFFLINE_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub(crate) enum ProcessIo<'a> {
+    Capture,
+    Stdin(&'a [u8]),
+}
+
+#[derive(Debug)]
+pub(crate) enum TimedProcessError {
+    Spawn(io::Error),
+    Io(io::Error),
+    Timeout(Duration),
+}
+
+impl fmt::Display for TimedProcessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Spawn(error) | Self::Io(error) => fmt::Display::fmt(error, f),
+            Self::Timeout(timeout) => write!(f, "subprocess timed out after {timeout:?}"),
+        }
+    }
+}
+
+/// Wait for the child and its I/O under a single deadline. A descendant may hold a pipe open
+/// after the child exits, so only join I/O threads that have already finished.
+pub(crate) fn timed_output(
+    command: &mut Command,
+    timeout: Duration,
+    streams: ProcessIo<'_>,
+) -> Result<Output, TimedProcessError> {
+    fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<io::Result<Vec<u8>>> {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    }
+
+    fn collected(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8>> {
+        let Some(reader) = reader else { return Ok(Vec::new()); };
+        reader.join().map_err(|_| io::Error::other("subprocess pipe reader panicked"))?
+    }
+
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        TimedProcessError::Io(io::Error::new(io::ErrorKind::InvalidInput, "subprocess timeout is too large"))
+    })?;
+    match streams {
+        ProcessIo::Capture => command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()),
+        ProcessIo::Stdin(_) => command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()),
+    };
+    let mut child = command.spawn().map_err(TimedProcessError::Spawn)?;
+    let stdout = child.stdout.take().map(drain);
+    let stderr = child.stderr.take().map(drain);
+    let writer = if let ProcessIo::Stdin(input) = streams {
+        child.stdin.take().map(|mut pipe| {
+            let input = input.to_vec();
+            thread::spawn(move || {
+                // A harness can legitimately exit after consuming only a prefix.
+                let _ = pipe.write_all(&input);
+            })
+        })
+    } else {
+        None
+    };
+
+    let mut status = None;
+    let status = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(TimedProcessError::Timeout(timeout));
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(next_status) => status = next_status,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(TimedProcessError::Io(error));
+                }
+            }
+        }
+        if let Some(status) = status
+            && stdout.as_ref().is_none_or(JoinHandle::is_finished)
+            && stderr.as_ref().is_none_or(JoinHandle::is_finished)
+            && writer.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            break status;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(5)));
+    };
+
+    Ok(Output {
+        status,
+        stdout: collected(stdout).map_err(TimedProcessError::Io)?,
+        stderr: collected(stderr).map_err(TimedProcessError::Io)?,
+    })
+}
+
 /// Spawns an external harness executable, passes raw input bytes on stdin, and enforces a real
-/// wall-clock timeout via `try_wait()`. Non-zero exit or signal -> `Crash`; timeout -> kill + `Timeout`.
+/// wall-clock timeout covering both the input write and the child exit.
 pub fn run_subprocess_harness(exe: &Path, input: &[u8], timeout_ms: u64) -> HarnessOutcome {
     let Ok(harness_bin) = fs::canonicalize(exe) else {
         return HarnessOutcome::Crash;
@@ -2399,41 +2502,14 @@ pub fn run_subprocess_harness(exe: &Path, input: &[u8], timeout_ms: u64) -> Harn
     if !harness_bin.is_file() {
         return HarnessOutcome::Crash;
     }
-    let Ok(mut child) = Command::new(&harness_bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return HarnessOutcome::Crash;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input);
-    }
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() {
-                    HarnessOutcome::Ok
-                } else {
-                    HarnessOutcome::Crash
-                };
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return HarnessOutcome::Timeout;
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return HarnessOutcome::Crash;
-            }
-        }
+    match timed_output(
+        &mut Command::new(harness_bin),
+        Duration::from_millis(timeout_ms.max(1)),
+        ProcessIo::Stdin(input),
+    ) {
+        Ok(out) if out.status.success() => HarnessOutcome::Ok,
+        Err(TimedProcessError::Timeout(_)) => HarnessOutcome::Timeout,
+        _ => HarnessOutcome::Crash,
     }
 }
 
@@ -2446,57 +2522,22 @@ pub fn run_bd013_probe_harness(
     timeout_ms: u64,
 ) -> (u64, u64, u64, u64, &'static str, Option<String>) {
     let t0 = Instant::now();
-    let Ok(mut child) = Command::new(probe_bin)
-        .args(["--exact", "bd013_probe_fuzz_smoke", "--ignored", "--nocapture"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    else {
-        return (0, 1, 0, t0.elapsed().as_millis() as u64, "FAIL", Some("failed_to_spawn_probe".to_owned()));
-    };
-    let stdout_reader = child.stdout.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let stderr_reader = child.stderr.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return (0, 0, 1, t0.elapsed().as_millis() as u64, "FAIL", Some("probe_timeout".to_owned()));
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (0, 1, 0, t0.elapsed().as_millis() as u64, "FAIL", Some("probe_wait_error".to_owned()));
-            }
-        }
-    };
+    let output = timed_output(
+        Command::new(probe_bin).args(["--exact", "bd013_probe_fuzz_smoke", "--ignored", "--nocapture"]),
+        Duration::from_millis(timeout_ms.max(1)),
+        ProcessIo::Capture,
+    );
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let stdout_bytes = stdout_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let _stderr_bytes = stderr_reader
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let output = match output {
+        Ok(output) => output,
+        Err(TimedProcessError::Timeout(_)) => return (0, 0, 1, elapsed_ms, "FAIL", Some("probe_timeout".to_owned())),
+        Err(TimedProcessError::Spawn(_)) => return (0, 1, 0, elapsed_ms, "FAIL", Some("failed_to_spawn_probe".to_owned())),
+        Err(TimedProcessError::Io(_)) => return (0, 1, 0, elapsed_ms, "FAIL", Some("probe_wait_error".to_owned())),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let json_line = stdout.lines().rev().find_map(|l| l.split_once("BD013_JSON:").map(|(_, r)| r));
-    if !status.success() {
+    if !output.status.success() {
+        let status = output.status;
         return (0, 1, 0, elapsed_ms, "FAIL", Some(format!("probe_exit_{status}")));
     }
     let Some(jl) = json_line else {
@@ -3737,6 +3778,19 @@ mod tests {
         assert!(clean.is_empty(), "allowlisted public URLs must pass: {clean:?}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn timed_output_stops_a_sleeping_child() {
+        let started = Instant::now();
+        let result = timed_output(
+            Command::new("sh").args(["-c", "exec sleep 3"]),
+            Duration::from_millis(150),
+            ProcessIo::Capture,
+        );
+        assert!(started.elapsed() < Duration::from_secs(2), "{result:?}");
+        assert!(matches!(result, Err(TimedProcessError::Timeout(_))), "{result:?}");
+    }
+
     #[test]
     fn fuzz_smoke_honest_not_run_and_measured_crash_timeout() {
         let root = repo_root();
@@ -3826,6 +3880,13 @@ mod tests {
             assert_eq!(run_subprocess_harness(&ok_sh, b"seed", 500), HarnessOutcome::Ok);
             assert_eq!(run_subprocess_harness(&crash_sh, b"seed", 500), HarnessOutcome::Crash);
             assert_eq!(run_subprocess_harness(&hang_sh, b"seed", 40), HarnessOutcome::Timeout);
+
+            let unread_stdin = mk_sh("unread_stdin.sh", "exec sleep 3");
+            let input = vec![0; 2 * 1024 * 1024];
+            let started = Instant::now();
+            let outcome = run_subprocess_harness(&unread_stdin, &input, 150);
+            assert!(started.elapsed() < Duration::from_secs(2), "{outcome:?}");
+            assert_eq!(outcome, HarnessOutcome::Timeout);
             let _ = fs::remove_dir_all(&sdir);
         }
     }
@@ -3906,6 +3967,18 @@ mod tests {
         let (c4, cr4, to4, _, st4, r4) = run_bd013_probe_harness(&hang, 60);
         assert_eq!((c4, cr4, to4, st4), (0, 0, 1, "FAIL"));
         assert_eq!(r4.as_deref(), Some("probe_timeout"));
+
+        // The direct child reports success and exits. Its descendant still owns stdout.
+        let retained_stdout = mk_probe(
+            "probe_retained_stdout.sh",
+            "sleep 3 </dev/null 2>/dev/null &\nprintf 'BD013_JSON:{\"cases\":1,\"crashes\":0,\"verdict\":\"PASS\"}\\n'\nexit 0",
+        );
+        let started = Instant::now();
+        let (cases, crashes, timeouts, _, status, reason) =
+            run_bd013_probe_harness(&retained_stdout, 150);
+        assert!(started.elapsed() < Duration::from_secs(2), "{reason:?}");
+        assert_eq!((cases, crashes, timeouts, status), (0, 0, 1, "FAIL"));
+        assert_eq!(reason.as_deref(), Some("probe_timeout"));
 
         let _ = fs::remove_dir_all(&pdir);
     }

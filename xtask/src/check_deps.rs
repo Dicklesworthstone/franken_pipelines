@@ -16,6 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use crate::check_security::{CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo, timed_output};
+
 // ============================================================================
 // Constants: Canonical policies, digests, layer map, and refusal metadata
 // ============================================================================
@@ -4852,10 +4854,12 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn invoke_live_cargo_metadata() -> Result<CargoMetadata, String> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--offline"])
-        .output()
-        .map_err(|e| format!("failed to spawn `cargo metadata`: {e}"))?;
+    let output = timed_output(
+        Command::new("cargo").args(["metadata", "--format-version", "1", "--offline"]),
+        CARGO_METADATA_OFFLINE_TIMEOUT,
+        ProcessIo::Capture,
+    )
+    .map_err(|e| format!("failed to execute `cargo metadata`: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(

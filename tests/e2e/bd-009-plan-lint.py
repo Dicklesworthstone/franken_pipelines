@@ -82,13 +82,7 @@ def invoke_linter(argv_tail: list[str]) -> tuple[subprocess.CompletedProcess[str
         cmd = [python_bin_s, str(lint_script)] + argv_tail
 
     t0 = time.monotonic_ns()
-    proc = subprocess.run(
-        cmd,
-        cwd=str(repo_root),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    proc = writer.run_plan_tool(cmd, "plan_lint", log_out_s)
     elapsed_ms = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
     sig = -proc.returncode if proc.returncode < 0 else None
     exit_code = None if sig is not None else proc.returncode
@@ -135,13 +129,7 @@ def invoke_renderer(argv_tail: list[str]) -> tuple[subprocess.CompletedProcess[s
         bname = "plan_render"
         bdig = render_bin_digest
     t0 = time.monotonic_ns()
-    proc = subprocess.run(
-        cmd,
-        cwd=str(repo_root),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    proc = writer.run_plan_tool(cmd, bname, log_out_s)
     elapsed_ms = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
     sig = -proc.returncode if proc.returncode < 0 else None
     exit_code = None if sig is not None else proc.returncode

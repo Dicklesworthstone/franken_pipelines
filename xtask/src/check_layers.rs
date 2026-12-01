@@ -20,6 +20,7 @@ use crate::check_deps::{
     BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage,
     parse_build_profiles_toml, parse_cargo_metadata_json,
 };
+use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, timed_output};
 use crate::json::Json as JsonValue;
 
 const K_LEAF_ADAPTERS: &[(&str, &[&str])] = &[
@@ -1304,11 +1305,12 @@ pub fn load_metadata_for_profile(
         let cargo_args = build_live_cargo_metadata_args(profile);
         let inv = format!("cargo {} [profile:{}]", cargo_args.join(" "), profile.id);
         let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
-        let out = Command::new(&cargo_bin)
-            .args(&cargo_args)
-            .current_dir(repo_root)
-            .output()
-            .map_err(|e| format!("failed to execute `{inv}`: {e}"))?;
+        let out = timed_output(
+            Command::new(&cargo_bin).args(&cargo_args).current_dir(repo_root),
+            CARGO_METADATA_ONLINE_TIMEOUT,
+            ProcessIo::Capture,
+        )
+        .map_err(|e| format!("failed to execute `{inv}`: {e}"))?;
         if !out.status.success() {
             return Err(format!("`{inv}` failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }

@@ -38,6 +38,10 @@ log_out = pathlib.Path(log_out_s)
 expanded_dir = work_base / "expanded"
 has_cargo_deny = has_cargo_deny_s == "1"
 
+XTASK_TIMEOUT_SECONDS = 360.0  # Leave room for xtask's 300 s offline metadata deadline.
+CARGO_DENY_ONLINE_TIMEOUT_SECONDS = 600.0
+CARGO_DENY_OFFLINE_TIMEOUT_SECONDS = 300.0
+
 KEY_ORDER = [
     "schema", "ts", "run_id", "seq", "bead", "gate", "stage", "step",
     "seed", "inputs", "inputs_digest", "expected", "observed", "cmp",
@@ -210,6 +214,30 @@ def make_xtask_exec(argv: list, exit_code: int) -> dict:
     }
 
 
+def run_logged_step(cmd, *, timeout_s, step, seed, inputs, expected, fault_class):
+    started = time.monotonic()
+    try:
+        process = subprocess.run(
+            cmd, cwd=repo_root, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        fault = None if fault_class is None else {
+            "class": fault_class, "control": "missed",
+            "library": fixture_manifest_digest, "trial": 0,
+        }
+        emit(
+            step=step, seed=seed, inputs=inputs, expected=expected,
+            observed={"t": "str", "v": "timeout"}, cmp_op="eq", verdict="FAIL",
+            decision="none" if fault is None else "missed",
+            reason=f"{pathlib.Path(cmd[0]).name} timed out after {timeout_s:g}s",
+            refusal=None, fault=fault, exec_rec=None, elapsed_ms=elapsed_ms,
+        )
+        return None, elapsed_ms
+    return process, (time.monotonic() - started) * 1000.0
+
+
 def run_xtask_step(
     step: str,
     argv_tail: list,
@@ -223,9 +251,33 @@ def run_xtask_step(
     check_exact_diags: bool = True,
 ):
     cmd = [str(xtask_bin), "check-deps"] + argv_tail
-    t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    exp_refusals = sorted(set(expected_refusals or []))
+    exp_diags = sorted(set(expected_diags or []))
+    if exp_refusals:
+        exp_val = {
+            "code": exp_refusals[0],
+            "src": "spec:BD-004",
+            "t": "refusal",
+            "title": "SecondAsupersyncId",
+        }
+    else:
+        exp_val = {
+            "of": "check_outcome",
+            "src": "spec:BD-004",
+            "t": "enum",
+            "v": "admitted" if expected_exit == 0 else "rejected",
+        }
+    seed = (
+        {"kind": "fixture", "value": fixture_seed}
+        if fixture_seed is not None
+        else {"kind": "none", "value": None}
+    )
+    proc, elapsed_ms = run_logged_step(
+        cmd, timeout_s=XTASK_TIMEOUT_SECONDS, step=step, seed=seed,
+        inputs=inputs, expected=exp_val, fault_class=fault_class,
+    )
+    if proc is None:
+        return
 
     parsed = None
     if proc.stdout.strip():
@@ -241,9 +293,6 @@ def run_xtask_step(
         else []
     )
     obs_graph_digest = parsed.get("resolved_graph_digest", "") if isinstance(parsed, dict) else ""
-
-    exp_refusals = sorted(set(expected_refusals or []))
-    exp_diags = sorted(set(expected_diags or []))
 
     ok = (proc.returncode == expected_exit) and (parsed is not None)
     if check_exact_diags:
@@ -269,21 +318,6 @@ def run_xtask_step(
     if "FPLINE-REF-501" in obs_refusals:
         refusal_obj = {"code": "FPLINE-REF-501", "title": "SecondAsupersyncId"}
 
-    if exp_refusals:
-        exp_val = {
-            "code": exp_refusals[0],
-            "src": "spec:BD-004",
-            "t": "refusal",
-            "title": "SecondAsupersyncId",
-        }
-    else:
-        exp_val = {
-            "of": "check_outcome",
-            "src": "spec:BD-004",
-            "t": "enum",
-            "v": "admitted" if expected_exit == 0 else "rejected",
-        }
-
     obs_map = {
         "diagnostics": {"t": "list", "v": [{"t": "str", "v": c} for c in obs_diags]},
         "exit": {"t": "int", "v": str(proc.returncode)},
@@ -303,12 +337,6 @@ def run_xtask_step(
             f"stderr={proc.stderr.strip()[:200]}"
         )[:512]
     )
-    seed = (
-        {"kind": "fixture", "value": fixture_seed}
-        if fixture_seed is not None
-        else {"kind": "none", "value": None}
-    )
-
     emit(
         step=step,
         seed=seed,
@@ -675,9 +703,13 @@ def run_cargo_deny_step(
             allow_unmatched_source=True,
         )
 
-    t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    timeout_s = CARGO_DENY_ONLINE_TIMEOUT_SECONDS if live_workspace else CARGO_DENY_OFFLINE_TIMEOUT_SECONDS
+    proc, elapsed_ms = run_logged_step(
+        cmd, timeout_s=timeout_s, step=step, seed=seed,
+        inputs=inputs, expected=exp_val, fault_class=fault_class,
+    )
+    if proc is None:
+        return
 
     classified = classify_cargo_deny(
         proc.returncode,
@@ -801,9 +833,12 @@ def run_cargo_deny_classifier_selftest(
         allow_unmatched_source=True,
     )
 
-    t0 = time.monotonic()
-    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
+    proc, elapsed_ms = run_logged_step(
+        cmd, timeout_s=CARGO_DENY_OFFLINE_TIMEOUT_SECONDS, step=step, seed=seed,
+        inputs=inputs, expected=exp_val, fault_class=fault_class,
+    )
+    if proc is None:
+        return
 
     if mode == "wrong_arg_order":
         classified = classify_cargo_deny(

@@ -14,6 +14,7 @@ use std::process::{Command, ExitCode};
 use crate::check_deps::parse_cargo_metadata_json;
 use crate::check_roster::{evaluate_roster, parse_roster_str, RunnerVerdict};
 use crate::check_scaffold::EXPECTED_TOOLCHAIN;
+use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, timed_output};
 use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, escape_str as jstr, opt_str, str_array, Json};
 use crate::toml_lite::{self, Value};
@@ -663,11 +664,12 @@ pub(crate) fn detect_covered_packages(
         fs::read_to_string(mp).map_err(|e| format!("ci_metadata_read ({}): {e}", mp.display()))?
     } else {
         let manifest = workspace_root.join("Cargo.toml");
-        let out = Command::new("cargo")
-            .args(["metadata", "--format-version", "1", "--manifest-path"])
-            .arg(&manifest)
-            .output()
-            .map_err(|e| format!("ci_metadata_spawn ({}): {e}", manifest.display()))?;
+        let out = timed_output(
+            Command::new("cargo").args(["metadata", "--format-version", "1", "--manifest-path"]).arg(&manifest),
+            CARGO_METADATA_ONLINE_TIMEOUT,
+            ProcessIo::Capture,
+        )
+        .map_err(|e| format!("ci_metadata_spawn ({}): {e}", manifest.display()))?;
         if !out.status.success() {
             return Err(format!(
                 "ci_metadata_failed ({}): {}",

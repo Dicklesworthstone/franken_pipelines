@@ -308,6 +308,9 @@ def run_binary(
 # ---------------------------------------------------------------------------
 
 
+PLAN_TOOL_TIMEOUT_SECONDS = 120.0
+
+
 class TestlogWriter:
     """Builds canonical 24-key FMT-TESTLOG-1 records, writes NDJSON, and self-validates."""
 
@@ -443,6 +446,30 @@ class TestlogWriter:
         }
         self.records.append(rec)
         return rec
+
+    def run_plan_tool(
+        self, cmd: list[str], bin_name: str, log_path: str, *,
+        timeout_s: float = PLAN_TOOL_TIMEOUT_SECONDS,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a plan tool and complete a failing receipt before exiting on timeout."""
+        started = time.monotonic_ns()
+        try:
+            return subprocess.run(
+                cmd, cwd=self.repo_root, stdin=subprocess.DEVNULL,
+                text=True, capture_output=True, timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            reason = f"{bin_name} timed out after {timeout_s:g}s"
+            self.emit(
+                step=f"{bin_name}.timeout", inputs={f"bin:{bin_name}": self.required_bins[bin_name]},
+                expected=None, observed={"t": "str", "v": "timeout"}, cmp_op="none",
+                verdict="FAIL", decision="none", reason=reason,
+                refusal=None, fault=None, exec_rec=None,
+                elapsed_ms=(time.monotonic_ns() - started) / 1_000_000.0,
+            )
+            self.finish_and_write(log_path)
+            print(reason, file=sys.stderr)
+            raise SystemExit(1) from None
 
     def finish_and_write(self, log_path: str) -> dict[str, Any]:
         """Append `run.end`, write NDJSON, run strict self-validation, return digests."""
