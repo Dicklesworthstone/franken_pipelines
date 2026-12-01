@@ -27,6 +27,9 @@ use fpline_units::{ClaimId, Digest, HvBasis, Rational, RuntimeId, WaterBasis, Wo
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+mod archive;
+mod replay;
+
 pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RECORD_ITEMS: usize = 100_000;
 const MAX_TEXT: usize = 4096;

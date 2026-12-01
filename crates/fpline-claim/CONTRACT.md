@@ -416,7 +416,7 @@ semantic mapping, requalification, official extraction or authority-store write.
 
 ### Canonical archive and restoration
 
-LegalFact and FilingFact expose project_archive through the same current world,
+Claim, LegalFact and FilingFact expose project_archive through the same current world,
 content-entitlement and naming guard as their views. Archive delivery uses
 Artifact rights. The guard derives the exact record digest as a byte-object use
 for every transitive source; caller-supplied empty uses or field-only grants
@@ -425,12 +425,31 @@ the form changes. RecordArchive has opaque Debug and exposes bytes only after
 this guarded materialization. A previously disclosed archive is not a continuing
 entitlement or a durability acknowledgement.
 
+Claim archives additionally require the existing numerical G-EXEC and intended-use
+guards. Only a Rendered::Value can carry an archive; State and NotFound contain no
+body bytes. Historical hidden-existence state is suppressed before redaction or
+naming diagnostics, as in ordinary Claim projection. A successful archive retains
+the numerical view's anchor, evidence ceiling, knowledge, finality and qualification
+restrictions. Current source permission alone cannot release a blocked payload.
+
 Restoration requires the canonical body plus an independently expected content
 identity, world and pinned unit registry. FilingFact additionally requires its
 actual FilingAct and, for re-extraction, its exact previous record. Legal
 corrections and transitions require their immediate immutable predecessor; its
 history must match the complete encoded prefix. The decoder rebuilds through
 the same checked constructors and accepts only byte-identical reconstruction.
+
+Claim::restore_replayed requires an actual NumericClaim supplied by the replay
+owner. It does not deserialize computed state, source admissions or qualification
+results into trusted numerical values. The supplied object's complete canonical
+numerical payload must match the archived payload byte for byte, including values,
+support, original cut, evidence, source metadata, transforms and final producer.
+The reader decodes only the record descriptor and trailer, then rebuilds through
+the checked Claim constructor and requires complete body and identity equality.
+Corrections require their exact immediate predecessor. Both Claim-only v1 and
+filing-bearing v2 bodies retain their existing identities; version selection follows
+the actual replayed source graph. The caller must authenticate expected identities,
+source admissions and replay inputs; byte equality alone proves none of those.
 
 The reader bounds total bytes, fields and collection lengths before allocation,
 checks UTF-8 and exact enum/Boolean tags, rejects trailing bytes and unknown
@@ -443,9 +462,9 @@ embed a complete rate-basis row.
 
 Restoring bytes does not authenticate issuer acts, source SHA-256 references,
 receipts, log membership or observation policies. Those admissions remain
-external. Current disclosure is re-evaluated on each restored record. This v1
-reader supplies no automatic version migration, numeric Claim restoration,
-durable storage engine or permission to read an arbitrary archive.
+external. Current disclosure is re-evaluated on each restored record. These readers
+supply no automatic version migration, standalone reconstruction of a numerical
+computation from bytes, durable storage engine or permission to read an arbitrary archive.
 
 ## Determinism class
 
@@ -621,5 +640,6 @@ show/explain/exposure product models remain open. Public named record views are
 withheld under the existing naming default. Per-kind registered automata and
 the durable authority log are not supplied by an in-memory LegalHistory.
 LegalFact and FilingFact restore their existing v1 bodies with exact identity
-and constructor revalidation. Numeric Claim decoding and an N-1 migration
-guarantee remain open; published content identities bind their explicit body version.
+and constructor revalidation. Numerical Claims restore only against a supplied
+matching replay; standalone computation reconstruction and an N-1 migration
+guarantee remain open. Published identities bind their explicit body version.

@@ -160,12 +160,15 @@ Claims use an explicit v2 canonical body; existing Claim-only v1 bodies remain u
 filing cells retain their separate reporting scopes and cannot be combined by inventing a shared
 scope or measurement qualification. Official extraction and concept-map admission remain external.
 
-LegalFacts and FilingFacts can now export guarded canonical archives and restore them against
-independently expected identities, worlds, pinned units and required predecessor/issuer records.
-Restoration rebuilds the original constructors and must reproduce every byte. Archive disclosure
+Claims, LegalFacts and FilingFacts can export guarded canonical archives. Legal and filing records
+restore against independently expected identities, worlds, pinned units and required predecessor/issuer
+records. Numerical Claims require a supplied replay whose entire numerical payload matches the archive,
+including source lineage, state and qualification bindings. Restoration rebuilds the original
+constructors and must reproduce every byte. Archive disclosure
 requires Artifact permission for the exact body digest under every transitive source grant;
-permission to view selected fields does not release the entire record. Durable storage and
-numeric Claim restoration remain separate work.
+permission to view selected fields does not release the entire record. Claim archives also apply the
+numerical state and intended-use guards before releasing bytes. Durable storage and authentication
+of source admissions remain separate work.
 
 Legal history can select a complete effective period at a pinned knowledge cut,
 partitioning it where the governing record changes. Gaps, conflicting revisions
