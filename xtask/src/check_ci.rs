@@ -479,6 +479,75 @@ pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str
     errs
 }
 
+fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<String> {
+    let mut errs = validate_workflow_yaml(raw, lanes, label);
+    let clean = strip_yaml_comments(raw);
+    let step_lines = |id: &str| {
+        clean.split_once(&format!("\n        id: {id}\n"))
+            .map_or("", |(_, rest)| rest.split("\n      - ").next().unwrap_or(""))
+            .lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
+    };
+    let checks = step_lines("workspace_checks");
+    if !clean.lines().map(str::trim).collect::<Vec<_>>().windows(2).any(|pair| {
+        pair == ["--aggregate-receipts ci-receipts \\", "--require-live \\"]
+    }) {
+        errs.push(format!("ci_wf_live_aggregate ({label}): CI must require live lane receipts"));
+    }
+    let wrapped = [
+        "run_chk() {", r#"local name="$1""#, "shift", r#"echo "=== ${name} ===""#,
+        r#"if "$@"; then"#, r#"echo "${name}=PASS" >> ci-receipts/checks.kv"#,
+        "else", r#"echo "${name}=FAIL" >> ci-receipts/checks.kv"#, "rc=1", "fi", "}",
+    ];
+    if !checks.windows(wrapped.len()).any(|w| w == wrapped)
+        || !checks.iter().any(|l| l == r#"exit "${rc}""#)
+    {
+        errs.push(format!("ci_wf_check_exit ({label}): workspace checks must record actual command outcomes"));
+    }
+    for name in lanes.required_checks.iter().map(String::as_str).chain(["check-security"]) {
+        let observed = match name {
+            "check-roster" | "check-scaffold" => {
+                let id = if name == "check-roster" { "roster_gate" } else { "scaffold_check" };
+                let step = step_lines(id);
+                let command = format!(r#""${{XTASK_BIN}}" {name} "#);
+                let receipt = format!(r#"echo "{name}=PASS" >> ci-receipts/checks.kv"#);
+                (name != "check-roster" || step.iter().any(|l| l == r#""${XTASK_BIN}" check-ci --check-runner \"#))
+                && matches!(
+                    (step.iter().position(|l| l == "set -euo pipefail"),
+                     step.iter().position(|l| l.starts_with(&command) && l.ends_with(" --json")),
+                     step.iter().position(|l| l == &receipt)),
+                    (Some(a), Some(b), Some(c)) if a < b && b < c
+                )
+            }
+            "check-layers" | "check-deps" => {
+                let start = format!("run_chk {name} bash -euo pipefail -c '");
+                let body: Vec<&str> = checks.iter().skip_while(|l| *l != &start).skip(1)
+                    .take_while(|l| l.as_str() != "'").map(String::as_str).collect();
+                if name == "check-layers" {
+                    body.contains(&r#"out="$("${XTASK_BIN}" check-layers --live --json)""#)
+                        && body.iter().any(|l| l.contains(r#"p.get(\"invocation\", \"\").startswith(\"cargo metadata \")"#))
+                } else {
+                    body.contains(&r#""${XTASK_BIN}" check-deps --require-m0-pair --json"#)
+                        && body.contains(&"cargo-deny --locked --config deny.toml check advisories licenses bans sources")
+                }
+            }
+            _ => {
+                let opts = match name {
+                    "check-scope" => " --live",
+                    "check-stack-lock" => " --verify",
+                    "check-ci" => " --verify-all",
+                    "check-security" => " --scaffold-receipt --root .",
+                    _ => "",
+                };
+                checks.contains(&format!(r#"run_chk {name} "${{XTASK_BIN}}" {name}{opts} --json"#))
+            }
+        };
+        if !observed {
+            errs.push(format!("ci_wf_check_execution ({label}): missing executable {name} gate"));
+        }
+    }
+    errs
+}
+
 fn norm_text(s: &str) -> String {
     s.chars().filter(|c| !matches!(c, '*' | '`')).collect::<String>().to_ascii_lowercase()
 }
@@ -773,6 +842,33 @@ pub(crate) fn evaluate_lane_runner(
     RunnerGateResult { admitted: true, mode: mode.into(), derived_covered, roster_digest, covered_crates_found: cov, diagnostic: None }
 }
 
+fn validate_live_identity(revision: &str, head: &str, toolchain: &str, target: &str) -> Result<(), String> {
+    if revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) || revision != head {
+        return Err("ci_live_revision: candidate revision does not match the observed checkout".into());
+    }
+    if toolchain.split_whitespace().next() != Some(&format!("{EXPECTED_TOOLCHAIN}-{target}")[..]) {
+        return Err("ci_live_toolchain: active toolchain does not match the pinned lane".into());
+    }
+    Ok(())
+}
+
+fn observe_live_identity(root: &Path, revision: &str, target: &str) -> Result<(), String> {
+    let observe = |bin: &str, args: &[&str]| {
+        let out = timed_output(
+            Command::new(bin).args(args).current_dir(root),
+            CARGO_METADATA_ONLINE_TIMEOUT,
+            ProcessIo::Capture,
+        ).map_err(|err| format!("ci_live_identity: {bin}: {err}"))?;
+        if !out.status.success() {
+            return Err(format!("ci_live_identity: {bin} exited {}", out.status));
+        }
+        String::from_utf8(out.stdout).map_err(|err| format!("ci_live_identity: {bin}: {err}"))
+    };
+    let head = observe("git", &["rev-parse", "--verify", "HEAD"])?;
+    let toolchain = observe("rustup", &["show", "active-toolchain"])?;
+    validate_live_identity(revision, head.trim(), &toolchain, target)
+}
+
 pub(crate) fn compute_determinism_digests(
     rev: &str,
     plan_rev: &str,
@@ -932,6 +1028,16 @@ pub(crate) fn parse_and_validate_lane_receipt(raw: &str, label: &str) -> Result<
     if verdict == "PASS" && (!roster_admitted || checks.values().any(|v| v != "PASS")) {
         errs.push(format!("ci_receipt_inconsistent ({label}): verdict PASS requires roster_admitted=true and all checks PASS"));
     }
+    if evidence_class == "live_ci" && verdict == "PASS" {
+        if candidate_rev.len() != 40 || !candidate_rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+            errs.push(format!("ci_live_revision ({label}): a live PASS requires a full observed candidate revision"));
+        }
+        for name in EXPECTED_REQUIRED_CHECKS {
+            if checks.get(*name).map(String::as_str) != Some("PASS") {
+                errs.push(format!("ci_live_required_check ({label}): missing PASS for {name}"));
+            }
+        }
+    }
     if !errs.is_empty() { return Err(errs); }
     Ok(LaneReceipt {
         evidence_class, lane_id, target, mode, toolchain, candidate_rev, plan_rev,
@@ -1012,6 +1118,14 @@ fn synthetic_green_receipt(id: &str, tgt: &str, mode: &str) -> LaneReceipt {
         covered_build: false, roster_admitted: true, roster_digest: format!("blake3:{}", "3".repeat(64)),
         checks, exact_digest: format!("blake3:{}", "4".repeat(64)), bitwise_portable_digest: format!("blake3:{}", "5".repeat(64)),
         verdict: "PASS".into(), diagnostic: None,
+    }
+}
+
+fn require_live_aggregate(agg: &mut AggregateReceipt) {
+    if agg.evidence_class != "live_ci" {
+        agg.qualified = false;
+        agg.verdict = "FAIL".into();
+        agg.diagnostics.push("ci_agg_live_required: aggregate requires live_ci lane receipts".into());
     }
 }
 
@@ -1099,7 +1213,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--verify-all" | "--check-runner" => { mode = a; }
-            "--json" | "--require-listed" => { bools.insert(a); }
+            "--json" | "--require-listed" | "--require-live" => { bools.insert(a); }
             "--check-adr-file" => {
                 let (Some(id), Some(p)) = (args.get(i + 1), args.get(i + 2)) else {
                     eprintln!("check-ci: --check-adr-file requires <id> <file>");
@@ -1145,7 +1259,7 @@ pub fn run(args: &[String]) -> ExitCode {
             if !lanes_raw.is_empty() {
                 match validate_lanes_toml(&lanes_raw, &lp.display().to_string()) {
                     Ok(cfg) => match fs::read_to_string(root.join(&wf_p)) {
-                        Ok(wf) => errs.extend(validate_workflow_yaml(&wf, &cfg, &wf_p.display().to_string())),
+                        Ok(wf) => errs.extend(validate_live_workflow(&wf, &cfg, &wf_p.display().to_string())),
                         Err(e) => errs.push(format!("ci_wf_read: {e}")),
                     },
                     Err(es) => errs.extend(es),
@@ -1167,7 +1281,7 @@ pub fn run(args: &[String]) -> ExitCode {
             match fs::read_to_string(&lp) {
                 Ok(raw) => match validate_lanes_toml(&raw, &lp.display().to_string()) {
                     Ok(cfg) => match fs::read_to_string(&wf_p) {
-                        Ok(wf) => errs.extend(validate_workflow_yaml(&wf, &cfg, &wf_p.display().to_string())),
+                        Ok(wf) => errs.extend(validate_live_workflow(&wf, &cfg, &wf_p.display().to_string())),
                         Err(e) => errs.push(format!("ci_wf_read ({}): {e}", wf_p.display())),
                     },
                     Err(es) => errs.extend(es),
@@ -1200,6 +1314,18 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "--emit-receipt" => {
             let out_p = PathBuf::from(get("--emit-receipt", ""));
+            let evidence_class = get("--evidence-class", "local_synthetic");
+            let rev = get("--candidate-rev", "0000000");
+            let target = get("--target", "");
+            let ws = vals.get("--workspace").map(PathBuf::from).unwrap_or_else(|| root.clone());
+            if evidence_class == "live_ci" {
+                if meta_p.is_some() {
+                    return emit_result(json_out, "emit-receipt", &["ci_live_metadata: fixture metadata cannot produce a live receipt".into()]);
+                }
+                if let Err(e) = observe_live_identity(&ws, &rev, &target) {
+                    return emit_result(json_out, "emit-receipt", &[e]);
+                }
+            }
             let declared_covered = match parse_optional_scope(&vals) {
                 Ok(v) => v,
                 Err(e) => { eprintln!("check-ci: {e}"); return ExitCode::from(2); }
@@ -1207,7 +1333,6 @@ pub fn run(args: &[String]) -> ExitCode {
             let roster_raw = match fs::read_to_string(&roster_p) {
                 Ok(s) => s, Err(e) => return emit_result(json_out, "emit-receipt", &[format!("ci_roster_read ({}): {e}", roster_p.display())]),
             };
-            let ws = vals.get("--workspace").map(PathBuf::from).unwrap_or_else(|| root.clone());
             let gate = evaluate_lane_runner(&roster_raw, &roster_p.display().to_string(), Some(&ws), meta_p.as_deref(), &get("--runner-operator", ""), &get("--runner-model-family", ""), declared_covered, bools.contains("--require-listed"));
             let profiles_path = get("--profiles", "registries/build_profiles.toml");
             let profiles_raw = match fs::read_to_string(&profiles_path) {
@@ -1238,7 +1363,6 @@ pub fn run(args: &[String]) -> ExitCode {
                     return emit_result(json_out, "emit-receipt", &es);
                 }
             };
-            let rev = get("--candidate-rev", "0000000");
             let ka_dig = get("--ka-sub-12-digest", "");
             let rp_for_hash = resolved_profiles.as_deref().unwrap_or(&[]);
             let (exact_digest, bitwise_portable_digest) = match compute_determinism_digests(&rev, &plan_rev, &lock_dig, EXPECTED_TOOLCHAIN, rp_for_hash, &lanes_dig, &rulings_dig, &ka_dig) {
@@ -1258,8 +1382,8 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let final_v = if !gate.admitted || checks.values().any(|v| v != "PASS") || get("--verdict", "PASS") != "PASS" { "FAIL" } else { "PASS" };
             let r = LaneReceipt {
-                evidence_class: get("--evidence-class", "local_synthetic"), lane_id: get("--lane", ""),
-                target: get("--target", ""), mode: get("--mode", ""), toolchain: EXPECTED_TOOLCHAIN.into(),
+                evidence_class, lane_id: get("--lane", ""),
+                target, mode: get("--mode", ""), toolchain: EXPECTED_TOOLCHAIN.into(),
                 candidate_rev: rev, plan_rev, stack_lock_digest: lock_dig,
                 declared_profiles, resolved_profiles,
                 runner_operator: get("--runner-operator", ""), runner_model_family: get("--runner-model-family", ""),
@@ -1299,6 +1423,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             let mut agg = aggregate_lane_receipts(&receipts, &cfg);
+            if bools.contains("--require-live") {
+                require_live_aggregate(&mut agg);
+            }
             if !read_errs.is_empty() {
                 agg.diagnostics.extend(read_errs);
                 agg.qualified = false;
@@ -1368,8 +1495,57 @@ mod tests {
             assert_eq!((l.target.as_str(), l.mode.as_str()), (*tgt, *mode));
         }
         let wf = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("read ci.yml");
-        let errs = validate_workflow_yaml(&wf, &cfg, ".github/workflows/ci.yml");
+        let errs = validate_live_workflow(&wf, &cfg, ".github/workflows/ci.yml");
         assert!(errs.is_empty(), "live ci.yml errors: {errs:?}");
+    }
+
+    #[test]
+    fn live_workflow_rejects_unexecuted_checks_and_fixture_provenance() {
+        let cfg = load_live_lanes();
+        let workflow = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        for (from, to, diagnostic) in [
+            (r#"run_chk check-flags      "${XTASK_BIN}" check-flags --json"#,
+             r#"echo "check-flags=PASS" >> ci-receipts/checks.kv"#, "ci_wf_check_execution"),
+            (r#"if "$@"; then"#, "if true; then", "ci_wf_check_exit"),
+            (r#"p.get(\"invocation\", \"\").startswith(\"cargo metadata \")"#,
+             "True", "ci_wf_check_execution"),
+            (r#"            --require-live \"#, "", "ci_wf_live_aggregate"),
+        ] {
+            assert!(workflow.contains(from), "mutation source drift: {from}");
+            let errs = validate_live_workflow(&workflow.replacen(from, to, 1), &cfg, "mutated");
+            assert!(errs.iter().any(|e| e.contains(diagnostic)), "{from}: {errs:?}");
+        }
+    }
+
+    #[test]
+    fn live_lane_pass_requires_observed_identity_and_all_results() {
+        let revision = "1".repeat(40);
+        let target = "x86_64-unknown-linux-gnu";
+        let toolchain = format!("{EXPECTED_TOOLCHAIN}-{target} (directory override)");
+        assert!(validate_live_identity(&revision, &revision, &toolchain, target).is_ok());
+        assert!(validate_live_identity(&revision, &"2".repeat(40), &toolchain, target).is_err());
+        assert!(validate_live_identity("0000000", "0000000", &toolchain, target).is_err());
+        assert!(validate_live_identity(&revision, &revision, "stable", target).is_err());
+
+        let mut lane = synthetic_green_receipt("L1", target, "debug");
+        lane.evidence_class = "live_ci".into();
+        lane.candidate_rev = revision;
+        assert!(parse_and_validate_lane_receipt(&render_lane_receipt_json(&lane), "live").is_ok());
+        lane.checks.remove("check-flags");
+        let errs = parse_and_validate_lane_receipt(&render_lane_receipt_json(&lane), "no flags").unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("ci_live_required_check") && e.contains("check-flags")));
+    }
+
+    #[test]
+    fn live_aggregate_refuses_synthetic_evidence() {
+        let mut agg = aggregate_lane_receipts(&four_green_receipts(), &load_live_lanes());
+        assert!(agg.qualified);
+        let mut live = agg.clone();
+        live.evidence_class = "live_ci".into();
+        require_live_aggregate(&mut live);
+        assert!(live.qualified);
+        require_live_aggregate(&mut agg);
+        assert!(!agg.qualified && agg.verdict == "FAIL");
     }
 
     #[test]

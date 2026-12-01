@@ -276,6 +276,33 @@ try:
     )
 
     # 6. Metamorphic: re-run L1 at same revision, lock & KA-SUB-12 digest -> identical digests.
+    run_step(
+        step="negative.live_aggregate_rejects_synthetic",
+        argv=["check-ci", "--aggregate-receipts", green_dir, "--require-live", "--json"],
+        inputs=base_inputs,
+        expect_rc=1,
+        expected_src="BD-008/live_aggregate",
+        extra_check=lambda _o, _e, p: (
+            isinstance(p, dict) and p.get("qualified") is False
+            and any("ci_agg_live_required" in d for d in p.get("diagnostics", [])),
+            "live aggregation must reject the same synthetic receipts that passed local validation",
+        ),
+    )
+    run_step(
+        step="negative.live_receipt_rejects_metadata_override",
+        argv=[
+            "check-ci", "--emit-receipt", os.path.join(tmpdir, "live-override.json"),
+            "--evidence-class", "live_ci", "--metadata", "data/fixtures/bd-008/manifest.json", "--json",
+        ],
+        inputs=base_inputs,
+        expect_rc=1,
+        expected_src="BD-008/live_metadata",
+        extra_check=lambda _o, _e, p: (
+            isinstance(p, dict) and any("ci_live_metadata" in d for d in p.get("diagnostics", [])),
+            "live receipt must reject a metadata override before validation or execution",
+        ),
+    )
+
     rerun_l1 = os.path.join(tmpdir, "rerun_L1.json")
     run_step(
         step="metamorphic.rerun_same_digests",
