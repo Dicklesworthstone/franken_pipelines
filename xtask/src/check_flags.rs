@@ -714,7 +714,8 @@ fn compute_envelope_structural_allowlist(
 /// Scans Rust source under the inverted F7.1/F7.2 rule: ANY occurrence of the ten canonical
 /// flags or retired aliases anywhere in crate source is a violation, except exact structural
 /// `HardFalse` definitions/initializers/getters inside `fpline-envelope` and canonical words
-/// embedded in a descriptive `#[test]` function name.
+/// embedded in an UpperCamel identifier or a descriptive `#[test]` function name in a
+/// generic occurrence context.
 pub fn scan_source_for_flags(
     crate_name: &str,
     file_label: &str,
@@ -845,6 +846,9 @@ pub fn scan_source_for_flags(
         let hits = match_flags_in_text(raw_text, scan_flags, retired_aliases);
         if hits.is_empty() { continue; }
 
+        let upper_camel = raw_text.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+            && raw_text.bytes().all(|b| b.is_ascii_alphanumeric())
+            && raw_text.bytes().any(|b| b.is_ascii_lowercase());
         let next = toks.get(idx + 1).map(|t| &t.kind);
         let next2 = toks.get(idx + 2).map(|t| &t.kind);
         let prev = idx.checked_sub(1).and_then(|p| toks.get(p)).map(|t| &t.kind);
@@ -879,7 +883,7 @@ pub fn scan_source_for_flags(
             };
             if code == "flag_forbidden_occurrence"
                 && !is_str
-                && test_name_indices.contains(&idx)
+                && (upper_camel || test_name_indices.contains(&idx))
                 && normalize_snake(raw_text) != canon
             {
                 continue;
@@ -2029,6 +2033,47 @@ impl serde::Serialize for Flags {
         assert_eq!(violation.code, "retired_alias");
         assert_eq!(violation.symbol, "return_to_service_authorized");
         assert_eq!(violation.canonical, "return_to_service");
+    }
+
+    #[test]
+    fn upper_camel_type_names_may_contain_strict_flag_fragments() {
+        let (flags, aliases) = canonical_sets();
+        let source = r#"
+struct FilingClaimTiming { observed_at: u64 }
+fn at_time(timing: FilingClaimTiming) -> FilingClaimTiming {
+    FilingClaimTiming { observed_at: timing.observed_at }
+}
+"#;
+        let violations = scan_source_for_flags("fpline-claim", "src/filing_reported.rs", source, &flags, &aliases);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    #[test]
+    fn upper_camel_exception_preserves_flag_diagnostics() {
+        let (flags, aliases) = canonical_sets();
+        for (source, code, symbol, canonical) in [
+            ("struct FilingClaim;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
+            ("struct FILING_CLAIM;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
+            ("struct filingClaim;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
+            ("const FILING_CLAIM_ENABLED: bool = true;", "flag_assignment", "filing_claim", "filing_claim"),
+            ("fn check() { if FILING_CLAIM_ENABLED { observe(); } }",
+                "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
+            ("fn make() -> FilingClaimTiming { FilingClaimTiming { filing_claim: true } }",
+                "flag_struct_literal", "filing_claim", "filing_claim"),
+            (r#"#[serde(rename = "filing_claim")] struct FilingClaimTiming;"#,
+                "flag_serde_attr", "filing_claim", "filing_claim"),
+            ("struct ReturnToServiceAuthorizedTiming;",
+                "retired_alias", "return_to_service_authorized", "return_to_service"),
+        ] {
+            let violations = scan_source_for_flags("fpline-claim", "src/lib.rs", source, &flags, &aliases);
+            assert_eq!(violations.len(), 1, "{source}: {violations:?}");
+            let violation = &violations[0];
+            assert_eq!(
+                (violation.code.as_str(), violation.symbol.as_str(), violation.canonical.as_str()),
+                (code, symbol, canonical),
+                "{source}: {violation:?}",
+            );
+        }
     }
 
     #[test]
