@@ -75,6 +75,72 @@ def validate_lane_receipt(receipt, identities, pins, label):
     return (machine, profile, lane_id, target), errors
 
 
+def probe_build_profile(probe_bin):
+    directory = Path(probe_bin).parent
+    if directory.name == "deps":
+        return directory.parent.name
+    # Cargo can put test executables in a separate build directory.
+    build_unit = directory.parent
+    package_dir = build_unit.parent
+    build_dir = package_dir.parent
+    if (directory.name == "out" and package_dir.name == "fpline-core"
+            and build_dir.name == "build" and re.fullmatch(r"[0-9a-f]{16}", build_unit.name)):
+        return build_dir.parent.name
+    return ""
+
+
+def observed_lane_fields(probe_bin, lane_machine, active_toolchain, identities):
+    profile = probe_build_profile(probe_bin)
+    lane_id, expected_target = identities.get((lane_machine, profile), ("", ""))
+    pinned = bool(expected_target) and active_toolchain == f"{PINNED_TOOLCHAIN}-{expected_target}"
+    return {
+        "lane_id": lane_id,
+        "lane_machine": lane_machine,
+        "lane_profile": profile,
+        "target_triple": expected_target if pinned else "",
+        "toolchain": PINNED_TOOLCHAIN if pinned else active_toolchain,
+    }
+
+
+def test_lane_identity():
+    identities, pins = lane_contract()
+    machine = "x86_64-linux"
+    target = "x86_64-unknown-linux-gnu"
+    active = f"{PINNED_TOOLCHAIN}-{target}"
+    receipt = {"schema": LANE_SCHEMA, "verdict": "PASS", **pins}
+    suffix = "build/fpline-core/38540297a9d995a2/out/e2e_bd_012-38540297a9d995a2"
+    for probe, profile, lane in (
+        ("target/debug/deps/e2e_bd_012-38540297a9d995a2", "debug", "L1"),
+        ("target/release/deps/e2e_bd_012-38540297a9d995a2", "release", "L2"),
+        (f"target/debug/{suffix}", "debug", "L1"),
+        (f"target/release/{suffix}", "release", "L2"),
+    ):
+        fields = observed_lane_fields(probe, machine, active, identities)
+        identity, errors = validate_lane_receipt({**receipt, **fields}, identities, pins, "local")
+        assert identity == (machine, profile, lane, target) and not errors, (probe, identity, errors)
+
+    for probe in (
+        "scratch/debug/e2e_bd_012",
+        "target/debug/build/other/38540297a9d995a2/out/e2e_bd_012-38540297a9d995a2",
+    ):
+        fields = observed_lane_fields(probe, machine, active, identities)
+        _, errors = validate_lane_receipt({**receipt, **fields}, identities, pins, "local")
+        assert errors == [
+            "invalid_lane_profile (local): ''",
+            "invalid_lane_target (local): ('x86_64-linux', '', '', '')",
+            f"toolchain_mismatch (local): expected {PINNED_TOOLCHAIN}",
+        ], (probe, errors)
+
+    probe = f"target/debug/{suffix}"
+    for other_active in (f"stable-{target}", f"{PINNED_TOOLCHAIN}-aarch64-apple-darwin"):
+        fields = observed_lane_fields(probe, machine, other_active, identities)
+        _, errors = validate_lane_receipt({**receipt, **fields}, identities, pins, "local")
+        assert errors == [
+            "invalid_lane_target (local): ('x86_64-linux', 'debug', 'L1', '')",
+            f"toolchain_mismatch (local): expected {PINNED_TOOLCHAIN}",
+        ], (other_active, errors)
+
+
 def compare_lane_receipts(path_a, path_b, identities, pins):
     def reject_duplicate_keys(pairs):
         obj = {}
@@ -112,6 +178,10 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
         "toolchain": PINNED_TOOLCHAIN,
     }
 
+
+if sys.argv[1:] == ["--test-lane-identity"]:
+    test_lane_identity()
+    sys.exit(0)
 
 if sys.argv[1:2] == ["--compare-only"]:
     if len(sys.argv) != 4:
@@ -1183,9 +1253,6 @@ writer.emit(
 # ----------------------------------------------------------------------------
 t0 = tl.time.monotonic_ns()
 identities, pins = lane_contract()
-probe_dir = Path(PROBE_BIN).parent
-lane_profile = probe_dir.parent.name if probe_dir.name == "deps" else ""
-lane_id, expected_target = identities.get((lane_machine, lane_profile), ("", ""))
 try:
     active = subprocess.run(
         ["rustup", "show", "active-toolchain"], cwd=REPO_ROOT, capture_output=True,
@@ -1194,20 +1261,15 @@ try:
     active = active[0] if active else ""
 except (OSError, subprocess.SubprocessError):
     active = ""
-observed_toolchain = PINNED_TOOLCHAIN if active == f"{PINNED_TOOLCHAIN}-{expected_target}" else active
 lane_receipt = {
     "blake3_vectors_all_outputs_blake3": observed_b3_agg,
     "exp_max_finite_bits": str(ka_parsed.get("exp_max_finite_bits", "missing")),
     "ka_sub_12_inputs_blake3": ka_inputs_digest,
     "ka_sub_12_output_blake3": obs_ka_out_b3,
     "ka_sub_12_output_sha256": obs_ka_out_sha,
-    "lane_id": lane_id,
-    "lane_machine": lane_machine,
-    "lane_profile": lane_profile,
+    **observed_lane_fields(PROBE_BIN, lane_machine, active, identities),
     "ln_min_subnormal_bits": str(ka_parsed.get("ln_min_subnormal_bits", "missing")),
     "schema": LANE_SCHEMA,
-    "target_triple": expected_target if active == f"{PINNED_TOOLCHAIN}-{expected_target}" else "",
-    "toolchain": observed_toolchain,
     "verdict": "PASS" if pins_ok and b3_ok and ka_ok else "FAIL",
 }
 _, local_errors = validate_lane_receipt(lane_receipt, identities, pins, "local")
@@ -1234,8 +1296,9 @@ else:
     lane_errs = local_errors
     observed_lanes = {
         "lane": {"t": "str", "v": lane_machine},
-        "profile": {"t": "str", "v": lane_profile},
+        "profile": {"t": "str", "v": lane_receipt["lane_profile"]},
         "target": {"t": "str", "v": lane_receipt["target_triple"]},
+        "active_toolchain": {"t": "str", "v": active},
     }
 
 dt_lane = (tl.time.monotonic_ns() - t0) / 1_000_000.0

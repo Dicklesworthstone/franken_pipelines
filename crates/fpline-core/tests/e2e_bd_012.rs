@@ -678,6 +678,23 @@ fn e2e_bd_012_core_determinism() {
 }
 
 #[test]
+fn bd012_lane_identity_uses_cargo_profile_and_actual_toolchain() {
+    let root = repo_root();
+    let output = Command::new("python3")
+        .arg(root.join("tests/e2e/bd-012-core-determinism.py"))
+        .arg("--test-lane-identity")
+        .current_dir(&root)
+        .output()
+        .expect("run BD-012 lane identity regression checks");
+    assert!(
+        output.status.success(),
+        "lane identity checks failed ({}):\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
     let root = repo_root();
     let script = root.join("tests/e2e/bd-012-core-determinism.sh");
