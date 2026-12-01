@@ -20,7 +20,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Output, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -2440,6 +2440,45 @@ impl fmt::Display for TimedProcessError {
     }
 }
 
+fn poll_timed_child(
+    child: &mut Child,
+    mut status: Option<ExitStatus>,
+    remaining: Duration,
+    timeout: Duration,
+) -> Result<Option<ExitStatus>, TimedProcessError> {
+    fn kill_and_reap(child: &mut Child) -> Result<(), String> {
+        if let Err(error) = child.kill() {
+            // Reap if it exited concurrently. A failed kill gives no bound on a blocking wait.
+            let error = format!("failed to kill child: {error}");
+            return Err(match child.try_wait() {
+                Ok(_) => error,
+                Err(reap_error) => format!("{error} (also failed to poll child for reaping: {reap_error})"),
+            });
+        }
+        child.wait().map(|_| ()).map_err(|error| format!("failed to reap child: {error}"))
+    }
+
+    // Refresh an unknown exit status even if the polling thread woke after the deadline.
+    if status.is_none() {
+        match child.try_wait() {
+            Ok(next_status) => status = next_status,
+            Err(error) => {
+                if let Err(cleanup_error) = kill_and_reap(child) {
+                    return Err(TimedProcessError::Io(io::Error::other(format!("{error} ({cleanup_error})"))));
+                }
+                return Err(TimedProcessError::Io(error));
+            }
+        }
+    }
+    if remaining.is_zero() {
+        let child_id = child.id();
+        let waiting_for_io = status.is_some();
+        let cleanup_error = if waiting_for_io { None } else { kill_and_reap(child).err() };
+        return Err(TimedProcessError::Timeout { duration: timeout, child_id, waiting_for_io, cleanup_error });
+    }
+    Ok(status)
+}
+
 /// Wait for the child and its I/O under a single deadline. A descendant may hold a pipe open
 /// after the child exits, so only join I/O threads that have already finished.
 /// Each per-input harness run stops at its first timeout and can leave at most one blocked stdin writer.
@@ -2459,18 +2498,6 @@ pub(crate) fn timed_output(
     fn collected(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8>> {
         let Some(reader) = reader else { return Ok(Vec::new()); };
         reader.join().map_err(|_| io::Error::other("subprocess pipe reader panicked"))?
-    }
-
-    fn kill_and_reap(child: &mut Child) -> Result<(), String> {
-        if let Err(error) = child.kill() {
-            // Reap if it exited concurrently. A failed kill gives no bound on a blocking wait.
-            let error = format!("failed to kill child: {error}");
-            return Err(match child.try_wait() {
-                Ok(_) => error,
-                Err(reap_error) => format!("{error} (also failed to poll child for reaping: {reap_error})"),
-            });
-        }
-        child.wait().map(|_| ()).map_err(|error| format!("failed to reap child: {error}"))
     }
 
     let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
@@ -2498,23 +2525,7 @@ pub(crate) fn timed_output(
     let mut status = None;
     let status = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            let child_id = child.id();
-            let waiting_for_io = status.is_some();
-            let cleanup_error = if waiting_for_io { None } else { kill_and_reap(&mut child).err() };
-            return Err(TimedProcessError::Timeout { duration: timeout, child_id, waiting_for_io, cleanup_error });
-        }
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(next_status) => status = next_status,
-                Err(error) => {
-                    if let Err(cleanup_error) = kill_and_reap(&mut child) {
-                        return Err(TimedProcessError::Io(io::Error::other(format!("{error} ({cleanup_error})"))));
-                    }
-                    return Err(TimedProcessError::Io(error));
-                }
-            }
-        }
+        status = poll_timed_child(&mut child, status, remaining, timeout)?;
         if let Some(status) = status
             && stdout.as_ref().is_none_or(JoinHandle::is_finished)
             && stderr.as_ref().is_none_or(JoinHandle::is_finished)
@@ -3870,6 +3881,19 @@ mod tests {
             &cfg,
         );
         assert!(clean.is_empty(), "allowlisted public URLs must pass: {clean:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timed_output_refreshes_exit_status_at_deadline() {
+        let mut child = Command::new("true").spawn().expect("spawn a child that exits");
+        assert!(child.wait().expect("wait for the child to exit").success());
+
+        // The child has exited, but the polling loop has no stored exit status.
+        let result = poll_timed_child(&mut child, None, Duration::ZERO, Duration::from_secs(2));
+        assert!(matches!(result, Err(TimedProcessError::Timeout {
+            waiting_for_io: true, cleanup_error: None, ..
+        })), "expected the deadline poll to discover the child's exit, got {result:?}");
     }
 
     #[cfg(unix)]
