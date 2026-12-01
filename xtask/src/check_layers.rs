@@ -117,6 +117,9 @@ impl CommonProfileArgs {
             "--json" => self.json_mode = true,
             _ => return Ok(false),
         }
+        if self.allow_live && (!self.metadata_map.is_empty() || self.metadata_dir.is_some()) {
+            return Err("--live is mutually exclusive with --metadata and --metadata-dir".into());
+        }
         Ok(true)
     }
 
@@ -681,6 +684,17 @@ pub(crate) fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfi
         }
     }
     roots
+}
+
+pub(crate) fn require_all_profile_roots(meta: &CargoMetadata, profile: &BuildProfile) -> Result<(), String> {
+    if profile.process.is_empty() {
+        return Err(format!("profile `{}` has no declared processes", profile.id));
+    }
+    for (process, spec) in &profile.process {
+        meta.profile_package_id(&spec.package)
+            .map_err(|error| format!("profile `{}` process `{process}`: {error}", profile.id))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn reachable_resolved_ids(meta: &CargoMetadata, roots: &BTreeSet<String>, profile: &BuildProfile) -> BTreeSet<String> {
@@ -1290,15 +1304,20 @@ pub fn load_metadata_for_profile(
     allow_live_cargo: bool,
     repo_root: &Path,
 ) -> Result<(CargoMetadata, String), String> {
+    let validate = |raw: &str, root: Option<&Path>, invocation| {
+        let meta = parse_cargo_metadata_json(raw, root)?;
+        require_all_profile_roots(&meta, profile)?;
+        Ok((meta, invocation))
+    };
     if let Some(path) = metadata_map.get(&profile.id).or_else(|| metadata_map.get("*")) {
         let raw = fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        return Ok((parse_cargo_metadata_json(&raw, fixture_root)?, format!("fixture:{} [profile:{}]", path.display(), profile.id)));
+        return validate(&raw, fixture_root, format!("fixture:{} [profile:{}]", path.display(), profile.id));
     }
     if let Some(dir) = metadata_dir {
         let cand = dir.join(format!("{}.json", profile.id));
         if cand.is_file() {
             let raw = fs::read_to_string(&cand).map_err(|e| format!("failed to read {}: {e}", cand.display()))?;
-            return Ok((parse_cargo_metadata_json(&raw, fixture_root)?, format!("fixture:{} [profile:{}]", cand.display(), profile.id)));
+            return validate(&raw, fixture_root, format!("fixture:{} [profile:{}]", cand.display(), profile.id));
         }
     }
     if allow_live_cargo {
@@ -1315,12 +1334,7 @@ pub fn load_metadata_for_profile(
             return Err(format!("`{inv}` failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
         let raw = String::from_utf8(out.stdout).map_err(|e| format!("non-UTF-8 output from `{inv}`: {e}"))?;
-        let meta = parse_cargo_metadata_json(&raw, None)?;
-        let wanted: BTreeSet<&str> = profile.process.values().map(|p| p.package.as_str()).collect();
-        if !wanted.is_empty() && !meta.packages.values().any(|p| wanted.contains(p.name.as_str())) {
-            return Err(format!("profile `{}` packages ({wanted:?}) absent from live workspace `{}`", profile.id, repo_root.display()));
-        }
-        return Ok((meta, inv));
+        return validate(&raw, None, inv);
     }
     Err(format!("no resolved cargo metadata invocation supplied for profile `{}`", profile.id))
 }
@@ -1527,6 +1541,50 @@ mod tests {
 
     fn clean_m0_profile() -> BuildProfile {
         make_profile("m0", "M0", &[("fpline-service", &["m0"]), ("fpline-runtime", &["m0"]), ("fpline-cli", &["m0"])])
+    }
+
+    #[test]
+    fn profile_loader_requires_all_declared_process_packages() {
+        let dir = temp_test_dir("missing-process");
+        let path = dir.join("metadata.json");
+        let fixture = BTreeMap::from([("m0".into(), path.clone())]);
+        let profile = clean_m0_profile();
+        let snapshot = |ids: &[&str]| {
+            let members = ids.iter().map(|id| format!("{id:?}")).collect::<Vec<_>>().join(",");
+            let packages = ids.iter().map(|id| format!(r#"{{"id":{id:?},"name":{id:?},"version":"1.0.0"}}"#))
+                .collect::<Vec<_>>().join(",");
+            let nodes = ids.iter().map(|id| format!(r#"{{"id":{id:?}}}"#)).collect::<Vec<_>>().join(",");
+            format!(r#"{{"workspace_members":[{members}],"packages":[{packages}],"resolve":{{"nodes":[{nodes}]}}}}"#)
+        };
+        fs::write(&path, snapshot(&["fpline-service", "fpline-cli"])).unwrap();
+        assert!(load_metadata_for_profile(&profile, &fixture, None, None, false, &dir).is_ok());
+        fs::write(&path, snapshot(&["fpline-service"])).unwrap();
+        let error = load_metadata_for_profile(&profile, &fixture, None, None, false, &dir).unwrap_err();
+        assert!(error.contains("process `fpline`") && error.contains("fpline-cli"), "{error}");
+    }
+
+    #[test]
+    fn live_and_fixture_profile_flags_are_mutually_exclusive() {
+        let parse = |flags: &[&str]| -> Result<(), String> {
+            let args = flags.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            let mut common = CommonProfileArgs::default();
+            let mut i = 0;
+            while i < args.len() {
+                assert!(common.parse_one(&args, &mut i)?);
+                i += 1;
+            }
+            Ok(())
+        };
+        assert!(parse(&["--live"]).is_ok());
+        for fixture in ["--metadata", "--metadata-dir"] {
+            assert!(parse(&[fixture, "fixture-path"]).is_ok());
+            for flags in [
+                ["--live", fixture, "fixture-path"],
+                [fixture, "fixture-path", "--live"],
+            ] {
+                assert!(parse(&flags).unwrap_err().contains("mutually exclusive"));
+            }
+        }
     }
 
     fn eval(meta: &CargoMetadata, profile: &BuildProfile, reg: &BudgetRegistry) -> ProfileLayerReport {

@@ -996,6 +996,20 @@ impl CargoMetadata {
         }
         Ok(())
     }
+
+    pub(crate) fn profile_package_id(&self, package: &str) -> Result<&str, String> {
+        let mut matching = self.workspace_members.iter().filter(|id| {
+            self.packages.get(*id).is_some_and(|pkg| pkg.source.is_none() && pkg.name == package)
+        });
+        let id = matching.next().ok_or_else(|| format!("package `{package}` is not a workspace member"))?;
+        if matching.next().is_some() {
+            return Err(format!("package `{package}` has ambiguous workspace identities"));
+        }
+        if !self.resolve_nodes.contains_key(id) {
+            return Err(format!("package `{package}` has no resolve node"));
+        }
+        Ok(id)
+    }
 }
 
 pub fn parse_cargo_metadata_json(
@@ -2711,22 +2725,19 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
     // Map process_name -> (root_pkg_id, uses_runtime)
     let mut process_roots: Vec<(String, String, bool)> = Vec::new();
     if let Some(prof) = opts.profile {
-        for bin in &prof.binaries {
-            let spec = prof.process.get(bin);
-            let pkg_name = spec.map(|s| s.package.as_str()).unwrap_or(bin.as_str());
-            let uses_runtime = spec.map(|s| s.uses_runtime).unwrap_or(true);
-            if let Some(pid) = find_root_package_id(meta, pkg_name, bin) {
-                process_roots.push((bin.clone(), pid, uses_runtime));
-            } else if !opts.allow_missing_runtime {
+        for (bin, spec) in &prof.process {
+            if let Ok(pid) = meta.profile_package_id(&spec.package) {
+                process_roots.push((bin.clone(), pid.to_owned(), spec.uses_runtime));
+            } else {
                 diagnostics.push(CheckDiagnostic {
                     code: "missing_profile_binary_package".to_string(),
                     refusal_code: None,
                     profile: Some(prof.id.clone()),
                     process: Some(bin.clone()),
-                    package: Some(pkg_name.to_string()),
+                    package: Some(spec.package.clone()),
                     detail: format!(
-                        "profile '{}': binary '{bin}' (package '{pkg_name}') not found in resolved cargo metadata",
-                        prof.id
+                        "profile '{}': binary '{bin}' has no unambiguous resolved workspace package '{}'",
+                        prof.id, spec.package,
                     ),
                 });
             }
@@ -3145,13 +3156,18 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
 
     // Build order-independent normalized inventory & resolved graph digest.
     let normalized_inventory: Vec<NormalizedPackageEntry> = inventory_map.into_values().collect();
-    let resolved_graph_digest = compute_inventory_digest(&normalized_inventory);
+    let mut resolved_graph_digest = String::new();
+    if opts.profile.is_none_or(|p| process_roots.len() == p.process.len()) {
+        resolved_graph_digest = compute_inventory_digest(&normalized_inventory);
+    }
 
     let manifest_digest = opts.profiles_manifest.map(|m| m.canonical_digest.clone());
     let profile_row_digest = opts.profile.map(BuildProfile::row_digest);
 
     // 4. Verify ProfileReceipt binding (BDF-008: manifest, row, resolved graph, lock, isolated mode).
-    if let Some(receipt) = opts.receipt {
+    if let Some(receipt) = opts.receipt
+        && !resolved_graph_digest.is_empty()
+    {
         verify_profile_receipt(
             receipt,
             &profile_id,
@@ -3174,26 +3190,6 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
         refusal_codes,
         normalized_inventory,
     }
-}
-
-fn find_root_package_id(meta: &CargoMetadata, pkg_name: &str, bin_name: &str) -> Option<String> {
-    // Prefer exact workspace package name match, then bin target match.
-    for (id, pkg) in &meta.packages {
-        if pkg.name == pkg_name && meta.workspace_members.contains(id) {
-            return Some(id.clone());
-        }
-    }
-    for (id, pkg) in &meta.packages {
-        if pkg.name == pkg_name {
-            return Some(id.clone());
-        }
-    }
-    for (id, pkg) in &meta.packages {
-        if pkg.bin_targets.iter().any(|b| b == bin_name) {
-            return Some(id.clone());
-        }
-    }
-    None
 }
 
 struct ClosureTraversal {
@@ -5007,6 +5003,17 @@ mod tests {
         let clean = evaluate_profile_deps(&meta, &opts);
         assert!(clean.passed(), "{:?}", clean.diagnostics);
         assert!(!clean.resolved_graph_digest.is_empty());
+        let mut partial = meta.clone();
+        let cli = partial.profile_package_id("fpline-cli").unwrap().to_owned();
+        partial.packages.remove(&cli);
+        partial.workspace_members.remove(&cli);
+        partial.resolve_nodes.remove(&cli);
+        let refused = evaluate_profile_deps(&partial, &opts);
+        assert!(refused.diagnostics.iter().any(|d| {
+            d.code == "missing_profile_binary_package" && d.package.as_deref() == Some("fpline-cli")
+        }));
+        assert_eq!(refused.to_json_value().get("resolved_graph_digest"), Some(&JsonValue::Null));
+
         meta.resolve_nodes.clear();
         let refused = evaluate_profile_deps(&meta, &opts);
         assert!(!refused.passed());
