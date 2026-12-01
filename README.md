@@ -142,6 +142,21 @@ an issuer resubmission. The selector orders issuer vintages before choosing the 
 so missing parser output cannot bring back a replaced or withdrawn value. Historical public
 reconstruction needs exact-byte publication evidence and remains marked as hindcast.
 
+LegalFacts and FilingFacts can now export guarded canonical archives and restore them against
+independently expected identities, worlds, pinned units and required predecessor/issuer records.
+Restoration rebuilds the original constructors and must reproduce every byte. Archive disclosure
+requires Artifact permission for the exact body digest under every transitive source grant;
+permission to view selected fields does not release the entire record. Durable storage and
+numeric Claim restoration remain separate work.
+
+Legal history can select a complete effective period at a pinned knowledge cut,
+partitioning it where the governing record changes. Gaps, conflicting revisions
+and invalidated witnesses refuse the complete period; restricted segments cannot
+leak through partial results. Point and interval queries share lineage selection,
+including corrections that expand or narrow their predecessors' applicability.
+The interval result supplies the legal basis for later charge calculations;
+it does not perform billing or turn a point witness into a period-wide approval.
+
 The filing and authorization scenario adapters exercise their actual library APIs and produce
 FMT-TESTLOG-1 records only when executed. Their synthetic source cases do not qualify real filing
 extraction, production authentication or a release gate. Native execution remains pending.

@@ -264,6 +264,31 @@ Invalidated witnesses and conflicting operative leaves cannot produce an
 eligible legal-use handoff. Current label/rights checks include every record
 that affects selection before those diagnostics are exposed.
 
+LegalHistory also resolves a complete half-open effective interval at one pinned
+knowledge cut. Its guarded LegalIntervalSelection contains ordered, gap-free
+segments, each with the exact LegalView selected throughout that segment, and
+a deterministic fingerprint binding the query and its selection evidence.
+Adjacent segments with the same selected fact and status witness coalesce.
+For a visible history, a gap or unresolved branch refuses the whole interval
+with 222; an invalidated material witness refuses with 561. An entirely absent
+domain remains NotFound. A restricted segment suppresses the complete
+result before segment counts, endpoints or those diagnostics can escape.
+
+Point and interval queries share the same lineage selector. An eligible revision
+suppresses its immutable ancestors within its current or replaced extent, so
+a multi-step correction cannot conflict with its own ancestor. Original-decider
+availability is still applied first: unavailable records do not supply interval
+boundaries or external witness metadata merely because the current reader can
+access them. A descendant carries ancestor identities, not proof that those
+ancestors' separate status witnesses reached the original decider. The expanded
+point-query guard fingerprint uses fpline.legal-selection/2; existing canonical
+LegalFact and FilingFact bodies and their content identities are unchanged.
+
+An interval result is a legal-basis selection, not a bill or permission to
+recognize revenue. Consumers must explicitly price each legal segment, or
+require one selected fact to cover their entire requested period. The existing
+point status witness does not acquire whole-period authority through this API.
+
 The local transition-shape check enforces the explicit section 8.4 edges only.
 It does not replace fpline-automata's registered per-kind automaton, statutory
 clock proof, issuer authentication or authority admission.
@@ -336,6 +361,39 @@ and a current reader's permissions do not change the original decider's
 information set. Recovered public bytes require independent publication evidence
 and remain marked as reconstruction, never operational forecast admission.
 
+### Canonical archive and restoration
+
+LegalFact and FilingFact expose project_archive through the same current world,
+content-entitlement and naming guard as their views. Archive delivery uses
+Artifact rights. The guard derives the exact record digest as a byte-object use
+for every transitive source; caller-supplied empty uses or field-only grants
+cannot release a complete body. Original public audiences remain public when
+the form changes. RecordArchive has opaque Debug and exposes bytes only after
+this guarded materialization. A previously disclosed archive is not a continuing
+entitlement or a durability acknowledgement.
+
+Restoration requires the canonical body plus an independently expected content
+identity, world and pinned unit registry. FilingFact additionally requires its
+actual FilingAct and, for re-extraction, its exact previous record. Legal
+corrections and transitions require their immediate immutable predecessor; its
+history must match the complete encoded prefix. The decoder rebuilds through
+the same checked constructors and accepts only byte-identical reconstruction.
+
+The reader bounds total bytes, fields and collection lengths before allocation,
+checks UTF-8 and exact enum/Boolean tags, rejects trailing bytes and unknown
+body versions, and refuses duplicate or noncanonical set/map ordering. Quantity
+payloads reuse the existing exact codecs and compare the entire embedded basis
+row to the supplied registry, including physical definitions and source
+citations. Rate bodies retain their existing kind/basis identity; the owner
+must independently pin the denominator registry because those v1 bodies do not
+embed a complete rate-basis row.
+
+Restoring bytes does not authenticate issuer acts, source SHA-256 references,
+receipts, log membership or observation policies. Those admissions remain
+external. Current disclosure is re-evaluated on each restored record. This v1
+reader supplies no automatic version migration, numeric Claim restoration,
+durable storage engine or permission to read an arbitrary archive.
+
 ## Determinism class
 
 Exact. Numeric boundaries use Rational, checked integers or typed ExactQty.
@@ -384,6 +442,13 @@ Access decisions, admissible witness facts and source resolution are external
 inputs.
 
 ## Oracles
+
+Legal interval regressions specify complete status timelines, expanded and
+narrowed corrections, true forks, incomplete coverage and half-open boundaries.
+They compare explicit expected partitions and point queries, preserve old
+fingerprints after later invalidation and unavailable appends, and require whole
+result suppression when any influential segment is hidden. Synthetic source
+acts exercise the real library; authored tests are not execution evidence.
 
 Support regressions use the plan's stipulated 410,000 + 395,000 = 805,000
 disjoint-day total and 2,412,000 six-cell overlapping-series total. Hand-derived
@@ -461,8 +526,8 @@ pending; authored scenarios are not PASS evidence.
 BD-032, BD-033, BD-035 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
 persisted Claim/query product or production no-laundering qualification.
 
-Authority-store resolution, durable append/replay of record lineage, canonical
-record decoding/storage transport, production query/CLI integration, survey
+Authority-store resolution, durable append/replay of record lineage, numeric Claim
+record decoding, storage transport, production query/CLI integration, survey
 output, authenticated viewer-policy resolution, independent reviewed source
 packs and calibration scoring campaigns remain with their downstream owners. The library does not verify signatures,
 gate records, admitted acts, visibility decisions, tolerance registries or
@@ -502,5 +567,6 @@ domain cards, all calculated-charge/refund-to-Claim adapters and the complete
 show/explain/exposure product models remain open. Public named record views are
 withheld under the existing naming default. Per-kind registered automata and
 the durable authority log are not supplied by an in-memory LegalHistory.
-Canonical encodings have no persistence decoder or N-1 migration guarantee
-yet; published content identities bind this explicit v1 body.
+LegalFact and FilingFact restore their existing v1 bodies with exact identity
+and constructor revalidation. Numeric Claim decoding and an N-1 migration
+guarantee remain open; published content identities bind each explicit v1 body.

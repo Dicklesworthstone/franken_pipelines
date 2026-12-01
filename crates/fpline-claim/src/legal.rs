@@ -6,6 +6,10 @@
 //! checker below implements only the explicitly specified section 8.4 edges.
 //! History is an immutable projection of externally admitted records, never an
 //! authority store, writer, or durability acknowledgement.
+mod codec;
+mod query;
+pub use query::{LegalIntervalSegment, LegalIntervalSelection};
+
 use crate::{
     ClaimError, Existence, GuardedOutput, Label, Projected, QueryCut,
     RightsManifest, ScopeId, ViewContext, guard,
@@ -725,71 +729,7 @@ impl LegalHistory {
         Ok(Self { versions })
     }
 
-    /// Select at an effective instant and an independent original knowledge cut.
-    /// This point query cannot silently price an interval across a legal change.
-    /// Current disclosure wraps the selection and every resulting diagnostic.
-    pub fn project_at(
-        &self, world: &WorldId, effective: Instant, cut: &QueryCut, context: &ViewContext<'_>,
-    ) -> Result<Projected<Result<LegalView, RecordError>>, ClaimError> {
-        let eligible: Vec<_> = self.versions.iter().filter(|version|
-            version.admitted_sequence <= cut.sequence()
-                && version.available_to_decider.available_by(cut.at())
-                && version.fact.spec.act.time().available_by(cut.at())
-        ).collect();
-        let relevant: Vec<_> = eligible.iter().copied().filter(|version|
-            version.fact.spec.time.effective().contains(effective)
-                || version.fact.revision.is_some_and(|(_, replaced)| replaced.contains(effective))
-        ).collect();
-        if relevant.is_empty() { return guard(None, context, || Err(RecordError::LegalStatusInsufficient)); }
-        let mut label = Label::public();
-        let mut rights = RightsManifest::new([])?;
-        for version in &relevant {
-            let (Ok(joined_label), Ok(joined_rights)) =
-                (label.join(&version.fact.spec.confidentiality), rights.join(&version.fact.spec.rights))
-            else { return Ok(Projected::NotFound); };
-            label = joined_label; rights = joined_rights;
-        }
-        let first = relevant[0];
-        let mut fingerprint = Canonical::new(b"fpline.legal-selection/1\0");
-        fingerprint.text(cut.anchor().as_str()); fingerprint.u64(cut.sequence());
-        fingerprint.i64(cut.at().unix_seconds()); fingerprint.i64(effective.unix_seconds());
-        fingerprint.count(relevant.len());
-        for version in &relevant { fingerprint.digest(version.fact.id.digest()); }
-        // All active records have individually bounded bodies; only their fixed
-        // size identities are encoded here, so the bound cannot be exceeded.
-        let digest = match fingerprint.finish() {
-            Ok(bytes) => hash(&bytes),
-            Err(_) => return Ok(Projected::NotFound),
-        };
-        guard(Some(GuardedOutput {
-            world: first.fact.world(), label: &label, existence: &Existence::ContentOnly,
-            digest, rights: &rights,
-        }), context, || {
-            guard_named_record(context)?;
-            if first.fact.world() != world { return Err(RecordError::WorldMismatch); }
-            if relevant.iter().any(|version| version.witness.invalidated_at_sequence
-                .is_some_and(|sequence| sequence <= cut.sequence())) {
-                return Err(RecordError::StaleAnchor);
-            }
-            let superseded: BTreeSet<_> = eligible.iter()
-                .filter(|version| version.fact.revision.is_some_and(|(_, replaced)| replaced.contains(effective)))
-                .filter_map(|version| version.fact.supersedes()).collect();
-            let leaves: Vec<_> = relevant.iter().filter(|candidate|
-                candidate.fact.spec.time.effective().contains(effective)
-                    && !superseded.contains(&candidate.fact.id)
-            ).collect();
-            if leaves.len() != 1 { return Err(RecordError::LegalStatusInsufficient); }
-            let selected = leaves[0];
-            let ancestors: BTreeSet<_> = selected.fact.history.iter().copied().collect();
-            if eligible.iter().any(|version| {
-                (version.fact.id == selected.fact.id || ancestors.contains(&version.fact.id))
-                    && version.witness.invalidated_at_sequence.is_some_and(|seq| seq <= cut.sequence())
-            }) { return Err(RecordError::StaleAnchor); }
-            let mut view = selected.fact.view()?;
-            view.eligibility = Some(LegalEligibility { cut: cut.clone(), effective, witness: selected.witness.digest });
-            Ok(view)
-        })
-    }
+
 }
 
 macro_rules! exact_legal_outputs {
@@ -804,5 +744,5 @@ exact_legal_outputs!(
     LegalPayloadView, Retroactivity, Jurisdiction, RecordTruth,
     LegalRecordSupport, LegalFactSpec, LegalChange, RefundResolution,
     LegalFact, LegalView, AdmittedLegalExposure, LegalUse, LegalUseAdmission, LegalWitness,
-    AdmittedLegalVersion, LegalHistory,
+    AdmittedLegalVersion, LegalHistory, LegalIntervalSegment, LegalIntervalSelection,
 );
