@@ -502,6 +502,18 @@ fn normalize_snake(raw: &str) -> String {
     out.trim_matches('_').to_owned()
 }
 
+/// Returns split points inside all-capital words. A capital followed by a
+/// lowercase letter starts a new word, as in `XRay`.
+fn capital_word_splits(raw: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = raw.as_bytes();
+    bytes.windows(2).enumerate().filter_map(move |(idx, pair)| {
+        (pair[0].is_ascii_uppercase()
+            && pair[1].is_ascii_uppercase()
+            && !bytes.get(idx + 2).is_some_and(u8::is_ascii_lowercase))
+        .then_some(idx + 1)
+    })
+}
+
 fn contains_word_bounded_needle(norm: &str, needle: &str) -> bool {
     if norm == needle { return true; }
     let bytes = norm.as_bytes();
@@ -843,12 +855,20 @@ pub fn scan_source_for_flags(
             TokKind::Str(s) => (true, s.as_str()),
             _ => continue,
         };
-        let hits = match_flags_in_text(raw_text, scan_flags, retired_aliases);
-        if hits.is_empty() { continue; }
-
-        let upper_camel = raw_text.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        let mixed_case = !is_str
+            && raw_text.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
             && raw_text.bytes().all(|b| b.is_ascii_alphanumeric())
             && raw_text.bytes().any(|b| b.is_ascii_lowercase());
+        let mut hits = match_flags_in_text(raw_text, scan_flags, retired_aliases);
+        if hits.is_empty() && mixed_case {
+            // An all-capital word can hide the end of a flag, as in FilingCLAIMX.
+            hits.extend(capital_word_splits(raw_text).flat_map(|split| {
+                match_flags_in_text(&raw_text[..split], scan_flags, retired_aliases)
+            }));
+        }
+        if hits.is_empty() { continue; }
+
+        let upper_camel = mixed_case && capital_word_splits(raw_text).next().is_none();
         let next = toks.get(idx + 1).map(|t| &t.kind);
         let next2 = toks.get(idx + 2).map(|t| &t.kind);
         let prev = idx.checked_sub(1).and_then(|p| toks.get(p)).map(|t| &t.kind);
@@ -2043,6 +2063,7 @@ struct FilingClaimTiming { observed_at: u64 }
 fn at_time(timing: FilingClaimTiming) -> FilingClaimTiming {
     FilingClaimTiming { observed_at: timing.observed_at }
 }
+struct FilingClaimX;
 "#;
         let violations = scan_source_for_flags("fpline-claim", "src/filing_reported.rs", source, &flags, &aliases);
         assert!(violations.is_empty(), "{violations:?}");
@@ -2055,6 +2076,8 @@ fn at_time(timing: FilingClaimTiming) -> FilingClaimTiming {
             ("struct FilingClaim;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
             ("struct FILING_CLAIM;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
             ("struct filingClaim;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
+            ("struct FILINGClaimX;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
+            ("struct FilingCLAIMX;", "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
             ("const FILING_CLAIM_ENABLED: bool = true;", "flag_assignment", "filing_claim", "filing_claim"),
             ("fn check() { if FILING_CLAIM_ENABLED { observe(); } }",
                 "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
