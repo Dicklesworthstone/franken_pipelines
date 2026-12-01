@@ -1981,6 +1981,57 @@ impl serde::Serialize for Flags {
     }
 
     #[test]
+    fn descriptive_flag_words_in_function_names_require_a_direct_test_attribute() {
+        let (flags, aliases) = canonical_sets();
+        for (case, source, line) in [
+            ("ordinary function", "fn filing_claim_shortcut() {}", 1),
+            ("cfg(test)", "#[cfg(test)]\nfn filing_claim_x() {}", 2),
+            ("namespaced test", "#[tokio::test]\nfn filing_claim_x() {}", 2),
+            ("doc comment", "/// #[test]\nfn filing_claim_x() {}", 2),
+            ("attribute on preceding item", "#[test]\nfn preceding_test() {}\nfn filing_claim_x() {}", 3),
+        ] {
+            let violations = scan_source_for_flags("fpline-claim", "src/lib.rs", source, &flags, &aliases);
+            assert_eq!(violations.len(), 1, "{case}: {violations:?}");
+            let violation = &violations[0];
+            assert_eq!((violation.line, violation.col), (line, 4), "{case}: {violation:?}");
+            assert_eq!(violation.code, "flag_forbidden_occurrence", "{case}: {violation:?}");
+            assert_eq!(violation.canonical, "filing_claim", "{case}: {violation:?}");
+        }
+    }
+
+    #[test]
+    fn descriptive_flag_words_in_production_bindings_and_reads_are_refused() {
+        let (flags, aliases) = canonical_sets();
+        let source = concat!(
+            "fn emit(requested: bool) {\n",
+            "    let filing_claim_enabled = requested;\n",
+            "    if filing_claim_enabled { std::hint::black_box(true); }\n",
+            "}\n",
+        );
+        let violations = scan_source_for_flags("fpline-claim", "src/lib.rs", source, &flags, &aliases);
+        let actual: Vec<_> = violations.iter()
+            .map(|v| (v.line, v.col, v.code.as_str(), v.canonical.as_str()))
+            .collect();
+        assert_eq!(actual, [
+            (2, 9, "flag_assignment", "filing_claim"),
+            (3, 8, "flag_forbidden_occurrence", "filing_claim"),
+        ]);
+    }
+
+    #[test]
+    fn descriptive_test_names_do_not_exempt_retired_aliases() {
+        let (flags, aliases) = canonical_sets();
+        let source = "#[test]\nfn return_to_service_authorized_replay() {}";
+        let violations = scan_source_for_flags("fpline-claim", "tests/claim_replay.rs", source, &flags, &aliases);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        let violation = &violations[0];
+        assert_eq!((violation.line, violation.col), (2, 4));
+        assert_eq!(violation.code, "retired_alias");
+        assert_eq!(violation.symbol, "return_to_service_authorized");
+        assert_eq!(violation.canonical, "return_to_service");
+    }
+
+    #[test]
     fn prop_bootstrap_and_flags_toml_parity_and_drift() {
         let root = repo_root();
         let golden = root.join("data/golden/bd-007/flags-6.5.toml");
