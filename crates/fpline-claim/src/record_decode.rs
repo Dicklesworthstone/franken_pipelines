@@ -35,6 +35,17 @@ impl<'a> Reader<'a> {
     fn fixed<const N: usize>(&mut self) -> Result<[u8; N], RecordError> {
         self.take(N)?.try_into().map_err(|_| invalid("truncated fixed record field"))
     }
+    /// Consume a bounded byte segment only if it equals a value supplied by its
+    /// independent owner. No fields inside this segment become decoded state.
+    pub(crate) fn exact(&mut self, expected: &[u8]) -> Result<(), RecordError> {
+        if expected.len() > MAX_RECORD_BYTES {
+            return Err(invalid("independent record value exceeds byte limit"));
+        }
+        if self.take(expected.len())? != expected {
+            return Err(invalid("record bytes differ from independently replayed value"));
+        }
+        Ok(())
+    }
     pub(crate) fn tag(&mut self) -> Result<u8, RecordError> { Ok(self.fixed::<1>()?[0]) }
     pub(crate) fn boolean(&mut self) -> Result<bool, RecordError> {
         match self.tag()? {

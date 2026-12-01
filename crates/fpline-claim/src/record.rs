@@ -3,14 +3,16 @@
 //! This is an in-memory record boundary. It neither commits authority nor
 //! authenticates the source-owner handoffs. Canonical bytes stay private:
 //! disclosure uses the current lane policy and the existing numerical G-EXEC
-//! gate. The v1 body supports the exact, closed numeric series implemented by
-//! NumericClaim; distribution/category payloads need their own typed encoders.
+//! gate. Claim-only source graphs retain the v1 body. Filing-bearing graphs use
+//! v2 and bind their typed source identities, original selection and concept
+//! admissions. Distribution/category payloads need their own typed encoders.
 use crate::{
     BlockingAxis, Calibration, CalibrationRecord, ClaimError, ClaimInput,
     ClaimState, Color, Conflict, Coverage, DataOrigin, Dimension, Evidence,
-    EvidenceClass, Finality, Freshness, GateDisposition, InputRole, Knowledge,
-    Label, NumericClaim, NumericProposition, NumericSeriesView, NumericTransform,
-    Observability, Purpose, QualificationRestriction, RenderMetadata, Rendered,
+    EvidenceClass, FilingFactId, Finality, Freshness, GateDisposition, InputRole, Knowledge,
+    Label, NumericClaim, NumericProposition, NumericSeriesView, NumericSourceId,
+    NumericSourceMetadata, NumericTransform,
+    Observability, Purpose, QualificationRestriction, Rendered,
     ScopeId, ScalarSemantics, StaleReason, Support, SupportCell,
     TemporalResolution, TransformId, UseRequest, Visibility,
     Existence, GuardedOutput, Projected, RightsManifest, ViewContext, guard,
@@ -24,6 +26,9 @@ use fpline_time::{
 use fpline_units::{ClaimId, Digest, HvBasis, Rational, RuntimeId, WaterBasis, WorldId, hash};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+mod archive;
+mod replay;
 
 pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RECORD_ITEMS: usize = 100_000;
@@ -158,6 +163,7 @@ pub enum RecordInputId {
     Source(SourceSha256),
     Act(Digest),
     Parameters(Digest),
+    Filing(FilingFactId),
 }
 impl RecordInputId {
     pub(crate) fn encode(&self, out: &mut Canonical) {
@@ -167,6 +173,7 @@ impl RecordInputId {
             Self::Source(source) => { out.tag(2); out.raw(source.as_bytes()); }
             Self::Act(digest) => { out.tag(3); out.digest(*digest); }
             Self::Parameters(digest) => { out.tag(4); out.digest(*digest); }
+            Self::Filing(id) => { out.tag(5); out.text(id.as_str()); }
         }
     }
 }
@@ -266,14 +273,35 @@ impl Claim {
 
     fn build(
         numeric: NumericClaim, mut descriptor: ClaimDescriptor,
-        source_restrictions: BTreeMap<RecordInputId, SourceRestrictions>,
+        mut source_restrictions: BTreeMap<RecordInputId, SourceRestrictions>,
         sender_taint: &Label, supersedes: Option<ClaimId>,
     ) -> Result<Self, RecordError> {
         bound(source_restrictions.len())?;
         let sources: BTreeSet<_> = numeric.record_source_ids().cloned().collect();
         descriptor.provenance.claims.extend(sources);
+        let mut filing_inputs = BTreeSet::new();
+        for source in numeric.record_filing_sources() {
+            source.require_availability(descriptor.time.availability_time())?;
+            descriptor.provenance.legal_facts.extend(source.material_legal_ids().iter().copied());
+            descriptor.provenance.sources.extend(source.material_source_hashes().iter().copied());
+            filing_inputs.extend(source.material_filing_ids().iter().cloned().map(RecordInputId::Filing));
+            // A caller may add restrictions, never replace the immutable
+            // selected evidence with a public label or an empty rights row.
+            for id in source.material_filing_ids().iter().cloned().map(RecordInputId::Filing)
+                .chain(source.material_legal_ids().iter().copied().map(RecordInputId::Legal))
+                .chain(source.material_source_hashes().iter().copied().map(RecordInputId::Source)) {
+                inherit_source_restrictions(&mut source_restrictions, id, source.restrictions())?;
+            }
+            descriptor.existence = match (&descriptor.existence, source.existence()) {
+                (Existence::Under(requested), Existence::Under(inherited)) =>
+                    Existence::Under(requested.join(inherited)?),
+                _ => Existence::ContentOnly,
+            };
+        }
         descriptor.provenance.validate()?;
-        let material = descriptor.provenance.material_inputs();
+        let mut material = descriptor.provenance.material_inputs();
+        material.extend(filing_inputs);
+        bound(material.len())?;
         if material != source_restrictions.keys().cloned().collect() {
             return Err(RecordError::Invalid("source restrictions must cover exactly every material provenance input"));
         }
@@ -297,7 +325,9 @@ impl Claim {
             label = label.join(&restriction.label)?;
             rights = rights.join(&restriction.rights)?;
         }
-        let mut out = Canonical::new(b"fpline.claim-record/1\0");
+        let mut out = Canonical::new(if numeric.record_has_filing_sources() {
+            b"fpline.claim-record/2\0"
+        } else { b"fpline.claim-record/1\0" });
         put_subject(&mut out, &descriptor.subject);
         numeric.encode_record_payload(&mut out)?;
         put_stamp(&mut out, descriptor.time);
@@ -362,6 +392,20 @@ impl Claim {
             other => other,
         })
     }
+}
+
+fn inherit_source_restrictions(
+    inputs: &mut BTreeMap<RecordInputId, SourceRestrictions>, id: RecordInputId,
+    floor: &SourceRestrictions,
+) -> Result<(), RecordError> {
+    if let Some(existing) = inputs.get_mut(&id) {
+        existing.label = existing.label.join(&floor.label)?;
+        existing.rights = existing.rights.join(&floor.rights)?;
+    } else {
+        bound(inputs.len().checked_add(1).ok_or(RecordError::Invalid("material input overflow"))?)?;
+        inputs.insert(id, floor.clone());
+    }
+    Ok(())
 }
 
 /// The generic record view contains internal identities and locators. Public
@@ -475,7 +519,7 @@ fn put_support(out: &mut Canonical, support: &Support) {
     for cell in support.cells() { out.text(cell.subject().as_str()); put_interval(out, cell.interval()); }
 }
 fn put_coverage(out: &mut Canonical, coverage: &Coverage) {
-    put_support(out, coverage.domain()); put_support(out, coverage.measured());
+    put_support(out, coverage.domain()); put_support(out, coverage.measured_support());
     out.count(coverage.imputed().len());
     for imputed in coverage.imputed() {
         out.text(imputed.transform.as_str()); out.digest(imputed.witness);
@@ -597,6 +641,8 @@ fn put_dimension(out: &mut Canonical, dimension: &Dimension) -> Result<(), Recor
         out.tag(1); out.text(kind.name()); out.text(basis.as_str());
     } else if let Some((gas, energy)) = dimension.heating_bases() {
         out.tag(2); out.text(gas.as_str()); out.text(energy.as_str());
+    } else if let Some(currency) = dimension.money_currency() {
+        out.tag(3); out.text(currency.code());
     } else { return Err(RecordError::Invalid("unsupported numerical dimension")); }
     out.tag(match dimension.gas_water_basis() {
         None => 0, Some(WaterBasis::Dry) => 1, Some(WaterBasis::Saturated) => 2,
@@ -656,7 +702,7 @@ pub(crate) struct RecordNumericSnapshot<'a> {
     pub(crate) semantics: ScalarSemantics,
     pub(crate) proposition: &'a NumericProposition,
     pub(crate) values: &'a BTreeMap<SupportCell, Rational>,
-    pub(crate) sources: &'a BTreeMap<ClaimId, RenderMetadata>,
+    pub(crate) sources: &'a BTreeMap<NumericSourceId, NumericSourceMetadata>,
     pub(crate) transforms: &'a BTreeSet<NumericTransform>,
     pub(crate) producer: Option<&'a NumericTransform>,
 }
@@ -689,14 +735,33 @@ pub(crate) fn encode_numeric(
     for (cell, value) in values {
         out.text(cell.subject().as_str()); put_interval(out, cell.interval()); out.rational(*value);
     }
-    bound(sources.len())?; out.count(sources.len());
-    for (source, metadata) in sources {
-        out.text(source.as_str()); out.text(metadata.vintage()); out.text(metadata.uncertainty());
-    }
+    put_numeric_sources(out, sources)?;
     bound(transforms.len())?; out.count(transforms.len());
     for transform in transforms { put_numeric_transform(out, transform); }
     out.boolean(producer.is_some());
     if let Some(producer) = producer { put_numeric_transform(out, producer); }
+    Ok(())
+}
+
+/// The v1 source section is a fixed compatibility boundary. Only a filing key
+/// switches the entire section to tagged v2 source identities.
+fn put_numeric_sources(
+    out: &mut Canonical, sources: &BTreeMap<NumericSourceId, NumericSourceMetadata>,
+) -> Result<(), RecordError> {
+    let typed_sources = sources.keys().any(|id| matches!(id, NumericSourceId::Filing(_)));
+    bound(sources.len())?; out.count(sources.len());
+    for (source, metadata) in sources {
+        if typed_sources {
+            out.tag(match source { NumericSourceId::Claim(_) => 0, NumericSourceId::Filing(_) => 1 });
+        }
+        // A Claim-only graph has exactly the original v1 source bytes.
+        out.text(source.as_str()); out.text(metadata.vintage()); out.text(metadata.uncertainty());
+        match (source, metadata.filing()) {
+            (NumericSourceId::Claim(_), None) => {}
+            (NumericSourceId::Filing(id), Some(filing)) if id == filing.id() => filing.encode(out)?,
+            _ => return Err(RecordError::Invalid("numeric source family and metadata disagree")),
+        }
+    }
     Ok(())
 }
 
@@ -711,3 +776,68 @@ exact_record_outputs!(
     RecordError, SourceSha256, RecordRecipe, RecordProvenance, ClaimAuthority,
     RecordInputId, SourceRestrictions, RecordSubjectKind, RecordSubject, ClaimDescriptor, Claim,
 );
+
+#[cfg(test)]
+mod source_encoding_tests {
+    use super::*;
+
+    #[test]
+    fn claim_only_source_section_preserves_the_v1_binary_fixture() {
+        let metadata = crate::RenderMetadata::new("original", "reported").unwrap();
+        let source = ClaimId::parse("clm_legacy").unwrap();
+        // Admit through the unchanged public leaf API, so the new typed map is
+        // exercised without constructing a source-metadata implementation detail.
+        let scope = ScopeId::parse("fixture").unwrap();
+        let at = fpline_time::Instant::from_unix_seconds(0);
+        let interval = TimeInterval::new(at, at.checked_add_seconds(10).unwrap()).unwrap();
+        let evidence = Evidence::source(crate::SourceEvidence::Measured {
+            verification: hash(b"synthetic fixture verification"), domain: scope.clone(),
+        }, Purpose::AsFiled, scope.clone());
+        let cut = crate::QueryCut::new(RuntimeId::parse("anc_fixture").unwrap(), 1, at).unwrap();
+        let state = ClaimState::evaluate(&evidence, &crate::StateFacts {
+            observation: crate::Observation::Observed, assessment: crate::EvidenceAssessment::Admitted,
+            validity: interval, review_by: None, admitted_sequence: 1,
+            availability: AvailabilityTime::at(at), supersession: None, comparisons: vec![],
+            settlement: crate::SettlementEvidence::NotApplicable,
+        }, &cut, crate::ViewDecision::Visible);
+        let cell = SupportCell::new(scope, interval);
+        let input = ClaimInput::new(crate::ClaimInputParts {
+            evidence, state, coverage: Coverage::complete(Support::new(vec![cell.clone()]).unwrap()).unwrap(),
+            validity: interval, dimension: Dimension::quantity(fpline_units::KindId::Energy,
+                fpline_units::BasisId::parse("BTU-IT").unwrap()), role: InputRole::Series,
+            world: WorldId::parse("shp.fixture").unwrap(), calibration: Calibration::Uncalibrated,
+            origin: DataOrigin::Public, resolution: TemporalResolution::DailyOrCoarser,
+        }).unwrap();
+        let numeric = NumericClaim::from_admitted(input, ScalarSemantics::IntervalTotal,
+            vec![(cell, Rational::ONE)], source, metadata).unwrap();
+        let view = crate::render_numeric_series(Some(&numeric), &crate::UseRequest {
+            from: crate::Meaning::Other, to: crate::Meaning::Other,
+            requirement: crate::UseRequirement::DisplayOrCompute, minimum_ceiling: crate::Ceiling::Assumed,
+            source_resolution: TemporalResolution::DailyOrCoarser, target_resolution: TemporalResolution::DailyOrCoarser,
+            public_data: true, supplied_basis: crate::PropositionBasis::NotApplicable,
+            required_basis: crate::PropositionBasis::NotApplicable,
+            act: None, heating_value: None, refund_exposure: None,
+        }).unwrap();
+        let Rendered::Value { value, .. } = view else { panic!("fixture did not render") };
+        let mut out = Canonical::new(b"");
+        put_numeric_sources(&mut out, value.metadata().sources()).unwrap();
+        // One source; u32 byte lengths; no family tag or optional-field marker.
+        assert_eq!(out.finish().unwrap(),
+            b"\x01\x00\x00\x00\x0a\x00\x00\x00clm_legacy\x08\x00\x00\x00original\x08\x00\x00\x00reported");
+
+        let descriptor = ClaimDescriptor {
+            subject: RecordSubject { kind: RecordSubjectKind::Meter, identity: ScopeId::parse("meter").unwrap() },
+            time: QuadTemporalStamp::new(interval, SupportedTime::at(at), AvailabilityTime::at(at),
+                TimeEvidence::new(TimeSource::Filing, at, Some(0)).unwrap()),
+            provenance: RecordProvenance::default(), authority: ClaimAuthority::Computed, forecast: None,
+            additional_label: Label::public(), rights: RightsManifest::new([]).unwrap(),
+            existence: Existence::ContentOnly,
+        };
+        let claim = Claim::from_numeric(numeric, descriptor, BTreeMap::from([(
+            RecordInputId::Claim(ClaimId::parse("clm_legacy").unwrap()),
+            SourceRestrictions { label: Label::public(), rights: RightsManifest::new([]).unwrap() },
+        )]), &Label::public()).unwrap();
+        assert!(claim.body.starts_with(b"fpline.claim-record/1\0"));
+        assert!(claim.verify_identity());
+    }
+}

@@ -4,6 +4,7 @@ use crate::{
 };
 use fpline_units::{BasisId, Digest, WorldId, hash};
 use fpline_time::{AvailabilityTime, TimeInterval};
+use fpline_money::Ccy;
 use fpline_units::{HvBasis, KindId, Rational, WaterBasis};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -286,6 +287,7 @@ enum DimensionKind {
     Quantity { kind: KindId, basis: BasisId },
     Rate { total: KindId, basis: BasisId },
     HeatingValue { gas_basis: BasisId, energy_basis: BasisId },
+    Money { currency: Ccy },
 }
 /// A declared dimension. Legacy constructors leave gas water and heating-value
 /// bases unspecified; numerical gas/heat conversion must require the explicit
@@ -297,6 +299,14 @@ pub struct Dimension {
     heating_basis: Option<HvBasis>,
 }
 impl Dimension {
+    /// Exact monetary totals in major currency units. Currency is part of the
+    /// dimension; neither physical-unit conversion nor implicit FX applies.
+    pub const fn money(currency: Ccy) -> Self {
+        Self { kind: DimensionKind::Money { currency }, gas_water: None, heating_basis: None }
+    }
+    pub const fn money_currency(&self) -> Option<Ccy> {
+        match &self.kind { DimensionKind::Money { currency } => Some(*currency), _ => None }
+    }
     pub const fn quantity(kind: KindId, basis: BasisId) -> Self {
         Self { kind: DimensionKind::Quantity { kind, basis }, gas_water: None, heating_basis: None }
     }
@@ -329,7 +339,8 @@ impl Dimension {
     pub const fn gas_water_basis(&self) -> Option<WaterBasis> { self.gas_water }
     pub const fn heating_value_basis(&self) -> Option<HvBasis> { self.heating_basis }
     pub fn additive(&self) -> bool {
-        matches!(self.kind, DimensionKind::Quantity { kind: KindId::GasVolume | KindId::Energy | KindId::LiquidVolume | KindId::VolumeDistance | KindId::FractionDelta | KindId::TempDelta, .. })
+        matches!(self.kind, DimensionKind::Money { .. }
+            | DimensionKind::Quantity { kind: KindId::GasVolume | KindId::Energy | KindId::LiquidVolume | KindId::VolumeDistance | KindId::FractionDelta | KindId::TempDelta, .. })
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -424,6 +435,9 @@ impl DerivedState {
 fn common_dimension(inputs: &[&ClaimInput]) -> Result<Dimension, ClaimError> {
     let dimension = inputs[0].parts.dimension.clone();
     if inputs.iter().any(|input| input.parts.dimension.kind != dimension.kind) {
+        if inputs.iter().all(|input| input.parts.dimension.money_currency().is_some()) {
+            return Err(refuse(RefusalCode::CurrencyMismatch, "NL-2/38.6", "monetary input currencies differ; an explicit FX Claim is required"));
+        }
         return Err(refuse(RefusalCode::BasisMismatch, "NL-19", "input dimensions or registered bases differ"));
     }
     if inputs.iter().any(|input| input.parts.dimension.gas_water != dimension.gas_water

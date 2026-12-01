@@ -129,6 +129,11 @@ quantities, reported versus physical losses, and prediction versus intervention 
 Qualification restrictions survive composition, fallback and rendering. Calibration transport is
 limited to exact increasing affine re-expressions that retain the original support, scope and samples.
 
+Numerical Claims also support exact monetary dimensions. Typed Money admission preserves currency
+while converting cents to exact major-unit values; qualified aggregation checks the same support,
+evidence and state rules as other numerical data. USD and CAD cannot mix implicitly, and extracting
+a Money total requires exact minor units without silent rounding or currency conversion.
+
 This is a library increment of BD-032. It consumes explicitly admitted metadata and external witnesses;
 it does not verify those witnesses or implement a durable authority log, production record storage,
 authenticated permission-policy admission or scoring campaigns. The Rust regressions still require execution through
@@ -142,12 +147,28 @@ an issuer resubmission. The selector orders issuer vintages before choosing the 
 so missing parser output cannot bring back a replaced or withdrawn value. Historical public
 reconstruction needs exact-byte publication evidence and remains marked as hindcast.
 
-LegalFacts and FilingFacts can now export guarded canonical archives and restore them against
-independently expected identities, worlds, pinned units and required predecessor/issuer records.
-Restoration rebuilds the original constructors and must reproduce every byte. Archive disclosure
+Selected operational filings can become exact Reported numerical Claims. The conversion takes
+the value, currency or complete unit basis, physical period, vintage and evidence from the selected
+record. Period-total interpretation requires an explicit admission tied to that exact FilingFact;
+collection and record clocks and knowledge validity are supplied separately. Nil, withdrawn,
+instant-only, intensive and historical-reconstruction inputs cannot become operational totals.
+
+Numerical lineage now distinguishes real FilingFact identities from Claim identities. Selection
+witnesses, the original decision cut and every material source restriction survive calculations
+and later Claim construction, including when a caller supplies weaker restrictions. Filing-bearing
+Claims use an explicit v2 canonical body; existing Claim-only v1 bodies remain unchanged. Different
+filing cells retain their separate reporting scopes and cannot be combined by inventing a shared
+scope or measurement qualification. Official extraction and concept-map admission remain external.
+
+Claims, LegalFacts and FilingFacts can export guarded canonical archives. Legal and filing records
+restore against independently expected identities, worlds, pinned units and required predecessor/issuer
+records. Numerical Claims require a supplied replay whose entire numerical payload matches the archive,
+including source lineage, state and qualification bindings. Restoration rebuilds the original
+constructors and must reproduce every byte. Archive disclosure
 requires Artifact permission for the exact body digest under every transitive source grant;
-permission to view selected fields does not release the entire record. Durable storage and
-numeric Claim restoration remain separate work.
+permission to view selected fields does not release the entire record. Claim archives also apply the
+numerical state and intended-use guards before releasing bytes. Durable storage and authentication
+of source admissions remain separate work.
 
 Legal history can select a complete effective period at a pinned knowledge cut,
 partitioning it where the governing record changes. Gaps, conflicting revisions

@@ -92,9 +92,9 @@ fn energy_weighted_heat_has_independent_answer_and_role_specific_lineage() {
     assert_eq!(shown.inputs().len(), 2);
     assert_eq!(shown.inputs()[0].support(), &domain("a", 0, 20));
     assert_eq!(shown.inputs()[0].heating_sources(),
-        &BTreeSet::from([ClaimId::parse("clm_heat_a").unwrap()]));
+        &BTreeSet::from([NumericSourceId::Claim(ClaimId::parse("clm_heat_a").unwrap())]));
     assert_eq!(shown.inputs()[0].energy_sources(),
-        &BTreeSet::from([ClaimId::parse("clm_energy_a").unwrap()]));
+        &BTreeSet::from([NumericSourceId::Claim(ClaimId::parse("clm_energy_a").unwrap())]));
     let step = shown.metadata().transforms().iter().next().unwrap();
     let declared = rule();
     assert_eq!(step.mix_rule(), Some((&declared.id, declared.witness)));
@@ -209,7 +209,7 @@ fn zero_weights_retain_lineage_and_evidence_while_negative_or_zero_total_refuse(
     assert_eq!(shown.metadata().sources().len(), 4);
     assert_eq!(shown.metadata().admission().ceiling(), Ceiling::Assumed);
     assert_eq!(shown.metadata().color(), &Color::Estimated { unbounded: true });
-    assert!(shown.inputs()[0].energy_sources().contains(&ClaimId::parse("clm_zero_assumed_weight").unwrap()));
+    assert!(shown.inputs()[0].energy_sources().contains(&NumericSourceId::Claim(ClaimId::parse("clm_zero_assumed_weight").unwrap())));
     assert!(matches!(mix(&[(&a, &wa)]), Err(ClaimError::Invalid { .. })));
     let negative = weight("negative_weight", "a", (0, 20), &[(0, 20, -1)]);
     assert!(matches!(mix(&[(&a, &negative), (&b, &wb)]), Err(ClaimError::Invalid { .. })));

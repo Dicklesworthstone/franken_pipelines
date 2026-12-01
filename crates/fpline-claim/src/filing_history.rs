@@ -185,6 +185,17 @@ pub struct FilingSelection {
     revision_witnesses: BTreeSet<Digest>,
     order_witness: Option<Digest>,
     selection_digest: Digest,
+    // The complete evidence used to choose this record remains material to any
+    // derived Claim. These bindings never come back from a caller's labels.
+    source_restrictions: SourceRestrictions,
+    source_existence: Existence,
+    admission: FilingAdmission,
+    material_filing_ids: BTreeSet<FilingFactId>,
+    material_legal_ids: BTreeSet<LegalFactId>,
+    material_source_hashes: BTreeSet<SourceSha256>,
+    material_witnesses: BTreeSet<Digest>,
+    material_availability: AvailabilityTime,
+    material_sequence: u64,
 }
 impl FilingSelection {
     pub fn fact(&self) -> &FilingFactView { &self.fact }
@@ -197,6 +208,15 @@ impl FilingSelection {
     pub fn revision_witnesses(&self) -> &BTreeSet<Digest> { &self.revision_witnesses }
     pub const fn order_witness(&self) -> Option<Digest> { self.order_witness }
     pub const fn selection_digest(&self) -> Digest { self.selection_digest }
+    pub(crate) fn source_restrictions(&self) -> &SourceRestrictions { &self.source_restrictions }
+    pub(crate) fn source_existence(&self) -> &Existence { &self.source_existence }
+    pub(crate) fn admission(&self) -> &FilingAdmission { &self.admission }
+    pub(crate) fn material_filing_ids(&self) -> &BTreeSet<FilingFactId> { &self.material_filing_ids }
+    pub(crate) fn material_legal_ids(&self) -> &BTreeSet<LegalFactId> { &self.material_legal_ids }
+    pub(crate) fn material_source_hashes(&self) -> &BTreeSet<SourceSha256> { &self.material_source_hashes }
+    pub(crate) fn material_witnesses(&self) -> &BTreeSet<Digest> { &self.material_witnesses }
+    pub(crate) const fn material_availability(&self) -> AvailabilityTime { self.material_availability }
+    pub(crate) const fn material_sequence(&self) -> u64 { self.material_sequence }
     pub const fn is_hindcast(&self) -> bool { matches!(self.mode, FilingReadMode::HistoricalPublic) }
     pub fn require_operational(&self) -> Result<(), FilingQueryError> {
         if self.is_hindcast() { Err(FilingQueryError::AvailabilityLookahead) } else { Ok(()) }
@@ -402,7 +422,8 @@ impl FilingHistory {
             digest: fingerprint, rights: &rights,
         }), context, || {
             guard_named_record(context)?;
-            self.select(query, &versions, &revision_rows, order, fingerprint)
+            self.select(query, &versions, &revision_rows, order, fingerprint,
+                SourceRestrictions { label: label.clone(), rights: rights.clone() })
         })
     }
 
@@ -448,6 +469,7 @@ impl FilingHistory {
     fn select(
         &self, query: &FilingQuery, versions: &[&AdmittedFilingFact],
         revisions: &[&FilingRevision], order: Option<&FilingOrderInputs>, digest: Digest,
+        source_restrictions: SourceRestrictions,
     ) -> Result<FilingSelection, FilingQueryError> {
         let policy = query.policy.as_ref().ok_or(FilingQueryError::VintageUnspecified)?;
         let at = match policy { FilingVintagePolicy::LatestAsKnownAt(at) => *at, _ => query.cut.at() };
@@ -516,11 +538,43 @@ impl FilingHistory {
             }
         };
         if query.require_fact.as_ref().is_some_and(|id| selected.fact.id() != id) { return Err(FilingQueryError::Conflicted); }
+        let mut material_availability = selected.admission.available_to_decider;
+        let mut material_sequence = selected.admission.sequence;
+        for admission in versions.iter().map(|version| &version.admission)
+            .chain(revisions.iter().map(|edge| &edge.admission))
+            .chain(order.map(|order| &order.admission)) {
+            material_availability = later_availability(material_availability, admission.available_to_decider)?;
+            material_sequence = material_sequence.max(admission.sequence);
+        }
+        let material_filing_ids = versions.iter().map(|version| version.fact.id().clone()).collect();
+        let mut material_legal_ids: BTreeSet<_> = versions.iter().map(|version| version.fact.filing_act()).collect();
+        let mut material_source_hashes: BTreeSet<_> = versions.iter().map(|version| version.fact.source_sha256()).collect();
+        let mut material_witnesses: BTreeSet<_> = versions.iter().map(|version| version.admission.witness).collect();
+        for edge in revisions {
+            material_source_hashes.insert(edge.source_sha256);
+            material_witnesses.insert(edge.admission.witness);
+        }
+        if let Some(order) = order {
+            material_legal_ids.insert(order.order.id());
+            material_source_hashes.extend(order.order.record_spec().provenance.sources.iter().copied());
+            material_witnesses.insert(order.admission.witness);
+        }
+        if query.mode == FilingReadMode::HistoricalPublic {
+            for proof in versions.iter().filter_map(|version| version.public_proof.as_ref())
+                .chain(revisions.iter().filter_map(|edge| edge.public_proof.as_ref()))
+                .chain(order.and_then(|order| order.public_proof.as_ref())) {
+                material_source_hashes.insert(proof.source_sha256);
+                material_witnesses.insert(proof.witness);
+            }
+        }
         Ok(FilingSelection {
             fact: selected.fact.view()?, policy: policy.clone(), cut: query.cut.clone(),
             scope: self.scope.clone(), mode: query.mode, admission_witness: selected.admission.witness,
             public_proof: if query.mode == FilingReadMode::HistoricalPublic { selected.public_proof.clone() } else { None },
             revision_witnesses: witnesses, order_witness: order.map(|v| v.admission.witness), selection_digest: digest,
+            source_restrictions, source_existence: Existence::ContentOnly, admission: selected.admission.clone(),
+            material_filing_ids, material_legal_ids, material_source_hashes, material_witnesses,
+            material_availability, material_sequence,
         })
     }
 
@@ -574,6 +628,19 @@ impl FilingHistory {
             out.optional_text(input.map(FilingFactId::as_str));
         }
         Ok(hash(&out.finish()?))
+    }
+}
+/// The complete evidence becomes available only after both inputs. An unknown
+/// input never supplies a fabricated event time.
+pub(crate) fn later_availability(
+    left: AvailabilityTime, right: AvailabilityTime,
+) -> Result<AvailabilityTime, RecordError> {
+    match (left, right) {
+        (AvailabilityTime::Supported(left), AvailabilityTime::Supported(right)) =>
+            SupportedTime::new(left.earliest().max(right.earliest()), left.latest().max(right.latest()))
+                .map(AvailabilityTime::Supported)
+                .map_err(|_| RecordError::Invalid("combined filing availability")),
+        _ => Ok(AvailabilityTime::Unknown),
     }
 }
 fn lookup<'a>(
