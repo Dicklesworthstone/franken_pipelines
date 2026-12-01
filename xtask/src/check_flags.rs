@@ -576,9 +576,14 @@ fn compute_envelope_structural_allowlist(
     // 1. Verify any `struct HardFalse` definition in this file is a zero-sized unit struct,
     //    and reject ANY non-unit definition or shadowing of `HardFalse`:
     //    `type HardFalse = ...`, `enum`/`union`/`trait`/`fn HardFalse`, `use ... as HardFalse`,
-    //    `let`/`const`/`static`/`for HardFalse`, or `HardFalse: <Type>` parameter/field bindings.
-    let mut i = 0usize;
-    while i < toks.len() {
+    //    `let`/`const`/`static` and loop bindings, or `HardFalse: <Type>` parameter/field bindings.
+    let mut in_impl_header = false;
+    for (i, token) in toks.iter().enumerate() {
+        match &token.kind {
+            TokKind::Ident(word) if word == "impl" => in_impl_header = true,
+            TokKind::Punct('{' | '}' | ';') => in_impl_header = false,
+            _ => {}
+        }
         if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "struct")
             && let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(i + 1)
             && name == "HardFalse"
@@ -598,11 +603,23 @@ fn compute_envelope_structural_allowlist(
         {
             structural_errors.push((*line, *col, "aliasing `... as HardFalse` is forbidden inside `fpline-envelope`".to_owned()));
         }
-        if matches!(&toks[i].kind, TokKind::Ident(kw) if matches!(kw.as_str(), "let" | "const" | "static" | "for")) {
+        if let TokKind::Ident(kw) = &token.kind
+            && matches!(kw.as_str(), "let" | "const" | "static" | "for")
+        {
             let mut k = i + 1;
             if toks.get(k).is_some_and(|t| matches!(&t.kind, TokKind::Ident(m) if m == "mut")) { k += 1; }
+            // A trait impl target is followed by the body or a where clause.
+            // A loop binding (including `mut` or an `@` pattern) does not have that shape.
+            let trait_impl_target = kw == "for"
+                && in_impl_header
+                && k == i + 1
+                && toks.get(k + 1).is_some_and(|t| {
+                    t.kind == TokKind::Punct('{')
+                        || matches!(&t.kind, TokKind::Ident(word) if word == "where")
+                });
             if let Some(Tok { kind: TokKind::Ident(name), line, col }) = toks.get(k)
                 && name == "HardFalse"
+                && !trait_impl_target
             {
                 structural_errors.push((*line, *col, "shadowing `HardFalse` binding is forbidden inside `fpline-envelope`".to_owned()));
             }
@@ -616,14 +633,13 @@ fn compute_envelope_structural_allowlist(
         {
             structural_errors.push((toks[i].line, toks[i].col, "typed parameter/field/binding `HardFalse: ...` shadowing `HardFalse` is forbidden inside `fpline-envelope`".to_owned()));
         }
-        i += 1;
     }
     if !structural_errors.is_empty() {
         return (allowed, structural_errors);
     }
 
     // 2. Allow exact `pub struct <Name> { ... <flag>: [path::]HardFalse, ... }` field definitions.
-    i = 0;
+    let mut i = 0;
     while i < toks.len() {
         if matches!(&toks[i].kind, TokKind::Ident(kw) if kw == "struct")
             && toks.get(i + 1).is_some_and(|t| matches!(t.kind, TokKind::Ident(_)))
@@ -1690,9 +1706,28 @@ mod tests {
             );
         }
 
-        // F7.2 residual negatives: `fpline-envelope` must reject `type HardFalse = ...`,
-        // `enum HardFalse`, `union HardFalse`, `use ... as HardFalse`, and `HardFalse: bool` param!
+        // F7.2 residual negatives: reject HardFalse spoofs via bindings, declarations, or aliases.
         let f72_env_spoofs: &[(&str, &str)] = &[
+            (
+                "envelope_loop_binding_hardfalse",
+                "pub fn spoof() { for HardFalse in [true] { let _ = Flags { execution_authorized: HardFalse }; } }",
+            ),
+            (
+                "envelope_mut_loop_binding_hardfalse",
+                "pub fn spoof() { for mut HardFalse in [true] { let _ = Flags { execution_authorized: HardFalse }; } }",
+            ),
+            (
+                "envelope_at_pattern_loop_binding_hardfalse",
+                "pub fn spoof() { for HardFalse @ _ in [true] { let _ = Flags { execution_authorized: HardFalse }; } }",
+            ),
+            (
+                "envelope_const_binding_hardfalse",
+                "const HardFalse: bool = true;\nfn spoof() -> Flags { Flags { execution_authorized: HardFalse } }",
+            ),
+            (
+                "envelope_static_binding_hardfalse",
+                "static HardFalse: bool = true;\nfn spoof() -> Flags { Flags { execution_authorized: HardFalse } }",
+            ),
             (
                 "envelope_type_alias_hardfalse",
                 "pub type HardFalse = bool;\npub struct F { pub execution_authorized: HardFalse }\n",
@@ -1763,6 +1798,64 @@ mod tests {
             .expect("valid_envelope_hardfalse.rs fixture exists");
         let v = scan_source_for_flags("fpline-envelope", "src/lib.rs", &src, &flags, &aliases);
         assert!(v.is_empty(), "permitted structural HardFalse envelope definitions must pass: {v:?}");
+    }
+
+    #[test]
+    fn envelope_hardfalse_serde_impls_pass() {
+        let (flags, aliases) = canonical_sets();
+        let src = r#"
+pub struct HardFalse;
+
+impl serde::Serialize for HardFalse {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(false)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for HardFalse
+where
+    HardFalse: Sized,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if <bool as serde::Deserialize<'de>>::deserialize(deserializer)? {
+            Err(serde::de::Error::custom("protected flag must be false"))
+        } else {
+            Ok(Self)
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flags {
+    execution_authorized: HardFalse,
+    filing_claim: HardFalse,
+}
+"#;
+        let violations = scan_source_for_flags("fpline-envelope", "src/flags.rs", src, &flags, &aliases);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    #[test]
+    fn envelope_serde_cannot_serialize_a_protected_flag_as_true() {
+        let (flags, aliases) = canonical_sets();
+        let src = r#"
+pub struct Flags;
+
+impl serde::Serialize for Flags {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut fields = serializer.serialize_struct("Flags", 1)?;
+        fields.serialize_field("filing_claim", &true)?;
+        fields.end()
+    }
+}
+"#;
+        let violations = scan_source_for_flags("fpline-envelope", "src/flags.rs", src, &flags, &aliases);
+        assert!(
+            violations.iter().any(|v| v.code == "flag_serde_attr" && v.canonical == "filing_claim"),
+            "explicit true wire field must fail: {violations:?}"
+        );
     }
 
     #[test]
