@@ -1218,13 +1218,15 @@ fn print_help() {
     eprintln!(
         "Usage: xtask check-scope [--budgets <p>] [--profiles <p>] [--profile <id>] \
          [--metadata [<id>=]<p>] [--metadata-dir <d>] [--tool-metadata <p>] [--fixture-root <d>] \
-         [--repo-root <d>] [--adr-dir <d>] [--variances <p>] [--lifts <p>] [--live] [--json]"
+         [--repo-root <d>] [--consumer-catalog-root <d>] [--adr-dir <d>] [--variances <p>] [--lifts <p>] \
+         [--live] [--json]"
     );
 }
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut common = CommonProfileArgs::default();
     let (mut tool_meta_paths, mut variances_path, mut lifts_path) = (Vec::new(), None, None);
+    let mut consumer_catalog_root = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -1246,6 +1248,10 @@ pub fn run(args: &[String]) -> ExitCode {
                 Ok(v) => lifts_path = Some(PathBuf::from(v)),
                 Err(e) => { eprintln!("check-scope: {e}"); return ExitCode::from(2); }
             },
+            "--consumer-catalog-root" => match next_val(&mut i) {
+                Ok(v) => consumer_catalog_root = Some(PathBuf::from(v)),
+                Err(e) => { eprintln!("check-scope: {e}"); return ExitCode::from(2); }
+            },
             _ => match common.parse_one(args, &mut i) {
                 Ok(true) => {}
                 Ok(false) => { eprintln!("check-scope: unknown argument `{flag}`"); print_help(); return ExitCode::from(2); }
@@ -1253,6 +1259,10 @@ pub fn run(args: &[String]) -> ExitCode {
             },
         }
         i += 1;
+    }
+    if common.allow_live && consumer_catalog_root.is_some() {
+        eprintln!("check-scope: --consumer-catalog-root is mutually exclusive with --live");
+        return ExitCode::from(2);
     }
 
     let budgets_dig = match fs::read(&common.budgets_path) {
@@ -1301,9 +1311,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let stack_dig = fs::read(common.repo_root.join("franken-stack.lock")).ok().map(|b| blake3_digest(&b));
-    // Explicit metadata can describe an isolated source fixture. The consumer
-    // evidence still comes from the checked-in export beside the tool's inputs.
-    let catalog_root = if common.allow_live { common.repo_root.as_path() } else { Path::new(".") };
+    // Fixture callers can explicitly name a separate checked-in catalog.
+    let catalog_root = consumer_catalog_root.as_deref().unwrap_or(&common.repo_root);
     let consumers = match load_consumer_catalog(catalog_root) {
         Ok(consumers) => consumers,
         Err(error) => {
@@ -1411,6 +1420,15 @@ mod tests {
     fn load_repo_budgets() -> BudgetRegistry {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("registries/budgets.toml");
         load_budgets_from_path(&path, None).expect("load repo registries/budgets.toml")
+    }
+
+    #[test]
+    fn live_scope_rejects_an_explicit_consumer_catalog_root() {
+        let root = temp_test_dir("live-catalog-root");
+        let missing_budget = root.join("missing.toml");
+        let args = ["--live", "--consumer-catalog-root", root.to_str().unwrap(),
+            "--budgets", missing_budget.to_str().unwrap()].map(str::to_owned);
+        assert_eq!(run(&args), ExitCode::from(2));
     }
 
     fn sample_contract_md() -> String {

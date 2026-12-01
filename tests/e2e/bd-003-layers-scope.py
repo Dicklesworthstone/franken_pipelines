@@ -1528,29 +1528,44 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             "- **Current kLOC:** `0.010`\n"
             "- **Proposed kLOC:** `0.012`\n"
         )
+    mini_catalog = os.path.join(mini_root, ".beads", "issues.jsonl")
+    os.makedirs(os.path.dirname(mini_catalog), exist_ok=True)
+    with open(mini_catalog, "w", encoding="utf-8") as export:
+        export.write('{"id":"fixture-other-bead","external_ref":"BD-999","labels":["m0"]}\n')
+    mini_scope_args = [
+        "check-scope",
+        "--budgets", mini_budgets,
+        "--profiles", mini_profiles,
+        "--profile", "m0",
+        "--metadata", f"m0={mini_meta}",
+        "--adr-dir", mini_adr_dir,
+        "--lifts", "registries/lifts.toml",
+        "--repo-root", mini_root,
+        "--json",
+    ]
+    mini_scope_inputs = {
+        "adr": tl.blake3_file(unapproved_adr),
+        "budgets": tl.blake3_file(mini_budgets),
+        "metadata": tl.blake3_file(mini_meta),
+        "profiles": tl.blake3_file(mini_profiles),
+    }
+    emit_inline_mutation(
+        step_name="mutation.check_scope_wrong_consumer_catalog_root",
+        fault_class="wrong_consumer_catalog_root",
+        trial_num=len(seeded_cases) + 4,
+        argv=mini_scope_args,
+        req_checks=["check-scope::missing_first_consumer_bead"],
+        req_subs=["consumer BD-013 is absent from the checked-in bead export"],
+        inputs_map={**mini_scope_inputs, "consumer_catalog": tl.blake3_file(mini_catalog)},
+    )
     emit_inline_mutation(
         step_name="mutation.check_scope_unapproved_budget_amend",
         fault_class="unapproved_budget_amend_adr",
         trial_num=len(seeded_cases) + 2,
-        argv=[
-            "check-scope",
-            "--budgets", mini_budgets,
-            "--profiles", mini_profiles,
-            "--profile", "m0",
-            "--metadata", f"m0={mini_meta}",
-            "--adr-dir", mini_adr_dir,
-            "--lifts", "registries/lifts.toml",
-            "--repo-root", mini_root,
-            "--json",
-        ],
+        argv=[*mini_scope_args, "--consumer-catalog-root", REPO_ROOT],
         req_checks=["check-scope::over_budget_no_adr"],
-        req_subs=["fpline-core", "BUDGET-AMEND-099", "proposed"],
-        inputs_map={
-            "adr": tl.blake3_file(unapproved_adr),
-            "budgets": tl.blake3_file(mini_budgets),
-            "metadata": tl.blake3_file(mini_meta),
-            "profiles": tl.blake3_file(mini_profiles),
-        },
+        req_subs=["fpline-core", "BUDGET-AMEND-099", "proposed", '"earliest_consuming_bead":"BD-013"'],
+        inputs_map=mini_scope_inputs,
     )
 
     # 3.5b: Class-4 variance pointing to a rejected scope-change ADR MUST fail.
