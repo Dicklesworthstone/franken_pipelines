@@ -867,7 +867,7 @@ fn count_literal_lines(slice: &[u8], line_code: &mut bool, loc: &mut u64) {
 }
 
 fn try_skip_raw_string(bytes: &[u8], pos: usize) -> Option<usize> {
-    let mut j = pos + usize::from(matches!(bytes[pos], b'b' | b'c'));
+    let mut j = pos + usize::from(matches!(*bytes.get(pos)?, b'b' | b'c'));
     if bytes.get(j) != Some(&b'r') { return None; }
     j += 1;
     let hashes = bytes[j..].iter().take_while(|&&c| c == b'#').count();
@@ -1743,6 +1743,8 @@ mod tests {
         for source in [
             r#"#[path = "shar\xz5d.rs"] mod production;"#,
             r#"#[cfg_attr(not(test), cfg_attr(unix, path = "shar\u{d800}d.rs"))] mod production {}"#,
+            "#[path =] mod production;",
+            "#[cfg_attr(unix, path = )] mod production;",
         ] {
             fs::write(&lib, source).unwrap();
             for error in [
