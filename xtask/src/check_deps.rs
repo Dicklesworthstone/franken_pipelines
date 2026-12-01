@@ -1184,8 +1184,15 @@ pub fn parse_cargo_metadata_json(
                 features.sort();
                 features.dedup();
 
+                let legacy_ids = n.get("dependencies").map(|value| {
+                    let ids = value.as_array().ok_or_else(|| format!("resolve node `{nid}` has invalid dependencies array"))?;
+                    ids.iter().map(|id| id.as_str().filter(|id| !id.is_empty())
+                        .ok_or_else(|| format!("resolve node `{nid}` has an invalid dependency ID")))
+                        .collect::<Result<Vec<_>, _>>()
+                }).transpose()?;
                 let mut deps = Vec::new();
-                if let Some(d_arr) = n.get("deps").and_then(JsonValue::as_array) {
+                if let Some(value) = n.get("deps") {
+                    let d_arr = value.as_array().ok_or_else(|| format!("resolve node `{nid}` has invalid deps array"))?;
                     for d in d_arr {
                         let pkg_id = d
                             .get("pkg")
@@ -1219,16 +1226,17 @@ pub fn parse_cargo_metadata_json(
                             kinds,
                         });
                     }
-                } else if let Some(d_ids) = n.get("dependencies").and_then(JsonValue::as_array) {
-                    for did in d_ids {
-                        if let Some(s) = did.as_str() {
-                            deps.push(ResolveEdge {
-                                pkg_id: s.to_string(),
-                                name: String::new(),
-                                kinds: vec![None],
-                            });
-                        }
+                    if let Some(ids) = legacy_ids
+                        && ids.into_iter().collect::<BTreeSet<_>>() != deps.iter().map(|edge| edge.pkg_id.as_str()).collect()
+                    {
+                        return Err(format!("resolve node `{nid}` has disagreeing dependency IDs in deps and dependencies"));
                     }
+                } else if let Some(ids) = legacy_ids {
+                    deps.extend(ids.into_iter().map(|id| ResolveEdge {
+                        pkg_id: id.to_owned(),
+                        name: String::new(),
+                        kinds: vec![None],
+                    }));
                 }
                 resolve_nodes.insert(
                     nid.clone(),
@@ -4976,6 +4984,32 @@ mod tests {
         ] {
             let error = parse_cargo_metadata_json(&raw, None).unwrap_err();
             assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn resolved_metadata_rejects_disagreeing_dependency_lists() {
+        let snapshot = |edges: &str| format!(concat!(
+            r#"{{"workspace_members":["a"],"packages":[{{"id":"a","name":"a","version":"1.0.0"}},"#,
+            r#"{{"id":"b","name":"b","version":"1.0.0"}}],"resolve":{{"root":"a","nodes":[{{"id":"a",{}}},{{"id":"b"}}]}}}}"#,
+        ), edges);
+        for edges in [
+            r#""dependencies":["b"]"#,
+            r#""deps":[{"pkg":"b","name":"b"}]"#,
+            r#""dependencies":["b"],"deps":[{"pkg":"b","name":"b"}]"#,
+        ] {
+            let meta = parse_cargo_metadata_json(&snapshot(edges), None).unwrap();
+            assert_eq!(meta.resolve_nodes["a"].deps[0].pkg_id, "b");
+        }
+        for (edges, diagnostic) in [
+            (r#""dependencies":["b"],"deps":[]"#, "disagreeing dependency IDs"),
+            (r#""dependencies":[],"deps":[{"pkg":"b","name":"b"}]"#, "disagreeing dependency IDs"),
+            (r#""dependencies":["b"],"deps":null"#, "invalid deps array"),
+            (r#""dependencies":null,"deps":[]"#, "invalid dependencies array"),
+            (r#""dependencies":[false],"deps":[]"#, "invalid dependency ID"),
+        ] {
+            let error = parse_cargo_metadata_json(&snapshot(edges), None).unwrap_err();
+            assert!(error.contains(diagnostic), "{edges}: {error}");
         }
     }
 
