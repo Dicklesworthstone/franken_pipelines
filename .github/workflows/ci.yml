@@ -141,7 +141,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz -p fpline-verbs
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz -p fpline-verbs -p fpline-xbrl
 
       - name: Run M0 workspace checks (live metadata only; never fixtures into live_ci)
         id: workspace_checks
@@ -193,12 +193,13 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Compile-check excluded fpline-formats fuzz package (BD-013)
+      - name: Compile-check excluded codec and filing fuzz packages (BD-013/053)
         id: fuzz_check
         shell: bash
         run: |
           set -euo pipefail
           cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets
+          cargo check --locked --manifest-path crates/fpline-xbrl/fuzz/Cargo.toml --all-targets
 
       - name: Run fpline-core determinism tests and capture real KA-SUB-12 output digest
         id: core_tests

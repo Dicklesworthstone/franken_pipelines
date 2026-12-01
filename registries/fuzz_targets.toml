@@ -89,8 +89,8 @@ target_id = "vfp_dbf"
 crate = "fpline-xbrl"
 owner_bead = "BD-053"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-xbrl/fuzz/fuzz_targets/vfp_dbf.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -103,7 +103,7 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust legacy Visual FoxPro DBF reader for 2020 and earlier FERC Form 2 filings."
+note = "Bounded pure-Rust fixed-width FoxPro DBF/FPT subset and shared mutation/cargo-fuzz driver implemented. Official FERC fixtures and the million-input campaign remain outstanding; zero execution counts claim no qualification."
 
 [[target]]
 target_id = "etariff_xml"
