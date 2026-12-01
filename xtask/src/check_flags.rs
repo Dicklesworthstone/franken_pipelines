@@ -1721,14 +1721,6 @@ mod tests {
                 "pub fn spoof() { for HardFalse @ _ in [true] { let _ = Flags { execution_authorized: HardFalse }; } }",
             ),
             (
-                "envelope_const_binding_hardfalse",
-                "const HardFalse: bool = true;\nfn spoof() -> Flags { Flags { execution_authorized: HardFalse } }",
-            ),
-            (
-                "envelope_static_binding_hardfalse",
-                "static HardFalse: bool = true;\nfn spoof() -> Flags { Flags { execution_authorized: HardFalse } }",
-            ),
-            (
                 "envelope_type_alias_hardfalse",
                 "pub type HardFalse = bool;\npub struct F { pub execution_authorized: HardFalse }\n",
             ),
@@ -1770,6 +1762,26 @@ mod tests {
         );
         assert!(v_acro.iter().any(|d| d.canonical == "hca_designation"), "{v_acro:?}");
         assert!(v_acro.iter().any(|d| d.canonical == "maop_of_record_claim"), "{v_acro:?}");
+    }
+
+    #[test]
+    fn envelope_const_and_static_hardfalse_report_keyword_diagnostic() {
+        let (flags, aliases) = canonical_sets();
+        for keyword in ["const", "static"] {
+            let src = format!(
+                "{keyword} HardFalse: bool = true;\n\
+                 fn spoof() -> Flags {{ Flags {{ execution_authorized: HardFalse }} }}"
+            );
+            let violations =
+                scan_source_for_flags("fpline-envelope", "src/lib.rs", &src, &flags, &aliases);
+            assert!(
+                violations.iter().any(|v| {
+                    v.code == "hardfalse_not_unit_struct"
+                        && v.detail == "shadowing `HardFalse` binding is forbidden inside `fpline-envelope`"
+                }) && violations.iter().any(|v| v.canonical == "execution_authorized"),
+                "`{keyword}` must emit the keyword-binding and flag diagnostics: {violations:?}"
+            );
+        }
     }
 
     #[test]
