@@ -1506,12 +1506,13 @@ pub fn collect_crate_non_test_sources(crate_dir: &Path) -> Result<Vec<(PathBuf, 
 
 /// Collects ALL `.rs` files reachable from a crate (Cargo targets, `#[path]`, `include!`,
 /// plus all `.rs` files under `crate_dir`, skipping `target/` and `.git/`) for F7.1/F7.2.
-pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
+/// A crate may share Rust modules with other crates within `repo_root`.
+pub fn collect_crate_all_rs_files(crate_dir: &Path, repo_root: &Path) -> Result<Vec<PathBuf>, String> {
+    resolve_contained_path(repo_root, crate_dir)?;
     if crate_dir.is_file() {
         return Ok(if crate_dir.extension().and_then(|e| e.to_str()) == Some("rs") {
             let path = clean_path(crate_dir);
-            let parent = crate_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-            read_rust_source_for_scan(parent, &path, false)?;
+            read_rust_source_for_scan(repo_root, &path, false)?;
             vec![path]
         } else {
             Vec::new()
@@ -1529,7 +1530,7 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
         let p = clean_path(&p);
         if !p.is_file() || !visited.insert(p.clone()) { continue; }
         let is_root = target_roots.contains(&p);
-        let scan = read_rust_source_for_scan(crate_dir, &p, false)?;
+        let scan = read_rust_source_for_scan(repo_root, &p, false)?;
         for decl in scan.non_test_mods.iter().chain(scan.test_mods.iter()) {
             let (cands, _) = resolve_mod_decl(&p, is_root, decl);
             for cf in cands {
@@ -1746,7 +1747,7 @@ mod tests {
             fs::write(&lib, source).unwrap();
             for error in [
                 count_crate_non_test_loc(&root).unwrap_err(),
-                collect_crate_all_rs_files(&root).unwrap_err(),
+                collect_crate_all_rs_files(&root, &root).unwrap_err(),
             ] {
                 assert!(error.contains("unresolved production module path for \"production\""), "{error}");
             }

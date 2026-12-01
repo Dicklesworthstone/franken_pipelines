@@ -25,7 +25,7 @@ use crate::check_deps::{CargoMetadata, MetaPackage, parse_build_profiles_toml, p
 use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, require_all_profile_roots, select_profile_root_ids};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::{self, Json};
-use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files};
+use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files, resolve_contained_path};
 use crate::toml_lite::{self, Value as TomlValue};
 
 /// Pinned BLAKE3 digest of `data/golden/bd-007/flags-6.5.toml`.
@@ -1274,8 +1274,9 @@ fn scan_one_crate_dir(
     let mut violations = Vec::new();
     let mut material = Vec::new();
 
-    for rs_path in collect_crate_all_rs_files(crate_dir)? {
-        let bytes = fs::read(&rs_path)
+    for rs_path in collect_crate_all_rs_files(crate_dir, strip_root)? {
+        let checked_path = resolve_contained_path(strip_root, &rs_path)?;
+        let bytes = fs::read(checked_path)
             .map_err(|e| format!("failed to read `{}`: {e}", rs_path.display()))?;
         let rel = rs_path.strip_prefix(strip_root).unwrap_or(&rs_path).display().to_string();
         material.extend_from_slice(crate_name.as_bytes());
@@ -1627,6 +1628,33 @@ mod tests {
             CANONICAL_FLAGS_6_5.iter().map(|s| (*s).to_owned()).collect(),
             CANONICAL_RETIRED_ALIASES.iter().map(|(a, c)| ((*a).to_owned(), (*c).to_owned())).collect(),
         )
+    }
+
+    #[test]
+    fn flags_scan_follows_integration_test_modules_within_repository() {
+        let temp = std::env::temp_dir().join(format!("fpline-bd007-shared-module-{}", std::process::id()));
+        let root = temp.join("repo");
+        let crate_dir = root.join("crates/fpline-example");
+        let test_dir = crate_dir.join("tests");
+        let shared = root.join("xtask/tests/common");
+        fs::create_dir_all(&test_dir).unwrap();
+        fs::create_dir_all(&shared).unwrap();
+        let source = test_dir.join("integration.rs");
+        fs::write(&source, r#"#[path = "../../../xtask/tests/common/mod.rs"] mod common;"#).unwrap();
+        fs::write(shared.join("mod.rs"), "pub fn helper() {}").unwrap();
+
+        let (flags, aliases) = canonical_sets();
+        let (_, violations, material) =
+            scan_one_crate_dir("fpline-example", &crate_dir, &root, &flags, &aliases).unwrap();
+        assert!(violations.is_empty(), "{violations:?}");
+        assert!(String::from_utf8_lossy(&material).contains("xtask/tests/common/mod.rs\0pub fn helper() {}"));
+
+        fs::write(temp.join("outside.rs"), "pub fn outside() {}").unwrap();
+        fs::write(&source, r#"#[path = "../../../../outside.rs"] mod outside;"#).unwrap();
+        let error = scan_one_crate_dir("fpline-example", &crate_dir, &root, &flags, &aliases).unwrap_err();
+        let outside = temp.join("outside.rs");
+        let canonical_root = root.canonicalize().unwrap();
+        assert_eq!(error, format!("{} resolves outside {}", outside.display(), canonical_root.display()));
     }
 
     #[test]
