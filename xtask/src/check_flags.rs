@@ -1651,10 +1651,12 @@ mod tests {
 
         fs::write(temp.join("outside.rs"), "pub fn outside() {}").unwrap();
         fs::write(&source, r#"#[path = "../../../../outside.rs"] mod outside;"#).unwrap();
-        let error = scan_one_crate_dir("fpline-example", &crate_dir, &root, &flags, &aliases).unwrap_err();
         let outside = temp.join("outside.rs");
         let canonical_root = root.canonicalize().unwrap();
-        assert_eq!(error, format!("{} resolves outside {}", outside.display(), canonical_root.display()));
+        let expected = format!("{} resolves outside {}", outside.display(), canonical_root.display());
+        assert_eq!(collect_crate_all_rs_files(&crate_dir, &root).unwrap_err(), expected);
+        let error = scan_one_crate_dir("fpline-example", &crate_dir, &root, &flags, &aliases).unwrap_err();
+        assert_eq!(error, expected);
     }
 
     #[test]
