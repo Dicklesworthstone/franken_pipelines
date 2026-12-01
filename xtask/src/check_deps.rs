@@ -1706,7 +1706,12 @@ fn local_path_is_contained(path: &Path, root: &Path) -> bool {
     };
     for ancestor in path.ancestors() {
         match ancestor.canonicalize() {
-            Ok(resolved) => return resolved.starts_with(&canonical_root),
+            Ok(resolved) => {
+                // Only plain descendants stay contained when part of the path is missing.
+                return resolved.starts_with(&canonical_root) && path.strip_prefix(ancestor).is_ok_and(|suffix| {
+                    suffix.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                });
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
             Err(_) => return false,
         }
@@ -5353,6 +5358,26 @@ mod tests {
             assert_exact_diagnostics(&report, &["floating_source"]);
             assert_exact_refusals(&report, &[]);
         }
+    }
+
+    #[test]
+    fn raw_manifest_unresolved_parent_segments_cannot_escape_workspace() {
+        let root = std::env::temp_dir().join(format!("fpline-deps-unresolved-path-{}", std::process::id()));
+        fs::create_dir_all(root.join("crates/existing")).unwrap();
+        fs::write(root.join("Cargo.toml"), r#"
+[workspace]
+members = []
+
+[workspace.dependencies]
+escaping = { path = "crates/missing/../../../sibling" }
+missing_inside = { path = "crates/missing/inside" }
+existing_inside = { path = "crates/existing/../existing" }
+"#).unwrap();
+
+        let mut diagnostics = Vec::new();
+        scan_workspace_raw_manifests(&root, &[], None, &mut diagnostics);
+        assert_exact_diag_vec(&diagnostics, &["local_sibling_path"]);
+        assert_eq!(diagnostics[0].package.as_deref(), Some("escaping"));
     }
 
     #[test]
