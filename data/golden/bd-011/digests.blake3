@@ -7,5 +7,5 @@ blake3:e789b9698806d73ef2283c8dec2e937dad26922c9c66785075e4e72a040e8dad  data/fi
 blake3:67517f14ec3d2df29dd63e7ac58d6caf4e253e54db70560e9288ac6c61d50aa2  data/fixtures/bd-011/m0-closure/bootstrap-client-valid.toml
 blake3:1458c194e41dfd79ffe338ae640616959faec4a16cf1a4d306d4dab8c87c34c5  data/fixtures/bd-011/m0-closure/taxonomy-vintages.toml
 blake3:470b7b12aa562569136c7f3a862784e02e2907705c90b828c147e21ae941a252  data/fixtures/bd-011/planted-secret/README.txt
-blake3:65ccbb822540948a3e8f45e3b947c3645d44645aaed87409905cdaf8a1377e50  data/fixtures/bd-011/live-boundary-manifest.toml
+blake3:a4918e6702f9f60381805d334849c15f10cc347ea7dda2d7c0b2ea426266ba40  data/fixtures/bd-011/live-boundary-manifest.toml
 blake3:5e559d9ec0dcecc4b45f5ff5cef9664dcdf33d27e62747fda4a31a26e4b71a95  registries/injection_patterns.toml

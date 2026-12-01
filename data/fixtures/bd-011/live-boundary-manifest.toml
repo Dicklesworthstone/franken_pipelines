@@ -41,7 +41,7 @@ version = "2.0.101"
 c_compilation = false
 assembly = false
 build_script_compilation = false
-unsafe_ffi_boundary = "Host-side Rust token buffers, pointer cursors, lifetime conversions, and thread-bound Send/Sync (src/buffer.rs, src/parse.rs, src/thread.rs). No native FFI."
+unsafe_ffi_boundary = "Host-side Rust token buffers, pointer cursors, lifetime conversions, and thread-bound Send/Sync (src/buffer.rs, src/parse.rs, src/thread.rs). Single-span token layout casts (src/token.rs:309,315) and fork cursor lifetime extension (src/discouraged.rs:199). No native FFI."
 
 [[package]]
 name = "unicode-ident"
