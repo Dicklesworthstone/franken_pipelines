@@ -4140,9 +4140,10 @@ pub fn verify_fixture_suite(
     }
 
     // 2. Compute and assert top-level digests (1..4 here; 5 & 6 after running clean cases) (4.7).
-    let live_profiles_path = resolve_fixture_entry(repo_root, "registries/build_profiles.toml")?;
+    let live_profiles_path = resolve_fixture_entry(repo_root, "registries/build_profiles.toml")
+        .map_err(|e| format!("top-level build profiles: {e}"))?;
     let live_profiles_src = fs::read_to_string(&live_profiles_path)
-        .map_err(|e| format!("failed to read {}: {e}", live_profiles_path.display()))?;
+        .map_err(|e| format!("top-level build profiles: failed to read {}: {e}", live_profiles_path.display()))?;
     let live_profiles = parse_build_profiles_toml(&live_profiles_src)?;
 
     // Top-level digest 1: fd_as_00.checksum cross-checked against constant, locks, and franken-stack.lock.
@@ -7953,6 +7954,10 @@ pub const ALSO_BAD: usize = unsafe { 2 };
             if let Some(input) = outside {
                 let error = result.expect_err("linked repository input must be refused");
                 assert!(error.contains(input) && error.contains("resolves outside"), "{error}");
+                if input == "registries/build_profiles.toml" {
+                    // Case-specific profile reads also reject this link.
+                    assert!(error.starts_with("top-level build profiles: "), "{error}");
+                }
             } else {
                 let summary = result.expect("contained inputs must run the fixture suite");
                 assert!(summary.failures.is_empty(), "{:?}", summary.failures);
