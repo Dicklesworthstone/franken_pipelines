@@ -43,7 +43,7 @@ text_enum!(KeyRequirement { None => "none", Optional => "optional", Required => 
 text_enum!(AccessMethod { HttpGet => "http_get", PublicDownload => "public_download", ManualImport => "manual_import", AuthenticatedApi => "authenticated_api" });
 text_enum!(AccessOperation { Fetch => "fetch", Parse => "parse", Retain => "retain", Derive => "derive", Redistribute => "redistribute", Train => "train" });
 text_enum!(VerbClass { Read => "read", Compute => "compute", Prepare => "prepare", Record => "record", Admin => "admin" });
-text_enum!(VerbEffect { None => "none", Derived => "derived", Draft => "draft", Authority => "authority", Administrative => "administrative" });
+text_enum!(VerbEffect { None => "none", Record => "record", Effect => "effect", Admin => "admin" });
 text_enum!(Mode { Gym => "G", Shadow => "S", Live => "L" });
 text_enum!(Idempotency { None => "none", Required => "required" });
 text_enum!(TransformOperator {

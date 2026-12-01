@@ -1,12 +1,20 @@
 use fpline_envelope::json;
-use fpline_registry::{Idempotency, Mode, VerbEffect};
+use fpline_registry::{Idempotency, Mode, Registry, Rows, VerbEffect};
 use fpline_verbs::*;
 use std::{cell::Cell, collections::BTreeMap, convert::Infallible};
 
 fn world() -> WorldId { WorldId::parse("shp.acme").unwrap() }
+
+fn registered_row(id: &str) -> VerbRow {
+    let registry = Registry::load("class_effects.toml", include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../fixtures/golden/registry/verbs/class_effects.toml"
+    ))).unwrap();
+    let Rows::Verbs(rows) = registry.rows() else { panic!("verb fixture"); };
+    rows.iter().find(|row| row.id == id).unwrap().clone()
+}
 fn row(family: &str) -> VerbRow {
     VerbRow {
-        id: "forecast.register".into(), class: VerbClass::Prepare, effect: VerbEffect::Draft,
+        id: "forecast.register".into(), class: VerbClass::Prepare, effect: VerbEffect::Record,
         key_family: Some(family.into()), modes: vec![Mode::Shadow],
         input_schema: "fpline.forecast.register/1".into(), output_schema: "fpline.envelope/1".into(),
         refusals: vec![201, 305, 309, 560, 561], idempotency: Idempotency::Required,
@@ -281,8 +289,9 @@ fn admin_requires_humans_and_reserved_records_admit_authorized_services() {
     for class in [VerbClass::Admin, VerbClass::Record] {
         let mut row = row("case");
         row.class = class;
-        row.effect = if class == VerbClass::Admin { VerbEffect::Administrative } else { VerbEffect::Authority };
-        row.mcp_cluster = "none".into(); row.required_principal = Some("lead".into());
+        row.effect = if class == VerbClass::Admin { VerbEffect::Admin } else { VerbEffect::Record };
+        row.mcp_cluster = "none".into(); row.tui_view = "none".into();
+        row.required_principal = Some("lead".into());
         let req = CanonicalRequest::new(&row, active.clone(), BTreeMap::new(), RequestBindings::default()).unwrap();
         for surface in [Surface::Agent, Surface::Mcp, Surface::NoninteractiveHuman] {
             let context = AdmissionContext { active_world: &active, authorization: Ok(()), surface, filing_roster: None };
@@ -320,4 +329,88 @@ fn fresh_repair_probes_cannot_be_admitted_from_key_ancestry_alone() {
         Err(AdmissionError::Refused(VerbError::LifecycleAdmissionRequired))));
     assert!(matches!(admit::<String, Infallible, _, _>(&context, &key, &req,
         |_| Ok(stored(&key, &req, None)), |_, _| Ok(())), Ok(Admission::AlreadyPrepared(_))));
+}
+
+#[test]
+fn internal_record_prepare_from_registry_keeps_agent_admission_and_safe_replay() {
+    let active = world();
+    let roster = roster();
+    let row = registered_row("packet.prepare");
+    assert_eq!((row.class, row.effect), (VerbClass::Prepare, VerbEffect::Record));
+    let key = families().parse("fpline1:shp.acme:pkt:C999001:rsc_revcos:FY2025:g0").unwrap();
+    let make = |kind: &str| CanonicalRequest::new(&row, active.clone(),
+        BTreeMap::from([("kind".into(), JsonValue::string(kind))]), bindings()).unwrap();
+    let req = make("ratebase");
+    let changed = make("decision");
+    for surface in [Surface::Agent, Surface::Mcp] {
+        let context = AdmissionContext { active_world: &active, authorization: Ok(()),
+            surface, filing_roster: Some(&roster) };
+        assert!(matches!(admit::<String, Infallible, _, _>(&context, &key, &req,
+            |_| Ok(KeySnapshot::empty()), |_, _| panic!("new request has no stored outcome")),
+            Ok(Admission::New(_))));
+        let replay = admit::<String, Infallible, _, _>(&context, &key, &req,
+            |_| Ok(stored(&key, &req, None)), |_, _| Ok(())).unwrap();
+        let Admission::AlreadyPrepared(replay) = replay else { panic!("same preparation"); };
+        assert_eq!(replay.outcome(), "original typed outcome");
+        assert_eq!(replay.status_reference().as_str(), "rcpt_original");
+        assert_eq!(code(&admit::<String, Infallible, _, _>(&context, &key, &changed,
+            |_| Ok(stored(&key, &req, None)), |_, _| Ok(()))), Some(560));
+
+        let denied = AdmissionContext { active_world: &active, authorization: Err(deny()),
+            surface, filing_roster: Some(&roster) };
+        assert_eq!(code(&admit::<String, Infallible, _, _>(&denied, &key, &req,
+            |_| panic!("revoked caller must not read the key"), |_, _| Ok(()))), Some(306));
+    }
+    let no_roster = AdmissionContext { active_world: &active, authorization: Ok(()),
+        surface: Surface::Mcp, filing_roster: None };
+    assert_eq!(code(&admit::<String, Infallible, _, _>(&no_roster, &key, &req,
+        |_| panic!("missing filing identity must not read the key"), |_, _| Ok(()))), Some(201));
+}
+
+#[test]
+fn external_effect_preparation_still_admits_only_a_key_decision() {
+    let active = world();
+    let row = registered_row("tariff.bill.prepare");
+    assert_eq!((row.class, row.effect), (VerbClass::Prepare, VerbEffect::Effect));
+    let families = KeyFamilies::new(vec![FamilyRule::new("bill",
+        vec![ScopeRule::Prefix("SYS-".into())], None, vec![TimeKind::ProductionMonth]).unwrap()]).unwrap();
+    let key = families.parse("fpline1:shp.acme:bill:SYS-LIQ-1:sa_synthetic:PM2027-03:g0").unwrap();
+    let req = CanonicalRequest::new(&row, active.clone(),
+        BTreeMap::from([("agreement".into(), JsonValue::string("sa_synthetic"))]),
+        RequestBindings::default()).unwrap();
+    let context = AdmissionContext { active_world: &active, authorization: Ok(()),
+        surface: Surface::Mcp, filing_roster: None };
+    let admitted = admit::<String, Infallible, _, _>(&context, &key, &req,
+        |_| Ok(KeySnapshot::empty()), |_, _| panic!("no stored outcome")).unwrap();
+    let Admission::New(decision) = admitted else { panic!("fresh preparation"); };
+    assert_eq!(decision.key(), &key);
+    assert_eq!(decision.request(), req.digest());
+    assert_eq!(decision.expected_predecessor(), None);
+}
+
+#[test]
+fn registered_reserved_record_requires_the_authorized_service_surface() {
+    let active = world();
+    let row = registered_row("gate.register");
+    assert_eq!((row.class, row.effect), (VerbClass::Record, VerbEffect::Record));
+    assert_eq!(row.required_principal.as_deref(), Some("gate-runner"));
+    let families = KeyFamilies::new(vec![FamilyRule::new("gate",
+        vec![ScopeRule::Prefix("GATE-".into())], None, vec![TimeKind::None]).unwrap()]).unwrap();
+    let key = families.parse("fpline1:shp.acme:gate:GATE-SYNTHETIC-01:M0:NT:g0").unwrap();
+    let req = CanonicalRequest::new(&row, active.clone(), BTreeMap::new(),
+        RequestBindings::default()).unwrap();
+    for surface in [Surface::Agent, Surface::Mcp, Surface::NoninteractiveHuman] {
+        let context = AdmissionContext { active_world: &active, authorization: Ok(()),
+            surface, filing_roster: None };
+        assert_eq!(code(&admit::<String, Infallible, _, _>(&context, &key, &req,
+            |_| panic!("reserved surface must not read the key"), |_, _| Ok(()))), Some(309));
+    }
+    let service = AdmissionContext { active_world: &active, authorization: Ok(()),
+        surface: Surface::Service, filing_roster: None };
+    assert!(matches!(admit::<String, Infallible, _, _>(&service, &key, &req,
+        |_| Ok(KeySnapshot::empty()), |_, _| Ok(())), Ok(Admission::New(_))));
+    let denied = AdmissionContext { active_world: &active, authorization: Err(deny()),
+        surface: Surface::Service, filing_roster: None };
+    assert_eq!(code(&admit::<String, Infallible, _, _>(&denied, &key, &req,
+        |_| panic!("a service without the role must not read the key"), |_, _| Ok(()))), Some(306));
 }

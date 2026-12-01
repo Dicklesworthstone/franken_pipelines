@@ -1011,15 +1011,17 @@ pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
     let verb_id = dotted_id(&r, "id")?;
     let class = r.enumeration("class", VerbClass::parse)?;
     let effect = r.enumeration("effect", VerbEffect::parse)?;
-    let expected = match class {
-        VerbClass::Read => VerbEffect::None,
-        VerbClass::Compute => VerbEffect::Derived,
-        VerbClass::Prepare => VerbEffect::Draft,
-        VerbClass::Record => VerbEffect::Authority,
-        VerbClass::Admin => VerbEffect::Administrative,
-    };
-    if effect != expected {
-        return Err(r.invalid("effect", "effect does not match its verb class"));
+    // Class controls the invocation surface. Effect describes its domain
+    // consequence: an internal preparation and a reserved record can both
+    // append records without sharing principal or release requirements.
+    if !matches!(
+        (class, effect),
+        (VerbClass::Read | VerbClass::Compute, VerbEffect::None)
+            | (VerbClass::Prepare, VerbEffect::Record | VerbEffect::Effect)
+            | (VerbClass::Record, VerbEffect::Record)
+            | (VerbClass::Admin, VerbEffect::Admin)
+    ) {
+        return Err(r.invalid("effect", "effect is not permitted for this verb class"));
     }
     let key_family = r.optional("key_family")?;
     if key_family.as_ref().is_some_and(|key| !identifier(key)) {
@@ -1032,12 +1034,19 @@ pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
             "required idempotency needs a key family; none must not have one",
         ));
     }
-    if matches!(
-        class,
+    match class {
+        VerbClass::Read | VerbClass::Compute if idempotency != Idempotency::None => {
+            return Err(r.invalid(
+                "idempotency",
+                "read and compute verbs must not require a domain-write key",
+            ));
+        }
         VerbClass::Prepare | VerbClass::Record | VerbClass::Admin
-    ) && idempotency != Idempotency::Required
-    {
-        return Err(r.invalid("idempotency", "effectful verbs require idempotency"));
+            if idempotency != Idempotency::Required =>
+        {
+            return Err(r.invalid("idempotency", "prepare, record and admin verbs require a key"));
+        }
+        _ => {}
     }
     let modes: Vec<_> = r
         .strings("modes")?
@@ -1097,6 +1106,20 @@ pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
             "administrative verbs require an explicit reserved principal",
         ));
     }
+    let mcp_cluster = id(&r, "mcp_cluster")?;
+    let tui_view = id(&r, "tui_view")?;
+    if (class == VerbClass::Admin
+        || class == VerbClass::Record && required_principal.is_some())
+        && mcp_cluster != "none"
+    {
+        return Err(r.invalid(
+            "mcp_cluster",
+            "admin and reserved record verbs must not expose an MCP tool",
+        ));
+    }
+    if class == VerbClass::Admin && tui_view != "none" {
+        return Err(r.invalid("tui_view", "admin verbs must not expose a TUI action"));
+    }
     Ok(VerbRow {
         id: verb_id,
         class,
@@ -1108,8 +1131,8 @@ pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
         refusals,
         idempotency,
         examples,
-        mcp_cluster: id(&r, "mcp_cluster")?,
-        tui_view: id(&r, "tui_view")?,
+        mcp_cluster,
+        tui_view,
         required_principal,
     })
 }

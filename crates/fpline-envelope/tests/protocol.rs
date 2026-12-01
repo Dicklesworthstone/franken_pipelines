@@ -188,7 +188,7 @@ fn json_preserves_exact_numbers_and_rejects_ambiguous_or_invalid_input(){
 
 fn row()->VerbRow {
     VerbRow {
-        id:"packet.prepare".into(),class:VerbClass::Prepare,effect:VerbEffect::Draft,
+        id:"packet.prepare".into(),class:VerbClass::Prepare,effect:VerbEffect::Record,
         key_family:Some("pkt".into()),modes:vec![fpline_registry::Mode::Shadow],
         input_schema:"fpline.packet/1".into(),output_schema:"fpline.envelope/1".into(),
         refusals:vec![305,560],idempotency:Idempotency::Required,examples:Vec::new(),

@@ -55,6 +55,20 @@ const VERBS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/golden/registry/verbs/nonempty.toml"
 ));
+const CLASS_EFFECTS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/golden/registry/verbs/class_effects.toml"
+));
+
+// Isolate a complete, named plan row so negative mutations cannot accidentally
+// change a different verb that happens to use the same effect or surface.
+fn verb_case(id: &str) -> String {
+    let mut pieces = CLASS_EFFECTS.split("\n[[verbs]]");
+    let header = pieces.next().unwrap();
+    let identity = format!("id = \"{id}\"\n");
+    let row = pieces.find(|row| row.contains(&identity)).unwrap();
+    format!("{header}\n[[verbs]]{row}")
+}
 
 fn fixture(name: &str) -> &'static Fixture {
     FIXTURES.iter().find(|f| f.name == name).unwrap()
@@ -458,7 +472,7 @@ fn nonempty_skeletons_validate_the_complete_schema() {
     );
     invalid(
         "verbs.toml",
-        &changed(VERBS, r#"effect = "none""#, r#"effect = "authority""#),
+        &changed(VERBS, r#"effect = "none""#, r#"effect = "record""#),
         "effect",
     );
     invalid(
@@ -471,6 +485,139 @@ fn nonempty_skeletons_validate_the_complete_schema() {
         "key_family",
     );
 }
+
+#[test]
+fn canonical_verb_effects_preserve_independent_classes_and_roundtrip() {
+    let loaded = Registry::load("class_effects.toml", CLASS_EFFECTS).unwrap();
+    let Rows::Verbs(rows) = loaded.rows() else { panic!("wrong kind"); };
+    let expected = [
+        ("time.gasday.show", VerbClass::Read, VerbEffect::None, None),
+        ("units.conversion.run", VerbClass::Compute, VerbEffect::None, None),
+        ("packet.prepare", VerbClass::Prepare, VerbEffect::Record, Some("pkt")),
+        ("tariff.bill.prepare", VerbClass::Prepare, VerbEffect::Effect, Some("bill")),
+        ("gate.register", VerbClass::Record, VerbEffect::Record, Some("gate")),
+        ("repair.run", VerbClass::Admin, VerbEffect::Admin, Some("repair")),
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (id, class, effect, family) in expected {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!((row.class, row.effect), (class, effect), "{id}");
+        assert_eq!(row.key_family.as_deref(), family, "{id}");
+    }
+    assert_eq!(
+        loaded,
+        Registry::load("roundtrip", loaded.canonical_toml()).unwrap()
+    );
+    assert_eq!(
+        loaded,
+        Registry::load("reordered", &reverse_rows(CLASS_EFFECTS)).unwrap()
+    );
+}
+
+#[test]
+fn inconsistent_class_effect_pairs_and_legacy_aliases_refuse() {
+    for (id, permitted) in [
+        ("time.gasday.show", &["none"][..]),
+        ("units.conversion.run", &["none"][..]),
+        ("packet.prepare", &["record", "effect"][..]),
+        ("tariff.bill.prepare", &["record", "effect"][..]),
+        ("gate.register", &["record"][..]),
+        ("repair.run", &["admin"][..]),
+    ] {
+        let source = verb_case(id);
+        let line = source.lines().find(|line| line.starts_with("effect = ")).unwrap();
+        for effect in ["none", "record", "effect", "admin"] {
+            if !permitted.contains(&effect) {
+                let error = invalid(
+                    "verbs.toml",
+                    &changed(&source, line, &format!("effect = \"{effect}\"")),
+                    "effect",
+                );
+                assert_eq!(error.row, id);
+                assert_eq!(error.kind, ErrorKind::InvalidValue);
+            }
+        }
+    }
+    for (id, current, legacy) in [
+        ("units.conversion.run", "none", "derived"),
+        ("packet.prepare", "record", "draft"),
+        ("gate.register", "record", "authority"),
+        ("repair.run", "admin", "administrative"),
+    ] {
+        let source = changed(
+            &verb_case(id),
+            &format!("effect = \"{current}\""),
+            &format!("effect = \"{legacy}\""),
+        );
+        assert_eq!(invalid("verbs.toml", &source, "effect").row, id);
+    }
+}
+
+#[test]
+fn access_audits_do_not_turn_read_or_compute_into_keyed_domain_writes() {
+    for id in ["time.gasday.show", "units.conversion.run"] {
+        let source = changed(
+            &verb_case(id),
+            r#"idempotency = "none""#,
+            "idempotency = \"required\"\nkey_family = \"fixture\"",
+        );
+        assert_eq!(invalid("verbs.toml", &source, "idempotency").row, id);
+    }
+    for (id, family) in [
+        ("packet.prepare", "pkt"),
+        ("tariff.bill.prepare", "bill"),
+        ("gate.register", "gate"),
+        ("repair.run", "repair"),
+    ] {
+        let no_family = changed(
+            &verb_case(id),
+            &format!("key_family = \"{family}\"\n"),
+            "",
+        );
+        assert_eq!(invalid("verbs.toml", &no_family, "key_family").row, id);
+        let unkeyed = changed(
+            &no_family,
+            r#"idempotency = "required""#,
+            r#"idempotency = "none""#,
+        );
+        assert_eq!(invalid("verbs.toml", &unkeyed, "idempotency").row, id);
+    }
+}
+
+#[test]
+fn reserved_record_and_admin_metadata_cannot_expose_forbidden_surfaces() {
+    for id in ["gate.register", "repair.run"] {
+        let source = changed(
+            &verb_case(id),
+            r#"mcp_cluster = "none""#,
+            r#"mcp_cluster = "fixture""#,
+        );
+        assert_eq!(invalid("verbs.toml", &source, "mcp_cluster").row, id);
+    }
+    let source = changed(
+        &verb_case("repair.run"),
+        r#"tui_view = "none""#,
+        r#"tui_view = "repairs""#,
+    );
+    assert_eq!(invalid("verbs.toml", &source, "tui_view").row, "repair.run");
+    let source = changed(
+        &verb_case("repair.run"),
+        "required_principal = \"fixture-maintainer\"\n",
+        "",
+    );
+    assert_eq!(
+        invalid("verbs.toml", &source, "required_principal").row,
+        "repair.run"
+    );
+
+    // An internal-record preparation is still an agent-facing prepare verb.
+    let packet = Registry::load("verbs.toml", &verb_case("packet.prepare")).unwrap();
+    let Rows::Verbs(rows) = packet.rows() else { panic!("wrong kind"); };
+    assert_eq!(rows[0].effect, VerbEffect::Record);
+    assert_eq!(rows[0].mcp_cluster, "packets");
+    assert_eq!(rows[0].required_principal, None);
+}
+
 #[test]
 fn unsupported_syntax_and_resource_bounds_fail_closed() {
     let valid = fixture("refusals").input;
