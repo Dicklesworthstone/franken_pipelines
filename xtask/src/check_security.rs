@@ -29,7 +29,7 @@ use crate::check_budgets::verify_digests_manifest;
 use crate::check_ci::is_covered_package_name;
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
 use crate::check_deps::{
-    BuildProfile, CargoMetadata, MetaPackage, ProcessSpec, RIDER_LICENSE_REF,
+    BuildProfile, CargoMetadata, MetaPackage, RIDER_LICENSE_REF,
     parse_build_profiles_toml, parse_cargo_lock_checksums, parse_cargo_metadata_json,
     parse_git_source_rev,
 };
@@ -123,11 +123,13 @@ pub struct SbomInputRef {
     pub digest: String,
 }
 
+const LIVE_WORKSPACE_SBOM_SCOPE: &str = "workspace_all_members";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SbomDocument {
     pub schema: String,
     pub profile_id: String,
-    pub milestone: String,
+    pub milestone: Option<String>,
     pub target_triple: String,
     pub dsr_minisign_required: bool,
     pub inputs: BTreeMap<String, SbomInputRef>,
@@ -135,6 +137,13 @@ pub struct SbomDocument {
 }
 
 impl SbomDocument {
+    fn scope_field(&self) -> (&'static str, Json) {
+        match &self.milestone {
+            Some(milestone) => ("milestone", jstr(milestone)),
+            None => ("scope", jstr(LIVE_WORKSPACE_SBOM_SCOPE)),
+        }
+    }
+
     fn packages_json(&self) -> Json {
         Json::Array(self.packages.iter().map(|p| {
             jobj(vec![
@@ -165,7 +174,7 @@ impl SbomDocument {
         jobj(vec![
             ("dsr_minisign_required", Json::Bool(self.dsr_minisign_required)),
             ("inputs", Json::Object(in_map)),
-            ("milestone", jstr(&self.milestone)),
+            self.scope_field(),
             ("packages", self.packages_json()),
             ("profile_id", jstr(&self.profile_id)),
             ("schema", jstr(&self.schema)),
@@ -177,7 +186,7 @@ impl SbomDocument {
     pub fn normalized_inventory_digest(&self) -> String {
         let norm = jobj(vec![
             ("dsr_minisign_required", Json::Bool(self.dsr_minisign_required)),
-            ("milestone", jstr(&self.milestone)),
+            self.scope_field(),
             ("packages", self.packages_json()),
             ("profile_id", jstr(&self.profile_id)),
             ("schema", jstr(&self.schema)),
@@ -223,30 +232,35 @@ fn is_first_party(pkg: &MetaPackage, ws_members: &BTreeSet<String>) -> bool {
     ws_members.contains(&pkg.id) && pkg.source.is_none()
 }
 
-fn traverse_profile_edges(
+fn traverse_sbom_edges(
     meta: &CargoMetadata,
-    profile: &BuildProfile,
+    profile: Option<&BuildProfile>,
     diags: &mut Vec<SecurityDiag>,
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut visited: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut queue: Vec<(String, String)> = Vec::new();
 
-    for (proc_name, spec) in &profile.process {
-        let matched: Vec<&String> = meta.packages.iter()
-            .filter(|(_, p)| p.name == spec.package)
-            .map(|(id, _)| id)
-            .collect();
-        if matched.is_empty() {
-            diags.push(SecurityDiag::ci(
-                "missing_profile_root",
-                format!("{}:{proc_name}", profile.id),
-                format!("profile process package `{}` not found in cargo metadata", spec.package),
-            ));
+    if let Some(profile) = profile {
+        for (proc_name, spec) in &profile.process {
+            let matched: Vec<&String> = meta.packages.iter()
+                .filter(|(_, p)| p.name == spec.package)
+                .map(|(id, _)| id)
+                .collect();
+            if matched.is_empty() {
+                diags.push(SecurityDiag::ci(
+                    "missing_profile_root",
+                    format!("{}:{proc_name}", profile.id),
+                    format!("profile process package `{}` not found in cargo metadata", spec.package),
+                ));
+            }
+            for id in matched {
+                queue.push((id.clone(), "normal".to_owned()));
+            }
         }
-        for id in matched {
-            queue.push((id.clone(), "normal".to_owned()));
-        }
+    } else {
+        queue.extend(meta.workspace_members.iter().map(|id| (id.clone(), "normal".to_owned())));
     }
+    let include_dev = profile.is_some_and(|p| p.edge_classes_allowed.iter().any(|c| c == "dev"));
 
     while let Some((pkg_id, edge_cls)) = queue.pop() {
         let entry = visited.entry(pkg_id.clone()).or_default();
@@ -265,11 +279,7 @@ fn traverse_profile_edges(
                                 child_classes.insert(if edge_cls == "build" { "build".to_owned() } else { "normal".to_owned() });
                             }
                             Some("build") => { child_classes.insert("build".to_owned()); }
-                            Some("dev") => {
-                                if profile.edge_classes_allowed.iter().any(|c| c == "dev") {
-                                    child_classes.insert("dev".to_owned());
-                                }
-                            }
+                            Some("dev") if include_dev => { child_classes.insert("dev".to_owned()); }
                             Some(_) => {}
                         }
                     }
@@ -292,15 +302,26 @@ pub fn build_profile_sbom(
     boundaries: &BTreeMap<(String, String), PackageBoundary>,
     inputs: BTreeMap<String, SbomInputRef>,
 ) -> Result<SbomDocument, Vec<SecurityDiag>> {
+    build_sbom(Some(profile), meta, lock_checksums, boundaries, inputs)
+}
+
+fn build_sbom(
+    profile: Option<&BuildProfile>,
+    meta: &CargoMetadata,
+    lock_checksums: &BTreeMap<(String, String, String), String>,
+    boundaries: &BTreeMap<(String, String), PackageBoundary>,
+    inputs: BTreeMap<String, SbomInputRef>,
+) -> Result<SbomDocument, Vec<SecurityDiag>> {
+    let profile_id = profile.map_or("live-workspace", |p| p.id.as_str());
     let mut diags = Vec::new();
     if meta.resolve_nodes.is_empty() {
         diags.push(SecurityDiag::ci(
             "empty_resolve_graph",
-            &profile.id,
+            profile_id,
             "cargo metadata resolve.nodes is empty; refusing unverified dependency closure",
         ));
     }
-    let visited = traverse_profile_edges(meta, profile, &mut diags);
+    let visited = traverse_sbom_edges(meta, profile, &mut diags);
 
     // Verify activated features on every visited package (first-party against profile.features;
     // third-party / unlisted packages against their declared features, and require resolve node presence).
@@ -313,13 +334,13 @@ pub fn build_profile_sbom(
                     format!("{}@{}", pkg.name, pkg.version),
                     format!(
                         "package `{}@{}` is reachable in profile `{}` but missing from cargo metadata resolve.nodes",
-                        pkg.name, pkg.version, profile.id
+                        pkg.name, pkg.version, profile_id
                     ),
                 ));
             }
             continue;
         };
-        if let Some(allowed) = profile.features.get(&pkg.name) {
+        if let Some(allowed) = profile.and_then(|p| p.features.get(&pkg.name)) {
             let allowed_set: BTreeSet<&str> = allowed.iter().map(String::as_str).collect();
             for feat in &node.features {
                 if !allowed_set.contains(feat.as_str()) {
@@ -328,7 +349,7 @@ pub fn build_profile_sbom(
                         format!("{}@{}", pkg.name, pkg.version),
                         format!(
                             "feature `{feat}` activated on `{}` in profile `{}` is not declared in registries/build_profiles.toml",
-                            pkg.name, profile.id
+                            pkg.name, profile_id
                         ),
                     ));
                 }
@@ -341,7 +362,7 @@ pub fn build_profile_sbom(
                         format!("{}@{}", pkg.name, pkg.version),
                         format!(
                             "feature `{feat}` activated on `{}` in profile `{}` is not declared in package metadata",
-                            pkg.name, profile.id
+                            pkg.name, profile_id
                         ),
                     ));
                 }
@@ -538,9 +559,9 @@ pub fn build_profile_sbom(
 
     Ok(SbomDocument {
         schema: "fpline.sbom/1".to_owned(),
-        profile_id: profile.id.clone(),
-        milestone: profile.milestone.clone(),
-        target_triple: profile.target_triple.clone(),
+        profile_id: profile_id.to_owned(),
+        milestone: profile.map(|p| p.milestone.clone()),
+        target_triple: profile.map_or("workspace-host", |p| p.target_triple.as_str()).to_owned(),
         dsr_minisign_required: true,
         inputs,
         packages: entries,
@@ -594,31 +615,6 @@ pub fn build_live_workspace_sbom(
     let bnds = parse_boundary_manifest(&b_txt)
         .map_err(|e| vec![SecurityDiag::ci("live_sbom_boundaries_parse", boundaries_path.display().to_string(), e)])?;
 
-    let mut process = BTreeMap::new();
-    for member_id in &meta.workspace_members {
-        if let Some(pkg) = meta.packages.get(member_id) {
-            process.insert(
-                pkg.name.clone(),
-                ProcessSpec {
-                    os_user: "workspace".to_owned(),
-                    role: "member".to_owned(),
-                    package: pkg.name.clone(),
-                    uses_runtime: false,
-                    satellite: false,
-                },
-            );
-        }
-    }
-    let live_profile = BuildProfile {
-        id: "live-workspace".to_owned(),
-        binaries: vec!["xtask".to_owned()],
-        features: BTreeMap::new(),
-        target_triple: "workspace-host".to_owned(),
-        milestone: "M0".to_owned(),
-        fallbacks: Vec::new(),
-        process,
-        edge_classes_allowed: vec!["normal".to_owned(), "build".to_owned()],
-    };
     let mut inputs = BTreeMap::new();
     inputs.insert(
         "boundary_manifest".to_owned(),
@@ -632,7 +628,7 @@ pub fn build_live_workspace_sbom(
         "cargo_metadata".to_owned(),
         SbomInputRef { path: "live:cargo-metadata".to_owned(), digest: m_dig },
     );
-    build_profile_sbom(&live_profile, &meta, &lock, &bnds, inputs)
+    build_sbom(None, &meta, &lock, &bnds, inputs)
 }
 
 // ============================================================================
@@ -3294,6 +3290,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 ("gate", jstr("GATE-SEC-01")),
                 ("live_workspace_sbom_digest", live_sbom_digest),
                 ("live_workspace_sbom_entries", jnum(live_sbom_entries)),
+                ("live_workspace_sbom_scope", jstr(LIVE_WORKSPACE_SBOM_SCOPE)),
                 ("owner_closure_bead", jstr("BD-103")),
                 ("scaffold_bead", jstr("BD-011")),
                 ("stage", jstr("scaffold_v0")),
@@ -3533,11 +3530,14 @@ mod tests {
     }
 
     #[test]
-    fn live_workspace_sbom_validates_real_m0_closure() {
+    fn live_workspace_sbom_labels_all_members_without_a_milestone() {
         let root = repo_root();
         let bnd_p = root.join("data/fixtures/bd-011/live-boundary-manifest.toml");
         let doc = build_live_workspace_sbom(&root, &bnd_p).expect("live workspace SBOM must validate cleanly");
         assert_eq!(doc.profile_id, "live-workspace");
+        let wire = doc.to_json_value();
+        assert_eq!(wire.get("scope").and_then(Json::as_str), Some("workspace_all_members"));
+        assert!(wire.get("milestone").is_none(), "workspace inventory claimed a release milestone");
         assert!(doc.packages.iter().any(|p| p.name == "fpline-core" && p.first_party));
         assert!(doc.packages.iter().any(|p| p.name == "blake3" && p.c_compilation && p.build_script_compilation));
         assert!(doc.packages.iter().any(|p| p.name == "libm" && p.build_script_compilation));

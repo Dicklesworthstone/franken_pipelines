@@ -1,5 +1,6 @@
 # Native-component (C, assembly, build-script compilation) and unsafe/FFI boundary inventory
-# for the live M0 workspace Cargo.lock closure (BD-011, A-08, FD-CORE-00).
+# for the all-members live workspace inventory (BD-011, A-08, FD-CORE-00).
+# Plan §42.3 lists serde for fpline-envelope, and §42.2 L-3 requires inventory of third-party unsafe code.
 schema = 1
 
 [[package]]
@@ -17,3 +18,35 @@ c_compilation = false
 assembly = false
 build_script_compilation = true
 unsafe_ffi_boundary = "none"
+
+[[package]]
+name = "proc-macro2"
+version = "1.0.95"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler-capability probe and host proc-macro adapter. Internal unsafe literal construction and fallback token-stream ownership (src/lib.rs, src/wrapper.rs, src/fallback.rs). No native FFI."
+
+[[package]]
+name = "serde"
+version = "1.0.219"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust version/configuration probe. Internal unchecked UTF-8 conversion for formatted output (src/format.rs, src/ser/impls.rs). No native FFI."
+
+[[package]]
+name = "syn"
+version = "2.0.101"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "Host-side Rust token buffers, pointer cursors, lifetime conversions, and thread-bound Send/Sync (src/buffer.rs, src/parse.rs, src/thread.rs). No native FFI."
+
+[[package]]
+name = "unicode-ident"
+version = "1.0.18"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "Host-side Rust unchecked indexing into the Unicode identifier trie leaf table (src/lib.rs). No native FFI."
