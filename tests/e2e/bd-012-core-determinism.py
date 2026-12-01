@@ -145,26 +145,42 @@ def test_lane_identity():
 def test_lane_crash_replay():
     script = Path(REPO_ROOT) / "tests/e2e/bd-012-core-determinism.sh"
     with tempfile.TemporaryDirectory() as scratch:
-        out = Path(scratch) / "run.ndjson"
-        a, b = (str(Path(scratch) / name) for name in ("absent lane a.json", "absent lane b.json"))
+        root = Path(scratch)
+        out = root / "run.ndjson"
+        apparent, actual = root / "apparent", root / "actual"
+        apparent.mkdir()
+        (actual / "nested").mkdir(parents=True)
+        (apparent / "link").symlink_to(actual / "nested", target_is_directory=True)
+        (apparent / "bin").write_text("different file\n", encoding="utf-8")
+        (actual / "bin").symlink_to("/usr/bin/false")
+        binary = str(apparent / "link" / ".." / "bin")
+        assert os.path.samefile(binary, "/usr/bin/false")
+        assert not os.path.samefile(os.path.abspath(binary), binary)
+        a, b = (str(root / name) for name in ("absent lane a.json", "absent lane b.json"))
         result = subprocess.run(
             ["bash", str(script), "--log-out", str(out), "--compare-lanes", a, b],
-            cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false",
-                               "FPLINE_CARGO_BIN": "/usr/bin/false", "XTASK_BIN": "/usr/bin/false",
+            cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": binary,
+                               "FPLINE_CARGO_BIN": binary, "XTASK_BIN": "",
                                "FPLINE_LANE_RECEIPT_OUT": "", "PYTHONDONTWRITEBYTECODE": "1"},
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
         assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
-        end = json.loads(tl.ndjson_lines(out.read_bytes())[-1])
+        rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
+        expected_digest = tl.blake3_file("/usr/bin/false")
+        for name in ("fpline_core_test", "cargo"):
+            assert rows[0]["inputs"][f"bin:{name}"] == expected_digest
+            assert any(row["exec"] is not None and row["exec"]["bin"] == name for row in rows)
+        end = rows[-1]
         assert end["verdict"] == "FAIL" and end["crash_pack"], end
         path = tl.crash_pack_path(out, end["run_id"])
         assert tl.blake3_file(path) == end["crash_pack"]
         pack = json.loads(path.read_bytes())
         assert "lane.compare_distinct_lanes" in pack["failed_steps"], pack
-        assert shlex.split(pack["reproduce"]) == [
-            "env", "FPLINE_CORE_TEST_BIN=/usr/bin/false", "FPLINE_CARGO_BIN=/usr/bin/false",
-            "bash", str(script), "--compare-lanes", a, b,
-        ], pack
+        replay = shlex.split(pack["reproduce"])
+        assert replay[0] == "env" and replay[3:] == ["bash", str(script), "--compare-lanes", a, b], pack
+        for assignment, name in zip(replay[1:3], ("FPLINE_CORE_TEST_BIN", "FPLINE_CARGO_BIN")):
+            key, path = assignment.split("=", 1)
+            assert key == name and os.path.isabs(path) and os.path.samefile(path, binary), pack
 
 
 def compare_lane_receipts(path_a, path_b, identities, pins):
@@ -558,12 +574,14 @@ git_label, commit_dig = tl.commit_digest(
     [stack_lock_digest, fd_core_toml_digest, budgets_digest, fixtures_bundle_digest],
 )
 
+# Keep the path components intact so the filesystem resolves symlinks before `..`.
+cwd = os.getcwd()
 replay_argv = [
-    "env", f"FPLINE_CORE_TEST_BIN={os.path.abspath(PROBE_BIN)}",
-    f"FPLINE_CARGO_BIN={os.path.abspath(CARGO_BIN)}", "bash", SCRIPT_PATH,
+    "env", f"FPLINE_CORE_TEST_BIN={os.path.join(cwd, PROBE_BIN)}",
+    f"FPLINE_CARGO_BIN={os.path.join(cwd, CARGO_BIN)}", "bash", SCRIPT_PATH,
 ]
 if COMPARE_A and COMPARE_B:
-    replay_argv.extend(["--compare-lanes", os.path.abspath(COMPARE_A), os.path.abspath(COMPARE_B)])
+    replay_argv.extend(["--compare-lanes", os.path.join(cwd, COMPARE_A), os.path.join(cwd, COMPARE_B)])
 
 writer = tl.TestlogWriter(
     bead="BD-012",
