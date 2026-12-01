@@ -679,6 +679,20 @@ fn parse_consumer_catalog(text: &str) -> Result<ConsumerCatalog, String> {
     Ok(catalog)
 }
 
+fn load_consumer_catalog(root: &Path) -> Result<ConsumerCatalog, String> {
+    let export = root.join(".beads/issues.jsonl");
+    if matches!(fs::symlink_metadata(&export), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(format!(
+            "{} absent. rch excludes .beads/ unless overlaid. Use a clean overlay with an rch client that has the namespace fix, or ask the owner to narrow the exclusion to the Beads database, WAL and lock files.",
+            export.display(),
+        ));
+    }
+    let path = crate::rust_scan::resolve_contained_path(root, &export)?;
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", export.display()))?;
+    parse_consumer_catalog(&text).map_err(|e| format!("invalid {}: {e}", export.display()))
+}
+
 fn eligible_consumer(
     contract: &str, catalog: &ConsumerCatalog, crate_name: &str, first_ship: Milestone,
 ) -> Result<String, String> {
@@ -1287,17 +1301,13 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let stack_dig = fs::read(common.repo_root.join("franken-stack.lock")).ok().map(|b| blake3_digest(&b));
-    // Explicit metadata can describe an isolated source fixture; the consumer
+    // Explicit metadata can describe an isolated source fixture. The consumer
     // evidence still comes from the checked-in export beside the tool's inputs.
     let catalog_root = if common.allow_live { common.repo_root.as_path() } else { Path::new(".") };
-    let export = catalog_root.join(".beads/issues.jsonl");
-    let consumers = match crate::rust_scan::resolve_contained_path(catalog_root, &export)
-        .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()))
-        .and_then(|text| parse_consumer_catalog(&text))
-    {
+    let consumers = match load_consumer_catalog(catalog_root) {
         Ok(consumers) => consumers,
         Err(error) => {
-            eprintln!("check-scope: first-consumer evidence at {}: {error}", export.display());
+            eprintln!("check-scope: first-consumer evidence unavailable: {error}");
             return ExitCode::from(1);
         }
     };
@@ -1499,15 +1509,28 @@ mod tests {
     }
 
     #[test]
-    fn first_consumer_accepts_checked_in_evidence_and_rejects_unrelated_m0_bead() {
+    fn missing_first_consumer_evidence_requires_the_export() {
+        let root = temp_test_dir("missing-consumer-export");
+        let export = root.join(".beads/issues.jsonl");
+        let error = load_consumer_catalog(&root).unwrap_err();
+        assert!(error.contains(&format!("{} absent", export.display())), "{error}");
+        assert!(error.contains("rch excludes .beads/ unless overlaid"), "{error}");
+        assert!(error.contains("clean overlay with an rch client that has the namespace fix"), "{error}");
+        assert!(error.contains("narrow the exclusion to the Beads database, WAL and lock files"), "{error}");
+    }
+
+    #[test]
+    fn first_consumer_accepts_checked_in_evidence_and_rejects_unrelated_m0_bead() -> Result<(), String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let export = fs::read_to_string(root.join(".beads/issues.jsonl")).unwrap();
-        let catalog = parse_consumer_catalog(&export).unwrap();
-        let core = fs::read_to_string(root.join("data/fixtures/bd-003/workspace_clean/crates/fpline-core/CONTRACT.md")).unwrap();
+        let catalog = load_consumer_catalog(root)?;
+        let fixture = root.join("data/fixtures/bd-003/workspace_clean/crates/fpline-core/CONTRACT.md");
+        let core = fs::read_to_string(&fixture)
+            .map_err(|e| format!("failed to read {}: {e}", fixture.display()))?;
         let check = |text| eligible_consumer(text, &catalog, "fpline-core", Milestone::M0);
-        assert_eq!(check(&core).unwrap(), "BD-013");
+        assert_eq!(check(&core)?, "BD-013");
         let unrelated = core.replace("`BD-013`", "`BD-232` (`fpl-bd-232-ze8`)");
         assert!(check(&unrelated).unwrap_err().contains("has no dependency path"));
+        Ok(())
     }
 
     fn make_valid_test_crate(tmp: &Path, crate_name: &str) -> PathBuf {
