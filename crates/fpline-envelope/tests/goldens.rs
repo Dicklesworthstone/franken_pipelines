@@ -6,7 +6,7 @@ use fpline_registry::hash;
 
 const GOLDENS: &[(&str, &[u8], &str)] = &[
     ("plan_example.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/plan_example.ndjson"), "313853656dc4b504071fb5588334d2d381e33bbdc96541a7deb3ea83fb0ad351"),
-    ("gym_sim_act.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/gym_sim_act.ndjson"), "7a9ed2e61afcb19c3161f6eea1d643eb58ffb42c02ecf0b644ca8acb942a1735"),
+    ("gym_sim_act.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/gym_sim_act.ndjson"), "1fcbff2a68199157abe9c5722723b560c95cc6af5b78dac915251f1188ddf020"),
     ("live_exact_quantities.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/live_exact_quantities.ndjson"), "327717aca0a1bdbe37ce70faca378569be23347e7b5073363e493aaa1874e049"),
     ("progress.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/progress.ndjson"), "68949147e544ca4ca8f18cdb93ec91223293ef1089d6a5885c128a2f1db8a370"),
     ("refusal.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/refusal.ndjson"), "847b53a30196faa6214eaacb10139569400bdacb09969b640fc0abfc583d2846"),

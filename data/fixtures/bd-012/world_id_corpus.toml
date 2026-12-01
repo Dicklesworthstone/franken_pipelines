@@ -1,11 +1,10 @@
-# Shared §6.3 WorldId golden corpus adapted to upstream `fpline-core::world::WorldId`
+# Shared §6.3 WorldId golden corpus for `fpline-core::world::WorldId`
 # (BD-012, BD-034, BD-044, PR4 lead ruling, REVIEW-falsepass-3 12.4).
 #
 # Single grammar owned by `fpline-core::world::WorldId`:
-#   - `sim.<scenario>.<seal8>`: `<scenario>` is a canonical ASCII segment
-#     (1..=256 bytes, `[A-Za-z0-9_-]`, starts and ends alphanumeric),
+#   - `sim.<scenario>.<seal8>`: `<scenario>` is exactly `w[a-z2-7]{6}`,
 #     `<seal8>` is 8 lowercase hex chars (`[0-9a-f]{8}`).
-#   - `shp.<dep>`: `<dep>` is a canonical ASCII segment.
+#   - `shp.<dep>`: `<dep>` is a lowercase base-32 slug (`[a-z2-7]{1,256}`).
 #   - `sho.<dep>.<opid>`: `<dep>` as above, `<opid>` is a nonzero canonical decimal u32 (1..=4294967295, no leading 0).
 #   - `live.<dep>.<opid>`: `<dep>` and `<opid>` as above.
 #
@@ -13,15 +12,15 @@
 schema = 1
 
 [[valid]]
-raw = "sim.episode-1.0123abcd"
+raw = "sim.wepisod.0123abcd"
 variant = "Sim"
-scenario = "episode-1"
+scenario = "wepisod"
 seal8 = "0123abcd"
 
 [[valid]]
-raw = "sim.a_9.00000000"
+raw = "sim.waaaaaa.00000000"
 variant = "Sim"
-scenario = "a_9"
+scenario = "waaaaaa"
 seal8 = "00000000"
 
 [[valid]]
@@ -37,15 +36,15 @@ scenario = "w777777"
 seal8 = "ffffffff"
 
 [[valid]]
-raw = "sim.a.abcdef01"
+raw = "sim.w234567.abcdef01"
 variant = "Sim"
-scenario = "a"
+scenario = "w234567"
 seal8 = "abcdef01"
 
 [[valid]]
-raw = "shp.public-1"
+raw = "shp.public2"
 variant = "ShadowPublic"
-deployment = "public-1"
+deployment = "public2"
 
 [[valid]]
 raw = "shp.m2puba"
@@ -58,14 +57,14 @@ variant = "ShadowPublic"
 deployment = "a"
 
 [[valid]]
-raw = "shp.prod_2a7k"
+raw = "shp.prod2a7k"
 variant = "ShadowPublic"
-deployment = "prod_2a7k"
+deployment = "prod2a7k"
 
 [[valid]]
-raw = "sho.operator-1.12345"
+raw = "sho.operator2.12345"
 variant = "ShadowOperator"
-deployment = "operator-1"
+deployment = "operator2"
 opid = 12345
 
 [[valid]]
@@ -81,15 +80,15 @@ deployment = "lab2a"
 opid = 1
 
 [[valid]]
-raw = "sho.ops_7k.4294967295"
+raw = "sho.ops7k.4294967295"
 variant = "ShadowOperator"
-deployment = "ops_7k"
+deployment = "ops7k"
 opid = 4294967295
 
 [[valid]]
-raw = "live.operator-1.12345"
+raw = "live.operator2.12345"
 variant = "Live"
-deployment = "operator-1"
+deployment = "operator2"
 opid = 12345
 
 [[valid]]
@@ -112,32 +111,32 @@ expected_error = "InvalidWorld"
 reason = "empty world string"
 
 [[malformed]]
-raw = "sim.episode-1.0123abc"
+raw = "sim.wepisod.0123abc"
 expected_error = "InvalidWorld"
 reason = "seal8 too short (7 hex chars)"
 
 [[malformed]]
-raw = "sim.episode-1.0123abcd9"
+raw = "sim.wepisod.0123abcd9"
 expected_error = "InvalidWorld"
 reason = "seal8 too long (9 hex chars)"
 
 [[malformed]]
-raw = "sim.episode-1.0123ABCD"
+raw = "sim.wepisod.0123ABCD"
 expected_error = "InvalidWorld"
 reason = "uppercase hex in seal8"
 
 [[malformed]]
-raw = "sim.episode-1.0123abcg"
+raw = "sim.wepisod.0123abcg"
 expected_error = "InvalidWorld"
 reason = "non-hex character g in seal8"
 
 [[malformed]]
-raw = "sim.episode-1.0123abcd.extra"
+raw = "sim.wepisod.0123abcd.extra"
 expected_error = "InvalidWorld"
 reason = "extra dotted segment on sim"
 
 [[malformed]]
-raw = "sim.episode-1"
+raw = "sim.wepisod"
 expected_error = "InvalidWorld"
 reason = "missing seal8 segment on sim"
 
@@ -265,3 +264,113 @@ reason = "unknown prefix gym"
 raw = "shadow.m2puba"
 expected_error = "InvalidWorld"
 reason = "unknown prefix shadow"
+
+[[malformed]]
+raw = "sim.episode-1.0123abcd"
+expected_error = "InvalidWorld"
+reason = "descriptive scenario is not an opaque seven-character alias"
+
+[[malformed]]
+raw = "sim.a_9.00000000"
+expected_error = "InvalidWorld"
+reason = "generic identifier is not an episode alias"
+
+[[malformed]]
+raw = "sim.wabcde.0123abcd"
+expected_error = "InvalidWorld"
+reason = "episode scenario has only five base-32 digits"
+
+[[malformed]]
+raw = "sim.wabcdefg.0123abcd"
+expected_error = "InvalidWorld"
+reason = "episode scenario has seven base-32 digits"
+
+[[malformed]]
+raw = "sim.xabcdef.0123abcd"
+expected_error = "InvalidWorld"
+reason = "episode scenario must start with w"
+
+[[malformed]]
+raw = "sim.Wabcdef.0123abcd"
+expected_error = "InvalidWorld"
+reason = "uppercase alias prefix is never folded"
+
+[[malformed]]
+raw = "sim.wAbcdef.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "base-32 episode digits are lowercase"
+
+[[malformed]]
+raw = "sim.wabcd0f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "zero is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd1f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "one is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd8f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "eight is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd9f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "nine is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd-f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "hyphen is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd_f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "underscore is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "shp.public-1"
+expected_error = "InvalidCharacter"
+reason = "generic deployment identifier is not base-32"
+
+[[malformed]]
+raw = "shp.prod_2a7k"
+expected_error = "InvalidCharacter"
+reason = "underscore is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.M2puba"
+expected_error = "InvalidCharacter"
+reason = "uppercase deployment is never folded"
+
+[[malformed]]
+raw = "shp.prod0"
+expected_error = "InvalidCharacter"
+reason = "zero is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.prod1"
+expected_error = "InvalidCharacter"
+reason = "one is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.prod8"
+expected_error = "InvalidCharacter"
+reason = "eight is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.prod9"
+expected_error = "InvalidCharacter"
+reason = "nine is outside the deployment alphabet"
+
+[[malformed]]
+raw = "sho.operator-1.12345"
+expected_error = "InvalidCharacter"
+reason = "operator deployment uses the same base-32 grammar"
+
+[[malformed]]
+raw = "live.ops_7k.12345"
+expected_error = "InvalidCharacter"
+reason = "live deployment uses the same base-32 grammar"

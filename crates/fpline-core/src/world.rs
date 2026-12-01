@@ -12,9 +12,12 @@ use std::{fmt, str::FromStr};
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct DeploymentId(String);
 impl DeploymentId {
+    /// Parse the server-assigned lowercase base-32 slug. This validates its
+    /// canonical alphabet, not its origin or uniqueness in a deployment store.
     pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
         let value = value.into();
         segment(&value)?;
+        base32(&value)?;
         Ok(Self(value))
     }
     pub fn as_str(&self) -> &str {
@@ -34,6 +37,17 @@ impl FromStr for DeploymentId {
 }
 impl ClassifiedOutput for DeploymentId {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+fn base32(value: &str) -> Result<(), IdError> {
+    if value
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || matches!(b, b'2'..=b'7'))
+    {
+        Ok(())
+    } else {
+        Err(IdError::InvalidCharacter)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -75,9 +89,16 @@ pub struct EpisodeAlias {
     seal: [u8; 4],
 }
 impl EpisodeAlias {
+    /// Parse an opaque alias of exactly `w` and six lowercase base-32 digits.
+    /// The scorer supplies both aliases from fresh entropy; accepting their
+    /// syntax here does not prove that they were minted by that scorer.
     pub fn new(scenario: impl Into<String>, seal: [u8; 4]) -> Result<Self, IdError> {
         let scenario = scenario.into();
         segment(&scenario)?;
+        if scenario.len() != 7 || !scenario.starts_with('w') {
+            return Err(IdError::InvalidWorld);
+        }
+        base32(&scenario[1..])?;
         Ok(Self { scenario, seal })
     }
     pub fn scenario(&self) -> &str {
@@ -218,11 +239,11 @@ mod tests {
 
     #[test]
     fn every_constructor_prints_a_parseable_world() {
-        let deployment = DeploymentId::new("prod-1").unwrap();
+        let deployment = DeploymentId::new("prod2a").unwrap();
         let opid = Opid::new(12345).unwrap();
         for world in [
             WorldId::Sim {
-                alias: EpisodeAlias::new("episode_123", [0, 15, 127, 255]).unwrap(),
+                alias: EpisodeAlias::new("w7kq2ma", [0, 15, 127, 255]).unwrap(),
             },
             WorldId::ShadowPublic {
                 deployment: deployment.clone(),
@@ -234,6 +255,65 @@ mod tests {
             WorldId::Live { deployment, opid },
         ] {
             assert_eq!(world.to_string().parse::<WorldId>().unwrap(), world);
+        }
+    }
+
+    #[test]
+    fn deployment_alphabet_and_bounds_are_canonical() {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+        for byte in 0u8..=127 {
+            let slug = format!("a{}z", char::from(byte));
+            assert_eq!(
+                DeploymentId::new(&slug).is_ok(),
+                ALPHABET.contains(&byte),
+                "deployment accepted a character outside the base-32 alphabet: {byte}"
+            );
+            assert_eq!(
+                WorldId::parse(&format!("shp.{slug}")).is_ok(),
+                ALPHABET.contains(&byte),
+                "world parser disagrees with the deployment constructor: {byte}"
+            );
+        }
+        assert!(DeploymentId::new("a".repeat(crate::ids::MAX_ID_BYTES)).is_ok());
+        assert_eq!(DeploymentId::new(""), Err(IdError::Empty));
+        assert_eq!(
+            DeploymentId::new("a".repeat(crate::ids::MAX_ID_BYTES + 1)),
+            Err(IdError::TooLong)
+        );
+        for invalid in ["Prod", "prod-1", "prod_2", "prod0", "prod8", "prod9", "pröd"] {
+            assert!(DeploymentId::new(invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn episode_alias_is_not_an_arbitrary_identifier() {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+        for byte in 0u8..=127 {
+            let alias = format!("wabcde{}", char::from(byte));
+            assert_eq!(
+                EpisodeAlias::new(&alias, [0; 4]).is_ok(),
+                ALPHABET.contains(&byte),
+                "episode accepted a character outside the base-32 alphabet: {byte}"
+            );
+            assert_eq!(
+                WorldId::parse(&format!("sim.{alias}.00000000")).is_ok(),
+                ALPHABET.contains(&byte),
+                "world parser disagrees with the episode constructor: {byte}"
+            );
+            let prefix = format!("{}abcdef", char::from(byte));
+            assert_eq!(
+                EpisodeAlias::new(prefix, [0; 4]).is_ok(),
+                byte == b'w',
+                "episode alias must start with the exact lowercase w prefix"
+            );
+        }
+        for invalid in ["episode", "episode-1", "a_9", "w", "wabcde", "wabcdefg"] {
+            assert!(EpisodeAlias::new(invalid, [0; 4]).is_err(), "accepted {invalid}");
+        }
+        for valid in ["waaaaaa", "w234567", "wzzzzzz", "w7kq2ma"] {
+            let alias = EpisodeAlias::new(valid, [0, 15, 127, 255]).unwrap();
+            let world = WorldId::Sim { alias };
+            assert_eq!(WorldId::parse(&world.to_string()).unwrap(), world);
         }
     }
 }

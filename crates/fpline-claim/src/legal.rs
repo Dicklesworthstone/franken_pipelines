@@ -201,7 +201,7 @@ impl LegalPayload {
         })
     }
 }
-fn put_basis_row(out: &mut Canonical, row: &fpline_units::BasisRow) {
+pub(crate) fn put_basis_row(out: &mut Canonical, row: &fpline_units::BasisRow) {
     use fpline_units::{BasisDefinition, BtuDef, LiqBasis, WaterBasis};
     out.text(row.id().as_str()); out.text(row.unit().symbol());
     out.text(row.source().reference()); out.digest(row.source().digest());
@@ -474,6 +474,8 @@ impl LegalFact {
     }
     pub const fn id(&self) -> LegalFactId { self.id }
     pub fn world(&self) -> &WorldId { self.spec.act.world() }
+    /// Trusted record composition only; external readers still use `project`.
+    pub(crate) fn record_spec(&self) -> &LegalFactSpec { &self.spec }
     pub fn supersedes(&self) -> Option<LegalFactId> { self.history.last().copied() }
     pub fn verify_identity(&self) -> bool { hash(&self.body) == self.id.digest() }
 

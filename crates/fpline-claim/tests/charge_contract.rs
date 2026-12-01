@@ -13,7 +13,7 @@ fn at(text: &str) -> Instant { Instant::from_utc(d(text), 0, 0, 0).unwrap() }
 fn span(a: &str, b: &str) -> TimeInterval { TimeInterval::new(at(a), at(b)).unwrap() }
 fn digest(byte: u8) -> Digest { Digest::from_bytes([byte; 32]) }
 fn scope(text: &str) -> ScopeId { ScopeId::parse(text).unwrap() }
-fn world() -> WorldId { WorldId::parse("shp.charge-fixture").unwrap() }
+fn world() -> WorldId { WorldId::parse("shp.chargefixture").unwrap() }
 fn cut(text: &str, seq: u64) -> QueryCut {
     QueryCut::new(RuntimeId::parse("anc_charge_fixture").unwrap(), seq, at(text)).unwrap()
 }

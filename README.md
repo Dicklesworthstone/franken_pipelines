@@ -106,12 +106,13 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point (no standalone binary under D-32 until the `fpline` CLI lands) |
 | `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
 | `fpline-claim` | Evidence ceilings and independent state axes, G-EXEC rendering, exact support and coverage composition, six qualified transform contracts, semantic use guards, and conservative affine calibration transport |
+| `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
 
 ```bash
-rch exec --require-remote -- cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money -p fpline-time -p fpline-registry -p fpline-envelope -p fpline-claim
+rch exec --require-remote -- cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money -p fpline-time -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz
 python3 scripts/check_core_clippy.py
 rch exec --require-remote -- cargo test -p xtask --test e2e_bd_232
 ```
@@ -132,6 +133,14 @@ This is a library increment of BD-032. It consumes explicitly admitted metadata 
 it does not verify those witnesses or implement the authority log, persisted Claims/LegalFacts,
 permission policy or scoring campaigns. The Rust regressions still require execution through
 the pinned verification workflow; no BD-032 closure or GATE-CORE-01 PASS is claimed.
+
+The authorization library loads the complete eighteen-role catalog and binds a trusted authenticated
+principal to an exact world, actor kind, function, scoped roles and policy epoch plus digest. A changed
+policy cannot silently reuse a session's grants. Controller roles have no release family, OQ requires
+an exact task, and an MCP request cannot count as an interactive human authority write. Session taint
+only grows. The supplied catalog assigns no principals; role matching alone is not a release capability.
+BD-046 still owns credential authentication and durable session admission, and BD-149 owns token minting,
+effect automata and full information walls. Native tests and authority-independence qualification remain open.
 
 The time library includes independently produced date and timezone regression fixtures. The registry loader
 includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require

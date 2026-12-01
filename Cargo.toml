@@ -10,6 +10,7 @@ members = [
     "crates/fpline-registry",
     "crates/fpline-envelope",
     "crates/fpline-claim",
+    "crates/fpline-authz",
     "crates/fpline-verbs",
 ]
 exclude = [

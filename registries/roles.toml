@@ -1,0 +1,134 @@
+# BD-034 role catalog from plan section 6.6, not an operator designation.
+# No principal is granted a role by this file. Deployment owners supply admitted
+# principal rows and pin their resulting epoch AND digest. Empty family lists
+# remain closed until the owning domain registers exact effect identifiers.
+registry = "roles"
+schema_version = 1
+epoch = 1
+principals = []
+
+[[roles]]
+role = "Controller"
+source = "49 CFR 192.3; 192.631(b)(1); 195.446(b)(1); plan 6.6"
+release_scope = "None through M6 (D-04, INV-SAFE-06)"
+release_families = []
+gym_persona = "SimHuman controller"
+
+[[roles]]
+role = "ControllerSupersede"
+source = "49 CFR 192.631(b)(5); plan 6.6"
+release_scope = "None through M6"
+release_families = []
+gym_persona = "Sim shift supervisor"
+
+[[roles]]
+role = "OqQualified"
+source = "49 CFR 192.801-192.807; 195.501-195.505; plan 6.6"
+release_scope = "Work packs for one explicitly designated covered task; domain family registration required"
+release_families = []
+gym_persona = "Sim crews with OQ records"
+
+[[roles]]
+role = "IntegrityDesignee"
+source = "49 CFR 192.933(d)(1)(vi); 195.452(h); plan 6.6"
+release_scope = "Condition classifications, remediation schedules and deviation justifications as drafts; domain family registration required"
+release_families = []
+gym_persona = "AgentOfficer or SimHuman"
+
+[[roles]]
+role = "IntegritySme"
+source = "49 CFR 192.712(f), (g)(18)-(19); plan 6.6"
+release_scope = "Confirmation of analyses as drafts; domain family registration required"
+release_families = []
+gym_persona = "Sim"
+
+[[roles]]
+role = "IntegrityApprover"
+source = "49 CFR 192.712(f), (g)(18)-(19); plan 6.6"
+release_scope = "Approval of analyses as drafts; domain family registration required"
+release_families = []
+gym_persona = "Sim"
+
+[[roles]]
+role = "MaopRecordOwner"
+source = "49 CFR 192.619(a), (f); 192.624; plan 6.6"
+release_scope = "MAOP establishment, reconfirmation and uprate packs; domain family registration required"
+release_families = []
+gym_persona = "Sim"
+
+[[roles]]
+role = "FilingOfficer"
+source = "Operator designation; plan 6.6 and 28"
+release_scope = "Filing and notice drafts; filing_act authentication has separate interactive rules"
+release_families = ["filing_submit", "notice"]
+gym_persona = "Sim filer persona"
+
+[[roles]]
+role = "Scheduler"
+source = "Tariff GT&C and operator designation; plan 6.6 and 16-17"
+release_scope = "Commercial and scheduling drafts within the designated scope"
+release_families = ["nom", "conf", "sched", "alloc", "seg", "caprel", "recall", "ofo", "apr", "cyc", "elect"]
+gym_persona = "Auto or SimHuman"
+
+[[roles]]
+role = "CommercialRep"
+source = "Tariff GT&C and operator designation; plan 6.6 and 16-17"
+release_scope = "Commercial and scheduling drafts within the designated scope"
+release_families = ["nom", "conf", "sched", "alloc", "seg", "caprel", "recall", "ofo", "apr", "cyc", "elect"]
+gym_persona = "Auto or SimHuman"
+
+[[roles]]
+role = "ContractingOfficer"
+source = "Operator commercial delegation; plan 6.6 and 16, WF-04"
+release_scope = "Recontracting and turnback"
+release_families = ["recontract"]
+gym_persona = "Sim contracting officer"
+
+[[roles]]
+role = "TariffOfficer"
+source = "Operator rates delegation; plan 6.6 and 19.10, WF-02"
+release_scope = "Stage-qualified rate-case packages and settlement actions with predecessor receipts"
+release_families = ["ratecase"]
+gym_persona = "Sim regulatory officer"
+
+[[roles]]
+role = "CapitalDecisionOfficer"
+source = "Capital/company delegation; plan 6.6, 26.12 and 27, WF-05/07/09"
+release_scope = "Capital sanction, bids and abandonment"
+release_families = ["sanction", "bid", "abandon"]
+gym_persona = "Sim capital officer"
+
+[[roles]]
+role = "FinancialController"
+source = "Operator accounting designation; plan 6.6, 25.6 and 25.11"
+release_scope = "Only explicitly registered accounting posting slot kinds"
+release_families = ["fa.rev-firm", "fa.rev-usage", "fa.cashout", "fa.om-transmission", "fa.om-ag", "fa.payroll-accrual", "fa.close-depr", "fa.close-afudc", "fa.close-adit", "fa.close-advalorem", "fa.close-tracker", "fa.close-refund", "fa.close-regamort", "fa.close-aro", "fa.capex", "fa.inservice", "fa.financing", "fa.extsub"]
+gym_persona = "Sim financial controller"
+
+[[roles]]
+role = "SocComplianceOfficer"
+source = "Operator designation and channel-specific witnesses; plan 6.6, 6.10 and 45.3"
+release_scope = "Within the registered crossing scope; delivery and wall witnesses remain required"
+release_families = ["ServiceRequestAnswer", "PublicRelease", "DisclosureNotice", "ConsentedDisclosure", "RecordedExchange", "EmergencyExchange"]
+gym_persona = "Sim SoC officer"
+
+[[roles]]
+role = "MeasurementAuthority"
+source = "Tariff measurement section and operator designation; plan 6.6 and 14"
+release_scope = "Prior-period adjustments, period balance close and field-test preparations"
+release_families = ["ppa", "close", "fieldtest"]
+gym_persona = "Sim"
+
+[[roles]]
+role = "BillingIssuer"
+source = "Tariff and operator designation; plan 6.6 and 19.3"
+release_scope = "Billing and PPA billing adjustments"
+release_families = ["bill"]
+gym_persona = "Sim billing issuer"
+
+[[roles]]
+role = "TrackerFiler"
+source = "Tariff and operator designation; plan 6.6 and 19.4"
+release_scope = "Tracker true-up"
+release_families = ["trueup"]
+gym_persona = "Sim tracker filer"

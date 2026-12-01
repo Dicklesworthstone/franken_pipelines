@@ -88,7 +88,7 @@ fn result_refusal_agreement_is_enforced() {
 
 #[test]
 fn simulation_release_is_separate_and_never_exposes_sealed_members(){
-    let act=SimAct::new(WorldId::parse("sim.episode.0123abcd").unwrap(),"controller",
+    let act=SimAct::new(WorldId::parse("sim.wepisod.0123abcd").unwrap(),"controller",
         EffectDigest::from_bytes([3;32]),"observed_actor").unwrap();
     let mut payload=data();payload.insert("sim_act".into(),act.to_value());
     let envelope=Envelope::result("effect.show",None,Mode::Gym,payload.clone()).unwrap();

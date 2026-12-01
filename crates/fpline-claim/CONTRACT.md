@@ -4,7 +4,7 @@
 - Layer: K
 - Owners: comprehensive plan §§7–8
 - First ship: M0
-- Beads: BD-032, BD-033 and BD-037 (partial implementation; qualification remains open)
+- Beads: BD-032, BD-033, BD-035 and BD-037 (partial implementation; qualification remains open)
 - Direct dependencies: fpline-units, fpline-money and fpline-time
 
 ## Purpose
@@ -28,6 +28,11 @@ LegalFacts as immutable, content-addressed values. Pure history projection
 selects externally admitted versions at separate effective and knowledge cuts.
 Legal status and act handoffs share the charge kernel's types. This library
 constructs validated value records; it does not commit them to an authority log.
+
+The FilingFact slice preserves exact reported values, raw tokens, source SHA-256,
+issuer vintage, logical cell and parser extraction as an immutable ff_ record.
+It binds the actual FilingAct instrument, source provenance, world and publication
+clock. Numeric evidence remains Reported; filing never establishes measurement.
 
 ## Inputs
 
@@ -273,6 +278,13 @@ legal basis, 305 WorldMismatch and 561 StaleAnchor for invalidated history
 witnesses. Shape and encoding errors are separate typed diagnostics. A
 computed-only value cannot pass a constructor requiring a RecordedIssuerAct.
 
+FilingFact supports typed exact quantities and money, explicit source nil and
+explicit withdrawal. XBRL locators bind expanded namespaces, contexts and sorted
+dimensions; page/line/column locators remain distinct. Parser re-extraction keeps
+the same issuer vintage, source bytes, raw token and FilingAct and appends a new
+identity. It cannot manufacture a withdrawal or remove inherited source rights.
+Values and identifying locators are available only through current guarded views.
+
 ## Determinism class
 
 Exact. Numeric boundaries use Rational, checked integers or typed ExactQty.
@@ -371,9 +383,15 @@ operative remand/refund exposure, vacatur, conflicts, invalidated witnesses,
 narrowed corrections and future-effective transitions. Eight record and
 thirteen legal integration tests are authored, with native execution pending.
 
+Fifteen FilingFact record tests cover generated identity stability, exact printed
+scales, every material field, XBRL dimension ordering, source/issuer/world binding,
+immutable parser correction, explicit nil/withdrawal, monotone restrictions and
+current disclosure. The source fixture is explicitly synthetic and SHA-256 pinned;
+these tests do not qualify real filing extraction or a production gate.
+
 ## Known gaps
 
-BD-032, BD-033 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
+BD-032, BD-033, BD-035 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
 persisted Claim/query product or production no-laundering qualification.
 
 Authority-store resolution, durable append/replay of record lineage, canonical

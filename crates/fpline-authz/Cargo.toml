@@ -1,0 +1,18 @@
+[package]
+name = "fpline-authz"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-registry = { path = "../fpline-registry" }
+
+[dev-dependencies]
+fpline-formats = { path = "../fpline-formats" }
+
+[lints]
+workspace = true

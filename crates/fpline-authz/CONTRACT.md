@@ -1,0 +1,132 @@
+# Crate Contract: fpline-authz
+
+- Crate: fpline-authz
+- Layer: K
+- Subsystem: Plumb, comprehensive plan section 6
+- First ship: M0
+- Bead: BD-034 (partial; native and full qualification remain open)
+- Direct dependencies: fpline-claim, fpline-core, fpline-registry
+
+## Purpose
+
+Resolve registered principals, one function and exact scoped roles against an
+immutable policy epoch. Bind each session to the core WorldId and the complete
+policy digest; reject foreign worlds, stale policy, insufficient roles and
+interactive authority writes on the wrong surface. Carry BD-037 session taint.
+
+## Inputs
+
+The service admits a roles registry and authenticates a caller independently.
+`RoleRegistry::load` accepts the bounded shared registry TOML profile, with
+`registry = "roles"`, `schema_version = 1`, a positive `epoch`, the complete
+eighteen-role catalog and a `principals` array. Unknown fields and duplicate
+roles, same-world principals, scopes, families or scoped role grants refuse.
+
+A role row has `role`, `source`, `release_scope`, exact `release_families` and
+`gym_persona`. A principal has `id`, canonical `world`, `actor_kind` (human,
+agent, service), `function` (TF, MF, Neither), explicit `scopes`, and `roles`.
+Each grant has `role`, `scope`, a nonempty `designation`, and `task` only for
+OqQualified. No wildcard or implied descendant scope is accepted.
+
+`AuthenticatedContext::from_trusted_service` consumes the server's resolved
+identity, world, actor kind, function, surface, expected policy pin, recovered
+session taint and installed-minter metadata. Construction authenticates no
+credential, operator appointment or minter. Request bodies must not supply this
+handoff. Roles come from the matching admitted registry row.
+
+## Outputs
+
+The resolved Session provides WorldView and PrincipalView self-introspection,
+world/mode/function/scope checks, scoped RoleResolution explanations and the
+surface preconditions of interactive authority writes. A resolution is not a
+release token, capability, filing act, confidentiality entitlement or receipt.
+The service passes successful necessary checks into its actual admission path.
+
+## Invariants
+
+- World parsing exists only in fpline-core. A matching mode cannot substitute
+  for the exact deployment, operator or opaque episode identity.
+- Every role check rechecks the caller-supplied current policy pin against both
+  the immutable epoch and digest. Reusing an epoch for changed content cannot
+  carry an old session's authority into the new policy.
+- Actor kind and single function must agree with the principal registration;
+  a request cannot change either. Unknown principals have no authority.
+- Controller and ControllerSupersede have no releasable family. The loader
+  rejects any attempt to add one, even in an otherwise valid catalog.
+- OQ grants match both task and scope. Other roles cannot carry an OQ task.
+- Session labels only join. Taint from another principal or world cannot be
+  attached, and a public read cannot clear existing restrictions.
+- Shadow cannot report an installed minter. Interactive writes require a human
+  on the actual interactive surface in an allowed mode; MCP is never that
+  surface, even when its authenticated caller is human.
+- The source catalog assigns no principals. A source citation or role definition
+  alone therefore gives nobody authority. Descriptive release scopes without
+  registered machine families remain unavailable for family resolution.
+
+## Refusals
+
+World/mode mismatch is 305 WorldMismatch. Missing exact role, scope, function,
+principal or a mismatched policy pin is 306 RoleNotHeld. An interactive authority
+write on an inappropriate surface, actor or registered mode is 309 MintSurface.
+Each uses exit 7. Malformed policy data is an explicit InvalidRegistry error,
+not an empty policy or a new product refusal code.
+
+## Determinism class
+
+Exact. Registry row and set order are canonicalized through typed values before
+BLAKE3 hashing; every accepted field, including source and designation, is kept.
+Role resolution uses deterministic catalog order and has no wall-clock reads.
+World identity carries no anchor and never changes when a read anchor advances.
+
+## Evidence class of outputs
+
+These are policy resolutions over externally admitted facts, not physical
+Claims or issuer acts. No rule verifies a source citation, authenticates a
+credential, supplies operator approval or claims statutory compliance.
+
+## Validity domain
+
+The profile's 4 MiB input/replay limits, at most 4,096 principals, 256 scopes and
+grants per principal, and 256 exact family names per role. The catalog has all
+eighteen defined roles. Function is a single value; route and current-policy
+parameters come from trusted service configuration. Services persist recovered
+taint and re-resolve/re-authenticate as their current policy changes.
+
+## Oracles
+
+`registries/roles.toml` records the section 6.6 catalog and the explicit family
+names in sections 6.6 and 25.6. It is a specification fixture, not a real operator
+designation. Synthetic principals exercise positive and negative checks;
+world tests share fpline-core's golden corpus. Regression tests cover exact
+scopes and OQ tasks, changed policy at the same epoch, unknown principals,
+controller exclusions, actor/function mismatch, foreign worlds, MCP, absent
+minters and preservation of taint. Tests are authored, not claimed executed.
+
+`tests/e2e/authz_world_principal` runs a cargo-built integration-test executable
+through `FPLINE_AUTHZ_TEST_BIN` (or `XTASK_BIN` for the script smoke check).
+`FPLINE_TESTLOG_OUT` selects its FMT-TESTLOG-1 output. The scenario constructs
+records from actual results, includes source and fixture digests, leaves `gate`
+null, and marks qualification unclaimed. The script's false-executable smoke
+was checked without generating a scenario log; native execution remains open.
+The manifest independence checker returns NOT-RUN while any physical owner is
+missing. Its current output lists fpline-hydro, fpline-prover and
+fpline-gym-shadow, and is not an authority/physics replay proof.
+
+## Known gaps
+
+The authentication service and durable session-policy/taint admission are
+BD-046. Domain family registration remains required for the OQ, integrity and
+MAOP roles whose section 6.6 entries specify descriptive scopes rather than
+machine family identifiers. The catalog keeps these family sets empty.
+
+M1 token signing/verification, effect automata, SimActs, full information walls,
+memory-store independence and the approver ensemble belong to BD-149.
+PrincipalView explicitly reports that M1 wall enforcement is required; holding a
+role never substitutes for it. GATE-CORE-03 (BD-150, one million paired token
+cases) and GATE-CORE-14 (BD-153, authority/physics independence) remain unqualified.
+Actual key, receipt and forecast carrier checks occur in their consuming
+services. Opaque alias minting and its independence proof belong to fpline-scored.
+
+Native rch checks, dual-platform execution, the full BD-034 qualification and
+closure are not claimed. No physics crate currently exists to provide a real
+authority-independence replay; absence of a dependency today is not that proof.
