@@ -238,6 +238,194 @@ fn reservation_period_dates_rule_and_source_are_required_and_retained() {
     }
 }
 
+fn reservation_segment(id: &str, context: &ChargeContext, interval: TimeInterval,
+    rate_mantissa: i128, rate_scale: u8, capacity: i128) -> ReservationChargeSegment {
+    let local = ChargeContext::new(context.world().clone(), interval,
+        context.known().clone(), context.basis().clone()).unwrap();
+    let status = ChargeLegalStatus::Final { judicial_review_pending: false };
+    let rate = legal(&format!("lf_schedule_rate_{id}"), &local,
+        LegalChargeOperand::Rate { kind: ChargeRateKind::ReservationPerCivilDay,
+            price: price(rate_mantissa, rate_scale) }, status);
+    let mdq = legal(&format!("lf_schedule_mdq_{id}"), &local,
+        LegalChargeOperand::Mdq { quantity_per_civil_day: quantity(capacity, 0) }, status);
+    ReservationChargeSegment::from_admitted(interval, rate, mdq)
+}
+
+#[test]
+fn reservation_schedule_prices_actual_rate_and_mdq_changes() {
+    let context = context();
+    let old = reservation_segment("old", &context, span("2027-03-01", "2027-03-16"), 1, 1, 10);
+    let new = reservation_segment("new", &context, span("2027-03-16", "2027-04-01"), 2, 1, 20);
+    let result = reservation_charge_schedule(&context, &[old.clone(), new.clone()], &period(&context), &rounding()).unwrap();
+    // Fifteen days at $0.10 * 10 Dth, then sixteen at $0.20 * 20 Dth.
+    assert_eq!(result.exact(), Rational::from_integer(79));
+    assert_eq!(money(&result).minor(), 7_900);
+    assert_eq!(result.reservation_segments(), &[old.clone(), new.clone()]);
+    assert_eq!(result.accounting_period(), Some(&period(&context)));
+    assert!(result.measurement().is_none());
+    assert_eq!(result, reservation_charge_schedule(&context, &[new, old], &period(&context), &rounding()).unwrap());
+}
+
+#[test]
+fn reservation_schedule_rounds_only_once_after_exact_segment_sum() {
+    let original = context();
+    let context = ChargeContext::new(original.world().clone(), span("2027-03-01", "2027-03-03"),
+        original.known().clone(), original.basis().clone()).unwrap();
+    let first = reservation_segment("first", &context, span("2027-03-01", "2027-03-02"), 4, 3, 1);
+    let second = reservation_segment("second", &context, span("2027-03-02", "2027-03-03"), 4, 3, 1);
+    let result = reservation_charge_schedule(&context, &[first.clone(), second.clone()], &period(&context), &rounding()).unwrap();
+    assert_eq!(result.exact(), Rational::new(8, 1000).unwrap());
+    assert_eq!(money(&result).minor(), 1);
+    for segment in [first, second] {
+        let local = ChargeContext::new(context.world().clone(), segment.interval(),
+            context.known().clone(), context.basis().clone()).unwrap();
+        let individually = reservation_charge(&local, segment.rate(), segment.mdq(), &period(&local), &rounding()).unwrap();
+        assert_eq!(money(&individually).minor(), 0);
+    }
+}
+
+#[test]
+fn reservation_schedule_requires_exact_complete_nonoverlapping_coverage() {
+    let context = context();
+    let first = reservation_segment("first", &context, span("2027-03-01", "2027-03-16"), 1, 1, 10);
+    for intervals in [
+        vec![span("2027-03-17", "2027-04-01")], // gap
+        vec![span("2027-03-15", "2027-04-01")], // overlap
+        vec![span("2027-03-16", "2027-03-31")], // missing last day
+        vec![span("2027-03-16", "2027-04-02")], // outside period
+        vec![span("2027-03-01", "2027-03-16"), span("2027-03-16", "2027-04-01")], // duplicate
+    ] {
+        let mut schedule = vec![first.clone()];
+        for (i, interval) in intervals.into_iter().enumerate() {
+            schedule.push(reservation_segment(&format!("invalid{i}"), &context, interval, 1, 1, 10));
+        }
+        assert_eq!(reservation_charge_schedule(&context, &schedule, &period(&context), &rounding())
+            .unwrap_err().code(), Some("FPLINE-REF-222"));
+    }
+}
+
+#[test]
+fn reservation_schedule_refuses_intraday_proration() {
+    let context = context();
+    let midday = at("2027-03-16").checked_add_seconds(43_200).unwrap();
+    let first = reservation_segment("first", &context,
+        TimeInterval::new(context.effective().start(), midday).unwrap(), 1, 1, 10);
+    let second = reservation_segment("second", &context,
+        TimeInterval::new(midday, context.effective().end()).unwrap(), 2, 1, 10);
+    assert!(matches!(reservation_charge_schedule(&context, &[first, second], &period(&context), &rounding()),
+        Err(ChargeError::InputMismatch(_))));
+}
+
+#[test]
+fn reservation_schedule_rechecks_every_status_cut_and_effective_span() {
+    let context = context();
+    let first = reservation_segment("first", &context, span("2027-03-01", "2027-03-16"), 1, 1, 10);
+    let second = reservation_segment("second", &context, span("2027-03-16", "2027-04-01"), 2, 1, 10);
+    for mutation in 0..4 {
+        let changed = change(second.rate(), |s| match mutation {
+            0 => s.witness.status = ChargeLegalStatus::Suspended,
+            1 => s.witness.cut = cut("2028-10-01", 99),
+            2 => s.admitted_sequence = 101,
+            _ => s.time = LegalTime::new(s.time.act_time(), span("2027-03-17", "2027-04-01"),
+                s.time.publication_time(), s.time.record_time()),
+        });
+        let bad = ReservationChargeSegment::from_admitted(second.interval(), changed, second.mdq().clone());
+        assert_eq!(reservation_charge_schedule(&context, &[first.clone(), bad], &period(&context), &rounding())
+            .unwrap_err().code(), Some("FPLINE-REF-222"));
+    }
+}
+
+#[test]
+fn reservation_schedule_invalidation_precedes_arithmetic_and_partition_errors() {
+    let context = context();
+    let huge = reservation_segment("huge", &context, span("2027-03-01", "2027-03-16"), i128::MAX, 0, i128::MAX);
+    let later = reservation_segment("later", &context, span("2027-03-17", "2027-04-01"), 1, 0, 1);
+    let invalid = change(later.rate(), |s| s.witness.state = LegalWitnessState::Invalidated);
+    let invalid = ReservationChargeSegment::from_admitted(later.interval(), invalid, later.mdq().clone());
+    for segments in [vec![huge.clone(), invalid.clone()], vec![invalid, huge]] {
+        assert_eq!(reservation_charge_schedule(&context, &segments, &period(&context), &rounding())
+            .unwrap_err(), ChargeError::InvalidatedWitness);
+    }
+}
+
+#[test]
+fn reservation_schedule_does_not_sum_currencies_or_conflicting_legal_identities() {
+    let context = context();
+    let first = reservation_segment("first", &context, span("2027-03-01", "2027-03-16"), 1, 1, 10);
+    let second = reservation_segment("second", &context, span("2027-03-16", "2027-04-01"), 2, 1, 10);
+    let cad = change(second.rate(), |s| s.operand = LegalChargeOperand::Rate {
+        kind: ChargeRateKind::ReservationPerCivilDay,
+        price: Price::new(Ccy::Cad, 2, 1, quantity(1, 0).kind_and_basis()).unwrap(),
+    });
+    let cad = ReservationChargeSegment::from_admitted(second.interval(), cad, second.mdq().clone());
+    assert_eq!(reservation_charge_schedule(&context, &[first.clone(), cad], &period(&context), &rounding())
+        .unwrap_err().code(), Some("FPLINE-REF-182"));
+    let reused = change(second.rate(), |s| {
+        s.fact = first.rate().spec().fact.clone();
+        s.witness.fact = s.fact.clone();
+    });
+    let reused = ReservationChargeSegment::from_admitted(second.interval(), reused, second.mdq().clone());
+    assert_eq!(reservation_charge_schedule(&context, &[first, reused], &period(&context), &rounding())
+        .unwrap_err().code(), Some("FPLINE-REF-222"));
+}
+
+#[test]
+fn reservation_schedule_retains_conditions_exposure_and_operand_bindings() {
+    let context = context();
+    let first = reservation_segment("first", &context, span("2027-03-01", "2027-03-16"), 1, 1, 10);
+    let local = ChargeContext::new(context.world().clone(), first.interval(),
+        context.known().clone(), context.basis().clone()).unwrap();
+    let conditional = legal("lf_conditional", &local, first.rate().spec().operand.clone(), ChargeLegalStatus::EffectiveSubjectToRefund);
+    let conditional = change(&conditional, |s| { s.restrictions.insert(scope("special-condition")); });
+    let first = ReservationChargeSegment::from_admitted(first.interval(), conditional.clone(), first.mdq().clone());
+    let second = reservation_segment("second", &context, span("2027-03-16", "2027-04-01"), 2, 1, 10);
+    let output = reservation_charge_schedule(&context, &[first, second], &period(&context), &rounding()).unwrap();
+    assert_eq!(output.refund_conditions(), &conditional.spec().refund_conditions);
+    assert!(output.restrictions().contains(&scope("special-condition")));
+    assert!(output.exposures().contains(&ClaimId::parse("clm_refund_exposure").unwrap()));
+    assert_eq!(output.reservation_segments()[0].rate(), &conditional);
+    assert_eq!(output.inputs().len(), 4);
+    output.check_earned_revenue().unwrap();
+}
+
+#[test]
+fn reservation_schedule_rejects_same_basis_id_with_different_registry_row() {
+    let context = context();
+    let first = reservation_segment("first", &context, span("2027-03-01", "2027-03-16"), 1, 1, 10);
+    let second = reservation_segment("second", &context, span("2027-03-16", "2027-04-01"), 2, 1, 10);
+    let id = BasisId::parse("BTU-IT").unwrap();
+    let different = BasisRow::new(id.clone(), Unit::Mmbtu,
+        BasisDefinition::Energy { btu: BtuDef::It, joules_per_btu: fpline_units::constants::btu_it_joules() }, source(99)).unwrap();
+    let rebound = ExactQty::<EnergyKind>::new(10, 0, 0, 0, id, &Registry::new([different], []).unwrap()).unwrap();
+    assert_eq!(rebound.kind_and_basis(), quantity(10, 0).kind_and_basis());
+    assert_ne!(rebound.basis_row(), quantity(10, 0).basis_row());
+    let mdq = change(second.mdq(), |s| s.operand = LegalChargeOperand::Mdq { quantity_per_civil_day: rebound });
+    let second = ReservationChargeSegment::from_admitted(second.interval(), second.rate().clone(), mdq);
+    assert_eq!(reservation_charge_schedule(&context, &[first, second], &period(&context), &rounding())
+        .unwrap_err().code(), Some("FPLINE-REF-182"));
+}
+
+#[test]
+fn reservation_schedule_single_span_preserves_existing_calculation() {
+    let context = context();
+    let segment = reservation_segment("whole", &context, context.effective(), 40, 2, 500_000);
+    let single = reservation_charge(&context, segment.rate(), segment.mdq(), &period(&context), &rounding()).unwrap();
+    let scheduled = reservation_charge_schedule(&context, &[segment], &period(&context), &rounding()).unwrap();
+    assert_eq!(single.exact(), scheduled.exact());
+    assert_eq!(single.amount(), scheduled.amount());
+    assert_eq!(single.rounding_witness(), scheduled.rounding_witness());
+    assert_eq!(single.inputs(), scheduled.inputs());
+}
+
+#[test]
+fn reservation_schedule_empty_and_excessive_partitions_refuse() {
+    let context = context();
+    assert!(matches!(reservation_charge_schedule(&context, &[], &period(&context), &rounding()), Err(ChargeError::Invalid(_))));
+    let segment = reservation_segment("whole", &context, context.effective(), 1, 0, 1);
+    let oversized = vec![segment; MAX_RESERVATION_SEGMENTS + 1];
+    assert!(matches!(reservation_charge_schedule(&context, &oversized, &period(&context), &rounding()), Err(ChargeError::Invalid(_))));
+}
+
 fn refund_request(start: &str, last_collection: &str, payment: &str) -> SyntheticRefundRequest {
     let start = d(start); let end = d(last_collection); let payment = d(payment); let cut = cut("2029-01-01", 100);
     let mut collections = Vec::new();

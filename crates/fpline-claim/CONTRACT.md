@@ -301,6 +301,18 @@ recognize revenue. Consumers must explicitly price each legal segment, or
 require one selected fact to cover their entire requested period. The existing
 point status witness does not acquire whole-period authority through this API.
 
+The reservation schedule kernel consumes a bounded complete partition of admitted
+rate and contractual MDQ inputs. It checks each segment's original cut, world,
+governing basis, legal status, effective coverage and full-span exposure before
+arithmetic. Gaps, overlaps, duplicate spans and conflicting bodies for one legal
+identity refuse the complete calculation. Rate and capacity changes must occur
+at UTC civil boundaries within the source-bearing accounting period; an intraday
+change does not imply a proration convention. Every segment uses the same currency
+and energy denominator. Exact daily products are summed before one final rounding,
+and the chronological interval-to-operand bindings, conditions and exposures remain
+attached to the result. This pure kernel still requires external source admission
+and disclosure checks; it does not manufacture a bill or a numerical Claim.
+
 The local transition-shape check enforces the explicit section 8.4 edges only.
 It does not replace fpline-automata's registered per-kind automaton, statutory
 clock proof, issuer authentication or authority admission.
@@ -570,6 +582,13 @@ charge types, the transition table, two knowledge cuts, future availability,
 operative remand/refund exposure, vacatur, conflicts, invalidated witnesses,
 narrowed corrections and future-effective transitions. Eight record and
 thirteen legal integration tests are authored, with native execution pending.
+
+Reservation schedule regressions cover simultaneous rate/capacity changes, one
+final rounding across sub-cent components, permutation invariance, exact full
+coverage, intraday refusal, every segment's status/cut/availability, invalidation
+precedence, currency and identity conflicts, retained conditions/exposure,
+single-span parity and the bounded segment count. These are synthetic arithmetic
+and admission-handoff tests, not tariff qualification or a production billing gate.
 
 Fifteen FilingFact record tests cover generated identity stability, exact printed
 scales, every material field, XBRL dimension ordering, source/issuer/world binding,
