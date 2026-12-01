@@ -8,7 +8,9 @@
 //! authority store, writer, or durability acknowledgement.
 mod codec;
 mod query;
-pub use query::{LegalIntervalSegment, LegalIntervalSelection};
+mod charge_bridge;
+pub use query::{LegalIntervalSegment, LegalIntervalSelection, LegalSelectionSource};
+pub use charge_bridge::*;
 
 use crate::{
     ClaimError, Existence, GuardedOutput, Label, Projected, QueryCut,
@@ -745,4 +747,6 @@ exact_legal_outputs!(
     LegalRecordSupport, LegalFactSpec, LegalChange, RefundResolution,
     LegalFact, LegalView, AdmittedLegalExposure, LegalUse, LegalUseAdmission, LegalWitness,
     AdmittedLegalVersion, LegalHistory, LegalIntervalSegment, LegalIntervalSelection,
+    LegalSelectionSource, LegalChargeRole, LegalChargeInterpretation, LegalChargeExposure,
+    LegalChargeReceipt, LegalChargeCalculation, LegalChargeCalculationView,
 );

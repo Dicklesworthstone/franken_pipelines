@@ -38,6 +38,11 @@ pub struct LegalIntervalSelection {
     interval: TimeInterval,
     segments: Vec<LegalIntervalSegment>,
     fingerprint: Digest,
+    // Keep the entire consumed information set, not only the winning payloads.
+    // Downstream calculations must recheck current access and original-decider
+    // eligibility without reconstructing these facts from the query cut.
+    pub(super) restrictions: SourceRestrictions,
+    sources: Vec<LegalSelectionSource>,
 }
 impl LegalIntervalSelection {
     pub fn world(&self) -> &WorldId { &self.world }
@@ -45,6 +50,27 @@ impl LegalIntervalSelection {
     pub const fn interval(&self) -> TimeInterval { self.interval }
     pub fn segments(&self) -> &[LegalIntervalSegment] { &self.segments }
     pub const fn fingerprint(&self) -> Digest { self.fingerprint }
+    pub fn sources(&self) -> &[LegalSelectionSource] { &self.sources }
+}
+
+/// One independently eligible admission consumed by an interval selection.
+/// Eligible ancestors and replacement evidence remain material even when their
+/// payload is not the selected value. Future invalidation metadata is omitted;
+/// it cannot rewrite an earlier successful selection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LegalSelectionSource {
+    fact: LegalFactId,
+    admitted_sequence: u64,
+    ordinal: u32,
+    available_to_decider: AvailabilityTime,
+    status_witness: Digest,
+}
+impl LegalSelectionSource {
+    pub const fn fact(&self) -> LegalFactId { self.fact }
+    pub const fn admitted_sequence(&self) -> u64 { self.admitted_sequence }
+    pub const fn ordinal(&self) -> u32 { self.ordinal }
+    pub const fn available_to_decider(&self) -> AvailabilityTime { self.available_to_decider }
+    pub const fn status_witness(&self) -> Digest { self.status_witness }
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +181,17 @@ impl LegalHistory {
             Ok(LegalIntervalSelection {
                 world: world.clone(), cut: cut.clone(), interval, segments,
                 fingerprint: inputs.fingerprint,
+                restrictions: SourceRestrictions {
+                    label: inputs.label.clone(), rights: inputs.rights.clone(),
+                },
+                sources: inputs.influential.iter().map(|index| {
+                    let version = &self.versions[*index];
+                    LegalSelectionSource {
+                        fact: version.fact.id, admitted_sequence: version.admitted_sequence,
+                        ordinal: version.ordinal, available_to_decider: version.available_to_decider,
+                        status_witness: version.witness.digest,
+                    }
+                }).collect(),
             })
         })
     }

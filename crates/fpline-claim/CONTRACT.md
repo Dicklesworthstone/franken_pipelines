@@ -313,6 +313,35 @@ and the chronological interval-to-operand bindings, conditions and exposures rem
 attached to the result. This pure kernel still requires external source admission
 and disclosure checks; it does not manufacture a bill or a numerical Claim.
 
+### Guarded legal selection to charge
+
+An actual LegalIntervalSelection can now execute a reservation or usage charge
+through guarded projection. A source-owner interpretation binds each exact fact,
+instrument version, charge role, governing rule/edition, world, cut, support and
+admission witness. It supplies no replacement numeric operand. The selected
+LegalFact provides the rate or the complete typed contractual MDQ. A point status
+witness never becomes authority for a period; the initial reservation/usage bridge
+requires one selected fact across its complete requested interval.
+
+Interval selections retain every consumed record's real admission sequence,
+ordinal, original-decider availability and status witness, including influential
+ancestors. Calculations recheck those admissions and require all retained refund
+and remand exposure to cover the complete interval. Usage consumes an already
+admitted measurement receipt at exactly the same world, cut and total support;
+it does not distribute a receipt total across a changing rate.
+
+The pinned unit registry must match the actual complete quantity-basis row and
+resolve a sourced rounding rule. Every consumed basis, rounding and accounting
+calendar source requires an explicit restriction handoff, including public
+sources. Selection, interpretation, exposure, measurement and calculation-source
+floors are joined before shape or arithmetic diagnostics. The opaque result has
+no value-bearing Debug or unguarded payload getter. Its projection rechecks
+current rights and naming policy, so a cached calculation does not cache a grant.
+The disclosed receipt binds the selections, interpretations, original clocks,
+source restrictions, actual amount, rounding and source identities into a
+deterministic fingerprint. It remains a calculation, not an issuer act, Claim
+record, billing authorization or authority-store admission.
+
 The local transition-shape check enforces the explicit section 8.4 edges only.
 It does not replace fpline-automata's registered per-kind automaton, statutory
 clock proof, issuer authentication or authority admission.
@@ -589,6 +618,13 @@ coverage, intraday refusal, every segment's status/cut/availability, invalidatio
 precedence, currency and identity conflicts, retained conditions/exposure,
 single-span parity and the bounded segment count. These are synthetic arithmetic
 and admission-handoff tests, not tariff qualification or a production billing gate.
+
+Sixteen legal-charge bridge regressions cover stored operands and original clocks,
+refund exposure and receipt vintages, point-only exposure refusal, role/source/cut
+binding, indivisible receipt support, changing-rate refusal, complete basis rows,
+one final rounding, source-right revocation, hidden operands and diagnostics,
+complete source manifests, review/remand/vacatur, public naming, fingerprint
+binding and consumed-ancestor invalidation. Native execution remains pending.
 
 Fifteen FilingFact record tests cover generated identity stability, exact printed
 scales, every material field, XBRL dimension ordering, source/issuer/world binding,
