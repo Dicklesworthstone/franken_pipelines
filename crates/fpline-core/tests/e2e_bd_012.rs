@@ -877,5 +877,37 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
         }
     }
 
+    // Both lanes agree on the wrong value. Only checking the pin can refuse it.
+    let baseline_a = fs::read_to_string(&linux_a).unwrap();
+    let baseline_b = fs::read_to_string(&darwin_ok).unwrap();
+    let mutated_a = dir.join("pin-mutation-a.json");
+    let mutated_b = dir.join("pin-mutation-b.json");
+    for (field, pin) in [
+        ("blake3_vectors_all_outputs_blake3", &vector_pin),
+        ("ka_sub_12_inputs_blake3", &inputs_pin),
+        ("ka_sub_12_output_blake3", &pin_ka),
+        ("ka_sub_12_output_sha256", &sha_pin),
+        ("exp_max_finite_bits", &exp_pin),
+        ("ln_min_subnormal_bits", &ln_pin),
+    ] {
+        let (prefix, last_digit) = pin.split_at(pin.len() - 1);
+        let changed_digit = if last_digit == "0" { '1' } else { '0' };
+        let original = format!("\"{field}\":\"{pin}\"");
+        let replacement = format!("\"{field}\":\"{prefix}{changed_digit}\"");
+        for (path, baseline) in [(&mutated_a, &baseline_a), (&mutated_b, &baseline_b)] {
+            assert_eq!(baseline.matches(&original).count(), 1, "missing pin in {field}");
+            fs::write(path, baseline.replacen(&original, &replacement, 1)).unwrap();
+        }
+        let output = run_cmp(&mutated_a, &mutated_b);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{field} drift was accepted");
+        for side in ['a', 'b'] {
+            assert!(
+                stderr.contains(&format!("digest_drift({field}) ({side})")),
+                "missing pinned-output diagnostic for {field} in receipt {side}: {stderr}"
+            );
+        }
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }
