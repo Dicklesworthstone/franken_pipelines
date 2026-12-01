@@ -260,11 +260,78 @@ fn is_heredoc_delim_stop(b: u8) -> bool {
 }
 
 #[allow(dead_code)]
-fn format_heredoc_tag(delim: &str) -> String {
-    if delim.is_empty() {
-        "<<''".to_string()
-    } else {
-        format!("<<{delim}")
+fn skip_shell_continuations(bytes: &[u8], mut pos: usize) -> usize {
+    while bytes[pos..].starts_with(b"\\\n") {
+        pos += 2;
+    }
+    pos
+}
+
+/// Match a command token after folding continuations, retaining physical offsets.
+#[allow(dead_code)]
+fn shell_prefix(bytes: &[u8], mut pos: usize, token: &[u8]) -> Option<usize> {
+    for b in token {
+        pos = skip_shell_continuations(bytes, pos);
+        if bytes.get(pos) != Some(b) {
+            return None;
+        }
+        pos += 1;
+    }
+    Some(pos)
+}
+
+#[allow(dead_code)]
+fn case_command_start(mut prefix: &[u8]) -> bool {
+    while let Some(rest) = prefix.strip_suffix(b"\\\n") {
+        prefix = rest;
+    }
+    if prefix.last().is_some_and(|&b| !is_heredoc_delim_stop(b)) {
+        return false;
+    }
+    loop {
+        while let Some((b' ' | b'\t', rest)) = prefix.split_last() {
+            prefix = rest;
+        }
+        if let Some(rest) = prefix.strip_suffix(b"\\\n") {
+            prefix = rest;
+            continue;
+        }
+        if matches!(
+            prefix.last(),
+            None | Some(b'\n' | b';' | b'(' | b'&' | b'|')
+        ) {
+            return true;
+        }
+        let word_start = prefix
+            .iter()
+            .rposition(|&b| is_heredoc_delim_stop(b))
+            .map_or(0, |pos| pos + 1);
+        if !matches!(
+            &prefix[word_start..],
+            b"if"
+                | b"then"
+                | b"elif"
+                | b"else"
+                | b"while"
+                | b"until"
+                | b"do"
+                | b"!"
+                | b"{"
+                | b"time"
+                | b"coproc"
+        ) {
+            return false;
+        }
+        prefix = &prefix[..word_start];
+    }
+}
+
+#[allow(dead_code)]
+fn format_heredoc_tag(delim: Option<&[u8]>) -> String {
+    match delim {
+        Some([]) => "<<''".to_string(),
+        Some(delim) => format!("<<{}", String::from_utf8_lossy(delim)),
+        None => "<<(unresolved delimiter)".to_string(),
     }
 }
 
@@ -288,16 +355,14 @@ fn find_matching_arith_close(bytes: &[u8], start: usize) -> Option<usize> {
                 if paren_depth > 0 {
                     paren_depth -= 1;
                     j += 1;
-                } else if j + 1 < len && bytes[j + 1] == b')' {
-                    return Some(j + 2);
                 } else {
-                    // Single `)` at depth 0 means a nested subshell, not arithmetic.
-                    return None;
+                    // A single closing parenthesis here can close a nested subshell.
+                    return shell_prefix(bytes, j, b"))");
                 }
             }
             b'\'' | b'"' | b'`' => return None,
-            b'$' if j + 1 < len && bytes[j + 1] == b'(' => {
-                if j + 2 < len && bytes[j + 2] == b'(' {
+            b'$' if shell_prefix(bytes, j, b"$(").is_some() => {
+                if shell_prefix(bytes, j, b"$((").is_some() {
                     // Nested `$(( ... ))` balances via the two `(` and matching `))`.
                     j += 1;
                 } else {
@@ -325,10 +390,96 @@ enum HeredocScanMode {
 
 #[allow(dead_code)]
 struct Heredoc {
-    delim: String,
+    delim: Option<Vec<u8>>,
     strip_tabs: bool,
     quoted: bool,
     line: usize,
+}
+
+/// Starting inside an ANSI-C quote, find the next unescaped quote.
+#[allow(dead_code)]
+fn ansi_c_quote_end(bytes: &[u8], mut pos: usize) -> Option<usize> {
+    while let Some(&b) = bytes.get(pos) {
+        match b {
+            b'\'' => return Some(pos),
+            b'\\' => pos += 2,
+            _ => pos += 1,
+        }
+    }
+    None
+}
+
+/// Decode Bash ANSI-C quoting for a delimiter. Locale-dependent escapes leave the terminator
+/// unresolved, so a guessed delimiter cannot cut the body short.
+#[allow(dead_code)]
+fn append_ansi_c_delimiter(mut bytes: &[u8], delim: &mut Vec<u8>) -> bool {
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        if byte != b'\\' {
+            delim.push(byte);
+            continue;
+        }
+
+        let Some((&escaped, tail)) = rest.split_first() else {
+            return false;
+        };
+        let (value, consumed) = match escaped {
+            b'a' => (7, 1),
+            b'b' => (8, 1),
+            b'e' | b'E' => (27, 1),
+            b'f' => (12, 1),
+            b'n' => (b'\n', 1),
+            b'r' => (b'\r', 1),
+            b't' => (b'\t', 1),
+            b'v' => (11, 1),
+            b'\\' | b'\'' | b'"' | b'?' => (escaped, 1),
+            b'c' if !tail.is_empty() => {
+                let control = tail[0];
+                if !control.is_ascii() || control == b'\\' {
+                    return false;
+                }
+                (if control == b'?' { 127 } else { control & 31 }, 2)
+            }
+            b'0'..=b'7' | b'x' | b'u' | b'U' => {
+                let (digits, radix, limit, unicode) = match escaped {
+                    b'x' => (tail, 16, 2, false),
+                    b'u' => (tail, 16, 4, true),
+                    b'U' => (tail, 16, 8, true),
+                    _ => (rest, 8, 3, false),
+                };
+                let mut value = 0_u32;
+                let mut count = 0;
+                for &digit in digits.iter().take(limit) {
+                    let Some(digit) = char::from(digit).to_digit(radix) else {
+                        break;
+                    };
+                    value = value * radix + digit;
+                    count += 1;
+                }
+                if count == 0 {
+                    // Bash preserves escapes with no digits.
+                    delim.push(b'\\');
+                    continue;
+                }
+                if unicode && value > 127 {
+                    return false;
+                }
+                (value.to_le_bytes()[0], rest.len() - digits.len() + count)
+            }
+            _ => {
+                // Preserve unrecognized escapes verbatim.
+                delim.push(b'\\');
+                continue;
+            }
+        };
+        // Bash truncates this ANSI-C fragment at a decoded NUL.
+        if value == 0 {
+            break;
+        }
+        delim.push(value);
+        bytes = &rest[consumed..];
+    }
+    true
 }
 
 /// Conservatively scans through the next command newline, carrying the quote and
@@ -344,7 +495,7 @@ struct Heredoc {
 ///
 /// Recognizes unquoted (`<<EOF`), single/double/backslash-quoted
 /// (`<<'EOF'`, `<<"EOF"`, `<<\EOF`), tab-stripping (`<<-EOF`, `<<-'EOF'`), partially quoted,
-/// and empty-quoted (`<<''`, `<<""`, `<<-''`).
+/// ANSI-C quoted (`<<$'EOF'`), and empty-quoted (`<<''`, `<<""`, `<<-''`) delimiters.
 #[allow(dead_code)]
 fn scan_heredoc_openers(
     src: &str,
@@ -360,14 +511,16 @@ fn scan_heredoc_openers(
         let b = bytes[i];
         let mode = *modes.last().unwrap_or(&HeredocScanMode::Normal);
 
-        if b == b'$' && bytes[i + 1..].starts_with(b"(") {
-            if bytes[i + 2..].starts_with(b"(")
-                && let Some(end) = find_matching_arith_close(bytes, i + 3)
+        if b == b'$'
+            && let Some(sub_start) = shell_prefix(bytes, i, b"$(")
+        {
+            if let Some(arithmetic_start) = shell_prefix(bytes, sub_start, b"(")
+                && let Some(end) = find_matching_arith_close(bytes, arithmetic_start)
             {
                 i = end;
             } else {
                 modes.push(HeredocScanMode::CmdSub { paren_depth: 0 });
-                i += 2;
+                i = sub_start;
             }
             continue;
         }
@@ -396,6 +549,11 @@ fn scan_heredoc_openers(
             b'\n' => return i + 1,
             b'\\' if i + 1 < len => {
                 i += 2;
+            }
+            b'$' if let Some(end) =
+                shell_prefix(bytes, i, b"$'").and_then(|start| ansi_c_quote_end(bytes, start)) =>
+            {
+                i = end + 1;
             }
             b'`' => {
                 if mode == HeredocScanMode::Backtick {
@@ -437,33 +595,30 @@ fn scan_heredoc_openers(
             b'c' | b'e'
                 if matches!(mode, HeredocScanMode::CmdSub { .. } | HeredocScanMode::Case) =>
             {
-                // A case pattern's ')' does not close the surrounding substitution.
-                let command_start = bytes[..i]
-                    .iter()
-                    .rev()
-                    .find(|&&c| !matches!(c, b' ' | b'\t'));
-                if matches!(
-                    command_start,
-                    None | Some(b'\n' | b';' | b'(' | b'&' | b'|')
-                ) {
-                    let token = bytes[i..].get(..4);
-                    let token_end = bytes.get(i + 4).is_none_or(|&c| is_heredoc_delim_stop(c));
-                    if token_end && token == Some(b"case") {
+                // A case pattern's ')' belongs to the clause, even after command prefixes.
+                let keyword = if b == b'c' { b"case" } else { b"esac" };
+                if let Some(end) = shell_prefix(bytes, i, keyword)
+                    && bytes
+                        .get(skip_shell_continuations(bytes, end))
+                        .is_none_or(|&c| is_heredoc_delim_stop(c))
+                    && case_command_start(&bytes[..i])
+                {
+                    if b == b'c' {
                         modes.push(HeredocScanMode::Case);
-                        i += 4;
+                        i = end;
                         continue;
                     }
-                    if token_end && token == Some(b"esac") && mode == HeredocScanMode::Case {
+                    if mode == HeredocScanMode::Case {
                         modes.pop();
-                        i += 4;
+                        i = end;
                         continue;
                     }
                 }
                 i += 1;
             }
             b'(' => {
-                if bytes[i + 1..].starts_with(b"(")
-                    && let Some(end) = find_matching_arith_close(bytes, i + 2)
+                if let Some(arithmetic_start) = shell_prefix(bytes, i, b"((")
+                    && let Some(end) = find_matching_arith_close(bytes, arithmetic_start)
                 {
                     i = end;
                     continue;
@@ -483,20 +638,21 @@ fn scan_heredoc_openers(
                 }
                 i += 1;
             }
-            b'<' if i + 1 < len && bytes[i + 1] == b'<' => {
+            b'<' if let Some(after_op) = shell_prefix(bytes, i, b"<<") => {
                 let start_line = line_no + bytes[..i].iter().filter(|&&c| c == b'\n').count();
                 // Skip `<<<` here-strings.
-                if i + 2 < len && bytes[i + 2] == b'<' {
-                    i += 3;
+                if let Some(end) = shell_prefix(bytes, after_op, b"<") {
+                    i = end;
                     continue;
                 }
-                i += 2;
-                let mut strip_tabs = false;
-                if i < len && bytes[i] == b'-' {
-                    strip_tabs = true;
-                    i += 1;
-                }
-                while i < len && matches!(bytes[i], b' ' | b'\t') {
+                i = skip_shell_continuations(bytes, after_op);
+                let strip_tabs = bytes.get(i) == Some(&b'-');
+                i += usize::from(strip_tabs);
+                loop {
+                    i = skip_shell_continuations(bytes, i);
+                    if !matches!(bytes.get(i), Some(b' ' | b'\t')) {
+                        break;
+                    }
                     i += 1;
                 }
                 if bytes.get(i) == Some(&b'#') {
@@ -504,9 +660,21 @@ fn scan_heredoc_openers(
                 }
                 let delim_start = i;
                 let mut delim = Vec::new();
+                let mut known_delim = true;
                 let mut quoted = false;
                 while i < len && !is_heredoc_delim_stop(bytes[i]) {
                     match bytes[i] {
+                        b'$' if let Some(start) = shell_prefix(bytes, i, b"$'") => {
+                            quoted = true;
+                            if let Some(end) = ansi_c_quote_end(bytes, start) {
+                                known_delim &=
+                                    append_ansi_c_delimiter(&bytes[start..end], &mut delim);
+                                i = end + 1;
+                            } else {
+                                known_delim = false;
+                                i = len;
+                            }
+                        }
                         b'\'' => {
                             quoted = true;
                             i += 1;
@@ -522,6 +690,10 @@ fn scan_heredoc_openers(
                             quoted = true;
                             i += 1;
                             while i < len && bytes[i] != b'"' {
+                                if bytes[i..].starts_with(b"\\\n") {
+                                    i += 2;
+                                    continue;
+                                }
                                 if bytes[i] == b'\\'
                                     && matches!(bytes.get(i + 1), Some(b'$' | b'`' | b'"' | b'\\'))
                                 {
@@ -549,11 +721,9 @@ fn scan_heredoc_openers(
                 }
                 // Include empty-quoted delimiters (`<<''`, `<<""`, `<<-''`) whenever a delimiter
                 // token was consumed (`i > delim_start`).
-                if i > delim_start
-                    && let Ok(delim_s) = String::from_utf8(delim)
-                {
+                if i > delim_start {
                     pending.push_back(Heredoc {
-                        delim: delim_s,
+                        delim: known_delim.then_some(delim),
                         strip_tabs,
                         quoted,
                         line: start_line,
@@ -603,10 +773,13 @@ pub fn check_e2e_script_heredoc_limit(
                     .take_while(|&c| c == b'\\')
                     .count()
                     .is_multiple_of(2);
-            if !continued_body_line && !continues && candidate == heredoc.delim {
+            if !continued_body_line
+                && !continues
+                && heredoc.delim.as_deref() == Some(candidate.as_bytes())
+            {
                 if current_body_bytes > max_bytes {
                     let start_line = heredoc.line;
-                    let tag = format_heredoc_tag(&heredoc.delim);
+                    let tag = format_heredoc_tag(heredoc.delim.as_deref());
                     return Err(format!(
                         "{script_label}:{start_line}: heredoc `{tag}` body is {current_body_bytes} bytes, exceeding the {max_bytes}-byte limit (R1: move driver into a sibling .py file)"
                     ));
@@ -634,7 +807,7 @@ pub fn check_e2e_script_heredoc_limit(
 
     if let Some(heredoc) = pending.front() {
         let start_line = heredoc.line;
-        let tag = format_heredoc_tag(&heredoc.delim);
+        let tag = format_heredoc_tag(heredoc.delim.as_deref());
         return Err(format!(
             "{script_label}:{start_line}: unclosed heredoc `{tag}` ({current_body_bytes} bytes before EOF)"
         ));

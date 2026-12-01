@@ -171,6 +171,7 @@ fn heredoc_guard_resumes_after_nested_arithmetic_and_scans_nested_subshells() {
     let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
     for (open, close) in [
         ("x=$(( ((1+2) + 3) )); cat <<PY", ""),
+        ("x=$(( ((1+2) << 5) + 3 )); cat <<PY", ""),
         ("((true); cat <<PY", ")"),
     ] {
         let script = format!("{open}\n{body}\nPY\n{close}\n");
@@ -185,6 +186,111 @@ fn heredoc_guard_resumes_after_nested_arithmetic_and_scans_nested_subshells() {
             "{open}: {err}"
         );
     }
+}
+
+#[test]
+fn heredoc_guard_joins_continued_redirections_and_words() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    for (open, terminator) in [
+        ("cat <\\\n<EOF", "EOF"),
+        ("cat <\\\n<\\\n- \\\n\"E\\\nO\"F", "\tEOF"),
+    ] {
+        let script = format!("{open}\n{body}\n{terminator}\n");
+        let err = common::check_e2e_script_heredoc_limit(
+            "continued-redirection.sh",
+            &script,
+            common::MAX_E2E_HEREDOC_BYTES,
+        )
+        .expect_err("oversized heredoc after a continued redirection must be rejected");
+        assert!(
+            err.contains("continued-redirection.sh:1: heredoc `<<EOF` body is 4097 bytes"),
+            "{open}: {err}"
+        );
+    }
+    let here_string = "cat <\\\n<\\\n<EOF\n";
+    assert_eq!(
+        common::check_e2e_script_heredoc_limit(
+            "continued-here-string.sh",
+            here_string,
+            common::MAX_E2E_HEREDOC_BYTES,
+        ),
+        Ok(0)
+    );
+}
+
+#[test]
+fn heredoc_guard_counts_case_arms_after_reserved_words() {
+    let body = "x".repeat(common::MAX_E2E_HEREDOC_BYTES);
+    for (open, close) in [
+        (
+            "out=\"$(if true; then case x in x) cat <<EOF",
+            ";; esac; fi)\"",
+        ),
+        (
+            "out=\"$(while case x in x) cat <<EOF",
+            ";; esac; do :; done)\"",
+        ),
+        (
+            "out=\"$(if ! case x in x) cat <<EOF",
+            ";; esac; then :; fi)\"",
+        ),
+        (
+            "out=\"$(coproc case x in x) cat <<EOF",
+            ";; esac; wait)\"",
+        ),
+        ("out=\"$(printf '%s' then case)\"; cat <<EOF", ""),
+    ] {
+        let script = format!("{open}\n{body}\nEOF\n{close}\n");
+        let err = common::check_e2e_script_heredoc_limit(
+            "case-after-keyword.sh",
+            &script,
+            common::MAX_E2E_HEREDOC_BYTES,
+        )
+        .expect_err("case-arm parentheses must not hide an oversized heredoc");
+        assert!(
+            err.contains("case-after-keyword.sh:1: heredoc `<<EOF` body is 4097 bytes"),
+            "{open}: {err}"
+        );
+    }
+}
+
+#[test]
+fn heredoc_guard_decodes_ansi_c_delimiter_fragments() {
+    let decoy = "$EOF\n";
+    let body = format!(
+        "{decoy}{}\n",
+        "x".repeat(common::MAX_E2E_HEREDOC_BYTES - decoy.len())
+    );
+    for (opener, terminator) in [
+        ("<<$'EOF'", "EOF"),
+        (r"<<$'\105\x4f\u0046'", "EOF"),
+        (r#"<<-E$'\117'"F""#, "\tEOF"),
+        (r"<<$'E\0ignored'OF", "EOF"),
+    ] {
+        let script = format!("cat {opener}\n{body}{terminator}\n");
+        let err = common::check_e2e_script_heredoc_limit(
+            "ansi-delimiter.sh",
+            &script,
+            common::MAX_E2E_HEREDOC_BYTES,
+        )
+        .expect_err("the literal $EOF line must stay inside the heredoc body");
+        assert!(
+            err.contains("ansi-delimiter.sh:1: heredoc `<<EOF` body is 4097 bytes"),
+            "{opener}: {err}"
+        );
+    }
+
+    let uncertain = format!("cat <<$'\\u00e9'\né\n{body}é\n");
+    let err = common::check_e2e_script_heredoc_limit(
+        "locale-delimiter.sh",
+        &uncertain,
+        common::MAX_E2E_HEREDOC_BYTES,
+    )
+    .expect_err("a locale-dependent escape cannot establish an early body boundary");
+    assert!(
+        err.contains("locale-delimiter.sh:1: unclosed heredoc `<<(unresolved delimiter)`"),
+        "{err}"
+    );
 }
 
 #[test]
