@@ -1,0 +1,149 @@
+# Crate Contract: fpline-envelope
+
+- Crate: fpline-envelope
+- Layer: S0
+- Owner: Faceplate
+- First ship: M0
+- Bead: BD-020 (fpl-bd-020-mnt), partial qualification
+- Target budget: 3 kLOC of production Rust
+
+## Purpose
+
+Provide the FMT-ENV-1 response boundary shared by product surfaces: immutable
+protected flags, strict typed result/refusal/progress records, action suggestions,
+terminal framing and authenticated pagination. Preserve uncertainty after an
+abnormal invocation. This library neither executes verbs nor grants operational
+authority.
+
+## Inputs
+
+One UTF-8 NDJSON frame at a time, or explicitly constructed typed values.
+The caller supplies the pinned anchor, mode, data, typed refusals and trusted
+actions. Callable action admission additionally requires the current VerbRow,
+independently loaded MCP route, schema version, authenticated world, principal
+and interactive entitlement. Pagination requires a service-held secret key and
+the expected authorized PageScope.
+
+The library reads no filesystem, process state, environment, wall clock or
+network. It has no runtime dependency or standalone binary.
+
+## Outputs
+
+Canonical compact JSON object ordering with one terminating LF. All eleven
+FMT-ENV-1 top-level fields are required. Protected flags are always the same ten
+false Boolean fields. Decoded actions remain suggestions; only authorize returns
+an AuthorizedAction after checking trusted bindings.
+
+TerminalStream returns either a valid terminal envelope or an Unknown outcome.
+Unknown writes require replay of the same key and body or an authorized status
+read. Page continuation returns the authenticated original cut and sort key, or
+a typed restart requirement. Envelope::from_outcome retains an owner's original
+typed Refusal instead of wrapping a semantic failure in an ordinary result.
+
+## Invariants
+
+HardFalse is a zero-sized unit type. No Boolean constructor or flag setter
+exists. serde derive supplies field names from the private Flags declaration;
+missing, extra, retired, true and non-Boolean fields refuse. Every event and mode
+uses this same type. SimAct is gym-only and carries no sealed approver identity.
+Actor-visible data rejects structured sealed audit fields.
+
+The decoder rejects duplicate object keys, unknown protocol fields, unsupported
+versions, invalid UTF-8, malformed escapes, unpaired surrogates, trailing input,
+event/refusal disagreement and unterminated NDJSON frames. Numeric tokens retain
+their exact decimal spelling; no parsed quantity passes through f64. Caller-built
+action arguments and envelope data are checked by a borrowed, bounded object
+encoder before any recursive clone for output.
+
+A stream accepts progress followed by exactly one terminal. Client callers use
+TerminalStream::for_request to bind the expected verb, mode and optional anchor
+before the first response, so a standalone-valid terminal for another request
+cannot become this call's outcome. An unresolved anchor may resolve once; a
+pinned or resolved anchor cannot change or disappear. new and validate_ndjson
+remain standalone stream validators. A rejected frame poisons subsequent admission.
+A process exit, including zero, is not evidence of a successful or absent write.
+
+Actions use structured arguments and exclusive key_spec/idempotency_key forms.
+Duplicated workflow, episode, decision-point, cursor and anchor bindings must
+agree. Wait and terminal dispositions cannot carry a callable route. Registry
+binding checks class, mode, schema version, principal, interactive entitlement,
+routing, idempotency requirement, key family and world. No route is extracted
+from data.untrusted.
+
+A page token authenticates anchor, principal, policy epoch, query fingerprint and
+sort key with domain-separated keyed BLAKE3. Authentication precedes parsing.
+Any scope change requires restart; a concurrent append cannot change the cut
+being continued.
+
+## Refusals
+
+Structural failures are EnvelopeError values, not invented product refusals.
+World mismatch retains FPLINE-REF-305. ExitCode represents exactly designed exits
+0 and 2 through 9. for_refusal implements the registered family table, with 507
+distinguishing a warning from a freshness-required gate failure; registered_exit
+accepts the explicit typed registry row for usage and foundation classifications.
+Refusal code, title, evidence, fixes, retry delay and additional failures are
+retained. PageError distinguishes invalid tokens from scoped restart conditions.
+
+Key/body persistence and conflict detection (560), authorized status recovery,
+and execution of typed fixes belong to their owning services; this library does
+not claim to provide those effects.
+
+## Determinism class
+
+Exact protocol values and stable UTF-8 object ordering. Number lexical precision,
+ordered arrays, mode, anchor and every binding are preserved. Page MACs are
+deterministic for the same service key and canonical body. No random key,
+implicit anchor, implicit principal or ambient policy epoch is supplied.
+
+## Evidence class of outputs
+
+Wire representations and checked continuation metadata, not evidence admission,
+Claims, issuer acts, gate witnesses or operational authorization. A syntactically
+valid certificate identifier is not proof that its certificate is eligible.
+Quoted untrusted text stays data. SimAct is a separate simulated release record.
+
+## Validity domain
+
+FMT-ENV-1 version 1. Frames are at most 1 MiB including their terminating LF;
+generic JSON nesting is at most 32. Batch stream validation is bounded at 32 MiB;
+incremental framing retains no progress history. Page tokens are at most 16 KiB.
+Identifier and routing limits are explicit and fail closed. Time intervals,
+quantity kinds, bases and currency semantics stay with the owning S0 libraries.
+
+Optional action bindings are omitted on canonical output; nullable inputs are
+accepted where the contract permits absence. Refusal retry_after is null or
+nonnegative integer seconds. Object keys are sorted; array order and exact number
+tokens are retained.
+
+## Oracles
+
+The schema and golden FMT-ENV-1 records are under
+fixtures/golden/envelope/v1 and are authored independently of this encoder.
+The protocol integration tests exercise each protected field by mutation, all
+modes, typed failure preservation, malformed JSON, exact large-number tokens,
+terminal and abnormal outcomes, trusted action admission and every pagination
+binding. The compiler-negative HardFalse example rejects construction from true.
+
+The known semantic cases and exit expectations come from BD-020 and plan sections
+6.5 and 44.2. Quantity boundary fixtures retain the owning adapters' semantic
+metadata without adding a dependency from this S0 crate to quantity owners.
+
+## Known gaps
+
+This is partial BD-020 implementation and qualification, not a closed bead or a
+GATE-CORE-02 PASS. The implementation and regression tests require execution on
+the pinned toolchain through the repository's rch/CI verification workflow.
+No local Rust compilation or test execution is claimed for this authoring session.
+
+The bootstrap VerbRow does not yet contain mcp_tool or complete input validators.
+The owning surface must supply independent trusted routing and schema metadata;
+from_registry builds a suggestion, and dispatch must still call authorize.
+Full generated bindings belong to BD-044. Principal/role resolution, visibility
+policy, permission changes, query evaluation, coverage reporting and actual
+effect dispatch remain their owners' responsibilities.
+
+The distinct golden-stage receipt, companion static-stage admission, independent
+cross-platform execution, full export-fuzz qualification, evidence-log admission
+and CAS citations remain required before BD-020 or GATE-CORE-02 can close.
+The wording lint is BD-019; the full 10^6 export stage is BD-101.

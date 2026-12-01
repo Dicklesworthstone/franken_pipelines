@@ -11,7 +11,9 @@ mod toml;
 pub use cli::run_cli;
 pub use model::*;
 
-use fpline_core::{Digest, hash::hash};
+// Registry consumers share the catalog's identity and digest value types.
+pub use fpline_core::{Digest, EffectDigest, WorldId, ids::RuntimeId};
+pub use fpline_core::hash::{hash, keyed_hash};
 use std::{collections::BTreeSet, fmt};
 use toml::{Table, Value};
 
@@ -96,6 +98,7 @@ impl Registry {
             RegistryKind::SourceSchema => &["sources", "access_terms"],
             RegistryKind::Refusals => &["refusals"],
             RegistryKind::Verbs => &["verbs"],
+            RegistryKind::Transforms => &["transforms"],
         };
         let mut allowed = vec!["registry", "schema_version", "epoch"];
         allowed.extend_from_slice(arrays);
@@ -136,6 +139,11 @@ impl Registry {
                 Rows::Refusals(group(name, &mut doc, "refusals", "code", schema::refusal)?)
             }
             RegistryKind::Verbs => Rows::Verbs(group(name, &mut doc, "verbs", "id", schema::verb)?),
+            RegistryKind::Transforms => {
+                let transforms = group(name, &mut doc, "transforms", "id", schema::transform)?;
+                schema::transforms_complete(name, &transforms)?;
+                Rows::Transforms(transforms)
+            }
         };
         let canonical = toml::canonical(&doc);
         if canonical.len() > MAX_REGISTRY_BYTES {

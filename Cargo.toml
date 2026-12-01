@@ -8,6 +8,9 @@ members = [
     "crates/fpline-money",
     "crates/fpline-time",
     "crates/fpline-registry",
+    "crates/fpline-envelope",
+    "crates/fpline-claim",
+    "crates/fpline-verbs",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",
