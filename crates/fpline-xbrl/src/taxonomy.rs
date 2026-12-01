@@ -260,7 +260,7 @@ impl<'a> TaxonomySet<'a> {
             return Err(TaxonomyError::ResourceLimit(TaxonomyResource::Packages));
         }
         let mut result = Self::empty();
-        let mut budget = Budget::new(limits);
+        let mut budget = TaxonomyParseAccounting::new(limits);
         for package in packages {
             if result.packages.contains_key(package.entrypoint) {
                 return Err(TaxonomyError::DuplicateEntrypoint);
@@ -365,7 +365,7 @@ fn resource_index<'a>(
     Ok(resources)
 }
 
-struct Budget {
+struct TaxonomyParseAccounting {
     limits: TaxonomyLimits,
     resources: usize,
     bytes: usize,
@@ -375,7 +375,7 @@ struct Budget {
     metadata: usize,
 }
 
-impl Budget {
+impl TaxonomyParseAccounting {
     fn new(limits: TaxonomyLimits) -> Self {
         Self { limits, resources: 0, bytes: 0, dependencies: 0, concepts: 0, visits: 0, metadata: 0 }
     }
@@ -445,7 +445,7 @@ enum Requirement {
 }
 
 fn load_package<'a>(
-    package: &PinnedTaxonomyPackage<'a>, budget: &mut Budget,
+    package: &PinnedTaxonomyPackage<'a>, budget: &mut TaxonomyParseAccounting,
 ) -> Result<LoadedTaxonomy<'a>, TaxonomyError> {
     let resources = resource_index(package, budget.limits)?;
     increment(&mut budget.resources, resources.len(), budget.limits.max_resources, TaxonomyResource::Resources)?;
@@ -564,7 +564,7 @@ fn load_package<'a>(
     })
 }
 
-fn schedule(pending: &mut VecDeque<Visit>, visit: Visit, budget: &mut Budget) -> Result<(), TaxonomyError> {
+fn schedule(pending: &mut VecDeque<Visit>, visit: Visit, budget: &mut TaxonomyParseAccounting) -> Result<(), TaxonomyError> {
     increment(&mut budget.visits, 1, budget.limits.max_graph_visits, TaxonomyResource::GraphVisits)?;
     budget.metadata(std::mem::size_of::<Visit>())?;
     pending.try_reserve(1).map_err(|_| TaxonomyError::ResourceLimit(TaxonomyResource::Allocation))?;
@@ -590,7 +590,7 @@ fn effective_namespace(summary: &Summary, visit: &Visit) -> Result<String, Taxon
     }
 }
 
-fn clone_concept(value: &ConceptDeclaration, budget: &mut Budget) -> Result<ConceptDeclaration, TaxonomyError> {
+fn clone_concept(value: &ConceptDeclaration, budget: &mut TaxonomyParseAccounting) -> Result<ConceptDeclaration, TaxonomyError> {
     budget.metadata(std::mem::size_of::<ConceptDeclaration>())?;
     Ok(ConceptDeclaration {
         name: budget.name(&value.name)?,
@@ -606,7 +606,7 @@ fn clone_concept(value: &ConceptDeclaration, budget: &mut Budget) -> Result<Conc
 }
 
 fn summarize(
-    resource: usize, package: &PinnedTaxonomyPackage<'_>, resources: &BTreeMap<&str, usize>, budget: &mut Budget,
+    resource: usize, package: &PinnedTaxonomyPackage<'_>, resources: &BTreeMap<&str, usize>, budget: &mut TaxonomyParseAccounting,
 ) -> Result<Summary, TaxonomyError> {
     let input = &package.resources[resource];
     let doc = parse_xml(input.bytes, budget.limits.xml)
@@ -724,7 +724,7 @@ fn is_schema_appinfo(doc: &XmlDocument<'_>, index: usize, resource: usize) -> Re
         && is(get_node(doc, doc.root(), resource)?, XS, "schema"))
 }
 
-fn path(doc: &XmlDocument<'_>, index: usize, resource: usize, budget: &mut Budget) -> Result<String, TaxonomyError> {
+fn path(doc: &XmlDocument<'_>, index: usize, resource: usize, budget: &mut TaxonomyParseAccounting) -> Result<String, TaxonomyError> {
     let value = doc.element_path(index).ok_or(TaxonomyError::InvalidSchema {
         resource, offset: 0, detail: "invalid XML element path",
     })?;
@@ -734,7 +734,7 @@ fn path(doc: &XmlDocument<'_>, index: usize, resource: usize, budget: &mut Budge
 
 fn read_concept(
     doc: &XmlDocument<'_>, index: usize, resource: usize, uri: &str,
-    namespace: Option<&str>, budget: &mut Budget,
+    namespace: Option<&str>, budget: &mut TaxonomyParseAccounting,
 ) -> Result<ConceptDeclaration, TaxonomyError> {
     let node = get_node(doc, index, resource)?;
     let invalid = |detail| TaxonomyError::InvalidSchema { resource, offset: node.range.start, detail };
@@ -762,7 +762,7 @@ fn read_concept(
     })
 }
 
-fn qname_attribute(node: &XmlNode, name: &str, resource: usize, budget: &mut Budget) -> Result<Option<ExpandedName>, TaxonomyError> {
+fn qname_attribute(node: &XmlNode, name: &str, resource: usize, budget: &mut TaxonomyParseAccounting) -> Result<Option<ExpandedName>, TaxonomyError> {
     let Some(value) = attribute(node, "", name) else { return Ok(None); };
     let resolved = node.resolve_qname(value.trim_matches([' ', '\t', '\n', '\r']))
         .map_err(|error| TaxonomyError::MalformedXml { resource, error })?;
@@ -781,7 +781,7 @@ fn boolean_attribute(node: &XmlNode, name: &str, resource: usize) -> Result<bool
 fn add_reference(
     doc: &XmlDocument<'_>, index: usize, resource: usize, package: &PinnedTaxonomyPackage<'_>,
     resources: &BTreeMap<&str, usize>, kind: DependencyKind, href: &str, import_namespace: Option<String>,
-    summary: &mut Summary, budget: &mut Budget,
+    summary: &mut Summary, budget: &mut TaxonomyParseAccounting,
 ) -> Result<(), TaxonomyError> {
     let node = get_node(doc, index, resource)?;
     if href.is_empty() {

@@ -15,6 +15,7 @@ const ENTRY: &str = "https://example.invalid/admission.xsd";
 const SCHEMA: &[u8] = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="urn:synthetic:admission">
 <xs:element name="Energy" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
 <xs:element name="Money" type="xbrli:monetaryItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
+<xs:element name="PeakDate" type="xbrli:stringItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
 </xs:schema>"#;
 fn hex(d: [u8; 32]) -> String { d.iter().map(|b| format!("{b:02x}")).collect() }
 fn sha(bytes: &[u8]) -> SourceSha256 { SourceSha256::parse_hex(&hex(sha256_bytes(bytes))).unwrap() }
@@ -431,4 +432,100 @@ fn xbrl_reextraction_retains_prior_rights_and_uses_current_grants() {
         assert_eq!(common::refusal(next.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
         assert_eq!(records_common::visible(previous.fact().project(&allowed.context()).unwrap()).unwrap(), before);
     }
+}
+
+fn peak_date_batch(xml: &str) -> ExtractionBatch<'_> {
+    batch_with_map(xml, false, "", |text| text
+        .replace("{urn:synthetic:admission}Energy", "{urn:synthetic:admission}PeakDate")
+        .replace("}decimalItemType", "}stringItemType")
+        .replace("transform = \"decimal\"", "transform = \"date_support\"")
+        .replace("page = \"520\"", "page = \"518\"")
+        .lines().filter(|line| !line.starts_with("unit = ")).collect::<Vec<_>>().join("\n"))
+}
+fn peak_date_source(token: &str) -> String { source(&format!(r#"<t:PeakDate contextRef="c">{token}</t:PeakDate>"#)) }
+fn admit_peak_dates(batch: &ExtractionBatch<'_>) -> Result<AdmittedExtraction, AdmissionError> {
+    let (context, act, restrictions) = handoff(batch.document().source().as_bytes());
+    admit_xbrl(batch, "value", 0, &identity(), &context, convention(),
+        &Registry::new([], []).unwrap(), &act, &restrictions, &Label::public())
+}
+
+#[test]
+fn observed_peak_dates_admit_exact_civil_support_without_a_quantity_basis() {
+    let d = |month, day| CivilDate::new(2025, month, day).unwrap();
+    for (token, expected) in [
+        ("February 4, 2025", FilingDateSupport::Single(d(2, 4))),
+        ("06/22/2025, 06/27/2025", FilingDateSupport::List(vec![d(6, 22), d(6, 27)])),
+        ("April 30&#x2013;May 2, 2025", FilingDateSupport::InclusiveRange { start: d(4, 30), end: d(5, 2) }),
+    ] {
+        let xml = peak_date_source(token); let extracted = peak_date_batch(&xml);
+        extracted.require_complete().unwrap();
+        let admitted = admit_peak_dates(&extracted).unwrap(); let shown = view(&admitted);
+        assert!(admitted.fact().verify_identity());
+        assert_eq!(shown.value(), &FilingValueView::DateSupport(expected));
+        assert_eq!(shown.raw_token(), token); assert_eq!(shown.source_sha256(), sha(xml.as_bytes()));
+        assert_eq!(admitted.provenance_for_storage().address.page, "518");
+        assert!(matches!(shown.source_evidence(), SourceEvidence::Reported { filing, .. } if &filing == admitted.fact().id()));
+        assert_eq!(admit_peak_dates(&extracted).unwrap().fact().id(), admitted.fact().id());
+    }
+}
+
+#[test]
+fn a_reported_date_list_keeps_original_order_duplicates_and_unobserved_gaps() {
+    let xml = peak_date_source("06/27/2025, 06/22/2025, 06/27/2025");
+    let admitted = admit_peak_dates(&peak_date_batch(&xml)).unwrap(); let shown = view(&admitted);
+    let FilingValueView::DateSupport(support) = shown.value() else { panic!("civil support required") };
+    let a = CivilDate::new(2025, 6, 27).unwrap(); let b = CivilDate::new(2025, 6, 22).unwrap();
+    assert_eq!(support, &FilingDateSupport::List(vec![a, b, a]));
+    assert!(support.contains(a)); assert!(support.contains(b));
+    assert!(!support.contains(CivilDate::new(2025, 6, 25).unwrap()));
+    assert_eq!(shown.raw_token(), "06/27/2025, 06/22/2025, 06/27/2025");
+}
+
+#[test]
+fn civil_observation_dates_do_not_invent_the_context_reporting_year() {
+    let xml = peak_date_source("2022-02-04");
+    let admitted = admit_peak_dates(&peak_date_batch(&xml)).unwrap(); let shown = view(&admitted);
+    assert_eq!(shown.value(), &FilingValueView::DateSupport(FilingDateSupport::Single(CivilDate::new(2022, 2, 4).unwrap())));
+    let FilingPeriod::Duration(reporting_period) = shown.key().cell.period else { panic!("reported interval required") };
+    assert_eq!(reporting_period.start().to_utc().unwrap().date(), CivilDate::new(2025, 1, 1).unwrap());
+}
+
+#[test]
+fn invalid_blank_absent_and_nil_dates_retain_separate_outcomes() {
+    for token in ["February 29, 2025", "Spring 2025", "June 2025", ""] {
+        let xml = peak_date_source(token); let batch = peak_date_batch(&xml);
+        assert_eq!(admit_peak_dates(&batch).unwrap_err().refusal_code(), Some(270));
+        assert_eq!(batch.document().facts[0].raw_lexical_token, token);
+    }
+    let absent = source("");
+    assert_eq!(admit_peak_dates(&peak_date_batch(&absent)).unwrap_err().refusal_code(), Some(270));
+    let nil = source(r#"<t:PeakDate contextRef="c" xsi:nil="true"/>"#);
+    let shown = view(&admit_peak_dates(&peak_date_batch(&nil)).unwrap());
+    assert!(matches!(shown.value(), FilingValueView::Nil { .. }));
+    assert_eq!(shown.raw_token(), "");
+}
+
+#[test]
+fn language_does_not_split_duplicate_observed_dates_into_two_usable_cells() {
+    for second in ["February 4, 2025", "February 5, 2025"] {
+        let xml = source(&format!(r#"<t:PeakDate contextRef="c" xml:lang="en">February 4, 2025</t:PeakDate><t:PeakDate contextRef="c" xml:lang="fr">{second}</t:PeakDate>"#));
+        let batch = peak_date_batch(&xml); let (context, act, restrictions) = handoff(xml.as_bytes());
+        assert_eq!(batch.cell("value").unwrap().facts().len(), 2);
+        for occurrence in 0..2 {
+            assert_eq!(admit_xbrl(&batch, "value", occurrence, &identity(), &context, convention(),
+                &Registry::new([], []).unwrap(), &act, &restrictions, &Label::public()).unwrap_err().refusal_code(), Some(207));
+        }
+    }
+}
+
+#[test]
+fn decoded_peak_date_support_survives_guarded_cold_filing_restoration() {
+    let xml = peak_date_source("06/22/2025, 06/27/2025");
+    let admitted = admit_peak_dates(&peak_date_batch(&xml)).unwrap(); let before = view(&admitted);
+    let (_, act, _) = handoff(xml.as_bytes());
+    let restored = FilingFact::restore(admitted.fact().id(), admitted.fact().world(), &archived(&admitted),
+        &Registry::new([], []).unwrap(), &act, None).unwrap();
+    let reader = records_common::disclosure(restored.world(), false);
+    let shown = records_common::visible(restored.project(&reader.context()).unwrap()).unwrap();
+    assert!(restored.verify_identity()); assert_eq!(shown, before);
 }

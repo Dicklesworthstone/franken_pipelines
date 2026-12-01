@@ -167,7 +167,7 @@ mapped rows, candidate/dimension comparisons, one value and retained value bytes
 The default extraction limits are 100,000 rows, two million comparisons, 1 MiB per
 mapped value and 32 MiB of retained mapped text, in addition to decoder limits.
 Canonical dimensional identities have a separate 32 MiB cumulative budget.
-Numeric/duration duplicates cannot be split into usable observations merely by
+Numeric, duration and observed-date duplicates cannot be split into usable observations merely by
 changing language, context IDs, unit IDs, XML prefixes or CDATA boundaries.
 
 Decimal scales are at most 38. Duration parsing covers nonnegative ordered day,
@@ -185,7 +185,11 @@ forms refuse rather than being assigned an annual interval. Limits separately
 bound decoded bytes, one million mapped observations and eight million selector
 checks. Annual current/prior columns retain distinct reporting years.
 
-FilingFact admission covers registered exact quantities, money and XBRL nil.
+FilingFact admission covers registered exact quantities, money, civil date support
+and XBRL nil. Observed date values retain `Single`, ordered `List` and
+`InclusiveRange` shapes in the core and its guarded archive. Lists preserve gaps
+and repeated dates; dates are not converted into instants or assigned a guessed
+year from the reporting context. Their original source spelling remains attached.
 Physical quantities include duration (`h`, `s`), power (`hp_mechanical`, `W`) and
 international length (`mi`, `m`). The duration-hours transformation admits only
 exact finite hours and retains the original ISO token. Its transformed decimal
@@ -239,8 +243,8 @@ The correction APIs construct immutable records; they do not append an admission
 event, update an anchor or qualify a changed schema for decision use. BD-051's
 historical cuts and operational admission coordinates remain store responsibilities.
 
-Civil date support and free text remain extraction outputs; the core does not
-yet admit those nonnumeric value shapes as FilingFacts. The new physical kinds
+Free text remains an extraction output; its nonnumeric shape is not yet admitted
+as a FilingFact. Civil date support does not become a numeric Claim. The new physical kinds
 do not establish operating availability, certificated capacity, calendar-day
 semantics or an interval-total Claim. Official captures, fresh-process/ISA replay,
 native tests and million-input fuzz campaigns are not claimed by the authored

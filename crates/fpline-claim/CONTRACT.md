@@ -33,6 +33,9 @@ The FilingFact slice preserves exact reported values, raw tokens, source SHA-256
 issuer vintage, logical cell and parser extraction as an immutable ff_ record.
 It binds the actual FilingAct instrument, source provenance, world and publication
 clock. Numeric evidence remains Reported; filing never establishes measurement.
+Observed civil dates retain their single, ordered-list or inclusive-range shape
+and original source token. They supply no inferred timezone or continuous
+observation support, and cannot be promoted to a numerical interval total.
 An immutable FilingHistory projects explicit issuer-vintage policies at pinned
 knowledge cuts. It keeps issuer revisions, parser corrections, public publication
 and the original decider's available information distinct.

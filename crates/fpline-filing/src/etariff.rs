@@ -259,7 +259,7 @@ pub fn decode_etariff_with_limits(
         return Err(error(EtariffErrorKind::SchemaDrift, root.range.start, "unsupported eTariff export namespace or root"));
     }
     container(root)?;
-    let mut budget = Budget { limits, retained: 0, payload: 0, records: 0 };
+    let mut budget = EtariffParseAccounting { limits, retained: 0, payload: 0, records: 0 };
     let mut tariffs = Vec::new();
     for &index in &root.children {
         let tariff = node(&xml, index);
@@ -331,8 +331,8 @@ fn record_key(tariff: &EtariffTariff, record: &EtariffRecord) -> Result<EtariffR
         version: required(&record.fields, "record_version_num")? })
 }
 
-struct Budget { limits: EtariffLimits, retained: usize, payload: usize, records: usize }
-impl Budget {
+struct EtariffParseAccounting { limits: EtariffLimits, retained: usize, payload: usize, records: usize }
+impl EtariffParseAccounting {
     fn retain(&mut self, bytes: usize, offset: usize) -> Result<(), EtariffError> {
         self.retained = self.retained.checked_add(bytes).filter(|&n| n <= self.limits.max_retained_bytes)
             .ok_or_else(|| limit(EtariffResource::RetainedBytes, offset))?;
@@ -341,7 +341,7 @@ impl Budget {
 }
 
 fn parse_tariff(
-    xml: &XmlDocument<'_>, index: usize, digest: [u8; 32], budget: &mut Budget,
+    xml: &XmlDocument<'_>, index: usize, digest: [u8; 32], budget: &mut EtariffParseAccounting,
 ) -> Result<EtariffTariff, EtariffError> {
     let parent = node(xml, index);
     container(parent)?;
@@ -387,7 +387,7 @@ fn parse_tariff(
 }
 
 fn parse_record(
-    xml: &XmlDocument<'_>, index: usize, digest: [u8; 32], header_digest: [u8; 32], budget: &mut Budget,
+    xml: &XmlDocument<'_>, index: usize, digest: [u8; 32], header_digest: [u8; 32], budget: &mut EtariffParseAccounting,
 ) -> Result<EtariffRecord, EtariffError> {
     let parent = node(xml, index);
     container(parent)?;
@@ -419,7 +419,7 @@ fn parse_record(
 
 fn parse_field(
     xml: &XmlDocument<'_>, index: usize, allowed: &[&str], previous: &mut Option<usize>,
-    fields: &mut BTreeMap<String, EtariffField>, digest: [u8; 32], budget: &mut Budget,
+    fields: &mut BTreeMap<String, EtariffField>, digest: [u8; 32], budget: &mut EtariffParseAccounting,
 ) -> Result<(), EtariffError> {
     let current = node(xml, index);
     let position = allowed.iter().position(|&name| current.name.local == name)
@@ -563,7 +563,7 @@ fn require_name(node: &XmlNode, name: &str) -> Result<(), EtariffError> {
     Ok(())
 }
 
-fn locator(xml: &XmlDocument<'_>, index: usize, digest: [u8; 32], budget: &mut Budget) -> Result<EtariffLocator, EtariffError> {
+fn locator(xml: &XmlDocument<'_>, index: usize, digest: [u8; 32], budget: &mut EtariffParseAccounting) -> Result<EtariffLocator, EtariffError> {
     let node = node(xml, index);
     let path = xml.element_path(index).ok_or_else(|| error(EtariffErrorKind::MalformedField, node.range.start, "unresolvable element path"))?;
     budget.retain(path.len(), node.range.start)?;
@@ -585,7 +585,7 @@ fn put_text(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&(text.len() as u64).to_be_bytes()); out.extend_from_slice(text.as_bytes());
 }
 
-fn decode_base64(text: &str, offset: usize, budget: &mut Budget) -> Result<Vec<u8>, EtariffError> {
+fn decode_base64(text: &str, offset: usize, budget: &mut EtariffParseAccounting) -> Result<Vec<u8>, EtariffError> {
     let fail = || error(EtariffErrorKind::InvalidBase64, offset, "invalid base64 payload");
     let count = text.bytes().filter(|&b| !byte_space(b)).count();
     if !count.is_multiple_of(4) { return Err(fail()); }

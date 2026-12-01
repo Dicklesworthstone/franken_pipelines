@@ -192,6 +192,8 @@ impl FilingSelection {
                     .map_err(ClaimError::from).map_err(RecordError::from)?;
                 (value, dimension, meaning)
             }
+            FilingValueView::DateSupport(_) => return Err(refusal(RefusalCode::NonAdditiveAggregate,
+                "reported civil dates are not a numerical interval total")),
             FilingValueView::Nil { .. } => return Err(refusal(RefusalCode::NotObservable,
                 "a nil filing value supplies no reported numeric observation")),
             FilingValueView::Withdrawn { .. } => return Err(refusal(RefusalCode::NoClaimInDomain,

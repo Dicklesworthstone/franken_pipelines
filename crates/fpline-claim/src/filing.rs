@@ -14,7 +14,7 @@ use crate::{
 use crate::legal::put_basis_row;
 use crate::record::{Canonical, guard_named_record, put_availability, put_existence, put_interval};
 use fpline_money::Money;
-use fpline_time::{AvailabilityTime, Instant, TimeInterval};
+use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::{BasisRow, Digest, ExactQty, Kind, WorldId, formats, hash};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,6 +23,9 @@ mod codec;
 
 const MAX_FILING_TEXT: usize = 4096;
 const MAX_XBRL_DIMENSIONS: usize = 256;
+/// Maximum explicitly listed observed dates in one filed value. A range keeps
+/// its endpoints and is never expanded into an inferred list of observations.
+pub const MAX_FILING_DATE_MEMBERS: usize = 256;
 
 /// Issuer-assigned respondent identity. A CID retains its significant zeros;
 /// an OPID is a positive integer. Company names never substitute for either.
@@ -217,15 +220,59 @@ impl FilingExtraction {
     }
 }
 
+/// Exact reported civil-date support (for example Form 2 p.518 peak dates).
+/// This value supplies no timezone, midnight instant, publication time or
+/// continuous physical reporting interval. The source spelling remains in the
+/// owning FilingFact's raw token; list order and repeated entries are evidence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FilingDateSupport {
+    Single(CivilDate),
+    List(Vec<CivilDate>),
+    InclusiveRange { start: CivilDate, end: CivilDate },
+}
+impl FilingDateSupport {
+    fn validate(&self) -> Result<(), RecordError> {
+        match self {
+            Self::List(dates) if dates.is_empty() || dates.len() > MAX_FILING_DATE_MEMBERS =>
+                Err(RecordError::Invalid("filing date list bound")),
+            Self::InclusiveRange { start, end } if start > end =>
+                Err(RecordError::Invalid("reversed filing date range")),
+            _ => Ok(()),
+        }
+    }
+    /// Membership uses only the reported support. Gaps between listed dates
+    /// stay gaps; an inclusive range includes both of its stated endpoints.
+    pub fn contains(&self, date: CivilDate) -> bool {
+        match self {
+            Self::Single(value) => *value == date,
+            Self::List(values) => values.contains(&date),
+            Self::InclusiveRange { start, end } => *start <= date && date <= *end,
+        }
+    }
+    fn encode(&self, out: &mut Canonical) {
+        match self {
+            Self::Single(date) => { out.tag(0); out.text(&date.to_string()); }
+            Self::List(dates) => {
+                out.tag(1); out.count(dates.len());
+                for date in dates { out.text(&date.to_string()); }
+            }
+            Self::InclusiveRange { start, end } => {
+                out.tag(2); out.text(&start.to_string()); out.text(&end.to_string());
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Value {
     Quantity { encoded: Vec<u8>, basis: BasisRow },
     Money(Money), Nil(ScopeId), Withdrawn(ScopeId),
+    DateSupport(FilingDateSupport),
 }
 
-/// A value is made from checked units or money, never unchecked wire parts or
-/// a floating-point quantity. Nil and withdrawal are explicit source states,
-/// neither of which can be read as a numerical zero.
+/// A value is made from checked units, money or bounded civil-date support,
+/// never unchecked wire parts or a floating-point quantity. Nil and withdrawal
+/// are explicit source states, neither of which is a numerical zero.
 #[derive(Clone)]
 pub struct FilingValue(Value);
 impl fmt::Debug for FilingValue {
@@ -243,6 +290,10 @@ impl FilingValue {
     pub const fn money(amount: Money) -> Self { Self(Value::Money(amount)) }
     pub const fn nil(reason: ScopeId) -> Self { Self(Value::Nil(reason)) }
     pub const fn withdrawn(reason: ScopeId) -> Self { Self(Value::Withdrawn(reason)) }
+    pub fn date_support(support: FilingDateSupport) -> Result<Self, RecordError> {
+        support.validate()?;
+        Ok(Self(Value::DateSupport(support)))
+    }
     fn is_withdrawn(&self) -> bool { matches!(&self.0, Value::Withdrawn(_)) }
     fn permits_empty_token(&self) -> bool { matches!(&self.0, Value::Nil(_)) }
     fn encode(&self, out: &mut Canonical) -> Result<(), RecordError> {
@@ -255,6 +306,8 @@ impl FilingValue {
             }
             Value::Nil(reason) => { out.tag(2); out.text(reason.as_str()); }
             Value::Withdrawn(reason) => { out.tag(3); out.text(reason.as_str()); }
+            // Append-only v1 value tag: every existing value keeps its bytes.
+            Value::DateSupport(support) => { out.tag(4); support.encode(out); }
         }
         Ok(())
     }
@@ -267,6 +320,7 @@ impl FilingValue {
             Value::Money(money) => FilingValueView::Money(*money),
             Value::Nil(reason) => FilingValueView::Nil { reason: reason.clone() },
             Value::Withdrawn(reason) => FilingValueView::Withdrawn { reason: reason.clone() },
+            Value::DateSupport(support) => FilingValueView::DateSupport(support.clone()),
         })
     }
 }
@@ -275,6 +329,7 @@ impl FilingValue {
 pub enum FilingValueView {
     Quantity { quantity: formats::QtyParts, unit: String, basis: BasisRow },
     Money(Money), Nil { reason: ScopeId }, Withdrawn { reason: ScopeId },
+    DateSupport(FilingDateSupport),
 }
 
 /// Source-owner handoff. The constructor binds this to an actual FilingAct and
@@ -514,5 +569,5 @@ macro_rules! exact_filing_outputs {
 exact_filing_outputs!(
     FilingRespondent, FilingForm, FilingPeriod, FilingQName, FilingDimensionValue,
     FilingLocator, FilingCell, FilingVintage, FilingKey, FilingExtraction,
-    FilingValue, FilingValueView, FilingFactSpec, FilingFact, FilingFactView,
+    FilingDateSupport, FilingValue, FilingValueView, FilingFactSpec, FilingFact, FilingFactView,
 );
