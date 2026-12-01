@@ -1271,7 +1271,13 @@ pub fn run(args: &[String]) -> ExitCode {
         None => BTreeMap::new(),
     };
 
-    let adr_dir = common.adr_dir();
+    let adr_dir = match common.checked_adr_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("check-scope::adr_scan_failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let lifts_resolved = lifts_path.unwrap_or_else(|| common.repo_root.join("registries/lifts.toml"));
     let budget_adrs = match load_budget_amend_adrs(&adr_dir) {
         Ok(adrs) => adrs,
