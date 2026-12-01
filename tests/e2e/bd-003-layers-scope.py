@@ -1440,7 +1440,8 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
     with open(os.path.join(mini_root, "crates", "fpline-core", "CONTRACT.md"), "w", encoding="utf-8") as cf:
         cf.write(
             "# Crate Contract: `fpline-core`\n"
-            "- **Earliest consuming bead:** `BD-012`\n\n"
+            "- **Authoring bead:** `BD-012`\n"
+            "- **Earliest consuming bead:** `BD-013`\n\n"
             "## Purpose\nMini fixture.\n\n"
             "## Inputs\nNone.\n\n"
             "## Outputs\nConstants.\n\n"

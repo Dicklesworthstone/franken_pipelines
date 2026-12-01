@@ -514,7 +514,13 @@ fn bead_ids_in_line(line: &str) -> impl Iterator<Item = &str> {
         .filter(|t| is_bead_id(t))
 }
 
-fn extract_consumer_declaration(text: &str) -> Result<(&str, Option<&str>), String> {
+struct ConsumerDeclaration<'a> {
+    plan_id: &'a str,
+    tracker_id: Option<&'a str>,
+    authors: BTreeSet<&'a str>,
+}
+
+fn extract_consumer_declaration(text: &str) -> Result<ConsumerDeclaration<'_>, String> {
     let mut declaration = None;
     let mut authoring_beads = BTreeSet::new();
     let mut preamble = true;
@@ -563,7 +569,7 @@ fn extract_consumer_declaration(text: &str) -> Result<(&str, Option<&str>), Stri
         }
         let Some((label, value)) = line.strip_prefix("- ").and_then(|field| field.split_once(':')) else { continue };
         let label = label.trim_end().trim_matches('*').trim();
-        if preamble && matches!(label, "Bead" | "Beads" | "Bead ID") {
+        if preamble && matches!(label, "Bead" | "Beads" | "Bead ID" | "Authoring bead" | "Authoring beads") {
             authoring_beads.extend(bead_ids_in_line(value));
         }
         if matches!(label, "Earliest consuming bead" | "Earliest consuming bead (§42.4 timing rule)")
@@ -589,42 +595,114 @@ fn extract_consumer_declaration(text: &str) -> Result<(&str, Option<&str>), Stri
             .filter(|key| !key.is_empty())
             .ok_or("invalid tracker ID beside Earliest consuming bead")?)
     };
-    Ok((id, bead_key))
+    if authoring_beads.is_empty() {
+        return Err("CONTRACT.md needs a visible authoring bead declaration".into());
+    }
+    Ok(ConsumerDeclaration { plan_id: id, tracker_id: bead_key, authors: authoring_beads })
 }
 
-type ConsumerCatalog = BTreeMap<String, (String, Milestone)>;
+#[derive(Debug)]
+struct ConsumerBead {
+    tracker_id: String,
+    milestone: Milestone,
+    text: String,
+}
+
+#[derive(Debug, Default)]
+struct ConsumerCatalog {
+    beads: BTreeMap<String, ConsumerBead>,
+    dependencies: BTreeMap<String, Vec<String>>,
+}
+
+impl ConsumerCatalog {
+    fn depends_on_author(&self, consumer: &str, authors: &BTreeSet<&str>) -> bool {
+        let mut visited = BTreeSet::from([consumer]);
+        let mut pending = vec![consumer];
+        while let Some(id) = pending.pop() {
+            for next in self.dependencies.get(id).into_iter().flatten().map(String::as_str) {
+                if authors.contains(next) { return true; }
+                if visited.insert(next) { pending.push(next); }
+            }
+        }
+        false
+    }
+}
 
 fn parse_consumer_catalog(text: &str) -> Result<ConsumerCatalog, String> {
-    let mut catalog = BTreeMap::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let row = crate::json::parse(line)?;
-        let Some(plan_id) = row.get("external_ref").and_then(JsonValue::as_str).filter(|id| is_bead_id(id)) else { continue };
+    let mut catalog = ConsumerCatalog::default();
+    for (line_no, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+        let row = crate::json::parse(line).map_err(|e| format!("bead export row {}: {e}", line_no + 1))?;
         let tracker_id = row.get("id").and_then(JsonValue::as_str).filter(|id| !id.is_empty())
-            .ok_or_else(|| format!("checked-in bead {plan_id} lacks its tracker ID"))?;
+            .ok_or_else(|| format!("bead export row {} has no tracker ID", line_no + 1))?;
+        let mut dependencies = Vec::new();
+        if let Some(raw) = row.get("dependencies") {
+            let edges = raw.as_array().ok_or_else(|| format!("invalid dependencies for {tracker_id}"))?;
+            for edge in edges {
+                let kind = edge.get("type").and_then(JsonValue::as_str);
+                let source = edge.get("issue_id").and_then(JsonValue::as_str);
+                let target = edge.get("depends_on_id").and_then(JsonValue::as_str).filter(|id| !id.is_empty());
+                let (Some(kind), Some(target)) = (kind, target) else {
+                    return Err(format!("invalid dependency edge for {tracker_id}"));
+                };
+                if source != Some(tracker_id) {
+                    return Err(format!("dependency edge source differs from {tracker_id}"));
+                }
+                if kind == "blocks" {
+                    dependencies.push(target.to_owned());
+                }
+            }
+        }
+        if catalog.dependencies.insert(tracker_id.to_owned(), dependencies).is_some() {
+            return Err(format!("duplicate tracker ID {tracker_id}"));
+        }
+
+        let Some(plan_id) = row.get("external_ref").and_then(JsonValue::as_str).filter(|id| is_bead_id(id)) else { continue };
         let mut milestones = row.get("labels").and_then(JsonValue::as_array).into_iter().flatten()
             .filter_map(JsonValue::as_str).filter_map(|label| Milestone::parse(&label.to_ascii_uppercase()));
         let milestone = milestones.next().ok_or_else(|| format!("checked-in bead {plan_id} lacks its milestone"))?;
-        if milestones.next().is_some() || catalog.insert(plan_id.to_owned(), (tracker_id.to_owned(), milestone)).is_some() {
+        let text = ["title", "description", "acceptance_criteria", "acceptance", "design", "notes"]
+            .into_iter().filter_map(|field| row.get(field).and_then(JsonValue::as_str))
+            .collect::<Vec<_>>().join("\n").to_ascii_lowercase();
+        let bead = ConsumerBead { tracker_id: tracker_id.to_owned(), milestone, text };
+        if milestones.next().is_some() || catalog.beads.insert(plan_id.to_owned(), bead).is_some() {
             return Err(format!("checked-in bead {plan_id} has ambiguous identity or milestone"));
         }
     }
-    if catalog.is_empty() {
+    if catalog.beads.is_empty() {
         return Err("checked-in bead export has no BD-nnn records".into());
+    }
+    for (source, edges) in &catalog.dependencies {
+        if let Some(missing) = edges.iter().find(|id| !catalog.dependencies.contains_key(*id)) {
+            return Err(format!("dependency {source} points to missing tracker ID {missing}"));
+        }
     }
     Ok(catalog)
 }
 
 fn eligible_consumer(
-    contract: &str, catalog: &ConsumerCatalog, first_ship: Milestone,
+    contract: &str, catalog: &ConsumerCatalog, crate_name: &str, first_ship: Milestone,
 ) -> Result<String, String> {
-    let (id, tracker_id) = extract_consumer_declaration(contract)?;
-    let (registered_id, milestone) = catalog.get(id)
+    let ConsumerDeclaration { plan_id: id, tracker_id, authors } = extract_consumer_declaration(contract)?;
+    let bead = catalog.beads.get(id)
         .ok_or_else(|| format!("consumer {id} is absent from the checked-in bead export"))?;
-    if tracker_id.is_some_and(|key| key != registered_id) {
-        return Err(format!("consumer {id} does not match tracker ID {registered_id}"));
+    if tracker_id.is_some_and(|key| key != bead.tracker_id) {
+        return Err(format!("consumer {id} does not match tracker ID {}", bead.tracker_id));
     }
-    if *milestone != first_ship {
-        return Err(format!("consumer {id} is {milestone}, but the crate first ships at {first_ship}"));
+    if bead.milestone != first_ship {
+        return Err(format!("consumer {id} is {}, but the crate first ships at {first_ship}", bead.milestone));
+    }
+    let author_trackers = authors.iter().map(|author| {
+        catalog.beads.get(*author).map(|bead| bead.tracker_id.as_str())
+            .ok_or_else(|| format!("authoring bead {author} is absent from the checked-in bead export"))
+    }).collect::<Result<BTreeSet<_>, _>>()?;
+    if !catalog.depends_on_author(&bead.tracker_id, &author_trackers) {
+        return Err(format!("consumer {id} has no dependency path to an authoring bead of {crate_name}"));
+    }
+    let short = crate_name.strip_prefix("fpline-").unwrap_or(crate_name);
+    if !contains_ident_token(&bead.text, crate_name)
+        && !bead.text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word| word == short)
+    {
+        return Err(format!("consumer {id} does not mention {crate_name} in the checked-in bead export"));
     }
     Ok(id.to_owned())
 }
@@ -829,7 +907,7 @@ fn evaluate_profile_scope_with_catalog(
                     let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
                     diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
                 }
-                match eligible_consumer(&text, consumers, row.first_ship) {
+                match eligible_consumer(&text, consumers, cn, row.first_ship) {
                     Ok(bead) => Some(bead),
                     Err(error) => {
                         diags.push(ScopeDiagnostic::new(
@@ -1320,14 +1398,21 @@ mod tests {
     }
 
     fn sample_contract_md() -> String {
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("CONTRACT.md"))
-            .expect("read xtask/CONTRACT.md template for unit test")
+        let template = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("CONTRACT.md"))
+            .expect("read xtask/CONTRACT.md template for unit test");
+        let (_, sections) = template.split_once("\n## Purpose\n").unwrap();
+        format!("# Scope unit fixture\n\n- **Authoring bead:** `BD-012`\n- **Earliest consuming bead:** `BD-013`\n\n## Purpose\n{sections}")
     }
 
     const SAMPLE_CONSUMERS: &str = concat!(
-        "{\"id\":\"fpl-bd-001-gvy\",\"external_ref\":\"BD-001\",\"labels\":[\"m0\"]}\n",
-        "{\"id\":\"fpl-bd-012-odd\",\"external_ref\":\"BD-012\",\"labels\":[\"m0\"]}\n",
-        "{\"id\":\"fpl-bd-100-demo\",\"external_ref\":\"BD-100\",\"labels\":[\"m1\"]}\n",
+        r#"{"id":"fpl-bd-001-gvy","external_ref":"BD-001","labels":["m0"]}"#, "\n",
+        r#"{"id":"fpl-bd-002-demo","external_ref":"BD-002","labels":["m0"],"title":"xtask","dependencies":[{"issue_id":"fpl-bd-002-demo","depends_on_id":"fpl-bd-001-gvy","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-012-odd","external_ref":"BD-012","labels":["m0"]}"#, "\n",
+        r#"{"id":"fpl-bd-013-u8u","external_ref":"BD-013","labels":["m0"],"description":"fpline-core fpline-units fpline-service fpline-hydro fpline-runtime xtask","dependencies":[{"issue_id":"fpl-bd-013-u8u","depends_on_id":"fpl-bd-012-odd","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-014-demo","external_ref":"BD-014","labels":["m0"],"acceptance_criteria":"use core types","dependencies":[{"issue_id":"fpl-bd-014-demo","depends_on_id":"fpl-bd-013-u8u","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-015-demo","external_ref":"BD-015","labels":["m0"],"notes":"use fpline-core"}"#, "\n",
+        r#"{"id":"fpl-bd-016-demo","external_ref":"BD-016","labels":["m0"],"design":"calculate a score","dependencies":[{"issue_id":"fpl-bd-016-demo","depends_on_id":"fpl-bd-012-odd","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-100-demo","external_ref":"BD-100","labels":["m1"]}"#, "\n",
     );
 
     fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>) -> ProfileScopeReport {
@@ -1338,12 +1423,14 @@ mod tests {
     #[test]
     fn first_consumer_requires_one_visible_declaration_distinct_from_authorship() {
         let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
-        let short = "- **Earliest consuming bead:** `BD-012` (`fpl-bd-012-odd`)";
-        let long = "- **Earliest consuming bead (§42.4 timing rule):** `BD-012`";
-        let visible = |body: &str| eligible_consumer(body, &catalog, Milestone::M0);
-        assert_eq!(visible(short).unwrap(), "BD-012");
-        assert_eq!(visible(long).unwrap(), "BD-012");
-        let invented = short.replace("BD-012", "BD-999");
+        let author = "- **Authoring bead:** `BD-012`";
+        let short = "- **Earliest consuming bead:** `BD-013` (`fpl-bd-013-u8u`)";
+        let long = "- **Earliest consuming bead (§42.4 timing rule):** `BD-013`";
+        let visible = |body: &str| eligible_consumer(body, &catalog, "fpline-core", Milestone::M0);
+        assert_eq!(visible(&format!("{author}\n{short}")).unwrap(), "BD-013");
+        assert_eq!(visible(&format!("{author}\n{long}")).unwrap(), "BD-013");
+        assert!(visible(short).unwrap_err().contains("visible authoring bead"));
+        let invented = short.replace("BD-013", "BD-999");
         for hidden in [
             format!("<!--\n{short}\n-->\n"),
             format!("<!-- one --> <!--\n{short}\n-->\n"),
@@ -1351,30 +1438,34 @@ mod tests {
             format!("~~~\n    ~~~\n{short}\n~~~\n"),
             format!("    {short}\n"),
             format!("Free prose: {short}\n"),
-            "- **Example Earliest consuming bead:** `BD-012`\n".to_owned(),
-            "# A contract (BD-012)\n".to_owned(),
-            "- Bead: BD-012\n".to_owned(),
-            format!("# A contract (BD-012)\n{short}\n"),
-            format!("- **Beads:** BD-001, BD-012\n{short}\n"),
+            "- **Example Earliest consuming bead:** `BD-013`\n".to_owned(),
+            "# A contract (BD-013)\n".to_owned(),
+            "- Bead: BD-013\n".to_owned(),
             format!("{short}\n{long}\n"),
             format!("{short}\n- Earliest consuming bead: BD-001\n"),
         ] {
-            assert!(visible(&hidden).is_err(), "{hidden:?}");
+            assert!(visible(&format!("{author}\n{hidden}")).is_err(), "{hidden:?}");
+        }
+        for declared_author in ["# A contract (BD-013)", "- **Beads:** BD-012, BD-013"] {
+            assert!(visible(&format!("{declared_author}\n{short}")).unwrap_err().contains("distinct from the authoring bead"));
         }
         let accompanying_docs = format!(
-            "# A contract (BD-001)\n<!--\n{invented}\n-->\n~~~markdown\n{invented}\n~~~\n{short}\n"
+            "# A contract (BD-012)\n<!--\n{invented}\n-->\n~~~markdown\n{invented}\n~~~\n{short}\n"
         );
-        assert_eq!(visible(&accompanying_docs).unwrap(), "BD-012");
+        assert_eq!(visible(&accompanying_docs).unwrap(), "BD-013");
     }
 
     #[test]
     fn first_consumer_binds_to_a_known_bead_in_the_first_ship_milestone() {
         let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
-        let check = |id| eligible_consumer(&format!("- Earliest consuming bead: {id}"), &catalog, Milestone::M0);
-        assert_eq!(check("BD-012").unwrap(), "BD-012");
+        let check = |id| eligible_consumer(
+            &format!("- Authoring bead: BD-012\n- Earliest consuming bead: {id}"),
+            &catalog, "fpline-core", Milestone::M0,
+        );
+        assert_eq!(check("BD-013").unwrap(), "BD-013");
         assert!(check("BD-999").unwrap_err().contains("absent from the checked-in bead export"));
         assert!(check("BD-100").unwrap_err().contains("crate first ships at M0"));
-        assert!(check("`BD-012` (`fpl-bd-001-gvy`)").unwrap_err().contains("does not match tracker ID"));
+        assert!(check("`BD-013` (`fpl-bd-001-gvy`)").unwrap_err().contains("does not match tracker ID"));
 
         assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("[\"m0\"]", "[]"))
             .unwrap_err().contains("lacks its milestone"));
@@ -1385,13 +1476,32 @@ mod tests {
     }
 
     #[test]
-    fn first_consumer_accepts_checked_in_template_variants() {
+    fn first_consumer_requires_both_a_dependency_path_and_a_crate_mention() {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        let check = |id| eligible_consumer(
+            &format!("- Authors ignored as prose\n- Authoring bead: BD-012\n- Earliest consuming bead: {id}"),
+            &catalog, "fpline-core", Milestone::M0,
+        );
+        assert_eq!(check("BD-013").unwrap(), "BD-013");
+        assert_eq!(check("BD-014").unwrap(), "BD-014", "transitive dependency and short word");
+        assert!(check("BD-015").unwrap_err().contains("has no dependency path"));
+        assert!(check("BD-016").unwrap_err().contains("does not mention fpline-core"));
+        let missing_dep = SAMPLE_CONSUMERS.replace(
+            "\"depends_on_id\":\"fpl-bd-012-odd\"", "\"depends_on_id\":\"absent\"",
+        );
+        assert!(parse_consumer_catalog(&missing_dep).unwrap_err().contains("points to missing tracker ID"));
+    }
+
+    #[test]
+    fn first_consumer_accepts_checked_in_evidence_and_rejects_unrelated_m0_bead() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let export = fs::read_to_string(root.join(".beads/issues.jsonl")).unwrap();
         let catalog = parse_consumer_catalog(&export).unwrap();
-        let core = fs::read_to_string(root.join("crates/fpline-core/CONTRACT.md")).unwrap();
-        assert_eq!(eligible_consumer(&core, &catalog, Milestone::M0).unwrap(), "BD-012");
-        assert_eq!(eligible_consumer(&sample_contract_md(), &catalog, Milestone::M0).unwrap(), "BD-001");
+        let core = fs::read_to_string(root.join("data/fixtures/bd-003/workspace_clean/crates/fpline-core/CONTRACT.md")).unwrap();
+        let check = |text| eligible_consumer(text, &catalog, "fpline-core", Milestone::M0);
+        assert_eq!(check(&core).unwrap(), "BD-013");
+        let unrelated = core.replace("`BD-013`", "`BD-232` (`fpl-bd-232-ze8`)");
+        assert!(check(&unrelated).unwrap_err().contains("has no dependency path"));
     }
 
     fn make_valid_test_crate(tmp: &Path, crate_name: &str) -> PathBuf {

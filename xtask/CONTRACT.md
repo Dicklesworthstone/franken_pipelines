@@ -5,7 +5,8 @@
 - **Subsystem (§42.3):** `Coupon (checks and scoped bootstrap capture)`
 - **kLOC TARGET (§42.3, §0.7 rule 3, A-11):** `8.0` *(TARGET at M6, counting non-test Rust; LOC never shows completion)*
 - **First-ship milestone (§42.3, §42.4):** `M0`
-- **Earliest consuming bead (§42.4 timing rule):** `BD-001` (`fpl-bd-001-gvy`)
+- **Authoring bead:** `BD-001`
+- **Earliest consuming bead (§42.4 timing rule):** `BD-002`
 
 ## Purpose
 
