@@ -326,7 +326,13 @@ fn build_sbom(
     // Verify activated features on every visited package (first-party against profile.features;
     // third-party / unlisted packages against their declared features, and require resolve node presence).
     for (pkg_id, _) in &visited {
-        let Some(pkg) = meta.packages.get(pkg_id) else { continue; };
+        let Some(pkg) = meta.packages.get(pkg_id) else {
+            diags.push(SecurityDiag::ci(
+                "missing_resolved_package", pkg_id,
+                format!("package `{pkg_id}` is reachable in `{profile_id}` but absent from cargo metadata packages"),
+            ));
+            continue;
+        };
         let Some(node) = meta.resolve_nodes.get(pkg_id) else {
             if !meta.resolve_nodes.is_empty() {
                 diags.push(SecurityDiag::ci(
@@ -1144,10 +1150,8 @@ fn collect_scannable_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), St
     if !path.is_dir() {
         return Err(format!("scan target `{}` does not exist", path.display()));
     }
-    let mut entries: Vec<PathBuf> = fs::read_dir(path)
-        .map_err(|e| format!("failed to read dir `{}`: {e}", path.display()))?
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .collect();
+    let dir = fs::read_dir(path).map_err(|e| format!("failed to read dir `{}`: {e}", path.display()))?;
+    let mut entries = collect_directory_paths(path, dir.map(|entry| entry.map(|e| e.path())))?;
     entries.sort();
     for e in entries {
         if e.is_dir() {
@@ -1162,6 +1166,14 @@ fn collect_scannable_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), St
         }
     }
     Ok(())
+}
+
+fn collect_directory_paths(
+    path: &Path,
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+) -> Result<Vec<PathBuf>, String> {
+    entries.collect::<Result<_, _>>()
+        .map_err(|e| format!("failed to enumerate dir `{}`: {e}", path.display()))
 }
 
 // ============================================================================
@@ -2601,6 +2613,9 @@ pub fn execute_fuzz_smoke_with_runner<F>(
 where
     F: FnMut(&FuzzTargetRow, &[u8]) -> Option<HarnessOutcome>,
 {
+    if inputs_per_target == 0 {
+        return (Json::Null, vec![SecurityDiag::ci("zero_smoke_inputs", "check-fuzz", "smoke inputs must be greater than zero")]);
+    }
     let mut results = Vec::new();
     let mut diags = Vec::new();
     for (t_idx, target) in reg.targets.iter().enumerate() {
@@ -2911,7 +2926,10 @@ pub fn run(args: &[String]) -> ExitCode {
             },
             "--salt" => match next_val(args, &mut i, "--salt") { Ok(v) => salt = v, Err(c) => return c },
             "--smoke-inputs" => match next_val(args, &mut i, "--smoke-inputs") {
-                Ok(v) => match v.parse::<u64>() { Ok(n) => smoke_inputs = n, Err(_) => return ExitCode::from(2) },
+                Ok(v) => match v.parse::<u64>() {
+                    Ok(n) if n > 0 => smoke_inputs = n,
+                    _ => { eprintln!("check-security: --smoke-inputs must be a positive integer"); return ExitCode::from(2); }
+                },
                 Err(c) => return c,
             },
             "--timeout-ms" => match next_val(args, &mut i, "--timeout-ms") {
@@ -2930,6 +2948,10 @@ pub fn run(args: &[String]) -> ExitCode {
         i += 1;
     }
 
+    if require_live_bootstrap && mode != "check-fuzz" {
+        eprintln!("check-security: --require-live requires --check-fuzz");
+        return ExitCode::from(2);
+    }
     match mode.as_str() {
         "sbom" => {
             let res = if live_sbom {
@@ -3118,6 +3140,10 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     Err(e) => diags.push(SecurityDiag::ci("bootstrap_client_read", bf.display().to_string(), e.to_string())),
                 }
+            } else if require_live_bootstrap {
+                diags.push(SecurityDiag::ci(
+                    "bootstrap_client_missing_live_row", "bootstrap_client", "--require-live requires a bootstrap client row",
+                ));
             }
             if let Some(tf) = taxonomy_fixture {
                 match fs::read_to_string(&tf) {
@@ -3530,6 +3556,17 @@ mod tests {
     }
 
     #[test]
+    fn sbom_refuses_a_reachable_package_missing_from_inventory() {
+        let (prof, mut meta, lock, bnds, inputs) = load_m0_inputs();
+        let baseline = build_profile_sbom(&prof, &meta, &lock, &bnds, inputs.clone()).expect("complete closure");
+        assert!(baseline.packages.iter().any(|p| p.name == "syn"));
+        let id = meta.packages.values().find(|p| p.name == "syn").unwrap().id.clone();
+        meta.packages.remove(&id);
+        let errs = build_profile_sbom(&prof, &meta, &lock, &bnds, inputs).expect_err("reachable package was omitted");
+        assert!(errs.iter().any(|d| d.code == "missing_resolved_package" && d.subject == id));
+    }
+
+    #[test]
     fn live_workspace_sbom_labels_all_members_without_a_milestone() {
         let root = repo_root();
         let bnd_p = root.join("data/fixtures/bd-011/live-boundary-manifest.toml");
@@ -3565,6 +3602,18 @@ mod tests {
             .map(|p| p.edge_class.as_str())
             .collect();
         assert_eq!(syn_classes, vec!["build", "normal"], "syn must emit two distinct normal/build entries");
+    }
+
+    #[test]
+    fn secret_scan_does_not_drop_a_failed_directory_entry() {
+        let base = Path::new("scan-root");
+        let good = base.join("ok.txt");
+        let observed = collect_directory_paths(base, [Ok(good.clone())].into_iter()).unwrap();
+        assert_eq!(observed.as_slice(), std::slice::from_ref(&good));
+        let err = collect_directory_paths(base, [
+            Ok(good), Err(std::io::Error::other("read interrupted")),
+        ].into_iter()).expect_err("directory iteration failed");
+        assert!(err.contains("scan-root") && err.contains("read interrupted"), "{err}");
     }
 
     #[test]
@@ -3860,6 +3909,12 @@ mod tests {
         let root = repo_root();
         let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
         let reg = parse_fuzz_registry(&txt, Some(&root)).expect("live fuzz_targets.toml must pass");
+        assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
+        let (empty, diags) = execute_fuzz_smoke_with_runner(&reg, &root, 0, 0x11, 500, |_, _| {
+            panic!("zero-input request must never reach the runner")
+        });
+        assert!(matches!(empty, Json::Null));
+        assert!(diags.iter().any(|d| d.code == "zero_smoke_inputs"));
 
         // 11.1(a): Without any bound runner, ALL 9 planned targets AND uninvoked fpln_codec MUST report NOT-RUN / 0.
         let (no_runner_rcpt, no_runner_diags) =
@@ -4287,6 +4342,14 @@ mod tests {
     fn bootstrap_client_all_guards_isolated_and_registry_policy() {
         let root = repo_root();
         let fz_txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
+        let root_string = root.to_str().expect("UTF-8 checkout");
+        let fuzz_path = root.join("registries/fuzz_targets.toml");
+        let args = ["--check-fuzz", "--root", root_string, "--fuzz", fuzz_path.to_str().unwrap()];
+        assert_eq!(run(&args.map(str::to_owned)), ExitCode::SUCCESS);
+        let mut live_args = args.map(str::to_owned).to_vec();
+        live_args.push("--require-live".to_owned());
+        assert_eq!(run(&live_args), ExitCode::from(1));
+        assert_eq!(run(&["--scaffold-receipt", "--require-live"].map(str::to_owned)), ExitCode::from(2));
 
         // 11.6(b): [bootstrap_client] policy validated inside parse_fuzz_registry.
         for (needle, repl, want) in [
@@ -4305,6 +4368,8 @@ mod tests {
         let bc = fs::read_to_string(root.join("data/fixtures/bd-011/m0-closure/bootstrap-client-valid.toml")).expect("read bc");
         let exp = Some("blake3:1111111111111111111111111111111111111111111111111111111111111111");
         validate_bootstrap_client_toml_mode(&bc, exp, false).expect("valid fixture passes");
+        validate_bootstrap_client_toml_mode(&bc.replace("fixture_only = true", "fixture_only = false"), exp, true)
+            .expect("valid non-fixture row passes schema validation");
         let e_live = validate_bootstrap_client_toml_mode(&bc, exp, true).expect_err("fixture_only fails in live mode");
         assert!(e_live.iter().any(|d| d.code == "bootstrap_client_fixture_only"));
 
