@@ -685,19 +685,48 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
     let dir = std::env::temp_dir().join(format!("fpline-bd012-cmp-{pid}"));
     fs::create_dir_all(&dir).expect("create temp dir");
 
-    let mk_receipt_schema = |schema: &str, lane: &str, profile: &str, tc: &str, ka_b3: &str| {
+    // These receipts exercise the comparator with checked-in expectations.
+    // They do not constitute a compiled run on either machine.
+    let vectors = fs::read_to_string(root.join("crates/fpline-core/fixtures/blake3/test_vectors.json")).unwrap();
+    assert_eq!(sha256_hex(vectors.as_bytes()), PINNED_BLAKE3_VECTORS_SHA256);
+    let mut vector_hashes = Hasher::new();
+    for line in vectors.lines() {
+        let Some((key, value)) = line.trim().split_once(':') else { continue };
+        if matches!(key, "\"hash\"" | "\"keyed_hash\"" | "\"derive_key\"") {
+            let hex = extract_json_str(value);
+            let bytes: Vec<u8> = (0..64).step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            vector_hashes.update(&bytes);
+        }
+    }
+    let vector_pin = format!("blake3:{}", vector_hashes.finalize().to_hex());
+    let manifest = fs::read_to_string(root.join("fixtures/golden/det/ka-sub-12/manifest.toml")).unwrap();
+    let pin = |wanted: &str| {
+        manifest.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == wanted).then(|| extract_json_str(value))
+        }).unwrap_or_else(|| panic!("missing KA-SUB-12 manifest pin {wanted}"))
+    };
+    let pin_ka = pin("expected_output_blake3");
+    let inputs_pin = pin("inputs_blake3");
+    let sha_pin = pin("expected_output_sha256");
+    let exp_pin = pin("exp_max_finite_bits");
+    let ln_pin = pin("ln_min_subnormal_bits");
+    let toolchain = "nightly-2026-08-31";
+    let linux_debug = ("x86_64-linux", "debug", "L1", "x86_64-unknown-linux-gnu");
+    let linux_release = ("x86_64-linux", "release", "L2", "x86_64-unknown-linux-gnu");
+    let darwin_debug = ("aarch64-darwin", "debug", "L3", "aarch64-apple-darwin");
+    let mk_receipt_schema = |schema: &str, identity: (&str, &str, &str, &str), tc: &str, ka_b3: &str| {
+        let (lane, profile, id, target) = identity;
         format!(
-            "{{\"blake3_vectors_all_outputs_blake3\":\"blake3:{}\",\"exp_max_finite_bits\":\"0x7fefffffffffff2a\",\"ka_sub_12_inputs_blake3\":\"blake3:{}\",\"ka_sub_12_output_blake3\":\"{ka_b3}\",\"ka_sub_12_output_sha256\":\"{}\",\"lane_machine\":\"{lane}\",\"lane_profile\":\"{profile}\",\"ln_min_subnormal_bits\":\"0xc0874385446d71c3\",\"schema\":\"{schema}\",\"toolchain\":\"{tc}\"}}\n",
-            "1".repeat(64),
-            "2".repeat(64),
-            "3".repeat(64),
+            "{{\"blake3_vectors_all_outputs_blake3\":\"{vector_pin}\",\"exp_max_finite_bits\":\"{exp_pin}\",\"ka_sub_12_inputs_blake3\":\"{inputs_pin}\",\"ka_sub_12_output_blake3\":\"{ka_b3}\",\"ka_sub_12_output_sha256\":\"{sha_pin}\",\"lane_id\":\"{id}\",\"lane_machine\":\"{lane}\",\"lane_profile\":\"{profile}\",\"ln_min_subnormal_bits\":\"{ln_pin}\",\"schema\":\"{schema}\",\"target_triple\":\"{target}\",\"toolchain\":\"{tc}\",\"verdict\":\"PASS\"}}\n",
         )
     };
-    let mk_receipt = |lane: &str, profile: &str, tc: &str, ka_b3: &str| {
-        mk_receipt_schema("fpline.bd012_lane_receipt/1", lane, profile, tc, ka_b3)
+    let mk_receipt = |identity, tc: &str, ka_b3: &str| {
+        mk_receipt_schema("fpline.bd012_lane_receipt/1", identity, tc, ka_b3)
     };
 
-    let pin_ka = format!("blake3:{}", "a".repeat(64));
     let drifted_ka = format!("blake3:{}", "f".repeat(64));
 
     let linux_a = dir.join("linux_a.json");
@@ -710,15 +739,15 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
     let darwin_bad_tc = dir.join("darwin_bad_tc.json");
     let darwin_drift = dir.join("darwin_drift.json");
 
-    fs::write(&linux_a, mk_receipt("x86_64-linux", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&linux_b, mk_receipt("x86_64-linux", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&linux_rel, mk_receipt("x86_64-linux", "release", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&linux_empty_prof, mk_receipt("x86_64-linux", "", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&darwin_bad_prof, mk_receipt("aarch64-darwin", "custom", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&darwin_bad_schema, mk_receipt_schema("fpline.wrong/99", "aarch64-darwin", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&darwin_ok, mk_receipt("aarch64-darwin", "debug", "nightly-2026-08-31", &pin_ka)).unwrap();
-    fs::write(&darwin_bad_tc, mk_receipt("aarch64-darwin", "debug", "nightly-2026-09-15", &pin_ka)).unwrap();
-    fs::write(&darwin_drift, mk_receipt("aarch64-darwin", "debug", "nightly-2026-08-31", &drifted_ka)).unwrap();
+    fs::write(&linux_a, mk_receipt(linux_debug, toolchain, &pin_ka)).unwrap();
+    fs::write(&linux_b, mk_receipt(linux_debug, toolchain, &pin_ka)).unwrap();
+    fs::write(&linux_rel, mk_receipt(linux_release, toolchain, &pin_ka)).unwrap();
+    fs::write(&linux_empty_prof, mk_receipt((linux_debug.0, "", linux_debug.2, linux_debug.3), toolchain, &pin_ka)).unwrap();
+    fs::write(&darwin_bad_prof, mk_receipt((darwin_debug.0, "custom", darwin_debug.2, darwin_debug.3), toolchain, &pin_ka)).unwrap();
+    fs::write(&darwin_bad_schema, mk_receipt_schema("fpline.wrong/99", darwin_debug, toolchain, &pin_ka)).unwrap();
+    fs::write(&darwin_ok, mk_receipt(darwin_debug, toolchain, &pin_ka)).unwrap();
+    fs::write(&darwin_bad_tc, mk_receipt(darwin_debug, "nightly-2026-09-15", &pin_ka)).unwrap();
+    fs::write(&darwin_drift, mk_receipt(darwin_debug, toolchain, &drifted_ka)).unwrap();
 
     let run_cmp = |a: &Path, b: &Path| {
         Command::new("bash")
@@ -814,14 +843,38 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
         "expected ka_sub_12_output_blake3 drift diagnostic, got: {drift_msg}"
     );
 
-    // 4. Positive comparator checks: distinct arch OR distinct valid profile (debug vs release).
-    for (label, path) in [("cross-arch", &darwin_ok), ("debug-vs-release", &linux_rel)] {
+    // A pair with identical unpinned results still has no evidentiary value.
+    for (name, bad_a, bad_b, diagnostic) in [
+        ("equal-drift", mk_receipt(linux_debug, toolchain, &drifted_ka), mk_receipt(darwin_debug, toolchain, &drifted_ka), "ka_sub_12_output_blake3"),
+        ("equal-wrong-toolchain", mk_receipt(linux_debug, "nightly-2026-09-15", &pin_ka), mk_receipt(darwin_debug, "nightly-2026-09-15", &pin_ka), "toolchain_mismatch"),
+        ("wrong-target", mk_receipt(linux_debug, toolchain, &pin_ka), mk_receipt((darwin_debug.0, darwin_debug.1, darwin_debug.2, linux_debug.3), toolchain, &pin_ka), "invalid_lane_target"),
+        ("wrong-lane-id", mk_receipt(linux_debug, toolchain, &pin_ka), mk_receipt((darwin_debug.0, darwin_debug.1, "L2", darwin_debug.3), toolchain, &pin_ka), "invalid_lane_target"),
+        ("failed-receipt", mk_receipt(linux_debug, toolchain, &pin_ka), mk_receipt(darwin_debug, toolchain, &pin_ka).replace("\"verdict\":\"PASS\"", "\"verdict\":\"FAIL\""), "receipt_not_pass"),
+        ("duplicate-field", mk_receipt(linux_debug, toolchain, &pin_ka), mk_receipt(darwin_debug, toolchain, &pin_ka).replace("\"lane_id\":\"L3\"", "\"lane_id\":\"L3\",\"lane_id\":\"L3\""), "duplicate field"),
+    ] {
+        let a = dir.join(format!("{name}-a.json"));
+        let b = dir.join(format!("{name}-b.json"));
+        fs::write(&a, bad_a).unwrap();
+        fs::write(&b, bad_b).unwrap();
+        let report = run_cmp(&a, &b);
+        let stderr = String::from_utf8_lossy(&report.stderr);
+        assert!(!report.status.success() && stderr.contains(diagnostic), "{name}: {stderr}");
+    }
+
+    // Keep distinct-machine inputs separate from the same-host profile control.
+    for (kind, path) in [("cross_machine", &darwin_ok), ("same_host_profile", &linux_rel)] {
         let r_ok = run_cmp(&linux_a, path);
         assert!(
             r_ok.status.success(),
-            "{label} comparator check must pass; stderr={}",
+            "{kind} comparator check must pass; stderr={}",
             String::from_utf8_lossy(&r_ok.stderr)
         );
+        let stdout = String::from_utf8_lossy(&r_ok.stdout);
+        assert!(stdout.contains(&format!("\"comparison\":\"{kind}\"")), "{stdout}");
+        for (side, input) in [("a", &linux_a), ("b", path)] {
+            let digest = hash(&fs::read(input).unwrap()).to_hex();
+            assert!(stdout.contains(&format!("\"lane_receipt_{side}\":\"blake3:{digest}\"")), "{stdout}");
+        }
     }
 
     let _ = fs::remove_dir_all(&dir);

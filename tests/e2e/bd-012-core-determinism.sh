@@ -30,13 +30,21 @@ COMPARE_ONLY="0"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --compare-lanes)
-      COMPARE_A="${2:-}"
-      COMPARE_B="${3:-}"
+      if [[ $# -lt 3 || -z "${2:-}" || -z "${3:-}" ]]; then
+        echo "$1 requires two receipt JSON paths" >&2
+        exit 2
+      fi
+      COMPARE_A="$2"
+      COMPARE_B="$3"
       shift 3
       ;;
     --compare-only)
-      COMPARE_A="${2:-}"
-      COMPARE_B="${3:-}"
+      if [[ $# -lt 3 || -z "${2:-}" || -z "${3:-}" ]]; then
+        echo "$1 requires two receipt JSON paths" >&2
+        exit 2
+      fi
+      COMPARE_A="$2"
+      COMPARE_B="$3"
       COMPARE_ONLY="1"
       shift 3
       ;;
@@ -61,59 +69,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$COMPARE_ONLY" == "1" ]]; then
-  export FPLINE_E2E_COMPARE_A="$COMPARE_A"
-  export FPLINE_E2E_COMPARE_B="$COMPARE_B"
-  python3 - <<'PY'
-import json
-import os
-import sys
-
-ca = os.environ.get("FPLINE_E2E_COMPARE_A", "")
-cb = os.environ.get("FPLINE_E2E_COMPARE_B", "")
-if not ca or not cb:
-    print("ERROR: --compare-only requires two receipt JSON paths", file=sys.stderr)
-    sys.exit(2)
-
-with open(ca, "r", encoding="utf-8") as fa:
-    ra = json.load(fa)
-with open(cb, "r", encoding="utf-8") as fb:
-    rb = json.load(fb)
-
-errs: list[str] = []
-expected_schema = "fpline.bd012_lane_receipt/1"
-valid_profiles = ("debug", "release")
-if ra.get("schema") != expected_schema or rb.get("schema") != expected_schema:
-    errs.append(f"invalid_receipt_schema: {ra.get('schema')!r} vs {rb.get('schema')!r}")
-
-id_a = (ra.get("lane_machine", ""), ra.get("lane_profile", ""))
-id_b = (rb.get("lane_machine", ""), rb.get("lane_profile", ""))
-if id_a[1] not in valid_profiles or id_b[1] not in valid_profiles:
-    errs.append(f"invalid_lane_profile: {id_a[1]!r} vs {id_b[1]!r} (must be debug or release)")
-if not id_a[0] or not id_b[0] or id_a == id_b:
-    errs.append(f"same_lane_comparison_forbidden: {id_a!r} vs {id_b!r}")
-
-tc_a, tc_b = ra.get("toolchain", ""), rb.get("toolchain", "")
-if not tc_a or not tc_b or tc_a != tc_b:
-    errs.append(f"toolchain_mismatch: {tc_a!r} != {tc_b!r}")
-
-for k in (
-    "blake3_vectors_all_outputs_blake3",
-    "ka_sub_12_inputs_blake3",
-    "ka_sub_12_output_blake3",
-    "ka_sub_12_output_sha256",
-    "exp_max_finite_bits",
-    "ln_min_subnormal_bits",
-):
-    va, vb = ra.get(k), rb.get(k)
-    if not va or va == "missing" or va != vb:
-        errs.append(f"digest_drift({k}): {va!r} != {vb!r}")
-
-if errs:
-    print(json.dumps({"verdict": "FAIL", "errors": errs}, sort_keys=True), file=sys.stderr)
-    sys.exit(1)
-print(json.dumps({"verdict": "PASS", "lane_a": list(id_a), "lane_b": list(id_b), "toolchain": tc_a}, sort_keys=True))
-PY
-  exit $?
+  FPLINE_E2E_REPO_ROOT="$REPO_ROOT" exec python3 "${SCRIPT_DIR}/bd-012-core-determinism.py" --compare-only "$COMPARE_A" "$COMPARE_B"
 fi
 
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"

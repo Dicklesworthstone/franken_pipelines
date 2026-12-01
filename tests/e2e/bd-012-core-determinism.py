@@ -2,16 +2,129 @@ import hashlib
 import json
 import math
 import os
-import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
+from pathlib import Path
 
 import testlog_v1 as tl
 
-REPO_ROOT = os.environ["FPLINE_E2E_REPO_ROOT"]
+REPO_ROOT = os.environ.get("FPLINE_E2E_REPO_ROOT", str(Path(__file__).resolve().parents[2]))
+PINNED_BLAKE3_VECTORS_SHA256 = "dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624"
+PINNED_TOOLCHAIN = "nightly-2026-08-31"
+LANE_SCHEMA = "fpline.bd012_lane_receipt/1"
+LANE_HOSTS = {"x86_64-unknown-linux-gnu": "x86_64-linux", "aarch64-apple-darwin": "aarch64-darwin"}
+
+
+def lane_contract():
+    root = Path(REPO_ROOT)
+    lanes = tomllib.loads((root / "docs/delivery/lanes.toml").read_text(encoding="utf-8"))
+    identities = {
+        (LANE_HOSTS[row["target"]], row["mode"]): (row["id"], row["target"])
+        for row in lanes["lane"]
+    }
+    if len(identities) != 4 or {lane for lane, _ in identities.values()} != {"L1", "L2", "L3", "L4"} or lanes["toolchain"] != PINNED_TOOLCHAIN:
+        raise ValueError("invalid named determinism lane matrix or toolchain")
+    vectors_raw = (root / "crates/fpline-core/fixtures/blake3/test_vectors.json").read_bytes()
+    if hashlib.sha256(vectors_raw).hexdigest() != PINNED_BLAKE3_VECTORS_SHA256:
+        raise ValueError("official BLAKE3 vectors file differs from its SHA-256 pin")
+    vectors = json.loads(vectors_raw)["cases"]
+    vectors_material = b"".join(
+        bytes.fromhex(case[key][:64]) for case in vectors for key in ("hash", "keyed_hash", "derive_key")
+    )
+    ka = tomllib.loads((root / "fixtures/golden/det/ka-sub-12/manifest.toml").read_text(encoding="utf-8"))
+    pins = {
+        "blake3_vectors_all_outputs_blake3": tl.blake3_bytes(vectors_material),
+        "ka_sub_12_inputs_blake3": ka["inputs_blake3"],
+        "ka_sub_12_output_blake3": ka["expected_output_blake3"],
+        "ka_sub_12_output_sha256": ka["expected_output_sha256"],
+        "exp_max_finite_bits": ka["exp_max_finite_bits"],
+        "ln_min_subnormal_bits": ka["ln_min_subnormal_bits"],
+    }
+    for key, value in pins.items():
+        pattern = r"0x[0-9a-f]{16}" if key.endswith("_bits") else (
+            r"[0-9a-f]{64}" if key.endswith("_sha256") else r"blake3:[0-9a-f]{64}"
+        )
+        if not re.fullmatch(pattern, value):
+            raise ValueError(f"invalid checked-in pin {key}")
+    return identities, pins
+
+
+def validate_lane_receipt(receipt, identities, pins, label):
+    errors = []
+    if receipt.get("schema") != LANE_SCHEMA:
+        errors.append(f"invalid_receipt_schema ({label})")
+    machine, profile = receipt.get("lane_machine"), receipt.get("lane_profile")
+    lane_id, target = receipt.get("lane_id"), receipt.get("target_triple")
+    if profile not in ("debug", "release"):
+        errors.append(f"invalid_lane_profile ({label}): {profile!r}")
+    if not isinstance(machine, str) or not isinstance(profile, str) or (
+        (machine, profile) not in identities or identities[machine, profile] != (lane_id, target)
+    ):
+        errors.append(f"invalid_lane_target ({label}): {(machine, profile, lane_id, target)!r}")
+    if receipt.get("toolchain") != PINNED_TOOLCHAIN:
+        errors.append(f"toolchain_mismatch ({label}): expected {PINNED_TOOLCHAIN}")
+    if receipt.get("verdict") != "PASS":
+        errors.append(f"receipt_not_pass ({label})")
+    for key, pin in pins.items():
+        if receipt.get(key) != pin:
+            errors.append(f"digest_drift({key}) ({label}): does not match the checked-in pin")
+    return (machine, profile, lane_id, target), errors
+
+
+def compare_lane_receipts(path_a, path_b, identities, pins):
+    def reject_duplicate_keys(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"duplicate field {key!r}")
+            obj[key] = value
+        return obj
+
+    errors = []
+    inputs = {}
+    lanes = {}
+    for label, path in (("a", path_a), ("b", path_b)):
+        try:
+            raw = Path(path).read_bytes()
+            inputs[f"lane_receipt_{label}"] = tl.blake3_bytes(raw)
+            receipt = json.loads(raw, object_pairs_hook=reject_duplicate_keys)
+            if not isinstance(receipt, dict):
+                raise ValueError("receipt must be a JSON object")
+            identity, bad = validate_lane_receipt(receipt, identities, pins, label)
+            errors.extend(bad)
+            lanes[f"lane_{label}"] = list(identity)
+        except (OSError, ValueError) as exc:
+            errors.append(f"invalid_receipt ({label}): {exc}")
+    if len(lanes) == 2 and lanes["lane_a"][:2] == lanes["lane_b"][:2]:
+        errors.append("same_lane_comparison_forbidden")
+    return {
+        "verdict": "FAIL" if errors else "PASS",
+        "comparison": None if errors else (
+            "same_host_profile" if lanes["lane_a"][0] == lanes["lane_b"][0] else "cross_machine"
+        ),
+        "errors": errors,
+        "inputs": inputs,
+        **lanes,
+        "toolchain": PINNED_TOOLCHAIN,
+    }
+
+
+if sys.argv[1:2] == ["--compare-only"]:
+    if len(sys.argv) != 4:
+        sys.exit("--compare-only requires two receipt JSON paths")
+    try:
+        result = compare_lane_receipts(sys.argv[2], sys.argv[3], *lane_contract())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        result = {"verdict": "FAIL", "errors": [f"invalid_lane_contract: {exc}"]}
+    passed = result["verdict"] == "PASS"
+    print(tl.canonical_json(result), file=sys.stdout if passed else sys.stderr)
+    sys.exit(0 if passed else 1)
+
+
 PROBE_BIN = os.environ["FPLINE_E2E_PROBE_BIN"]
 CARGO_BIN = os.environ["FPLINE_E2E_CARGO_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
@@ -19,9 +132,6 @@ SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
 RECEIPT_OUT = os.environ.get("FPLINE_E2E_RECEIPT_OUT", "")
 COMPARE_A = os.environ.get("FPLINE_E2E_COMPARE_A", "")
 COMPARE_B = os.environ.get("FPLINE_E2E_COMPARE_B", "")
-
-PINNED_BLAKE3_VECTORS_SHA256 = "dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624"
-
 
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
@@ -1072,72 +1182,68 @@ writer.emit(
 #          If --compare-lanes A B is supplied, enforce distinct lanes + equal toolchain.
 # ----------------------------------------------------------------------------
 t0 = tl.time.monotonic_ns()
-lane_profile = "release" if "/release/" in PROBE_BIN else "debug"
+identities, pins = lane_contract()
+probe_dir = Path(PROBE_BIN).parent
+lane_profile = probe_dir.parent.name if probe_dir.name == "deps" else ""
+lane_id, expected_target = identities.get((lane_machine, lane_profile), ("", ""))
+try:
+    active = subprocess.run(
+        ["rustup", "show", "active-toolchain"], cwd=REPO_ROOT, capture_output=True,
+        text=True, check=True, timeout=15,
+    ).stdout.split()
+    active = active[0] if active else ""
+except (OSError, subprocess.SubprocessError):
+    active = ""
+observed_toolchain = PINNED_TOOLCHAIN if active == f"{PINNED_TOOLCHAIN}-{expected_target}" else active
 lane_receipt = {
     "blake3_vectors_all_outputs_blake3": observed_b3_agg,
     "exp_max_finite_bits": str(ka_parsed.get("exp_max_finite_bits", "missing")),
     "ka_sub_12_inputs_blake3": ka_inputs_digest,
     "ka_sub_12_output_blake3": obs_ka_out_b3,
     "ka_sub_12_output_sha256": obs_ka_out_sha,
+    "lane_id": lane_id,
     "lane_machine": lane_machine,
     "lane_profile": lane_profile,
     "ln_min_subnormal_bits": str(ka_parsed.get("ln_min_subnormal_bits", "missing")),
-    "schema": "fpline.bd012_lane_receipt/1",
-    "toolchain": tc_channel,
+    "schema": LANE_SCHEMA,
+    "target_triple": expected_target if active == f"{PINNED_TOOLCHAIN}-{expected_target}" else "",
+    "toolchain": observed_toolchain,
+    "verdict": "PASS" if pins_ok and b3_ok and ka_ok else "FAIL",
 }
+_, local_errors = validate_lane_receipt(lane_receipt, identities, pins, "local")
+if local_errors:
+    lane_receipt["verdict"] = "FAIL"
 if RECEIPT_OUT:
     os.makedirs(os.path.dirname(os.path.abspath(RECEIPT_OUT)), exist_ok=True)
     with open(RECEIPT_OUT, "w", encoding="utf-8") as rf:
         rf.write(tl.canonical_json(lane_receipt) + "\n")
 
-lane_errs: list[str] = []
 if COMPARE_A and COMPARE_B:
     step_13_name = "lane.compare_distinct_lanes"
-    with open(COMPARE_A, "r", encoding="utf-8") as fa:
-        ra = json.load(fa)
-    with open(COMPARE_B, "r", encoding="utf-8") as fb:
-        rb = json.load(fb)
-    id_a = (ra.get("lane_machine", ""), ra.get("lane_profile", ""))
-    id_b = (rb.get("lane_machine", ""), rb.get("lane_profile", ""))
-    expected_schema = "fpline.bd012_lane_receipt/1"
-    valid_profiles = ("debug", "release")
-    if ra.get("schema") != expected_schema or rb.get("schema") != expected_schema:
-        lane_errs.append(f"invalid_receipt_schema: {ra.get('schema')!r} vs {rb.get('schema')!r}")
-    if id_a[1] not in valid_profiles or id_b[1] not in valid_profiles:
-        lane_errs.append(f"invalid_lane_profile: {id_a[1]!r} vs {id_b[1]!r} (must be debug or release)")
-    if not id_a[0] or not id_b[0] or id_a == id_b:
-        lane_errs.append(f"same_lane_comparison_forbidden: {id_a!r} vs {id_b!r}")
-    if not ra.get("toolchain") or ra.get("toolchain") != rb.get("toolchain"):
-        lane_errs.append(f"toolchain_mismatch: {ra.get('toolchain')!r} != {rb.get('toolchain')!r}")
-    for k in (
-        "blake3_vectors_all_outputs_blake3",
-        "ka_sub_12_inputs_blake3",
-        "ka_sub_12_output_blake3",
-        "ka_sub_12_output_sha256",
-        "exp_max_finite_bits",
-        "ln_min_subnormal_bits",
-    ):
-        va, vb = ra.get(k), rb.get(k)
-        if not va or va == "missing" or va != vb:
-            lane_errs.append(f"{k}: {va!r} != {vb!r}")
+    comparison = compare_lane_receipts(COMPARE_A, COMPARE_B, identities, pins)
+    lane_inputs = comparison["inputs"]
+    lane_errs = comparison["errors"]
+    observed_lanes = {
+        f"lane_{label}": {"t": "str", "v": str(comparison.get(f"lane_{label}", []))}
+        for label in ("a", "b")
+    }
+    observed_lanes["comparison"] = {"t": "str", "v": comparison["comparison"] or "refused"}
 else:
     step_13_name = "lane.emit_and_validate_receipt"
-    if not (b3_ok and ka_ok):
-        lane_errs.append("lane receipt incomplete (blake3 or ka-sub-12 step failed)")
-    if not tl.BLAKE3_RE.match(observed_b3_agg):
-        lane_errs.append("invalid blake3_vectors_all_outputs_blake3")
-    if not tl.BLAKE3_RE.match(obs_ka_out_b3):
-        lane_errs.append("invalid ka_sub_12_output_blake3")
-    if len(obs_ka_out_sha) != 64:
-        lane_errs.append("invalid ka_sub_12_output_sha256")
+    lane_inputs = {"lane_receipt": tl.blake3_bytes((tl.canonical_json(lane_receipt) + "\n").encode("utf-8"))}
+    lane_errs = local_errors
+    observed_lanes = {
+        "lane": {"t": "str", "v": lane_machine},
+        "profile": {"t": "str", "v": lane_profile},
+        "target": {"t": "str", "v": lane_receipt["target_triple"]},
+    }
 
 dt_lane = (tl.time.monotonic_ns() - t0) / 1_000_000.0
 lane_ok = len(lane_errs) == 0
-lane_receipt_digest = tl.blake3_bytes(tl.canonical_json(lane_receipt).encode("utf-8"))
 
 writer.emit(
     step=step_13_name,
-    inputs={"lane_receipt": lane_receipt_digest},
+    inputs=lane_inputs,
     expected={
         "t": "map",
         "v": {
@@ -1150,8 +1256,7 @@ writer.emit(
         "t": "map",
         "v": {
             "errors": {"t": "int", "v": str(len(lane_errs))},
-            "lane": {"t": "str", "v": lane_machine},
-            "profile": {"t": "str", "v": lane_profile},
+            **observed_lanes,
             "verdict": {"t": "str", "v": "PASS" if lane_ok else "FAIL"},
         },
     },
