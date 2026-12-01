@@ -14,8 +14,27 @@ use crate::toml_lite::{self, Value as TomlValue};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModDecl {
     pub name: String,
-    pub path_attr: Option<String>,
-    pub inline_stack: Vec<(String, Option<String>)>,
+    paths: ModulePaths,
+    inline_stack: Vec<(String, ModulePaths)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ModulePaths {
+    explicit: Option<String>,
+    conditional: Vec<String>,
+}
+
+impl ModulePaths {
+    fn candidates(&self) -> impl Iterator<Item = &str> {
+        self.explicit.iter().chain(&self.conditional).map(String::as_str)
+    }
+}
+
+impl ModDecl {
+    fn has_conditional_path(&self) -> bool {
+        !self.paths.conditional.is_empty()
+            || self.inline_stack.iter().any(|(_, paths)| !paths.conditional.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,22 +125,22 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
     let mut brace_depth = 0usize;
     let mut skip = SkipState::None;
 
-    // Inline `mod` nesting stack: `(brace_depth_inside_mod, name, optional_path_attr)`.
-    let mut inline_mods: Vec<(usize, String, Option<String>)> = Vec::new();
+    // Inline `mod` nesting stack: `(brace_depth_inside_mod, name, module_paths)`.
+    let mut inline_mods: Vec<(usize, String, ModulePaths)> = Vec::new();
     // Block entry snapshots for rolling back `mod name {` when an inner `#![cfg(test)]`
     // appears directly inside the module before any non-attribute token:
     // `(brace_depth_inside_block, loc_before_header, byte_start_of_header, is_fresh_mod_header)`.
     let mut block_snapshots: Vec<(usize, u64, usize, bool)> = Vec::new();
 
     // Pending `mod` declaration state (used in both non-test and skipped contexts).
-    let mut pending_path_attr: Option<String> = None;
+    let mut pending_paths = ModulePaths::default();
     let mut saw_mod = false;
     let mut mod_ident = String::new();
     let mut mod_header_loc_before = 0u64;
     let mut mod_header_byte_start = 0usize;
     let mut vis_byte_start: Option<usize> = None;
 
-    let current_inline_stack = |stack: &[(usize, String, Option<String>)]| -> Vec<(String, Option<String>)> {
+    let current_inline_stack = |stack: &[(usize, String, ModulePaths)]| -> Vec<(String, ModulePaths)> {
         stack.iter().map(|(_, n, p)| (n.clone(), p.clone())).collect()
     };
 
@@ -248,7 +267,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                             skip = SkipState::WholeFile;
                             saw_mod = false;
                             mod_ident.clear();
-                            pending_path_attr = None;
+                            pending_paths = ModulePaths::default();
                             vis_byte_start = None;
                         } else if skip == SkipState::None {
                             let mut blank_closing = false;
@@ -269,7 +288,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                             };
                             saw_mod = false;
                             mod_ident.clear();
-                            pending_path_attr = None;
+                            pending_paths = ModulePaths::default();
                             vis_byte_start = None;
                         } else {
                             blank_range(&mut stripped, i, end);
@@ -288,7 +307,9 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
 
                 // Outer attribute `#[...]`
                 if let Some(p) = extract_path_attr(attr) {
-                    pending_path_attr = Some(p);
+                    pending_paths.explicit = Some(p);
+                } else {
+                    collect_cfg_attr_paths(attr, &mut pending_paths.conditional);
                 }
                 if is_test_cfg_attr(attr) {
                     blank_range(&mut stripped, i, end);
@@ -359,7 +380,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                         skip = SkipState::None;
                         saw_mod = false;
                         mod_ident.clear();
-                        pending_path_attr = None;
+                        pending_paths = ModulePaths::default();
                         continue;
                     } else {
                         i += 1;
@@ -377,7 +398,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                         skip = SkipState::None;
                         saw_mod = false;
                         mod_ident.clear();
-                        pending_path_attr = None;
+                        pending_paths = ModulePaths::default();
                         continue;
                     } else {
                         i += 1;
@@ -398,20 +419,20 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     skip = SkipState::None;
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if b == b';' && rb == 0 && rp == 0 && rk == 0 {
                     if saw_mod && !mod_ident.is_empty() {
                         scan.test_mods.push(ModDecl {
                             name: mod_ident.clone(),
-                            path_attr: pending_path_attr.take(),
+                            paths: std::mem::take(&mut pending_paths),
                             inline_stack: current_inline_stack(&inline_mods),
                         });
                     }
                     skip = SkipState::None;
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if b == b'{' {
                     brace_depth += 1;
@@ -421,14 +442,14 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                             skip = SkipState::AwaitingItem { rb, rp, rk, ra, kind, saw_const_modifier };
                         } else {
                             if saw_mod && !mod_ident.is_empty() {
-                                inline_mods.push((brace_depth, mod_ident.clone(), pending_path_attr.take()));
+                                inline_mods.push((brace_depth, mod_ident.clone(), std::mem::take(&mut pending_paths)));
                             }
                             skip = SkipState::InItemBraces {
                                 target_brace_depth: brace_depth - 1,
                             };
                             saw_mod = false;
                             mod_ident.clear();
-                            pending_path_attr = None;
+                            pending_paths = ModulePaths::default();
                         }
                     } else {
                         rb += 1;
@@ -446,7 +467,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                         skip = SkipState::None;
                         saw_mod = false;
                         mod_ident.clear();
-                        pending_path_attr = None;
+                        pending_paths = ModulePaths::default();
                         continue;
                     } else {
                         brace_depth = brace_depth.saturating_sub(1);
@@ -507,18 +528,18 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 if b == b'{' {
                     brace_depth += 1;
                     if saw_mod && !mod_ident.is_empty() {
-                        inline_mods.push((brace_depth, mod_ident.clone(), pending_path_attr.take()));
+                        inline_mods.push((brace_depth, mod_ident.clone(), std::mem::take(&mut pending_paths)));
                     }
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if b == b'}' {
                     brace_depth = brace_depth.saturating_sub(1);
                     pop_closed_scopes(&mut inline_mods, &mut block_snapshots, brace_depth);
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     if brace_depth == target_brace_depth {
                         skip = SkipState::AfterBraceTrailer;
                     }
@@ -527,13 +548,13 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     if saw_mod && !mod_ident.is_empty() {
                         scan.test_mods.push(ModDecl {
                             name: mod_ident.clone(),
-                            path_attr: pending_path_attr.take(),
+                            paths: std::mem::take(&mut pending_paths),
                             inline_stack: current_inline_stack(&inline_mods),
                         });
                     }
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if is_ident_start(bytes, i) {
                     let (w, next_i) = read_ident(src, bytes, i);
@@ -568,18 +589,18 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 if b == b'{' {
                     brace_depth += 1;
                     if saw_mod && !mod_ident.is_empty() {
-                        inline_mods.push((brace_depth, mod_ident.clone(), pending_path_attr.take()));
+                        inline_mods.push((brace_depth, mod_ident.clone(), std::mem::take(&mut pending_paths)));
                     }
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if b == b'}' {
                     brace_depth = brace_depth.saturating_sub(1);
                     pop_closed_scopes(&mut inline_mods, &mut block_snapshots, brace_depth);
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     if brace_depth == target_brace_depth {
                         skip = SkipState::None;
                         should_blank = blank_closing_brace;
@@ -589,13 +610,13 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     if saw_mod && !mod_ident.is_empty() {
                         scan.test_mods.push(ModDecl {
                             name: mod_ident.clone(),
-                            path_attr: pending_path_attr.take(),
+                            paths: std::mem::take(&mut pending_paths),
                             inline_stack: current_inline_stack(&inline_mods),
                         });
                     }
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if is_ident_start(bytes, i) {
                     let (w, next_i) = read_ident(src, bytes, i);
@@ -628,30 +649,30 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 if b == b'{' {
                     brace_depth += 1;
                     if saw_mod && !mod_ident.is_empty() {
-                        inline_mods.push((brace_depth, mod_ident.clone(), pending_path_attr.take()));
+                        inline_mods.push((brace_depth, mod_ident.clone(), std::mem::take(&mut pending_paths)));
                     }
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if b == b'}' {
                     brace_depth = brace_depth.saturating_sub(1);
                     pop_closed_scopes(&mut inline_mods, &mut block_snapshots, brace_depth);
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if b == b';' {
                     if saw_mod && !mod_ident.is_empty() {
                         scan.test_mods.push(ModDecl {
                             name: mod_ident.clone(),
-                            path_attr: pending_path_attr.take(),
+                            paths: std::mem::take(&mut pending_paths),
                             inline_stack: current_inline_stack(&inline_mods),
                         });
                     }
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     i += 1;
                 } else if is_ident_start(bytes, i) {
                     let (w, next_i) = read_ident(src, bytes, i);
@@ -684,11 +705,11 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     brace_depth += 1;
                     let is_mod_open = saw_mod && !mod_ident.is_empty();
                     if is_mod_open {
-                        inline_mods.push((brace_depth, mod_ident.clone(), pending_path_attr.take()));
+                        inline_mods.push((brace_depth, mod_ident.clone(), std::mem::take(&mut pending_paths)));
                         block_snapshots.push((brace_depth, mod_header_loc_before, mod_header_byte_start, true));
                     } else {
                         block_snapshots.push((brace_depth, scan.loc, i, false));
-                        pending_path_attr = None;
+                        pending_paths = ModulePaths::default();
                     }
                     saw_mod = false;
                     mod_ident.clear();
@@ -699,18 +720,18 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     pop_closed_scopes(&mut inline_mods, &mut block_snapshots, brace_depth);
                     saw_mod = false;
                     mod_ident.clear();
-                    pending_path_attr = None;
+                    pending_paths = ModulePaths::default();
                     vis_byte_start = None;
                     i += 1;
                 } else if b == b';' {
                     if saw_mod && !mod_ident.is_empty() {
                         scan.non_test_mods.push(ModDecl {
                             name: mod_ident.clone(),
-                            path_attr: pending_path_attr.take(),
+                            paths: std::mem::take(&mut pending_paths),
                             inline_stack: current_inline_stack(&inline_mods),
                         });
                     } else {
-                        pending_path_attr = None;
+                        pending_paths = ModulePaths::default();
                     }
                     saw_mod = false;
                     mod_ident.clear();
@@ -743,7 +764,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     } else {
                         saw_mod = false;
                         mod_ident.clear();
-                        pending_path_attr = None;
+                        pending_paths = ModulePaths::default();
                         vis_byte_start = None;
                     }
                     i = next_i;
@@ -774,7 +795,7 @@ fn mark_block_not_fresh(snapshots: &mut [(usize, u64, usize, bool)], brace_depth
 }
 
 fn pop_closed_scopes(
-    inline_mods: &mut Vec<(usize, String, Option<String>)>,
+    inline_mods: &mut Vec<(usize, String, ModulePaths)>,
     block_snapshots: &mut Vec<(usize, u64, usize, bool)>,
     brace_depth: usize,
 ) {
@@ -869,24 +890,30 @@ fn try_skip_char_literal(bytes: &[u8], pos: usize) -> Option<usize> {
     (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
 }
 
+fn skip_rust_comment(bytes: &[u8], mut i: usize) -> Option<usize> {
+    match bytes.get(i..i + 2)? {
+        b"//" => {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+        }
+        b"/*" => {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') { depth += 1; i += 2; }
+                else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') { depth -= 1; i += 2; }
+                else { i += 1; }
+            }
+        }
+        _ => return None,
+    }
+    Some(i)
+}
+
 fn scan_balanced_brackets(bytes: &[u8], open: usize) -> usize {
     let (mut i, mut depth) = (open + 1, 1usize);
     while i < bytes.len() && depth > 0 {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
-            continue;
-        }
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i += 2;
-            let mut cd = 1usize;
-            while i < bytes.len() && cd > 0 {
-                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') { cd += 1; i += 2; }
-                else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') { cd -= 1; i += 2; }
-                else { i += 1; }
-            }
-            continue;
-        }
+        if let Some(end) = skip_rust_comment(bytes, i) { i = end; continue; }
         if let Some(end) = try_skip_raw_string(bytes, i) { i = end; continue; }
         if bytes[i] == b'"' || (matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'"')) {
             i = skip_quoted_string(bytes, i);
@@ -902,14 +929,69 @@ fn scan_balanced_brackets(bytes: &[u8], open: usize) -> usize {
     i
 }
 
-fn extract_path_attr(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("path")?;
-    if rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
+fn trim_attr_start(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        let Some(end) = skip_rust_comment(text.as_bytes(), 0) else { return text };
+        text = &text[end..];
     }
-    let val = rest.trim_start().strip_prefix('=')?.trim();
-    parse_rust_string_literal(val)
+}
+
+fn extract_path_attr(raw: &str) -> Option<String> {
+    let rest = trim_attr_start(raw).strip_prefix("path")?;
+    let value = trim_attr_start(trim_attr_start(rest).strip_prefix('=')?);
+    let bytes = value.as_bytes();
+    let end = if bytes.first() == Some(&b'"') {
+        skip_quoted_string(bytes, 0)
+    } else if value.is_empty() {
+        return None;
+    } else {
+        try_skip_raw_string(bytes, 0)?
+    };
+    if !trim_attr_start(&value[end..]).is_empty() { return None; }
+    parse_rust_string_literal(&value[..end])
+}
+
+fn collect_cfg_attr_paths(raw: &str, paths: &mut Vec<String>) {
+    let mut pending = vec![raw];
+    while let Some(attr) = pending.pop() {
+        let Some(args) = trim_attr_start(attr).strip_prefix("cfg_attr")
+            .and_then(|rest| trim_attr_start(rest).strip_prefix('('))
+        else { continue };
+        let bytes = args.as_bytes();
+        let (mut i, mut start, mut depth) = (0, 0, 0usize);
+        let mut predicate = true;
+        while i < bytes.len() {
+            if depth == 0 && matches!(bytes[i], b',' | b')') {
+                if !predicate {
+                    let arg = &args[start..i];
+                    if let Some(path) = extract_path_attr(arg) {
+                        paths.push(path);
+                    } else if trim_attr_start(arg).starts_with("cfg_attr") {
+                        pending.push(arg);
+                    }
+                }
+                if bytes[i] == b')' { break; }
+                predicate = false;
+                start = i + 1;
+            } else if let Some(end) = skip_rust_comment(bytes, i).or_else(|| try_skip_raw_string(bytes, i))
+                .or_else(|| try_skip_char_literal(bytes, i))
+            {
+                i = end;
+                continue;
+            } else if bytes[i] == b'"' {
+                i = skip_quoted_string(bytes, i);
+                continue;
+            } else {
+                match bytes[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+    }
 }
 
 fn parse_rust_string_literal(s: &str) -> Option<String> {
@@ -1199,31 +1281,42 @@ fn resolve_mod_decl(owner_file: &Path, is_root: bool, decl: &ModDecl) -> (Vec<Pa
     let parent = owner_file.parent().unwrap_or_else(|| Path::new("."));
     let fname = owner_file.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let is_root_or_mod_rs = is_root || matches!(fname, "lib.rs" | "main.rs" | "mod.rs");
-    let mut dir = if is_root_or_mod_rs {
+    let dir = if is_root_or_mod_rs {
         parent.to_path_buf()
     } else {
         parent.join(owner_file.file_stem().and_then(|s| s.to_str()).unwrap_or(""))
     };
-    for (idx, (inline_name, opt_path)) in decl.inline_stack.iter().enumerate() {
-        if let Some(p) = opt_path {
+    let mut dirs = BTreeSet::from([dir]);
+    for (idx, (inline_name, paths)) in decl.inline_stack.iter().enumerate() {
+        let mut next_dirs = BTreeSet::new();
+        for dir in dirs {
+            if paths.explicit.is_none() {
+                next_dirs.insert(clean_path(&dir.join(inline_name)));
+            }
             let base = if idx == 0 { parent } else { dir.as_path() };
-            dir = clean_path(&base.join(p));
-        } else {
-            dir = clean_path(&dir.join(inline_name));
+            next_dirs.extend(paths.candidates().map(|path| clean_path(&base.join(path))));
+        }
+        dirs = next_dirs;
+    }
+    let (mut files, mut subdirs) = (Vec::new(), Vec::new());
+    for dir in dirs {
+        if decl.paths.explicit.is_none() {
+            files.push(clean_path(&dir.join(format!("{}.rs", decl.name))));
+            let sub = clean_path(&dir.join(&decl.name));
+            files.push(sub.join("mod.rs"));
+            subdirs.push(sub);
+        }
+        let primary_base = if decl.inline_stack.is_empty() { parent } else { dir.as_path() };
+        for path in decl.paths.candidates() {
+            let primary = clean_path(&primary_base.join(path));
+            let alternative = clean_path(&dir.join(path));
+            if alternative != primary {
+                files.push(primary);
+            }
+            files.push(alternative);
         }
     }
-    if let Some(explicit_path) = &decl.path_attr {
-        let primary_base = if decl.inline_stack.is_empty() { parent } else { dir.as_path() };
-        let c1 = clean_path(&primary_base.join(explicit_path));
-        let c2 = clean_path(&dir.join(explicit_path));
-        let mut files = vec![c1.clone()];
-        if c2 != c1 { files.push(c2); }
-        return (files, Vec::new());
-    }
-    let f1 = clean_path(&dir.join(format!("{}.rs", decl.name)));
-    let f2 = clean_path(&dir.join(&decl.name).join("mod.rs"));
-    let sub = clean_path(&dir.join(&decl.name));
-    (vec![f1, f2], vec![sub])
+    (files, subdirs)
 }
 
 fn resolve_include_decl(owner_file: &Path, crate_dir: &Path, inc: &IncludeDecl) -> PathBuf {
@@ -1279,7 +1372,7 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
                     for cf in cands {
                         if cf.is_file() && !visited.contains(&cf) {
                             queue.push_back(cf);
-                            break;
+                            if !nm.has_conditional_path() { break; }
                         }
                     }
                 }
@@ -1390,7 +1483,7 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
             for cf in cands {
                 if cf.is_file() && !visited.contains(&cf) {
                     queue.push_back(cf);
-                    break;
+                    if !decl.has_conditional_path() { break; }
                 }
             }
         }
@@ -1512,6 +1605,59 @@ mod tests {
         assert!(sources.iter().any(|(path, text)| {
             path == &src.join("shared.rs") && text.contains("pub fn used")
         }));
+    }
+
+    #[test]
+    fn cfg_attr_production_paths_override_test_only_fallback_exclusion() {
+        let root = std::env::temp_dir().join(format!("fpline-rust-scan-cfg-attr-{}", std::process::id()));
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"scan-fixture\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(src.join("lib.rs"), r##"
+            #[cfg(not(test))]
+            #[cfg_attr(not(test), path = "shared.rs")]
+            mod production;
+            #[cfg(test)]
+            #[path = "shared.rs"]
+            mod tests_view;
+            #[cfg(test)]
+            mod test_only;
+
+            #[cfg_attr(all(unix, not(test)), allow(dead_code), cfg_attr(unix, /* path */ path = "unix.rs"))]
+            #[cfg_attr(windows, path = r#"windows.rs"#)]
+            mod platform;
+            #[cfg(test)]
+            #[path = "unix.rs"]
+            mod unix_test_view;
+            #[cfg(test)]
+            #[path = "windows.rs"]
+            mod windows_test_view;
+
+            #[cfg_attr(unix, path = "unix_inline")]
+            mod inline {
+                mod small;
+            }
+            #[cfg(test)]
+            #[path = "unix_inline/small.rs"]
+            mod small_test_view;
+        "##).unwrap();
+        for name in ["shared", "platform", "unix", "windows", "test_only"] {
+            fs::write(src.join(format!("{name}.rs")), format!("pub fn {name}_code() {{}}\n")).unwrap();
+        }
+        for subdir in ["inline", "unix_inline"] {
+            fs::create_dir_all(src.join(subdir)).unwrap();
+            fs::write(src.join(subdir).join("small.rs"), "pub fn small_code() {}\n").unwrap();
+        }
+
+        let (_, files) = count_crate_non_test_loc(&root).unwrap();
+        let sources = collect_crate_non_test_sources(&root).unwrap();
+        for name in ["shared", "platform", "unix", "windows"] {
+            let path = src.join(format!("{name}.rs"));
+            assert!(files.contains(&path), "missing production alternative {name}");
+            assert!(sources.iter().any(|(file, text)| file == &path && text.contains(&format!("{name}_code"))));
+        }
+        assert!(files.contains(&src.join("unix_inline/small.rs")));
+        assert!(!files.contains(&src.join("test_only.rs")));
     }
 
     #[test]
