@@ -1475,7 +1475,7 @@ pub fn check_workspace_claims(
     let registered_ke_crates = crates_in_layers(&registry, &[Layer::K, Layer::E]);
     let ke_set: BTreeSet<String> = registered_ke_crates.iter().cloned().collect();
 
-    let mut targets = discover_crate_roots(root);
+    let mut targets = discover_crate_roots(root)?;
     for (name, dir) in extra_crates {
         targets.push((name.clone(), dir.clone()));
     }

@@ -222,13 +222,13 @@ writer.emit(
 # ---------------------------------------------------------------------------
 tmp_root = tempfile.mkdtemp(prefix="fpline-bd007-e2e-", dir=os.path.dirname(os.path.abspath(LOG_PATH)))
 try:
-    os.makedirs(os.path.join(tmp_root, "crates"), exist_ok=True)
     os.makedirs(os.path.join(tmp_root, "registries"), exist_ok=True)
     os.makedirs(os.path.join(tmp_root, "planning/draft"), exist_ok=True)
     shutil.copy2(fpath("registries/budgets.toml"), os.path.join(tmp_root, "registries/budgets.toml"))
     shutil.copy2(fpath("registries/build_profiles.toml"), os.path.join(tmp_root, "registries/build_profiles.toml"))
     shutil.copy2(fpath("planning/draft/REGISTRIES.md"), os.path.join(tmp_root, "planning/draft/REGISTRIES.md"))
 
+    # The absent crates scaffold is valid discovery, but zero scanned files cannot pass.
     for checker, pin in [("check-flags", registries_digest), ("check-claims", budgets_digest)]:
         proc, exec_rec, dt = tl.run_binary(
             "xtask", XTASK_BIN, bin_digest, [checker, "--root", tmp_root, "--json"], REPO_ROOT
@@ -248,8 +248,13 @@ try:
         )
 
     def seed_crate_file(crate_name: str, src_text: str, rel_path: str = "src/lib.rs") -> str:
-        fp = os.path.join(tmp_root, "crates", crate_name, rel_path)
+        crate_dir = os.path.join(tmp_root, "crates", crate_name)
+        fp = os.path.join(crate_dir, rel_path)
         os.makedirs(os.path.dirname(fp), exist_ok=True)
+        manifest_path = os.path.join(crate_dir, "Cargo.toml")
+        if rel_path != "Cargo.toml" and not os.path.exists(manifest_path):
+            with open(manifest_path, "w", encoding="utf-8") as out:
+                out.write(f'[package]\nname = "{crate_name}"\nversion = "0.0.1"\n')
         with open(fp, "w", encoding="utf-8") as out:
             out.write(src_text)
         return fp
@@ -913,6 +918,34 @@ try:
         "ineligible_stage_witness",
         4,
     )
+
+    # A healthy K/E crate stays in the workspace while a second crate's manifest fails discovery.
+    broken_crate = "fpline-broken-discovery"
+    broken_manifest = os.path.join(tmp_root, "crates", broken_crate, "Cargo.toml")
+    for action in ("read", "parse"):
+        if action == "read":
+            # A directory at the manifest path fails read_to_string even under a privileged runner.
+            os.makedirs(broken_manifest)
+        else:
+            seed_crate_file(broken_crate, '[package]\nname = "unterminated', "Cargo.toml")
+
+        for checker, pin in [("check-flags", registries_digest), ("check-claims", budgets_digest)]:
+            proc, exe, dt = tl.run_binary(
+                "xtask", XTASK_BIN, bin_digest, [checker, "--root", tmp_root, "--json"], REPO_ROOT
+            )
+            diagnostic = f"FAIL {checker}: failed to {action} crate manifest {broken_manifest}:"
+            caught = proc.returncode == 1 and not proc.stdout.strip() and proc.stderr.startswith(diagnostic)
+            writer.emit(
+                step=f"negative.{checker.replace('-', '_')}_manifest_{action}",
+                inputs={"registry": pin},
+                expected={"t": "str", "v": f"manifest {action} error", "src": "spec:BD-007"},
+                observed={"t": "str", "v": f"manifest {action} error" if caught else "missed"},
+                cmp_op="eq", verdict="PASS" if caught else "FAIL",
+                decision="caught" if caught else "missed",
+                reason=None if caught else f"exit={proc.returncode} {proc.stderr[:350]}",
+                refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt,
+            )
+        clear_crate(broken_crate)
 
 finally:
     shutil.rmtree(tmp_root, ignore_errors=True)

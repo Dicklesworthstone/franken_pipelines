@@ -25,7 +25,7 @@ use crate::check_deps::{BuildProfilesManifest, CargoMetadata, MetaPackage, parse
 use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, require_all_profile_roots, select_profile_root_ids};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::{self, Json};
-use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files, resolve_contained_path};
+use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files, resolve_contained_path, sort_directory_entries};
 use crate::toml_lite::{self, Value as TomlValue};
 
 /// Pinned BLAKE3 digest of `data/golden/bd-007/flags-6.5.toml`.
@@ -211,28 +211,51 @@ pub(crate) fn lex_rust(src: &str) -> Vec<Tok> {
     out
 }
 
-/// Discovers `(crate_name, crate_root_dir)` pairs under `repo_root/crates/*`.
-pub(crate) fn discover_crate_roots(root: &Path) -> Vec<(String, PathBuf)> {
-    let mut crates = BTreeMap::new();
+/// Discovers packages under `repo_root/crates/*`. A workspace can omit the `crates` directory.
+pub(crate) fn discover_crate_roots(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let crates_dir = root.join("crates");
-    if let Ok(entries) = fs::read_dir(&crates_dir) {
-        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        dirs.sort();
-        for d in dirs {
-            let fallback = d.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
-            let pkg_name = fs::read_to_string(d.join("Cargo.toml"))
-                .ok()
-                .and_then(|s| toml_lite::parse(&s).ok())
-                .and_then(|doc| {
-                    doc.root.get("package")?.as_table()?.get("name")?.as_str().map(str::to_owned)
-                })
-                .unwrap_or(fallback);
-            if !pkg_name.is_empty() {
-                crates.insert(pkg_name, d);
+    match fs::symlink_metadata(&crates_dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let metadata = fs::metadata(root)
+                .map_err(|e| format!("failed to inspect workspace root {}: {e}", root.display()))?;
+            if metadata.is_dir() {
+                return Ok(Vec::new());
             }
+            return Err(format!("workspace root {} is not a directory", root.display()));
+        }
+        Err(e) => return Err(format!("failed to inspect {}: {e}", crates_dir.display())),
+    }
+    resolve_contained_path(root, &crates_dir)?;
+    let entries = fs::read_dir(&crates_dir)
+        .map_err(|e| format!("failed to read {}: {e}", crates_dir.display()))?;
+    let paths = sort_directory_entries(entries.map(|entry| entry.map(|entry| entry.path())))
+        .map_err(|e| format!("failed to enumerate {}: {e}", crates_dir.display()))?;
+
+    let mut crates = BTreeMap::new();
+    for path in paths {
+        let metadata = fs::metadata(&path)
+            .map_err(|e| format!("failed to inspect crate entry {}: {e}", path.display()))?;
+        if !metadata.is_dir() {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        resolve_contained_path(root, &path)?;
+        let checked_manifest = resolve_contained_path(&path, &manifest)?;
+        let text = fs::read_to_string(checked_manifest)
+            .map_err(|e| format!("failed to read crate manifest {}: {e}", manifest.display()))?;
+        let doc = toml_lite::parse(&text)
+            .map_err(|e| format!("failed to parse crate manifest {}: {e}", manifest.display()))?;
+        let name = doc.root.get("package").and_then(TomlValue::as_table)
+            .and_then(|package| package.get("name")).and_then(TomlValue::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| format!("missing or invalid package.name in crate manifest {}", manifest.display()))?;
+        if let Some(previous) = crates.insert(name.to_owned(), path) {
+            return Err(format!("duplicate crate package {name} in {} and {}",
+                previous.join("Cargo.toml").display(), manifest.display()));
         }
     }
-    crates.into_iter().collect()
+    Ok(crates.into_iter().collect())
 }
 
 pub(crate) fn find_matching(lex: &[Tok], open_idx: usize, open: char, close: char) -> usize {
@@ -1374,13 +1397,6 @@ pub fn check_workspace_flags_with_profiles(
     let loaded = resolve_flag_source(root, explicit_flags, compare_flags)?;
     let (manifest, profiles_digest) = read_flag_profiles(profiles_path)?;
 
-    let mut targets = discover_crate_roots(root);
-    for (name, dir) in extra_crates {
-        targets.push((name.clone(), dir.clone()));
-    }
-    targets.sort();
-    targets.dedup();
-
     let mut scanned_crates = Vec::new();
     let mut scanned_files = 0usize;
     let mut violations = Vec::new();
@@ -1473,6 +1489,10 @@ pub fn check_workspace_flags_with_profiles(
         }
         scanned_crates = seen_crates.into_iter().collect();
     } else {
+        let mut targets = discover_crate_roots(root)?;
+        targets.extend_from_slice(extra_crates);
+        targets.sort();
+        targets.dedup();
         for (crate_name, crate_dir) in &targets {
             if crate_name == "xtask" { continue; }
             scanned_crates.push(crate_name.clone());
