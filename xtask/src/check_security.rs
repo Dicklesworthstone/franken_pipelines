@@ -3921,7 +3921,7 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf"]),
+            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml"]),
             "implemented fuzz targets changed in the live registry",
         );
         assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
