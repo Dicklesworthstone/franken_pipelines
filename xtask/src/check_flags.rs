@@ -896,7 +896,7 @@ pub fn scan_source_for_flags(
                 "flag_env_cli_route"
             } else if !is_str && is_assignment_context(&toks, idx, prev, next, next2) {
                 "flag_assignment"
-            } else if !is_str && is_struct_lit_or_field_context(prev, prev2, next) {
+            } else if !is_str && is_struct_lit_or_field_context(prev, prev2, next, next2) {
                 "flag_struct_literal"
             } else {
                 "flag_forbidden_occurrence"
@@ -974,9 +974,11 @@ fn is_struct_lit_or_field_context(
     prev: Option<&TokKind>,
     prev2: Option<&TokKind>,
     next: Option<&TokKind>,
+    next2: Option<&TokKind>,
 ) -> bool {
     if next == Some(&TokKind::Punct(':'))
-        && (matches!(prev, Some(TokKind::Punct('{' | ',')))
+        && next2 != Some(&TokKind::Punct(':'))
+        && (matches!(prev, Some(TokKind::Punct('{' | ',' | ']')))
             || matches!(prev, Some(TokKind::Ident(p)) if p == "pub")
             || (prev == Some(&TokKind::Punct(')')) && matches!(prev2, Some(TokKind::Ident(_)))))
     {
@@ -2060,9 +2062,13 @@ impl serde::Serialize for Flags {
         let (flags, aliases) = canonical_sets();
         let source = r#"
 struct FilingClaimTiming { observed_at: u64 }
+impl FilingClaimTiming {
+    fn new() -> Self { Self { observed_at: 0 } }
+}
 fn at_time(timing: FilingClaimTiming) -> FilingClaimTiming {
     FilingClaimTiming { observed_at: timing.observed_at }
 }
+fn default_time() -> FilingClaimTiming { FilingClaimTiming::new() }
 struct FilingClaimX;
 "#;
         let violations = scan_source_for_flags("fpline-claim", "src/filing_reported.rs", source, &flags, &aliases);
@@ -2082,6 +2088,8 @@ struct FilingClaimX;
             ("fn check() { if FILING_CLAIM_ENABLED { observe(); } }",
                 "flag_forbidden_occurrence", "filing_claim", "filing_claim"),
             ("fn make() -> FilingClaimTiming { FilingClaimTiming { filing_claim: true } }",
+                "flag_struct_literal", "filing_claim", "filing_claim"),
+            (r#"#[derive(serde::Serialize)] struct Wire { #[doc = "field"] FilingClaimEnabled: bool }"#,
                 "flag_struct_literal", "filing_claim", "filing_claim"),
             (r#"#[serde(rename = "filing_claim")] struct FilingClaimTiming;"#,
                 "flag_serde_attr", "filing_claim", "filing_claim"),
