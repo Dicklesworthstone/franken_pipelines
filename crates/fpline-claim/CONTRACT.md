@@ -301,6 +301,69 @@ recognize revenue. Consumers must explicitly price each legal segment, or
 require one selected fact to cover their entire requested period. The existing
 point status witness does not acquire whole-period authority through this API.
 
+The reservation schedule kernel consumes a bounded complete partition of admitted
+rate and contractual MDQ inputs. It checks each segment's original cut, world,
+governing basis, legal status, effective coverage and full-span exposure before
+arithmetic. Gaps, overlaps, duplicate spans and conflicting bodies for one legal
+identity refuse the complete calculation. Rate and capacity changes must occur
+at UTC civil boundaries within the source-bearing accounting period; an intraday
+change does not imply a proration convention. Every segment uses the same currency
+and energy denominator. Exact daily products are summed before one final rounding,
+and the chronological interval-to-operand bindings, conditions and exposures remain
+attached to the result. This pure kernel still requires external source admission
+and disclosure checks; it does not manufacture a bill or a numerical Claim.
+
+### Guarded legal selection to charge
+
+An actual LegalIntervalSelection can now execute a reservation or usage charge
+through guarded projection. A source-owner interpretation binds each exact fact,
+instrument version, charge role, governing rule/edition, world, cut, support and
+admission witness. It supplies no replacement numeric operand. The selected
+LegalFact provides the rate or the complete typed contractual MDQ. A point status
+witness never becomes authority for a period; the initial reservation/usage bridge
+requires one selected fact across its complete requested interval.
+
+Interval selections retain every consumed record's real admission sequence,
+ordinal, original-decider availability and status witness, including influential
+ancestors. Calculations recheck those admissions and require all retained refund
+and remand exposure to cover the complete interval. Usage consumes an already
+admitted measurement receipt at exactly the same world, cut and total support;
+it does not distribute a receipt total across a changing rate.
+
+The pinned unit registry must match the actual complete quantity-basis row and
+resolve a sourced rounding rule. Every consumed basis, rounding and accounting
+calendar source requires an explicit restriction handoff, including public
+sources. Selection, interpretation, exposure, measurement and calculation-source
+floors are joined before shape or arithmetic diagnostics. The opaque result has
+no value-bearing Debug or unguarded payload getter. Its projection rechecks
+current rights and naming policy, so a cached calculation does not cache a grant.
+The disclosed receipt binds the selections, interpretations, original clocks,
+source restrictions, actual amount, rounding and source identities into a
+deterministic fingerprint. It remains a calculation, not an issuer act, Claim
+record, billing authorization or authority-store admission.
+
+A separate guarded reservation-schedule projection accepts independent complete
+rate and MDQ histories. It requires exactly one admitted role interpretation for
+each selected fact, qualifies every original selected span, and merges the two
+timelines at all their boundaries. The resulting chronological intersections
+carry unchanged source operands into the exact reservation schedule kernel.
+It cannot use the first rate for later days, clip an exposure to hide missing
+coverage, fill a legal gap, or borrow a mapping from another fact or cut. All
+original selections and restriction floors remain material, including an input
+that applies to only part of the period. The final amount rounds once after
+the full exact sum. Usage totals remain indivisible and refuse changing rates.
+Schedule fingerprints use fpline.legal-charge-schedule/1 and explicitly bind
+each chronological interval to its selected rate and MDQ identities. Existing
+single-span calculation fingerprint bytes retain their original domain.
+
+Bridge-derived legal inputs also retain a private selection-support bound. Their
+original LegalTime remains unchanged, but cloning an input from a calculation
+and passing it to any bare charge kernel cannot extend the selected status over
+a superseded interval or a gap between selected spans. Narrower requests within
+a selected span remain valid. The legacy from_admitted constructor is still an
+explicit trusted-owner admission boundary; this support bound does not claim to
+authenticate a newly supplied handoff.
+
 The local transition-shape check enforces the explicit section 8.4 edges only.
 It does not replace fpline-automata's registered per-kind automaton, statutory
 clock proof, issuer authentication or authority admission.
@@ -570,6 +633,27 @@ charge types, the transition table, two knowledge cuts, future availability,
 operative remand/refund exposure, vacatur, conflicts, invalidated witnesses,
 narrowed corrections and future-effective transitions. Eight record and
 thirteen legal integration tests are authored, with native execution pending.
+
+Reservation schedule regressions cover simultaneous rate/capacity changes, one
+final rounding across sub-cent components, permutation invariance, exact full
+coverage, intraday refusal, every segment's status/cut/availability, invalidation
+precedence, currency and identity conflicts, retained conditions/exposure,
+single-span parity and the bounded segment count. These are synthetic arithmetic
+and admission-handoff tests, not tariff qualification or a production billing gate.
+
+Sixteen legal-charge bridge regressions cover stored operands and original clocks,
+refund exposure and receipt vintages, point-only exposure refusal, role/source/cut
+binding, indivisible receipt support, changing-rate refusal, complete basis rows,
+one final rounding, source-right revocation, hidden operands and diagnostics,
+complete source manifests, review/remand/vacatur, public naming, fingerprint
+binding and consumed-ancestor invalidation. Native execution remains pending.
+
+Additional reservation bridge tests cover independently changing rate/MDQ
+timelines, complete-total rounding, exact per-fact interpretation maps, original
+selected-span qualification, period-scoped refund exposure, cut/period/intraday
+refusals, noninitial source-right revocation and deterministic partition-bound
+fingerprints. Reuse regressions keep a superseded source's original dates while
+refusing to widen its selected legal status through the bare charge kernels.
 
 Fifteen FilingFact record tests cover generated identity stability, exact printed
 scales, every material field, XBRL dimension ordering, source/issuer/world binding,

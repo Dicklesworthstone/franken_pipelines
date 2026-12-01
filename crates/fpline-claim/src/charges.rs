@@ -11,10 +11,13 @@ use fpline_units::{
     ClaimId, ClassifiedOutput, Digest, EnergyKind, ExactQty, KindAndBasis, OutputClass,
     Rational, RoundedInteger, RoundingRule, RuntimeId, Source, UnitError, WorldId,
 };
-use std::{collections::{BTreeMap, BTreeSet}, fmt};
+use std::{collections::{BTreeMap, BTreeSet}, fmt, sync::Arc};
 
 /// Bounds work and receipts before walking a user-supplied refund timeline.
 pub const MAX_REFUND_DAYS: usize = 36_600;
+
+/// Bounds the admitted legal partition before sorting or materializing a receipt.
+pub const MAX_RESERVATION_SEGMENTS: usize = 4_096;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChargeError {
@@ -196,7 +199,13 @@ pub struct LegalChargeInputSpec {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AdmittedLegalChargeInput { spec: LegalChargeInputSpec }
+pub struct AdmittedLegalChargeInput {
+    spec: LegalChargeInputSpec,
+    // A bridge-derived status is qualified only on the actual selected support,
+    // which can be narrower than the immutable source's effective interval.
+    // None preserves the explicit legacy source-owner admission boundary.
+    selected_support: Option<Arc<[TimeInterval]>>,
+}
 impl AdmittedLegalChargeInput {
     /// Validates handoff consistency; source, act and witness qualification stay
     /// with their owners. Private storage prevents later payload/status edits.
@@ -226,10 +235,37 @@ impl AdmittedLegalChargeInput {
             }
             _ => {}
         }
-        Ok(Self { spec })
+        Ok(Self { spec, selected_support: None })
     }
     pub fn spec(&self) -> &LegalChargeInputSpec { &self.spec }
-    fn check(&self, context: &ChargeContext) -> Result<(), ChargeError> {
+    /// Actual selection-qualified support when this input came from a legal
+    /// history bridge. The original source's LegalTime is retained in `spec()`.
+    pub fn selected_support(&self) -> Option<&[TimeInterval]> { self.selected_support.as_deref() }
+
+    pub(crate) fn bind_selected_support(mut self, mut spans: Vec<TimeInterval>) -> Result<Self, ChargeError> {
+        if spans.is_empty() || spans.len() > MAX_RESERVATION_SEGMENTS {
+            return Err(ChargeError::Invalid("selected legal support count"));
+        }
+        spans.sort_by_key(|span| (span.start(), span.end()));
+        let mut normalized: Vec<TimeInterval> = Vec::with_capacity(spans.len());
+        for span in spans {
+            if !self.spec.time.effective().contains_interval(span)
+                || self.selected_support.as_ref().is_some_and(|existing|
+                    !existing.iter().any(|qualified| qualified.contains_interval(span))) {
+                return Err(ChargeError::LegalStatusInsufficient("selected legal support exceeds its admitted source"));
+            }
+            if let Some(previous) = normalized.last_mut()
+                && span.start() <= previous.end() {
+                *previous = TimeInterval::new(previous.start(), previous.end().max(span.end()))?;
+            } else {
+                normalized.push(span);
+            }
+        }
+        self.selected_support = Some(normalized.into());
+        Ok(self)
+    }
+
+    pub(crate) fn check(&self, context: &ChargeContext) -> Result<(), ChargeError> {
         let s = &self.spec;
         if s.witness.state == LegalWitnessState::Invalidated { return Err(ChargeError::InvalidatedWitness); }
         if &s.act.world != context.world() || &s.basis != context.basis() {
@@ -237,6 +273,10 @@ impl AdmittedLegalChargeInput {
         }
         if &s.witness.cut != context.known() {
             return Err(ChargeError::LegalStatusInsufficient("status lookup is bound to a different knowledge cut"));
+        }
+        if self.selected_support.as_ref().is_some_and(|spans|
+            !spans.iter().any(|span| span.contains_interval(context.effective()))) {
+            return Err(ChargeError::LegalStatusInsufficient("charge exceeds its selected legal support"));
         }
         if s.witness.state == LegalWitnessState::Conflicted || !s.witness.status.operative() {
             return Err(ChargeError::LegalStatusInsufficient("operative basis is absent, vacated or conflicted"));
@@ -308,6 +348,25 @@ pub enum ChargeAmount {
     Energy { mantissa: i128, scale: u8, per: KindAndBasis },
 }
 
+/// An exact reservation determinant on one half-open civil interval. Construction
+/// retains the admitted inputs; execution checks complete coverage, legal use and
+/// the original knowledge cut before any arithmetic. This is not source admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReservationChargeSegment {
+    interval: TimeInterval,
+    rate: AdmittedLegalChargeInput,
+    mdq: AdmittedLegalChargeInput,
+}
+impl ReservationChargeSegment {
+    pub fn from_admitted(interval: TimeInterval, rate: AdmittedLegalChargeInput,
+        mdq: AdmittedLegalChargeInput) -> Self {
+        Self { interval, rate, mdq }
+    }
+    pub const fn interval(&self) -> TimeInterval { self.interval }
+    pub fn rate(&self) -> &AdmittedLegalChargeInput { &self.rate }
+    pub fn mdq(&self) -> &AdmittedLegalChargeInput { &self.mdq }
+}
+
 /// Operands, restrictions, status facets and rounding travel with the result.
 /// There is no issuer act or conversion into a LegalFact on this type.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -321,6 +380,7 @@ pub struct ComputedCharge {
     inputs: Vec<AdmittedLegalChargeInput>,
     measurement: Option<AdmittedReceipt>,
     accounting_period: Option<AccountingPeriod>,
+    reservation_segments: Vec<ReservationChargeSegment>,
     conditions: BTreeSet<RefundCondition>,
     restrictions: BTreeSet<ScopeId>,
     exposures: BTreeSet<ClaimId>,
@@ -335,6 +395,9 @@ impl ComputedCharge {
     pub fn inputs(&self) -> &[AdmittedLegalChargeInput] { &self.inputs }
     pub fn measurement(&self) -> Option<&AdmittedReceipt> { self.measurement.as_ref() }
     pub fn accounting_period(&self) -> Option<&AccountingPeriod> { self.accounting_period.as_ref() }
+    /// The chronological operands of a partitioned reservation calculation.
+    /// Single-span `reservation_charge` retains its operands in `inputs()`.
+    pub fn reservation_segments(&self) -> &[ReservationChargeSegment] { &self.reservation_segments }
     pub fn refund_conditions(&self) -> &BTreeSet<RefundCondition> { &self.conditions }
     pub fn restrictions(&self) -> &BTreeSet<ScopeId> { &self.restrictions }
     pub fn exposures(&self) -> &BTreeSet<ClaimId> { &self.exposures }
@@ -364,7 +427,7 @@ fn finish_charge(kind: ComputedChargeKind, context: &ChargeContext, exact: Ratio
     let exposures = conditions.iter().map(|c| c.exposure.clone())
         .chain(inputs.iter().filter_map(|i| i.spec.review_exposure.clone())).collect();
     Ok(ComputedCharge { kind, context: context.clone(), exact, amount, rounding: rule.clone(), rounding_witness,
-        inputs, measurement, accounting_period, conditions, restrictions, exposures })
+        inputs, measurement, accounting_period, reservation_segments: Vec::new(), conditions, restrictions, exposures })
 }
 
 fn price<'a>(input: &'a AdmittedLegalChargeInput, kind: ChargeRateKind) -> Result<&'a Price, ChargeError> {
@@ -409,6 +472,94 @@ pub fn reservation_charge(context: &ChargeContext, rate: &AdmittedLegalChargeInp
     let exact = exact_product(price, quantity)?.checked_mul(Rational::from_integer(i128::from(days)))?;
     finish_charge(ComputedChargeKind::Reservation, context, exact, Some(price.ccy()), None, rule,
         vec![rate.clone(), mdq.clone()], None, Some(period.clone()))
+}
+
+/// Price a complete reservation period whose rate or contractual MDQ changes at
+/// UTC civil boundaries. Each segment consumes its own admitted legal inputs;
+/// no point witness, gas-day duration or measured receipt supplies billing days.
+/// Exact segment products are summed before the one final monetary rounding.
+///
+/// Arrival order is immaterial. Missing, overlapping, duplicate or outside spans
+/// refuse the whole result. A single LegalFact identity cannot carry different
+/// admitted bodies across the schedule. All source conditions and exposures, and
+/// the chronological interval-to-operand bindings, remain in the result.
+pub fn reservation_charge_schedule(context: &ChargeContext, segments: &[ReservationChargeSegment],
+    period: &AccountingPeriod, rule: &RoundingRule) -> Result<ComputedCharge, ChargeError> {
+    if segments.is_empty() || segments.len() > MAX_RESERVATION_SEGMENTS {
+        return Err(ChargeError::Invalid("reservation segment count"));
+    }
+    if segments.iter().any(|segment| [&segment.rate, &segment.mdq].iter()
+        .any(|input| input.spec.witness.state == LegalWitnessState::Invalidated)) {
+        return Err(ChargeError::InvalidatedWitness);
+    }
+    reservation_days(context, period)?;
+    let mut ordered: Vec<_> = segments.iter().collect();
+    ordered.sort_by_key(|segment| (segment.interval.start(), segment.interval.end()));
+    let mut cursor = context.effective().start();
+    let mut identities = BTreeMap::new();
+    let mut currency = None;
+    let mut denominator = None;
+    let mut quantity_basis = None;
+    // Validate the complete partition and every admitted operand first. A later
+    // legal gap or conflict is never hidden by an earlier arithmetic overflow.
+    for segment in &ordered {
+        if segment.interval.start() != cursor
+            || segment.interval.end() > context.effective().end() {
+            return Err(ChargeError::LegalStatusInsufficient("reservation schedule has a gap, overlap or outside span"));
+        }
+        for boundary in [segment.interval.start(), segment.interval.end()] {
+            if boundary.unix_seconds().rem_euclid(86_400) != 0 {
+                return Err(ChargeError::InputMismatch("reservation changes require UTC civil boundaries"));
+            }
+        }
+        let local = ChargeContext::new(context.world().clone(), segment.interval,
+            context.known().clone(), context.basis().clone())?;
+        preflight(&[&segment.rate, &segment.mdq], &local)?;
+        for input in [&segment.rate, &segment.mdq] {
+            if let Some(previous) = identities.insert(&input.spec.fact, &input.spec)
+                && previous != &input.spec {
+                return Err(ChargeError::LegalStatusInsufficient("one LegalFact identity carries conflicting source bodies"));
+            }
+        }
+        let rate = price(&segment.rate, ChargeRateKind::ReservationPerCivilDay)?;
+        let quantity = match &segment.mdq.spec.operand {
+            LegalChargeOperand::Mdq { quantity_per_civil_day } => quantity_per_civil_day,
+            _ => return Err(ChargeError::InputMismatch("reservation requires contractual MDQ")),
+        };
+        if rate.per() != &quantity.kind_and_basis()
+            || currency.is_some_and(|ccy| ccy != rate.ccy())
+            || denominator.as_ref().is_some_and(|per| per != rate.per())
+            || quantity_basis.as_ref().is_some_and(|row| row != quantity.basis_row()) {
+            return Err(ChargeError::CurrencyOrBasisMismatch);
+        }
+        currency = Some(rate.ccy());
+        denominator = Some(rate.per().clone());
+        quantity_basis = Some(quantity.basis_row().clone());
+        cursor = segment.interval.end();
+    }
+    if cursor != context.effective().end() {
+        return Err(ChargeError::LegalStatusInsufficient("reservation schedule does not cover the full period"));
+    }
+    let mut exact = Rational::ZERO;
+    let mut inputs = Vec::with_capacity(ordered.len() * 2);
+    for segment in &ordered {
+        let rate = price(&segment.rate, ChargeRateKind::ReservationPerCivilDay)?;
+        let quantity = match &segment.mdq.spec.operand {
+            LegalChargeOperand::Mdq { quantity_per_civil_day } => quantity_per_civil_day,
+            _ => return Err(ChargeError::InputMismatch("reservation requires contractual MDQ")),
+        };
+        // The accounting period already bounds the civil dates to 0001..9999;
+        // using whole UTC days here does not reinterpret a local gas day.
+        let days = segment.interval.end().unix_seconds().div_euclid(86_400)
+            - segment.interval.start().unix_seconds().div_euclid(86_400);
+        exact = exact.checked_add(exact_product(rate, quantity)?
+            .checked_mul(Rational::from_integer(i128::from(days)))?)?;
+        inputs.extend([segment.rate.clone(), segment.mdq.clone()]);
+    }
+    let mut result = finish_charge(ComputedChargeKind::Reservation, context, exact,
+        currency, None, rule, inputs, None, Some(period.clone()))?;
+    result.reservation_segments = ordered.into_iter().cloned().collect();
+    Ok(result)
 }
 
 pub fn usage_charge(context: &ChargeContext, rate: &AdmittedLegalChargeInput,
