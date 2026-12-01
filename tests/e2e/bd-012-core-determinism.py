@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -141,6 +142,31 @@ def test_lane_identity():
         ], (other_active, errors)
 
 
+def test_lane_crash_replay():
+    script = Path(REPO_ROOT) / "tests/e2e/bd-012-core-determinism.sh"
+    with tempfile.TemporaryDirectory() as scratch:
+        out = Path(scratch) / "run.ndjson"
+        a, b = (str(Path(scratch) / name) for name in ("absent lane a.json", "absent lane b.json"))
+        result = subprocess.run(
+            ["bash", str(script), "--log-out", str(out), "--compare-lanes", a, b],
+            cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false",
+                               "FPLINE_CARGO_BIN": "/usr/bin/false", "XTASK_BIN": "/usr/bin/false",
+                               "FPLINE_LANE_RECEIPT_OUT": "", "PYTHONDONTWRITEBYTECODE": "1"},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+        end = json.loads(tl.ndjson_lines(out.read_bytes())[-1])
+        assert end["verdict"] == "FAIL" and end["crash_pack"], end
+        path = tl.crash_pack_path(out, end["run_id"])
+        assert tl.blake3_file(path) == end["crash_pack"]
+        pack = json.loads(path.read_bytes())
+        assert "lane.compare_distinct_lanes" in pack["failed_steps"], pack
+        assert shlex.split(pack["reproduce"]) == [
+            "env", "FPLINE_CORE_TEST_BIN=/usr/bin/false", "FPLINE_CARGO_BIN=/usr/bin/false",
+            "bash", str(script), "--compare-lanes", a, b,
+        ], pack
+
+
 def compare_lane_receipts(path_a, path_b, identities, pins):
     def reject_duplicate_keys(pairs):
         obj = {}
@@ -181,6 +207,7 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
 
 if sys.argv[1:] == ["--test-lane-identity"]:
     test_lane_identity()
+    test_lane_crash_replay()
     sys.exit(0)
 
 if sys.argv[1:2] == ["--compare-only"]:
@@ -531,6 +558,13 @@ git_label, commit_dig = tl.commit_digest(
     [stack_lock_digest, fd_core_toml_digest, budgets_digest, fixtures_bundle_digest],
 )
 
+replay_argv = [
+    "env", f"FPLINE_CORE_TEST_BIN={os.path.abspath(PROBE_BIN)}",
+    f"FPLINE_CARGO_BIN={os.path.abspath(CARGO_BIN)}", "bash", SCRIPT_PATH,
+]
+if COMPARE_A and COMPARE_B:
+    replay_argv.extend(["--compare-lanes", os.path.abspath(COMPARE_A), os.path.abspath(COMPARE_B)])
+
 writer = tl.TestlogWriter(
     bead="BD-012",
     repo_root=REPO_ROOT,
@@ -550,6 +584,7 @@ writer = tl.TestlogWriter(
         "toolchain": toolchain_digest,
     },
     git_label=git_label,
+    replay_argv=replay_argv,
 )
 
 with open(fpath("fixtures/golden/det/ka-sub-12/manifest.toml"), "rb") as f:

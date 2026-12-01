@@ -246,15 +246,18 @@ def crash_pack_path(log_path, run_id: str) -> Path:
     return Path(f"{log_path}.{run_id}.crash_pack.json")
 
 
-def persist_crash_pack(log_path, bead: str, run_id: str, failed_steps, script_path, *, xtask_bin=None) -> str | None:
+def persist_crash_pack(
+    log_path, bead: str, run_id: str, failed_steps, script_path, *, xtask_bin=None, replay_argv=None,
+) -> str | None:
     path = crash_pack_path(log_path, run_id)
-    cmd = ["bash", os.fspath(script_path)]
-    if xtask_bin is not None:
-        cmd[:0] = ["env", f"XTASK_BIN={xtask_bin}"]
+    if replay_argv is None:
+        replay_argv = ["bash", os.fspath(script_path)]
+        if xtask_bin is not None:
+            replay_argv[:0] = ["env", f"XTASK_BIN={xtask_bin}"]
     pack = {
         "bead": bead,
         "failed_steps": failed_steps,
-        "reproduce": shlex.join(cmd),
+        "reproduce": shlex.join(replay_argv),
         "run_id": run_id,
     }
     try:
@@ -392,10 +395,13 @@ class TestlogWriter:
         build_profile: str,
         start_inputs: dict[str, str],
         git_label: str,
+        *,
+        replay_argv: list[str] | None = None,
     ) -> None:
         self.bead = bead
         self.repo_root = repo_root
         self.script_path = script_path
+        self.replay_argv = replay_argv
         self.start_utc = datetime.datetime.now(datetime.timezone.utc)
         salt = blake3_hex(
             f"{bead}:{git_label}:{self.start_utc.isoformat()}:{os.getpid()}".encode("utf-8")
@@ -551,6 +557,7 @@ class TestlogWriter:
                 [rec["step"] for rec in self.records if rec["verdict"] != "PASS"],
                 self.script_path,
                 xtask_bin=os.environ.get("FPLINE_E2E_XTASK_BIN"),
+                replay_argv=self.replay_argv,
             )
             if crash_pack is None:
                 end_reason += f"; {CRASH_PACK_UNAVAILABLE}"
