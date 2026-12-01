@@ -382,11 +382,13 @@ struct DiscoveredManifest {
 }
 
 fn parse_manifest_file(
+    root: &Path,
     abs_path: &Path,
     rel_path: String,
     ws_publish_false: bool,
 ) -> Result<DiscoveredManifest, String> {
-    let raw_bytes = fs::read(abs_path)
+    let contained_path = crate::rust_scan::resolve_contained_path(root, abs_path)?;
+    let raw_bytes = fs::read(&contained_path)
         .map_err(|e| format!("failed to read `{rel_path}`: {e}"))?;
     let text = String::from_utf8(raw_bytes.clone())
         .map_err(|e| format!("`{rel_path}` is not UTF-8: {e}"))?;
@@ -409,7 +411,7 @@ fn parse_manifest_file(
         _ => false,
     };
 
-    let crate_dir = abs_path.parent().unwrap_or_else(|| Path::new("."));
+    let crate_dir = contained_path.parent().unwrap_or_else(|| Path::new("."));
     let bin_names = crate::rust_scan::discover_cargo_bin_names(crate_dir, &doc)
         .map_err(|e| format!("failed to discover binaries for `{rel_path}`: {e}"))?;
 
@@ -433,7 +435,9 @@ fn discover_workspace_manifests(
     let mut ws_publish_false = false;
     let mut members: Vec<String> = Vec::new();
 
-    match fs::read_to_string(&root_cargo) {
+    let root_manifest = crate::rust_scan::resolve_contained_path(root, &root_cargo)
+        .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+    match root_manifest {
         Ok(text) => match toml_lite::parse(&text) {
             Ok(doc) => {
                 if let Some(ws) = doc.root.get("workspace").and_then(toml_lite::Value::as_table) {
@@ -458,7 +462,7 @@ fn discover_workspace_manifests(
         Err(e) => diags.push(NameDiagnostic {
             code: "manifest_read_error",
             subject: "Cargo.toml".to_owned(),
-            message: e.to_string(),
+            message: e,
         }),
     }
 
@@ -473,7 +477,7 @@ fn discover_workspace_manifests(
         }
         let rel = format!("{member}/Cargo.toml");
         if seen_rel.insert(rel.clone()) {
-            match parse_manifest_file(&root.join(&rel), rel.clone(), ws_publish_false) {
+            match parse_manifest_file(root, &root.join(&rel), rel.clone(), ws_publish_false) {
                 Ok(m) => manifests.push(m),
                 Err(msg) => diags.push(NameDiagnostic {
                     code: "manifest_parse_error",
@@ -493,6 +497,13 @@ fn discover_workspace_manifests(
             subject: path.display().to_string(),
             message,
         };
+        if matches!(fs::symlink_metadata(&dir), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        if let Err(error) = crate::rust_scan::resolve_contained_path(root, &dir) {
+            diags.push(scan_error(&dir, error));
+            continue;
+        }
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -503,6 +514,10 @@ fn discover_workspace_manifests(
             Err(error) => { diags.push(scan_error(&dir, error.to_string())); continue; }
         };
         for path in paths {
+            if let Err(error) = crate::rust_scan::resolve_contained_path(root, &path) {
+                diags.push(scan_error(&path, error));
+                continue;
+            }
             match fs::metadata(&path) {
                 Ok(metadata) if !metadata.is_dir() => continue,
                 Ok(_) => {}
@@ -518,7 +533,7 @@ fn discover_workspace_manifests(
             match fs::metadata(&manifest) {
                 Ok(metadata) if metadata.is_file() => {
                     seen_rel.insert(rel.clone());
-                    match parse_manifest_file(&manifest, rel.clone(), ws_publish_false) {
+                    match parse_manifest_file(root, &manifest, rel.clone(), ws_publish_false) {
                         Ok(m) => manifests.push(m),
                         Err(message) => diags.push(NameDiagnostic { code: "manifest_parse_error", subject: rel, message }),
                     }
@@ -983,6 +998,29 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn name_discovery_does_not_read_a_manifest_outside_its_root() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("fpline-name-root-{}", std::process::id()));
+        let root = tmp.join("root");
+        fs::create_dir_all(root.join("crates/member")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"crates/member\"]\n").unwrap();
+        let contents = "[package]\nname = \"fpline-example\"\nversion = \"0.1.0\"\npublish = false\n";
+        let manifest = root.join("crates/member/Cargo.toml");
+        fs::write(&manifest, contents).unwrap();
+        let mut diagnostics = Vec::new();
+        assert_eq!(discover_workspace_manifests(&root, &mut diagnostics).len(), 1);
+        assert!(diagnostics.is_empty());
+
+        let other = tmp.join("other.toml");
+        fs::write(&other, contents).unwrap();
+        fs::create_dir_all(root.join("satellites/other")).unwrap();
+        symlink(other, root.join("satellites/other/Cargo.toml")).unwrap();
+        assert_eq!(discover_workspace_manifests(&root, &mut diagnostics).len(), 1);
+        assert!(diagnostics.iter().any(|d| d.message.contains("outside")));
+    }
 
     #[test]
     fn optional_discovery_root_is_skipped_only_when_absent() {

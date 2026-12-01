@@ -1005,6 +1005,15 @@ fn cfg_requires_test(expr: &str) -> bool {
     cfg_requires_test(&inner[start..])
 }
 
+pub(crate) fn resolve_contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let root = root.canonicalize().map_err(|e| format!("failed to resolve root {}: {e}", root.display()))?;
+    let resolved = path.canonicalize().map_err(|e| format!("failed to resolve {}: {e}", path.display()))?;
+    if !resolved.starts_with(&root) {
+        return Err(format!("{} resolves outside {}", path.display(), root.display()));
+    }
+    Ok(resolved)
+}
+
 pub fn clean_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
@@ -1081,7 +1090,9 @@ pub fn discover_cargo_bin_names(
         }
         let bin_dir = crate_dir.join("src/bin");
         if bin_dir.is_dir() {
+            resolve_contained_path(crate_dir, &bin_dir)?;
             for p in read_sorted_dir_paths(&bin_dir)? {
+                resolve_contained_path(crate_dir, &p)?;
                 if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
                     let cp = clean_path(&p);
                     if !claimed_paths.contains(&cp)
@@ -1116,7 +1127,8 @@ pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>
     let mut pkg_name = String::new();
 
     if cargo_toml.is_file() {
-        let text = fs::read_to_string(&cargo_toml)
+        let checked_manifest = resolve_contained_path(crate_dir, &cargo_toml)?;
+        let text = fs::read_to_string(checked_manifest)
             .map_err(|e| format!("failed to read {}: {e}", cargo_toml.display()))?;
         let doc = toml_lite::parse(&text)
             .map_err(|e| format!("failed to parse {}: {e}", cargo_toml.display()))?;
@@ -1165,7 +1177,9 @@ pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>
         if def_main.is_file() { roots.insert(def_main); }
         let bin_dir = crate_dir.join("src/bin");
         if bin_dir.is_dir() {
+            resolve_contained_path(crate_dir, &bin_dir)?;
             for p in read_sorted_dir_paths(&bin_dir)? {
+                resolve_contained_path(crate_dir, &p)?;
                 if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
                     roots.insert(clean_path(&p));
                 } else if p.is_dir() && p.join("main.rs").is_file() {
@@ -1223,7 +1237,9 @@ fn resolve_include_decl(owner_file: &Path, crate_dir: &Path, inc: &IncludeDecl) 
 fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(PathBuf, RustSourceScan)>, String> {
     if crate_dir.is_file() {
         let p = clean_path(crate_dir);
-        let text = fs::read_to_string(&p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+        let parent = crate_dir.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let checked = resolve_contained_path(parent, &p)?;
+        let text = fs::read_to_string(checked).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
         let scan = analyze_rust_source_impl(&text, capture_stripped);
         return Ok(if scan.whole_file_cfg_test { Vec::new() } else { vec![(p, scan)] });
     }
@@ -1243,7 +1259,8 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
         while let Some(p) = queue.pop_front() {
             let p = clean_path(&p);
             if !visited.insert(p.clone()) { continue; }
-            let text = fs::read_to_string(&p)
+            let checked = resolve_contained_path(crate_dir, &p)?;
+            let text = fs::read_to_string(checked)
                 .map_err(|e| format!("failed to read {}: {e}", p.display()))?;
             let is_root = target_roots.contains(&p);
             let scan = analyze_rust_source_impl(&text, capture_stripped);
@@ -1293,6 +1310,7 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
     };
     if let Some(scan_dir) = fallback_dir {
         let mut src_files = Vec::new();
+        resolve_contained_path(crate_dir, &scan_dir)?;
         collect_rs_files_sorted(&scan_dir, &mut src_files)?;
         for sf in src_files {
             let clean = clean_path(&sf);
@@ -1363,7 +1381,8 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
     while let Some(p) = queue.pop_front() {
         let p = clean_path(&p);
         if !p.is_file() || !visited.insert(p.clone()) { continue; }
-        let Ok(text) = fs::read_to_string(&p) else { continue };
+        let checked = resolve_contained_path(crate_dir, &p)?;
+        let text = fs::read_to_string(checked).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
         let is_root = target_roots.contains(&p);
         let scan = analyze_rust_source_impl(&text, false);
         for decl in scan.non_test_mods.iter().chain(scan.test_mods.iter()) {
@@ -1388,26 +1407,14 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
 /// Collects config files (`.toml`, `.json`, `.yaml`, `.yml`, `.env`, `.ini`, `.cfg`, `.conf`)
 /// under `crate_dir` (skipping `target/`, `.git/`, `Cargo.lock`) for F7.1 config-route checks.
 pub fn collect_crate_config_files(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-        for p in read_sorted_dir_paths(dir)? {
-            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if p.is_dir() {
-                if matches!(fname, "target" | ".git" | "node_modules") { continue; }
-                walk(&p, out)?;
-            } else if p.is_file() {
-                if fname == "Cargo.lock" { continue; }
-                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-                let is_env_file = fname == ".env" || fname.starts_with(".env.");
-                if is_env_file || matches!(ext.as_str(), "toml" | "json" | "yaml" | "yml" | "env" | "ini" | "cfg" | "conf") {
-                    out.push(clean_path(&p));
-                }
-            }
-        }
-        Ok(())
-    }
     let mut out = Vec::new();
     if crate_dir.is_dir() {
-        walk(crate_dir, &mut out)?;
+        collect_contained_files(crate_dir, &mut out, |p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            name != "Cargo.lock" && (name == ".env" || name.starts_with(".env.")
+                || matches!(ext.as_str(), "toml" | "json" | "yaml" | "yml" | "env" | "ini" | "cfg" | "conf"))
+        })?;
     }
     out.sort();
     out.dedup();
@@ -1429,25 +1436,54 @@ pub(crate) fn sort_directory_entries(
 }
 
 pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    for p in read_sorted_dir_paths(dir)? {
-        if let Some(name) = p.file_name().and_then(|n| n.to_str())
-            && matches!(name, "target" | ".git" | "node_modules")
-        {
-            continue;
-        }
-        let metadata = fs::metadata(&p).map_err(|e| format!("failed to inspect {}: {e}", p.display()))?;
-        if metadata.is_dir() {
-            collect_rs_files_sorted(&p, out)?;
-        } else if metadata.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(p);
+    collect_contained_files(dir, out, |p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
+}
+
+fn collect_contained_files(
+    root: &Path, out: &mut Vec<PathBuf>, include: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let first = out.len();
+    let mut dirs = vec![root.to_path_buf()];
+    let mut seen = BTreeSet::new();
+    while let Some(dir) = dirs.pop() {
+        if !seen.insert(resolve_contained_path(root, &dir)?) { continue; }
+        for p in read_sorted_dir_paths(&dir)? {
+            if matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | ".git" | "node_modules")) {
+                continue;
+            }
+            let resolved = resolve_contained_path(root, &p)?;
+            let metadata = fs::metadata(&resolved).map_err(|e| format!("failed to inspect {}: {e}", p.display()))?;
+            if metadata.is_dir() {
+                dirs.push(p);
+            } else if metadata.is_file() && include(&p) {
+                out.push(p);
+            }
         }
     }
+    out[first..].sort();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_walks_read_in_tree_links_and_reject_outside_links() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("fpline-rust-scan-contained-{}", std::process::id()));
+        let root = tmp.join("crate");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("local.rs"), "pub fn local() {}\n").unwrap();
+        fs::write(tmp.join("outside.rs"), "pub fn outside() {}\n").unwrap();
+        symlink(root.join("local.rs"), root.join("link-in.rs")).unwrap();
+        let mut paths = Vec::new();
+        collect_rs_files_sorted(&root, &mut paths).unwrap();
+        assert!(paths.contains(&root.join("link-in.rs")));
+        symlink(tmp.join("outside.rs"), root.join("link-out.rs")).unwrap();
+        assert!(collect_rs_files_sorted(&root, &mut paths).unwrap_err().contains("outside"));
+    }
 
     #[test]
     fn directory_iteration_preserves_errors_and_sort_order() {

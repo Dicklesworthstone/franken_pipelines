@@ -578,14 +578,17 @@ fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
 /// an approved/accepted `Status:` header (REVIEW-falsepass-4 3.5).
 fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> bool {
     let c = adr_ref.trim();
-    if c.is_empty() || c.contains('<') || c.contains("..") {
+    if Path::new(c).file_name().and_then(|name| name.to_str()) != Some(c)
+        || c.contains('<') || c.contains("..")
+    {
         return false;
     }
     let direct_candidates = [adr_dir.join(c), adr_dir.join(format!("{c}.md"))];
     for p in direct_candidates {
         if p.is_file()
             && p.file_name().and_then(|x| x.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-            && let Ok(body) = fs::read_to_string(&p)
+            && let Ok(path) = crate::rust_scan::resolve_contained_path(adr_dir, &p)
+            && let Ok(body) = fs::read_to_string(path)
         {
             return has_approved_adr_status(&body);
         }
@@ -595,8 +598,9 @@ fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> bool {
         p.is_file()
             && p.extension().and_then(|x| x.to_str()) == Some("md")
             && p.file_name().and_then(|x| x.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-            && fs::read_to_string(&p)
+            && crate::rust_scan::resolve_contained_path(adr_dir, &p)
                 .ok()
+                .and_then(|path| fs::read_to_string(path).ok())
                 .is_some_and(|body| adr_file_identifies_ref(&p, &body, c) && has_approved_adr_status(&body))
     })
 }
@@ -706,6 +710,15 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         }
 
         let cdir = crate_dir_for_package(pkg, opts.repo_root);
+        let cdir = match crate::rust_scan::resolve_contained_path(opts.repo_root, &cdir) {
+            Ok(path) => path,
+            Err(error) => {
+                diags.push(ScopeDiagnostic::new(
+                    "FAIL", pid, inv, "check-scope::crate_dir_missing", cn, "§42.4 / §45.7", error,
+                ));
+                continue;
+            }
+        };
         let cdir_exists = cdir.is_dir();
         if !cdir_exists {
             // REVIEW-falsepass-4 3.4: nonexistent crate directory must FAIL, never silently measure 0 LOC.
@@ -717,7 +730,8 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         }
 
         let cpath = cdir.join("CONTRACT.md");
-        let earliest_bead = if cpath.is_file() {
+        let contract = crate::rust_scan::resolve_contained_path(opts.repo_root, &cpath);
+        let earliest_bead = if let Ok(cpath) = contract {
             if let Err(errs) = validate_contract_file(&cpath, true) {
                 let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
                 diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
@@ -761,7 +775,9 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
             let tests = cdir.join("tests");
             match tests.try_exists() {
                 Ok(true) => {
-                    if let Err(error) = collect_rs_files_sorted(&tests, &mut to_scan) {
+                    if let Err(error) = crate::rust_scan::resolve_contained_path(opts.repo_root, &tests)
+                        .and_then(|path| collect_rs_files_sorted(&path, &mut to_scan))
+                    {
                         diags.push(scan_error(error));
                     }
                 }
@@ -771,7 +787,9 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
             to_scan.sort();
             to_scan.dedup();
             for fp in &to_scan {
-                let text = match fs::read_to_string(fp) {
+                let content = crate::rust_scan::resolve_contained_path(opts.repo_root, fp)
+                    .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+                let text = match content {
                     Ok(text) => text,
                     Err(error) => {
                         diags.push(scan_error(format!("failed to read {}: {error}", fp.display())));

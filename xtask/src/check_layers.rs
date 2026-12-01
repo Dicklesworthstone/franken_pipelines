@@ -880,7 +880,7 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
                 } else {
                     row.contract.as_ref().map(|r| opts.repo_root.join(r)).unwrap_or_else(|| default_contract_path(opts.repo_root, &pkg.name))
                 };
-                check_contract_file_l5(&pkg.name, row.layer, &cpath, pid, inv, &mut diags);
+                check_contract_file_l5(opts.repo_root, &pkg.name, row.layer, &cpath, pid, inv, &mut diags);
             }
             Some(_) => {}
         }
@@ -890,7 +890,7 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
             if row.status == CrateStatus::Active && !checked_l5.contains(&row.crate_name) {
                 let cpath = row.contract.as_ref().map(|r| opts.repo_root.join(r))
                     .unwrap_or_else(|| default_contract_path(opts.repo_root, &row.crate_name));
-                check_contract_file_l5(&row.crate_name, row.layer, &cpath, pid, inv, &mut diags);
+                check_contract_file_l5(opts.repo_root, &row.crate_name, row.layer, &cpath, pid, inv, &mut diags);
             }
         }
     }
@@ -1097,6 +1097,7 @@ fn default_contract_path(repo_root: &Path, crate_name: &str) -> PathBuf {
 }
 
 fn check_contract_file_l5(
+    root: &Path,
     crate_name: &str,
     layer: Layer,
     path: &Path,
@@ -1104,13 +1105,16 @@ fn check_contract_file_l5(
     inv: &str,
     diags: &mut Vec<LayerDiagnostic>,
 ) {
-    if !path.is_file() {
+    let contained = crate::rust_scan::resolve_contained_path(root, path);
+    let Ok(path) = contained else {
         diags.push(LayerDiagnostic::new(
             pid, inv, "L-5", "check-layers::l5_contract_missing", crate_name, layer.as_str(), None, None,
             "§42.2 L-5 (every active crate has a ten-section CONTRACT.md)",
-            format!("active crate `{crate_name}` is missing CONTRACT.md at {}", path.display()),
+            format!("active crate `{crate_name}` has no readable in-workspace CONTRACT.md: {}", contained.unwrap_err()),
         ));
-    } else if let Err(errs) = validate_contract_file(path, true) {
+        return;
+    };
+    if let Err(errs) = validate_contract_file(&path, true) {
         let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
         diags.push(LayerDiagnostic::new(
             pid, inv, "L-5", "check-layers::l5_contract_invalid", crate_name, layer.as_str(), None, None,

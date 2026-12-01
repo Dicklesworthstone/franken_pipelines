@@ -718,6 +718,10 @@ pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> R
             continue;
         }
         let full_path = repo_root.join(rel_path);
+        let full_path = match crate::rust_scan::resolve_contained_path(repo_root, &full_path) {
+            Ok(path) => path,
+            Err(error) => { errors.push(BudgetError::new(&row.crate_name, error)); continue; }
+        };
         if let Err(contract_errs) = validate_contract_file(&full_path, true) {
             for ce in contract_errs {
                 errors.push(BudgetError::new(format!("{} ({rel_path})", row.crate_name), ce.to_string()));
@@ -756,6 +760,10 @@ pub fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>,
             continue;
         }
         let mpath = repo_root.join(rel).join("Cargo.toml");
+        let mpath = match crate::rust_scan::resolve_contained_path(repo_root, &mpath) {
+            Ok(path) => path,
+            Err(error) => { errs.push(BudgetError::new(rel, error)); continue; }
+        };
         let mtext = match fs::read_to_string(&mpath) {
             Ok(s) => s,
             Err(e) => {
@@ -1022,7 +1030,15 @@ pub fn verify_digests_manifest(repo_root: &Path, digests_path: &Path) -> Result<
             continue;
         }
         count += 1;
-        match fs::read(repo_root.join(rel)) {
+        if !is_safe_relative_contract_path(rel) {
+            errs.push(format!("unsafe pinned path `{rel}`"));
+            continue;
+        }
+        let path = match crate::rust_scan::resolve_contained_path(repo_root, &repo_root.join(rel)) {
+            Ok(path) => path,
+            Err(error) => { errs.push(error); continue; }
+        };
+        match fs::read(path) {
             Ok(bytes) => {
                 let got_hex = blake3_hex(&bytes);
                 if got_hex != exp_hex {
@@ -1387,6 +1403,30 @@ fn emit_budgets_result(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn checked_pins_require_contained_relative_paths() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("fpline-pins-contained-{}", std::process::id()));
+        let root = tmp.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let bytes = b"same content";
+        fs::write(root.join("inside.txt"), bytes).unwrap();
+        let outside = tmp.join("outside.txt");
+        fs::write(&outside, bytes).unwrap();
+        symlink(root.join("inside.txt"), root.join("link-in")).unwrap();
+        symlink(&outside, root.join("link-out")).unwrap();
+        let pins = root.join("pins");
+        let pin = format!("blake3:{}", blake3_hex(bytes));
+        for rel in ["inside.txt", "link-in"] {
+            fs::write(&pins, format!("{pin}  {rel}\n")).unwrap();
+            assert_eq!(verify_digests_manifest(&root, &pins).unwrap(), 1);
+        }
+        for bad in ["../outside.txt", outside.to_str().unwrap(), "link-out"] {
+            fs::write(&pins, format!("{pin}  {bad}\n")).unwrap();
+            assert!(verify_digests_manifest(&root, &pins).is_err(), "{bad}");
+        }
+    }
     use super::*;
 
     fn repo_root() -> PathBuf {

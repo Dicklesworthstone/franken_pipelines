@@ -1664,51 +1664,54 @@ pub fn scan_workspace_raw_manifests(
 ) {
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let root_manifest = workspace_root.join("Cargo.toml");
-    let root_norm = normalize_lexical(&root_manifest);
-    seen.insert(root_norm);
-    match fs::read_to_string(&root_manifest) {
-        Ok(src) => check_raw_manifest_sources(
-            &src,
-            "workspace-root",
-            Some(workspace_root),
-            Some(&root_manifest),
-            profile_id,
-            diagnostics,
-        ),
-        Err(e) => diagnostics.push(CheckDiagnostic {
-            code: "manifest_read_error".to_string(),
-            refusal_code: None,
-            profile: profile_id.map(ToOwned::to_owned),
-            process: None,
-            package: Some("workspace-root".to_string()),
-            detail: format!("failed to read root manifest {}: {e}", root_manifest.display()),
-        }),
-    }
-
-    for (label, mp) in member_manifests {
-        let norm = normalize_lexical(mp);
-        if !seen.insert(norm) {
-            continue;
-        }
-        match fs::read_to_string(mp) {
-            Ok(src) => check_raw_manifest_sources(
+    let manifests = std::iter::once(("workspace-root", root_manifest.as_path()))
+        .chain(member_manifests.iter().copied());
+    for (label, path) in manifests {
+        let read = crate::rust_scan::resolve_contained_path(workspace_root, path).and_then(|resolved| {
+            if !seen.insert(resolved.clone()) { return Ok(()); }
+            let src = fs::read_to_string(&resolved).map_err(|e| format!("{}: {e}", resolved.display()))?;
+            check_raw_manifest_sources(
                 &src,
                 label,
                 Some(workspace_root),
-                Some(mp),
+                Some(&resolved),
                 profile_id,
                 diagnostics,
-            ),
-            Err(e) => diagnostics.push(CheckDiagnostic {
+            );
+            Ok::<_, String>(())
+        });
+        if let Err(detail) = read {
+            diagnostics.push(CheckDiagnostic {
                 code: "manifest_read_error".to_string(),
                 refusal_code: None,
                 profile: profile_id.map(ToOwned::to_owned),
                 process: None,
-                package: Some((*label).to_string()),
-                detail: format!("failed to read member manifest {}: {e}", mp.display()),
-            }),
+                package: Some(label.to_string()),
+                detail,
+            });
         }
     }
+}
+
+fn local_path_is_contained(path: &Path, root: &Path) -> bool {
+    // Some declared-only fixtures have no materialized workspace. Where
+    // there is a real root, even an unresolved suffix must stay under it.
+    let canonical_root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) => {
+            return error.kind() == std::io::ErrorKind::NotFound
+                && !root.is_symlink()
+                && normalize_lexical(path).starts_with(normalize_lexical(root));
+        }
+    };
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(resolved) => return resolved.starts_with(&canonical_root),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn path_escapes_workspace(
@@ -1719,15 +1722,13 @@ fn path_escapes_workspace(
     let p = Path::new(dep_path);
     if p.is_absolute() {
         if let Some(ws) = workspace_root {
-            return !normalize_lexical(p).starts_with(normalize_lexical(ws));
+            return !local_path_is_contained(p, ws);
         }
         return true;
     }
     if let (Some(mp), Some(ws)) = (manifest_path, workspace_root) {
         let base = mp.parent().unwrap_or(ws);
-        let resolved = normalize_lexical(&base.join(p));
-        let ws_norm = normalize_lexical(ws);
-        return !resolved.starts_with(&ws_norm);
+        return !local_path_is_contained(&base.join(p), ws);
     }
     // Without concrete filesystem context (e.g. standalone manifest snippet):
     // normalize lexically (preserving leading `..`), count exact leading ParentDir
@@ -2577,7 +2578,9 @@ pub fn scan_first_party_l3_dir(
         let Some(crate_name) = infer_fpline_crate_name(&file) else {
             continue;
         };
-        let src = match fs::read_to_string(&file) {
+        let source = crate::rust_scan::resolve_contained_path(source_root, &file)
+            .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+        let src = match source {
             Ok(src) => src,
             Err(error) => {
                 diagnostics.push(scan_error(format!("failed to read {}: {error}", file.display())));
@@ -3432,9 +3435,7 @@ fn check_package_source(
             let path_inside_ws = if workspace_root.is_empty() || pkg.manifest_path.is_empty() {
                 in_ws
             } else {
-                let mp = normalize_lexical(Path::new(&pkg.manifest_path));
-                let ws = normalize_lexical(Path::new(workspace_root));
-                mp.starts_with(&ws)
+                local_path_is_contained(Path::new(&pkg.manifest_path), Path::new(workspace_root))
             };
             if !in_ws || !path_inside_ws || pkg.manifest_path.contains("/../") {
                 diagnostics.push(CheckDiagnostic {
@@ -4827,7 +4828,12 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     if !cfg.raw_manifests.is_empty() {
         for mp in &cfg.raw_manifests {
-            match fs::read_to_string(mp) {
+            let checked = if is_live_workspace {
+                crate::rust_scan::resolve_contained_path(ws_root_path.as_deref().unwrap_or_else(|| Path::new(".")), mp)
+            } else {
+                Ok(mp.clone())
+            };
+            match checked.and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string())) {
                 Ok(src) => check_raw_manifest_sources(
                     &src,
                     &mp.to_string_lossy(),
@@ -5983,6 +5989,35 @@ asupersync = { path = "../asupersync" }
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, "l3_source_scan_error");
         assert!(diagnostics[0].detail.contains("lib.rs"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_and_dependency_paths_must_resolve_in_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("fpline-deps-path-root-{}", std::process::id()));
+        let root = tmp.join("workspace");
+        let stored = root.join("stored");
+        let external = tmp.join("other");
+        for dir in [&stored, &external] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\nname = \"fixture\"\n").unwrap();
+        }
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        let good = root.join("good");
+        let other = root.join("other");
+        symlink(&stored, &good).unwrap();
+        symlink(&external, &other).unwrap();
+        let mut diagnostics = Vec::new();
+        let good_manifest = good.join("Cargo.toml");
+        scan_workspace_raw_manifests(&root, &[("good", &good_manifest)], None, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let other_manifest = other.join("Cargo.toml");
+        scan_workspace_raw_manifests(&root, &[("other", &other_manifest)], None, &mut diagnostics);
+        assert!(diagnostics.iter().any(|d| d.code == "manifest_read_error" && d.detail.contains("outside")));
+        let root_manifest = root.join("Cargo.toml");
+        assert!(!path_escapes_workspace("good", Some(&root_manifest), Some(&root)));
+        assert!(path_escapes_workspace("other", Some(&root_manifest), Some(&root)));
     }
 
     #[test]
