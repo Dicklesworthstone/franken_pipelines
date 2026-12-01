@@ -2786,7 +2786,7 @@ where
 }
 
 /// Honest CLI smoke entrypoint supporting `--harness-cmd <tid>=<exe>` (per-input stdin runner)
-/// and `--harness-probe <tid>=<e2e_bd_013_bin>` (compiled probe calling `fpln_codec_driver::fuzz_one_input`).
+/// and `--harness-probe fpln_codec=<e2e_bd_013_bin>` (compiled probe calling `fpln_codec_driver::fuzz_one_input`).
 /// Any target with no bound executable or no implemented harness reports `NOT-RUN / 0`.
 pub fn run_honest_wiring_smoke(
     reg: &FuzzRegistry,
@@ -2797,6 +2797,22 @@ pub fn run_honest_wiring_smoke(
     harness_cmds: &BTreeMap<String, PathBuf>,
     harness_probes: &BTreeMap<String, PathBuf>,
 ) -> (Json, Vec<SecurityDiag>) {
+    let mut invalid_targets = BTreeSet::new();
+    let mut binding_diags = Vec::new();
+    for target in &reg.targets {
+        let tid = target.target_id.as_str();
+        if target.status != "implemented" || !harness_probes.contains_key(tid) { continue; }
+        let (code, detail) = if tid != "fpln_codec" {
+            ("fuzz_probe_target_mismatch", "the BD-013 probe executes only the fpln_codec target")
+        } else if harness_cmds.contains_key(tid) {
+            ("fuzz_harness_binding_conflict", "bind a target to either a per-input command or a probe")
+        } else {
+            continue;
+        };
+        invalid_targets.insert(tid);
+        binding_diags.push(SecurityDiag::ci(code, tid, detail));
+    }
+
     // Handle targets bound via compiled probe binary (e.g. e2e_bd_013 `bd013_probe_fuzz_smoke`)
     // separately from per-input subprocess commands, while keeping all planned targets NOT-RUN / 0.
     let (mut receipt, mut diags) = execute_fuzz_smoke_with_runner(
@@ -2806,11 +2822,13 @@ pub fn run_honest_wiring_smoke(
         seed,
         per_input_timeout_ms,
         |target, input| {
+            if invalid_targets.contains(target.target_id.as_str()) { return None; }
             harness_cmds
                 .get(&target.target_id)
                 .map(|exe| run_subprocess_harness(exe, input, per_input_timeout_ms))
         },
     );
+    diags.append(&mut binding_diags);
     if !harness_probes.is_empty()
         && let Json::Object(ref mut top) = receipt
         && let Some(Json::Array(rows)) = top.get_mut("targets")
@@ -2818,7 +2836,7 @@ pub fn run_honest_wiring_smoke(
         for row in rows.iter_mut() {
             let tid = row.get("target_id").and_then(Json::as_str).unwrap_or("").to_owned();
             let status = row.get("status").and_then(Json::as_str).unwrap_or("");
-            if status != "implemented" {
+            if status != "implemented" || invalid_targets.contains(tid.as_str()) {
                 continue;
             }
             if let Some(probe_bin) = harness_probes.get(&tid) {
@@ -2956,7 +2974,7 @@ pub fn run(args: &[String]) -> ExitCode {
             "--fuzz-smoke" => run_smoke = true,
             "--json" => json_out = true,
             "-h" | "--help" => {
-                eprintln!("Usage: cargo run -p xtask -- check-security (--sbom [--live] | --scan-secrets | --scan-text [--patterns <p>] | --check-fuzz [--harness-cmd <tid>=<exe>] [--harness-probe <tid>=<exe>] | --check-threat-model | --scaffold-receipt) [options]");
+                eprintln!("Usage: cargo run -p xtask -- check-security (--sbom [--live] | --scan-secrets | --scan-text [--patterns <p>] | --check-fuzz [--harness-cmd <tid>=<exe>] [--harness-probe fpln_codec=<exe>] | --check-threat-model | --scaffold-receipt) [options]");
                 return ExitCode::SUCCESS;
             }
             p if !p.starts_with('-') => scan_targets.push(PathBuf::from(p)),
@@ -4159,6 +4177,25 @@ mod tests {
         let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("cer_csv")).expect("cer_csv");
         assert_eq!(planned.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"));
         assert_eq!(planned.get("inputs_executed").and_then(Json::as_usize), Some(0));
+
+        let sentinel = mk_probe("misbound_probe.sh", concat!(
+            ": > \"$(dirname \"$0\")/misbound-ran\"\n",
+            "printf 'BD013_JSON:{\"cases\":1024,\"crashes\":0,\"verdict\":\"PASS\"}\\n'\n",
+        ));
+        for (tid, duplicate, code) in [
+            ("etariff_xml", false, "fuzz_probe_target_mismatch"),
+            ("fpln_codec", true, "fuzz_harness_binding_conflict"),
+        ] {
+            let probes = BTreeMap::from([(tid.to_owned(), sentinel.clone())]);
+            let commands = if duplicate { probes.clone() } else { BTreeMap::new() };
+            let (receipt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, &commands, &probes);
+            assert!(diags.iter().any(|d| d.code == code && d.subject == tid), "{diags:?}");
+            let row = receipt.get("targets").and_then(Json::as_array).unwrap().iter()
+                .find(|r| r.get("target_id").and_then(Json::as_str) == Some(tid)).unwrap();
+            assert_eq!(row.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"));
+            assert_eq!(row.get("inputs_executed").and_then(Json::as_usize), Some(0));
+            assert!(!pdir.join("misbound-ran").exists(), "invalid binding ran a subprocess for {tid}");
+        }
 
         // 3. Probe reporting FAIL verdict with crashes -> FAIL + measured crashes.
         let report_fail = mk_probe(
