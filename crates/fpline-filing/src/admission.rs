@@ -165,6 +165,28 @@ pub fn admit_xbrl(
     respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
+    build_xbrl(None, batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+/// Append a corrected interpretation of the same source cell and issuer vintage.
+/// The new batch passes the same source, duplicate, unit and identity checks as
+/// initial admission. Core re-extraction requires a changed extraction identity
+/// and preserves the predecessor's restrictions and immutable ancestry.
+#[allow(clippy::too_many_arguments)]
+pub fn reextract_xbrl(
+    previous: &FilingFact, batch: &ExtractionBatch<'_>, rule_id: &str, occurrence: usize,
+    respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_xbrl(Some(previous), batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_xbrl(
+    previous: Option<&FilingFact>, batch: &ExtractionBatch<'_>, rule_id: &str, occurrence: usize,
+    respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
     let rule = batch.mapping().rule(rule_id).ok_or(AdmissionError::MissingCell)?;
     let cell = batch.cell(rule_id).ok_or(AdmissionError::MissingCell)?;
     let mapped = cell.require_present()?.get(occurrence).ok_or(AdmissionError::MissingCell)?;
@@ -211,7 +233,7 @@ pub fn admit_xbrl(
         respondent: respondent.respondent.clone(), form: rule.address().form.clone(), period,
         locator: FilingLocator::Xbrl { element: qname(&decoded.concept), context: source_context.id.clone(), dimensions },
     }, filing_value, decoded.raw_lexical_token.to_owned(), source_sha256, parser.clone());
-    let fact = FilingFact::from_admitted_act(spec, act, source, sender_taint)?;
+    let fact = admit_fact(previous, spec, act, source, sender_taint)?;
     Ok(AdmittedExtraction { fact, provenance: ExtractionProvenance {
         source_sha256, mapping_sha256: batch.mapping().sha256(), parser, rule_id: rule_id.into(),
         address: rule.address().clone(),
@@ -226,6 +248,27 @@ pub fn admit_xbrl(
 #[allow(clippy::too_many_arguments)]
 pub fn admit_dbf(
     batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
+    context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_dbf(None, batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+/// Append a parser or mapping correction for an existing DBF FilingFact. The
+/// source bytes, raw field token, key, filing act and publication remain fixed;
+/// the newly pinned interpretation retains its own physical source provenance.
+#[allow(clippy::too_many_arguments)]
+pub fn reextract_dbf(
+    previous: &FilingFact, batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
+    context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_dbf(Some(previous), batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dbf(
+    previous: Option<&FilingFact>, batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
     context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
@@ -249,7 +292,7 @@ pub fn admit_dbf(
         respondent: respondent.respondent.clone(), form: rule.address.form.clone(), period,
         locator: FilingLocator::PageLine { page: rule.address.page.clone(), line: rule.address.line.clone(), column: Some(rule.address.column.clone()) },
     }, value, raw_token, source_sha256, parser.clone());
-    let fact = FilingFact::from_admitted_act(spec, act, source, sender_taint)?;
+    let fact = admit_fact(previous, spec, act, source, sender_taint)?;
     Ok(AdmittedExtraction { fact, provenance: ExtractionProvenance {
         source_sha256, mapping_sha256: batch.mapping().sha256(), parser, rule_id: rule_id.into(), address: rule.address.clone(),
         coordinate: ExtractionCoordinate::Dbf { table: request.table.clone(), record_index: observed.record_index(),
@@ -261,6 +304,18 @@ pub fn admit_dbf(
         mapping_effective_on: None,
         period_convention: convention, respondent_authority: Some(respondent.authority),
     } })
+}
+
+fn admit_fact(
+    previous: Option<&FilingFact>, spec: FilingFactSpec, act: &LegalFact,
+    source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<FilingFact, AdmissionError> {
+    // Keep inheritance inside the core constructor: a guarded projection is
+    // neither the complete previous record nor a source of its restrictions.
+    match previous {
+        Some(previous) => FilingFact::reextract(previous, spec, act, source, sender_taint),
+        None => FilingFact::from_admitted_act(spec, act, source, sender_taint),
+    }.map_err(Into::into)
 }
 
 fn exact_value(

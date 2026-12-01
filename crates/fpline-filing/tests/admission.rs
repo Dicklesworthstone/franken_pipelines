@@ -7,9 +7,9 @@ use common::{scope, time};
 use fpline_claim::*;
 use fpline_filing::{admission::*, extract::{ExtractionBatch, ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
 use fpline_time::{AvailabilityTime, CivilDate};
-use fpline_units::{Registry, WorldId};
+use fpline_units::{BasisDefinition, BasisId, BasisRow, Registry, Source, Unit, WorldId};
 use fpline_xbrl::{sha256::sha256_bytes, taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256}, xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod}};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ENTRY: &str = "https://example.invalid/admission.xsd";
 const SCHEMA: &[u8] = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="urn:synthetic:admission">
@@ -35,6 +35,9 @@ fn source(facts: &str) -> String {
 }
 fn energy(text: &str) -> String { format!(r#"<t:Energy contextRef="c" unitRef="u" decimals="INF">{text}</t:Energy>"#) }
 fn batch<'a>(bytes: &'a str, monetary: bool, extra: &str) -> ExtractionBatch<'a> {
+    batch_with_map(bytes, monetary, extra, |text| text)
+}
+fn batch_with_map<'a>(bytes: &'a str, monetary: bool, extra: &str, change: impl FnOnce(String) -> String) -> ExtractionBatch<'a> {
     let resources = [PinnedResource { uri: ENTRY, bytes: SCHEMA, sha256: sha256_bytes(SCHEMA) }];
     let mut p = PinnedTaxonomyPackage { package_id: "synthetic", version: "1", entrypoint: ENTRY, resources: &resources, package_sha256: [0;32] };
     p.package_sha256 = package_manifest_sha256(&p).unwrap();
@@ -69,6 +72,7 @@ dimensions = []
 authority = "synthetic:independent-map-handoff"
 {extra}
 "#, hex(pin.package_sha256), hex(pin.entrypoint_sha256));
+    let text = change(text);
     let map = ConceptMap::load(&text, sha256_bytes(text.as_bytes())).unwrap();
     let request = ExtractionRequest { form: FilingForm::Form2, entity_scheme: "urn:synthetic:cid".into(),
         entity_identifier: "C001060".into(), effective_on: CivilDate::new(2025, 7, 1).unwrap(),
@@ -80,6 +84,9 @@ fn identity() -> XbrlRespondentBinding {
         respondent: FilingRespondent::Cid(scope("C001060")), authority: sha(b"synthetic entity scheme admission") }
 }
 fn handoff(bytes: &[u8]) -> (FilingAdmissionContext, LegalFact, SourceRestrictions) {
+    handoff_with_act(bytes, |_| {})
+}
+fn handoff_with_act(bytes: &[u8], change: impl FnOnce(&mut LegalFactSpec)) -> (FilingAdmissionContext, LegalFact, SourceRestrictions) {
     let world = WorldId::parse("shp.fixture").unwrap();
     let restrictions = SourceRestrictions { label: Label::public(), rights: records_common::rights() };
     let raw = sha(bytes);
@@ -91,6 +98,7 @@ fn handoff(bytes: &[u8]) -> (FilingAdmissionContext, LegalFact, SourceRestrictio
     spec.conditions.clear(); spec.refund_conditions.clear(); spec.retroactivity = Retroactivity::None;
     spec.provenance.sources.insert(raw);
     spec.input_restrictions = BTreeMap::from([(RecordInputId::Source(raw), restrictions.clone())]);
+    change(&mut spec);
     let context = FilingAdmissionContext { world, filing_id: spec.instrument.identity.clone(), vintage: FilingVintage::OriginallyFiled,
         publication_time: AvailabilityTime::at(time(11)), confidentiality: Label::public(), rights: records_common::rights(), existence: Existence::ContentOnly };
     (context, LegalFact::from_admitted_act(spec, &Label::public()).unwrap(), restrictions)
@@ -256,4 +264,171 @@ fn fractional_time_unknown_zone_and_reversed_period_never_round_or_guess() {
     let a=filing_period(&XbrlPeriod::Instant(date("2025-01-01T24:00:00Z")),PeriodConvention::RequireTimezone).unwrap();
     let b=filing_period(&XbrlPeriod::Instant(date("2025-01-02T00:00:00.000Z")),PeriodConvention::RequireTimezone).unwrap();
     assert_eq!(a,b);
+}
+
+fn corrected_batch<'a>(xml: &'a str, extra: &str) -> ExtractionBatch<'a> {
+    // The measure QName belongs to this synthetic schema. Its interpretation
+    // changes only through the explicitly pinned owner map, never a value arg.
+    batch_with_map(xml, false, extra, |text| text.replace(
+        "output = \"Dth\", basis = \"BTU-IT\"", "output = \"GJ\", basis = \"SI\""))
+}
+fn corrected_registry() -> Registry {
+    Registry::new([
+        common::energy(1).basis_row().clone(),
+        BasisRow::new(BasisId::parse("SI").unwrap(), Unit::Gigajoule, BasisDefinition::SiEnergy,
+            Source::new("synthetic corrected unit interpretation", common::digest("corrected SI unit source")).unwrap()).unwrap(),
+    ], []).unwrap()
+}
+fn archived(admitted: &AdmittedExtraction) -> Vec<u8> {
+    let reader = records_common::disclosure(admitted.fact().world(), false);
+    records_common::visible(admitted.fact().project_archive(&reader.context()).unwrap()).unwrap().body().to_vec()
+}
+fn licensed_reader(world: &WorldId, source: SourceRights) -> records_common::Disclosure {
+    let mut reader = records_common::disclosure(world, false);
+    let grant = RightsGrant {
+        id: scope("reextraction-source-grant"), source, world: world.clone(),
+        recipients: BTreeSet::from([reader.viewer.recipient().clone()]),
+        purposes: BTreeSet::from([reader.viewer.purpose().clone()]),
+        venues: BTreeSet::from([reader.usage.venue.clone()]),
+        forms: BTreeSet::from([DisclosureForm::TypedValue]), fields: BTreeSet::new(),
+        byte_objects: BTreeSet::new(), reconstruction_inputs: BTreeSet::new(),
+        required_conditions: BTreeSet::new(), validity: common::interval(0, 2000),
+    };
+    reader.policy = DisclosurePolicy::new(2, vec![(world.clone(), Label::public())], vec![], vec![grant]).unwrap();
+    reader.usage.sources.insert(source, SourceUse::default());
+    reader
+}
+
+#[test]
+fn corrected_xbrl_map_creates_a_linked_immutable_interpretation_of_the_same_token() {
+    let xml = source(&energy("-00123.4500"));
+    let previous = admitted(&batch(&xml, false, ""));
+    let old_view = view(&previous); let old_bytes = archived(&previous);
+    let corrected = corrected_batch(&xml, "");
+    let (context, act, restrictions) = handoff(xml.as_bytes());
+    let run = || reextract_xbrl(previous.fact(), &corrected, "value", 0, &identity(), &context,
+        convention(), &corrected_registry(), &act, &restrictions, &Label::public()).unwrap();
+    let next = run(); let shown = view(&next);
+    assert!(next.fact().verify_identity()); assert_ne!(next.fact().id(), previous.fact().id());
+    assert_eq!(shown.supersedes_extraction(), Some(previous.fact().id()));
+    assert_eq!(shown.key(), old_view.key()); assert_eq!(shown.filing_act(), old_view.filing_act());
+    assert_eq!(shown.publication_time(), old_view.publication_time());
+    assert_eq!(shown.source_sha256(), sha(xml.as_bytes())); assert_eq!(shown.raw_token(), "-00123.4500");
+    assert_eq!(shown.key().vintage, FilingVintage::OriginallyFiled);
+    let FilingValueView::Quantity { quantity, unit, basis } = shown.value() else { panic!("corrected quantity required") };
+    assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale, quantity.reporting_scale), (-1_234_500, 4, 4, 4));
+    assert_eq!(unit, "GJ"); assert_eq!(basis.definition(), &BasisDefinition::SiEnergy);
+    assert_ne!(shown.value(), old_view.value()); assert_ne!(shown.extraction(), old_view.extraction());
+    assert_eq!(next.provenance_for_storage().mapping_sha256, corrected.mapping().sha256());
+    assert_eq!(next.provenance_for_storage().coordinate, previous.provenance_for_storage().coordinate);
+    assert_eq!(run().fact().id(), next.fact().id());
+    assert_eq!(view(&previous), old_view); assert_eq!(archived(&previous), old_bytes);
+
+    let revised = corrected_batch(&xml, "attributes = { correction = \"reviewed-again\" }");
+    let third = reextract_xbrl(next.fact(), &revised, "value", 0, &identity(), &context,
+        convention(), &corrected_registry(), &act, &restrictions, &Label::public()).unwrap();
+    assert_eq!(view(&third).supersedes_extraction(), Some(next.fact().id()));
+    assert_eq!(view(&third).value(), shown.value());
+    assert_eq!(view(&next), shown); assert_eq!(view(&previous), old_view);
+}
+
+#[test]
+fn xbrl_correction_requires_a_new_extraction_identity_and_an_admitted_unit_basis() {
+    let xml = source(&energy("7")); let original = batch(&xml, false, ""); let previous = admitted(&original);
+    let (context, act, source) = handoff(xml.as_bytes());
+    assert_eq!(reextract_xbrl(previous.fact(), &original, "value", 0, &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+    let old_row = common::energy(1).basis_row().clone();
+    let changed_citation = BasisRow::new(old_row.id().clone(), old_row.unit(), old_row.definition().clone(),
+        Source::new("different basis citation", common::digest("new basis citation")).unwrap()).unwrap();
+    let changed_registry = Registry::new([changed_citation], []).unwrap();
+    assert_eq!(reextract_xbrl(previous.fact(), &original, "value", 0, &identity(), &context,
+        convention(), &changed_registry, &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+    let changed = corrected_batch(&xml, "");
+    assert_eq!(reextract_xbrl(previous.fact(), &changed, "value", 0, &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(184));
+}
+
+#[test]
+fn xbrl_parser_correction_cannot_change_source_key_vintage_publication_act_or_world() {
+    let xml = source(&energy("7")); let previous = admitted(&batch(&xml, false, "")); let before = archived(&previous);
+    let corrected = corrected_batch(&xml, ""); let (context, act, restrictions) = handoff(xml.as_bytes());
+    let other_act = handoff_with_act(xml.as_bytes(), |spec| spec.instrument.locator = "another issuer-act record".into()).1;
+    for change in 0..8 {
+        let mut changed_context = context.clone(); let mut respondent = identity(); let mut zone = convention();
+        match change {
+            0 => respondent.respondent = FilingRespondent::Cid(scope("C009999")),
+            1 => changed_context.vintage = FilingVintage::Amended(1),
+            2 => changed_context.vintage = FilingVintage::Resubmitted(1),
+            3 => changed_context.publication_time = AvailabilityTime::at(time(12)),
+            4 => changed_context.filing_id = scope("another-filing"),
+            5 => zone = PeriodConvention::FixedOffset { minutes_east_of_utc: 60, authority: sha(b"different period interpretation") },
+            6 => {},
+            _ => changed_context.world = WorldId::parse("shp.other").unwrap(),
+        }
+        let result = reextract_xbrl(previous.fact(), &corrected, "value", 0, &respondent, &changed_context,
+            zone, &corrected_registry(), if change == 6 { &other_act } else { &act }, &restrictions, &Label::public());
+        assert_eq!(result.unwrap_err().refusal_code(), Some(if change == 7 { 305 } else { 108 }), "change {change}");
+    }
+    let changed_xml = source(&energy("8")); let changed = corrected_batch(&changed_xml, "");
+    assert_eq!(reextract_xbrl(previous.fact(), &changed, "value", 0, &identity(), &context,
+        convention(), &corrected_registry(), &act, &restrictions, &Label::public()).unwrap_err().refusal_code(), Some(108));
+    assert_eq!(archived(&previous), before);
+}
+
+#[test]
+fn xbrl_reextraction_cannot_choose_one_duplicate_cell() {
+    let xml = source(&energy("7")); let previous = admitted(&batch(&xml, false, ""));
+    for other in ["7", "8"] {
+        let duplicate = source(&(energy("7") + &energy(other))); let corrected = corrected_batch(&duplicate, "");
+        let (context, act, restrictions) = handoff(duplicate.as_bytes());
+        for occurrence in 0..2 {
+            assert_eq!(reextract_xbrl(previous.fact(), &corrected, "value", occurrence, &identity(), &context,
+                convention(), &corrected_registry(), &act, &restrictions, &Label::public()).unwrap_err().refusal_code(), Some(207));
+        }
+    }
+}
+
+#[test]
+fn xbrl_reextraction_retains_predecessor_confidentiality_under_a_weaker_handoff() {
+    let xml = source(&energy("7")); let original = batch(&xml, false, ""); let corrected = corrected_batch(&xml, "");
+    let (context, act, restrictions) = handoff(xml.as_bytes());
+    for origin in 0..3 {
+        let mut old_context = context.clone(); let mut old_source = restrictions.clone(); let mut sender = Label::public();
+        let internal = Label::new([Restriction::Internal]).unwrap();
+        match origin { 0 => old_context.confidentiality = internal, 1 => old_source.label = internal, _ => sender = internal }
+        let previous = admit_xbrl(&original, "value", 0, &identity(), &old_context, convention(), &registry(), &act, &old_source, &sender).unwrap();
+        let next = reextract_xbrl(previous.fact(), &corrected, "value", 0, &identity(), &context,
+            convention(), &corrected_registry(), &act, &restrictions, &Label::public()).unwrap();
+        let outsider = records_common::disclosure(next.fact().world(), false);
+        assert_eq!(previous.fact().project(&outsider.context()).unwrap(), Projected::NotFound);
+        assert_eq!(next.fact().project(&outsider.context()).unwrap(), Projected::NotFound);
+        let reviewer = records_common::disclosure(next.fact().world(), true);
+        let shown = records_common::visible(next.fact().project(&reviewer.context()).unwrap()).unwrap();
+        assert_eq!(shown.raw_token(), "7"); assert_eq!(shown.supersedes_extraction(), Some(previous.fact().id()));
+    }
+}
+
+#[test]
+fn xbrl_reextraction_retains_prior_rights_and_uses_current_grants() {
+    let xml = source(&energy("7")); let original = batch(&xml, false, ""); let corrected = corrected_batch(&xml, "");
+    let (context, act, restrictions) = handoff(xml.as_bytes());
+    let licensed = SourceRights { source: common::digest("licensed XBRL source"), terms: common::digest("XBRL source terms") };
+    for origin in 0..2 {
+        let mut old_context = context.clone(); let mut old_source = restrictions.clone();
+        let rights = RightsManifest::new([licensed]).unwrap();
+        if origin == 0 { old_context.rights = rights; } else { old_source.rights = rights; }
+        let previous = admit_xbrl(&original, "value", 0, &identity(), &old_context, convention(), &registry(), &act, &old_source, &Label::public()).unwrap();
+        let next = reextract_xbrl(previous.fact(), &corrected, "value", 0, &identity(), &context,
+            convention(), &corrected_registry(), &act, &restrictions, &Label::public()).unwrap();
+        let denied = records_common::disclosure(next.fact().world(), false);
+        assert_eq!(common::refusal(previous.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
+        assert_eq!(common::refusal(next.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
+        let allowed = licensed_reader(next.fact().world(), licensed);
+        let before = records_common::visible(previous.fact().project(&allowed.context()).unwrap()).unwrap();
+        let shown = records_common::visible(next.fact().project(&allowed.context()).unwrap()).unwrap();
+        assert_eq!(shown.supersedes_extraction(), Some(previous.fact().id())); assert_eq!(shown.raw_token(), before.raw_token());
+        assert_eq!(common::refusal(next.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
+        assert_eq!(records_common::visible(previous.fact().project(&allowed.context()).unwrap()).unwrap(), before);
+    }
 }

@@ -8,6 +8,8 @@ Survey ingestion and future Stamp consumers. Decode actual FERC eTariff export
 records and compare snapshots without inferring operative legal authority.
 Map legacy DBF schedule cells and bridge usable XBRL/DBF observations into
 immutable Plumb FilingFacts using a separate admitted FilingAct.
+Append source-bound parser and mapping corrections on the same issuer vintage,
+preserving the earlier extraction and its restrictions (BD-035 / BD-051).
 
 ## Inputs
 
@@ -45,6 +47,13 @@ an explicit authority-pinned entity-scheme binding or period-scoped legacy
 crosswalk. Zone-less reporting dates require an explicit offset convention and
 its source-owner authority; no geography or host timezone is consulted.
 
+`reextract_xbrl` and `reextract_dbf` take the previous opaque FilingFact followed
+by the corresponding admission arguments. They use the same immutable-batch
+selection and validation paths as initial admission. The current parser version,
+mapping digest, respondent authority, period convention and applicable mapping
+date determine the new extraction identity; callers cannot supply a replacement
+number or a fabricated parser identity.
+
 ## Outputs
 
 An immutable `ExtractionBatch` retains the decoded source document, mapping,
@@ -73,6 +82,9 @@ coordinates, deletion markers and descriptor precision. Selected respondent/year
 records outside the mapping remain in an explicit unmatched census. An
 `AdmittedExtraction` couples the opaque FilingFact with companion provenance for
 trusted storage; external record projections still use Plumb's disclosure guard.
+Successful re-extraction returns another `AdmittedExtraction`, with current
+source provenance and a FilingFact whose ancestry names the exact predecessor.
+The earlier body remains available unchanged; the issuer vintage is retained.
 
 ## Invariants
 
@@ -98,6 +110,11 @@ trusted storage; external record projections still use Plumb's disclosure guard.
 - Admission binds the original source, filing instrument, publication, world,
   mapping digest, mapping date, respondent authority and period convention.
   Source, FilingAct and sender restrictions survive admission.
+- Re-extraction additionally preserves the prior world, cell key, issuer vintage,
+  filing instrument, FilingAct, publication, raw source digest and exact token.
+  Its extraction identity must change. Core `FilingFact::reextract` joins the
+  predecessor's confidentiality, rights and existence restrictions directly;
+  a weaker new handoff cannot remove them.
 - Reporting precision remains separate from lexical scale. Fractional currency
   minor units refuse instead of rounding. Unsupported XBRL accuracy remains in
   extraction rather than becoming an overstated FilingFact.
@@ -108,6 +125,11 @@ Map/schema drift is 242 `SchemaDrift`; changed source/reparse identity is 247
 `ReparseMismatch`; duplicate use is 207 `Conflicted`; incompatible or absent unit
 bindings are 184 `UndeclaredUnit`; unasked use is 250 `UnaskedAsZero`; required
 missing, blank or unsupported cells are 270 `FilingIncomplete`.
+At re-extraction, a changed source/token, key/vintage, instrument, FilingAct or
+publication, or an unchanged extraction identity, refuses 108 `EditNotSupersede`.
+A changed world refuses 305 `WorldMismatch`. The shared source checks still
+refuse duplicate, unavailable, unmapped or incompatible-unit observations before
+construction; a correction does not bypass those checks.
 
 Lexical parsing rejects malformed and nonfinite numbers, overflow, excess scale,
 fractional currency minor units, unsupported calendar duration components,
@@ -195,6 +217,10 @@ pinned mapping, exact current/prior values, crosswalk identity, source byte
 coordinates, separate lexical/reporting precision, missing/deleted/duplicate
 refusals, leap-year intervals, source/act binding and guarded disclosure. These
 are authored regression tests, not independently qualified official filings.
+Correction regressions use separately pinned synthetic mapping interpretations
+over identical raw XBRL/DBF bytes. They cover immutable predecessor links and
+issuer vintages, unchanged-identity and changed-source/key refusals, and inherited
+restrictions through the core constructor.
 
 ### Primary format references
 
@@ -209,6 +235,9 @@ or qualified here. Full XSD/custom datatype validation, full-form census gates,
 governed acquisition, persistent schema-quarantine admission, live weekly harvest,
 eCFR/submission-XML readers, independent publication proof, CLI integration and
 the full BD-055/BD-063 acceptance suites remain outstanding.
+The correction APIs construct immutable records; they do not append an admission
+event, update an anchor or qualify a changed schema for decision use. BD-051's
+historical cuts and operational admission coordinates remain store responsibilities.
 
 Civil date support and free text remain extraction outputs; the core does not
 yet admit those nonnumeric value shapes as FilingFacts. The new physical kinds

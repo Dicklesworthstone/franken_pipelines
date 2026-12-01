@@ -15,7 +15,7 @@ use fpline_money::Ccy;
 use fpline_time::{AvailabilityTime, CivilDate};
 use fpline_units::{Registry, WorldId};
 use fpline_xbrl::{decode_dbf, sha256::sha256_bytes};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const TABLE: &str = "synthetic_cost_serv";
 
@@ -84,6 +84,9 @@ fn batch(bytes: &[u8]) -> DbfExtractionBatch<'_> { extracted(bytes, &pinned(mone
 fn registry() -> Registry { Registry::new([common::energy(1).basis_row().clone()], []).unwrap() }
 
 fn handoff(bytes: &[u8]) -> (FilingAdmissionContext, LegalFact, SourceRestrictions) {
+    handoff_with_act(bytes, |_| {})
+}
+fn handoff_with_act(bytes: &[u8], change: impl FnOnce(&mut LegalFactSpec)) -> (FilingAdmissionContext, LegalFact, SourceRestrictions) {
     let world = WorldId::parse("shp.fixture").unwrap();
     let source = SourceRestrictions { label: Label::public(), rights: records_common::rights() };
     let raw = sha(bytes);
@@ -95,6 +98,7 @@ fn handoff(bytes: &[u8]) -> (FilingAdmissionContext, LegalFact, SourceRestrictio
     spec.conditions.clear(); spec.refund_conditions.clear(); spec.retroactivity = Retroactivity::None;
     spec.provenance.sources.insert(raw);
     spec.input_restrictions = BTreeMap::from([(RecordInputId::Source(raw), source.clone())]);
+    change(&mut spec);
     let context = FilingAdmissionContext {
         world, filing_id: spec.instrument.identity.clone(), vintage: FilingVintage::OriginallyFiled,
         publication_time: AvailabilityTime::at(time(11)), confidentiality: Label::public(),
@@ -292,4 +296,174 @@ fn identical_reparse_keeps_identity_and_crosswalk_authority_is_bound() {
     assert_ne!(a.fact().id(), changed.fact().id());
     assert_eq!(view(&a).key(), view(&changed).key());
     assert_ne!(view(&a).extraction(), view(&changed).extraction());
+}
+
+fn corrected_spec(bytes: &[u8]) -> DbfScheduleSpec {
+    let mut spec = money_spec(bytes);
+    // A DBF field has no source unit tag. Correcting its pinned interpretation
+    // changes the typed value while the field bytes and output cell stay fixed.
+    spec.rules[0].unit = DbfUnitBinding { unit: "Dth".into(), basis: Some("BTU-IT".into()), currency: None };
+    spec
+}
+fn corrected_batch(bytes: &[u8]) -> DbfExtractionBatch<'_> {
+    extracted(bytes, &pinned(corrected_spec(bytes)))
+}
+fn archived(admitted: &AdmittedExtraction) -> Vec<u8> {
+    let reader = records_common::disclosure(admitted.fact().world(), false);
+    records_common::visible(admitted.fact().project_archive(&reader.context()).unwrap()).unwrap().body().to_vec()
+}
+fn licensed_reader(world: &WorldId, source: SourceRights) -> records_common::Disclosure {
+    let mut reader = records_common::disclosure(world, false);
+    let grant = RightsGrant {
+        id: scope("dbf-reextraction-source-grant"), source, world: world.clone(),
+        recipients: BTreeSet::from([reader.viewer.recipient().clone()]),
+        purposes: BTreeSet::from([reader.viewer.purpose().clone()]),
+        venues: BTreeSet::from([reader.usage.venue.clone()]),
+        forms: BTreeSet::from([DisclosureForm::TypedValue]), fields: BTreeSet::new(),
+        byte_objects: BTreeSet::new(), reconstruction_inputs: BTreeSet::new(),
+        required_conditions: BTreeSet::new(), validity: common::interval(0, 2000),
+    };
+    reader.policy = DisclosurePolicy::new(2, vec![(world.clone(), Label::public())], vec![], vec![grant]).unwrap();
+    reader.usage.sources.insert(source, SourceUse::default());
+    reader
+}
+
+#[test]
+fn corrected_dbf_map_links_a_new_typed_interpretation_without_changing_source_bytes() {
+    let bytes = table(&[(286, 2020, 110, "-00123.4500", "98.1200", false)]);
+    let previous = admit(&batch(&bytes), "current").unwrap(); let before = view(&previous); let saved = archived(&previous);
+    let corrected = corrected_batch(&bytes); let (context, act, source) = handoff(&bytes);
+    let run = || reextract_dbf(previous.fact(), &corrected, "current", &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap();
+    let next = run(); let shown = view(&next);
+    assert!(next.fact().verify_identity()); assert_ne!(next.fact().id(), previous.fact().id());
+    assert_eq!(shown.supersedes_extraction(), Some(previous.fact().id()));
+    assert_eq!(shown.key(), before.key()); assert_eq!(shown.filing_act(), before.filing_act());
+    assert_eq!(shown.publication_time(), before.publication_time());
+    assert_eq!(shown.key().vintage, FilingVintage::OriginallyFiled);
+    assert_eq!(shown.source_sha256(), sha(&bytes));
+    assert_eq!(shown.raw_token(), format!("{:>14}", "-00123.4500"));
+    assert_eq!(shown.raw_token(), before.raw_token()); assert_ne!(shown.value(), before.value());
+    let FilingValueView::Money(original) = before.value() else { panic!("original monetary interpretation required") };
+    assert_eq!(original.minor(), -12_345);
+    let FilingValueView::Quantity { quantity, unit, .. } = shown.value() else { panic!("corrected quantity required") };
+    assert_eq!(unit, "Dth"); assert_eq!(quantity.basis, "BTU-IT");
+    assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale, quantity.reporting_scale), (-1_234_500, 4, 4, 2));
+    assert_eq!(next.provenance_for_storage().coordinate, previous.provenance_for_storage().coordinate);
+    assert_eq!(next.provenance_for_storage().mapping_sha256, corrected.mapping().sha256());
+    assert_ne!(shown.extraction(), before.extraction());
+    assert_eq!(run().fact().id(), next.fact().id());
+    assert_eq!(view(&previous), before); assert_eq!(archived(&previous), saved);
+}
+
+#[test]
+fn dbf_correction_requires_a_changed_parser_and_cannot_substitute_another_field_token() {
+    let bytes = table(&[(286, 2020, 110, "7.00", "9.00", false)]);
+    let original = batch(&bytes); let previous = admit(&original, "current").unwrap();
+    let (context, act, source) = handoff(&bytes);
+    assert_eq!(reextract_dbf(previous.fact(), &original, "current", &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+    let corrected = corrected_batch(&bytes);
+    assert_eq!(reextract_dbf(previous.fact(), &corrected, "current", &identity(), &context,
+        convention(), &Registry::new([], []).unwrap(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(184));
+    let mut moved = corrected_spec(&bytes); moved.rules.truncate(1); moved.rules[0].value_field = "PRIOR".into();
+    let moved = extracted(&bytes, &pinned(moved));
+    assert_eq!(reextract_dbf(previous.fact(), &moved, "current", &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+}
+
+#[test]
+fn dbf_reextraction_refuses_changed_source_key_period_vintage_publication_act_and_world() {
+    let bytes = table(&[(286, 2020, 110, "7.00", "9.00", false)]);
+    let previous = admit(&batch(&bytes), "current").unwrap(); let saved = archived(&previous);
+    let corrected = corrected_batch(&bytes); let (context, act, source) = handoff(&bytes);
+    let other_act = handoff_with_act(&bytes, |spec| spec.instrument.locator = "another DBF issuer-act record".into()).1;
+    for change in 0..7 {
+        let mut changed = context.clone(); let mut respondent = identity();
+        match change {
+            0 => respondent.respondent = FilingRespondent::Cid(scope("C009999")),
+            1 => changed.vintage = FilingVintage::Amended(1),
+            2 => changed.vintage = FilingVintage::Resubmitted(1),
+            3 => changed.publication_time = AvailabilityTime::at(time(12)),
+            4 => changed.filing_id = scope("another-dbf-filing"),
+            5 => {},
+            _ => changed.world = WorldId::parse("shp.other").unwrap(),
+        }
+        let result = reextract_dbf(previous.fact(), &corrected, "current", &respondent, &changed,
+            convention(), &registry(), if change == 5 { &other_act } else { &act }, &source, &Label::public());
+        assert_eq!(result.unwrap_err().refusal_code(), Some(if change == 6 { 305 } else { 108 }), "change {change}");
+    }
+    for change in 0..3 {
+        let mut moved = corrected_spec(&bytes);
+        match change {
+            0 => moved.rules[0].address.line = "12".into(),
+            1 => for rule in &mut moved.rules { rule.address.form = FilingForm::Form2; },
+            _ => moved.rules[0].period = DbfColumnPeriod::PriorYear,
+        }
+        let moved = extracted(&bytes, &pinned(moved));
+        assert_eq!(reextract_dbf(previous.fact(), &moved, "current", &identity(), &context,
+            convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+    }
+    let changed_bytes = table(&[(286, 2020, 110, "8.00", "9.00", false)]);
+    let changed = corrected_batch(&changed_bytes);
+    assert_eq!(reextract_dbf(previous.fact(), &changed, "current", &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+    assert_eq!(archived(&previous), saved);
+}
+
+#[test]
+fn dbf_reextraction_keeps_duplicate_source_rows_conflicted() {
+    let bytes = table(&[(286, 2020, 110, "7.00", "9.00", false)]);
+    let previous = admit(&batch(&bytes), "current").unwrap();
+    for other in ["7.00", "8.00"] {
+        let duplicate = table(&[(286, 2020, 110, "7.00", "9.00", false), (286, 2020, 110, other, "9.00", false)]);
+        let corrected = corrected_batch(&duplicate); let (context, act, source) = handoff(&duplicate);
+        assert_eq!(reextract_dbf(previous.fact(), &corrected, "current", &identity(), &context,
+            convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(207));
+    }
+}
+
+#[test]
+fn dbf_reextraction_keeps_previous_confidentiality_despite_weaker_new_inputs() {
+    let bytes = table(&[(286, 2020, 110, "7.00", "9.00", false)]);
+    let original = batch(&bytes); let corrected = corrected_batch(&bytes); let (context, act, source) = handoff(&bytes);
+    for origin in 0..3 {
+        let mut old_context = context.clone(); let mut old_source = source.clone(); let mut sender = Label::public();
+        let internal = Label::new([Restriction::Internal]).unwrap();
+        match origin { 0 => old_context.confidentiality = internal, 1 => old_source.label = internal, _ => sender = internal }
+        let previous = admit_dbf(&original, "current", &identity(), &old_context, convention(), &registry(), &act, &old_source, &sender).unwrap();
+        let next = reextract_dbf(previous.fact(), &corrected, "current", &identity(), &context,
+            convention(), &registry(), &act, &source, &Label::public()).unwrap();
+        let denied = records_common::disclosure(next.fact().world(), false);
+        assert_eq!(previous.fact().project(&denied.context()).unwrap(), Projected::NotFound);
+        assert_eq!(next.fact().project(&denied.context()).unwrap(), Projected::NotFound);
+        let allowed = records_common::disclosure(next.fact().world(), true);
+        let shown = records_common::visible(next.fact().project(&allowed.context()).unwrap()).unwrap();
+        assert_eq!(shown.supersedes_extraction(), Some(previous.fact().id()));
+        assert_eq!(shown.raw_token(), format!("{:>14}", "7.00"));
+    }
+}
+
+#[test]
+fn dbf_reextraction_retains_previous_rights_and_rechecks_current_authorization() {
+    let bytes = table(&[(286, 2020, 110, "7.00", "9.00", false)]);
+    let original = batch(&bytes); let corrected = corrected_batch(&bytes); let (context, act, source) = handoff(&bytes);
+    let licensed = SourceRights { source: common::digest("licensed DBF source"), terms: common::digest("DBF source terms") };
+    for origin in 0..2 {
+        let mut old_context = context.clone(); let mut old_source = source.clone();
+        let rights = RightsManifest::new([licensed]).unwrap();
+        if origin == 0 { old_context.rights = rights; } else { old_source.rights = rights; }
+        let previous = admit_dbf(&original, "current", &identity(), &old_context, convention(), &registry(), &act, &old_source, &Label::public()).unwrap();
+        let next = reextract_dbf(previous.fact(), &corrected, "current", &identity(), &context,
+            convention(), &registry(), &act, &source, &Label::public()).unwrap();
+        let denied = records_common::disclosure(next.fact().world(), false);
+        assert_eq!(common::refusal(previous.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
+        assert_eq!(common::refusal(next.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
+        let allowed = licensed_reader(next.fact().world(), licensed);
+        let before = records_common::visible(previous.fact().project(&allowed.context()).unwrap()).unwrap();
+        let shown = records_common::visible(next.fact().project(&allowed.context()).unwrap()).unwrap();
+        assert_eq!(shown.supersedes_extraction(), Some(previous.fact().id())); assert_eq!(shown.raw_token(), before.raw_token());
+        assert_eq!(common::refusal(next.fact().project(&denied.context()).unwrap_err()).code.number(), 344);
+        assert_eq!(records_common::visible(previous.fact().project(&allowed.context()).unwrap()).unwrap(), before);
+    }
 }
