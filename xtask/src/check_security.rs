@@ -3897,17 +3897,30 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn timed_output_waits_for_blocked_stdin_after_child_exits() {
+        use std::os::unix::process::CommandExt;
+
+        let timeout = Duration::from_secs(2);
         let input = vec![0; 2 * 1024 * 1024];
+        // The shell exits immediately after forking the holder. Keep the holder's stdin open
+        // well beyond the elapsed bound, and isolate it so the test can stop it explicitly.
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec 3<&0\nsleep 20 <&3 &\nexit 0"]).process_group(0);
         let started = Instant::now();
-        let result = timed_output(
-            Command::new("sh").args(["-c", HOLD_STDIN_OPEN]),
-            Duration::from_millis(500),
-            ProcessIo::Stdin(&input),
-        );
-        assert!(started.elapsed() < Duration::from_secs(2), "{result:?}");
+        let result = timed_output(&mut command, timeout, ProcessIo::Stdin(&input));
+        let elapsed = started.elapsed();
+        let Err(TimedProcessError::Timeout { child_id, .. }) = &result else {
+            panic!("expected a timeout, got {result:?}");
+        };
+        // Stop the private group before asserting the timeout phase, including on the failure path.
+        let stopped = Command::new("kill")
+            .args(["-s", "KILL", "--", &format!("-{child_id}")])
+            .output()
+            .expect("signal the stdin holder's process group");
+        assert!((timeout..Duration::from_secs(6)).contains(&elapsed), "elapsed {elapsed:?}: {result:?}");
         assert!(matches!(result, Err(TimedProcessError::Timeout {
             waiting_for_io: true, cleanup_error: None, ..
         })), "expected the writer to time out after the child exited, got {result:?}");
+        assert!(stopped.status.success(), "could not stop the stdin holder: {}", String::from_utf8_lossy(&stopped.stderr));
     }
 
     #[test]
