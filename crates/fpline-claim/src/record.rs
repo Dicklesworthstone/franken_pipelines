@@ -475,7 +475,7 @@ fn put_support(out: &mut Canonical, support: &Support) {
     for cell in support.cells() { out.text(cell.subject().as_str()); put_interval(out, cell.interval()); }
 }
 fn put_coverage(out: &mut Canonical, coverage: &Coverage) {
-    put_support(out, coverage.domain()); put_support(out, coverage.measured());
+    put_support(out, coverage.domain()); put_support(out, coverage.measured_support());
     out.count(coverage.imputed().len());
     for imputed in coverage.imputed() {
         out.text(imputed.transform.as_str()); out.digest(imputed.witness);
@@ -597,6 +597,8 @@ fn put_dimension(out: &mut Canonical, dimension: &Dimension) -> Result<(), Recor
         out.tag(1); out.text(kind.name()); out.text(basis.as_str());
     } else if let Some((gas, energy)) = dimension.heating_bases() {
         out.tag(2); out.text(gas.as_str()); out.text(energy.as_str());
+    } else if let Some(currency) = dimension.money_currency() {
+        out.tag(3); out.text(currency.code());
     } else { return Err(RecordError::Invalid("unsupported numerical dimension")); }
     out.tag(match dimension.gas_water_basis() {
         None => 0, Some(WaterBasis::Dry) => 1, Some(WaterBasis::Saturated) => 2,

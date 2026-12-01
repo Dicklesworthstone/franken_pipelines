@@ -15,6 +15,8 @@ use fpline_time::TimeInterval;
 use fpline_units::{ClaimId, ClassifiedOutput, Digest, OutputClass, Rational};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod money;
+
 /// A value's meaning within its indivisible source interval.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarSemantics {
@@ -118,7 +120,8 @@ fn validate_values(coverage: &Coverage, values: &BTreeMap<SupportCell, Rational>
 }
 fn semantics_match(dimension: &Dimension, semantics: ScalarSemantics) -> bool {
     match semantics {
-        ScalarSemantics::IntervalTotal => dimension.quantity_kind_and_basis().is_some(),
+        ScalarSemantics::IntervalTotal => dimension.quantity_kind_and_basis().is_some()
+            || dimension.money_currency().is_some(),
         ScalarSemantics::ConstantRatePerSecond => dimension.rate_kind_and_basis().is_some(),
         ScalarSemantics::ConstantIntensive => dimension.heating_bases().is_some(),
     }

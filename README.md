@@ -129,6 +129,11 @@ quantities, reported versus physical losses, and prediction versus intervention 
 Qualification restrictions survive composition, fallback and rendering. Calibration transport is
 limited to exact increasing affine re-expressions that retain the original support, scope and samples.
 
+Numerical Claims also support exact monetary dimensions. Typed Money admission preserves currency
+while converting cents to exact major-unit values; qualified aggregation checks the same support,
+evidence and state rules as other numerical data. USD and CAD cannot mix implicitly, and extracting
+a Money total requires exact minor units without silent rounding or currency conversion.
+
 This is a library increment of BD-032. It consumes explicitly admitted metadata and external witnesses;
 it does not verify those witnesses or implement a durable authority log, production record storage,
 authenticated permission-policy admission or scoring campaigns. The Rust regressions still require execution through

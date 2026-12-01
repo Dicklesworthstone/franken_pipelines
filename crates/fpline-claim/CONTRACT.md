@@ -236,6 +236,18 @@ new probability distribution. The existing weighted_mix helper is separate
 from NumericClaim's additive spatial execution; a guarded numerical weighted
 heat pipeline and heterogeneous-dimension joins remain future work.
 
+Monetary dimensions retain an explicit USD or CAD currency. Typed Money source
+admission converts checked minor units to exact major-unit Rational values and
+requires every cell to match that currency. Monetary interval totals use the
+existing qualified union and spatial-aggregation paths, including support,
+evidence, state, scope and current numeric-use checks. Mixed currencies refuse
+182; monetary and physical dimensions cannot substitute for one another.
+An already rendered monetary total can be extracted as Money only when its
+minor-unit amount is exact and in range. This conversion never rounds or
+performs FX; those operations retain their existing cited-claim and rounding
+requirements in fpline-money. Canonical money dimensions use their own tag,
+leaving existing quantity/rate/heating-value encodings unchanged.
+
 Confidentiality is a set of required compartments and purpose caveats. Union
 preserves each shipper/operator restriction and the sender's active taint.
 The whole label, including the world's inherited label, must be satisfied at
