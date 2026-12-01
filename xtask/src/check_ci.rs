@@ -498,7 +498,7 @@ fn require_workflow_gate<'a>(
         let Some((key, value)) = property.split_once(':') else { continue };
         let scalar = trim_yaml_scalar(value).trim();
         let condition = scalar.strip_prefix("${{").and_then(|v| v.strip_suffix("}}")).unwrap_or(scalar).trim();
-        match key.trim() {
+        match trim_yaml_scalar(key) {
             // Required gates permit only the known success conditions used by this workflow.
             "if" if !matches!(condition, "true" | "success()" | "always()")
                 && !(gate == "foundation_contract_tests"
@@ -1694,9 +1694,11 @@ mod tests {
         let raw = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
         for (anchor, property, code) in [
             ("        id: workspace_checks\n", "        if: false\n", "ci_wf_disabled_gate"),
+            ("        id: workspace_checks\n", "        \"if\": false\n", "ci_wf_disabled_gate"),
             ("        id: scaffold_check\n", "        if: ${{ false }}\n", "ci_wf_disabled_gate"),
             ("  lane:\n", "    if: ${{ 1 == 0 }}\n", "ci_wf_disabled_gate"),
             ("        id: core_tests\n", "        continue-on-error: true\n", "ci_wf_ignored_gate_failure"),
+            ("        id: core_tests\n", "        'continue-on-error': true\n", "ci_wf_ignored_gate_failure"),
             ("        id: verify_aggregate\n", "        if: ${{ true && false }}\n", "ci_wf_disabled_gate"),
         ] {
             let changed = raw.replacen(anchor, &format!("{anchor}{property}"), 1);
