@@ -14,6 +14,8 @@ import unicodedata
 import urllib.request
 from pathlib import Path
 
+import testlog_v1 as tl
+
 REPO_ROOT = Path(os.environ["FPLINE_E2E_REPO_ROOT"])
 XTASK_BIN = Path(os.environ["FPLINE_E2E_XTASK_BIN"])
 SCRIPT_PATH = Path(os.environ["FPLINE_E2E_SCRIPT_PATH"])
@@ -550,17 +552,7 @@ start_observed = {
         "determinism_lane": {"t": "str", "v": detect_lane()},
         "harness": {"t": "digest", "v": HARNESS_DIGEST},
         "host": {"t": "str", "v": socket.gethostname()},
-        "runner": {
-            "t": "map",
-            "v": {
-                "model_family": {
-                    "t": "str",
-                    "v": os.environ.get("FPLINE_RUNNER_MODEL_FAMILY", "unspecified"),
-                },
-                "odr": {"t": "str", "v": os.environ.get("FPLINE_RUNNER_ODR", "none")},
-                "operator": {"t": "str", "v": os.environ.get("FPLINE_RUNNER_OPERATOR", "owner")},
-            },
-        },
+        "runner": tl.runner_identity(),
     },
 }
 make_record(
@@ -1847,10 +1839,15 @@ record_check(
 total_steps = step_pass + step_fail + step_not_run
 end_verdict = "FAIL" if (step_fail > 0 or step_not_run > 0 or step_pass == 0) else "PASS"
 crash_pack_digest = None
+end_reason = None
 if end_verdict == "FAIL":
-    crash_pack_digest = blake3_bytes(
-        canonical_json({"run_id": RUN_ID, "bead": "BD-232", "fail_count": step_fail, "not_run_count": step_not_run}).encode("utf-8")
+    end_reason = f"{step_fail} step(s) failed, {step_not_run} not run, {step_pass} passed"
+    crash_pack_digest = tl.persist_crash_pack(
+        LOG_OUT, "BD-232", RUN_ID, [r["step"] for r in records if r["verdict"] != "PASS"], SCRIPT_PATH,
+        xtask_bin=XTASK_BIN,
     )
+    if crash_pack_digest is None:
+        end_reason += f"; {tl.CRASH_PACK_UNAVAILABLE}"
 
 make_record(
     step="run.end",
@@ -1866,7 +1863,7 @@ make_record(
     cmp_op="none",
     verdict=end_verdict,
     decision="accepted" if end_verdict == "PASS" else "refused",
-    reason=None if end_verdict == "PASS" else f"{step_fail} step(s) failed, {step_not_run} not run, {step_pass} passed",
+    reason=end_reason,
     exec_rec=None,
     elapsed_ms=(time.monotonic_ns() - t_start) / 1_000_000.0,
     crash_pack=crash_pack_digest,
@@ -1882,7 +1879,7 @@ LOG_OUT.write_bytes(log_bytes)
 
 raw_text = log_bytes.decode("utf-8")
 assert not raw_text.startswith("\ufeff"), "BOM forbidden"
-raw_lines = raw_text.splitlines()
+raw_lines = tl.ndjson_lines(LOG_OUT.read_bytes())
 assert len(raw_lines) == len(records) and len(raw_lines) >= 2
 
 VALID_SEED_KINDS = ("lab", "generator", "fixture", "commitment", "none")
@@ -1932,13 +1929,14 @@ for idx, line in enumerate(raw_lines):
         assert list(obj["fault"].keys()) == ["class", "library", "trial", "control"]
         assert DIGEST_RE.match(obj["fault"]["library"])
         assert isinstance(obj["fault"]["trial"], int) and obj["fault"]["trial"] >= 0
-    if obj["exec"] is not None:
-        b = obj["exec"]["bin"]
-        assert b in ALLOWED_BIN_DIGESTS and obj["exec"]["bin_digest"] == ALLOWED_BIN_DIGESTS[b]
+    tl.validate_exec(obj["exec"], ALLOWED_BIN_DIGESTS, idx)
     if idx == 0:
         assert obj["step"] == "run.start"
+        for name, digest in ALLOWED_BIN_DIGESTS.items():
+            assert obj["inputs"].get(f"bin:{name}") == digest, f"missing run.start {name} pin"
     if idx == len(raw_lines) - 1:
         assert obj["step"] == "run.end"
+        tl.validate_crash_pack(LOG_OUT, obj)
         assert int(obj["observed"]["n"]) == len(raw_lines) - 2
         if obj["verdict"] == "PASS":
             assert int(obj["observed"]["fail"]) == 0, "run.end PASS with fail > 0"

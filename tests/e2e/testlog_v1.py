@@ -18,11 +18,14 @@ import json
 import os
 import platform
 import re
+import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 # Canonical 24 keys of FMT-TESTLOG-1 (`fpline.testlog/1`) in exact BD-042 order.
@@ -223,6 +226,73 @@ def detect_lane() -> str:
     return f"{mach}-{sys_name}"
 
 
+def runner_identity(env=None) -> dict[str, Any]:
+    env = os.environ if env is None else env
+    fields = {
+        field: env.get(f"FPLINE_RUNNER_{field.upper()}", "").strip() or "unknown"
+        for field in ("model_family", "odr", "operator")
+    }
+    if env.get("FPLINE_REQUIRE_RUNNER_IDENTITY") == "1" and "unknown" in fields.values():
+        raise ValueError("runner identity required: supply FPLINE_RUNNER_MODEL_FAMILY, FPLINE_RUNNER_ODR and FPLINE_RUNNER_OPERATOR")
+    return {"t": "map", "v": {field: {"t": "str", "v": value} for field, value in fields.items()}}
+
+
+CRASH_PACK_UNAVAILABLE = "crash pack could not be persisted"
+
+
+def crash_pack_path(log_path, run_id: str) -> Path:
+    if not RUN_ID_RE.fullmatch(run_id):
+        raise ValueError("invalid run ID for crash pack")
+    return Path(f"{log_path}.{run_id}.crash_pack.json")
+
+
+def persist_crash_pack(log_path, bead: str, run_id: str, failed_steps, script_path, *, xtask_bin=None) -> str | None:
+    path = crash_pack_path(log_path, run_id)
+    cmd = ["bash", os.fspath(script_path)]
+    if xtask_bin is not None:
+        cmd[:0] = ["env", f"XTASK_BIN={xtask_bin}"]
+    pack = {
+        "bead": bead,
+        "failed_steps": failed_steps,
+        "reproduce": shlex.join(cmd),
+        "run_id": run_id,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as out:
+            out.write((canonical_json(pack) + "\n").encode("utf-8"))
+        return blake3_file(path)
+    except OSError:
+        return None
+
+
+def validate_crash_pack(log_path, end: dict[str, Any]) -> None:
+    digest = end["crash_pack"]
+    if end["verdict"] != "FAIL":
+        if digest is not None:
+            raise AssertionError(f"run.end with verdict={end['verdict']} must have crash_pack=null")
+    elif digest is None:
+        if CRASH_PACK_UNAVAILABLE not in (end["reason"] or ""):
+            raise AssertionError("run.end with crash_pack=null must explain the missing crash pack")
+    else:
+        if not isinstance(digest, str) or not BLAKE3_RE.fullmatch(digest):
+            raise AssertionError("run.end crash_pack must be a blake3 digest")
+        try:
+            actual = None if log_path is None else blake3_file(crash_pack_path(log_path, end["run_id"]))
+        except OSError as exc:
+            raise AssertionError("run.end crash pack does not exist or is unreadable") from exc
+        if actual is None:
+            raise AssertionError("run.end log path required to validate crash pack")
+        if digest != actual:
+            raise AssertionError("run.end crash pack digest mismatch")
+
+
+def ndjson_lines(raw: bytes) -> list[str]:
+    if not raw.endswith(b"\n"):
+        raise AssertionError("FMT-TESTLOG-1 file must end with LF")
+    return [line.decode("utf-8") for line in raw[:-1].split(b"\n")]
+
+
 def allowlisted_env() -> dict[str, str]:
     out: dict[str, str] = {}
     for key in sorted(os.environ.keys()):
@@ -325,6 +395,7 @@ class TestlogWriter:
     ) -> None:
         self.bead = bead
         self.repo_root = repo_root
+        self.script_path = script_path
         self.start_utc = datetime.datetime.now(datetime.timezone.utc)
         salt = blake3_hex(
             f"{bead}:{git_label}:{self.start_utc.isoformat()}:{os.getpid()}".encode("utf-8")
@@ -350,23 +421,7 @@ class TestlogWriter:
                     "determinism_lane": {"t": "str", "v": detect_lane()},
                     "harness": {"t": "digest", "v": blake3_file(script_path)},
                     "host": {"t": "str", "v": f"{platform.system()}-{platform.machine()}"},
-                    "runner": {
-                        "t": "map",
-                        "v": {
-                            "model_family": {
-                                "t": "str",
-                                "v": os.environ.get("FPLINE_RUNNER_MODEL_FAMILY", "gemini"),
-                            },
-                            "odr": {
-                                "t": "str",
-                                "v": os.environ.get("FPLINE_RUNNER_ODR", "uncovered"),
-                            },
-                            "operator": {
-                                "t": "str",
-                                "v": os.environ.get("FPLINE_RUNNER_OPERATOR", "owner"),
-                            },
-                        },
-                    },
+                    "runner": runner_identity(),
                 },
             },
             cmp_op="none",
@@ -482,14 +537,6 @@ class TestlogWriter:
         else:
             overall = "PASS"
         crash_pack = None
-        if overall == "FAIL":
-            pack_bytes = canonical_json({
-                "bead": self.bead,
-                "fail_count": self.step_fail,
-                "run_id": self.run_id,
-            }).encode("utf-8")
-            crash_pack = blake3_bytes(pack_bytes)
-
         if overall == "PASS":
             end_reason = None
         elif self.step_fail > 0 and self.step_not_run > 0:
@@ -498,6 +545,15 @@ class TestlogWriter:
             end_reason = f"{self.step_fail} step(s) failed"
         else:
             end_reason = f"{self.step_not_run} step(s) not run"
+        if overall == "FAIL":
+            crash_pack = persist_crash_pack(
+                log_path, self.bead, self.run_id,
+                [rec["step"] for rec in self.records if rec["verdict"] != "PASS"],
+                self.script_path,
+                xtask_bin=os.environ.get("FPLINE_E2E_XTASK_BIN"),
+            )
+            if crash_pack is None:
+                end_reason += f"; {CRASH_PACK_UNAVAILABLE}"
 
         self.emit(
             step="run.end",
@@ -533,6 +589,7 @@ class TestlogWriter:
             disk_bytes,
             expected_bead=self.bead,
             expected_bin_digests=self.required_bins,
+            log_path=log_path,
         )
         return {
             "bead": self.bead,
@@ -606,7 +663,7 @@ def _validate_fault(fault: Any, step: str, idx: int) -> None:
         raise AssertionError(f"seq {idx}: fault.control must be catching control id or 'missed'")
 
 
-def _validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int) -> None:
+def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int) -> None:
     if exec_rec is None:
         return
     required = {
@@ -617,9 +674,11 @@ def _validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int
         raise AssertionError(f"seq {idx}: exec record missing/extra keys")
     bname = exec_rec["bin"]
     bdig = exec_rec["bin_digest"]
-    if not isinstance(bdig, str) or not BLAKE3_RE.match(bdig):
+    if not isinstance(bname, str) or not bname or bname not in expected_bin_digests:
+        raise AssertionError(f"seq {idx}: exec.bin has no known run.start pin")
+    if not isinstance(bdig, str) or not BLAKE3_RE.fullmatch(bdig):
         raise AssertionError(f"seq {idx}: exec.bin_digest must be blake3 digest")
-    if bname in expected_bin_digests and bdig != expected_bin_digests[bname]:
+    if bdig != expected_bin_digests[bname]:
         raise AssertionError(f"seq {idx}: exec.bin_digest mismatch against run.start inputs")
     if exec_rec["outcome"] not in VALID_EXEC_OUTCOMES:
         raise AssertionError(f"seq {idx}: invalid exec.outcome {exec_rec['outcome']!r}")
@@ -638,17 +697,16 @@ def validate_log_bytes(
     *,
     expected_bead: str,
     expected_bin_digests: dict[str, str],
+    log_path=None,
 ) -> tuple[str, str]:
     """Validate raw FMT-TESTLOG-1 bytes and return `(log_digest, trace_digest)`."""
     if disk_bytes.startswith(b"\xef\xbb\xbf"):
         raise AssertionError("UTF-8 BOM is forbidden in FMT-TESTLOG-1")
-    if not disk_bytes.endswith(b"\n"):
-        raise AssertionError("FMT-TESTLOG-1 file must end with LF")
     text = disk_bytes.decode("utf-8")
     if SECRET_RE.search(text):
         raise AssertionError("Secret pattern detected in test log (INV-SUB-33)")
 
-    raw_lines = text.splitlines()
+    raw_lines = ndjson_lines(disk_bytes)
     if len(raw_lines) < 3:
         raise AssertionError("FMT-TESTLOG-1 log must have run.start, >=1 step, and run.end")
 
@@ -695,6 +753,10 @@ def validate_log_bytes(
         for role, dig in inputs.items():
             if not isinstance(dig, str) or not DIGEST_RE.match(dig):
                 raise AssertionError(f"seq {idx}: invalid digest for input {role!r}: {dig!r}")
+        if idx == 0:
+            for name, digest in expected_bin_digests.items():
+                if inputs.get(f"bin:{name}") != digest:
+                    raise AssertionError(f"seq 0: missing or mismatched run.start pin for {name!r}")
         exp_in_dig = blake3_bytes(canonical_json(inputs).encode("utf-8"))
         if obj["inputs_digest"] != exp_in_dig:
             raise AssertionError(f"seq {idx}: inputs_digest mismatch")
@@ -739,7 +801,7 @@ def validate_log_bytes(
 
         _validate_refusal(obj["refusal"], idx)
         _validate_fault(obj["fault"], obj["step"], idx)
-        _validate_exec(obj["exec"], expected_bin_digests, idx)
+        validate_exec(obj["exec"], expected_bin_digests, idx)
 
         if obj["vt_ns"] is not None and (not isinstance(obj["vt_ns"], str) or not obj["vt_ns"].isdigit()):
             raise AssertionError(f"seq {idx}: vt_ns must be null or u64 decimal string (V-17)")
@@ -815,13 +877,9 @@ def validate_log_bytes(
             raise AssertionError(
                 f"run.end verdict=PASS requires every interior step to be PASS ({interior_pass}/{expected_steps})"
             )
-        if last["crash_pack"] is not None:
-            raise AssertionError("run.end with verdict=PASS must have crash_pack=null")
     elif last["verdict"] == "FAIL":
         if interior_fail == 0:
             raise AssertionError("run.end verdict=FAIL requires at least one FAIL interior step")
-        if not isinstance(last["crash_pack"], str) or not BLAKE3_RE.match(last["crash_pack"]):
-            raise AssertionError("run.end with verdict=FAIL must cite a blake3 crash_pack")
     elif last["verdict"] == "NOT-RUN":
         if interior_fail > 0:
             raise AssertionError(
@@ -830,6 +888,7 @@ def validate_log_bytes(
         if interior_not_run == 0:
             raise AssertionError("run.end verdict=NOT-RUN requires at least one NOT-RUN interior step")
 
+    validate_crash_pack(log_path, last)
     log_digest = blake3_bytes(disk_bytes)
     trace_digest = blake3_bytes(("\n".join(trace_lines) + "\n").encode("utf-8"))
     return log_digest, trace_digest
@@ -948,9 +1007,9 @@ def run_self_test() -> dict[str, int]:
     valid_crash = blake3_bytes(b"crash-pack")
     passed = 0
 
-    def expect_accept(label: str, raw: bytes) -> None:
+    def expect_accept(label: str, raw: bytes, *, log_path=None) -> None:
         nonlocal passed
-        validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={})
+        validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={}, log_path=log_path)
         passed += 1
 
     def expect_reject(label: str, raw: bytes, expected_substr: str) -> None:
@@ -976,16 +1035,22 @@ def run_self_test() -> dict[str, int]:
             end_counts={"t": "counts", "n": "2", "pass": "2", "fail": "0", "not_run": "0"},
         ),
     )
-    expect_accept(
-        "valid_fail",
-        _build_synthetic_log(
-            [("step.one", "PASS"), ("step.two", "FAIL")],
-            end_verdict="FAIL",
-            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "1", "not_run": "0"},
-            end_reason="1 step(s) failed",
-            end_crash_pack=valid_crash,
-        ),
-    )
+    with tempfile.TemporaryDirectory() as scratch:
+        log_path = Path(scratch) / "run.ndjson"
+        run_id = "0194b8c0-0000-7000-8000-000000000001"
+        pin = persist_crash_pack(log_path, "BD-001", run_id, ["step.two"], "test.sh")
+        assert pin is not None
+        expect_accept(
+            "valid_fail",
+            _build_synthetic_log(
+                [("step.one", "PASS"), ("step.two", "FAIL")],
+                end_verdict="FAIL",
+                end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "1", "not_run": "0"},
+                end_reason="1 step(s) failed",
+                end_crash_pack=pin,
+            ),
+            log_path=log_path,
+        )
     expect_accept(
         "valid_not_run",
         _build_synthetic_log(
@@ -1103,7 +1168,82 @@ def run_self_test() -> dict[str, int]:
         ),
         "requires at least one FAIL interior step",
     )
-    return {"cases_passed": passed}
+    return {"cases_passed": passed, "evidence_cases_passed": evidence_self_test()}
+
+
+def evidence_self_test() -> int:
+    cases = 0
+
+    def reject(call, diagnostic):
+        try:
+            call()
+        except (AssertionError, ValueError) as exc:
+            assert diagnostic in str(exc), exc
+        else:
+            raise AssertionError(f"expected rejection: {diagnostic}")
+
+    assert all(field["v"] == "unknown" for field in runner_identity({})["v"].values())
+    env = {
+        "FPLINE_REQUIRE_RUNNER_IDENTITY": "1",
+        "FPLINE_RUNNER_MODEL_FAMILY": "test-model",
+        "FPLINE_RUNNER_ODR": "test-odr",
+        "FPLINE_RUNNER_OPERATOR": "test-operator",
+    }
+    assert {f: v["v"] for f, v in runner_identity(env)["v"].items()} == {
+        "model_family": "test-model", "odr": "test-odr", "operator": "test-operator"
+    }
+    reject(lambda: runner_identity({**env, "FPLINE_RUNNER_OPERATOR": ""}), "runner identity required")
+    cases += 3
+
+    with tempfile.TemporaryDirectory() as scratch:
+        log = Path(scratch) / "run.ndjson"
+        end = {"run_id": "test-run-0001", "verdict": "FAIL", "reason": "failed"}
+        pin = persist_crash_pack(log, "BD-001", end["run_id"], ["step.one"], "test.sh")
+        assert pin is not None
+        cited = {**end, "crash_pack": pin}
+        validate_crash_pack(log, cited)
+        reject(lambda: validate_crash_pack(log.with_name("missing.ndjson"), cited), "does not exist")
+        reject(lambda: validate_crash_pack(log, {**cited, "crash_pack": blake3_bytes(b"other")}), "digest mismatch")
+        assert persist_crash_pack(log, "BD-001", end["run_id"], ["step.two"], "test.sh") is None
+        absent = {**end, "crash_pack": None}
+        reject(lambda: validate_crash_pack(log, absent), "explain the missing crash pack")
+        validate_crash_pack(log, {**absent, "reason": CRASH_PACK_UNAVAILABLE})
+        cases += 6
+
+    raw = _build_synthetic_log(
+        [("step.one", "PASS")], end_verdict="PASS",
+        end_counts={"t": "counts", "n": "1", "pass": "1", "fail": "0", "not_run": "0"},
+    )
+    pin = blake3_bytes(b"xtask")
+    rows = [json.loads(line) for line in ndjson_lines(raw)]
+    rows[0]["inputs"] = {"bin:xtask": pin, **rows[0]["inputs"]}
+    rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
+    rows[1]["observed"]["v"] = "left\u2028right\u0085still one record"
+    exec_rec = {
+        "bin": "xtask", "bin_digest": pin, "argv": ["xtask"], "env": {},
+        "exit": 0, "signal": None, "outcome": "exit_no_envelope",
+        "envelope_digest": None, "envelope_event": None, "anchor_before": None,
+        "anchor_after": None, "certs": [],
+    }
+    rows[1]["exec"] = exec_rec
+
+    def validate():
+        return validate_log_bytes(
+            ("\n".join(canonical_json(row) for row in rows) + "\n").encode(),
+            expected_bead="BD-001", expected_bin_digests={"xtask": pin},
+        )
+
+    validate()
+    exec_rec["bin"] = "unlisted"
+    reject(validate, "no known run.start pin")
+    exec_rec["bin"] = "xtask"
+    exec_rec["bin_digest"] = blake3_bytes(b"wrong")
+    reject(validate, "exec.bin_digest mismatch")
+    exec_rec["bin_digest"] = pin
+    del rows[0]["inputs"]["bin:xtask"]
+    rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
+    reject(validate, "missing or mismatched run.start pin")
+    return cases + 4
 
 
 if __name__ == "__main__":

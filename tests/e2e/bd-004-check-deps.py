@@ -12,6 +12,8 @@ import sys
 import time
 import unicodedata
 
+import testlog_v1 as tl
+
 (
     repo_root_s,
     fixture_dir_s,
@@ -928,14 +930,7 @@ emit(
             "determinism_lane": {"t": "str", "v": detect_lane()},
             "harness": {"t": "digest", "v": script_digest},
             "host": {"t": "str", "v": socket.gethostname()},
-            "runner": {
-                "t": "map",
-                "v": {
-                    "model_family": {"t": "str", "v": "gemini"},
-                    "odr": {"t": "str", "v": "none-uncovered"},
-                    "operator": {"t": "str", "v": "owner"},
-                },
-            },
+            "runner": tl.runner_identity(),
         },
     },
     cmp_op="none",
@@ -1552,21 +1547,15 @@ run_xtask_step(
 total_steps = pass_count + fail_count + not_run_count
 overall_verdict = "FAIL" if (fail_count > 0 or not_run_count > 0) else "PASS"
 crash_pack_digest = None
-if overall_verdict == "FAIL":
-    cp_path = work_base / "crash_pack.json"
-    cp_obj = {
-        "bead": "BD-004",
-        "failed_steps": [r["step"] for r in records if r["verdict"] != "PASS"],
-        "reproduce": f"XTASK_BIN={xtask_bin} bash tests/e2e/bd-004-check-deps.sh",
-        "run_id": run_id,
-    }
-    cp_bytes = (canon_json(cp_obj) + "\n").encode()
-    cp_path.write_bytes(cp_bytes)
-    crash_pack_digest = blake3_bytes(cp_bytes)
-
 end_reason = None
 if overall_verdict == "FAIL":
     end_reason = f"{fail_count} step(s) failed, {not_run_count} not-run"
+    crash_pack_digest = tl.persist_crash_pack(
+        log_out, "BD-004", run_id, [r["step"] for r in records if r["verdict"] != "PASS"],
+        "tests/e2e/bd-004-check-deps.sh", xtask_bin=xtask_bin,
+    )
+    if crash_pack_digest is None:
+        end_reason += f"; {tl.CRASH_PACK_UNAVAILABLE}"
 
 emit(
     step="run.end",
@@ -1618,7 +1607,7 @@ def check_no_forbidden_numbers(val, path=""):
             check_no_forbidden_numbers(v, f"{path}.{k}")
 
 
-raw_lines = log_out.read_text(encoding="utf-8").splitlines()
+raw_lines = tl.ndjson_lines(log_out.read_bytes())
 assert len(raw_lines) >= 3, "V-05: log must contain run.start, >=1 step, and run.end"
 step_re = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 digest_re = re.compile(r"^(blake3|sha256):[0-9a-f]{64}$")
@@ -1680,8 +1669,7 @@ for idx, raw_line in enumerate(raw_lines):
         assert isinstance(flt, dict) and set(flt.keys()) == {"class", "control", "library", "trial"}, f"V-10 fault shape at {idx}"
         assert flt["library"] == fixture_manifest_digest, f"V-10 fault.library mismatch at {idx}"
 
-    if obj["exec"] is not None:
-        assert obj["exec"]["bin_digest"] == bin_xtask_digest, f"V-12 bin_digest mismatch at seq {idx}"
+    tl.validate_exec(obj["exec"], {"xtask": bin_xtask_digest}, idx)
 
     if obj["expected"] is not None:
         assert "src" in obj["expected"] and obj["expected"]["src"], f"V-19 missing expected.src at seq {idx}"
@@ -1690,7 +1678,9 @@ for idx, raw_line in enumerate(raw_lines):
     parsed_recs.append(obj)
 
 assert parsed_recs[0]["step"] == "run.start", "V-05 first record must be run.start"
+assert parsed_recs[0]["inputs"].get("bin:xtask") == bin_xtask_digest, "V-12 missing run.start xtask pin"
 assert parsed_recs[-1]["step"] == "run.end", "V-05 last record must be run.end"
+tl.validate_crash_pack(log_out, parsed_recs[-1])
 end_obs = parsed_recs[-1]["observed"]
 assert end_obs["t"] == "counts"
 assert int(end_obs["n"]) == len(parsed_recs) - 2, "V-22 count mismatch"

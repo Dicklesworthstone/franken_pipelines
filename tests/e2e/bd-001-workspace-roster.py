@@ -11,6 +11,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+import testlog_v1 as tl
+
 REPO_ROOT = Path(os.environ["FPLINE_E2E_REPO_ROOT"])
 XTASK_BIN = Path(os.environ["FPLINE_E2E_XTASK_BIN"])
 SCRIPT_PATH = Path(os.environ["FPLINE_E2E_SCRIPT_PATH"])
@@ -60,29 +62,8 @@ def canonical_json(obj) -> str:
     return unicodedata.normalize("NFC", raw)
 
 
-def blake3_bytes(data: bytes) -> str:
-    res = subprocess.run(
-        [str(XTASK_BIN), "check-scaffold", "--blake3", "-"],
-        input=data,
-        capture_output=True,
-        check=True,
-    )
-    digest = res.stdout.decode("utf-8").strip()
-    if not DIGEST_RE.match(digest):
-        raise RuntimeError(f"invalid blake3 output from xtask: {digest!r}")
-    return digest
-
-
-def blake3_file(path: Path) -> str:
-    res = subprocess.run(
-        [str(XTASK_BIN), "check-scaffold", "--blake3", str(path)],
-        capture_output=True,
-        check=True,
-    )
-    digest = res.stdout.decode("utf-8").strip()
-    if not DIGEST_RE.match(digest):
-        raise RuntimeError(f"invalid blake3 output for {path}: {digest!r}")
-    return digest
+blake3_bytes = tl.blake3_bytes
+blake3_file = tl.blake3_file
 
 
 def git_head_digest() -> str:
@@ -278,23 +259,7 @@ start_observed = {
         "determinism_lane": {"t": "str", "v": detect_lane()},
         "harness": {"t": "digest", "v": blake3_file(SCRIPT_PATH)},
         "host": {"t": "str", "v": socket.gethostname()},
-        "runner": {
-            "t": "map",
-            "v": {
-                "model_family": {
-                    "t": "str",
-                    "v": os.environ.get("FPLINE_RUNNER_MODEL_FAMILY", "unspecified"),
-                },
-                "odr": {
-                    "t": "str",
-                    "v": os.environ.get("FPLINE_RUNNER_ODR", "none"),
-                },
-                "operator": {
-                    "t": "str",
-                    "v": os.environ.get("FPLINE_RUNNER_OPERATOR", "owner"),
-                },
-            },
-        },
+        "runner": tl.runner_identity(),
     },
 }
 make_record(
@@ -676,11 +641,15 @@ record_step_outcome(
 total_steps = step_pass + step_fail + step_not_run
 end_verdict = "FAIL" if (step_fail > 0 or step_not_run > 0 or step_pass == 0) else "PASS"
 crash_pack_digest = None
+end_reason = None
 if end_verdict == "FAIL":
-    crash_info = canonical_json(
-        {"run_id": RUN_ID, "bead": "BD-001", "fail_count": step_fail, "not_run_count": step_not_run}
-    ).encode("utf-8")
-    crash_pack_digest = blake3_bytes(crash_info)
+    end_reason = f"{step_fail} failed, {step_not_run} not_run, {step_pass} passed"
+    crash_pack_digest = tl.persist_crash_pack(
+        LOG_OUT, "BD-001", RUN_ID, [r["step"] for r in records if r["verdict"] != "PASS"], SCRIPT_PATH,
+        xtask_bin=XTASK_BIN,
+    )
+    if crash_pack_digest is None:
+        end_reason += f"; {tl.CRASH_PACK_UNAVAILABLE}"
 
 make_record(
     step="run.end",
@@ -696,7 +665,7 @@ make_record(
     cmp_op="none",
     verdict=end_verdict,
     decision="accepted" if end_verdict == "PASS" else "refused",
-    reason=None if end_verdict == "PASS" else f"{step_fail} failed, {step_not_run} not_run, {step_pass} passed",
+    reason=end_reason,
     exec_rec=None,
     elapsed_ms=(time.monotonic_ns() - t_start) / 1_000_000.0,
     crash_pack=crash_pack_digest,
@@ -713,7 +682,7 @@ LOG_OUT.write_bytes(log_bytes)
 # Self-validation (BD-001 pre-BD-042 completeness check)
 raw_text = log_bytes.decode("utf-8")
 assert not raw_text.startswith("\ufeff"), "BOM forbidden"
-raw_lines = raw_text.splitlines()
+raw_lines = tl.ndjson_lines(LOG_OUT.read_bytes())
 assert len(raw_lines) == len(records) and len(raw_lines) >= 2, "must have start/end brackets"
 for tok in forbidden_tokens_for_redaction_check:
     assert tok not in raw_text, "forbidden secret/permission token leaked into NDJSON log"
@@ -776,12 +745,13 @@ for idx, line in enumerate(raw_lines):
     if obj["step"].startswith("negative."):
         assert obj["fault"] is not None, f"seq {idx}: seeded negative mutation step must populate fault"
     assert isinstance(obj["elapsed_ms"], (int, float)) and obj["elapsed_ms"] >= 0, f"seq {idx}: elapsed_ms"
-    if obj["exec"] is not None:
-        assert obj["exec"]["bin_digest"] == BIN_DIGEST, f"seq {idx}: exec bin_digest mismatch"
+    tl.validate_exec(obj["exec"], {"xtask": BIN_DIGEST}, idx)
     if idx == 0:
         assert obj["step"] == "run.start"
+        assert obj["inputs"].get("bin:xtask") == BIN_DIGEST, "missing run.start xtask pin"
     if idx == len(raw_lines) - 1:
         assert obj["step"] == "run.end"
+        tl.validate_crash_pack(LOG_OUT, obj)
         assert int(obj["observed"]["n"]) == len(raw_lines) - 2
         if obj["verdict"] == "PASS":
             assert int(obj["observed"]["not_run"]) == 0, "run.end PASS requires not_run == 0"
