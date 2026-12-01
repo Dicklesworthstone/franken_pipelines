@@ -160,7 +160,8 @@ main_deps = ["claim"]
 kloc_target = 6.0
 first_ship = "M0"
 first_ship_slices = ["M0 (worlds, principals)", "M1 (tokens, walls)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-authz/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-automata"

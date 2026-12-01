@@ -105,7 +105,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
 | `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point (no standalone binary under D-32 until the `fpline` CLI lands) |
 | `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
-| `fpline-claim` | Evidence ceilings and independent state axes, G-EXEC rendering, exact support and coverage composition, six qualified transform contracts, semantic use guards, and conservative affine calibration transport |
+| `fpline-claim` | Evidence/support algebra and exact calculations; immutable Claim, LegalFact and FilingFact records; explicit filing-vintage policies at pinned cuts; guarded confidentiality projections and conservative affine calibration transport |
 | `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
@@ -130,9 +130,21 @@ Qualification restrictions survive composition, fallback and rendering. Calibrat
 limited to exact increasing affine re-expressions that retain the original support, scope and samples.
 
 This is a library increment of BD-032. It consumes explicitly admitted metadata and external witnesses;
-it does not verify those witnesses or implement the authority log, persisted Claims/LegalFacts,
-permission policy or scoring campaigns. The Rust regressions still require execution through
+it does not verify those witnesses or implement a durable authority log, production record storage,
+authenticated permission-policy admission or scoring campaigns. The Rust regressions still require execution through
 the pinned verification workflow; no BD-032 closure or GATE-CORE-01 PASS is claimed.
+
+FilingFacts preserve exact reported values, printed precision, raw source tokens and SHA-256,
+issuer FilingActs, complete filing coordinates and parser lineage. Queries require an explicit
+AsOriginallyFiled, LatestAsKnownAt or AsUsedBy(order) policy. Later appends cannot alter a pinned
+sequence; partial amendments affect only their stated cells, and a parser correction cannot create
+an issuer resubmission. The selector orders issuer vintages before choosing the requested parser,
+so missing parser output cannot bring back a replaced or withdrawn value. Historical public
+reconstruction needs exact-byte publication evidence and remains marked as hindcast.
+
+The filing and authorization scenario adapters exercise their actual library APIs and produce
+FMT-TESTLOG-1 records only when executed. Their synthetic source cases do not qualify real filing
+extraction, production authentication or a release gate. Native execution remains pending.
 
 The authorization library loads the complete eighteen-role catalog and binds a trusted authenticated
 principal to an exact world, actor kind, function, scoped roles and policy epoch plus digest. A changed

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run a precompiled BD-035 integration test; never build or synthesize a testlog.
+set -euo pipefail
+if [[ $# -gt 1 ]]; then
+    echo 'usage: filingfact_vintages [compiled-filingfact-vintages-test]' >&2
+    exit 2
+fi
+filing_test_bin="${1:-${FPLINE_FILINGFACT_TEST_BIN:-}}"
+if [[ -z "$filing_test_bin" || ! -f "$filing_test_bin" || ! -x "$filing_test_bin" ]]; then
+    echo 'FPLINE_FILINGFACT_TEST_BIN must name the precompiled filingfact_vintages test executable' >&2
+    exit 2
+fi
+if [[ -z "${FPLINE_TESTLOG_OUT:-}" ]]; then
+    echo 'FPLINE_TESTLOG_OUT must name a new output log' >&2
+    exit 2
+fi
+if [[ -e "$FPLINE_TESTLOG_OUT" || -L "$FPLINE_TESTLOG_OUT" ]]; then
+    echo 'FPLINE_TESTLOG_OUT already exists; choose a new output path' >&2
+    exit 2
+fi
+"$filing_test_bin" --exact filingfact_vintages_scenario --nocapture
+if [[ ! -s "$FPLINE_TESTLOG_OUT" ]]; then
+    echo 'the integration test produced no testlog' >&2
+    exit 1
+fi

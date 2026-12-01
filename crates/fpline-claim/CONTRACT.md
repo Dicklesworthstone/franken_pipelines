@@ -33,6 +33,9 @@ The FilingFact slice preserves exact reported values, raw tokens, source SHA-256
 issuer vintage, logical cell and parser extraction as an immutable ff_ record.
 It binds the actual FilingAct instrument, source provenance, world and publication
 clock. Numeric evidence remains Reported; filing never establishes measurement.
+An immutable FilingHistory projects explicit issuer-vintage policies at pinned
+knowledge cuts. It keeps issuer revisions, parser corrections, public publication
+and the original decider's available information distinct.
 
 ## Inputs
 
@@ -77,6 +80,14 @@ Shadow/Live acts must be ingested; simulated acts remain in their Sim world.
 LegalHistory consumes complete immutable records with externally admitted
 sequences, decider availability and witness invalidation facts.
 
+FilingHistory consumes one admitted decision scope (world, authority context,
+original principal and observation-policy digest), immutable FilingFacts,
+sequence/ordinal admission witnesses, cell-scoped issuer revision evidence and
+exact recorded inputs of issuer Orders. Historical reconstruction additionally
+requires independent publication support bound to the exact source SHA-256.
+The owner authenticates the scope, anchors, receipts, original-decider availability
+and public proofs; the library does not acquire that authority by construction.
+
 ## Outputs
 
 Private computed Evidence and ClaimState values; normalized interval Support;
@@ -114,6 +125,14 @@ conditions. A selected history view can produce a typed charge-status handoff;
 source, act and legal-use admission remain explicit. An ordinary calculation
 does not acquire issuer authority. The existing exact charge/refund kernels
 retain their own typed calculation results and production prerequisites.
+
+FilingSelection retains the selected record, explicit policy, cut, decision scope,
+read mode and consumed evidence witnesses. Its deterministic fingerprint binds
+those query inputs and admitted records. HistoricalPublic selections carry an
+immutable hindcast marker; require_operational refuses them with 208. Values,
+locators, witnesses and selection diagnostics are disclosed together through the
+current view policy. An operational selection never includes or fingerprints
+unused historical publication-proof metadata.
 
 ## Invariants
 
@@ -285,6 +304,38 @@ the same issuer vintage, source bytes, raw token and FilingAct and appends a new
 identity. It cannot manufacture a withdrawal or remove inherited source rights.
 Values and identifying locators are available only through current guarded views.
 
+### Pinned filing selection
+
+A query must choose AsOriginallyFiled, LatestAsKnownAt(t) or AsUsedBy(order);
+missing policy returns 221 even when the cell does not exist. A query cannot
+claim a decision time later than its anchor. Supported availability whose upper
+bound exceeds the decision time is excluded; forcing an unavailable identity
+returns 208. Retrieval time and numeric vintage labels never establish revision
+order. Eligible issuer vintages require explicit revision evidence; incomparable
+or cyclic order returns 207.
+
+Issuer ordering precedes the pinned parser choice. A newer issuer value or
+withdrawal without the requested parser extraction returns 201 rather than
+resurrecting an older issuer value. Supported revision evidence can order eligible
+vintages through an admitted intermediate whose payload is unavailable. Partial
+amendments replace only their explicit logical cells. Nil and withdrawal remain
+explicit nonnumeric states. AsUsedBy selects the exact recorded fact, including
+its parser identity, from the specified actual Order's input manifest.
+
+Parser corrections retain the issuer root and cannot become resubmissions.
+Multiple independent roots or same-parser forks remain conflicts without
+supported lineage. An append must use a strictly later authority sequence;
+later ordinals cannot change a published sequence. Earlier anchors therefore
+retain their selected record and selection fingerprint after later appends.
+Constructing a new in-memory history is not an authority-store write or proof
+that its supplied log prefix is authentic.
+
+Current disclosure and rights apply to every consumed fact, admission, revision
+and order witness. Historical public availability does not grant present access,
+and a current reader's permissions do not change the original decider's
+information set. Recovered public bytes require independent publication evidence
+and remain marked as reconstruction, never operational forecast admission.
+
 ## Determinism class
 
 Exact. Numeric boundaries use Rational, checked integers or typed ExactQty.
@@ -388,6 +439,22 @@ scales, every material field, XBRL dimension ordering, source/issuer/world bindi
 immutable parser correction, explicit nil/withdrawal, monotone restrictions and
 current disclosure. The source fixture is explicitly synthetic and SHA-256 pinned;
 these tests do not qualify real filing extraction or a production gate.
+
+Filing-history regressions cover explicit policy selection, uncertain availability,
+late admission, immutable old-anchor replay, issuer ordering before parser choice,
+transitive revision evidence, partial amendment, nil/withdrawal and exact recorded
+Order inputs. They also exercise wrong-source proofs, current disclosure and
+restricted evidence, policy-input ordering independence and refusal of edits to
+an existing sequence. Synthetic Northwest-shaped cells and RM26-shaped order
+inputs exercise the mechanisms without claiming real source extraction.
+
+The filingfact_vintages integration scenario and tests/e2e/filingfact_vintages
+adapter use a precompiled integration-test executable. FMT-TESTLOG-1 output is
+written only by actual execution, records source/fixture/query identities and
+refusals, and leaves gate null. The scenario checks equality of full selections,
+selected raw-token bytes and fingerprints at the old anchor; it does not claim
+a production persistence/transport byte-replay test. Native execution remains
+pending; authored scenarios are not PASS evidence.
 
 ## Known gaps
 
