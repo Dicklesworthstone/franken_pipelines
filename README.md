@@ -147,6 +147,19 @@ an issuer resubmission. The selector orders issuer vintages before choosing the 
 so missing parser output cannot bring back a replaced or withdrawn value. Historical public
 reconstruction needs exact-byte publication evidence and remains marked as hindcast.
 
+Selected operational filings can become exact Reported numerical Claims. The conversion takes
+the value, currency or complete unit basis, physical period, vintage and evidence from the selected
+record. Period-total interpretation requires an explicit admission tied to that exact FilingFact;
+collection and record clocks and knowledge validity are supplied separately. Nil, withdrawn,
+instant-only, intensive and historical-reconstruction inputs cannot become operational totals.
+
+Numerical lineage now distinguishes real FilingFact identities from Claim identities. Selection
+witnesses, the original decision cut and every material source restriction survive calculations
+and later Claim construction, including when a caller supplies weaker restrictions. Filing-bearing
+Claims use an explicit v2 canonical body; existing Claim-only v1 bodies remain unchanged. Different
+filing cells retain their separate reporting scopes and cannot be combined by inventing a shared
+scope or measurement qualification. Official extraction and concept-map admission remain external.
+
 LegalFacts and FilingFacts can now export guarded canonical archives and restore them against
 independently expected identities, worlds, pinned units and required predecessor/issuer records.
 Restoration rebuilds the original constructors and must reproduce every byte. Archive disclosure

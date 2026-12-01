@@ -191,8 +191,8 @@ representable.
 
 ### Guarded numerical execution
 
-NumericClaim binds exact Rational cells to a ClaimInput, original Claim identities,
-vintages and uncertainty metadata. NumericProposition additionally binds the
+NumericClaim binds exact Rational cells to a ClaimInput, typed original Claim or
+FilingFact identities, vintages and uncertainty metadata. NumericProposition additionally binds the
 admitted Meaning and PropositionBasis. The explicit source constructor checks
 that gas-volume and energy meanings agree with their numerical dimensions.
 The compatibility constructor binds Other/NotApplicable and permits no implicit
@@ -372,6 +372,47 @@ and order witness. Historical public availability does not grant present access,
 and a current reader's permissions do not change the original decider's
 information set. Recovered public bytes require independent publication evidence
 and remain marked as reconstruction, never operational forecast admission.
+
+### Selected filing to Reported Claim
+
+A guarded operational FilingSelection can produce an opaque NumericClaim or an
+immutable Claim. The source value, currency or complete unit-basis row, physical
+period, issuer vintage, parser identity, AsFiled purpose and exact reporting scope
+come from the selected FilingFact. The bridge accepts duration totals in Money,
+Energy, GasVolume, LiquidVolume and VolumeDistance. A duration and additive unit
+alone do not establish a total: the source owner must supply an interval-total
+interpretation admission bound to the exact selected ff_ identity. Its witness,
+authority sequence and supported availability must be eligible at the original
+cut. This handoff does not authenticate a concept map or qualify a new transform.
+
+The caller separately supplies collection and record clocks, knowledge validity
+and an optional review deadline. Physical support comes from the source period;
+neither publication nor retrieval time substitutes for a missing clock. The
+derived availability cannot precede either the selected filing admission or its
+interpretation evidence. Real filings retain the public-data resolution cap;
+a private label does not establish nonpublic measurement provenance.
+
+Current disclosure joins the complete selection and interpretation restrictions
+before identity, value, timing or unsupported-semantics diagnostics. Nil and
+withdrawal remain explicit refusals. Instant observations are not stretched into
+invented intervals, and intensive quantities are not summed. HistoricalPublic
+selections refuse operational conversion with 208. Full stored BasisRow equality
+with the pinned registry is required, including its physical definition and
+source citation. Money uses exact currency minor units independently of source
+wire precision; quantities remain in the declared basis unit.
+
+NumericSourceId distinguishes Claim from FilingFact. FilingSourceRef retains the
+selection digest, original decision scope and cut, vintage policy, admissions,
+material filing/legal/source references and evidence witnesses. Every numerical
+operation carries the typed source map. Claim construction automatically joins
+the immutable source floors with any caller restrictions, so an empty or weaker
+map cannot erase filing rights. Evidence witnesses are not fabricated human acts.
+Filing-bearing canonical Claims use fpline.claim-record/2 with typed source
+encoding; Claim-only v1 bodies and LegalFact/FilingFact v1 bodies are unchanged.
+
+The result is Reported, not Measured, and has Computed authority. Separate filing
+cells keep their separate reporting scopes; this bridge supplies no cross-cell
+semantic mapping, requalification, official extraction or authority-store write.
 
 ### Canonical archive and restoration
 
@@ -581,4 +622,4 @@ withheld under the existing naming default. Per-kind registered automata and
 the durable authority log are not supplied by an in-memory LegalHistory.
 LegalFact and FilingFact restore their existing v1 bodies with exact identity
 and constructor revalidation. Numeric Claim decoding and an N-1 migration
-guarantee remain open; published content identities bind each explicit v1 body.
+guarantee remain open; published content identities bind their explicit body version.

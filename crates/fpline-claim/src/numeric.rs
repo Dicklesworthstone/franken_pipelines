@@ -16,6 +16,8 @@ use fpline_units::{ClaimId, ClassifiedOutput, Digest, OutputClass, Rational};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod money;
+mod source;
+pub use source::{FilingSourceRef, NumericSourceId, NumericSourceMetadata};
 
 /// A value's meaning within its indivisible source interval.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,7 +67,7 @@ pub struct NumericClaim {
     semantics: ScalarSemantics,
     proposition: NumericProposition,
     values: BTreeMap<SupportCell, Rational>,
-    sources: BTreeMap<ClaimId, RenderMetadata>,
+    sources: BTreeMap<NumericSourceId, NumericSourceMetadata>,
     transforms: BTreeSet<NumericTransform>,
     producer: Option<NumericTransform>,
 }
@@ -171,6 +173,16 @@ impl NumericClaim {
         values: Vec<(SupportCell, Rational)>, source: ClaimId, metadata: RenderMetadata,
         proposition: NumericProposition,
     ) -> Result<Self, ClaimError> {
+        Self::from_source_proposition(input, semantics, values, NumericSourceId::Claim(source),
+            NumericSourceMetadata::claim(metadata), proposition)
+    }
+
+    fn from_source_proposition(
+        input: ClaimInput, semantics: ScalarSemantics,
+        values: Vec<(SupportCell, Rational)>, source: NumericSourceId,
+        metadata: NumericSourceMetadata, proposition: NumericProposition,
+    ) -> Result<Self, ClaimError> {
+        bounded(metadata.material_size()?)?;
         if !semantics_match(&input.parts().dimension, semantics) {
             return Err(invalid_series("scalar semantics disagree with the admitted dimension"));
         }
@@ -199,6 +211,24 @@ impl NumericClaim {
             input, semantics, proposition, values,
             sources: BTreeMap::from([(source, metadata)]), transforms: BTreeSet::new(), producer: None,
         })
+    }
+
+    /// Only the current guarded filing bridge supplies this immutable source.
+    /// The real FilingFact identity, original query and concept admission remain
+    /// material even after a later numerical transformation or Claim wrapper.
+    pub(crate) fn from_selected_filing_proposition(
+        input: ClaimInput, semantics: ScalarSemantics,
+        values: Vec<(SupportCell, Rational)>, selection: &crate::FilingSelection,
+        metadata: RenderMetadata, proposition: NumericProposition,
+        total: &crate::FilingIntervalTotalAdmission,
+    ) -> Result<Self, ClaimError> {
+        if semantics != ScalarSemantics::IntervalTotal {
+            return Err(invalid_series("the admitted filing concept supplies only interval-total semantics"));
+        }
+        let source = FilingSourceRef::from_selection(selection, total, &input)?;
+        Self::from_source_proposition(input, semantics, values,
+            NumericSourceId::Filing(source.id().clone()),
+            NumericSourceMetadata::selected(metadata, source), proposition)
     }
 
     /// The producing step, distinct from the set of ancestral transforms.
@@ -298,12 +328,20 @@ impl NumericClaim {
     ) -> Result<Self, ClaimError> {
         validate_values(derived.coverage(), &values)?;
         let mut sources = BTreeMap::new();
+        let mut material_size = 0_usize;
         let mut transforms = BTreeSet::new();
         for input in inputs {
             for (id, metadata) in &input.sources {
-                if let Some(previous) = sources.insert(id.clone(), metadata.clone())
-                    && previous != *metadata {
-                    return Err(refuse(RefusalCode::Conflicted, "NL-5", "one source identity has conflicting vintage or uncertainty metadata"));
+                if let Some(previous) = sources.get(id) {
+                    if previous != metadata {
+                        return Err(refuse(RefusalCode::Conflicted, "NL-5",
+                            "one source identity has conflicting display metadata or selected evidence"));
+                    }
+                } else {
+                    material_size = material_size.checked_add(metadata.material_size()?)
+                        .ok_or(ClaimError::Arithmetic)?;
+                    bounded(material_size)?;
+                    sources.insert(id.clone(), metadata.clone());
                 }
             }
             transforms.extend(input.transforms.iter().cloned());
@@ -617,13 +655,13 @@ impl NumericMixCell {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NumericMixInput {
     support: Support,
-    heating_sources: BTreeSet<ClaimId>,
-    energy_sources: BTreeSet<ClaimId>,
+    heating_sources: BTreeSet<NumericSourceId>,
+    energy_sources: BTreeSet<NumericSourceId>,
 }
 impl NumericMixInput {
     pub fn support(&self) -> &Support { &self.support }
-    pub fn heating_sources(&self) -> &BTreeSet<ClaimId> { &self.heating_sources }
-    pub fn energy_sources(&self) -> &BTreeSet<ClaimId> { &self.energy_sources }
+    pub fn heating_sources(&self) -> &BTreeSet<NumericSourceId> { &self.heating_sources }
+    pub fn energy_sources(&self) -> &BTreeSet<NumericSourceId> { &self.energy_sources }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -640,7 +678,7 @@ pub struct NumericMetadata {
     dimension: Dimension,
     proposition: NumericProposition,
     validity: TimeInterval,
-    sources: BTreeMap<ClaimId, RenderMetadata>,
+    sources: BTreeMap<NumericSourceId, NumericSourceMetadata>,
     transforms: BTreeSet<NumericTransform>,
     admission: UseAdmission,
     color: Color,
@@ -650,7 +688,7 @@ impl NumericMetadata {
     pub fn dimension(&self) -> &Dimension { &self.dimension }
     pub fn proposition(&self) -> &NumericProposition { &self.proposition }
     pub const fn validity(&self) -> TimeInterval { self.validity }
-    pub fn sources(&self) -> &BTreeMap<ClaimId, RenderMetadata> { &self.sources }
+    pub fn sources(&self) -> &BTreeMap<NumericSourceId, NumericSourceMetadata> { &self.sources }
     pub fn transforms(&self) -> &BTreeSet<NumericTransform> { &self.transforms }
     pub fn admission(&self) -> &UseAdmission { &self.admission }
     pub fn color(&self) -> &Color { &self.color }
@@ -712,7 +750,8 @@ impl NumericMixView {
 
 fn render_metadata(claim: &NumericClaim) -> Result<RenderMetadata, ClaimError> {
     if claim.sources.len() == 1 {
-        return claim.sources.values().next().cloned().ok_or_else(|| invalid_series("missing source metadata"));
+        return claim.sources.values().next().map(|source| source.render().clone())
+            .ok_or_else(|| invalid_series("missing source metadata"));
     }
     RenderMetadata::new(
         format!("derived from {} admitted source vintages retained in sources", claim.sources.len()),
@@ -853,7 +892,13 @@ exact_numeric!(NumericMix, NumericMixCell, NumericMixInput, NumericMixView);
 impl NumericClaim {
     pub(crate) fn record_input(&self) -> &ClaimInput { &self.input }
     pub(crate) fn record_source_ids(&self) -> impl Iterator<Item = &ClaimId> {
-        self.sources.keys()
+        self.sources.keys().filter_map(NumericSourceId::as_claim)
+    }
+    pub(crate) fn record_filing_sources(&self) -> impl Iterator<Item = &FilingSourceRef> {
+        self.sources.values().filter_map(NumericSourceMetadata::filing)
+    }
+    pub(crate) fn record_has_filing_sources(&self) -> bool {
+        self.sources.keys().any(|id| matches!(id, NumericSourceId::Filing(_)))
     }
     pub(crate) fn encode_record_payload(
         &self, out: &mut crate::record::Canonical,
