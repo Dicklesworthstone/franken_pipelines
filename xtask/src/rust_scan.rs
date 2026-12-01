@@ -1121,6 +1121,11 @@ fn cfg_requires_test(expr: &str) -> bool {
     if expr == "test" { return true; }
     if expr.starts_with("not(") { return false; }
     let Some(inner) = expr.strip_prefix("all(").and_then(|s| s.strip_suffix(')')) else { return false };
+    // Comments and strings can contain commas or parentheses. Keep their paths in the
+    // production count unless the simple predicate scan can prove they require test.
+    if !inner.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b',' | b'(' | b')')) {
+        return false;
+    }
     let (mut depth, mut start) = (0usize, 0usize);
     for (idx, ch) in inner.char_indices() {
         match ch {
@@ -1743,13 +1748,23 @@ mod tests {
             mod leaf;
             #[cfg_attr(test, cfg_attr(all(), path = "test_view.rs"))]
             mod other;
+            #[cfg_attr(all(unix /*,test,*/), path = "unix.rs")]
+            mod platform;
+            #[cfg_attr(all(feature = "a,test,b"), path = "feature.rs")]
+            mod with_feature;
         "#).unwrap();
-        for path in [src.join("leaf.rs"), src.join("other.rs"), src.join("test_view.rs"), tests.join("support.rs")] {
+        for path in [
+            src.join("leaf.rs"), src.join("other.rs"), src.join("test_view.rs"), tests.join("support.rs"),
+            src.join("platform.rs"), src.join("unix.rs"), src.join("with_feature.rs"), src.join("feature.rs"),
+        ] {
             fs::write(path, "fn leaf_code() {}\n").unwrap();
         }
 
         let (_, production) = count_crate_non_test_loc(&root).unwrap();
-        assert_eq!(production, [src.join("leaf.rs"), src.join("lib.rs"), src.join("other.rs")]);
+        assert_eq!(production, [
+            src.join("feature.rs"), src.join("leaf.rs"), src.join("lib.rs"), src.join("other.rs"),
+            src.join("platform.rs"), src.join("unix.rs"), src.join("with_feature.rs"),
+        ]);
         let all_sources = collect_crate_all_rs_files(&root, &root).unwrap();
         assert!(all_sources.contains(&tests.join("support.rs")));
         assert!(all_sources.contains(&src.join("test_view.rs")));
