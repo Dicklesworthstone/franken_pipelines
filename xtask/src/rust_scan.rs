@@ -1254,7 +1254,7 @@ pub fn discover_cargo_bin_names(
     Ok(names)
 }
 
-pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>, String> {
+fn discover_cargo_target_roots(crate_dir: &Path, include_tests: bool) -> Result<BTreeSet<PathBuf>, String> {
     let mut roots = BTreeSet::new();
     let cargo_toml = crate_dir.join("Cargo.toml");
     let mut custom_lib = false;
@@ -1300,6 +1300,19 @@ pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>
                     if c1.is_file() { roots.insert(c1); }
                     else if c2.is_file() { roots.insert(c2); }
                     else if bname == pkg_name && c3.is_file() { roots.insert(c3); }
+                }
+            }
+        }
+        if include_tests && let Some(tests) = root.get("test").and_then(TomlValue::as_array) {
+            for test in tests.iter().filter_map(TomlValue::as_table) {
+                if let Some(path) = test.get("path").and_then(TomlValue::as_str) {
+                    roots.insert(clean_path(&crate_dir.join(path)));
+                } else if let Some(name) = test.get("name").and_then(TomlValue::as_str) {
+                    let tests_dir = crate_dir.join("tests");
+                    let file = tests_dir.join(format!("{name}.rs"));
+                    let directory = tests_dir.join(name).join("main.rs");
+                    if file.is_file() { roots.insert(clean_path(&file)); }
+                    else if directory.is_file() { roots.insert(clean_path(&directory)); }
                 }
             }
         }
@@ -1400,7 +1413,7 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
         let scan = read_rust_source_for_scan(parent, &p, capture_stripped)?;
         return Ok(if scan.whole_file_cfg_test { Vec::new() } else { vec![(p, scan)] });
     }
-    let target_roots = discover_cargo_target_roots(crate_dir)?;
+    let target_roots = discover_cargo_target_roots(crate_dir, false)?;
     let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
     let mut scans: BTreeMap<PathBuf, RustSourceScan> = BTreeMap::new();
     let mut excl_files: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1534,7 +1547,7 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path, repo_root: &Path) -> Result<
             Vec::new()
         });
     }
-    let target_roots = discover_cargo_target_roots(crate_dir)?;
+    let target_roots = discover_cargo_target_roots(crate_dir, true)?;
     let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
     let mut queue: VecDeque<PathBuf> = target_roots.iter().cloned().collect();
     let mut disk_rs = Vec::new();
@@ -1661,6 +1674,29 @@ mod tests {
         let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert_eq!(sort_directory_entries([Ok(path("a")), Err(error)]).unwrap_err().kind(),
             std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn all_source_scan_follows_a_registered_test_through_a_skipped_directory_alias() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("fpline-rust-scan-registered-test-{}", std::process::id()));
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(root.join("Cargo.toml"), concat!(
+            "[package]\nname = \"scan-fixture\"\nversion = \"0.1.0\"\n",
+            "[[test]]\nname = \"fixture\"\npath = \"checks/fixture.rs\"\n",
+        )).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn live() {}\n").unwrap();
+        fs::write(root.join("target/fixture.rs"), "mod helper;\n").unwrap();
+        fs::write(root.join("target/helper.rs"), "fn helper() {}\n").unwrap();
+        fs::write(root.join("target/unrelated.rs"), "fn generated() {}\n").unwrap();
+        symlink("target", root.join("checks")).unwrap();
+
+        let all = collect_crate_all_rs_files(&root, &root).unwrap();
+        assert_eq!(all, [root.join("checks/fixture.rs"), root.join("checks/helper.rs"), root.join("src/lib.rs")]);
+        let (_, production) = count_crate_non_test_loc(&root).unwrap();
+        assert_eq!(production, [root.join("src/lib.rs")]);
     }
 
     #[test]
@@ -1852,7 +1888,7 @@ mod tests {
             bins_disabled.is_empty(),
             "autobins = false must produce no binary targets, got {bins_disabled:?}"
         );
-        let roots_disabled = discover_cargo_target_roots(&crate_dir).expect("roots disabled");
+        let roots_disabled = discover_cargo_target_roots(&crate_dir, false).expect("roots disabled");
         assert!(
             roots_disabled.contains(&clean_path(&crate_dir.join("src/lib.rs"))),
             "lib.rs must still be a target root"
@@ -1872,7 +1908,7 @@ mod tests {
             vec!["registry-check".to_string()],
             "default autobins must discover src/bin/registry-check.rs"
         );
-        let roots_default = discover_cargo_target_roots(&crate_dir).expect("roots default");
+        let roots_default = discover_cargo_target_roots(&crate_dir, false).expect("roots default");
         assert!(
             roots_default.contains(&clean_path(&crate_dir.join("src/bin/registry-check.rs"))),
             "default autobins must include src/bin/registry-check.rs as a target root"
@@ -1894,7 +1930,7 @@ mod tests {
             vec!["registry-check".to_string()],
             "autobins = false must still discover explicit [[bin]] targets while skipping unlisted src/bin/*.rs"
         );
-        let roots_explicit = discover_cargo_target_roots(&crate_dir).expect("roots explicit");
+        let roots_explicit = discover_cargo_target_roots(&crate_dir, false).expect("roots explicit");
         assert!(
             roots_explicit.contains(&clean_path(&crate_dir.join("src/bin/registry-check.rs"))),
             "autobins = false must still include explicit [[bin]] path as a target root"
