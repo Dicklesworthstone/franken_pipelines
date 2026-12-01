@@ -19,6 +19,8 @@ use fpline_units::{BasisRow, Digest, ExactQty, Kind, WorldId, formats, hash};
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod codec;
+
 const MAX_FILING_TEXT: usize = 4096;
 const MAX_XBRL_DIMENSIONS: usize = 256;
 

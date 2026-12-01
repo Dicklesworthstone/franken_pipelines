@@ -6,6 +6,8 @@
 //! checker below implements only the explicitly specified section 8.4 edges.
 //! History is an immutable projection of externally admitted records, never an
 //! authority store, writer, or durability acknowledgement.
+mod codec;
+
 use crate::{
     ClaimError, Existence, GuardedOutput, Label, Projected, QueryCut,
     RightsManifest, ScopeId, ViewContext, guard,

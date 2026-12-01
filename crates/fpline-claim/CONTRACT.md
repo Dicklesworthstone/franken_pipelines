@@ -336,6 +336,39 @@ and a current reader's permissions do not change the original decider's
 information set. Recovered public bytes require independent publication evidence
 and remain marked as reconstruction, never operational forecast admission.
 
+### Canonical archive and restoration
+
+LegalFact and FilingFact expose project_archive through the same current world,
+content-entitlement and naming guard as their views. Archive delivery uses
+Artifact rights. The guard derives the exact record digest as a byte-object use
+for every transitive source; caller-supplied empty uses or field-only grants
+cannot release a complete body. Original public audiences remain public when
+the form changes. RecordArchive has opaque Debug and exposes bytes only after
+this guarded materialization. A previously disclosed archive is not a continuing
+entitlement or a durability acknowledgement.
+
+Restoration requires the canonical body plus an independently expected content
+identity, world and pinned unit registry. FilingFact additionally requires its
+actual FilingAct and, for re-extraction, its exact previous record. Legal
+corrections and transitions require their immediate immutable predecessor; its
+history must match the complete encoded prefix. The decoder rebuilds through
+the same checked constructors and accepts only byte-identical reconstruction.
+
+The reader bounds total bytes, fields and collection lengths before allocation,
+checks UTF-8 and exact enum/Boolean tags, rejects trailing bytes and unknown
+body versions, and refuses duplicate or noncanonical set/map ordering. Quantity
+payloads reuse the existing exact codecs and compare the entire embedded basis
+row to the supplied registry, including physical definitions and source
+citations. Rate bodies retain their existing kind/basis identity; the owner
+must independently pin the denominator registry because those v1 bodies do not
+embed a complete rate-basis row.
+
+Restoring bytes does not authenticate issuer acts, source SHA-256 references,
+receipts, log membership or observation policies. Those admissions remain
+external. Current disclosure is re-evaluated on each restored record. This v1
+reader supplies no automatic version migration, numeric Claim restoration,
+durable storage engine or permission to read an arbitrary archive.
+
 ## Determinism class
 
 Exact. Numeric boundaries use Rational, checked integers or typed ExactQty.
@@ -461,8 +494,8 @@ pending; authored scenarios are not PASS evidence.
 BD-032, BD-033, BD-035 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
 persisted Claim/query product or production no-laundering qualification.
 
-Authority-store resolution, durable append/replay of record lineage, canonical
-record decoding/storage transport, production query/CLI integration, survey
+Authority-store resolution, durable append/replay of record lineage, numeric Claim
+record decoding, storage transport, production query/CLI integration, survey
 output, authenticated viewer-policy resolution, independent reviewed source
 packs and calibration scoring campaigns remain with their downstream owners. The library does not verify signatures,
 gate records, admitted acts, visibility decisions, tolerance registries or
@@ -502,5 +535,6 @@ domain cards, all calculated-charge/refund-to-Claim adapters and the complete
 show/explain/exposure product models remain open. Public named record views are
 withheld under the existing naming default. Per-kind registered automata and
 the durable authority log are not supplied by an in-memory LegalHistory.
-Canonical encodings have no persistence decoder or N-1 migration guarantee
-yet; published content identities bind this explicit v1 body.
+LegalFact and FilingFact restore their existing v1 bodies with exact identity
+and constructor revalidation. Numeric Claim decoding and an N-1 migration
+guarantee remain open; published content identities bind each explicit v1 body.
