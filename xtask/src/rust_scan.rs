@@ -21,20 +21,22 @@ pub struct ModDecl {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ModulePaths {
     explicit: Option<String>,
-    conditional: Vec<String>,
+    conditional: Vec<(String, bool)>, // (path, test-only)
     unresolved: bool,
 }
 
 impl ModulePaths {
-    fn candidates(&self) -> impl Iterator<Item = &str> {
-        self.explicit.iter().chain(&self.conditional).map(String::as_str)
+    fn candidates(&self, include_test_only: bool) -> impl Iterator<Item = &str> {
+        self.explicit.iter().map(String::as_str).chain(self.conditional.iter()
+            .filter(move |(_, test_only)| include_test_only || !test_only)
+            .map(|(path, _)| path.as_str()))
     }
 }
 
 impl ModDecl {
-    fn has_conditional_path(&self) -> bool {
-        !self.paths.conditional.is_empty()
-            || self.inline_stack.iter().any(|(_, paths)| !paths.conditional.is_empty())
+    fn has_conditional_path(&self, include_test_only: bool) -> bool {
+        std::iter::once(&self.paths).chain(self.inline_stack.iter().map(|(_, paths)| paths))
+            .any(|paths| paths.conditional.iter().any(|(_, test_only)| include_test_only || !test_only))
     }
 }
 
@@ -962,8 +964,8 @@ fn extract_path_attr(raw: &str) -> Result<Option<String>, ()> {
 }
 
 fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths) {
-    let mut pending = vec![raw];
-    while let Some(attr) = pending.pop() {
+    let mut pending = vec![(raw, false)];
+    while let Some((attr, mut test_only)) = pending.pop() {
         let Some(args) = trim_attr_start(attr).strip_prefix("cfg_attr")
             .and_then(|rest| trim_attr_start(rest).strip_prefix('('))
         else { continue };
@@ -972,11 +974,14 @@ fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths) {
         let mut predicate = true;
         while i < bytes.len() {
             if depth == 0 && matches!(bytes[i], b',' | b')') {
-                if !predicate {
-                    let arg = &args[start..i];
+                let arg = &args[start..i];
+                if predicate {
+                    let cfg: String = trim_attr_start(arg).chars().filter(|ch| !ch.is_whitespace()).collect();
+                    test_only |= cfg_requires_test(&cfg);
+                } else {
                     match extract_path_attr(arg) {
-                        Ok(Some(path)) => paths.conditional.push(path),
-                        Ok(None) if trim_attr_start(arg).starts_with("cfg_attr") => pending.push(arg),
+                        Ok(Some(path)) => paths.conditional.push((path, test_only)),
+                        Ok(None) if trim_attr_start(arg).starts_with("cfg_attr") => pending.push((arg, test_only)),
                         Ok(None) => {}
                         Err(()) => paths.unresolved = true,
                     }
@@ -1322,7 +1327,7 @@ pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>
     Ok(roots)
 }
 
-fn resolve_mod_decl(owner_file: &Path, is_root: bool, decl: &ModDecl) -> (Vec<PathBuf>, Vec<PathBuf>) {
+fn resolve_mod_decl(owner_file: &Path, is_root: bool, decl: &ModDecl, include_test_only: bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let parent = owner_file.parent().unwrap_or_else(|| Path::new("."));
     let fname = owner_file.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let is_root_or_mod_rs = is_root || matches!(fname, "lib.rs" | "main.rs" | "mod.rs");
@@ -1339,7 +1344,7 @@ fn resolve_mod_decl(owner_file: &Path, is_root: bool, decl: &ModDecl) -> (Vec<Pa
                 next_dirs.insert(clean_path(&dir.join(inline_name)));
             }
             let base = if idx == 0 { parent } else { dir.as_path() };
-            next_dirs.extend(paths.candidates().map(|path| clean_path(&base.join(path))));
+            next_dirs.extend(paths.candidates(include_test_only).map(|path| clean_path(&base.join(path))));
         }
         dirs = next_dirs;
     }
@@ -1352,7 +1357,7 @@ fn resolve_mod_decl(owner_file: &Path, is_root: bool, decl: &ModDecl) -> (Vec<Pa
             subdirs.push(sub);
         }
         let primary_base = if decl.inline_stack.is_empty() { parent } else { dir.as_path() };
-        for path in decl.paths.candidates() {
+        for path in decl.paths.candidates(include_test_only) {
             let primary = clean_path(&primary_base.join(path));
             let alternative = clean_path(&dir.join(path));
             if alternative != primary {
@@ -1410,7 +1415,7 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
             let scan = read_rust_source_for_scan(crate_dir, &p, capture_stripped)?;
 
             for tm in &scan.test_mods {
-                let (cands, dirs) = resolve_mod_decl(&p, is_root, tm);
+                let (cands, dirs) = resolve_mod_decl(&p, is_root, tm, true);
                 for cf in cands { excl_files.insert(cf); }
                 for cd in dirs { excl_dirs.insert(cd); }
             }
@@ -1419,11 +1424,17 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
             }
             if !scan.whole_file_cfg_test {
                 for nm in &scan.non_test_mods {
-                    let (cands, _) = resolve_mod_decl(&p, is_root, nm);
+                    let (cands, dirs) = resolve_mod_decl(&p, is_root, nm, false);
+                    if nm.has_conditional_path(true) {
+                        // Otherwise the fallback src scan would put test-only alternatives back.
+                        let (all_cands, all_dirs) = resolve_mod_decl(&p, is_root, nm, true);
+                        excl_files.extend(all_cands.into_iter().filter(|file| !cands.contains(file)));
+                        excl_dirs.extend(all_dirs.into_iter().filter(|dir| !dirs.contains(dir)));
+                    }
                     for cf in cands {
                         if cf.is_file() && !visited.contains(&cf) {
                             queue.push_back(cf);
-                            if !nm.has_conditional_path() { break; }
+                            if !nm.has_conditional_path(false) { break; }
                         }
                     }
                 }
@@ -1532,11 +1543,11 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path, repo_root: &Path) -> Result<
         let is_root = target_roots.contains(&p);
         let scan = read_rust_source_for_scan(repo_root, &p, false)?;
         for decl in scan.non_test_mods.iter().chain(scan.test_mods.iter()) {
-            let (cands, _) = resolve_mod_decl(&p, is_root, decl);
+            let (cands, _) = resolve_mod_decl(&p, is_root, decl, true);
             for cf in cands {
                 if cf.is_file() && !visited.contains(&cf) {
                     queue.push_back(cf);
-                    if !decl.has_conditional_path() { break; }
+                    if !decl.has_conditional_path(true) { break; }
                 }
             }
         }
@@ -1717,6 +1728,31 @@ mod tests {
         }
         assert!(files.contains(&src.join("unix_inline/small.rs")));
         assert!(!files.contains(&src.join("test_only.rs")));
+    }
+
+    #[test]
+    fn test_only_cfg_attr_paths_stay_out_of_production_loc() {
+        let root = std::env::temp_dir().join(format!("fpline-rust-scan-test-paths-{}", std::process::id()));
+        let src = root.join("src");
+        let tests = root.join("tests");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&tests).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"scan-fixture\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(src.join("lib.rs"), r#"
+            #[cfg_attr(test, path = "../tests/support.rs")]
+            mod leaf;
+            #[cfg_attr(test, cfg_attr(all(), path = "test_view.rs"))]
+            mod other;
+        "#).unwrap();
+        for path in [src.join("leaf.rs"), src.join("other.rs"), src.join("test_view.rs"), tests.join("support.rs")] {
+            fs::write(path, "fn leaf_code() {}\n").unwrap();
+        }
+
+        let (_, production) = count_crate_non_test_loc(&root).unwrap();
+        assert_eq!(production, [src.join("leaf.rs"), src.join("lib.rs"), src.join("other.rs")]);
+        let all_sources = collect_crate_all_rs_files(&root, &root).unwrap();
+        assert!(all_sources.contains(&tests.join("support.rs")));
+        assert!(all_sources.contains(&src.join("test_view.rs")));
     }
 
     #[test]
