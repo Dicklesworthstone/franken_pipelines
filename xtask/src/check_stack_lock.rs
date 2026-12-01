@@ -21,6 +21,7 @@ use crate::check_deps::{
     parse_cargo_metadata_json, parse_git_source_rev, parse_json, parse_profile_receipt_json,
     parse_toml,
 };
+use crate::check_layers::require_all_profile_roots;
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 
 pub const REFUSAL_STACK_LOCK_MISMATCH: &str = "FPLINE-REF-500";
@@ -827,6 +828,11 @@ pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
             Ok(m) => m,
             Err(e) => { add_diag(&mut rep, "metadata_parse_error", None, None, None, e); rep.elapsed_ms = t0.elapsed().as_millis(); return rep; }
         };
+        if let Err(e) = require_all_profile_roots(&meta, prof) {
+            add_diag(&mut rep, "profile_lacks_resolved_invocation", None, None, None, e);
+            rep.elapsed_ms = t0.elapsed().as_millis();
+            return rep;
+        }
         let lbytes = inp.lock_bytes.unwrap_or(&[]);
         if inp.lock_bytes.is_none() && inp.require_resolved_invocation {
             add_diag(&mut rep, "profile_lacks_lock", None, None, None, "resolved invocation missing Cargo.lock".into());
@@ -1288,6 +1294,7 @@ pub fn run(args: &[String]) -> ExitCode {
             let pid = prof_id.as_deref().unwrap_or("m0");
             let prof = mf.profiles.get(pid).ok_or_else(|| format!("profile '{pid}' not found"))?;
             let meta = parse_cargo_metadata_json(&read_req(&mp)?, fix_root.as_deref())?;
+            require_all_profile_roots(&meta, prof)?;
             let lb = fs::read(&lp).map_err(|e| format!("failed reading {}: {e}", lp.display()))?;
             let lcs = parse_cargo_lock_checksums(std::str::from_utf8(&lb).map_err(|e| e.to_string())?)?;
             Ok(generate_profile_inventory(&sl, &mf, prof, &meta, &lb, &lcs))
@@ -1378,6 +1385,46 @@ mod tests {
 
     fn pinned_three_row_lock() -> String {
         read_fix("locks/stack_m0_three_rows.lock")
+    }
+
+    #[test]
+    fn unresolved_or_incomplete_metadata_cannot_publish_stack_inventory() {
+        let sl = pinned_three_row_lock();
+        let tc = read_fix("rust-toolchain.toml");
+        let profiles = read_fix("registries/build_profiles.toml");
+        let clean = read_fix("metadata/m0_clean.json");
+        let lock = read_fix("locks/m0.lock");
+        let JsonValue::Object(mut unresolved) = parse_json(&clean).unwrap() else { panic!("metadata object") };
+        unresolved.insert("resolve".into(), JsonValue::Null);
+        let JsonValue::Object(mut partial) = parse_json(&clean).unwrap() else { panic!("metadata object") };
+        let JsonValue::Array(packages) = partial.get_mut("packages").unwrap() else { panic!("metadata packages") };
+        let Some(JsonValue::Object(cli)) = packages.iter_mut()
+            .find(|pkg| pkg.get("name").and_then(JsonValue::as_str) == Some("fpline-cli"))
+        else { panic!("fixture CLI process package") };
+        cli.insert("name".into(), jstr("unrelated-helper"));
+
+        let fixture = repo_root().join("data/fixtures/bd-005");
+        let root = std::env::temp_dir().join(format!("fpline-stack-incomplete-roots-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for (label, metadata) in [("unresolved", unresolved), ("partial", partial)] {
+            let text = JsonValue::Object(metadata).to_canonical_json();
+            let report = eval_fix(&sl, &tc, &profiles, Some("m0"), Some(&text), Some(lock.as_bytes()),
+                None, None, "2026-11-30", false, true);
+            assert!(report.has_diagnostic("profile_lacks_resolved_invocation"), "{label}: {:?}", report.diagnostics);
+            assert!(report.resolved_graph_digest.is_none() && report.inventory_digest.is_none(), "{label}");
+
+            let metadata_path = root.join(format!("{label}.json"));
+            let out_path = root.join(format!("{label}-inventory.json"));
+            fs::write(&metadata_path, text).unwrap();
+            let args = [
+                "--generate-inventory", out_path.to_str().unwrap(), "--metadata", metadata_path.to_str().unwrap(),
+                "--stack-lock", fixture.join("locks/stack_m0_three_rows.lock").to_str().unwrap(),
+                "--profiles", repo_root().join("registries/build_profiles.toml").to_str().unwrap(),
+                "--lock", fixture.join("locks/m0.lock").to_str().unwrap(), "--fixture-root", fixture.to_str().unwrap(),
+            ].map(str::to_owned);
+            assert_eq!(run(&args), ExitCode::FAILURE, "{label}");
+            assert!(!out_path.exists(), "{label}");
+        }
     }
 
     #[test]
