@@ -91,6 +91,16 @@ fn e2e_bd_004_check_deps() {
 }
 
 #[test]
+fn bd004_records_signaled_xtask_as_a_signal() {
+    let output = Command::new("python3")
+        .arg(repo_root().join("tests/e2e/bd-004-check-deps.py"))
+        .arg("--test-xtask-exec")
+        .output()
+        .expect("run BD-004 execution record test");
+    assert!(output.status.success(), "BD-004 execution record test failed: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
 fn wrapper_rejects_not_run_log() {
     let tmp = std::env::temp_dir().join(format!(
         "fpline-e2e-bd-004-not-run-neg-{}.ndjson",

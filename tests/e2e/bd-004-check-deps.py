@@ -14,6 +14,36 @@ import unicodedata
 
 import testlog_v1 as tl
 
+
+def make_xtask_exec(argv: list, returncode: int, bin_digest: str) -> dict:
+    signal = -returncode if returncode < 0 else None
+    return {
+        "anchor_after": None,
+        "anchor_before": None,
+        "argv": argv,
+        "bin": "xtask",
+        "bin_digest": bin_digest,
+        "certs": [],
+        "env": {
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "TZ": os.environ.get("TZ", "UTC"),
+        },
+        "envelope_digest": None,
+        "envelope_event": None,
+        "exit": returncode if signal is None else None,
+        "outcome": "exit_no_envelope" if signal is None else "signal",
+        "signal": signal,
+    }
+
+
+if sys.argv[1:] == ["--test-xtask-exec"]:
+    pin = tl.blake3_bytes(b"test binary pin")
+    for returncode, expected in ((0, (0, None, "exit_no_envelope")), (-15, (None, 15, "signal"))):
+        record = make_xtask_exec(["xtask", "check-deps"], returncode, pin)
+        tl.validate_exec(record, {"xtask": pin}, 1)
+        assert (record["exit"], record["signal"], record["outcome"]) == expected, record
+    sys.exit(0)
+
 (
     repo_root_s,
     fixture_dir_s,
@@ -196,26 +226,6 @@ def emit(
     seq += 1
 
 
-def make_xtask_exec(argv: list, exit_code: int) -> dict:
-    return {
-        "anchor_after": None,
-        "anchor_before": None,
-        "argv": argv,
-        "bin": "xtask",
-        "bin_digest": bin_xtask_digest,
-        "certs": [],
-        "env": {
-            "LANG": os.environ.get("LANG", "C.UTF-8"),
-            "TZ": os.environ.get("TZ", "UTC"),
-        },
-        "envelope_digest": None,
-        "envelope_event": None,
-        "exit": exit_code,
-        "outcome": "exit_no_envelope",
-        "signal": None,
-    }
-
-
 def run_logged_step(cmd, *, timeout_s, step, seed, inputs, expected, fault_class):
     started = time.monotonic()
     try:
@@ -351,7 +361,7 @@ def run_xtask_step(
         reason=reason,
         refusal=refusal_obj,
         fault=fault_obj,
-        exec_rec=make_xtask_exec(["xtask", "check-deps"] + argv_tail, proc.returncode),
+        exec_rec=make_xtask_exec(["xtask", "check-deps"] + argv_tail, proc.returncode, bin_xtask_digest),
         elapsed_ms=elapsed_ms,
     )
 
