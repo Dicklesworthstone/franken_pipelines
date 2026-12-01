@@ -255,6 +255,16 @@ fn trim_yaml_scalar(s: &str) -> &str {
     }
 }
 
+fn workflow_node_value(mut value: &str) -> &str {
+    // Tags and anchors can precede escaped keys and collection openers. Skip
+    // their prefixes only when checking for unsupported forms.
+    while value.starts_with(['!', '&']) {
+        let Some((_, rest)) = value.split_once(char::is_whitespace) else { break };
+        value = rest.trim_start();
+    }
+    value
+}
+
 /// Extracts the `aggregate:` job byte span under top-level `jobs:` and parses its direct
 /// `needs:` property whether written as a YAML flow sequence (`needs: [lane, plan_lint]`),
 /// a scalar (`needs: lane`), or a YAML block sequence (`needs:\n  - lane\n  - plan_lint`).
@@ -265,10 +275,18 @@ fn trim_yaml_scalar(s: &str) -> &str {
 /// - `needs:` must sit at the direct property indent of `aggregate:` (the first non-empty child
 ///   indent under `aggregate:`), so nested step scripts/mappings cannot forge `aggregate:` or `needs:`.
 pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Vec<String>)> {
-    parse_workflow_job(clean, "aggregate")
+    match parse_workflow_job(clean, "aggregate")? {
+        WorkflowJob::Block { start, end, needs } => Some((start, end, needs)),
+        WorkflowJob::Flow { .. } => None,
+    }
 }
 
-fn parse_workflow_job(clean: &str, job: &str) -> Option<(usize, usize, Vec<String>)> {
+enum WorkflowJob {
+    Block { start: usize, end: usize, needs: Vec<String> },
+    Flow { line: usize },
+}
+
+fn parse_workflow_job(clean: &str, job: &str) -> Option<WorkflowJob> {
     let mut lines: Vec<(usize, usize, &str)> = Vec::new();
     let mut off = 0usize;
     for raw_line in clean.split_inclusive('\n') {
@@ -307,9 +325,15 @@ fn parse_workflow_job(clean: &str, job: &str) -> Option<(usize, usize, Vec<Strin
                 break;
             }
             let direct_job_indent = *job_indent.get_or_insert(indent);
-            if indent == direct_job_indent && trimmed.strip_suffix(':') == Some(job) {
-                agg_line_idx = Some(idx);
-                agg_indent = indent;
+            if indent == direct_job_indent {
+                if trimmed.strip_suffix(':') == Some(job) {
+                    agg_line_idx = Some(idx);
+                    agg_indent = indent;
+                } else if let Some((key, value)) = trimmed.split_once(':')
+                    && trim_yaml_scalar(key) == job && workflow_node_value(value.trim_start()).starts_with(['{', '['])
+                {
+                    return Some(WorkflowJob::Flow { line: idx + 1 });
+                }
             }
         }
     }
@@ -373,7 +397,7 @@ fn parse_workflow_job(clean: &str, job: &str) -> Option<(usize, usize, Vec<Strin
         idx += 1;
     }
 
-    Some((agg_start, agg_end, needs))
+    Some(WorkflowJob::Block { start: agg_start, end: agg_end, needs })
 }
 
 pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<String> {
@@ -488,6 +512,57 @@ fn workflow_properties<'a>(lines: &[(usize, &'a str)], indent: usize) -> impl It
     lines.iter().filter(move |(depth, _)| *depth == indent).map(|(_, line)| *line)
 }
 
+fn unsupported_workflow_form(property: &str) -> Option<&'static str> {
+    let property = workflow_node_value(property);
+    if property == "?" || property.strip_prefix('?').is_some_and(|s| s.starts_with(char::is_whitespace)) {
+        return Some("explicit key");
+    }
+    if property.strip_prefix('"').is_some_and(|s| s.split('"').next().is_some_and(|key| key.contains('\\'))) {
+        return Some("escaped double-quoted key");
+    }
+    if property.starts_with(['{', '[']) {
+        return Some("flow mapping or sequence");
+    }
+    let (key, value) = property.split_once(':')?;
+    let value = workflow_node_value(value.trim_start());
+    let close = match value.as_bytes().first()? {
+        b'{' => '}',
+        b'[' => ']',
+        _ => return None,
+    };
+    // Permit visibly complete, flat inline values such as `needs: [lane, plan_lint]`.
+    // Refuse nested or ambiguous flow values without interpreting their contents.
+    let simple_inline = value[1..].strip_suffix(close).is_some_and(|body| {
+        !body.contains(['{', '}', '[', ']'])
+            && body.split(',').all(|item| !trim_yaml_scalar(item).contains(['"', '\'', '\\']))
+    });
+    (trim_yaml_scalar(key) == "steps" || !simple_inline).then_some("flow mapping or sequence")
+}
+
+fn reject_unsupported_workflow_forms(block: &str, start_line: usize, label: &str, errors: &mut Vec<String>) {
+    let mut scalar_indent = None;
+    for (offset, line) in block.lines().enumerate().skip(1) {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if trimmed.is_empty() || scalar_indent.is_some_and(|depth| indent > depth) {
+            continue;
+        }
+        let property = trimmed.strip_prefix('-')
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .map_or(trimmed, str::trim_start);
+        if let Some(form) = unsupported_workflow_form(property) {
+            errors.push(format!("ci_wf_unsupported_yaml_form ({label}:{}): {form}", start_line + offset));
+        }
+        // Block scalars hold text, including shell syntax that resembles YAML.
+        scalar_indent = property.split_once(':').and_then(|(_, value)| {
+            let value = value.trim_start();
+            (value.starts_with(['|', '>'])
+                && value[1..].bytes().all(|byte| matches!(byte, b'+' | b'-' | b'1'..=b'9')))
+            .then_some(line.len() - property.len())
+        });
+    }
+}
+
 fn require_workflow_gate<'a>(
     properties: impl Iterator<Item = &'a str>,
     label: &str,
@@ -520,11 +595,21 @@ fn required_workflow_steps(
     label: &str,
     errors: &mut Vec<String>,
 ) -> BTreeMap<String, Vec<String>> {
-    let Some((start, end, _)) = parse_workflow_job(clean, job) else {
-        errors.push(format!("ci_wf_missing_gate ({label}): required job {job}"));
-        return BTreeMap::new();
+    let (start, end) = match parse_workflow_job(clean, job) {
+        Some(WorkflowJob::Block { start, end, .. }) => (start, end),
+        Some(WorkflowJob::Flow { line }) => {
+            errors.push(format!("ci_wf_unsupported_yaml_form ({label}:{line}): flow mapping or sequence"));
+            return BTreeMap::new();
+        }
+        None => {
+            errors.push(format!("ci_wf_missing_gate ({label}): required job {job}"));
+            return BTreeMap::new();
+        }
     };
-    let lines: Vec<_> = clean[start..end].lines().skip(1).filter(|l| !l.trim().is_empty())
+    let block = &clean[start..end];
+    let start_line = clean[..start].lines().count() + 1;
+    reject_unsupported_workflow_forms(block, start_line, label, errors);
+    let lines: Vec<_> = block.lines().skip(1).filter(|l| !l.trim().is_empty())
         .map(|l| (l.len() - l.trim_start().len(), l.trim())).collect();
     let Some(&(job_property_indent, _)) = lines.first() else { return BTreeMap::new() };
     require_workflow_gate(workflow_properties(&lines, job_property_indent), label, job, errors);
@@ -1713,6 +1798,40 @@ mod tests {
         assert!(changed.contains(flag));
         let errs = validate_live_workflow(&changed, &cfg, "misplaced");
         assert!(errs.iter().any(|e| e.contains("ci_wf_live_aggregate")), "{errs:?}");
+    }
+
+    #[test]
+    fn live_workflow_refuses_unsupported_yaml_forms_at_their_source_lines() {
+        let cfg = load_live_lanes();
+        let raw = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        let label = ".github/workflows/ci.yml";
+        let core_id = "        id: core_tests\n";
+        let property_offset = raw.find(core_id).expect("required core test step") + core_id.len();
+        let core_start = raw.find("      - name: Run fpline-core determinism tests").expect("core step start");
+        let core_end = core_start + raw[core_start..].find("\n\n").expect("core step end");
+        let lint_start = raw.find("  plan_lint:\n").expect("last required job");
+        let flow_step = concat!(
+            "      - {name: Core tests,\n",
+            "        id: core_tests\n",
+            "        , if: false, run: 'cargo test -p fpline-core --test e2e_bd_012 bd012_probe_ka_sub_12'}",
+        );
+        let anchored_step = flow_step.replacen("- {", "- &core {", 1);
+
+        for (start, end, replacement, form) in [
+            (property_offset, property_offset, "        ? if\n        : false\n", "explicit key"),
+            (property_offset, property_offset, "        \"\\x69f\": false\n", "escaped double-quoted key"),
+            (property_offset, property_offset, "        !!str \"\\x69f\": false\n", "escaped double-quoted key"),
+            (property_offset, property_offset, "        env: {\n          CORE: value\n        }\n", "flow mapping or sequence"),
+            (core_start, core_end, flow_step, "flow mapping or sequence"),
+            (core_start, core_end, &anchored_step, "flow mapping or sequence"),
+            (lint_start, raw.len(), "  plan_lint: {runs-on: ubuntu-latest, steps: [{run: 'true'}]}\n", "flow mapping or sequence"),
+        ] {
+            let mut changed = raw.clone();
+            changed.replace_range(start..end, replacement);
+            let line = raw[..start].lines().count() + 1;
+            let errs = validate_live_workflow(&changed, &cfg, label);
+            assert_eq!(errs, [format!("ci_wf_unsupported_yaml_form ({label}:{line}): {form}")], "{replacement}");
+        }
     }
 
     #[test]
