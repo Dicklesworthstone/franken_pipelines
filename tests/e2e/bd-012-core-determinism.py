@@ -183,6 +183,54 @@ def test_lane_crash_replay():
             assert key == name and os.path.isabs(path) and os.path.samefile(path, binary), pack
 
 
+def test_lane_crash_replay_uses_executed_cargo():
+    source = Path(REPO_ROOT)
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        checkout = root / "checkout"
+        scripts = checkout / "tests" / "e2e"
+        scripts.mkdir(parents=True)
+        for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "crates", "data", "docs",
+                     "fixtures", "franken-stack.lock", "registries", "rust-toolchain.toml"):
+            (checkout / name).symlink_to(source / name)
+        for name in ("bd-012-core-determinism.sh", "bd-012-core-determinism.py", "testlog_v1.py"):
+            (scripts / name).symlink_to(source / "tests" / "e2e" / name)
+
+        path_bin = root / "path-bin"
+        path_bin.mkdir()
+        local_cargo = checkout / "cargo"
+        path_cargo = path_bin / "cargo"
+        for executable, code in ((local_cargo, 47), (path_cargo, 23)):
+            executable.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+            executable.chmod(0o755)
+        probe = root / "probe"
+        probe.symlink_to("/usr/bin/false")
+        env = {**os.environ, "PATH": str(path_bin) + os.pathsep + os.environ.get("PATH", os.defpath),
+               "FPLINE_CORE_TEST_BIN": str(probe), "XTASK_BIN": "", "FPLINE_LANE_RECEIPT_OUT": "",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        script = scripts / "bd-012-core-determinism.sh"
+        for index, (command, expected_cargo, expected_exit) in enumerate((
+            ("cargo", path_cargo, 23), ("./cargo", local_cargo, 47),
+        )):
+            out = root / f"run-{index}.ndjson"
+            result = subprocess.run(
+                ["bash", str(script), "--log-out", str(out)], cwd=checkout,
+                env={**env, "FPLINE_CARGO_BIN": command}, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=60,
+            )
+            assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+            rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
+            cargo_execs = [row["exec"] for row in rows if row["exec"] is not None and row["exec"]["bin"] == "cargo"]
+            assert len(cargo_execs) == 5 and all(rec["exit"] == expected_exit for rec in cargo_execs), cargo_execs
+            end = rows[-1]
+            pack = json.loads(tl.crash_pack_path(out, end["run_id"]).read_bytes())
+            cargo_env, = (arg for arg in shlex.split(pack["reproduce"]) if arg.startswith("FPLINE_CARGO_BIN="))
+            assert os.path.samefile(cargo_env.split("=", 1)[1], expected_cargo), pack
+            expected_digest = tl.blake3_file(expected_cargo)
+            assert rows[0]["inputs"]["bin:cargo"] == expected_digest
+            assert all(rec["bin_digest"] == expected_digest for rec in cargo_execs)
+
+
 def compare_lane_receipts(path_a, path_b, identities, pins):
     def reject_duplicate_keys(pairs):
         obj = {}
@@ -224,6 +272,7 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
 if sys.argv[1:] == ["--test-lane-identity"]:
     test_lane_identity()
     test_lane_crash_replay()
+    test_lane_crash_replay_uses_executed_cargo()
     sys.exit(0)
 
 if sys.argv[1:2] == ["--compare-only"]:
@@ -239,7 +288,6 @@ if sys.argv[1:2] == ["--compare-only"]:
 
 
 PROBE_BIN = os.environ["FPLINE_E2E_PROBE_BIN"]
-CARGO_BIN = os.environ["FPLINE_E2E_CARGO_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
 RECEIPT_OUT = os.environ.get("FPLINE_E2E_RECEIPT_OUT", "")
@@ -480,6 +528,15 @@ def prepare_clippy_workspace(ws_dir: str, members: list[tuple[str, str, bool, bo
             )
 
 
+def resolve_fixture_cargo(command: str, workspace_dir: str) -> str:
+    if os.path.dirname(command):
+        # The wrapper is invoked from the checkout. Keep explicit relative overrides
+        # anchored there when Clippy changes into the temporary workspace.
+        return shutil.which(os.path.join(REPO_ROOT, command)) or "/usr/bin/false"
+    search_path = os.pathsep.join(os.path.join(workspace_dir, part) for part in os.get_exec_path())
+    return shutil.which(command, path=search_path) or "/usr/bin/false"
+
+
 def run_cargo_clippy_fixture(
     ws_dir: str,
     crate_name: str,
@@ -546,6 +603,8 @@ def run_cargo_clippy_fixture(
     return proc, exec_rec, dt_ms
 
 
+clippy_workspace = tempfile.TemporaryDirectory(prefix="bd012-clippy-")
+CARGO_BIN = resolve_fixture_cargo(os.environ["FPLINE_E2E_CARGO_BIN"], clippy_workspace.name)
 probe_digest = tl.blake3_file(PROBE_BIN)
 cargo_digest = tl.blake3_file(CARGO_BIN)
 stack_lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
@@ -578,7 +637,7 @@ git_label, commit_dig = tl.commit_digest(
 cwd = os.getcwd()
 replay_argv = [
     "env", f"FPLINE_CORE_TEST_BIN={os.path.join(cwd, PROBE_BIN)}",
-    f"FPLINE_CARGO_BIN={os.path.join(cwd, CARGO_BIN)}", "bash", SCRIPT_PATH,
+    f"FPLINE_CARGO_BIN={CARGO_BIN}", "bash", SCRIPT_PATH,
 ]
 if COMPARE_A and COMPARE_B:
     replay_argv.extend(["--compare-lanes", os.path.join(cwd, COMPARE_A), os.path.join(cwd, COMPARE_B)])
@@ -1092,7 +1151,7 @@ ws_members = [
     for _, fault_cls, _, fix_rel, need_core, need_libm, _ in compile_fail_cases
 ] + [("k_crate_allowed_sqrt_and_det", ctrl_rel, True, False)]
 
-with tempfile.TemporaryDirectory(prefix="bd012-clippy-") as clippy_ws_dir:
+with clippy_workspace as clippy_ws_dir:
     prepare_clippy_workspace(clippy_ws_dir, ws_members)
 
     for step_name, fault_cls, trial_idx, fix_rel, _nc, _nl, req_tokens in compile_fail_cases:

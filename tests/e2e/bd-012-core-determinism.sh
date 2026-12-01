@@ -94,15 +94,7 @@ fi
 if [[ "$PROBE_BIN" == "/usr/bin/false" || "${XTASK_BIN:-}" == "/usr/bin/false" ]]; then
   CARGO_BIN="/usr/bin/false"
 else
-  RAW_CARGO="${FPLINE_CARGO_BIN:-${CARGO:-cargo}}"
-  if [[ -x "$RAW_CARGO" ]]; then
-    CARGO_BIN="$RAW_CARGO"
-  else
-    CARGO_BIN="$(command -v "$RAW_CARGO" || true)"
-  fi
-  if [[ -z "$CARGO_BIN" || ! -x "$CARGO_BIN" ]]; then
-    CARGO_BIN="/usr/bin/false"
-  fi
+  CARGO_BIN="${FPLINE_CARGO_BIN:-${CARGO:-cargo}}"
 fi
 
 export FPLINE_E2E_REPO_ROOT="$REPO_ROOT"
