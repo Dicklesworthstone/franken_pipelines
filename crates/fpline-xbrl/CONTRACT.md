@@ -3,8 +3,9 @@
 ## Purpose
 
 Provide bounded, source-preserving, sans-I/O decoding for the fixed-width FoxPro
-DBF/FPT part of BD-053, a namespace-aware XML substrate, and pinned local taxonomy
-discovery. Decode physical records without inventing filing semantics.
+DBF/FPT and XBRL instance parts of BD-053, with a namespace-aware XML substrate
+and pinned local taxonomy discovery. Decode source records without inventing
+filing authority, schedule mappings or accounting conclusions.
 
 ## Inputs
 
@@ -23,6 +24,11 @@ SHA-256 resource pins and expected canonical-manifest pins. The manifest hash is
 explicitly defined by `package_manifest_sha256`; it is separate from any ZIP or
 acquisition-archive digest. Expected production pins must come from upstream
 reviewed evidence, not a digest calculated from newly discovered remote bytes.
+
+`decode_xbrl(bytes, &TaxonomySet)` and `decode_xbrl_with_limits` accept an instance
+and the verified local package set. The instance's schema references select the
+exact admitted entrypoints. No document location, vintage or schema fallback is
+inferred from the current date, a filename or an unrelated package.
 
 ## Outputs
 
@@ -45,6 +51,15 @@ manifest hashes, the complete supplied resource pins, the reachable schema and
 linkbase graph, global concept declarations with expanded QNames/type metadata,
 and raw document/element coordinates. Linkbase bytes and references survive;
 the loader does not evaluate calculation arcs or claim XSD validation.
+
+An `XbrlDocument` retains the original XML tree and exact document SHA-256,
+schema/version/hash bindings, entity identifiers, instant/duration/forever
+periods, complete segment/scenario members, units, facts, duplicate groups and
+footnote links. Every fact has its expanded concept QName, original lexical
+token, decoded text, nil/accuracy/type metadata and a hash-bound element locator.
+Numeric tokens use decimal coefficient strings and exponents, with no binary
+floating point or rounding. Fractions and tuple parentage have separate shapes.
+The XBRL parser identity is `fpline-xbrl.xbrl@1`.
 
 ## Invariants
 
@@ -84,6 +99,20 @@ admitted manifest. Discovery handles cycles and chameleon namespace adoption.
 Entry-point lookup is exact; a newer package or a separately retained frozen
 calculation oracle cannot supply a missing historical dependency or entrypoint.
 
+XBRL distinguishes nil, zero and absence; keeps total members separate from
+station dimensions; preserves all nested typed-member text; and retains every
+duplicate at its original locator. Equivalent decoded context/unit aspects are
+grouped without choosing a winning observation. Certain nil/exact-numeric
+disagreements are `Conflicting`; other differing observations are explicitly
+`RequiresAnalysis`. Prefix and CDATA segmentation differences do not conceal
+otherwise equivalent supported context aspects. Raw XML is never rewritten.
+
+Footnotes retain text, XHTML, labels, local fact locators, arcs, priority/use
+metadata and expanded source/target relationships. These are raw relationships,
+not a claim that prohibition/override evaluation has produced an effective
+network. Repeated labels retain their full Cartesian relationships under an
+explicit expansion limit.
+
 ## Refusals
 
 The parser rejects unknown or unsupported versions/types; nullable, hidden-system,
@@ -109,6 +138,13 @@ mismatches, invalid fragment targets and resource exhaustion. Namespace-only
 imports without an explicit location, schema redefine/override and unsupported
 fragment syntax are typed refusals. No URI resolution performs retrieval.
 
+XBRL refuses absent/unknown schema references, unknown concepts/context/unit
+references, invalid structural IDs, unsupported context shapes, malformed
+dates/numbers, illegal nil/accuracy combinations, invalid footnote targets and
+exhausted limits. Unsupported type overrides and external footnote locators are
+refused. Custom simple types can remain `UnvalidatedSimple`, retaining their
+declared type and lexical bytes without inventing a typed numerical value.
+
 ## Determinism class
 
 Exact. Identical inputs and limit policy yield identical decoded output. All
@@ -122,6 +158,11 @@ publication evidence, schema mappings, or qualified official data. The caller
 must bind DBF and FPT digests and their association into provenance. No text-code
 page, memo-to-file association, reporting scope, vintage, or legal authority is
 guessed.
+
+XBRL outputs likewise remain source representations. Unit declarations are
+retained, not admitted to the workspace unit registry. Taxonomy verification
+establishes byte identity against supplied pins, not regulatory approval. Only
+the source-admission and schedule-mapping layers can mint `FilingFact`s.
 
 ## Validity domain
 
@@ -142,6 +183,14 @@ Taxonomy defaults admit 64 packages, 4,096 resources, 128 MiB total raw bytes,
 16 MiB per resource, 65,536 dependencies, 250,000 concepts, 131,072 graph visits
 and 64 MiB of retained/cumulative metadata. Limits span the whole set. Per-source
 XML limits also apply, and XML trees are released after each document summary.
+
+XBRL applies those XML bounds plus explicit context/unit/fact/dimension and
+footnote limits, and a cumulative semantic/canonical byte budget. QName and
+inherited metadata expansion are charged before repeated allocation; repeated
+schema references do not multiply package lookup work, and substitution-group
+classification is cached. Context dates use the supported XML Schema date and
+dateTime lexical subset; unsupported dates are refused. Local footnote references
+use shorthand fact IDs and require unambiguous same-instance document identity.
 
 ## Oracles
 
@@ -165,6 +214,18 @@ cyclic graphs, chameleon namespaces, concept provenance, XML Base, local linkbas
 targets, RFC URI-resolution examples and cumulative limits. Their illustrative
 filing-year labels are not official FERC taxonomy qualifications.
 
+XBRL regressions cover prefix changes, nested typed axes, periods, nil/zero/
+absence, accuracy metadata, exact numeric/fraction tokens, tuples, units,
+duplicate/conflict preservation, footnotes, locators, malformed references and
+resource amplification. The `xbrl_form2` cargo-fuzz target and its integration
+mutation test share one driver that exercises XML, taxonomy and instance paths.
+Its valid synthetic seed must reach real facts and footnote relationships under
+the same reduced limits as the driver. Four retained seeds in the default
+`fuzz/corpus/xbrl_form2` directory include an instance, schema and hostile XML;
+they are synthetic inputs, not the independently pinned official corpus.
+Registry execution counts remain zero
+until actual campaigns supply the required independent evidence.
+
 ### Primary format references
 
 The implementation was checked against Microsoft's published format and type
@@ -187,8 +248,8 @@ documentation, including the Microsoft-distributed VFP 9 SP2 Help edition:
 
 ## Known gaps
 
-XBRL instance contexts/facts/footnotes, full XML Schema validation, calculation
-linkbase evaluation, nullable/system/variable-width DBF fields,
+Full XML Schema/custom datatype and dimensional validation, effective arc and
+calculation-linkbase evaluation, nullable/system/variable-width DBF fields,
 other VFP types encountered in independent official captures, code-page-aware
 text interpretation, independently captured BD-285 official known answers,
 fresh-process/ISA replay, parser-census qualification and the required million-

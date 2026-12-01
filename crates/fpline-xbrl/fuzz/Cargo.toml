@@ -18,4 +18,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "xbrl_form2"
+path = "fuzz_targets/xbrl_form2.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

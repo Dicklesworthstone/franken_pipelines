@@ -67,8 +67,8 @@ target_id = "xbrl_form2"
 crate = "fpline-xbrl"
 owner_bead = "BD-053"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-xbrl/fuzz/fuzz_targets/xbrl_form2.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -82,7 +82,7 @@ crashes = 0
 timeouts = 0
 elapsed_ms = 0
 taxonomy_vintages = ["2025-01-01", "2025-04-01", "2026-04-01"]
-note = "Pure-Rust Form 2 XBRL instance and taxonomy reader; retains 2025-01-01 regression fixture distinct from KA-RB-04 2025-04-01 p.520 linkbase and §28.6 2026-04-01 case (BDF-041)."
+note = "Bounded pure-Rust XML/XBRL instance decoder and pinned local taxonomy graph loader with a shared mutation/cargo-fuzz driver. Synthetic seeds exercise decoding, not official vintage acceptance. Independently pinned FERC packages/Keystone oracles, fresh-process replay and million-input campaign remain outstanding; zero execution counts claim no qualification. Frozen census linkbases are never entrypoint fallbacks."
 
 [[target]]
 target_id = "vfp_dbf"

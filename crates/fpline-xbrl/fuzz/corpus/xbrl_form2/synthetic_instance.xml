@@ -1,0 +1,16 @@
+<x:xbrl xmlns:x="http://www.xbrl.org/2003/instance"
+ xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xl="http://www.w3.org/1999/xlink"
+ xmlns:f="urn:fpline:test:fuzz" xmlns:currency="http://www.xbrl.org/2003/iso4217">
+ <link:schemaRef xl:type="simple" xl:href="https://example.invalid/taxonomy/2025/entry.xsd"/>
+ <x:context id="year"><x:entity><x:identifier scheme="urn:test:entity">C001060</x:identifier></x:entity>
+ <x:period><x:startDate>2025-01-01</x:startDate><x:endDate>2025-12-31</x:endDate></x:period></x:context>
+ <x:unit id="usd"><x:measure>currency:USD</x:measure></x:unit>
+ <f:Amount id="amount" contextRef="year" unitRef="usd" decimals="0">123.00</f:Amount>
+ <f:Note contextRef="year">A &amp; B</f:Note>
+ <link:footnoteLink xl:type="extended" xl:role="http://www.xbrl.org/2003/role/link">
+ <link:loc xl:type="locator" xl:label="fact" xl:href="#amount"/>
+ <link:footnote xl:type="resource" xl:label="note" xml:lang="en">Reported amount.</link:footnote>
+ <link:footnoteArc xl:type="arc" xl:from="fact" xl:to="note"
+ xl:arcrole="http://www.xbrl.org/2003/arcrole/fact-footnote"/>
+ </link:footnoteLink>
+</x:xbrl>

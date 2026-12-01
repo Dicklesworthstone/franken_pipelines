@@ -52,6 +52,7 @@ pub enum TaxonomyResource {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnknownTaxonomyReason {
     UnregisteredEntrypoint,
+    UnregisteredResource,
     MissingDeclaredEntrypoint,
     PackageManifestDigest,
     ResourceDigest,
@@ -168,6 +169,9 @@ pub struct TaxonomyDocument<'a> {
     pub target_namespace: Option<String>,
     pub effective_namespaces: Vec<String>,
     pub linkbases: Vec<LinkbaseSection>,
+    // Built once during bounded admission; direct instance references must not
+    // reparse a complete schema for every roleRef or linkbaseRef occurrence.
+    fragments: BTreeMap<String, FragmentTarget>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,6 +219,28 @@ impl<'a> LoadedTaxonomy<'a> {
     }
 
     pub fn contains_resource(&self, uri: &str) -> bool { self.resource(uri).is_some() }
+
+    /// Resolve an already XML-base-resolved reference to an actual element in
+    /// this entrypoint's verified graph. The exact document URI is never
+    /// rewritten. `role_uri` is the source roleRef/@roleURI or
+    /// arcroleRef/@arcroleURI, not linkbaseRef/@xlink:role.
+    ///
+    /// A shorthand XML-ID fragment must exist and identify the correct target
+    /// QName. Role references additionally require an agreeing role declaration
+    /// in schema annotation/appinfo. Non-ID XPointer expressions are refused.
+    pub fn validate_reference(
+        &self, href: &str, kind: DependencyKind, role_uri: Option<&str>,
+    ) -> Result<&TaxonomyDocument<'a>, TaxonomyError> {
+        let parsed = UriParts::parse(href)?;
+        let document_uri = href.split_once('#').map_or(href, |(uri, _)| uri);
+        let index = self.resources.binary_search_by(|item| item.uri.as_str().cmp(document_uri))
+            .map_err(|_| TaxonomyError::UnknownTaxonomy {
+                reason: UnknownTaxonomyReason::UnregisteredResource, resource: None,
+            })?;
+        let document = &self.resources[index];
+        validate_target(kind, parsed.fragment, document.kind, &document.fragments, role_uri, index, 0)?;
+        Ok(document)
+    }
 }
 
 /// A set can only be populated through byte-verifying admission. Callers cannot
@@ -389,14 +415,18 @@ struct Summary {
     effective_namespaces: BTreeSet<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct FragmentTarget {
     name: ExpandedName,
     is_global_element: bool,
+    is_role_declaration: bool,
+    role_uri: Option<String>,
 }
 
 struct Reference {
     target: usize,
     import_namespace: Option<String>,
+    role_uri: Option<String>,
     edge: TaxonomyDependency,
 }
 
@@ -522,6 +552,7 @@ fn load_package<'a>(
             kind: summary.kind, target_namespace: summary.namespace,
             effective_namespaces: summary.effective_namespaces.into_iter().collect(),
             linkbases: summary.linkbases,
+            fragments: summary.ids,
         });
         for reference in summary.references { dependencies.push(reference.edge); }
     }
@@ -599,12 +630,19 @@ fn summarize(
     if kind == TaxonomyDocumentKind::Linkbase { active_links.insert(doc.root()); }
     for (index, node) in doc.nodes().iter().enumerate() {
         let global = node.parent == Some(doc.root()) && is(node, XS, "element") && kind == TaxonomyDocumentKind::Schema;
+        let is_role_declaration = (is(node, LINK, "roleType") || is(node, LINK, "arcroleType"))
+            && node.parent.map(|parent| is_schema_appinfo(&doc, parent, resource)).transpose()?.unwrap_or(false);
+        let role_attribute = if is(node, LINK, "roleType") { attribute(node, "", "roleURI") }
+            else if is(node, LINK, "arcroleType") { attribute(node, "", "arcroleURI") } else { None };
         for id in [attribute(node, "", "id"), attribute(node, XML, "id")].into_iter().flatten() {
             if !is_ncname(id) || summary.ids.contains_key(id) {
                 return Err(TaxonomyError::InvalidSchema { resource, offset: node.range.start, detail: "invalid or duplicate XML id" });
             }
             budget.metadata(std::mem::size_of::<FragmentTarget>())?;
-            summary.ids.insert(budget.string(id)?, FragmentTarget { name: budget.name(&node.name)?, is_global_element: global });
+            summary.ids.insert(budget.string(id)?, FragmentTarget {
+                name: budget.name(&node.name)?, is_global_element: global,
+                is_role_declaration, role_uri: budget.optional_string(role_attribute)?,
+            });
         }
         let appinfo = is_schema_appinfo(&doc, index, resource)?;
         let inherited_link = node.parent.is_some_and(|parent| active_links.contains(&parent));
@@ -761,6 +799,11 @@ fn add_reference(
     budget.metadata(std::mem::size_of::<Reference>())?;
     summary.references.push(Reference {
         target, import_namespace,
+        role_uri: budget.optional_string(match kind {
+            DependencyKind::RoleRef => attribute(node, "", "roleURI"),
+            DependencyKind::ArcroleRef => attribute(node, "", "arcroleURI"),
+            _ => None,
+        })?,
         edge: TaxonomyDependency {
             source_uri: budget.string(package.resources[resource].uri)?, target_uri: budget.string(target_uri)?,
             kind, reference: budget.string(href)?, fragment: budget.optional_string(fragment)?,
@@ -802,41 +845,58 @@ fn validate_reference_targets(summaries: &[Option<Summary>]) -> Result<(), Taxon
             let invalid = |detail| TaxonomyError::InvalidLinkbase { resource, offset: reference.edge.offset, detail };
             let target = summaries.get(reference.target).and_then(Option::as_ref)
                 .ok_or_else(|| invalid("dependency was not discovered"))?;
-            let fragment = reference.edge.fragment.as_deref().filter(|value| !value.is_empty());
-            let anchor = if let Some(fragment) = fragment {
-                if !is_ncname(fragment) { return Err(invalid("only shorthand XML-id fragments are supported")); }
-                Some(target.ids.get(fragment).ok_or_else(|| invalid("fragment id is absent in pinned document"))?)
-            } else { None };
-            match reference.edge.kind {
-                DependencyKind::LinkbaseRef => {
-                    if let Some(anchor) = anchor {
-                        if anchor.name.namespace != LINK || anchor.name.local != "linkbase" {
-                            return Err(invalid("linkbaseRef fragment is not a linkbase"));
-                        }
-                    } else if target.kind != TaxonomyDocumentKind::Linkbase {
-                        return Err(invalid("linkbaseRef does not identify a linkbase"));
-                    }
+            validate_target(reference.edge.kind, reference.edge.fragment.as_deref(), target.kind,
+                &target.ids, reference.role_uri.as_deref(), resource, reference.edge.offset)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_target(
+    kind: DependencyKind, fragment: Option<&str>, document_kind: TaxonomyDocumentKind,
+    ids: &BTreeMap<String, FragmentTarget>, role_uri: Option<&str>, resource: usize, offset: usize,
+) -> Result<(), TaxonomyError> {
+    let invalid = |detail| TaxonomyError::InvalidLinkbase { resource, offset, detail };
+    let anchor = if let Some(fragment) = fragment.filter(|value| !value.is_empty()) {
+        if !is_ncname(fragment) { return Err(invalid("only shorthand XML-id fragments are supported")); }
+        Some(ids.get(fragment).ok_or_else(|| invalid("fragment id is absent in pinned document"))?)
+    } else { None };
+    match kind {
+        DependencyKind::LinkbaseRef => {
+            if let Some(anchor) = anchor {
+                if anchor.name.namespace != LINK || anchor.name.local != "linkbase" {
+                    return Err(invalid("linkbaseRef fragment is not a linkbase"));
                 }
-                DependencyKind::RoleRef | DependencyKind::ArcroleRef => {
-                    let local = if reference.edge.kind == DependencyKind::RoleRef { "roleType" } else { "arcroleType" };
-                    if !anchor.is_some_and(|anchor| anchor.name.namespace == LINK && anchor.name.local == local) {
-                        return Err(invalid("role reference does not identify its declaration"));
-                    }
-                }
-                DependencyKind::TypedDomainRef => {
-                    if !anchor.is_some_and(|anchor| anchor.is_global_element) {
-                        return Err(invalid("typedDomainRef does not identify a global element"));
-                    }
-                }
-                DependencyKind::Locator if anchor.is_none() => return Err(invalid("locator has no XML-id target")),
-                DependencyKind::Import | DependencyKind::Include | DependencyKind::SchemaRef => {
-                    if anchor.is_some_and(|anchor| anchor.name.namespace != XS || anchor.name.local != "schema") {
-                        return Err(invalid("schema reference fragment is not a schema"));
-                    }
-                }
-                _ => {}
+            } else if document_kind != TaxonomyDocumentKind::Linkbase {
+                return Err(invalid("linkbaseRef does not identify a linkbase"));
             }
         }
+        DependencyKind::RoleRef | DependencyKind::ArcroleRef => {
+            let local = if kind == DependencyKind::RoleRef { "roleType" } else { "arcroleType" };
+            let anchor = anchor.filter(|anchor| document_kind == TaxonomyDocumentKind::Schema
+                && anchor.name.namespace == LINK && anchor.name.local == local && anchor.is_role_declaration)
+                .ok_or_else(|| invalid("role reference does not identify its declaration"))?;
+            let expected = role_uri.map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+                .filter(|value| !value.is_empty()).ok_or_else(|| invalid("role reference has no role URI"))?;
+            let declared = anchor.role_uri.as_deref().map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+                .filter(|value| !value.is_empty()).ok_or_else(|| invalid("role declaration has no role URI"))?;
+            UriParts::parse(expected)?;
+            UriParts::parse(declared)?;
+            if expected != declared { return Err(invalid("role reference URI disagrees with its declaration")); }
+        }
+        DependencyKind::TypedDomainRef => {
+            if !anchor.is_some_and(|anchor| anchor.is_global_element) {
+                return Err(invalid("typedDomainRef does not identify a global element"));
+            }
+        }
+        DependencyKind::Locator if anchor.is_none() => return Err(invalid("locator has no XML-id target")),
+        DependencyKind::Import | DependencyKind::Include | DependencyKind::SchemaRef => {
+            if document_kind != TaxonomyDocumentKind::Schema
+                || anchor.is_some_and(|anchor| anchor.name.namespace != XS || anchor.name.local != "schema") {
+                return Err(invalid("schema reference does not identify a schema"));
+            }
+        }
+        _ => {}
     }
     Ok(())
 }

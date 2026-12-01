@@ -4010,14 +4010,14 @@ mod tests {
         // 2. Wired through run_honest_wiring_smoke: fpln_codec becomes EXECUTED while planned targets stay NOT-RUN / 0.
         let mut probes = BTreeMap::new();
         probes.insert("fpln_codec".to_owned(), large_ok.clone());
-        probes.insert("xbrl_form2".to_owned(), large_ok);
+        probes.insert("etariff_xml".to_owned(), large_ok);
         let (rcpt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, &BTreeMap::new(), &probes);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
         let rows = rcpt.get("targets").and_then(Json::as_array).expect("targets");
         let codec = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("fpln_codec")).expect("fpln_codec");
         assert_eq!(codec.get("execution_status").and_then(Json::as_str), Some("EXECUTED"));
         assert_eq!(codec.get("inputs_executed").and_then(Json::as_usize), Some(1024));
-        let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("xbrl_form2")).expect("xbrl_form2");
+        let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("etariff_xml")).expect("etariff_xml");
         assert_eq!(planned.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"));
         assert_eq!(planned.get("inputs_executed").and_then(Json::as_usize), Some(0));
 
@@ -4064,23 +4064,23 @@ mod tests {
 
         // Planned row claiming nonzero inputs_executed -> rejected.
         let planned_nonzero = txt.replacen(
-            "target_id = \"xbrl_form2\"\ncrate = \"fpline-xbrl\"\nowner_bead = \"BD-053\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 0",
-            "target_id = \"xbrl_form2\"\ncrate = \"fpline-xbrl\"\nowner_bead = \"BD-053\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 1000",
+            "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"\nowner_bead = \"BD-063\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 0",
+            "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"\nowner_bead = \"BD-063\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 1000",
             1,
         );
         assert_ne!(planned_nonzero, txt);
         let e_nz = parse_fuzz_registry(&planned_nonzero, Some(&root)).expect_err("planned nonzero counts");
-        assert!(e_nz.iter().any(|d| d.code == "planned_target_nonzero_counts" && d.subject == "xbrl_form2"), "got: {e_nz:?}");
+        assert!(e_nz.iter().any(|d| d.code == "planned_target_nonzero_counts" && d.subject == "etariff_xml"), "got: {e_nz:?}");
 
         // Planned row claiming populated corpus_digest -> rejected.
         let planned_corpus = txt.replacen(
-            "target_id = \"xbrl_form2\"\ncrate = \"fpline-xbrl\"\nowner_bead = \"BD-053\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"",
-            "target_id = \"xbrl_form2\"\ncrate = \"fpline-xbrl\"\nowner_bead = \"BD-053\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"\nowner_bead = \"BD-063\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"",
+            "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"\nowner_bead = \"BD-063\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
             1,
         );
         assert_ne!(planned_corpus, txt);
         let e_pc = parse_fuzz_registry(&planned_corpus, Some(&root)).expect_err("planned populated corpus");
-        assert!(e_pc.iter().any(|d| d.code == "planned_target_populated_corpus" && d.subject == "xbrl_form2"), "got: {e_pc:?}");
+        assert!(e_pc.iter().any(|d| d.code == "planned_target_populated_corpus" && d.subject == "etariff_xml"), "got: {e_pc:?}");
 
         // Implemented fpln_codec with tampered corpus_digest -> fuzz_corpus_digest_mismatch.
         let bad_digest = txt.replacen(
@@ -4262,11 +4262,13 @@ mod tests {
         let reg = parse_fuzz_registry(&txt, Some(&root)).expect("parse");
         reconcile_deployed_parsers(&reg, &discovered, true).expect("live repo reconciles cleanly");
 
-        // Temp workspace with a landed parser crate (`fpline-xbrl`) and a rogue fuzz target -> caught!
+        // Temp workspace with implemented XBRL/DBF, a still-planned eTariff parser and a rogue target.
         let tmp = std::env::temp_dir().join(format!("fpline-bd011-census-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("crates/fpline-xbrl")).unwrap();
         fs::write(tmp.join("crates/fpline-xbrl/Cargo.toml"), "[package]\nname=\"fpline-xbrl\"\n").unwrap();
+        fs::create_dir_all(tmp.join("crates/fpline-filing")).unwrap();
+        fs::write(tmp.join("crates/fpline-filing/Cargo.toml"), "[package]\nname=\"fpline-filing\"\n").unwrap();
         fs::create_dir_all(tmp.join("crates/fpline-formats/fuzz/fuzz_targets")).unwrap();
         fs::write(tmp.join("crates/fpline-formats/fuzz/fuzz_targets/rogue_parser.rs"), "").unwrap();
         fs::write(tmp.join("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec_driver.rs"), "").unwrap();
@@ -4275,11 +4277,12 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         assert!(disc.contains(&("xbrl_form2".to_owned(), "fpline-xbrl".to_owned())));
         assert!(disc.contains(&("vfp_dbf".to_owned(), "fpline-xbrl".to_owned())));
+        assert!(disc.contains(&("etariff_xml".to_owned(), "fpline-filing".to_owned())));
         assert!(disc.contains(&("rogue_parser".to_owned(), "fpline-formats".to_owned())));
         assert!(!disc.iter().any(|(tid, _)| tid == "fpln_codec_driver"), "driver helper must be excluded");
 
         let errs = reconcile_deployed_parsers(&reg, &disc, true).expect_err("landed/rogue parsers must fail census");
-        assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "xbrl_form2"));
+        assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "etariff_xml"));
         assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "rogue_parser"));
     }
 
@@ -4384,9 +4387,9 @@ mod tests {
             .expect_err("unregistered deployed parser must fail");
         assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "custom_unreg_parser"));
         // Even a known id still marked `planned` is refused if declared deployed without implementing it.
-        let errs2 = reconcile_deployed_parsers(&reg, &[("xbrl_form2".to_owned(), "fpline-xbrl".to_owned())], true)
+        let errs2 = reconcile_deployed_parsers(&reg, &[("etariff_xml".to_owned(), "fpline-filing".to_owned())], true)
             .expect_err("deployed parser still marked planned must fail");
-        assert!(errs2.iter().any(|d| d.code == "unregistered_parser" && d.subject == "xbrl_form2"));
+        assert!(errs2.iter().any(|d| d.code == "unregistered_parser" && d.subject == "etariff_xml"));
     }
 
     #[test]

@@ -355,6 +355,92 @@ fn role_and_arcrole_references_target_actual_pinned_declarations() {
 }
 
 #[test]
+fn instance_reference_helper_resolves_retained_ids_without_reparsing() {
+    let entry = schema("urn:ferc", r#"<xs:annotation><xs:appinfo>
+      <link:roleType id="report" roleURI="urn:report"/>
+      <link:arcroleType id="relates" arcroleURI="urn:relates" cyclesAllowed="any"/>
+      <link:linkbase id="inline"/>
+      </xs:appinfo></xs:annotation><xs:element name="Value" id="value"/>"#);
+    let resources = [pin(ENTRY, entry.as_bytes())];
+    let set = TaxonomySet::load(&[package("2026-04-01", ENTRY, &resources)], TaxonomyLimits::default()).expect("retained target index");
+    let loaded = set.resolve(ENTRY).expect("entry");
+    for (fragment, kind, role) in [
+        ("report", DependencyKind::RoleRef, Some("urn:report")),
+        ("relates", DependencyKind::ArcroleRef, Some("urn:relates")),
+        ("inline", DependencyKind::LinkbaseRef, None),
+        ("value", DependencyKind::TypedDomainRef, None),
+    ] {
+        let target = loaded.validate_reference(&format!("{ENTRY}#{fragment}"), kind, role).expect("verified target");
+        assert_eq!(target.uri, ENTRY);
+        assert_eq!(target.sha256, sha256_bytes(entry.as_bytes()));
+        assert_eq!(target.bytes, entry.as_bytes());
+    }
+}
+
+#[test]
+fn instance_reference_helper_refuses_missing_wrong_kind_and_wrong_role_targets() {
+    let entry = schema("urn:ferc", r#"<xs:annotation><xs:appinfo>
+      <link:roleType id="report" roleURI="urn:report"/>
+      <link:arcroleType id="relates" arcroleURI="urn:relates" cyclesAllowed="any"/>
+      </xs:appinfo></xs:annotation><xs:element name="Value" id="value"/>"#);
+    let resources = [pin(ENTRY, entry.as_bytes())];
+    let set = TaxonomySet::load(&[package("2026-04-01", ENTRY, &resources)], TaxonomyLimits::default()).expect("taxonomy");
+    let loaded = set.resolve(ENTRY).expect("entry");
+    for (fragment, kind, role) in [
+        ("missing", DependencyKind::RoleRef, Some("urn:report")),
+        ("value", DependencyKind::RoleRef, Some("urn:report")),
+        ("report", DependencyKind::ArcroleRef, Some("urn:report")),
+        ("report", DependencyKind::RoleRef, Some("urn:wrong")),
+        ("report", DependencyKind::RoleRef, None),
+        ("relates", DependencyKind::ArcroleRef, Some("urn:wrong")),
+        ("value", DependencyKind::LinkbaseRef, None),
+    ] {
+        assert!(matches!(loaded.validate_reference(&format!("{ENTRY}#{fragment}"), kind, role),
+            Err(TaxonomyError::InvalidLinkbase { .. })), "{fragment} {kind:?}");
+    }
+    assert!(matches!(loaded.validate_reference(ENTRY, DependencyKind::LinkbaseRef, None), Err(TaxonomyError::InvalidLinkbase { .. })));
+    assert!(matches!(loaded.validate_reference(ENTRY, DependencyKind::RoleRef, Some("urn:report")), Err(TaxonomyError::InvalidLinkbase { .. })));
+}
+
+#[test]
+fn reference_helper_checks_uri_syntax_and_exact_discovered_membership() {
+    let extra_uri = "https://example.test/frozen.xml";
+    let extra = br#"<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase"/>"#;
+    let resources = [pin(ENTRY, EMPTY), pin(extra_uri, extra)];
+    let set = TaxonomySet::load(&[package("2026-04-01", ENTRY, &resources)], TaxonomyLimits::default()).expect("taxonomy");
+    let loaded = set.resolve(ENTRY).expect("entry");
+    assert!(matches!(loaded.validate_reference(&format!("{ENTRY}#a#b"), DependencyKind::RoleRef, Some("urn:role")),
+        Err(TaxonomyError::InvalidUri { .. })));
+    for uri in [extra_uri, "https://example.test/unpinned.xml"] {
+        assert!(matches!(loaded.validate_reference(uri, DependencyKind::LinkbaseRef, None), Err(TaxonomyError::UnknownTaxonomy {
+            reason: UnknownTaxonomyReason::UnregisteredResource, ..
+        })));
+    }
+}
+
+#[test]
+fn graph_role_uri_mismatch_uses_the_same_target_validation_as_instances() {
+    let entry = schema("urn:ferc", r##"<xs:annotation><xs:appinfo>
+      <link:roleType id="report" roleURI="urn:report"/>
+      <link:linkbase><link:roleRef xlink:type="simple" xlink:href="#report" roleURI="urn:wrong"/></link:linkbase>
+      </xs:appinfo></xs:annotation>"##);
+    let resources = [pin(ENTRY, entry.as_bytes())];
+    assert!(matches!(TaxonomySet::load(&[package("2026-04-01", ENTRY, &resources)], TaxonomyLimits::default()),
+        Err(TaxonomyError::InvalidLinkbase { detail: "role reference URI disagrees with its declaration", .. })));
+}
+
+#[test]
+fn a_quoted_role_type_in_documentation_is_not_a_role_declaration() {
+    let entry = schema("urn:ferc", r#"<xs:annotation><xs:documentation>
+      <link:roleType id="example" roleURI="urn:example"/>
+      </xs:documentation></xs:annotation>"#);
+    let resources = [pin(ENTRY, entry.as_bytes())];
+    let set = TaxonomySet::load(&[package("2026-04-01", ENTRY, &resources)], TaxonomyLimits::default()).expect("documentation preserved");
+    assert!(matches!(set.resolve(ENTRY).expect("entry").validate_reference(&format!("{ENTRY}#example"), DependencyKind::RoleRef, Some("urn:example")),
+        Err(TaxonomyError::InvalidLinkbase { .. })));
+}
+
+#[test]
 fn missing_fragment_or_wrong_role_target_is_a_typed_refusal() {
     for href in ["#missing", "#Item"] {
         let entry = schema("urn:ferc", &format!(r#"<xs:annotation><xs:appinfo><link:linkbase>
