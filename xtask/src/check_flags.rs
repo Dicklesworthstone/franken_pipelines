@@ -22,7 +22,7 @@ use std::process::ExitCode;
 
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
 use crate::check_deps::{CargoMetadata, MetaPackage, parse_build_profiles_toml, parse_cargo_metadata_json};
-use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, select_profile_root_ids};
+use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, require_all_profile_roots, select_profile_root_ids};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::{self, Json};
 use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files};
@@ -1365,11 +1365,7 @@ pub fn check_workspace_flags_with_profiles(
             let raw = fs::read_to_string(mp)
                 .map_err(|e| format!("failed to read metadata `{}`: {e}", mp.display()))?;
             let meta: CargoMetadata = parse_cargo_metadata_json(&raw, fixture_root.or(Some(root)))?;
-            for process in profile.process.values() {
-                meta.profile_package_id(&process.package).map_err(|error| {
-                    format!("profile `{}` missing resolved process root `{}`: {error}", profile.id, process.package)
-                })?;
-            }
+            require_all_profile_roots(&meta, profile).map_err(|error| format!("missing resolved process root: {error}"))?;
             let roots = select_profile_root_ids(&meta, profile);
             let reachable = reachable_resolved_ids(&meta, &roots, profile);
             let mut closure_crates = Vec::new();

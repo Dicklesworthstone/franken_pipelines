@@ -791,7 +791,7 @@ try:
         refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt,
     )
     partial_path, proc, exe, dt = run_fixture_metadata("synthetic-missing-process", packages[:1])
-    missing_root = "missing resolved process root `fpline-cli`"
+    missing_root = "missing resolved process root: profile `m0` process `fpline`: package `fpline-cli`"
     refused = proc.returncode != 0 and missing_root in proc.stderr
     writer.emit(
         step="stage.negative_missing_resolved_process_root",
