@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
-use crate::check_deps::{CargoMetadata, MetaPackage, parse_build_profiles_toml, parse_cargo_metadata_json};
+use crate::check_deps::{BuildProfilesManifest, CargoMetadata, MetaPackage, parse_build_profiles_toml, parse_cargo_metadata_json};
 use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, require_all_profile_roots, select_profile_root_ids};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::{self, Json};
@@ -1167,7 +1167,9 @@ pub fn parse_conjunction_json(src: &str) -> Result<(GateCore02Cut, Vec<String>, 
     };
     let required_profiles: Vec<String> = doc.get("required_profiles").and_then(Json::as_array)
         .ok_or_else(|| "missing `required_profiles`".to_owned())?
-        .iter().filter_map(Json::as_str).map(str::to_owned).collect();
+        .iter().map(|profile| profile.as_str().map(str::to_owned)
+            .ok_or_else(|| "invalid profile ID in `required_profiles`".to_owned()))
+        .collect::<Result<_, _>>()?;
     let mut witnesses = Vec::new();
     for wj in doc.get("witnesses").and_then(Json::as_array).ok_or_else(|| "missing `witnesses`".to_owned())? {
         let mut shipped = Vec::new();
@@ -1351,6 +1353,13 @@ fn scan_one_crate_dir(
     Ok((files_count, violations, material))
 }
 
+fn read_flag_profiles(path: &Path) -> Result<(BuildProfilesManifest, String), String> {
+    let bytes = fs::read(path).map_err(|e| format!("failed to read build profiles `{}`: {e}", path.display()))?;
+    let digest = blake3_digest(&bytes);
+    let text = std::str::from_utf8(&bytes).map_err(|e| format!("non-UTF-8 `{}`: {e}", path.display()))?;
+    Ok((parse_build_profiles_toml(text)?, digest))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn check_workspace_flags_with_profiles(
     root: &Path,
@@ -1363,12 +1372,7 @@ pub fn check_workspace_flags_with_profiles(
     anchor: &str,
 ) -> Result<FlagsReport, String> {
     let loaded = resolve_flag_source(root, explicit_flags, compare_flags)?;
-    let profiles_bytes = fs::read(profiles_path)
-        .map_err(|e| format!("failed to read build profiles `{}`: {e}", profiles_path.display()))?;
-    let profiles_digest = blake3_digest(&profiles_bytes);
-    let profiles_text = String::from_utf8(profiles_bytes)
-        .map_err(|e| format!("non-UTF-8 `{}`: {e}", profiles_path.display()))?;
-    let manifest = parse_build_profiles_toml(&profiles_text)?;
+    let (manifest, profiles_digest) = read_flag_profiles(profiles_path)?;
 
     let mut targets = discover_crate_roots(root);
     for (name, dir) in extra_crates {
@@ -1597,6 +1601,7 @@ pub fn run(args: &[String]) -> ExitCode {
         i += 1;
     }
 
+    let profs = profiles_path.unwrap_or_else(|| root.join("registries/build_profiles.toml"));
     if let Some(conj_path) = verify_conj {
         let text = match fs::read_to_string(&conj_path) {
             Ok(s) => s,
@@ -1606,7 +1611,22 @@ pub fn run(args: &[String]) -> ExitCode {
             Ok(v) => v,
             Err(e) => { eprintln!("FAIL check-flags: invalid conjunction JSON: {e}"); return ExitCode::from(1); }
         };
-        let res = evaluate_gate_core_02_conjunction(&cut, &req_profs, &witnesses);
+        let (manifest, profiles_digest) = match read_flag_profiles(&profs) {
+            Ok(v) => v,
+            Err(e) => { eprintln!("FAIL check-flags: {e}"); return ExitCode::from(1); }
+        };
+        let expected_profiles: Vec<_> = manifest.profiles.into_keys().collect();
+        let mut res = evaluate_gate_core_02_conjunction(&cut, &expected_profiles, &witnesses);
+        if cut.profiles_digest != profiles_digest {
+            res.diagnostics.push(("conjunction_profiles_digest".into(), "active cut does not match the build profiles manifest".into()));
+        }
+        if expected_profiles.is_empty() || req_profs.len() != expected_profiles.len()
+            || req_profs.iter().collect::<BTreeSet<_>>() != expected_profiles.iter().collect()
+        {
+            res.diagnostics.push(("conjunction_required_profiles".into(), "required profiles must match the active build profiles manifest".into()));
+        }
+        res.eligible = res.diagnostics.is_empty();
+        res.verdict = if res.eligible { "PASS" } else { "FAIL" }.into();
         if json_out {
             let out = jobj(vec![
                 ("check", jstr("check-flags-conjunction")),
@@ -1625,7 +1645,6 @@ pub fn run(args: &[String]) -> ExitCode {
         return if res.eligible { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
 
-    let profs = profiles_path.unwrap_or_else(|| root.join("registries/build_profiles.toml"));
     let report = match check_workspace_flags_with_profiles(
         &root, flags_path.as_deref(), compare_path.as_deref(), &profs,
         &extra_crates, &profile_metadata, fixture_root.as_deref(), &anchor,
@@ -1661,6 +1680,16 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conjunction_refuses_non_string_required_profiles() {
+        let payload = r#"{
+            "cut":{"candidate_digest":"c","profiles_digest":"p","registry_digest":"r","anchor":"a"},
+            "required_profiles":["m0","m0-kill-fsql",false],"witnesses":[]
+        }"#;
+        let error = parse_conjunction_json(payload).unwrap_err();
+        assert!(error.contains("invalid profile ID in `required_profiles`"), "{error}");
+    }
 
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask under repo root").to_path_buf()

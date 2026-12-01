@@ -826,10 +826,10 @@ try:
     }
 
     def run_conj(name: str, witnesses_list: list, expect_ok: bool, want_code: str | None, trial_idx: int,
-                 active_cut=None) -> None:
+                 active_cut=None, required_profiles=None) -> None:
         payload = {
             "cut": cut if active_cut is None else active_cut,
-            "required_profiles": ["m0", "m0-kill-fsql"],
+            "required_profiles": ["m0", "m0-kill-fsql"] if required_profiles is None else required_profiles,
             "witnesses": witnesses_list,
         }
         cpath = os.path.join(tmp_root, f"conj-{name}.json")
@@ -888,6 +888,12 @@ try:
         p for p in w_miss.get("shipped_profiles", []) if p.get("profile_id") != "m0-kill-fsql"
     ]
     run_conj("neg_missing_shipped_profile", [w_miss, w_golden, w_fuzz], False, "missing_shipped_profile", 1)
+    run_conj("neg_empty_required_profiles", [{**witness_static, "shipped_profiles": []}, w_golden, w_fuzz],
+             False, "conjunction_required_profiles", 6, required_profiles=[])
+    other_digest = tl.blake3_bytes(b"different build profiles")
+    run_conj("neg_unbound_profiles_digest", [{**w, "profiles_digest": other_digest}
+             for w in (witness_static, w_golden, w_fuzz)], False, "conjunction_profiles_digest", 7,
+             active_cut={**cut, "profiles_digest": other_digest})
 
     w_stale = copy.deepcopy(witness_static)
     w_stale["candidate_digest"] = "blake3:" + "0" * 64
