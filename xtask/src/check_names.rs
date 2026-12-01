@@ -488,28 +488,44 @@ fn discover_workspace_manifests(
     // omitted from `workspace.members` cannot hide from GATE-NAME-01.
     for parent in ["crates", "satellites"] {
         let dir = root.join(parent);
-        if !dir.is_dir() {
-            continue;
-        }
-        if let Ok(entries) = fs::read_dir(&dir) {
-            let mut subdirs: Vec<String> = entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect();
-            subdirs.sort();
-            for sub in subdirs {
-                let rel = format!("{parent}/{sub}/Cargo.toml");
-                let abs = root.join(&rel);
-                if abs.is_file() && seen_rel.insert(rel.clone()) {
-                    match parse_manifest_file(&abs, rel.clone(), ws_publish_false) {
+        let scan_error = |path: &Path, message| NameDiagnostic {
+            code: "manifest_scan_error",
+            subject: path.display().to_string(),
+            message,
+        };
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => { diags.push(scan_error(&dir, error.to_string())); continue; }
+        };
+        let paths = match crate::rust_scan::sort_directory_entries(entries.map(|entry| entry.map(|entry| entry.path()))) {
+            Ok(paths) => paths,
+            Err(error) => { diags.push(scan_error(&dir, error.to_string())); continue; }
+        };
+        for path in paths {
+            match fs::metadata(&path) {
+                Ok(metadata) if !metadata.is_dir() => continue,
+                Ok(_) => {}
+                Err(error) => { diags.push(scan_error(&path, error.to_string())); continue; }
+            }
+            let Some(sub) = path.file_name().and_then(|name| name.to_str()) else {
+                diags.push(scan_error(&path, "directory name is not UTF-8".into()));
+                continue;
+            };
+            let rel = format!("{parent}/{sub}/Cargo.toml");
+            if seen_rel.contains(&rel) { continue; }
+            let manifest = path.join("Cargo.toml");
+            match fs::metadata(&manifest) {
+                Ok(metadata) if metadata.is_file() => {
+                    seen_rel.insert(rel.clone());
+                    match parse_manifest_file(&manifest, rel.clone(), ws_publish_false) {
                         Ok(m) => manifests.push(m),
-                        Err(msg) => diags.push(NameDiagnostic {
-                            code: "manifest_parse_error",
-                            subject: rel,
-                            message: msg,
-                        }),
+                        Err(message) => diags.push(NameDiagnostic { code: "manifest_parse_error", subject: rel, message }),
                     }
                 }
+                Ok(_) => diags.push(scan_error(&manifest, "manifest is not a regular file".into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => diags.push(scan_error(&manifest, error.to_string())),
             }
         }
     }
@@ -967,6 +983,21 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_discovery_root_is_skipped_only_when_absent() {
+        let root = std::env::temp_dir().join(format!("fpline-bd006-discovery-io-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        let mut diagnostics = Vec::new();
+        discover_workspace_manifests(&root, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        fs::write(root.join("satellites"), "not a directory").unwrap();
+        discover_workspace_manifests(&root, &mut diagnostics);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "manifest_scan_error");
+        assert!(diagnostics[0].subject.ends_with("satellites"));
+    }
 
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

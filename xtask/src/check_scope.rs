@@ -749,23 +749,45 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         // §45.7 copied-frankensim source scan (counted sources, Cargo.toml, tests/)
         if cdir_exists {
             let mut to_scan = scanned;
-            if cdir.join("Cargo.toml").is_file() { to_scan.push(cdir.join("Cargo.toml")); }
-            if cdir.join("tests").is_dir() { let _ = collect_rs_files_sorted(&cdir.join("tests"), &mut to_scan); }
+            let scan_error = |detail| ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::source_scan_error", cn, "§45.7", detail,
+            );
+            let manifest = cdir.join("Cargo.toml");
+            match manifest.try_exists() {
+                Ok(true) => to_scan.push(manifest),
+                Ok(false) => {}
+                Err(error) => diags.push(scan_error(format!("failed to inspect {}: {error}", manifest.display()))),
+            }
+            let tests = cdir.join("tests");
+            match tests.try_exists() {
+                Ok(true) => {
+                    if let Err(error) = collect_rs_files_sorted(&tests, &mut to_scan) {
+                        diags.push(scan_error(error));
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => diags.push(scan_error(format!("failed to inspect {}: {error}", tests.display()))),
+            }
             to_scan.sort();
             to_scan.dedup();
-            files_inspected += to_scan.len();
-            if is_m0_m2 {
-                for fp in &to_scan {
-                    let Ok(text) = fs::read_to_string(fp) else { continue };
-                    let is_toml = fp.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"));
-                    for (ln, reason) in scan_text_for_copied_frankensim(&text, is_toml) {
-                        fsim_hits += 1;
-                        diags.push(ScopeDiagnostic::new(
-                            "FAIL", pid, inv, "check-scope::frankensim_copied_in_m0_m2", cn,
-                            "§45.7 / B7 D-12 / L2-01 (no frankensim code, linked or copied, in M0-M2 closures)",
-                            format!("{}:{ln}: {reason}", fp.display()),
-                        ));
+            for fp in &to_scan {
+                let text = match fs::read_to_string(fp) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        diags.push(scan_error(format!("failed to read {}: {error}", fp.display())));
+                        continue;
                     }
+                };
+                files_inspected += 1;
+                if !is_m0_m2 { continue; }
+                let is_toml = fp.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"));
+                for (ln, reason) in scan_text_for_copied_frankensim(&text, is_toml) {
+                    fsim_hits += 1;
+                    diags.push(ScopeDiagnostic::new(
+                        "FAIL", pid, inv, "check-scope::frankensim_copied_in_m0_m2", cn,
+                        "§45.7 / B7 D-12 / L2-01 (no frankensim code, linked or copied, in M0-M2 closures)",
+                        format!("{}:{ln}: {reason}", fp.display()),
+                    ));
                 }
             }
         }
@@ -1206,6 +1228,36 @@ mod tests {
             workspace_members: BTreeSet::from([id.clone()]),
             packages, resolve_root: Some(id), resolve_nodes,
         }
+    }
+
+    #[test]
+    fn source_scope_counts_only_successful_reads() {
+        let registry = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("source-scan-io");
+        let crate_dir = make_valid_test_crate(&tmp, "fpline-units");
+        let meta = single_crate_meta("fpline-units", &crate_dir);
+        let lifts = write_empty_lifts(&tmp);
+        let scan = || evaluate_profile_scope(&meta, &ScopeEvalOptions {
+            profile: &profile, invocation: "unit-source-io", registry: &registry, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &tmp, repo_root: &tmp, lifts_path: &lifts,
+            budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        let baseline = scan();
+        assert_eq!(baseline.verdict, "PASS", "{:?}", baseline.diagnostics);
+        let test_dir = crate_dir.join("tests");
+        fs::create_dir_all(&test_dir).unwrap();
+        let extra = test_dir.join("extra.rs");
+        fs::write(&extra, "pub fn test_helper() {}\n").unwrap();
+        let clean = scan();
+        assert_eq!(clean.verdict, "PASS", "{:?}", clean.diagnostics);
+        assert_eq!(clean.closure_inspection.source_files_inspected, baseline.closure_inspection.source_files_inspected + 1);
+        fs::write(extra, [0xff]).unwrap();
+        let failed = scan();
+        assert!(failed.diagnostics.iter().any(|d| d.check == "check-scope::source_scan_error"));
+        assert_eq!(failed.verdict, "FAIL");
+        assert_eq!(failed.closure_inspection.source_files_inspected, baseline.closure_inspection.source_files_inspected);
     }
 
     #[test]

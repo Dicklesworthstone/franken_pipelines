@@ -1081,13 +1081,7 @@ pub fn discover_cargo_bin_names(
         }
         let bin_dir = crate_dir.join("src/bin");
         if bin_dir.is_dir() {
-            let mut entries: Vec<PathBuf> = fs::read_dir(&bin_dir)
-                .map_err(|e| format!("failed to read {}: {e}", bin_dir.display()))?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .collect();
-            entries.sort();
-            for p in entries {
+            for p in read_sorted_dir_paths(&bin_dir)? {
                 if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
                     let cp = clean_path(&p);
                     if !claimed_paths.contains(&cp)
@@ -1171,13 +1165,7 @@ pub fn discover_cargo_target_roots(crate_dir: &Path) -> Result<BTreeSet<PathBuf>
         if def_main.is_file() { roots.insert(def_main); }
         let bin_dir = crate_dir.join("src/bin");
         if bin_dir.is_dir() {
-            let mut entries: Vec<PathBuf> = fs::read_dir(&bin_dir)
-                .map_err(|e| format!("failed to read {}: {e}", bin_dir.display()))?
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .collect();
-            entries.sort();
-            for p in entries {
+            for p in read_sorted_dir_paths(&bin_dir)? {
                 if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
                     roots.insert(clean_path(&p));
                 } else if p.is_dir() && p.join("main.rs").is_file() {
@@ -1401,13 +1389,7 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
 /// under `crate_dir` (skipping `target/`, `.git/`, `Cargo.lock`) for F7.1 config-route checks.
 pub fn collect_crate_config_files(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-        let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-            .map_err(|e| format!("failed to read {}: {e}", dir.display()))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .collect();
-        paths.sort();
-        for p in paths {
+        for p in read_sorted_dir_paths(dir)? {
             let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if p.is_dir() {
                 if matches!(fname, "target" | ".git" | "node_modules") { continue; }
@@ -1432,22 +1414,31 @@ pub fn collect_crate_config_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
     Ok(out)
 }
 
-pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| format!("failed to read {}: {e}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
+fn read_sorted_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    sort_directory_entries(entries.map(|entry| entry.map(|entry| entry.path())))
+        .map_err(|e| format!("failed to enumerate {}: {e}", dir.display()))
+}
+
+pub(crate) fn sort_directory_entries(
+    entries: impl IntoIterator<Item = std::io::Result<PathBuf>>,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = entries.into_iter().collect::<Result<Vec<_>, _>>()?;
     paths.sort();
-    for p in paths {
-        if p.is_dir() {
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && matches!(name, "target" | ".git" | "node_modules")
-            {
-                continue;
-            }
+    Ok(paths)
+}
+
+pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for p in read_sorted_dir_paths(dir)? {
+        if let Some(name) = p.file_name().and_then(|n| n.to_str())
+            && matches!(name, "target" | ".git" | "node_modules")
+        {
+            continue;
+        }
+        let metadata = fs::metadata(&p).map_err(|e| format!("failed to inspect {}: {e}", p.display()))?;
+        if metadata.is_dir() {
             collect_rs_files_sorted(&p, out)?;
-        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+        } else if metadata.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
             out.push(p);
         }
     }
@@ -1457,6 +1448,16 @@ pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_iteration_preserves_errors_and_sort_order() {
+        let path = PathBuf::from;
+        let good = sort_directory_entries([Ok(path("b")), Ok(path("a"))]).unwrap();
+        assert_eq!(good, [path("a"), path("b")]);
+        let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(sort_directory_entries([Ok(path("a")), Err(error)]).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied);
+    }
 
     #[test]
     fn production_reach_overrides_a_test_only_fallback_exclusion() {

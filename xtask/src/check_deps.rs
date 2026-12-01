@@ -2560,51 +2560,48 @@ pub fn scan_first_party_l3_dir(
 ) {
     let adrs = adr_dir.map(load_adrs).unwrap_or_default();
     let mut rs_files = Vec::new();
-    collect_rs_files(source_root, &mut rs_files);
+    let scan_error = |detail| CheckDiagnostic {
+        code: "l3_source_scan_error".into(),
+        refusal_code: None,
+        profile: profile_id.map(ToOwned::to_owned),
+        process: None,
+        package: None,
+        detail,
+    };
+    if let Err(error) = crate::rust_scan::collect_rs_files_sorted(source_root, &mut rs_files) {
+        diagnostics.push(scan_error(error));
+        return;
+    }
     rs_files.sort();
     for file in rs_files {
         let Some(crate_name) = infer_fpline_crate_name(&file) else {
             continue;
         };
-        if let Ok(src) = fs::read_to_string(&file) {
-            let label = file.to_string_lossy().to_string();
-            for finding in scan_first_party_l3_source(&crate_name, &label, &src, &adrs) {
-                let code = if finding.kind == "feature_attr" {
-                    "first_party_feature"
-                } else {
-                    "first_party_unsafe"
-                };
-                diagnostics.push(CheckDiagnostic {
-                    code: code.to_string(),
-                    refusal_code: None,
-                    profile: profile_id.map(ToOwned::to_owned),
-                    process: None,
-                    package: Some(finding.crate_name.clone()),
-                    detail: format!(
-                        "L-3 violation ({}) in {} ({}:{}, item={:?}) with no ADR naming function and proof test",
-                        finding.kind, finding.crate_name, finding.file, finding.line, finding.item_name
-                    ),
-                });
-            }
-        }
-    }
-}
-
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && (name == "target" || name == ".git")
-            {
+        let src = match fs::read_to_string(&file) {
+            Ok(src) => src,
+            Err(error) => {
+                diagnostics.push(scan_error(format!("failed to read {}: {error}", file.display())));
                 continue;
             }
-            collect_rs_files(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(p);
+        };
+        let label = file.to_string_lossy().to_string();
+        for finding in scan_first_party_l3_source(&crate_name, &label, &src, &adrs) {
+            let code = if finding.kind == "feature_attr" {
+                "first_party_feature"
+            } else {
+                "first_party_unsafe"
+            };
+            diagnostics.push(CheckDiagnostic {
+                code: code.to_string(),
+                refusal_code: None,
+                profile: profile_id.map(ToOwned::to_owned),
+                process: None,
+                package: Some(finding.crate_name.clone()),
+                detail: format!(
+                    "L-3 violation ({}) in {} ({}:{}, item={:?}) with no ADR naming function and proof test",
+                    finding.kind, finding.crate_name, finding.file, finding.line, finding.item_name
+                ),
+            });
         }
     }
 }
@@ -4866,16 +4863,14 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 
     // L-3 first-party `#![feature]` and `unsafe` scan.
-    if let Some(src_root) = &cfg.source_root {
+    let live_crates = Path::new("crates");
+    let scan_root = cfg.source_root.as_deref().or_else(|| {
+        (is_live_workspace && !matches!(fs::symlink_metadata(live_crates),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound)).then_some(live_crates)
+    });
+    if let Some(src_root) = scan_root {
         scan_first_party_l3_dir(
             src_root,
-            Some(cfg.adr_dir.as_path()),
-            cfg.profile_id.as_deref(),
-            &mut report.diagnostics,
-        );
-    } else if is_live_workspace && Path::new("crates").is_dir() {
-        scan_first_party_l3_dir(
-            Path::new("crates"),
             Some(cfg.adr_dir.as_path()),
             cfg.profile_id.as_deref(),
             &mut report.diagnostics,
@@ -5966,6 +5961,28 @@ asupersync = { path = "../asupersync" }
         );
         assert!(!report.passed());
         assert_exact_diagnostics(&report, &["chrono_or_time_direct"]);
+    }
+
+    #[test]
+    fn l3_source_scan_refuses_incomplete_reads() {
+        let root = std::env::temp_dir().join(format!("fpline-bd004-l3-io-{}", std::process::id()));
+        let crate_dir = root.join("fpline-io-check");
+        fs::create_dir_all(&crate_dir).unwrap();
+        let source = crate_dir.join("lib.rs");
+        fs::write(&source, "pub fn pass() {}\n").unwrap();
+
+        let scan = |path: &Path| {
+            let mut diagnostics = Vec::new();
+            scan_first_party_l3_dir(path, None, None, &mut diagnostics);
+            diagnostics
+        };
+        assert!(scan(&root).is_empty());
+        assert_eq!(scan(&source)[0].code, "l3_source_scan_error");
+        fs::write(&source, [0xff]).unwrap();
+        let diagnostics = scan(&root);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "l3_source_scan_error");
+        assert!(diagnostics[0].detail.contains("lib.rs"));
     }
 
     #[test]
