@@ -147,11 +147,16 @@ schema. These are data templates, never shell strings executed by this crate.
 
 A verb row has `id, class, effect, modes, input_schema, output_schema, refusals,
 idempotency, examples, mcp_cluster, tui_view`, and optional key_family and
-required_principal. IDs are dotted lowercase command words. Class/effect pairs
-are read/none, compute/derived, prepare/draft, record/authority and
-admin/administrative. Effectful verbs require idempotency = required and a key
-family. With idempotency = none there is no key family. Admin requires an
-explicit principal. Modes are the set G/S/L. Refusals are a set of integer codes.
+required_principal. IDs are dotted lowercase command words. Class and effect
+are separate axes. Canonical combinations are read/none, compute/none,
+prepare/record, prepare/effect, record/record and admin/admin. Prepare can
+construct an internal record or a draft world effect; its class remains prepare.
+The legacy derived/draft/authority/administrative effect aliases are rejected.
+
+Read and compute require idempotency = none and no key family. Prepare, record
+and admin require idempotency = required and a key family. Admin requires an
+explicit principal and no MCP cluster or TUI view. Reserved record verbs have
+no MCP cluster. Modes are the set G/S/L. Refusals are a set of integer codes.
 
 At least two distinct examples are required; each has description and argv.
 Argv starts with fpline followed by this verb's command words. Ordered

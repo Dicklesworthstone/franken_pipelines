@@ -1,0 +1,90 @@
+# Synthetic schema/admission cases for the existing plan section 44.3 verbs.
+# This is not a dispatch catalog: schemas, identities and arguments are fixtures.
+# No handler, principal grant, authority receipt or executed example is asserted.
+registry = "verbs"
+schema_version = 1
+epoch = 1
+
+[[verbs]]
+id = "time.gasday.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "GasDayQueryV1"
+output_schema = "GasDayResultV1"
+refusals = [103, 184, 186]
+idempotency = "none"
+examples = [{ description = "Spring transition", argv = ["fpline", "time", "gasday", "show", "2027-03-13", "--calendar", "CAL-SYNTHETIC-NAESB"] }, { description = "Autumn transition", argv = ["fpline", "time", "gasday", "show", "2027-11-06", "--calendar", "CAL-SYNTHETIC-NAESB"] }]
+mcp_cluster = "time"
+tui_view = "gasday"
+
+[[verbs]]
+id = "units.conversion.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "SyntheticConversionQueryV1"
+output_schema = "SyntheticConversionResultV1"
+refusals = [184, 185, 186, 187]
+idempotency = "none"
+examples = [{ description = "First synthetic quantity", argv = ["fpline", "units", "conversion", "run", "--from", "qty_one", "--to", "BASIS-SYNTHETIC", "--json"] }, { description = "Second synthetic quantity", argv = ["fpline", "units", "conversion", "run", "--from", "qty_two", "--to", "BASIS-SYNTHETIC", "--json"] }]
+mcp_cluster = "units"
+tui_view = "units"
+
+[[verbs]]
+id = "packet.prepare"
+class = "prepare"
+effect = "record"
+key_family = "pkt"
+modes = ["G", "S", "L"]
+input_schema = "SyntheticPacketPrepareV1"
+output_schema = "SyntheticEnvelopeV1"
+refusals = [201, 305, 306, 560, 561]
+idempotency = "required"
+examples = [{ description = "First synthetic filer", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--key", "fpline1:shp.acme:pkt:C999001:rsc_revcos:FY2025:g0"] }, { description = "Second synthetic filer", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--key", "fpline1:shp.acme:pkt:SYS-LIQ-1:rsc_revcos:FY2025:g0"] }]
+mcp_cluster = "packets"
+tui_view = "packets"
+
+[[verbs]]
+id = "tariff.bill.prepare"
+class = "prepare"
+effect = "effect"
+key_family = "bill"
+modes = ["G", "S", "L"]
+input_schema = "SyntheticBillPrepareV1"
+output_schema = "SyntheticEnvelopeV1"
+refusals = [201, 305, 306, 560, 561]
+idempotency = "required"
+examples = [{ description = "First synthetic production month", argv = ["fpline", "tariff", "bill", "prepare", "--system", "SYS-LIQ-1", "--shipper", "SHP-SYNTHETIC", "--agreement", "sa_synthetic", "--month", "2027-03", "--key", "fpline1:shp.acme:bill:SYS-LIQ-1:sa_synthetic:PM2027-03:g0"] }, { description = "Second synthetic production month", argv = ["fpline", "tariff", "bill", "prepare", "--system", "SYS-LIQ-1", "--shipper", "SHP-SYNTHETIC", "--agreement", "sa_synthetic", "--month", "2027-04", "--key", "fpline1:shp.acme:bill:SYS-LIQ-1:sa_synthetic:PM2027-04:g0"] }]
+mcp_cluster = "tariff"
+tui_view = "bills"
+
+[[verbs]]
+id = "gate.register"
+class = "record"
+effect = "record"
+key_family = "gate"
+modes = ["S", "L"]
+input_schema = "SyntheticGateRecordV1"
+output_schema = "SyntheticEnvelopeV1"
+refusals = [305, 306, 309, 560, 561]
+idempotency = "required"
+examples = [{ description = "First synthetic gate registration", argv = ["fpline", "gate", "register", "--key", "fpline1:shp.acme:gate:GATE-SYNTHETIC-01:M0:NT:g0"] }, { description = "Second synthetic gate registration", argv = ["fpline", "gate", "register", "--key", "fpline1:shp.acme:gate:GATE-SYNTHETIC-02:M0:NT:g0"] }]
+mcp_cluster = "none"
+tui_view = "gates"
+required_principal = "gate-runner"
+
+[[verbs]]
+id = "repair.run"
+class = "admin"
+effect = "admin"
+key_family = "repair"
+modes = ["G", "S", "L"]
+input_schema = "SyntheticRepairRunV1"
+output_schema = "SyntheticEnvelopeV1"
+refusals = [305, 306, 309, 560, 561]
+idempotency = "required"
+examples = [{ description = "First synthetic repair digest", argv = ["fpline", "repair", "run", "1111111111111111111111111111111111111111111111111111111111111111", "--key", "fpline1:shp.acme:repair:HOST-SYNTHETIC:probe_one:NT:g0"] }, { description = "Second synthetic repair digest", argv = ["fpline", "repair", "run", "2222222222222222222222222222222222222222222222222222222222222222", "--key", "fpline1:shp.acme:repair:HOST-SYNTHETIC:probe_two:NT:g0"] }]
+mcp_cluster = "none"
+tui_view = "none"
+required_principal = "fixture-maintainer"
