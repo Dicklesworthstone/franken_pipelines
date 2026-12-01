@@ -713,7 +713,8 @@ fn compute_envelope_structural_allowlist(
 
 /// Scans Rust source under the inverted F7.1/F7.2 rule: ANY occurrence of the ten canonical
 /// flags or retired aliases anywhere in crate source is a violation, except exact structural
-/// `HardFalse` definitions/initializers/getters inside `fpline-envelope`.
+/// `HardFalse` definitions/initializers/getters inside `fpline-envelope` and canonical words
+/// embedded in a descriptive `#[test]` function name.
 pub fn scan_source_for_flags(
     crate_name: &str,
     file_label: &str,
@@ -746,6 +747,7 @@ pub fn scan_source_for_flags(
     let mut env_cli_attr_indices = BTreeSet::new();
     let mut simact_indices = BTreeSet::new();
     let mut serialize_impl_indices = BTreeSet::new();
+    let mut test_name_indices = BTreeSet::new();
 
     let mut i = 0usize;
     while i < toks.len() {
@@ -761,6 +763,14 @@ pub fn scan_source_for_flags(
             };
             if let Some(open_b) = br_idx {
                 let close_b = find_matching(&toks, open_b, '[', ']');
+                if open_b == i + 1
+                    && close_b == open_b + 2
+                    && matches!(&toks[open_b + 1].kind, TokKind::Ident(id) if id == "test")
+                    && toks.get(close_b + 1).is_some_and(|t| matches!(&t.kind, TokKind::Ident(id) if id == "fn"))
+                    && toks.get(close_b + 3).is_some_and(|t| t.kind == TokKind::Punct('('))
+                {
+                    test_name_indices.insert(close_b + 2);
+                }
                 let has_serde = toks[open_b + 1..close_b]
                     .iter()
                     .any(|t| matches!(&t.kind, TokKind::Ident(id) if id == "serde" || id == "serde_with"));
@@ -867,6 +877,13 @@ pub fn scan_source_for_flags(
             } else {
                 "flag_forbidden_occurrence"
             };
+            if code == "flag_forbidden_occurrence"
+                && !is_str
+                && test_name_indices.contains(&idx)
+                && normalize_snake(raw_text) != canon
+            {
+                continue;
+            }
             let detail = match code {
                 "simact_into_flag" => format!("SimAct path references D-02 hard-false flag `{canon}` (MOR C049)"),
                 "flag_serde_attr" => format!("serde attribute or Serialize impl references D-02 hard-false flag `{canon}`"),
@@ -1944,6 +1961,26 @@ impl serde::Serialize for Flags {
     }
 
     #[test]
+    fn descriptive_flag_words_in_test_names_do_not_exempt_test_bodies() {
+        let (flags, aliases) = canonical_sets();
+        let scan = |source| scan_source_for_flags("fpline-claim", "tests/claim_replay.rs", source, &flags, &aliases);
+        let source = "#[test]\nfn filing_claim_cold_replay_restores_source_records() {}";
+        let violations = scan(source);
+        assert!(violations.is_empty(), "{violations:?}");
+
+        let bad = source.replace("{}", "{ fixture().filing_claim = true; }");
+        let violations = scan(&bad);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].code, "flag_assignment");
+        assert_eq!(violations[0].canonical, "filing_claim");
+
+        let violations = scan("#[test]\nfn filing_claim() {}");
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].code, "flag_forbidden_occurrence");
+        assert_eq!(violations[0].canonical, "filing_claim");
+    }
+
+    #[test]
     fn prop_bootstrap_and_flags_toml_parity_and_drift() {
         let root = repo_root();
         let golden = root.join("data/golden/bd-007/flags-6.5.toml");
@@ -1954,7 +1991,9 @@ impl serde::Serialize for Flags {
             .expect("bootstrap check");
         let r_toml = check_workspace_flags(&root, Some(&golden), Some(&reg_md), &profs, &[], "cut-1")
             .expect("flags.toml check");
-        assert!(r_boot.passed() && r_toml.passed());
+        assert!(r_boot.passed() && r_toml.passed(),
+            "bootstrap parity={:?}, violations={:?}\nTOML parity={:?}, violations={:?}",
+            r_boot.parity, r_boot.violations, r_toml.parity, r_toml.violations);
         assert_eq!(r_boot.source_kind, "registries_md_bootstrap");
         assert_eq!(r_toml.source_kind, "flags_toml");
         assert_eq!(r_boot.ordered_flags, CANONICAL_FLAGS_6_5.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
@@ -2122,7 +2161,7 @@ impl serde::Serialize for Flags {
         let report = check_workspace_flags(
             &root, None, None, &root.join("registries/build_profiles.toml"), &[], "cut-m0",
         ).expect("live repo check-flags");
-        assert!(report.passed());
+        assert!(report.passed(), "live check-flags parity={:?}, violations={:?}", report.parity, report.violations);
         let workspace = report.witness.clone().expect("workspace scan witness");
         assert!(!workspace.eligible);
         let mut w_static = workspace.clone();
