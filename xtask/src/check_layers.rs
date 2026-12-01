@@ -90,6 +90,15 @@ impl CommonProfileArgs {
         self.adr_dir.clone().unwrap_or_else(|| self.repo_root.join("docs/adr"))
     }
 
+    pub(crate) fn checked_adr_dir(&self) -> Result<PathBuf, String> {
+        let path = self.adr_dir();
+        if self.adr_dir.is_some() {
+            Ok(path)
+        } else {
+            crate::rust_scan::resolve_contained_path(&self.repo_root, &path)
+        }
+    }
+
     /// Consumes a shared flag at `args[*i]`, advancing `*i` past consumed arguments.
     /// Returns `Ok(true)` if handled, `Ok(false)` if unknown, `Err(msg)` if missing value.
     pub(crate) fn parse_one(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
@@ -1409,7 +1418,13 @@ pub fn run(args: &[String]) -> ExitCode {
         Err(e) => { eprintln!("check-layers: {e}"); return ExitCode::from(1); }
     };
 
-    let adr_dir = common.adr_dir();
+    let adr_dir = match common.checked_adr_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("check-layers::adr_scan_failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut reports = Vec::new();
     let mut overall_pass = true;
 
@@ -1646,6 +1661,30 @@ mod tests {
             assert_eq!(report.verdict, "FAIL");
             assert!(report.diagnostics.iter().any(|d| d.check == "check-layers::adr_scan_failed" && d.message.contains(detail)));
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn default_adr_directory_must_resolve_within_the_repository() {
+        use std::os::unix::fs::symlink;
+        let temp = temp_test_dir("adr-default-root");
+        let root = temp.join("repo");
+        let outside = temp.join("outside");
+        let default = root.join("docs/adr");
+        fs::create_dir_all(&default).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let mut common = CommonProfileArgs { repo_root: root, ..Default::default() };
+        assert_eq!(common.checked_adr_dir().unwrap(), default.canonicalize().unwrap());
+
+        let escaped = temp.join("escaped");
+        fs::create_dir_all(escaped.join("docs")).unwrap();
+        symlink(&outside, escaped.join("docs/adr")).unwrap();
+        common.repo_root = escaped;
+        let error = common.checked_adr_dir().unwrap_err();
+        assert!(error.contains("docs/adr") && error.contains("resolves outside"), "{error}");
+
+        common.adr_dir = Some(outside.clone());
+        assert_eq!(common.checked_adr_dir().unwrap(), outside);
     }
 
     #[test]
