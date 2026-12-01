@@ -3915,6 +3915,15 @@ mod tests {
         let root = repo_root();
         let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
         let reg = parse_fuzz_registry(&txt, Some(&root)).expect("live fuzz_targets.toml must pass");
+        let implemented: BTreeSet<_> = reg.targets.iter()
+            .filter(|t| t.status == "implemented")
+            .map(|t| t.target_id.as_str())
+            .collect();
+        assert_eq!(
+            implemented,
+            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf"]),
+            "implemented fuzz targets changed in the live registry",
+        );
         assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
         let (empty, diags) = execute_fuzz_smoke_with_runner(&reg, &root, 0, 0x11, 500, |_, _| {
             panic!("zero-input request must never reach the runner")
@@ -3922,7 +3931,7 @@ mod tests {
         assert!(matches!(empty, Json::Null));
         assert!(diags.iter().any(|d| d.code == "zero_smoke_inputs"));
 
-        // 11.1(a): Without any bound runner, ALL 9 planned targets AND uninvoked fpln_codec MUST report NOT-RUN / 0.
+        // 11.1(a): With no runner bound, every registered target must report NOT-RUN / 0.
         let (no_runner_rcpt, no_runner_diags) =
             run_honest_wiring_smoke(&reg, &root, 1_000, 0xBD00_0011, 500, &BTreeMap::new(), &BTreeMap::new());
         assert!(no_runner_diags.is_empty(), "unexpected diags: {no_runner_diags:?}");
@@ -3935,30 +3944,56 @@ mod tests {
             assert_eq!(row.get("timeouts").and_then(Json::as_usize), Some(0));
         }
 
-        // 11.1(b): Clean runner invoked ONLY on implemented `fpln_codec` with real corpus seeds; planned targets NEVER called.
-        let mut called_ids: Vec<String> = Vec::new();
-        let mut first_input_len = 0usize;
-        let (ok_rcpt, ok_diags) = execute_fuzz_smoke_with_runner(&reg, &root, 16, 0x11, 500, |t, buf| {
-            called_ids.push(t.target_id.clone());
-            if called_ids.len() == 1 {
-                first_input_len = buf.len();
-            }
+        // 11.1(b): Each implemented target gets its own input budget. Planned targets are never invoked.
+        const INPUTS_PER_TARGET: usize = 16;
+        let mut delivered_inputs: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
+        let (ok_rcpt, ok_diags) = execute_fuzz_smoke_with_runner(&reg, &root, INPUTS_PER_TARGET as u64, 0x11, 500, |t, buf| {
+            delivered_inputs.entry(t.target_id.clone()).or_default().push(buf.to_vec());
             Some(HarnessOutcome::Ok)
         });
         assert!(ok_diags.is_empty(), "unexpected ok diags: {ok_diags:?}");
-        assert_eq!(called_ids.len(), 16);
-        assert!(called_ids.iter().all(|id| id == "fpln_codec"), "planned targets must never be invoked");
-        assert!(first_input_len > 0, "real on-disk corpus seed bytes must be passed to fpln_codec");
+        assert_eq!(
+            delivered_inputs.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            implemented,
+            "runner must visit every implemented target and never visit a planned target",
+        );
         let ok_rows = ok_rcpt.get("targets").and_then(Json::as_array).expect("targets");
-        let codec_row = ok_rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("fpln_codec")).expect("fpln_codec");
-        assert_eq!(codec_row.get("execution_status").and_then(Json::as_str), Some("EXECUTED"));
-        assert_eq!(codec_row.get("inputs_executed").and_then(Json::as_usize), Some(16));
-        assert_eq!(codec_row.get("crashes").and_then(Json::as_usize), Some(0));
-        assert_eq!(codec_row.get("timeouts").and_then(Json::as_usize), Some(0));
+        assert_eq!(ok_rows.len(), reg.targets.len());
+        for target in &reg.targets {
+            let id = target.target_id.as_str();
+            let row = ok_rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some(id))
+                .unwrap_or_else(|| panic!("missing smoke receipt for {id}"));
+            let (status, count) = if let Some(inputs) = delivered_inputs.get(id) {
+                assert_eq!(inputs.len(), INPUTS_PER_TARGET, "runner calls for {id}");
+                assert!(inputs.iter().all(|buf| !buf.is_empty()), "empty seed input for {id}");
+                if target.corpus_digest == "unpopulated" {
+                    // These rows use generated seed words until their corpus digest is pinned.
+                    assert!(inputs.iter().all(|buf| buf.len() == 8), "unexpected seed width for {id}");
+                    assert_eq!(inputs.iter().collect::<BTreeSet<_>>().len(), INPUTS_PER_TARGET, "repeated seed words for {id}");
+                } else {
+                    let seeds = verify_target_corpus_on_disk(
+                        &root, id, &target.corpus_manifest, &target.corpus_dir, &target.corpus_digest,
+                    ).expect("load verified corpus");
+                    let seed_count = seeds.len().min(INPUTS_PER_TARGET);
+                    assert!(seed_count > 0, "empty corpus for {id}");
+                    assert_eq!(&inputs[..seed_count], &seeds[..seed_count], "on-disk seed inputs for {id}");
+                }
+                ("EXECUTED", INPUTS_PER_TARGET)
+            } else {
+                ("NOT-RUN", 0)
+            };
+            assert_eq!(row.get("execution_status").and_then(Json::as_str), Some(status), "{id}");
+            assert_eq!(row.get("inputs_executed").and_then(Json::as_usize), Some(count), "{id}");
+            assert_eq!(row.get("crashes").and_then(Json::as_usize), Some(0), "{id}");
+            assert_eq!(row.get("timeouts").and_then(Json::as_usize), Some(0), "{id}");
+        }
 
-        // 11.1(c): Panicking runner is caught and increments `crashes` + emits `fuzz_smoke_crash`.
+        // 11.1(c): Bind the panic control to the codec so registry order cannot redirect it.
         let mut n_calls = 0usize;
-        let (crash_rcpt, crash_diags) = execute_fuzz_smoke_with_runner(&reg, &root, 8, 0x11, 500, |_t, _buf| {
+        let (crash_rcpt, crash_diags) = execute_fuzz_smoke_with_runner(&reg, &root, 8, 0x11, 500, |t, _buf| {
+            if t.target_id != "fpln_codec" {
+                return None;
+            }
             n_calls += 1;
             if n_calls == 3 {
                 panic!("intentional_test_panic");
@@ -3974,7 +4009,10 @@ mod tests {
 
         // 11.1(d): Slow runner exceeding per_input_timeout_ms increments `timeouts` + emits `fuzz_smoke_timeout`.
         let mut t_calls = 0usize;
-        let (to_rcpt, to_diags) = execute_fuzz_smoke_with_runner(&reg, &root, 4, 0x11, 5, |_t, _buf| {
+        let (to_rcpt, to_diags) = execute_fuzz_smoke_with_runner(&reg, &root, 4, 0x11, 5, |t, _buf| {
+            if t.target_id != "fpln_codec" {
+                return None;
+            }
             t_calls += 1;
             if t_calls == 2 {
                 thread::sleep(Duration::from_millis(20));
@@ -4011,7 +4049,10 @@ mod tests {
             let unread_stdin = mk_sh("unread_stdin.sh", HOLD_STDIN_OPEN);
             let input = vec![0; 2 * 1024 * 1024];
             let mut subprocess_calls = 0;
-            let (receipt, diags) = execute_fuzz_smoke_with_runner(&reg, &root, 3, 0x11, 500, |_, _| {
+            let (receipt, diags) = execute_fuzz_smoke_with_runner(&reg, &root, 3, 0x11, 500, |t, _| {
+                if t.target_id != "fpln_codec" {
+                    return None;
+                }
                 subprocess_calls += 1;
                 Some(run_subprocess_harness(&unread_stdin, &input, 500))
             });

@@ -353,7 +353,8 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     j_ok = parse_json_out(p_ok)
     rows_ok = (j_ok.get("smoke_receipt") or {}).get("targets", [])
     codec_ok = next((r for r in rows_ok if r.get("target_id") == "fpln_codec"), {})
-    planned_not_run = sum(1 for r in rows_ok if r.get("target_id") != "fpln_codec" and r.get("execution_status") == "NOT-RUN" and r.get("inputs_executed") == 0)
+    # This command binds only the codec. Every unbound target must stay NOT-RUN, including implemented parsers.
+    unbound_not_run = sum(1 for r in rows_ok if r.get("target_id") != "fpln_codec" and r.get("execution_status") == "NOT-RUN" and r.get("inputs_executed") == 0)
 
     p_cr, _, dt_cr = tl.run_binary(
         "xtask", XTASK_BIN, bin_digest,
@@ -375,7 +376,8 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         p_ok.returncode == 0
         and codec_ok.get("execution_status") == "EXECUTED"
         and codec_ok.get("inputs_executed") == 4
-        and planned_not_run == 9
+        and len(rows_ok) == 10
+        and unbound_not_run == 9
         and p_cr.returncode != 0
         and codec_cr.get("crashes") == 2
         and any(d.get("code") == "fuzz_smoke_crash" for d in j_cr.get("diagnostics", []))
@@ -388,7 +390,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         gate="GATE-SEC-01",
         inputs={"fuzz_registry": fuzz_digest},
         expected={"t": "str", "v": "EXECUTED:4:9:crash2:timeout1", "src": "spec:BD-011"},
-        observed={"t": "str", "v": f"{codec_ok.get('execution_status', 'ERR')}:{codec_ok.get('inputs_executed', -1)}:{planned_not_run}:crash{codec_cr.get('crashes', -1)}:timeout{codec_to.get('timeouts', -1)}"},
+        observed={"t": "str", "v": f"{codec_ok.get('execution_status', 'ERR')}:{codec_ok.get('inputs_executed', -1)}:{unbound_not_run}:crash{codec_cr.get('crashes', -1)}:timeout{codec_to.get('timeouts', -1)}"},
         cmp_op="eq",
         verdict="PASS" if honest_subproc_ok else "FAIL",
         decision="accepted" if honest_subproc_ok else "refused",
