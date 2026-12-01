@@ -53,6 +53,7 @@
         "covered_build",
         "roster_admitted",
         "roster_digest",
+        "results_provenance",
         "checks",
         "exact_digest",
         "bitwise_portable_digest",
@@ -84,15 +85,40 @@
         "covered_build": { "type": "boolean" },
         "roster_admitted": { "type": "boolean" },
         "roster_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "results_provenance": { "enum": ["synthetic", "workflow_reported"] },
         "checks": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/Verdict" }
+        },
+        "check_layers_receipt_digest": {
+          "$ref": "#/$defs/Blake3Digest",
+          "description": "Digest of the sibling <lane_id>-resolved-profiles.txt artifact from the workflow's check-layers step."
         },
         "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
         "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" },
         "verdict": { "$ref": "#/$defs/Verdict" },
         "diagnostic": { "type": ["string", "null"] }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "evidence_class": { "const": "live_ci" } } },
+          "then": { "properties": { "results_provenance": { "const": "workflow_reported" } } },
+          "else": { "properties": { "results_provenance": { "const": "synthetic" } } }
+        },
+        {
+          "if": {
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "checks": {
+                "required": ["check-layers"],
+                "properties": { "check-layers": { "const": "PASS" } }
+              }
+            }
+          },
+          "then": { "required": ["check_layers_receipt_digest"] },
+          "else": { "not": { "required": ["check_layers_receipt_digest"] } }
+        }
+      ]
     },
     "AggregateReceipt": {
       "type": "object",

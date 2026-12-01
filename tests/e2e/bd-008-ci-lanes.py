@@ -244,6 +244,7 @@ try:
                 and p.get("target") == _t
                 and p.get("mode") == _m
                 and p.get("toolchain") == "nightly-2026-08-31"
+                and p.get("results_provenance") == "synthetic"
                 and p.get("verdict") == "PASS",
                 f"bad receipt for {_lid}: {p}",
             ),
@@ -302,6 +303,55 @@ try:
             "live receipt must reject a metadata override before validation or execution",
         ),
     )
+
+    # Exercise the on-disk receipt protocol with explicitly constructed fixture bytes.
+    evidence_dir = os.path.join(tmpdir, "layer-provenance-fixture")
+    os.makedirs(evidence_dir)
+    lane_path = os.path.join(evidence_dir, "L1.json")
+    layers_path = os.path.join(evidence_dir, "L1-resolved-profiles.txt")
+    profiles_bytes = b"m0,m0-kill-fsql\n"
+    proof_digest = tl.blake3_bytes(profiles_bytes)
+    control = {
+        **lane_receipts.get("L1", {}),
+        "candidate_rev": "1" * 40,
+        "evidence_class": "live_ci",
+        "results_provenance": "workflow_reported",
+        "check_layers_receipt_digest": proof_digest,
+    }
+    cases = [
+        ("negative.workflow_reported_receipt_missing_file", control, b"", "ci_layers_receipt_read"),
+        ("positive.workflow_reported_receipt_bound", control, profiles_bytes, None),
+        ("negative.workflow_reported_receipt_no_provenance",
+         {k: v for k, v in control.items() if k != "results_provenance"}, profiles_bytes, "ci_receipt_results_provenance"),
+        ("negative.workflow_reported_receipt_no_binding",
+         {k: v for k, v in control.items() if k != "check_layers_receipt_digest"}, profiles_bytes, "ci_layers_receipt_digest"),
+        ("negative.workflow_reported_receipt_bad_binding",
+         {**control, "check_layers_receipt_digest": tl.blake3_bytes(b"other evidence")}, profiles_bytes, "ci_layers_receipt_digest"),
+        ("negative.workflow_reported_receipt_profile_drift",
+         control, b"m0\n", "ci_layers_receipt_profiles"),
+    ]
+    for name, fixture, layer_bytes, diag in cases:
+        with open(lane_path, "w", encoding="utf-8") as fh:
+            json.dump(fixture, fh)
+        fixture_inputs = {**base_inputs, "protocol_fixture": tl.blake3_file(lane_path)}
+        if layer_bytes:
+            with open(layers_path, "wb") as fh:
+                fh.write(layer_bytes)
+            fixture_inputs["profile_receipt_fixture"] = tl.blake3_file(layers_path)
+        run_step(
+            step=name,
+            argv=["check-ci", "--validate-receipt", lane_path, "--json"],
+            inputs=fixture_inputs,
+            expect_rc=0 if diag is None else 1,
+            expected_src="BD-008/workflow-reported-provenance/fixture",
+            extra_check=lambda _o, _e, p, code=diag: (
+                isinstance(p, dict) and (
+                    p.get("verdict") == "PASS" if code is None
+                    else any(code in item for item in p.get("diagnostics", []))
+                ),
+                f"unexpected receipt fixture verdict: {p}",
+            ),
+        )
 
     rerun_l1 = os.path.join(tmpdir, "rerun_L1.json")
     run_step(

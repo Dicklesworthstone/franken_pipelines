@@ -167,7 +167,7 @@ jobs:
           run_chk check-layers bash -euo pipefail -c '
             out="$("${XTASK_BIN}" check-layers --live --json)"
             printf "%s\n" "${out}"
-            printf "%s" "${out}" | python3 -c "import json,sys; ps=json.load(sys.stdin)[\"profiles\"]; live=ps and all(p.get(\"verdict\")==\"PASS\" and p.get(\"packages_checked\",0)>0 and p.get(\"invocation\", \"\").startswith(\"cargo metadata \") for p in ps); print(\",\".join(p[\"profile\"] for p in ps)) if live else sys.exit(\"missing live profile evidence\")" > ci-receipts/resolved-profiles.txt
+            printf "%s" "${out}" | python3 -c "import json,sys; ps=json.load(sys.stdin)[\"profiles\"]; live=ps and all(p.get(\"verdict\")==\"PASS\" and p.get(\"packages_checked\",0)>0 and p.get(\"invocation\", \"\").startswith(\"cargo metadata \") for p in ps); print(\",\".join(p[\"profile\"] for p in ps)) if live else sys.exit(\"missing live profile evidence\")" > "ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt"
           '
           run_chk check-scope "${XTASK_BIN}" check-scope --live --json
 
@@ -221,6 +221,7 @@ jobs:
           cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p xtask
 
       - name: Emit per-lane BDF-010 receipt
+        id: lane_receipt
         if: always()
         shell: bash
         run: |
@@ -239,8 +240,8 @@ jobs:
             verdict="FAIL"
           fi
           resolved_csv=""
-          if [ -s ci-receipts/resolved-profiles.txt ]; then
-            resolved_csv="$(tr -d '[:space:]' < ci-receipts/resolved-profiles.txt)"
+          if [ -s "ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt" ]; then
+            resolved_csv="$(tr -d '[:space:]' < "ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt")"
           fi
           resolved_args=()
           if [ -n "${resolved_csv}" ]; then
@@ -276,7 +277,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ci-lane-receipt-${{ matrix.lane_id }}
-          path: ci-receipts/${{ matrix.lane_id }}.json
+          path: |
+            ci-receipts/${{ matrix.lane_id }}.json
+            ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt
           if-no-files-found: warn
 
   aggregate:

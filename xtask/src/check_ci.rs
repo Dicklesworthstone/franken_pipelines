@@ -83,6 +83,7 @@ pub(crate) struct LaneReceipt {
     pub(crate) roster_admitted: bool,
     pub(crate) roster_digest: String,
     pub(crate) checks: BTreeMap<String, String>,
+    pub(crate) check_layers_receipt_digest: Option<String>,
     pub(crate) exact_digest: String,
     pub(crate) bitwise_portable_digest: String,
     pub(crate) verdict: String,
@@ -264,6 +265,10 @@ fn trim_yaml_scalar(s: &str) -> &str {
 /// - `needs:` must sit at the direct property indent of `aggregate:` (the first non-empty child
 ///   indent under `aggregate:`), so nested step scripts/mappings cannot forge `aggregate:` or `needs:`.
 pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Vec<String>)> {
+    parse_workflow_job(clean, "aggregate")
+}
+
+fn parse_workflow_job(clean: &str, job: &str) -> Option<(usize, usize, Vec<String>)> {
     let mut lines: Vec<(usize, usize, &str)> = Vec::new();
     let mut off = 0usize;
     for raw_line in clean.split_inclusive('\n') {
@@ -302,7 +307,7 @@ pub(crate) fn parse_aggregate_job_needs(clean: &str) -> Option<(usize, usize, Ve
                 break;
             }
             let direct_job_indent = *job_indent.get_or_insert(indent);
-            if indent == direct_job_indent && trimmed == "aggregate:" {
+            if indent == direct_job_indent && trimmed.strip_suffix(':') == Some(job) {
                 agg_line_idx = Some(idx);
                 agg_indent = indent;
             }
@@ -479,18 +484,97 @@ pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str
     errs
 }
 
+fn workflow_properties<'a>(lines: &[(usize, &'a str)], indent: usize) -> impl Iterator<Item = &'a str> {
+    lines.iter().filter(move |(depth, _)| *depth == indent).map(|(_, line)| *line)
+}
+
+fn require_workflow_gate<'a>(
+    properties: impl Iterator<Item = &'a str>,
+    label: &str,
+    gate: &str,
+    errors: &mut Vec<String>,
+) {
+    for property in properties {
+        let Some((key, value)) = property.split_once(':') else { continue };
+        let scalar = trim_yaml_scalar(value).trim();
+        let condition = scalar.strip_prefix("${{").and_then(|v| v.strip_suffix("}}")).unwrap_or(scalar).trim();
+        match key.trim() {
+            // Required gates permit only the known success conditions used by this workflow.
+            "if" if !matches!(condition, "true" | "success()" | "always()")
+                && !(gate == "foundation_contract_tests"
+                    && condition == "!cancelled() && steps.roster_gate.outcome == 'success'") => {
+                errors.push(format!("ci_wf_disabled_gate ({label}): {gate} has unsupported if: {value}"));
+            }
+            "continue-on-error" if condition != "false" => {
+                errors.push(format!("ci_wf_ignored_gate_failure ({label}): {gate} must propagate failures"));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn required_workflow_steps(
+    clean: &str,
+    job: &str,
+    step_ids: &[&str],
+    label: &str,
+    errors: &mut Vec<String>,
+) -> BTreeMap<String, Vec<String>> {
+    let Some((start, end, _)) = parse_workflow_job(clean, job) else {
+        errors.push(format!("ci_wf_missing_gate ({label}): required job {job}"));
+        return BTreeMap::new();
+    };
+    let lines: Vec<_> = clean[start..end].lines().skip(1).filter(|l| !l.trim().is_empty())
+        .map(|l| (l.len() - l.trim_start().len(), l.trim())).collect();
+    let Some(&(job_property_indent, _)) = lines.first() else { return BTreeMap::new() };
+    require_workflow_gate(workflow_properties(&lines, job_property_indent), label, job, errors);
+    let mut found = BTreeMap::new();
+    if let Some(index) = lines.iter().position(|&(indent, line)| indent == job_property_indent && line == "steps:")
+        && let Some(&(step_indent, _)) = lines.get(index + 1)
+    {
+        let mut rest = &lines[index + 1..];
+        while let Some(&(_, head)) = rest.first().filter(|(indent, _)| *indent == step_indent)
+            && let Some(first_property) = head.strip_prefix("- ")
+        {
+            let end = rest[1..].iter().position(|&(indent, _)| indent <= step_indent)
+                .map_or(rest.len(), |n| n + 1);
+            let step = &rest[1..end];
+            let properties = || std::iter::once(first_property).chain(workflow_properties(step, step_indent + 2));
+            if let Some(id) = properties().find_map(|p| p.strip_prefix("id:").map(trim_yaml_scalar))
+                && step_ids.contains(&id)
+            {
+                require_workflow_gate(properties(), label, id, errors);
+                let run = step.iter().position(|&(indent, line)| indent == step_indent + 2 && line == "run: |")
+                    .map_or(&[][..], |n| &step[n + 1..]);
+                let commands = run.iter().take_while(|(indent, _)| *indent > step_indent + 2)
+                    .map(|(_, l)| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+                found.insert(id.to_owned(), commands);
+            }
+            rest = &rest[end..];
+        }
+    }
+    for id in step_ids {
+        if !found.contains_key(*id) {
+            errors.push(format!("ci_wf_missing_gate ({label}): required step {job}.{id}"));
+        }
+    }
+    found
+}
+
 fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<String> {
     let mut errs = validate_workflow_yaml(raw, lanes, label);
     let clean = strip_yaml_comments(raw);
-    let step_lines = |id: &str| {
-        clean.split_once(&format!("\n        id: {id}\n"))
-            .map_or("", |(_, rest)| rest.split("\n      - ").next().unwrap_or(""))
-            .lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
-    };
+    let lane = required_workflow_steps(&clean, "lane", &[
+        "workspace_checks", "roster_gate", "scaffold_check", "foundation_contract_tests",
+        "clippy_check", "fuzz_check", "core_tests", "xtask_tests", "lane_receipt",
+    ], label, &mut errs);
+    required_workflow_steps(&clean, "plan_lint", &[], label, &mut errs);
+    let aggregate = required_workflow_steps(&clean, "aggregate", &["verify_aggregate"], label, &mut errs);
+    let step_lines = |id: &str| lane.get(id).map_or(&[][..], Vec::as_slice);
     let checks = step_lines("workspace_checks");
-    if !clean.lines().map(str::trim).collect::<Vec<_>>().windows(2).any(|pair| {
-        pair == ["--aggregate-receipts ci-receipts \\", "--require-live \\"]
-    }) {
+    if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.windows(3).any(|lines| {
+        lines == ["cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\", "--require-live \\"]
+    })) {
         errs.push(format!("ci_wf_live_aggregate ({label}): CI must require live lane receipts"));
     }
     let wrapped = [
@@ -924,12 +1008,15 @@ pub(crate) fn parse_checks_kv(raw: &str, label: &str) -> Result<BTreeMap<String,
 
 pub(crate) fn render_lane_receipt_json(r: &LaneReceipt) -> String {
     let checks: Vec<String> = r.checks.iter().map(|(k, v)| format!("{}:{}", jstr(k), jstr(v))).collect();
+    let provenance = results_provenance(&r.evidence_class);
+    let layers_frag = r.check_layers_receipt_digest.as_ref()
+        .map_or_else(String::new, |digest| format!(",\"check_layers_receipt_digest\":{}", jstr(digest)));
     let resolved_frag = match &r.resolved_profiles {
         Some(rp) if !rp.is_empty() => format!(",\"resolved_profiles\":{}", str_array(rp)),
         _ => String::new(),
     };
     format!(
-        "{{\"schema\":\"fpline.ci_lane_receipt/1\",\"receipt_kind\":\"lane\",\"evidence_class\":{},\"lane_id\":{},\"target\":{},\"mode\":{},\"toolchain\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"declared_profiles\":{}{resolved_frag},\"runner_operator\":{},\"runner_model_family\":{},\"covered_build\":{},\"roster_admitted\":{},\"roster_digest\":{},\"checks\":{{{}}},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"verdict\":{},\"diagnostic\":{}}}",
+        "{{\"schema\":\"fpline.ci_lane_receipt/1\",\"receipt_kind\":\"lane\",\"evidence_class\":{},\"lane_id\":{},\"target\":{},\"mode\":{},\"toolchain\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"declared_profiles\":{}{resolved_frag},\"runner_operator\":{},\"runner_model_family\":{},\"covered_build\":{},\"roster_admitted\":{},\"roster_digest\":{},\"results_provenance\":\"{provenance}\",\"checks\":{{{}}}{layers_frag},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"verdict\":{},\"diagnostic\":{}}}",
         jstr(&r.evidence_class), jstr(&r.lane_id), jstr(&r.target), jstr(&r.mode), jstr(&r.toolchain),
         jstr(&r.candidate_rev), jstr(&r.plan_rev), jstr(&r.stack_lock_digest),
         str_array(&r.declared_profiles),
@@ -937,6 +1024,40 @@ pub(crate) fn render_lane_receipt_json(r: &LaneReceipt) -> String {
         jstr(&r.roster_digest), checks.join(","), jstr(&r.exact_digest),
         jstr(&r.bitwise_portable_digest), jstr(&r.verdict), opt_str(r.diagnostic.as_deref()),
     )
+}
+
+fn results_provenance(evidence_class: &str) -> &'static str {
+    if evidence_class == "live_ci" { "workflow_reported" } else { "synthetic" }
+}
+
+fn layers_reported_pass(evidence_class: &str, checks: &BTreeMap<String, String>) -> bool {
+    evidence_class == "live_ci" && checks.get("check-layers").map(String::as_str) == Some("PASS")
+}
+
+fn layers_receipt_digest(lane_path: &Path, lane_id: &str, profiles: &[String]) -> Result<String, String> {
+    if !EXPECTED_LANES.iter().any(|(id, ..)| *id == lane_id) {
+        return Err(format!("ci_receipt_lane: unknown lane {lane_id:?}"));
+    }
+    let path = lane_path.with_file_name(format!("{lane_id}-resolved-profiles.txt"));
+    let bytes = fs::read(&path).map_err(|error| format!("ci_layers_receipt_read ({}): {error}", path.display()))?;
+    if bytes != format!("{}\n", profiles.join(",")).as_bytes() {
+        return Err(format!("ci_layers_receipt_profiles ({}): profiles differ from lane", path.display()));
+    }
+    Ok(blake3::prefixed_digest(&bytes))
+}
+
+fn read_verified_lane_receipt(path: &Path) -> Result<String, Vec<String>> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| vec![format!("ci_receipt_read ({}): {error}", path.display())])?;
+    let lane = parse_lane_receipt(&raw, &path.display().to_string(), true)?;
+    if let Some(expected) = lane.check_layers_receipt_digest {
+        let actual = layers_receipt_digest(path, &lane.lane_id, lane.resolved_profiles.as_deref().unwrap_or(&[]))
+            .map_err(|error| vec![error])?;
+        if actual != expected {
+            return Err(vec![format!("ci_layers_receipt_digest ({}): check-layers receipt digest mismatch", path.display())]);
+        }
+    }
+    Ok(raw)
 }
 
 pub(crate) fn render_aggregate_receipt_json(a: &AggregateReceipt) -> String {
@@ -969,6 +1090,11 @@ fn j_str_vec(obj: &BTreeMap<String, Json>, k: &str, label: &str, errs: &mut Vec<
 }
 
 pub(crate) fn parse_and_validate_lane_receipt(raw: &str, label: &str) -> Result<LaneReceipt, Vec<String>> {
+    // Pinned historical synthetic fixtures predate the provenance field.
+    parse_lane_receipt(raw, label, false)
+}
+
+fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Result<LaneReceipt, Vec<String>> {
     let doc = json::parse(raw).map_err(|e| vec![format!("ci_receipt_json ({label}): {e}")])?;
     let Some(obj) = doc.as_object() else { return Err(vec![format!("ci_receipt_type ({label}): expected object")]); };
     let mut errs = Vec::new();
@@ -981,6 +1107,11 @@ pub(crate) fn parse_and_validate_lane_receipt(raw: &str, label: &str) -> Result<
     let evidence_class = j_req_str(obj, "evidence_class", label, &mut errs);
     if !matches!(evidence_class.as_str(), "local_synthetic" | "live_ci") {
         errs.push(format!("ci_receipt_evidence_class ({label}): invalid `{evidence_class}`"));
+    }
+    if (require_provenance || evidence_class == "live_ci" || obj.contains_key("results_provenance"))
+        && obj.get("results_provenance").and_then(Json::as_str) != Some(results_provenance(&evidence_class))
+    {
+        errs.push(format!("ci_receipt_results_provenance ({label}): expected {}", results_provenance(&evidence_class)));
     }
     let lane_id = j_req_str(obj, "lane_id", label, &mut errs);
     let target = j_req_str(obj, "target", label, &mut errs);
@@ -1023,6 +1154,14 @@ pub(crate) fn parse_and_validate_lane_receipt(raw: &str, label: &str) -> Result<
             }
         },
     }
+    let check_layers_receipt_digest = obj.get("check_layers_receipt_digest").and_then(Json::as_str).map(str::to_owned);
+    if layers_reported_pass(&evidence_class, &checks) {
+        if !check_layers_receipt_digest.as_deref().is_some_and(is_valid_blake3_digest) {
+            errs.push(format!("ci_layers_receipt_digest ({label}): live check-layers PASS requires a receipt digest"));
+        }
+    } else if obj.contains_key("check_layers_receipt_digest") {
+        errs.push(format!("ci_layers_receipt_digest ({label}): digest requires a workflow-reported check-layers PASS"));
+    }
     let verdict = j_req_str(obj, "verdict", label, &mut errs);
     if !matches!(verdict.as_str(), "PASS" | "FAIL") { errs.push(format!("ci_receipt_verdict ({label}): expected PASS/FAIL")); }
     if verdict == "PASS" && (!roster_admitted || checks.values().any(|v| v != "PASS")) {
@@ -1043,7 +1182,7 @@ pub(crate) fn parse_and_validate_lane_receipt(raw: &str, label: &str) -> Result<
         evidence_class, lane_id, target, mode, toolchain, candidate_rev, plan_rev,
         stack_lock_digest, declared_profiles, resolved_profiles: Some(resolved_profiles),
         runner_operator, runner_model_family, covered_build, roster_admitted, roster_digest,
-        checks, exact_digest, bitwise_portable_digest, verdict,
+        checks, check_layers_receipt_digest, exact_digest, bitwise_portable_digest, verdict,
         diagnostic: obj.get("diagnostic").and_then(Json::as_str).map(str::to_owned),
     })
 }
@@ -1116,7 +1255,8 @@ fn synthetic_green_receipt(id: &str, tgt: &str, mode: &str) -> LaneReceipt {
         resolved_profiles: Some(vec!["m0".into(), "m0-kill-fsql".into()]),
         runner_operator: "owner".into(), runner_model_family: "gemini".into(),
         covered_build: false, roster_admitted: true, roster_digest: format!("blake3:{}", "3".repeat(64)),
-        checks, exact_digest: format!("blake3:{}", "4".repeat(64)), bitwise_portable_digest: format!("blake3:{}", "5".repeat(64)),
+        checks, check_layers_receipt_digest: None,
+        exact_digest: format!("blake3:{}", "4".repeat(64)), bitwise_portable_digest: format!("blake3:{}", "5".repeat(64)),
         verdict: "PASS".into(), diagnostic: None,
     }
 }
@@ -1381,15 +1521,22 @@ pub fn run(args: &[String]) -> ExitCode {
                 BTreeMap::new()
             };
             let final_v = if !gate.admitted || checks.values().any(|v| v != "PASS") || get("--verdict", "PASS") != "PASS" { "FAIL" } else { "PASS" };
+            let lane_id = get("--lane", "");
+            let check_layers_receipt_digest = if layers_reported_pass(&evidence_class, &checks) {
+                match layers_receipt_digest(&out_p, &lane_id, rp_for_hash) {
+                    Ok(digest) => Some(digest),
+                    Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
+                }
+            } else { None };
             let r = LaneReceipt {
-                evidence_class, lane_id: get("--lane", ""),
+                evidence_class, lane_id,
                 target, mode: get("--mode", ""), toolchain: EXPECTED_TOOLCHAIN.into(),
                 candidate_rev: rev, plan_rev, stack_lock_digest: lock_dig,
                 declared_profiles, resolved_profiles,
                 runner_operator: get("--runner-operator", ""), runner_model_family: get("--runner-model-family", ""),
                 covered_build: gate.derived_covered || declared_covered.unwrap_or(false),
                 roster_admitted: gate.admitted, roster_digest: gate.roster_digest,
-                checks, exact_digest, bitwise_portable_digest, verdict: final_v.into(),
+                checks, check_layers_receipt_digest, exact_digest, bitwise_portable_digest, verdict: final_v.into(),
                 diagnostic: vals.get("--diagnostic").cloned().or(gate.diagnostic),
             };
             let rendered = render_lane_receipt_json(&r);
@@ -1401,7 +1548,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "--validate-receipt" => {
             let p = PathBuf::from(get("--validate-receipt", ""));
-            let errs = fs::read_to_string(&p).map(|r| parse_and_validate_lane_receipt(&r, &p.display().to_string()).err().unwrap_or_default()).unwrap_or_else(|e| vec![format!("ci_receipt_read: {e}")]);
+            let errs = read_verified_lane_receipt(&p).err().unwrap_or_default();
             emit_result(json_out, "validate-receipt", &errs)
         }
         "--aggregate-receipts" => {
@@ -1417,9 +1564,9 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut receipts = Vec::new();
             let mut read_errs = Vec::new();
             for p in paths {
-                match fs::read_to_string(&p) {
+                match read_verified_lane_receipt(&p) {
                     Ok(s) => receipts.push((p.display().to_string(), s)),
-                    Err(e) => read_errs.push(format!("ci_agg_receipt_read ({}): {e}", p.display())),
+                    Err(errors) => read_errs.extend(errors),
                 }
             }
             let mut agg = aggregate_lane_receipts(&receipts, &cfg);
@@ -1530,10 +1677,40 @@ mod tests {
         let mut lane = synthetic_green_receipt("L1", target, "debug");
         lane.evidence_class = "live_ci".into();
         lane.candidate_rev = revision;
-        assert!(parse_and_validate_lane_receipt(&render_lane_receipt_json(&lane), "live").is_ok());
+        lane.check_layers_receipt_digest = Some(blake3::prefixed_digest(b"m0,m0-kill-fsql\n"));
+        let rendered = render_lane_receipt_json(&lane);
+        assert!(parse_and_validate_lane_receipt(&rendered, "live").is_ok());
+        let missing_provenance = rendered.replace(r#""results_provenance":"workflow_reported","#, "");
+        let errs = parse_and_validate_lane_receipt(&missing_provenance, "no provenance").unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("ci_receipt_results_provenance")));
         lane.checks.remove("check-flags");
         let errs = parse_and_validate_lane_receipt(&render_lane_receipt_json(&lane), "no flags").unwrap_err();
         assert!(errs.iter().any(|e| e.contains("ci_live_required_check") && e.contains("check-flags")));
+    }
+
+    #[test]
+    fn live_workflow_rejects_disabled_and_misplaced_required_gates() {
+        let cfg = load_live_lanes();
+        let raw = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        for (anchor, property, code) in [
+            ("        id: workspace_checks\n", "        if: false\n", "ci_wf_disabled_gate"),
+            ("        id: scaffold_check\n", "        if: ${{ false }}\n", "ci_wf_disabled_gate"),
+            ("  lane:\n", "    if: ${{ 1 == 0 }}\n", "ci_wf_disabled_gate"),
+            ("        id: core_tests\n", "        continue-on-error: true\n", "ci_wf_ignored_gate_failure"),
+            ("        id: verify_aggregate\n", "        if: ${{ true && false }}\n", "ci_wf_disabled_gate"),
+        ] {
+            let changed = raw.replacen(anchor, &format!("{anchor}{property}"), 1);
+            assert_ne!(raw, changed);
+            let errs = validate_live_workflow(&changed, &cfg, "disabled");
+            assert!(errs.iter().any(|e| e.contains(code)), "{property}: {errs:?}");
+        }
+        let flag = "            --require-live \\\n";
+        let without = raw.replacen(flag, "", 1);
+        let sibling = "      - name: Upload aggregate receipt\n";
+        let changed = without.replacen(sibling, &format!("      - run: |\n          cargo run --locked -p xtask -- check-ci \\\n            --aggregate-receipts ci-receipts \\\n{flag}            --json\n\n{sibling}"), 1);
+        assert!(changed.contains(flag));
+        let errs = validate_live_workflow(&changed, &cfg, "misplaced");
+        assert!(errs.iter().any(|e| e.contains("ci_wf_live_aggregate")), "{errs:?}");
     }
 
     #[test]
