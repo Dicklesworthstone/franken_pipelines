@@ -3690,6 +3690,10 @@ fn cmd_fence(args: &[String]) -> ExitCode {
         }
     };
 
+    if inflight_timeout && !manifest.client.loopback_test_only {
+        eprintln!("capture fence: --simulate-inflight-timeout requires a loopback test manifest");
+        return ExitCode::from(2);
+    }
     let res = if request_only {
         request_fence(&manifest, &capture_dir, &feed_id, now_epoch, jitter_seed)
     } else {
@@ -5440,6 +5444,22 @@ mod tests {
     }
 
     #[test]
+    fn production_fence_refuses_timeout_simulation_before_creating_state() {
+        let tmp = TempTestDir::new("production-fence");
+        let cap = tmp.path().join("capture");
+        let manifest = repo_root().join("xtask/capture/feeds.toml");
+        let mut args = [
+            "ferc.ecollection.rss", "--manifest", manifest.to_str().unwrap(),
+            "--capture-dir", cap.to_str().unwrap(), "--simulate-inflight-timeout",
+        ].map(str::to_owned).to_vec();
+        assert_eq!(cmd_fence(&args), ExitCode::from(2));
+        assert!(!cap.exists());
+        args.push("--request-only".to_owned());
+        assert_eq!(cmd_fence(&args), ExitCode::from(2));
+        assert!(!cap.exists());
+    }
+
+    #[test]
     fn restart_after_frozen_cursor_preserves_snapshot_and_is_idempotent() {
         let srv = RunningFixtureServer::start();
         let tmp = TempTestDir::new("cursor-restart");
@@ -5455,6 +5475,7 @@ mod tests {
         }).unwrap();
         complete_fence_drain_and_freeze(&manifest, &cap, feed, now + 60, 232, true).unwrap();
         let (entries, _) = read_and_verify_chain(&feed_log_path(&cap, feed).unwrap()).unwrap();
+        assert!(entries.iter().any(|e| e.event == "gap" && e.outcome == "gap{in_flight_timeout}"));
         let frozen = &entries[entries.len() - 2];
         assert_eq!(frozen.event, "cursor");
         // A separate crash snapshot ends precisely after the durable cursor write.
