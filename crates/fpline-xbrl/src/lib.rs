@@ -1,10 +1,13 @@
 //! Sans-I/O filing decoders. Successful decoding grants no filing authority.
 //!
-//! The first BD-053 increment implements the fixed-width FoxPro DBF/FPT subset
-//! documented in CONTRACT.md. XBRL and taxonomy decoding are not implemented.
+//! The BD-053 decoders preserve exact source bytes and expose typed refusals.
+//! The bounded XML substrate supports the filing/taxonomy decoding layers;
+//! physical DBF/FPT decoding and its validity domain are documented in CONTRACT.md.
 #![forbid(unsafe_code)]
 
 pub mod dbf;
+pub mod sha256;
+pub mod xml;
 
 pub use dbf::{
     DbfCell, DbfField, DbfHeader, DbfLimits, DbfRecord, DbfTable, DbfValue,
