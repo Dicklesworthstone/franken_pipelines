@@ -1088,6 +1088,7 @@ fn cfg_requires_test(expr: &str) -> bool {
 }
 
 pub(crate) fn resolve_contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    // The containment check assumes the checked-in tree stays fixed for the duration of the scan.
     let root = root.canonicalize().map_err(|e| format!("failed to resolve root {}: {e}", root.display()))?;
     let resolved = path.canonicalize().map_err(|e| format!("failed to resolve {}: {e}", path.display()))?;
     if !resolved.starts_with(&root) {
@@ -1502,7 +1503,7 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
 pub fn collect_crate_config_files(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     if crate_dir.is_dir() {
-        collect_contained_files(crate_dir, &mut out, |p| {
+        collect_contained_files(crate_dir, &mut out, ignore_source_entry, |p| {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             name != "Cargo.lock" && (name == ".env" || name.starts_with(".env.")
@@ -1529,25 +1530,31 @@ pub(crate) fn sort_directory_entries(
 }
 
 pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    collect_contained_files(dir, out, |p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
+    collect_contained_files(dir, out, ignore_source_entry, |p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
 }
 
-fn collect_contained_files(
-    root: &Path, out: &mut Vec<PathBuf>, include: impl Fn(&Path) -> bool,
+fn ignore_source_entry(path: &Path) -> bool {
+    matches!(path.file_name().and_then(|name| name.to_str()), Some("target" | ".git" | "node_modules"))
+}
+
+pub(crate) fn collect_contained_files(
+    root: &Path, out: &mut Vec<PathBuf>, skip: impl Fn(&Path) -> bool, include: impl Fn(&Path) -> bool,
 ) -> Result<(), String> {
     let first = out.len();
-    let mut dirs = vec![root.to_path_buf()];
+    let canonical_root = root.canonicalize().map_err(|e| format!("failed to resolve root {}: {e}", root.display()))?;
+    let mut dirs = vec![canonical_root.clone()];
     let mut seen = BTreeSet::new();
     while let Some(dir) = dirs.pop() {
-        if !seen.insert(resolve_contained_path(root, &dir)?) { continue; }
-        for p in read_sorted_dir_paths(&dir)? {
-            if matches!(p.file_name().and_then(|n| n.to_str()), Some("target" | ".git" | "node_modules")) {
-                continue;
-            }
-            let resolved = resolve_contained_path(root, &p)?;
+        if !seen.insert(dir.clone()) { continue; }
+        for entry in read_sorted_dir_paths(&dir)? {
+            if skip(&entry) { continue; }
+            let relative = entry.strip_prefix(&canonical_root)
+                .map_err(|e| format!("failed to identify directory entry {}: {e}", entry.display()))?;
+            let p = root.join(relative);
+            let resolved = resolve_contained_path(&canonical_root, &entry)?;
             let metadata = fs::metadata(&resolved).map_err(|e| format!("failed to inspect {}: {e}", p.display()))?;
             if metadata.is_dir() {
-                dirs.push(p);
+                if !skip(&resolved) { dirs.push(resolved); }
             } else if metadata.is_file() && include(&p) {
                 out.push(p);
             }

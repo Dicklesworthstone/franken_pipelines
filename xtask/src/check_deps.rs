@@ -4038,33 +4038,22 @@ pub struct FixtureCheckSummary {
     pub failures: Vec<String>,
 }
 
-fn collect_fixture_rel_files(
-    root: &Path,
-    dir: &Path,
-    out: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    let entries = fs::read_dir(dir)
-        .map_err(|e| format!("failed to read fixture dir {}: {e}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("failed to iterate {}: {e}", dir.display()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_fixture_rel_files(root, &path, out)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|e| format!("failed to strip prefix {}: {e}", path.display()))?;
-            let rel_posix = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            if rel_posix != "manifest.json" {
-                out.insert(rel_posix);
-            }
-        }
+fn collect_fixture_rel_files(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut files = Vec::new();
+    crate::rust_scan::collect_contained_files(root, &mut files, |_| false, |_| true)?;
+    let root_manifest = root.join("manifest.json");
+    files.iter().filter(|path| **path != root_manifest).map(|path| {
+        let relative = path.strip_prefix(root).map_err(|e| format!("failed to strip prefix {}: {e}", path.display()))?;
+        Ok(relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
+    }).collect()
+}
+
+fn resolve_fixture_entry(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let path = Path::new(relative);
+    if relative.is_empty() || path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err(format!("fixture entry must be a relative path without parent components: {relative:?}"));
     }
-    Ok(())
+    crate::rust_scan::resolve_contained_path(root, &root.join(path))
 }
 
 fn read_stack_lock_fd_as_00_checksum(stack_lock_path: &Path) -> Result<String, String> {
@@ -4093,7 +4082,7 @@ pub fn verify_fixture_suite(
     fixture_dir: &Path,
     deny_path: &Path,
 ) -> Result<FixtureCheckSummary, String> {
-    let manifest_path = fixture_dir.join("manifest.json");
+    let manifest_path = resolve_fixture_entry(fixture_dir, "manifest.json")?;
     let manifest_src = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
     let manifest = parse_json(&manifest_src)?;
@@ -4120,8 +4109,9 @@ pub fn verify_fixture_suite(
         let expected = expected_val
             .as_str()
             .ok_or_else(|| format!("pinned_files['{rel_path}'] must be a string"))?;
-        let full = fixture_dir.join(rel_path);
-        match fs::read(&full) {
+        let bytes = resolve_fixture_entry(fixture_dir, rel_path)
+            .and_then(|path| fs::read(path).map_err(|e| e.to_string()));
+        match bytes {
             Ok(bytes) => {
                 let observed = blake3_digest(&bytes);
                 if observed != expected {
@@ -4133,13 +4123,12 @@ pub fn verify_fixture_suite(
             Err(e) => {
                 failures.push(format!(
                     "fixture file missing '{}': {e}",
-                    full.display()
+                    fixture_dir.join(rel_path).display()
                 ));
             }
         }
     }
-    let mut disk_files = BTreeSet::new();
-    collect_fixture_rel_files(fixture_dir, fixture_dir, &mut disk_files)?;
+    let disk_files = collect_fixture_rel_files(fixture_dir)?;
     for rel_path in &disk_files {
         if !files_obj.contains_key(rel_path) {
             failures.push(format!(
@@ -4178,8 +4167,7 @@ pub fn verify_fixture_suite(
                 Err(e) => failures.push(format!("top-level digest check 'fd_as_00.checksum': {e}")),
             }
             for lock_rel in ["locks/m0.lock", "locks/m0-kill-fsql.lock"] {
-                let lp = fixture_dir.join(lock_rel);
-                match load_cargo_lock(&lp) {
+                match resolve_fixture_entry(fixture_dir, lock_rel).and_then(|path| load_cargo_lock(&path)) {
                     Ok((cs_map, _)) => {
                         let key = (
                             "asupersync".to_string(),
@@ -4310,11 +4298,12 @@ pub fn verify_fixture_suite(
             .get("profiles")
             .and_then(JsonValue::as_str)
             .unwrap_or("registries/build_profiles.toml");
-        let profiles_path = if profiles_rel.starts_with("registries/") {
-            repo_root.join(profiles_rel)
+        let profiles_root = if profiles_rel.starts_with("registries/") {
+            repo_root
         } else {
-            fixture_dir.join(profiles_rel)
+            fixture_dir
         };
+        let profiles_path = resolve_fixture_entry(profiles_root, profiles_rel)?;
         let profile_id = case.get("profile_id").and_then(JsonValue::as_str);
         let require_m0_pair = case
             .get("require_m0_pair")
@@ -4339,7 +4328,7 @@ pub fn verify_fixture_suite(
             .get("metadata")
             .and_then(JsonValue::as_str)
             .ok_or_else(|| format!("case '{case_id}' missing 'metadata'"))?;
-        let meta_src = fs::read_to_string(fixture_dir.join(meta_rel))
+        let meta_src = fs::read_to_string(resolve_fixture_entry(fixture_dir, meta_rel)?)
             .map_err(|e| format!("case '{case_id}': read metadata '{meta_rel}': {e}"))?;
         let meta = parse_cargo_metadata_json(&meta_src, Some(fixture_dir))
             .map_err(|e| format!("case '{case_id}': parse metadata: {e}"))?;
@@ -4347,7 +4336,7 @@ pub fn verify_fixture_suite(
         let (lock_checksums, lock_digest) = if let Some(lock_rel) =
             case.get("lock").and_then(JsonValue::as_str)
         {
-            let (cs, dig) = load_cargo_lock(&fixture_dir.join(lock_rel))
+            let (cs, dig) = load_cargo_lock(&resolve_fixture_entry(fixture_dir, lock_rel)?)
                 .map_err(|e| format!("case '{case_id}': {e}"))?;
             (cs, Some(dig))
         } else {
@@ -4355,7 +4344,7 @@ pub fn verify_fixture_suite(
         };
 
         let receipt = if let Some(rcpt_rel) = case.get("receipt").and_then(JsonValue::as_str) {
-            let rcpt_src = fs::read_to_string(fixture_dir.join(rcpt_rel))
+            let rcpt_src = fs::read_to_string(resolve_fixture_entry(fixture_dir, rcpt_rel)?)
                 .map_err(|e| format!("case '{case_id}': read receipt '{rcpt_rel}': {e}"))?;
             Some(
                 parse_profile_receipt_json(&rcpt_src)
@@ -4383,7 +4372,7 @@ pub fn verify_fixture_suite(
         );
 
         if let Some(man_rel) = case.get("raw_manifest").and_then(JsonValue::as_str) {
-            let man_src = fs::read_to_string(fixture_dir.join(man_rel))
+            let man_src = fs::read_to_string(resolve_fixture_entry(fixture_dir, man_rel)?)
                 .map_err(|e| format!("case '{case_id}': read raw_manifest '{man_rel}': {e}"))?;
             check_raw_manifest_sources(
                 &man_src,
@@ -4397,7 +4386,7 @@ pub fn verify_fixture_suite(
 
         if let Some(src_rel) = case.get("source_root").and_then(JsonValue::as_str) {
             scan_first_party_l3_dir(
-                &fixture_dir.join(src_rel),
+                &resolve_fixture_entry(fixture_dir, src_rel)?,
                 None,
                 profile_id,
                 &mut report.diagnostics,
@@ -7907,6 +7896,36 @@ pub const ALSO_BAD: usize = unsafe { 2 };
             "all 3 unsafe items outside authorized_fn body must be caught: {pc:?}"
         );
         assert!(pc.iter().all(|x| x.item_name.is_none()), "none may inherit authorized_fn: {pc:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixture_discovery_reads_its_canonical_tree_and_refuses_outside_links() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("fpline-fixture-paths-{}", std::process::id()));
+        let fixture = base.join("fixtures");
+        let real = fixture.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let item = real.join("data.txt");
+        fs::write(&item, "fixture data").unwrap();
+        fs::write(fixture.join("manifest.json"), "{}").unwrap();
+        symlink(&real, fixture.join("z-alias")).unwrap();
+        let mut physical_entries = Vec::new();
+        crate::rust_scan::collect_contained_files(&fixture, &mut physical_entries, |_| false, |_| true).unwrap();
+        assert_eq!(physical_entries, [fixture.join("manifest.json"), item.clone()]);
+        symlink(&fixture, real.join("ancestor")).unwrap();
+        assert_eq!(collect_fixture_rel_files(&fixture).unwrap(), BTreeSet::from(["real/data.txt".into()]));
+        assert_eq!(resolve_fixture_entry(&fixture, "z-alias/data.txt").unwrap(), item.canonicalize().unwrap());
+
+        for invalid in ["real/../real/data.txt", item.to_str().unwrap()] {
+            assert!(resolve_fixture_entry(&fixture, invalid).unwrap_err().contains("must be a relative path"));
+        }
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("benign.txt"), "outside the declared root").unwrap();
+        symlink(outside, fixture.join("outside-alias")).unwrap();
+        assert!(collect_fixture_rel_files(&fixture).unwrap_err().contains("resolves outside"));
+        assert!(resolve_fixture_entry(&fixture, "outside-alias/benign.txt").unwrap_err().contains("resolves outside"));
     }
 
     #[test]
