@@ -404,6 +404,9 @@ pub(crate) fn unit(r: Reader<'_>) -> Result<UnitRow, RegistryError> {
         "Pa" => (UnitKind::Pressure, 3),
         "K" => (UnitKind::TemperatureAbsolute, 3),
         "delta_K" => (UnitKind::TemperatureDelta, 3),
+        "h" | "s" => (UnitKind::Duration, 3),
+        "hp_mechanical" | "W" => (UnitKind::Power, 3),
+        "mi" | "m" => (UnitKind::Length, 3),
         _ => return Err(r.invalid("id", "unit is not in the version-1 kind/scale contract")),
     };
     let kind = r.enumeration("kind", UnitKind::parse)?;
@@ -438,7 +441,10 @@ pub(crate) fn basis(r: Reader<'_>) -> Result<BasisRow, RegistryError> {
         | "dimensionless"
         | "absolute_pressure"
         | "absolute_temperature"
-        | "temperature_delta" => &[],
+        | "temperature_delta"
+        | "duration"
+        | "power"
+        | "length" => &[],
         _ => return Err(r.invalid("kind", "unknown basis kind")),
     });
     r.fields(&fields)?;
@@ -481,6 +487,9 @@ pub(crate) fn basis(r: Reader<'_>) -> Result<BasisRow, RegistryError> {
         "absolute_pressure" => BasisDefinition::AbsolutePressure,
         "absolute_temperature" => BasisDefinition::AbsoluteTemperature,
         "temperature_delta" => BasisDefinition::TemperatureDelta,
+        "duration" => BasisDefinition::Duration,
+        "power" => BasisDefinition::Power,
+        "length" => BasisDefinition::Length,
         _ => return Err(r.invalid("kind", "unknown basis kind")),
     };
     Ok(BasisRow {

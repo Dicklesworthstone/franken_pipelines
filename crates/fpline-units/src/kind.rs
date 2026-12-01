@@ -13,6 +13,9 @@ pub enum KindId {
     Pressure,
     TempAbs,
     TempDelta,
+    Duration,
+    Power,
+    Length,
 }
 impl KindId {
     pub const fn name(self) -> &'static str {
@@ -26,6 +29,9 @@ impl KindId {
             Self::Pressure => "pressure",
             Self::TempAbs => "temperature_absolute",
             Self::TempDelta => "temperature_delta",
+            Self::Duration => "duration",
+            Self::Power => "power",
+            Self::Length => "length",
         }
     }
 }
@@ -52,6 +58,11 @@ kind!(FractionDeltaKind, FractionDelta);
 kind!(PressureKind, Pressure);
 kind!(TempAbsKind, TempAbs);
 kind!(TempDeltaKind, TempDelta);
+// Physical scalar kinds do not establish a reporting period, aggregation
+// scope, operational availability or calendar convention.
+kind!(DurationKind, Duration);
+kind!(PowerKind, Power);
+kind!(LengthKind, Length);
 impl AdditiveKind for GasVolume {}
 impl AdditiveKind for EnergyKind {}
 impl AdditiveKind for LiquidVolume {}
@@ -59,3 +70,6 @@ impl AdditiveKind for VolumeDistance {}
 impl AdditiveKind for FractionKind {}
 impl AdditiveKind for FractionDeltaKind {}
 impl AdditiveKind for TempDeltaKind {}
+impl AdditiveKind for DurationKind {}
+impl AdditiveKind for PowerKind {}
+impl AdditiveKind for LengthKind {}

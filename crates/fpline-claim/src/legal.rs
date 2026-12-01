@@ -231,6 +231,11 @@ pub(crate) fn put_basis_row(out: &mut Canonical, row: &fpline_units::BasisRow) {
         BasisDefinition::AbsolutePressure => out.tag(6),
         BasisDefinition::AbsoluteTemperature => out.tag(7),
         BasisDefinition::TemperatureDelta => out.tag(8),
+        // The v1 basis tags are append-only: old archived bodies retain their
+        // original bytes and IDs when additional quantity kinds are admitted.
+        BasisDefinition::Duration => out.tag(9),
+        BasisDefinition::Power => out.tag(10),
+        BasisDefinition::Length => out.tag(11),
     }
 }
 fn put_price(out: &mut Canonical, price: &Price) {

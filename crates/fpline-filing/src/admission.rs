@@ -19,8 +19,8 @@ use fpline_claim::{
 use fpline_money::Ccy;
 use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::{
-    BasisId, EnergyKind, ExactQty, FractionDeltaKind, FractionKind, GasVolume,
-    Kind, LiquidVolume, PressureKind, Registry, TempAbsKind, TempDeltaKind,
+    BasisId, DurationKind, EnergyKind, ExactQty, FractionDeltaKind, FractionKind, GasVolume,
+    Kind, LengthKind, LiquidVolume, PowerKind, PressureKind, Registry, TempAbsKind, TempDeltaKind,
     Unit, VolumeDistance, WorldId,
 };
 use fpline_xbrl::xbrl::{ContextMember, PeriodDate, PeriodDateKind, SourceLocator, XbrlPeriod};
@@ -182,8 +182,16 @@ pub fn admit_xbrl(
             let unit = unit.ok_or(AdmissionError::UndeclaredUnit)?;
             exact_value(*decimal, &unit.unit, unit.basis.as_deref(), unit.currency.as_deref(), reporting_scale(decoded, *decimal)?, registry)?
         }
-        // Hours, horsepower, dates and free text remain explicit extraction
-        // outputs until their exact Plumb quantity/value kinds are implemented.
+        MappedValue::DurationHours(decimal) => {
+            let unit = unit.ok_or(AdmissionError::UndeclaredUnit)?;
+            // ISO duration has no numeric XBRL accuracy attribute. Preserve its
+            // original token; these scales describe exact transformed hours,
+            // not an invented accuracy claim about the reported duration.
+            if unit.unit != "h" { return Err(AdmissionError::UndeclaredUnit); }
+            exact_value(*decimal, &unit.unit, unit.basis.as_deref(), unit.currency.as_deref(), decimal.scale, registry)?
+        }
+        // Civil date support and free text remain explicit extraction outputs
+        // until the core can preserve those nonnumeric value shapes.
         _ => return Err(AdmissionError::UnsupportedValue),
     };
     let mut dimensions = BTreeMap::new();
@@ -276,6 +284,9 @@ fn exact_value(
                 Unit::BarrelMile => qty!(VolumeDistance),
                 Unit::Fraction => qty!(FractionKind), Unit::FractionDelta => qty!(FractionDeltaKind),
                 Unit::Pascal => qty!(PressureKind), Unit::Kelvin => qty!(TempAbsKind), Unit::KelvinDelta => qty!(TempDeltaKind),
+                Unit::Hour | Unit::Second => qty!(DurationKind),
+                Unit::MechanicalHorsepower | Unit::Watt => qty!(PowerKind),
+                Unit::Mile | Unit::Metre => qty!(LengthKind),
             }
         }
         _ => Err(AdmissionError::UndeclaredUnit),

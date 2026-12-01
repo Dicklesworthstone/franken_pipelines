@@ -144,6 +144,9 @@ Maps use the registry's bounded 4 MiB TOML profile. Extraction separately bounds
 mapped rows, candidate/dimension comparisons, one value and retained value bytes.
 The default extraction limits are 100,000 rows, two million comparisons, 1 MiB per
 mapped value and 32 MiB of retained mapped text, in addition to decoder limits.
+Canonical dimensional identities have a separate 32 MiB cumulative budget.
+Numeric/duration duplicates cannot be split into usable observations merely by
+changing language, context IDs, unit IDs, XML prefixes or CDATA boundaries.
 
 Decimal scales are at most 38. Duration parsing covers nonnegative ordered day,
 hour, minute and second components; years, months and weeks are unsupported.
@@ -161,6 +164,12 @@ bound decoded bytes, one million mapped observations and eight million selector
 checks. Annual current/prior columns retain distinct reporting years.
 
 FilingFact admission covers registered exact quantities, money and XBRL nil.
+Physical quantities include duration (`h`, `s`), power (`hp_mechanical`, `W`) and
+international length (`mi`, `m`). The duration-hours transformation admits only
+exact finite hours and retains the original ISO token. Its transformed decimal
+scales do not assert the source duration's accuracy. Plain `hp` is ambiguous and
+refuses. Every output still requires its matching registered basis; admission
+does not silently convert a seconds basis into hours or miles into metres.
 XBRL `decimals` from zero through 38 and `INF` are representable; negative decimals
 and finite significant-digit precision refuse at this bridge. Date-only XBRL
 end/instant values use the following midnight, while dateTime values retain their
@@ -201,7 +210,9 @@ governed acquisition, persistent schema-quarantine admission, live weekly harves
 eCFR/submission-XML readers, independent publication proof, CLI integration and
 the full BD-055/BD-063 acceptance suites remain outstanding.
 
-Duration, date and text extraction does not yet extend Plumb's exact quantity
-kinds to hours/horsepower/mileage or admit those shapes as FilingFacts. Official
-captures, fresh-process/ISA replay, native tests and million-input fuzz campaigns
-are not claimed by the authored fixtures. No bead or acceptance gate is closed.
+Civil date support and free text remain extraction outputs; the core does not
+yet admit those nonnumeric value shapes as FilingFacts. The new physical kinds
+do not establish operating availability, certificated capacity, calendar-day
+semantics or an interval-total Claim. Official captures, fresh-process/ISA replay,
+native tests and million-input fuzz campaigns are not claimed by the authored
+fixtures. No bead or acceptance gate is closed.

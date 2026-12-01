@@ -1,5 +1,6 @@
-//! Exact definitions from the plan §38.2. Tariff-dependent heating values are
-//! deliberately absent; Btu definitions other than IT require a cited row.
+//! Exact definitions from the plan §38.2 and the identified physical-unit
+//! definitions below. Tariff-dependent heating values are deliberately absent;
+//! Btu definitions other than IT require a cited row.
 use crate::Rational;
 fn ratio(n: i128, d: u128) -> Rational {
     Rational::new(n, d).expect("positive exact constant denominator")
@@ -30,6 +31,17 @@ pub fn pound_kilograms() -> Rational {
 }
 pub fn standard_gravity() -> Rational {
     ratio(196133, 20000)
+}
+/// Physical hour = 3600 seconds, independently of calendar or gas-day length.
+pub fn hour_seconds() -> Rational {
+    Rational::from_integer(3600)
+}
+/// Mechanical horsepower = 550 international foot-pound-force per second.
+/// The exact ratio is 550 × (381/1250) × (45359237/100000000)
+/// × (196133/20000). The NIST SP 811 Appendix B.9 power table identifies
+/// this definition separately from electric, metric, boiler and water hp.
+pub fn mechanical_horsepower_watts() -> Rational {
+    ratio(37284993579113511, 50000000000000)
 }
 pub fn psi_pascals() -> Rational {
     ratio(8896443230521, 1290320000)
@@ -119,6 +131,16 @@ pub fn all() -> Vec<Constant> {
             "CONST-RANKINE-K",
             rankine_kelvin(),
             "Rankine/Kelvin scale ratio; plan §38.2",
+        ),
+        (
+            "CONST-HOUR-S",
+            hour_seconds(),
+            "Physical hour = 3600 seconds; NIST SP 811 Appendix B.9, Time",
+        ),
+        (
+            "CONST-HP-MECHANICAL-W",
+            mechanical_horsepower_watts(),
+            "550 international ft·lbf/s; NIST SP 811 Appendix B.9, Power; exact foot, pound and standard gravity from plan §38.2",
         ),
     ]
     .into_iter()
