@@ -1291,6 +1291,9 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
     };
 
     drain_queue(&mut queue, &mut visited, &mut scans, &mut excl_files, &mut excl_dirs)?;
+    // The first drain follows real Cargo targets and their non-test imports.
+    // A later fallback exclusion cannot make those files test-only.
+    let production_files = visited.clone();
 
     let src_dir = crate_dir.join("src");
     let fallback_dir = if src_dir.is_dir() {
@@ -1318,7 +1321,11 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
     let mut out = Vec::new();
     for (p, scan) in scans {
         if scan.whole_file_cfg_test { continue; }
-        if excl_files.contains(&p) || excl_dirs.iter().any(|d| p.starts_with(d)) { continue; }
+        if !production_files.contains(&p)
+            && (excl_files.contains(&p) || excl_dirs.iter().any(|d| p.starts_with(d)))
+        {
+            continue;
+        }
         out.push((p, scan));
     }
     Ok(out)
@@ -1450,6 +1457,25 @@ pub fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_reach_overrides_a_test_only_fallback_exclusion() {
+        let root = std::env::temp_dir().join(format!("fpline-rust-scan-shared-cfg-{}", std::process::id()));
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"scan-fixture\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(src.join("lib.rs"), "#[cfg(test)]\nmod shared;\n#[cfg(not(test))]\nmod shared;\n#[cfg(test)]\nmod test_only;\n").unwrap();
+        fs::write(src.join("shared.rs"), "pub fn used() {}\n").unwrap();
+        fs::write(src.join("test_only.rs"), "pub fn test_helper() {}\n").unwrap();
+
+        let (_, files) = count_crate_non_test_loc(&root).unwrap();
+        assert!(files.contains(&src.join("shared.rs")));
+        assert!(!files.contains(&src.join("test_only.rs")));
+        let sources = collect_crate_non_test_sources(&root).unwrap();
+        assert!(sources.iter().any(|(path, text)| {
+            path == &src.join("shared.rs") && text.contains("pub fn used")
+        }));
+    }
 
     #[test]
     fn autobins_false_produces_no_binary_and_default_autobins_discovers_src_bin() {
