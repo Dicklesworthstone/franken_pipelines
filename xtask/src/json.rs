@@ -62,20 +62,45 @@ impl Json {
     }
 
     pub fn as_usize(&self) -> Option<usize> {
-        match self {
-            Self::Number(s) => {
-                if let Ok(u) = s.parse::<usize>() {
-                    return Some(u);
-                }
-                let f = s.parse::<f64>().ok()?;
-                if f.is_finite() && f >= 0.0 && (f - f.trunc()).abs() == 0.0 {
-                    Some(f as usize)
-                } else {
-                    None
-                }
-            }
-            _ => None,
+        let Self::Number(raw) = self else { return None };
+        if let Ok(integer) = raw.parse() {
+            return Some(integer);
         }
+
+        // Keep the exact decimal coefficient. A float round-trip can turn a
+        // fraction into an integer or saturate an overflowing count on cast.
+        let (mantissa, exponent) = match raw.split_once(['e', 'E']) {
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+            None => (raw.as_str(), 0),
+        };
+        let negative = mantissa.starts_with('-');
+        let mantissa = mantissa.strip_prefix('-').unwrap_or(mantissa);
+        let (whole, fractional) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digits = whole.bytes().chain(fractional.bytes());
+        if whole.is_empty() || !digits.clone().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        if digits.clone().all(|digit| digit == b'0') {
+            return Some(0);
+        }
+        if negative {
+            return None;
+        }
+
+        let shift = i128::from(exponent) - fractional.len() as i128;
+        let digit_count = whole.len() + fractional.len();
+        let retained = if shift < 0 {
+            digit_count.checked_sub(usize::try_from(-shift).ok()?)?
+        } else {
+            digit_count
+        };
+        if !digits.clone().skip(retained).all(|digit| digit == b'0') {
+            return None;
+        }
+        let coefficient = digits.take(retained).try_fold(0usize, |value, digit| {
+            value.checked_mul(10)?.checked_add(usize::from(digit - b'0'))
+        })?;
+        coefficient.checked_mul(10usize.checked_pow(u32::try_from(shift.max(0)).ok()?)?)
     }
 
     pub fn get(&self, key: &str) -> Option<&Json> {
@@ -368,7 +393,9 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             let val = self.parse_value(depth)?;
-            map.insert(key, val);
+            if map.insert(key.clone(), val).is_some() {
+                return Err(format!("duplicate JSON object key {key:?}"));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -411,5 +438,28 @@ mod tests {
         assert!(parse("{} []").is_err());
         assert!(parse("\"\\uD800\"").is_err());
         assert!(parse("[1,]").is_err());
+    }
+
+    #[test]
+    fn object_keys_must_be_unique_after_decoding() {
+        for duplicate in [r#"{"key":1,"key":2}"#, r#"{"key":1,"k\u0065y":2}"#] {
+            assert!(parse(duplicate).unwrap_err().contains("duplicate JSON object key"));
+        }
+        assert!(parse(r#"{"key":1,"nested":{"key":2}}"#).is_ok());
+    }
+
+    #[test]
+    fn unsigned_counts_are_exact_and_range_checked() {
+        fn count(number: &str) -> Option<usize> {
+            parse(number).unwrap().as_usize()
+        }
+        for (number, expected) in [("10.0", 10), ("1.20e2", 120), ("200e-2", 2), ("-0.0", 0)] {
+            assert_eq!(count(number), Some(expected), "{number}");
+        }
+        assert_eq!(count(&format!("{}.0", usize::MAX)), Some(usize::MAX));
+        for number in ["9.999999999999999999", "1e-400", "-1.0", "21e-1", "1e100", "1e-9223372036854775808"] {
+            assert_eq!(count(number), None, "{number}");
+        }
+        assert_eq!(count(&(usize::MAX as u128 + 1).to_string()), None);
     }
 }
