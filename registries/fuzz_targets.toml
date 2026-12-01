@@ -110,8 +110,8 @@ target_id = "etariff_xml"
 crate = "fpline-filing"
 owner_bead = "BD-063"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-filing/fuzz/fuzz_targets/etariff_xml.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -124,7 +124,7 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust FERC eTariff XML parser across the eight M0 tariff hosts."
+note = "Bounded pure-Rust FERC Export V1 reader, payload validation and version diff with a real fuzz entry point. Synthetic seeds are retained; official eight-host captures, pinned corpus and million-input qualification remain outstanding. Counts record no execution."
 
 [[target]]
 target_id = "cer_csv"

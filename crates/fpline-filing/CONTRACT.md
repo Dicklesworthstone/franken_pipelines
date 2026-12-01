@@ -1,0 +1,159 @@
+# fpline-filing contract (BD-055 / BD-063, partial implementation)
+
+## Purpose
+
+Turn pinned filing bytes into exact, source-bound schedule observations, with
+explicit missing and ineligible outcomes. Share one immutable concept map between
+Survey ingestion and future Stamp consumers. Decode actual FERC eTariff export
+records and compare snapshots without inferring operative legal authority.
+
+## Inputs
+
+The crate is sans-I/O. Callers supply raw bytes, expected SHA-256 pins, a verified
+local `TaxonomySet`, a pinned `ConceptMap`, explicit entity and reporting-period
+selectors, and resource limits. No filesystem, network, wall clock, global state
+or automatic taxonomy download is used by these APIs.
+
+`ConceptMap::load(text, expected_sha256)` reads the existing bounded registry TOML
+profile. Each map names its exact taxonomy package/version/entrypoint and both
+package and entrypoint digests, plus a half-open civil effective-date interval.
+Rows map form/page/line/column to expanded concept/type names, exact named periods,
+complete dimension predicates, declared unit measures and output unit/basis or
+currency. Every row carries its cited interpretation authority. These supplied
+pins and citations are not independently authenticated by loading the map.
+
+`extract_xbrl` and `extract_xbrl_with_limits` accept bytes and invoke the actual
+decoder internally. `ExtractionRequest.effective_on` is an explicit source-owner
+coordinate; it is not inferred publication evidence. Current/prior selectors are
+exact XBRL periods. No period, context or taxonomy fallback is available.
+
+`decode_etariff` and `decode_etariff_with_limits` read the public FERC export V1
+wire profile. It is distinct from the submission XML schemas. Export creation
+time is not a publication timestamp.
+
+## Outputs
+
+An immutable `ExtractionBatch` retains the decoded source document, mapping,
+request, all mapped observations and a census of unmapped/ineligible observations.
+Every source fact remains at its original locator. Values distinguish exact
+decimal, duration-hours, observed date support, text, nil and blank; separate cell
+states distinguish absent and not collected. Reparse comparison includes source,
+mapping, request, exclusions and diagnostics, not just numerical equality.
+
+`lexical` parses decimal/scientific strings with checked `i128` arithmetic,
+retaining exponent-adjusted scale and source precision. Money conversion requires
+exact minor units and never rounds. Supported ISO day/hour/minute/second durations
+produce exact rational hours; finite decimal hours are emitted only when exactly
+representable. Observed dates retain single dates, noncontiguous lists and
+inclusive ranges as civil support, together with original text.
+
+The immutable eTariff result retains filing headers, all published export record
+fields, raw/decoded company-identifier tokens, record/version/option keys, dates,
+status strings and source ranges. Embedded base64 payloads retain exact decoded
+bytes and SHA-256. RTF receives bounded structural validation; it is not rendered
+or executed. Snapshot diff retains original and new record locations. Omission
+from a later export is `AbsentFromExport`, never an inferred legal withdrawal.
+
+## Invariants
+
+- Source bytes are hashed before decoding; taxonomy and mapping pins must agree.
+- The request's entity scheme and identifier must equal every source context.
+- Map rows bind exact namespace/local names, datatypes, complete axis membership,
+  source unit measures and named reporting periods. No rename is guessed.
+- Typed station membership retains full nested text and exact XML. Explicit total
+  exclusions are part of the pinned rule; a total is never implicitly a station.
+- Revenue/COS, barrels/barrel-miles, current/prior and distinct scopes remain
+  separate coordinates. p.520 conventions are retained attributes, not imputed
+  arithmetic. A reported negative residual remains a signed reported value.
+- Duplicate observations are retained even when identical. Use refuses an
+  arbitrary winner. Missing, blank, nil and unasked values are never zero-filled.
+- XBRL accuracy declarations survive verbatim and are not numerical scale factors.
+- No date parser invents a timezone or converts a list with gaps into a range.
+- eTariff status, export timestamps and version ordering establish no effective
+  legal authority, publication evidence or complete action history.
+- Unknown schemas and exhausted limits return typed failures without partial
+  successful documents.
+
+## Refusals
+
+Map/schema drift is 242 `SchemaDrift`; changed source/reparse identity is 247
+`ReparseMismatch`; duplicate use is 207 `Conflicted`; incompatible or absent unit
+bindings are 184 `UndeclaredUnit`; unasked use is 250 `UnaskedAsZero`; required
+missing, blank or unsupported cells are 270 `FilingIncomplete`.
+
+Lexical parsing rejects malformed and nonfinite numbers, overflow, excess scale,
+fractional currency minor units, unsupported calendar duration components,
+nonterminating decimal hours and invalid/ambiguous date forms. Raw tokens remain
+available at the immutable source even when a mapped value is unavailable.
+
+The eTariff reader rejects unsupported export versions/namespaces, unexpected or
+reordered fields, duplicate header fields, malformed base64, illegal nil content,
+unclosed or malformed RTF groups/binary spans and exhausted limits. Export diff
+refuses duplicate keys or unavailable company identity instead of inventing them.
+Untrusted text remains data; no payload can request tool or parser execution.
+
+## Determinism class
+
+Exact. The same bytes, pins, selectors and limits produce the same output. Stable
+map identities and deterministic ordering do not erase source occurrence order.
+No binary floating point, implicit clock or locale-dependent numeric parsing is
+used. Synthetic tests and reparse checks are not independent official oracles.
+
+## Evidence class of outputs
+
+Extraction outputs are neutral source representations and interpretation results.
+They do not themselves authenticate an issuer, prove acquisition/publication,
+admit a schema, mint legal authority, certify a schedule or establish measured
+physical truth. Official source acquisition, mapping qualification and FilingAct
+admission remain separate source-owner responsibilities.
+
+## Validity domain
+
+XBRL uses the supported BD-053 decoder domain and explicitly pinned local packages.
+Maps use the registry's bounded 4 MiB TOML profile. Extraction separately bounds
+mapped rows, candidate/dimension comparisons, one value and retained value bytes.
+The default extraction limits are 100,000 rows, two million comparisons, 1 MiB per
+mapped value and 32 MiB of retained mapped text, in addition to decoder limits.
+
+Decimal scales are at most 38. Duration parsing covers nonnegative ordered day,
+hour, minute and second components; years, months and weeks are unsupported.
+Date support covers explicit ISO/US/English-month single dates, lists and the
+documented compact range forms; ambiguous free prose remains refused.
+
+eTariff supports the export V1 namespace `http://ferc.gov/etariffExport.xsd`
+and the field sequence published in the public September 2015 Viewer Guide.
+Limits bound XML, headers/records, decoded payload bytes, retained text and RTF
+nesting. Opaque non-RTF payloads are preserved without document validation.
+
+## Oracles
+
+Authored synthetic tests cover exact mapping pins, date effectiveness, entity,
+period, type, unit and dimension mismatches, missing-value distinctions, duplicate
+retention, typed station text and totals, separate Page 700 quantities, p.520
+non-imputation, durations and observed dates, resource bounds and deterministic
+reparse. No synthetic source is presented as a BD-285 hand-checked official filing.
+
+eTariff synthetic tests cover the published export grammar, every source field,
+nil/blank/source distinctions, base64 and RTF faults, limits, duplicate keys and
+version diffs. The actual `etariff_xml` cargo-fuzz entry point uses the same real
+decoder driver as integration tests and retains three synthetic corpus seeds.
+Registry execution counts remain zero until an executed campaign supplies evidence.
+
+### Primary format references
+
+- [FERC eTariff Viewer Guide, public September 2015 edition, export schema pp.44–45](https://www.ferc.gov/sites/default/files/2020-06/etariff-viewer-guide.pdf).
+- [FERC submission XML schema V2, a distinct wire profile](https://www.ferc.gov/sites/default/files/2024-11/XML%20Schema%20Version%202.pdf).
+- [XBRL 2.1, corrected 2013 errata](https://www.xbrl.org/Specification/XBRL-2.1/REC-2003-12-31/XBRL-2.1-REC-2003-12-31%2Bcorrected-errata-2013-02-20.html).
+
+## Known gaps
+
+Official per-vintage FERC maps and independent BD-285 witnesses are not supplied
+or qualified here. Full XSD/custom datatype validation, full-form census gates,
+governed acquisition, persistent schema-quarantine admission, live weekly harvest,
+eCFR/submission-XML readers, independent publication proof, CLI integration and
+the full BD-055/BD-063 acceptance suites remain outstanding.
+
+Duration, date and text extraction does not yet extend Plumb's exact quantity
+kinds to hours/horsepower/mileage or admit those shapes as FilingFacts. Official
+captures, fresh-process/ISA replay, native tests and million-input fuzz campaigns
+are not claimed by the authored fixtures. No bead or acceptance gate is closed.

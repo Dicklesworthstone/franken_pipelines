@@ -13,10 +13,12 @@ members = [
     "crates/fpline-authz",
     "crates/fpline-verbs",
     "crates/fpline-xbrl",
+    "crates/fpline-filing",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",
     "crates/fpline-xbrl/fuzz",
+    "crates/fpline-filing/fuzz",
 ]
 
 [workspace.package]

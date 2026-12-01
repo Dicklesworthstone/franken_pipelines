@@ -91,6 +91,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-filing"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-money",
+ "fpline-registry",
+ "fpline-time",
+ "fpline-units",
+ "fpline-xbrl",
+]
+
+[[package]]
 name = "fpline-formats"
 version = "0.0.1"
 dependencies = [
