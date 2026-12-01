@@ -22,6 +22,7 @@ pub struct ModDecl {
 struct ModulePaths {
     explicit: Option<String>,
     conditional: Vec<String>,
+    unresolved: bool,
 }
 
 impl ModulePaths {
@@ -52,6 +53,7 @@ pub struct RustSourceScan {
     pub non_test_includes: Vec<IncludeDecl>,
     pub test_includes: Vec<IncludeDecl>,
     pub non_test_source: Option<String>,
+    unresolved_production_module: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -306,10 +308,10 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 }
 
                 // Outer attribute `#[...]`
-                if let Some(p) = extract_path_attr(attr) {
-                    pending_paths.explicit = Some(p);
-                } else {
-                    collect_cfg_attr_paths(attr, &mut pending_paths.conditional);
+                match extract_path_attr(attr) {
+                    Ok(Some(path)) => pending_paths.explicit = Some(path),
+                    Ok(None) => collect_cfg_attr_paths(attr, &mut pending_paths),
+                    Err(()) => pending_paths.unresolved = true,
                 }
                 if is_test_cfg_attr(attr) {
                     blank_range(&mut stripped, i, end);
@@ -705,6 +707,9 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     brace_depth += 1;
                     let is_mod_open = saw_mod && !mod_ident.is_empty();
                     if is_mod_open {
+                        if pending_paths.unresolved {
+                            scan.unresolved_production_module.get_or_insert_with(|| mod_ident.clone());
+                        }
                         inline_mods.push((brace_depth, mod_ident.clone(), std::mem::take(&mut pending_paths)));
                         block_snapshots.push((brace_depth, mod_header_loc_before, mod_header_byte_start, true));
                     } else {
@@ -725,6 +730,9 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                     i += 1;
                 } else if b == b';' {
                     if saw_mod && !mod_ident.is_empty() {
+                        if pending_paths.unresolved {
+                            scan.unresolved_production_module.get_or_insert_with(|| mod_ident.clone());
+                        }
                         scan.non_test_mods.push(ModDecl {
                             name: mod_ident.clone(),
                             paths: std::mem::take(&mut pending_paths),
@@ -937,22 +945,23 @@ fn trim_attr_start(mut text: &str) -> &str {
     }
 }
 
-fn extract_path_attr(raw: &str) -> Option<String> {
-    let rest = trim_attr_start(raw).strip_prefix("path")?;
-    let value = trim_attr_start(trim_attr_start(rest).strip_prefix('=')?);
+fn extract_path_attr(raw: &str) -> Result<Option<String>, ()> {
+    let Some(rest) = trim_attr_start(raw).strip_prefix("path") else { return Ok(None) };
+    if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') { return Ok(None); }
+    let rest = trim_attr_start(rest);
+    if rest.starts_with("::") { return Ok(None); }
+    let value = trim_attr_start(rest.strip_prefix('=').ok_or(())?);
     let bytes = value.as_bytes();
     let end = if bytes.first() == Some(&b'"') {
         skip_quoted_string(bytes, 0)
-    } else if value.is_empty() {
-        return None;
     } else {
-        try_skip_raw_string(bytes, 0)?
+        try_skip_raw_string(bytes, 0).ok_or(())?
     };
-    if !trim_attr_start(&value[end..]).is_empty() { return None; }
-    parse_rust_string_literal(&value[..end])
+    if !trim_attr_start(&value[end..]).is_empty() { return Err(()); }
+    parse_rust_string_literal(&value[..end]).filter(|path| !path.contains('\0')).map(Some).ok_or(())
 }
 
-fn collect_cfg_attr_paths(raw: &str, paths: &mut Vec<String>) {
+fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths) {
     let mut pending = vec![raw];
     while let Some(attr) = pending.pop() {
         let Some(args) = trim_attr_start(attr).strip_prefix("cfg_attr")
@@ -965,10 +974,11 @@ fn collect_cfg_attr_paths(raw: &str, paths: &mut Vec<String>) {
             if depth == 0 && matches!(bytes[i], b',' | b')') {
                 if !predicate {
                     let arg = &args[start..i];
-                    if let Some(path) = extract_path_attr(arg) {
-                        paths.push(path);
-                    } else if trim_attr_start(arg).starts_with("cfg_attr") {
-                        pending.push(arg);
+                    match extract_path_attr(arg) {
+                        Ok(Some(path)) => paths.conditional.push(path),
+                        Ok(None) if trim_attr_start(arg).starts_with("cfg_attr") => pending.push(arg),
+                        Ok(None) => {}
+                        Err(()) => paths.unresolved = true,
                     }
                 }
                 if bytes[i] == b')' { break; }
@@ -996,22 +1006,37 @@ fn collect_cfg_attr_paths(raw: &str, paths: &mut Vec<String>) {
 
 fn parse_rust_string_literal(s: &str) -> Option<String> {
     let t = s.trim();
+    let normalized;
+    let t = if t.contains("\r\n") {
+        normalized = t.replace("\r\n", "\n");
+        &normalized
+    } else { t };
     if let Some(inner) = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
         let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
+        let mut chars = inner.chars().peekable();
         while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next()? {
-                    '\\' => out.push('\\'),
-                    '"' => out.push('"'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    other => out.push(other),
-                }
-            } else {
-                out.push(c);
-            }
+            out.push(match c {
+                '"' | '\r' => return None,
+                '\\' => match chars.next()? {
+                    escaped @ ('\\' | '"' | '\'') => escaped,
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    '0' => '\0',
+                    'x' => {
+                        let high = chars.next()?.to_digit(8)?;
+                        let low = chars.next()?.to_digit(16)?;
+                        char::from_u32(high * 16 + low)?
+                    }
+                    'u' => decode_unicode_escape(&mut chars)?,
+                    '\n' => {
+                        while chars.next_if(|c| matches!(*c, ' ' | '\t' | '\n' | '\r')).is_some() {}
+                        continue;
+                    }
+                    _ => return None,
+                },
+                other => other,
+            });
         }
         return Some(out);
     }
@@ -1020,7 +1045,26 @@ fn parse_rust_string_literal(s: &str) -> Option<String> {
     let body = &rest[hashes..];
     let inner = body.strip_prefix('"')?;
     let end_marker = format!("\"{}", "#".repeat(hashes));
-    inner.strip_suffix(&end_marker).map(ToOwned::to_owned)
+    inner.strip_suffix(&end_marker)
+        .filter(|body| !body.contains('\r') && !body.contains(&end_marker))
+        .map(ToOwned::to_owned)
+}
+
+fn decode_unicode_escape(chars: &mut impl Iterator<Item = char>) -> Option<char> {
+    if chars.next()? != '{' { return None; }
+    let mut value = chars.next()?.to_digit(16)?;
+    let mut digits = 1;
+    loop {
+        match chars.next()? {
+            '}' => return char::from_u32(value),
+            '_' => {}
+            digit if digits < 6 => {
+                value = value * 16 + digit.to_digit(16)?;
+                digits += 1;
+            }
+            _ => return None,
+        }
+    }
 }
 
 fn parse_include_macro(src: &str, bytes: &[u8], after_bang: usize) -> Option<(IncludeDecl, usize)> {
@@ -1328,13 +1372,22 @@ fn resolve_include_decl(owner_file: &Path, crate_dir: &Path, inc: &IncludeDecl) 
     }
 }
 
+fn read_rust_source_for_scan(root: &Path, path: &Path, capture_stripped: bool) -> Result<RustSourceScan, String> {
+    let checked = resolve_contained_path(root, path)?;
+    let text = fs::read_to_string(checked)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let scan = analyze_rust_source_impl(&text, capture_stripped);
+    if let Some(module) = &scan.unresolved_production_module {
+        return Err(format!("{}: unresolved production module path for {module:?}: invalid Rust path literal", path.display()));
+    }
+    Ok(scan)
+}
+
 fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(PathBuf, RustSourceScan)>, String> {
     if crate_dir.is_file() {
         let p = clean_path(crate_dir);
         let parent = crate_dir.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-        let checked = resolve_contained_path(parent, &p)?;
-        let text = fs::read_to_string(checked).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
-        let scan = analyze_rust_source_impl(&text, capture_stripped);
+        let scan = read_rust_source_for_scan(parent, &p, capture_stripped)?;
         return Ok(if scan.whole_file_cfg_test { Vec::new() } else { vec![(p, scan)] });
     }
     let target_roots = discover_cargo_target_roots(crate_dir)?;
@@ -1353,11 +1406,8 @@ fn walk_crate_non_test(crate_dir: &Path, capture_stripped: bool) -> Result<Vec<(
         while let Some(p) = queue.pop_front() {
             let p = clean_path(&p);
             if !visited.insert(p.clone()) { continue; }
-            let checked = resolve_contained_path(crate_dir, &p)?;
-            let text = fs::read_to_string(checked)
-                .map_err(|e| format!("failed to read {}: {e}", p.display()))?;
             let is_root = target_roots.contains(&p);
-            let scan = analyze_rust_source_impl(&text, capture_stripped);
+            let scan = read_rust_source_for_scan(crate_dir, &p, capture_stripped)?;
 
             for tm in &scan.test_mods {
                 let (cands, dirs) = resolve_mod_decl(&p, is_root, tm);
@@ -1459,7 +1509,10 @@ pub fn collect_crate_non_test_sources(crate_dir: &Path) -> Result<Vec<(PathBuf, 
 pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
     if crate_dir.is_file() {
         return Ok(if crate_dir.extension().and_then(|e| e.to_str()) == Some("rs") {
-            vec![clean_path(crate_dir)]
+            let path = clean_path(crate_dir);
+            let parent = crate_dir.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            read_rust_source_for_scan(parent, &path, false)?;
+            vec![path]
         } else {
             Vec::new()
         });
@@ -1475,10 +1528,8 @@ pub fn collect_crate_all_rs_files(crate_dir: &Path) -> Result<Vec<PathBuf>, Stri
     while let Some(p) = queue.pop_front() {
         let p = clean_path(&p);
         if !p.is_file() || !visited.insert(p.clone()) { continue; }
-        let checked = resolve_contained_path(crate_dir, &p)?;
-        let text = fs::read_to_string(checked).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
         let is_root = target_roots.contains(&p);
-        let scan = analyze_rust_source_impl(&text, false);
+        let scan = read_rust_source_for_scan(crate_dir, &p, false)?;
         for decl in scan.non_test_mods.iter().chain(scan.test_mods.iter()) {
             let (cands, _) = resolve_mod_decl(&p, is_root, decl);
             for cf in cands {
@@ -1665,6 +1716,57 @@ mod tests {
         }
         assert!(files.contains(&src.join("unix_inline/small.rs")));
         assert!(!files.contains(&src.join("test_only.rs")));
+    }
+
+    #[test]
+    fn cooked_module_paths_resolve_and_undecodable_paths_fail_the_scan() {
+        let root = std::env::temp_dir().join(format!("fpline-rust-scan-cooked-path-{}", std::process::id()));
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"scan-fixture\"\nversion = \"0.1.0\"\n").unwrap();
+        let lib = src.join("lib.rs");
+        let shared = src.join("shared.rs");
+        fs::write(&shared, "pub fn production_code() {}\n").unwrap();
+        fs::write(&lib, r#"
+            #[cfg(not(test))]
+            #[cfg_attr(not(test), path = "shar\x65d.rs")]
+            mod production;
+            #[cfg(test)]
+            #[path = "shared.rs"]
+            mod test_view;
+        "#).unwrap();
+        assert!(count_crate_non_test_loc(&root).unwrap().1.contains(&shared));
+        assert!(collect_crate_non_test_sources(&root).unwrap().iter()
+            .any(|(path, text)| path == &shared && text.contains("pub fn production_code")));
+
+        for source in [
+            r#"#[path = "shar\xz5d.rs"] mod production;"#,
+            r#"#[cfg_attr(not(test), cfg_attr(unix, path = "shar\u{d800}d.rs"))] mod production {}"#,
+        ] {
+            fs::write(&lib, source).unwrap();
+            for error in [
+                count_crate_non_test_loc(&root).unwrap_err(),
+                collect_crate_all_rs_files(&root).unwrap_err(),
+            ] {
+                assert!(error.contains("unresolved production module path for \"production\""), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn rust_path_literals_decode_cooked_escapes_and_preserve_raw_text() {
+        for (literal, expected) in [
+            (r#""\x65\u{6_6_}""#, "ef"),
+            (r#""\n\r\t\\\"\'\0""#, "\n\r\t\\\"'\0"),
+            ("\"a\\\n    \t\nb\"", "ab"),
+            ("\"a\\\r\n\tb\"", "ab"),
+            (r##"r#"\x65\u{66}"#"##, r"\x65\u{66}"),
+        ] {
+            assert_eq!(parse_rust_string_literal(literal).as_deref(), Some(expected), "{literal}");
+        }
+        for invalid in [r#""\x80""#, r#""\x6""#, r#""\u{_a}""#, r#""\u{0000065}""#, r#""\q""#] {
+            assert_eq!(parse_rust_string_literal(invalid), None, "{invalid}");
+        }
     }
 
     #[test]
