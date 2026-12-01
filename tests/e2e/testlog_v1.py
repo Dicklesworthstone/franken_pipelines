@@ -280,14 +280,26 @@ def validate_crash_pack(log_path, end: dict[str, Any]) -> None:
     else:
         if not isinstance(digest, str) or not BLAKE3_RE.fullmatch(digest):
             raise AssertionError("run.end crash_pack must be a blake3 digest")
+        if log_path is None:
+            raise AssertionError("run.end log path required to validate crash pack")
         try:
-            actual = None if log_path is None else blake3_file(crash_pack_path(log_path, end["run_id"]))
+            raw = crash_pack_path(log_path, end["run_id"]).read_bytes()
         except OSError as exc:
             raise AssertionError("run.end crash pack does not exist or is unreadable") from exc
-        if actual is None:
-            raise AssertionError("run.end log path required to validate crash pack")
-        if digest != actual:
+        if digest != blake3_bytes(raw):
             raise AssertionError("run.end crash pack digest mismatch")
+        try:
+            text = raw.decode("utf-8")
+            pack = json.loads(text)
+            canonical = canonical_json(pack) + "\n"
+        except (ValueError, RecursionError) as exc:
+            raise AssertionError("run.end crash pack is not valid JSON") from exc
+        if not isinstance(pack, dict) or text != canonical:
+            raise AssertionError("run.end crash pack must be a canonical JSON object")
+        if pack.get("run_id") != end["run_id"]:
+            raise AssertionError("run.end crash pack run ID mismatch")
+        if pack.get("bead") != end["bead"]:
+            raise AssertionError("run.end crash pack bead mismatch")
 
 
 def ndjson_lines(raw: bytes) -> list[str]:
@@ -1209,18 +1221,30 @@ def evidence_self_test() -> int:
 
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "run.ndjson"
-        end = {"run_id": "test-run-0001", "verdict": "FAIL", "reason": "failed"}
+        end = {"bead": "BD-001", "run_id": "test-run-0001", "verdict": "FAIL", "reason": "failed"}
         pin = persist_crash_pack(log, "BD-001", end["run_id"], ["step.one"], "test.sh")
         assert pin is not None
         cited = {**end, "crash_pack": pin}
         validate_crash_pack(log, cited)
+        raw_pack = crash_pack_path(log, end["run_id"]).read_bytes()
+        other_run = {**cited, "run_id": "test-run-0002"}
+        crash_pack_path(log, other_run["run_id"]).write_bytes(raw_pack)
+        reject(lambda: validate_crash_pack(log, other_run), "crash pack run ID mismatch")
+        reject(lambda: validate_crash_pack(log, {**cited, "bead": "BD-002"}), "crash pack bead mismatch")
+        for label, raw, diagnostic in (
+            ("invalid", b"{\n", "crash pack is not valid JSON"),
+            ("noncanonical", b" " + raw_pack, "crash pack must be a canonical JSON object"),
+        ):
+            altered = log.with_name(f"{label}.ndjson")
+            crash_pack_path(altered, end["run_id"]).write_bytes(raw)
+            reject(lambda: validate_crash_pack(altered, {**cited, "crash_pack": blake3_bytes(raw)}), diagnostic)
         reject(lambda: validate_crash_pack(log.with_name("missing.ndjson"), cited), "does not exist")
         reject(lambda: validate_crash_pack(log, {**cited, "crash_pack": blake3_bytes(b"other")}), "digest mismatch")
         assert persist_crash_pack(log, "BD-001", end["run_id"], ["step.two"], "test.sh") is None
         absent = {**end, "crash_pack": None}
         reject(lambda: validate_crash_pack(log, absent), "explain the missing crash pack")
         validate_crash_pack(log, {**absent, "reason": CRASH_PACK_UNAVAILABLE})
-        cases += 6
+        cases += 10
 
     raw = _build_synthetic_log(
         [("step.one", "PASS")], end_verdict="PASS",
