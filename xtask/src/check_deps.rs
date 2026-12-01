@@ -971,6 +971,33 @@ pub struct CargoMetadata {
     pub resolve_nodes: BTreeMap<String, ResolveNode>,
 }
 
+impl CargoMetadata {
+    fn validate_resolved_graph(&self) -> Result<(), String> {
+        if self.resolve_nodes.is_empty() {
+            return Err("cargo metadata contains no resolved dependency graph".into());
+        }
+        let require_resolved = |id: &str| {
+            if !self.packages.contains_key(id) {
+                Err(format!("resolved package `{id}` missing from packages"))
+            } else if !self.resolve_nodes.contains_key(id) {
+                Err(format!("package `{id}` missing from resolve.nodes"))
+            } else {
+                Ok(())
+            }
+        };
+        for id in self.workspace_members.iter().chain(self.resolve_root.iter()) {
+            require_resolved(id)?;
+        }
+        for (id, node) in &self.resolve_nodes {
+            require_resolved(id)?;
+            for edge in &node.deps {
+                require_resolved(&edge.pkg_id)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn parse_cargo_metadata_json(
     src: &str,
     fixture_root: Option<&Path>,
@@ -1009,6 +1036,9 @@ pub fn parse_cargo_metadata_json(
             .and_then(JsonValue::as_str)
             .ok_or_else(|| "cargo metadata package missing 'id'".to_string())?
             .to_string();
+        if packages.contains_key(&id) {
+            return Err(format!("duplicate cargo metadata package `{id}`"));
+        }
         let name = p
             .get("name")
             .and_then(JsonValue::as_str)
@@ -1111,9 +1141,8 @@ pub fn parse_cargo_metadata_json(
 
     let mut resolve_root = None;
     let mut resolve_nodes = BTreeMap::new();
-    if let Some(resolve) = val.get("resolve")
-        && !matches!(resolve, JsonValue::Null)
-    {
+    let resolve = val.get("resolve").filter(|r| !matches!(r, JsonValue::Null));
+    if let Some(resolve) = resolve {
         resolve_root = resolve
             .get("root")
             .and_then(JsonValue::as_str)
@@ -1125,6 +1154,9 @@ pub fn parse_cargo_metadata_json(
                     .and_then(JsonValue::as_str)
                     .ok_or_else(|| "resolve node missing 'id'".to_string())?
                     .to_string();
+                if resolve_nodes.contains_key(&nid) {
+                    return Err(format!("duplicate cargo metadata resolve node `{nid}`"));
+                }
                 let mut features = n
                     .get("features")
                     .and_then(JsonValue::as_array)
@@ -1196,13 +1228,17 @@ pub fn parse_cargo_metadata_json(
         }
     }
 
-    Ok(CargoMetadata {
+    let metadata = CargoMetadata {
         workspace_root,
         workspace_members,
         packages,
         resolve_root,
         resolve_nodes,
-    })
+    };
+    if resolve.is_some() {
+        metadata.validate_resolved_graph()?;
+    }
+    Ok(metadata)
 }
 
 /// Parses `Cargo.lock` `[[package]]` entries into a `(name, version, source) -> checksum` map.
@@ -1354,7 +1390,8 @@ impl CheckReport {
         );
         root.insert(
             "resolved_graph_digest".to_string(),
-            JsonValue::Str(self.resolved_graph_digest.clone()),
+            if self.resolved_graph_digest.is_empty() { JsonValue::Null }
+            else { JsonValue::Str(self.resolved_graph_digest.clone()) },
         );
         root.insert(
             "lock_digest".to_string(),
@@ -2597,6 +2634,27 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
         .profile
         .map(|p| p.id.clone())
         .unwrap_or_else(|| "workspace".to_string());
+
+    if let Err(detail) = meta.validate_resolved_graph() {
+        let diagnostic = CheckDiagnostic {
+            code: "incomplete_resolved_graph".into(),
+            refusal_code: None,
+            profile: Some(profile_id.clone()),
+            process: None,
+            package: None,
+            detail,
+        };
+        return CheckReport {
+            profile_id,
+            manifest_digest: opts.profiles_manifest.map(|m| m.canonical_digest.clone()),
+            profile_row_digest: opts.profile.map(BuildProfile::row_digest),
+            resolved_graph_digest: String::new(),
+            lock_digest: opts.lock_digest.clone(),
+            diagnostics: vec![diagnostic],
+            refusal_codes,
+            normalized_inventory: Vec::new(),
+        };
+    }
 
     // 1. Validate M0 manifest pair requirement & non-empty declared manifest.
     if let Some(pm) = opts.profiles_manifest {
@@ -4902,6 +4960,58 @@ mod tests {
         let src = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
         parse_build_profiles_toml(&src).expect("repo build_profiles.toml must parse cleanly")
+    }
+
+    #[test]
+    fn resolved_metadata_requires_unique_and_complete_graph_ids() {
+        let snapshot = |members: &str, packages: &str, nodes: &str| {
+            format!(r#"{{"workspace_members":[{members}],"packages":[{packages}],"resolve":{{"root":"a","nodes":[{nodes}]}}}}"#)
+        };
+        let a = r#"{"id":"a","name":"a","version":"1.0.0"}"#;
+        let b = r#"{"id":"b","name":"b","version":"1.0.0"}"#;
+        let packages = format!("{a},{b}");
+        let a_node = r#"{"id":"a","dependencies":["b"]}"#;
+        let nodes = format!(r#"{a_node},{{"id":"b"}}"#);
+        assert!(parse_cargo_metadata_json(&snapshot(r#""a""#, &packages, &nodes), None).is_ok());
+        for (raw, expected) in [
+            (snapshot(r#""a""#, a, a_node), "`b` missing from packages"),
+            (snapshot(r#""a""#, &packages, a_node), "`b` missing from resolve.nodes"),
+            (snapshot(r#""a","c""#, &packages, &nodes), "`c` missing from packages"),
+            (snapshot(r#""a""#, &packages, &format!(r#"{nodes},{{"id":"c"}}"#)), "`c` missing from packages"),
+            (snapshot(r#""a""#, &format!("{packages},{a}"), &nodes), "duplicate cargo metadata package"),
+            (snapshot(r#""a""#, &packages, &format!("{nodes},{a_node}")), "duplicate cargo metadata resolve node"),
+        ] {
+            let error = parse_cargo_metadata_json(&raw, None).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn dependency_report_with_no_resolved_graph_refuses_digest() {
+        let deny = load_repo_deny_policy();
+        let profiles = load_repo_build_profiles();
+        let opts = EvalOptions {
+            profile: profiles.profiles.get("m0"),
+            profiles_manifest: Some(&profiles),
+            require_m0_pair: true,
+            workspace_union_flag: false,
+            satellite_mode: false,
+            lock_checksums: &BTreeMap::new(),
+            lock_digest: None,
+            receipt: None,
+            deny_policy: &deny,
+            extra_layers: &BTreeMap::new(),
+            allow_missing_runtime: false,
+        };
+        let mut meta = mk_m0_clean_metadata(true);
+        let clean = evaluate_profile_deps(&meta, &opts);
+        assert!(clean.passed(), "{:?}", clean.diagnostics);
+        assert!(!clean.resolved_graph_digest.is_empty());
+        meta.resolve_nodes.clear();
+        let refused = evaluate_profile_deps(&meta, &opts);
+        assert!(!refused.passed());
+        assert_eq!(refused.diagnostics[0].code, "incomplete_resolved_graph");
+        assert_eq!(refused.to_json_value().get("resolved_graph_digest"), Some(&JsonValue::Null));
     }
 
     fn mk_pkg(
