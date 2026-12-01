@@ -7,6 +7,7 @@
 
 pub mod dbf;
 pub mod sha256;
+pub mod taxonomy;
 pub mod xml;
 
 pub use dbf::{
