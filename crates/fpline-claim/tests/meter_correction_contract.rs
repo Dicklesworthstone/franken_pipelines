@@ -16,7 +16,7 @@ fn source(byte: u8) -> Source {
 fn day(text: &str) -> CivilDate { text.parse().unwrap() }
 fn at(text: &str) -> Instant { Instant::from_utc(day(text), 0, 0, 0).unwrap() }
 fn span(start: &str, end: &str) -> TimeInterval { TimeInterval::new(at(start), at(end)).unwrap() }
-fn world() -> WorldId { WorldId::parse("shp.meter-fixture").unwrap() }
+fn world() -> WorldId { WorldId::parse("shp.meterfixture").unwrap() }
 fn cut(date: &str, sequence: u64) -> QueryCut {
     QueryCut::new(RuntimeId::parse("anc_meter_fixture").unwrap(), sequence, at(date)).unwrap()
 }
@@ -157,7 +157,7 @@ fn factor_cannot_be_rebound_to_another_source_world_support_or_anchor() {
         match mismatch {
             0 => spec.original_claim = ClaimId::parse("clm_another_measurement").unwrap(),
             1 => spec.original_source = digest(8),
-            2 => spec.world = WorldId::parse("shp.another-world").unwrap(),
+            2 => spec.world = WorldId::parse("shp.anotherworld").unwrap(),
             3 => spec.effective = span("2027-03-15", "2027-04-01"),
             4 => spec.cut = QueryCut::new(
                 RuntimeId::parse("anc_other_meter_anchor").unwrap(),

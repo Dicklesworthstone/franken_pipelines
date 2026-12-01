@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn id(value: &str) -> ScopeId { ScopeId::parse(value).unwrap() }
 fn digest(value: &str) -> Digest { hash(value.as_bytes()) }
-fn world() -> WorldId { WorldId::parse("shp.privacy-fixture").unwrap() }
+fn world() -> WorldId { WorldId::parse("shp.privacyfixture").unwrap() }
 fn time(value: i64) -> Instant { Instant::from_unix_seconds(value) }
 fn validity() -> TimeInterval { TimeInterval::new(time(0), time(100)).unwrap() }
 fn label(values: impl IntoIterator<Item = Restriction>) -> Label { Label::new(values).unwrap() }
@@ -112,7 +112,7 @@ fn sender_taint_survives_public_citations_and_world_calibration() {
     assert_eq!(pack,private);
     assert_eq!(code(taint.observe(&WorldId::parse("shp.other").unwrap(),&Label::public()).unwrap_err()),RefusalCode::WorldMismatch);
     assert_eq!(taint.label(),&private);
-    let sim=WorldId::parse("sim.synthetic.abcdef12").unwrap();
+    let sim=WorldId::parse("sim.wsynthe.abcdef12").unwrap();
     let policy=DisclosurePolicy::new(1,vec![(sim.clone(),pack)],Vec::new(),Vec::new()).unwrap();
     let public=ViewerContext::from_resolved(sim.clone(),Recipient::Public,id("review"),time(10));
     let usage=public_use(DisclosureForm::PublicReplay);
