@@ -561,6 +561,12 @@ fn req_nonneg_f64(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs: &
     }
 }
 
+pub(crate) fn checked_governing_loc(kloc: f64) -> Option<u64> {
+    let loc = (kloc * 1000.0).round();
+    // u64::MAX rounds up to 2^64 as f64, so that bound is exclusive.
+    if (1.0..u64::MAX as f64).contains(&loc) { Some(loc as u64) } else { None }
+}
+
 /// Loads and structurally validates a `registries/budgets.toml` document from a TOML string.
 pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<BudgetError>> {
     let doc = toml_lite::parse(toml_text).map_err(|m| vec![BudgetError::new("toml", m)])?;
@@ -622,6 +628,7 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut rows = Vec::with_capacity(crate_items.len());
 
+    let mut total_governing_loc = 0u64;
     for (row_idx, item) in crate_items.iter().enumerate() {
         let Some(map) = item.as_table() else {
             errors.push(BudgetError::new(format!("crate[{row_idx}]"), "expected `[[crate]]` table"));
@@ -650,8 +657,17 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
         let main_deps = req_nonempty_str_arr(map, "main_deps", &crate_name, &mut errors);
         let kloc_target = match map.get("kloc_target") {
             Some(v) => match v.as_f64() {
-                Some(n) if n > 0.0 => n,
-                _ => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must be positive finite float TARGET)"))); 0.0 }
+                Some(n) => match checked_governing_loc(n) {
+                    Some(loc) => {
+                        match total_governing_loc.checked_add(loc) {
+                            Some(total) => total_governing_loc = total,
+                            None => errors.push(BudgetError::new(&crate_name, "total governing LOC overflows u64")),
+                        }
+                        n
+                    }
+                    None => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must round to positive representable LOC)"))); 0.0 }
+                },
+                None => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must be numeric)"))); 0.0 }
             },
             None => { errors.push(BudgetError::new(&crate_name, "missing required field `kloc_target`")); 0.0 }
         };
@@ -1403,6 +1419,21 @@ fn emit_budgets_result(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn governing_loc_rejects_out_of_range_rows_and_totals() {
+        let row = |name, kloc| format!(
+            "[[crate]]\ncrate = \"{name}\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\nmain_deps = [\"std\"]\nkloc_target = {kloc}\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n"
+        );
+        let base = format!("schema = 1\n{MIN_TARGETS}");
+        let one = row("fpline-core", "1e16");
+        assert!(load_budgets_from_str(&format!("{base}{one}")).is_ok());
+        assert!(load_budgets_from_str(&format!("{base}{}", row("fpline-core", "1e17")))
+            .unwrap_err().iter().any(|e| e.message.contains("representable LOC")));
+        assert!(load_budgets_from_str(&format!("{base}{one}{}", row("fpline-formats", "1e16")))
+            .unwrap_err().iter().any(|e| e.message.contains("overflows u64")));
+        assert_eq!(checked_governing_loc(10.0), Some(10_000));
+        assert_eq!(checked_governing_loc(0.0001), None);
+    }
     #[cfg(unix)]
     #[test]
     fn checked_pins_require_contained_relative_paths() {

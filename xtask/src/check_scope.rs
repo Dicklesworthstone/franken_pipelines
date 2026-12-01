@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::check_budgets::{BudgetRegistry, BudgetRow, Milestone, load_budgets_from_path, validate_contract_file};
+use crate::check_budgets::{BudgetRegistry, BudgetRow, Milestone, checked_governing_loc, load_budgets_from_path, validate_contract_file};
 use crate::check_deps::{
     BuildProfile, CargoMetadata, MetaPackage, RiderCheckResult, parse_cargo_metadata_json,
     verify_rider_license_text,
@@ -810,9 +810,20 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
             }
         }
 
-        let gov_loc = (row.kloc_target * 1000.0).round() as u64;
-        total_loc += measured_loc;
-        total_gov += gov_loc;
+        let Some(gov_loc) = checked_governing_loc(row.kloc_target) else {
+            diags.push(ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::invalid_governing_loc", cn, "§42.4",
+                "governing budget does not map to representable positive LOC",
+            ));
+            continue;
+        };
+        match total_loc.checked_add(measured_loc).zip(total_gov.checked_add(gov_loc)) {
+            Some((loc, gov)) => { total_loc = loc; total_gov = gov; }
+            None => diags.push(ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::loc_total_overflow", cn, "§42.4",
+                "LOC totals exceed the representable range",
+            )),
+        }
         // REVIEW-falsepass-4 3.5: BUDGET-AMEND ADR must be approved AND propose enough kLOC to cover measured_loc.
         let covering_adr = opts
             .budget_adrs
@@ -1246,6 +1257,37 @@ mod tests {
             workspace_members: BTreeSet::from([id.clone()]),
             packages, resolve_root: Some(id), resolve_nodes,
         }
+    }
+
+    #[test]
+    fn scope_rejects_overflow_of_measured_loc_total() {
+        let registry = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("loc-total");
+        let lifts = write_empty_lifts(&tmp);
+        let core = make_valid_test_crate(&tmp, "fpline-core");
+        let units = make_valid_test_crate(&tmp, "fpline-units");
+        let mut meta = single_crate_meta("fpline-core", &core);
+        let more = single_crate_meta("fpline-units", &units);
+        meta.workspace_members.extend(more.workspace_members);
+        meta.packages.extend(more.packages);
+        meta.resolve_nodes.extend(more.resolve_nodes);
+        meta.resolve_root = None;
+        let scan = |core_loc| {
+            let overrides = BTreeMap::from([("fpline-core".into(), core_loc), ("fpline-units".into(), 1)]);
+            evaluate_profile_scope(&meta, &ScopeEvalOptions {
+                profile: &profile, invocation: "unit-loc-total", registry: &registry, variances: &BTreeMap::new(),
+                budget_adrs: &[], adr_dir: &tmp, repo_root: &tmp, lifts_path: &lifts,
+                budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
+                loc_overrides: Some(&overrides), extra_closures: &[],
+            })
+        };
+        let baseline = scan(1);
+        assert_eq!(baseline.verdict, "PASS", "{:?}", baseline.diagnostics);
+        assert_eq!(baseline.crates.len(), 2);
+        let overflow = scan(u64::MAX);
+        assert_eq!(overflow.verdict, "FAIL");
+        assert!(overflow.diagnostics.iter().any(|d| d.check == "check-scope::loc_total_overflow"));
     }
 
     #[test]

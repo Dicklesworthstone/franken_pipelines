@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::check_budgets::{
-    BudgetRegistry, BudgetRow, CrateStatus, Layer, Milestone, load_budgets_from_path,
+    BudgetRegistry, BudgetRow, CrateStatus, Layer, Milestone, checked_governing_loc, load_budgets_from_path,
     validate_contract_file,
 };
 use crate::check_deps::{
@@ -301,7 +301,7 @@ impl ParsedBudgetAmendAdr {
             && matches!(self.raise_or_split.as_deref(), Some("raise") | Some("split"))
             && self.reason.as_deref().is_some_and(|r| !r.trim().is_empty())
             && !self.consuming_beads.is_empty()
-            && self.proposed_kloc.is_some_and(|p| p.is_finite() && p > 0.0)
+            && self.proposed_kloc.and_then(checked_governing_loc).is_some()
             && is_approved_status_value(&self.status)
     }
 
@@ -309,10 +309,9 @@ impl ParsedBudgetAmendAdr {
         if !self.is_valid_amendment() {
             return false;
         }
-        let Some(prop) = self.proposed_kloc else {
+        let Some(proposed_loc) = self.proposed_kloc.and_then(checked_governing_loc) else {
             return false;
         };
-        let proposed_loc = (prop * 1000.0).round() as u64;
         if proposed_loc < measured_loc {
             return false;
         }
@@ -1955,6 +1954,10 @@ mod tests {
         assert!(!mk("superseded", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
         assert!(!mk("implemented candidate", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
         assert!(!mk("approved", "").is_valid_amendment(), "missing Proposed kLOC must be invalid");
+        let oversized = mk("approved", "- **Proposed kLOC:** `100000000000000000.0`\n");
+        assert!(oversized.proposed_kloc.is_some());
+        assert!(!oversized.is_valid_amendment());
+        assert!(!oversized.covers_measured_loc(10_500, 10_000));
 
         let tiny = mk("approved", "- **Proposed kLOC:** `0.1`\n");
         assert!(tiny.is_valid_amendment());
