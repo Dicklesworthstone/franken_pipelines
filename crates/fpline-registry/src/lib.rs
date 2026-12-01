@@ -8,6 +8,11 @@ mod cli;
 mod model;
 mod schema;
 mod toml;
+/// The bounded TOML syntax shared by domain-owned registries. Parsing and
+/// canonicalization do not validate a domain schema or confer authority.
+pub mod profile {
+    pub use crate::toml::{MAX_BYTES, Table, Value, canonical, parse};
+}
 pub use cli::run_cli;
 pub use model::*;
 

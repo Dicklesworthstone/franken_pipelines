@@ -3,14 +3,14 @@
 //! syntax refuses instead of being approximately interpreted.
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 16;
 const MAX_VALUES: usize = 100_000;
 const MAX_STRING: usize = 16_384;
-pub(crate) type Table = BTreeMap<String, Value>;
+pub type Table = BTreeMap<String, Value>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Value {
+pub enum Value {
     Str(String),
     Int(i64),
     Bool(bool),
@@ -18,7 +18,7 @@ pub(crate) enum Value {
     Table(Table),
 }
 
-pub(crate) fn parse(text: &str) -> Result<Table, String> {
+pub fn parse(text: &str) -> Result<Table, String> {
     if text.len() > MAX_BYTES {
         return Err("registry exceeds the 4 MiB bound".into());
     }
@@ -341,7 +341,7 @@ impl Parser<'_> {
         }
     }
 }
-pub(crate) fn canonical(root: &Table) -> String {
+pub fn canonical(root: &Table) -> String {
     let mut out = String::new();
     for (key, value) in root {
         if is_rows(value) {
