@@ -264,6 +264,31 @@ Invalidated witnesses and conflicting operative leaves cannot produce an
 eligible legal-use handoff. Current label/rights checks include every record
 that affects selection before those diagnostics are exposed.
 
+LegalHistory also resolves a complete half-open effective interval at one pinned
+knowledge cut. Its guarded LegalIntervalSelection contains ordered, gap-free
+segments, each with the exact LegalView selected throughout that segment, and
+a deterministic fingerprint binding the query and its selection evidence.
+Adjacent segments with the same selected fact and status witness coalesce.
+For a visible history, a gap or unresolved branch refuses the whole interval
+with 222; an invalidated material witness refuses with 561. An entirely absent
+domain remains NotFound. A restricted segment suppresses the complete
+result before segment counts, endpoints or those diagnostics can escape.
+
+Point and interval queries share the same lineage selector. An eligible revision
+suppresses its immutable ancestors within its current or replaced extent, so
+a multi-step correction cannot conflict with its own ancestor. Original-decider
+availability is still applied first: unavailable records do not supply interval
+boundaries or external witness metadata merely because the current reader can
+access them. A descendant carries ancestor identities, not proof that those
+ancestors' separate status witnesses reached the original decider. The expanded
+point-query guard fingerprint uses fpline.legal-selection/2; existing canonical
+LegalFact and FilingFact bodies and their content identities are unchanged.
+
+An interval result is a legal-basis selection, not a bill or permission to
+recognize revenue. Consumers must explicitly price each legal segment, or
+require one selected fact to cover their entire requested period. The existing
+point status witness does not acquire whole-period authority through this API.
+
 The local transition-shape check enforces the explicit section 8.4 edges only.
 It does not replace fpline-automata's registered per-kind automaton, statutory
 clock proof, issuer authentication or authority admission.
@@ -417,6 +442,13 @@ Access decisions, admissible witness facts and source resolution are external
 inputs.
 
 ## Oracles
+
+Legal interval regressions specify complete status timelines, expanded and
+narrowed corrections, true forks, incomplete coverage and half-open boundaries.
+They compare explicit expected partitions and point queries, preserve old
+fingerprints after later invalidation and unavailable appends, and require whole
+result suppression when any influential segment is hidden. Synthetic source
+acts exercise the real library; authored tests are not execution evidence.
 
 Support regressions use the plan's stipulated 410,000 + 395,000 = 805,000
 disjoint-day total and 2,412,000 six-cell overlapping-series total. Hand-derived
