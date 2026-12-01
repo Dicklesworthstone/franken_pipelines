@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::check_budgets::{BudgetRegistry, BudgetRow, Milestone, checked_governing_loc, load_budgets_from_path, validate_contract_file};
+use crate::check_budgets::{BudgetRegistry, BudgetRow, Milestone, checked_governing_loc, load_budgets_from_path, validate_contract_filled};
 use crate::check_deps::{
     BuildProfile, CargoMetadata, MetaPackage, RiderCheckResult, parse_cargo_metadata_json,
     verify_rider_license_text,
@@ -508,34 +508,124 @@ pub struct ScopeEvalOptions<'a> {
     pub extra_closures: &'a [(&'a str, &'a CargoMetadata)],
 }
 
-fn find_bead_id_in_line(line: &str) -> Option<String> {
+fn bead_ids_in_line(line: &str) -> impl Iterator<Item = &str> {
     line.split(|c: char| c.is_whitespace() || matches!(c, '`' | '(' | ')' | ',' | ':' | ';' | '.'))
-        .find(|t| is_bead_id(t))
-        .map(ToOwned::to_owned)
+        .filter(|t| is_bead_id(t))
 }
 
-fn extract_earliest_consuming_bead(contract_path: &Path) -> Option<String> {
-    let text = fs::read_to_string(contract_path).ok()?;
-    if let Some(line) = text.lines().find(|l| l.contains("Earliest consuming bead"))
-        && let Some(id) = find_bead_id_in_line(line)
-    {
-        return Some(id);
-    }
-    // Also recognize preamble `- Bead: BD-nnn` or title `# ... (BD-nnn)` before `## Purpose`
-    // (used by upstream S0 crate contracts).
+fn extract_consumer_declaration(text: &str) -> Result<(&str, Option<&str>), String> {
+    let mut declaration = None;
+    let mut authoring_beads = BTreeSet::new();
+    let mut preamble = true;
+    let mut comment = false;
+    let mut fence: Option<(u8, usize)> = None;
     for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with("## ") {
-            break;
+        if let Some((marker, length)) = fence {
+            let line = raw.trim_start_matches(' ');
+            if raw.len() - line.len() > 3 { continue; }
+            let count = line.bytes().take_while(|byte| *byte == marker).count();
+            if count >= length && line[count..].trim().is_empty() { fence = None; }
+            continue;
         }
-        let lower = line.to_ascii_lowercase();
-        if (line.starts_with("# ") || lower.contains("bead:") || lower.contains("**bead:**"))
-            && let Some(id) = find_bead_id_in_line(line)
+        let mut visible = raw;
+        if comment {
+            let Some((_, rest)) = visible.split_once("-->") else { continue };
+            comment = false;
+            visible = rest;
+        }
+        if visible.starts_with("    ") || visible.starts_with('\t') { continue; }
+        let mut line = visible.trim();
+        if let Some(marker @ (b'`' | b'~')) = line.as_bytes().first().copied() {
+            let count = line.bytes().take_while(|byte| *byte == marker).count();
+            if count >= 3 {
+                fence = Some((marker, count));
+                continue;
+            }
+        }
+        if let Some((before, mut rest)) = line.split_once("<!--") {
+            line = before.trim_end();
+            loop {
+                let Some((_, after)) = rest.split_once("-->") else {
+                    comment = true;
+                    break;
+                };
+                let Some((_, next)) = after.split_once("<!--") else { break };
+                rest = next;
+            }
+        }
+
+        if line.starts_with("## ") {
+            preamble = false;
+        }
+        if preamble && line.starts_with("# ") {
+            authoring_beads.extend(bead_ids_in_line(line));
+        }
+        let Some((label, value)) = line.strip_prefix("- ").and_then(|field| field.split_once(':')) else { continue };
+        let label = label.trim_end().trim_matches('*').trim();
+        if preamble && matches!(label, "Bead" | "Beads" | "Bead ID") {
+            authoring_beads.extend(bead_ids_in_line(value));
+        }
+        if matches!(label, "Earliest consuming bead" | "Earliest consuming bead (§42.4 timing rule)")
+            && declaration.replace(value.trim_start_matches("**").trim()).is_some()
         {
-            return Some(id);
+            return Err("expected exactly one visible Earliest consuming bead declaration".into());
         }
     }
-    None
+    let Some(declaration) = declaration else {
+        return Err("expected exactly one visible Earliest consuming bead declaration".into());
+    };
+    let (id, suffix) = if let Some(quoted) = declaration.strip_prefix('`') {
+        quoted.split_once('`').ok_or("consumer bead code span is not closed")?
+    } else {
+        declaration.split_once(char::is_whitespace).unwrap_or((declaration, ""))
+    };
+    if !is_bead_id(id) || authoring_beads.contains(id) {
+        return Err("Earliest consuming bead must name a BD-nnn distinct from the authoring bead".into());
+    }
+    let suffix = suffix.trim();
+    let bead_key = if suffix.is_empty() { None } else {
+        Some(suffix.strip_prefix("(`").and_then(|suffix| suffix.strip_suffix("`)"))
+            .filter(|key| !key.is_empty())
+            .ok_or("invalid tracker ID beside Earliest consuming bead")?)
+    };
+    Ok((id, bead_key))
+}
+
+type ConsumerCatalog = BTreeMap<String, (String, Milestone)>;
+
+fn parse_consumer_catalog(text: &str) -> Result<ConsumerCatalog, String> {
+    let mut catalog = BTreeMap::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let row = crate::json::parse(line)?;
+        let Some(plan_id) = row.get("external_ref").and_then(JsonValue::as_str).filter(|id| is_bead_id(id)) else { continue };
+        let tracker_id = row.get("id").and_then(JsonValue::as_str).filter(|id| !id.is_empty())
+            .ok_or_else(|| format!("checked-in bead {plan_id} lacks its tracker ID"))?;
+        let mut milestones = row.get("labels").and_then(JsonValue::as_array).into_iter().flatten()
+            .filter_map(JsonValue::as_str).filter_map(|label| Milestone::parse(&label.to_ascii_uppercase()));
+        let milestone = milestones.next().ok_or_else(|| format!("checked-in bead {plan_id} lacks its milestone"))?;
+        if milestones.next().is_some() || catalog.insert(plan_id.to_owned(), (tracker_id.to_owned(), milestone)).is_some() {
+            return Err(format!("checked-in bead {plan_id} has ambiguous identity or milestone"));
+        }
+    }
+    if catalog.is_empty() {
+        return Err("checked-in bead export has no BD-nnn records".into());
+    }
+    Ok(catalog)
+}
+
+fn eligible_consumer(
+    contract: &str, catalog: &ConsumerCatalog, first_ship: Milestone,
+) -> Result<String, String> {
+    let (id, tracker_id) = extract_consumer_declaration(contract)?;
+    let (registered_id, milestone) = catalog.get(id)
+        .ok_or_else(|| format!("consumer {id} is absent from the checked-in bead export"))?;
+    if tracker_id.is_some_and(|key| key != registered_id) {
+        return Err(format!("consumer {id} does not match tracker ID {registered_id}"));
+    }
+    if *milestone != first_ship {
+        return Err(format!("consumer {id} is {milestone}, but the crate first ships at {first_ship}"));
+    }
+    Ok(id.to_owned())
 }
 
 fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
@@ -647,7 +737,9 @@ fn reachable_ids_for_extra_closure(cm: &CargoMetadata, profile: &BuildProfile) -
     reachable_resolved_ids(cm, &roots, profile)
 }
 
-pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>) -> ProfileScopeReport {
+fn evaluate_profile_scope_with_catalog(
+    meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>, consumers: &ConsumerCatalog,
+) -> ProfileScopeReport {
     let mut diags = Vec::new();
     let (profile, pid, inv) = (opts.profile, opts.profile.id.as_str(), opts.invocation);
     let profile_ms = Milestone::parse(&profile.milestone).unwrap_or(Milestone::M0);
@@ -730,25 +822,33 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         }
 
         let cpath = cdir.join("CONTRACT.md");
-        let contract = crate::rust_scan::resolve_contained_path(opts.repo_root, &cpath);
-        let earliest_bead = if let Ok(cpath) = contract {
-            if let Err(errs) = validate_contract_file(&cpath, true) {
-                let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
-                diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
+        let contract = crate::rust_scan::resolve_contained_path(opts.repo_root, &cpath)
+            .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+        let earliest_bead = match contract {
+            Ok(text) => {
+                if let Err(errs) = validate_contract_filled(&text) {
+                    let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+                    diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
+                }
+                match eligible_consumer(&text, consumers, row.first_ship) {
+                    Ok(bead) => Some(bead),
+                    Err(error) => {
+                        diags.push(ScopeDiagnostic::new(
+                            "FAIL", pid, inv, "check-scope::missing_first_consumer_bead", cn,
+                            "§42.4 timing rule", format!("CONTRACT.md: {error}"),
+                        ));
+                        None
+                    }
+                }
             }
-            let bead = extract_earliest_consuming_bead(&cpath);
-            if bead.is_none() {
-                diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::missing_first_consumer_bead", cn, "§42.4 timing rule", "CONTRACT.md does not name a valid earliest consuming bead (`BD-nnn`)"));
+            Err(error) => {
+                diags.push(ScopeDiagnostic::new(
+                    "FAIL", pid, inv, "check-scope::contract_missing", cn,
+                    "§0.2 / L-5 / §42.4 (every active crate requires a ten-section CONTRACT.md)",
+                    format!("CONTRACT.md at {}: {error}", cpath.display()),
+                ));
+                None
             }
-            bead
-        } else {
-            // REVIEW-falsepass-4 3.4: missing CONTRACT.md must FAIL, never silently pass.
-            diags.push(ScopeDiagnostic::new(
-                "FAIL", pid, inv, "check-scope::contract_missing", cn,
-                "§0.2 / L-5 / §42.4 (every active crate requires a ten-section CONTRACT.md)",
-                format!("CONTRACT.md missing at {}", cpath.display()),
-            ));
-            None
         };
 
         let (measured_loc, scanned) = if let Some(ov) = opts.loc_overrides.and_then(|m| m.get(cn)) {
@@ -1094,6 +1194,20 @@ pub fn run(args: &[String]) -> ExitCode {
     let lifts_resolved = lifts_path.unwrap_or_else(|| common.repo_root.join("registries/lifts.toml"));
     let budget_adrs = load_budget_amend_adrs(&adr_dir);
     let stack_dig = fs::read(common.repo_root.join("franken-stack.lock")).ok().map(|b| blake3_digest(&b));
+    // Explicit metadata can describe an isolated source fixture; the consumer
+    // evidence still comes from the checked-in export beside the tool's inputs.
+    let catalog_root = if common.allow_live { common.repo_root.as_path() } else { Path::new(".") };
+    let export = catalog_root.join(".beads/issues.jsonl");
+    let consumers = match crate::rust_scan::resolve_contained_path(catalog_root, &export)
+        .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()))
+        .and_then(|text| parse_consumer_catalog(&text))
+    {
+        Ok(consumers) => consumers,
+        Err(error) => {
+            eprintln!("check-scope: first-consumer evidence at {}: {error}", export.display());
+            return ExitCode::from(1);
+        }
+    };
 
     let mut extra_metas = Vec::new();
     for tp in &tool_meta_paths {
@@ -1115,13 +1229,13 @@ pub fn run(args: &[String]) -> ExitCode {
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
         ) {
-            Ok((meta, inv)) => evaluate_profile_scope(&meta, &ScopeEvalOptions {
+            Ok((meta, inv)) => evaluate_profile_scope_with_catalog(&meta, &ScopeEvalOptions {
                 profile, invocation: &inv, registry: &registry, variances: &variances,
                 budget_adrs: &budget_adrs, adr_dir: &adr_dir, repo_root: &common.repo_root,
                 lifts_path: &lifts_resolved, budgets_digest: &budgets_dig,
                 profiles_digest: &manifest.canonical_digest, stack_lock_digest: stack_dig.as_deref(),
                 loc_overrides: None, extra_closures: &extra_refs,
-            }),
+            }, &consumers),
             Err(err) => {
                 let empty_ci = ClosureInspectionReport {
                     profile_id: profile.id.clone(), milestone: profile.milestone.clone(),
@@ -1199,6 +1313,76 @@ mod tests {
     fn sample_contract_md() -> String {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("CONTRACT.md"))
             .expect("read xtask/CONTRACT.md template for unit test")
+    }
+
+    const SAMPLE_CONSUMERS: &str = concat!(
+        "{\"id\":\"fpl-bd-001-gvy\",\"external_ref\":\"BD-001\",\"labels\":[\"m0\"]}\n",
+        "{\"id\":\"fpl-bd-012-odd\",\"external_ref\":\"BD-012\",\"labels\":[\"m0\"]}\n",
+        "{\"id\":\"fpl-bd-100-demo\",\"external_ref\":\"BD-100\",\"labels\":[\"m1\"]}\n",
+    );
+
+    fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>) -> ProfileScopeReport {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        evaluate_profile_scope_with_catalog(meta, opts, &catalog)
+    }
+
+    #[test]
+    fn first_consumer_requires_one_visible_declaration_distinct_from_authorship() {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        let short = "- **Earliest consuming bead:** `BD-012` (`fpl-bd-012-odd`)";
+        let long = "- **Earliest consuming bead (§42.4 timing rule):** `BD-012`";
+        let visible = |body: &str| eligible_consumer(body, &catalog, Milestone::M0);
+        assert_eq!(visible(short).unwrap(), "BD-012");
+        assert_eq!(visible(long).unwrap(), "BD-012");
+        let invented = short.replace("BD-012", "BD-999");
+        for hidden in [
+            format!("<!--\n{short}\n-->\n"),
+            format!("<!-- one --> <!--\n{short}\n-->\n"),
+            format!("```md\n{short}\n```\n"),
+            format!("~~~\n    ~~~\n{short}\n~~~\n"),
+            format!("    {short}\n"),
+            format!("Free prose: {short}\n"),
+            "- **Example Earliest consuming bead:** `BD-012`\n".to_owned(),
+            "# A contract (BD-012)\n".to_owned(),
+            "- Bead: BD-012\n".to_owned(),
+            format!("# A contract (BD-012)\n{short}\n"),
+            format!("- **Beads:** BD-001, BD-012\n{short}\n"),
+            format!("{short}\n{long}\n"),
+            format!("{short}\n- Earliest consuming bead: BD-001\n"),
+        ] {
+            assert!(visible(&hidden).is_err(), "{hidden:?}");
+        }
+        let accompanying_docs = format!(
+            "# A contract (BD-001)\n<!--\n{invented}\n-->\n~~~markdown\n{invented}\n~~~\n{short}\n"
+        );
+        assert_eq!(visible(&accompanying_docs).unwrap(), "BD-012");
+    }
+
+    #[test]
+    fn first_consumer_binds_to_a_known_bead_in_the_first_ship_milestone() {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        let check = |id| eligible_consumer(&format!("- Earliest consuming bead: {id}"), &catalog, Milestone::M0);
+        assert_eq!(check("BD-012").unwrap(), "BD-012");
+        assert!(check("BD-999").unwrap_err().contains("absent from the checked-in bead export"));
+        assert!(check("BD-100").unwrap_err().contains("crate first ships at M0"));
+        assert!(check("`BD-012` (`fpl-bd-001-gvy`)").unwrap_err().contains("does not match tracker ID"));
+
+        assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("[\"m0\"]", "[]"))
+            .unwrap_err().contains("lacks its milestone"));
+        assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("[\"m0\"]", "[\"m0\",\"m1\"]"))
+            .unwrap_err().contains("ambiguous identity or milestone"));
+        assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("\"BD-012\"", "\"BD-001\""))
+            .unwrap_err().contains("ambiguous identity or milestone"));
+    }
+
+    #[test]
+    fn first_consumer_accepts_checked_in_template_variants() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let export = fs::read_to_string(root.join(".beads/issues.jsonl")).unwrap();
+        let catalog = parse_consumer_catalog(&export).unwrap();
+        let core = fs::read_to_string(root.join("crates/fpline-core/CONTRACT.md")).unwrap();
+        assert_eq!(eligible_consumer(&core, &catalog, Milestone::M0).unwrap(), "BD-012");
+        assert_eq!(eligible_consumer(&sample_contract_md(), &catalog, Milestone::M0).unwrap(), "BD-001");
     }
 
     fn make_valid_test_crate(tmp: &Path, crate_name: &str) -> PathBuf {
