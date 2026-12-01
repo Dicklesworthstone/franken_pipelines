@@ -59,6 +59,20 @@ Calendar-day totals retain their declared TimeBasis; calendar resolution and
 hourly entitlements remain with their owning modules. Checked rational operations
 refuse when the normalized result cannot fit their representation.
 
+Physical filing quantities include elapsed duration (`h`, `s`), power
+(`hp_mechanical`, `W`) and length (`mi`, `m`). An hour is exactly 3600 seconds;
+the international mile is exactly 201168/125 metres. Mechanical horsepower is
+550 international foot-pound-force per second, exactly
+37284993579113511/50000000000000 watts, using the exact foot, pound and standard
+gravity definitions in §38.2. The definition is distinguished from other kinds
+of horsepower in [NIST SP 811 Appendix B.9](https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b9).
+Plain `hp`, calendar hours and survey miles are not inferred. Each conversion
+requires explicit cited basis rows and a named rounding rule; `SI` is reserved
+for seconds, watts and metres in these three kinds. Scalar addition preserves
+the full cited row identity. These kinds do not establish a period-total
+statistic, convert certificated horsepower into available power, or assign
+reported station hours to a calendar or gas-day entitlement.
+
 ## Oracles
 An independent agent computed 14 stipulated closed forms with Python Fraction,
 without reading or executing candidate Rust. The exact oracle JSON SHA-256 is

@@ -374,3 +374,97 @@ fn unsupported_non_dimensional_context_content_remains_an_explicit_gap() {
     assert_eq!(batch.unmapped()[0].reason, UnmappedReason::UnsupportedContext);
     assert_eq!(batch.document().facts.len(), 1);
 }
+
+#[test]
+fn numeric_language_variants_cannot_create_two_usable_values_for_one_cell() {
+    for second in ["10", "11"] {
+        let first = amount("Receipts", "c", "dth", "10").replace("contextRef", "xml:lang=\"en\" contextRef");
+        let second = amount("Receipts", "c", "dth", second).replace("contextRef", "xml:lang=\"fr\" contextRef");
+        let xml = source(&(first + &second));
+        let batch = extract(&xml, &row("receipts", "Receipts", "16"));
+        assert!(batch.document().duplicate_groups.is_empty(), "decoder language aspects stay distinct");
+        let facts = batch.cell("receipts").unwrap().facts();
+        assert_eq!(facts.len(), 2);
+        for fact in facts { assert_eq!(fact.require_usable().unwrap_err().refusal_code, 207); }
+        assert_ne!(batch.document().facts[facts[0].fact_index()].locator, batch.document().facts[facts[1].fact_index()].locator);
+        assert_eq!(batch.document().facts[0].language.as_deref(), Some("en"));
+        assert_eq!(batch.document().facts[1].language.as_deref(), Some("fr"));
+    }
+}
+
+#[test]
+fn numeric_scope_collision_ignores_context_id_and_equivalent_unit_id() {
+    let xml = wrap(&(context("c1", 2025, "", "") + &context("c2", 2025, "", "") + units()
+        + r#"<xbrli:unit id="alias"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit>"#
+        + &amount("Receipts", "c1", "dth", "10").replace("contextRef", "xml:lang=\"en\" contextRef")
+        + &amount("Receipts", "c2", "alias", "11").replace("contextRef", "xml:lang=\"fr\" contextRef")));
+    let batch = extract(&xml, &row("receipts", "Receipts", "16"));
+    assert!(batch.document().duplicate_groups.is_empty());
+    for fact in batch.cell("receipts").unwrap().facts() {
+        assert_eq!(fact.require_usable().unwrap_err().refusal_code, 207);
+    }
+}
+
+fn station_row() -> String {
+    row("stations", "Receipts", "station-fuel").replace("dimensions = []", r#"dimensions = [{ axis = "{urn:synthetic}StationAxis", container = "segment", domain = "{urn:synthetic}Station" }]
+role = "member""#)
+}
+fn station_context(id: &str, domain: &str) -> String {
+    context(id, 2025, &format!(r#"<xbrli:segment><xbrldi:typedMember dimension="t:StationAxis">{domain}</xbrldi:typedMember></xbrli:segment>"#), "")
+}
+fn station_pair(first: &str, second: &str) -> String {
+    wrap(&(station_context("one", first) + &station_context("two", second) + units()
+        + &amount("Receipts", "one", "dth", "10").replace("contextRef", "xml:lang=\"en\" contextRef")
+        + &amount("Receipts", "two", "dth", "11").replace("contextRef", "xml:lang=\"fr\" contextRef")))
+}
+
+#[test]
+fn equivalent_nested_station_xml_still_conflicts_across_languages() {
+    let xml = station_pair(
+        r#"<t:Station key="A">North <t:Site>One</t:Site></t:Station>"#,
+        r#"<q:Station xmlns:q="urn:synthetic" key="A">Nor<![CDATA[th ]]><!-- split --><q:Site>One</q:Site></q:Station>"#,
+    );
+    let batch = extract(&xml, &station_row());
+    assert_eq!(batch.cell("stations").unwrap().facts().len(), 2);
+    for fact in batch.cell("stations").unwrap().facts() {
+        assert_eq!(fact.require_usable().unwrap_err().refusal_code, 207);
+    }
+    let a = batch.document().contexts[0].segment.as_ref().unwrap();
+    let b = batch.document().contexts[1].segment.as_ref().unwrap();
+    assert_ne!(a.raw_xml, b.raw_xml, "original source XML remains intact");
+}
+
+#[test]
+fn same_text_with_distinct_station_attributes_or_qname_bindings_does_not_collapse() {
+    for (a, b) in [
+        (r#"<t:Station key="A">North</t:Station>"#, r#"<t:Station key="B">North</t:Station>"#),
+        (r#"<t:Station xmlns:m="urn:station-one">m:North</t:Station>"#, r#"<t:Station xmlns:m="urn:station-two">m:North</t:Station>"#),
+        (r#"<t:Station>North</t:Station>"#, r#"<t:Station>South</t:Station>"#),
+    ] {
+        let xml = station_pair(a, b);
+        let batch = extract(&xml, &station_row());
+        let facts = batch.cell("stations").unwrap().facts();
+        assert_eq!(facts.len(), 2);
+        for fact in facts { assert!(fact.require_usable().is_ok(), "distinct full dimensional scope must remain separate"); }
+    }
+}
+
+#[test]
+fn source_unit_mismatch_does_not_alias_the_selected_numeric_scope() {
+    let xml = source(&(amount("Receipts", "c", "dth", "10").replace("contextRef", "xml:lang=\"en\" contextRef")
+        + &amount("Receipts", "c", "barrels", "11").replace("contextRef", "xml:lang=\"fr\" contextRef")));
+    let batch = extract(&xml, &row("receipts", "Receipts", "16"));
+    let facts = batch.cell("receipts").unwrap().facts();
+    assert!(facts[0].require_usable().is_ok());
+    assert_eq!(facts[1].require_usable().unwrap_err().refusal_code, 184);
+}
+
+#[test]
+fn canonical_scope_work_has_its_own_preallocation_budget() {
+    let xml = source(&amount("Receipts", "c", "dth", "10"));
+    with_taxonomy(|taxonomy| {
+        let mapping = map(taxonomy, &row("receipts", "Receipts", "16"));
+        let limits = ExtractionLimits { max_scope_identity_bytes: 0, ..ExtractionLimits::default() };
+        assert!(matches!(extract_xbrl_with_limits(xml.as_bytes(), sha256_bytes(xml.as_bytes()), taxonomy, &mapping, &request(), limits), Err(ExtractionError::ResourceLimit(_))));
+    });
+}

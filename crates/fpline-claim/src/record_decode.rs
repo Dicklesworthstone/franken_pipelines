@@ -203,6 +203,7 @@ fn kind(name: &str) -> Result<KindId, RecordError> {
     [
         KindId::GasVolume, KindId::Energy, KindId::LiquidVolume, KindId::VolumeDistance,
         KindId::Fraction, KindId::FractionDelta, KindId::Pressure, KindId::TempAbs, KindId::TempDelta,
+        KindId::Duration, KindId::Power, KindId::Length,
     ].into_iter().find(|kind| kind.name() == name).ok_or(invalid("record quantity kind"))
 }
 fn validate_quantity<K: Kind>(encoded: &[u8], registry: &Registry) -> Result<(), RecordError> {
@@ -226,8 +227,8 @@ pub(crate) fn decode_quantity(
     crate::legal::put_basis_row(&mut expected, row);
     let expected = expected.finish()?;
     if input.take(expected.len())? != expected { return Err(invalid("archived quantity basis differs from pinned row")); }
-    use fpline_units::{EnergyKind, FractionDeltaKind, FractionKind, GasVolume, LiquidVolume,
-        PressureKind, TempAbsKind, TempDeltaKind, VolumeDistance};
+    use fpline_units::{DurationKind, EnergyKind, FractionDeltaKind, FractionKind, GasVolume, LengthKind,
+        LiquidVolume, PowerKind, PressureKind, TempAbsKind, TempDeltaKind, VolumeDistance};
     match kind {
         KindId::GasVolume => validate_quantity::<GasVolume>(encoded, registry)?,
         KindId::Energy => validate_quantity::<EnergyKind>(encoded, registry)?,
@@ -238,6 +239,9 @@ pub(crate) fn decode_quantity(
         KindId::Pressure => validate_quantity::<PressureKind>(encoded, registry)?,
         KindId::TempAbs => validate_quantity::<TempAbsKind>(encoded, registry)?,
         KindId::TempDelta => validate_quantity::<TempDeltaKind>(encoded, registry)?,
+        KindId::Duration => validate_quantity::<DurationKind>(encoded, registry)?,
+        KindId::Power => validate_quantity::<PowerKind>(encoded, registry)?,
+        KindId::Length => validate_quantity::<LengthKind>(encoded, registry)?,
     }
     Ok((encoded.to_vec(), row.clone()))
 }

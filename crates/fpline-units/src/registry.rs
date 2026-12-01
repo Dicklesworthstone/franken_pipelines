@@ -23,6 +23,12 @@ pub enum Unit {
     Pascal,
     Kelvin,
     KelvinDelta,
+    Hour,
+    Second,
+    MechanicalHorsepower,
+    Watt,
+    Mile,
+    Metre,
 }
 impl Unit {
     pub const fn kind(self) -> KindId {
@@ -36,6 +42,9 @@ impl Unit {
             Self::Pascal => KindId::Pressure,
             Self::Kelvin => KindId::TempAbs,
             Self::KelvinDelta => KindId::TempDelta,
+            Self::Hour | Self::Second => KindId::Duration,
+            Self::MechanicalHorsepower | Self::Watt => KindId::Power,
+            Self::Mile | Self::Metre => KindId::Length,
         }
     }
     pub const fn symbol(self) -> &'static str {
@@ -53,6 +62,12 @@ impl Unit {
             Self::Pascal => "Pa",
             Self::Kelvin => "K",
             Self::KelvinDelta => "delta_K",
+            Self::Hour => "h",
+            Self::Second => "s",
+            Self::MechanicalHorsepower => "hp_mechanical",
+            Self::Watt => "W",
+            Self::Mile => "mi",
+            Self::Metre => "m",
         }
     }
     pub fn parse(symbol: &str) -> Result<Self, UnitError> {
@@ -70,6 +85,12 @@ impl Unit {
             Self::Pascal,
             Self::Kelvin,
             Self::KelvinDelta,
+            Self::Hour,
+            Self::Second,
+            Self::MechanicalHorsepower,
+            Self::Watt,
+            Self::Mile,
+            Self::Metre,
         ]
         .into_iter()
         .find(|unit| unit.symbol() == symbol)
@@ -97,6 +118,12 @@ pub enum BasisDefinition {
     AbsolutePressure,
     AbsoluteTemperature,
     TemperatureDelta,
+    /// Physical elapsed time, with a second as its SI unit. No calendar day.
+    Duration,
+    /// Physical power. Mechanical horsepower is explicitly 550 ft·lbf/s.
+    Power,
+    /// Physical length. The mile is exactly 5280 international feet.
+    Length,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BasisRow {
@@ -123,6 +150,15 @@ impl BasisRow {
             BasisDefinition::Gas(_)
             | BasisDefinition::Liquid(_)
             | BasisDefinition::VolumeDistance(_) => id.as_str().starts_with("BASE-"),
+            BasisDefinition::Duration => {
+                id.as_str().starts_with("BASE-") || (id.as_str() == "SI" && unit == Unit::Second)
+            }
+            BasisDefinition::Power => {
+                id.as_str().starts_with("BASE-") || (id.as_str() == "SI" && unit == Unit::Watt)
+            }
+            BasisDefinition::Length => {
+                id.as_str().starts_with("BASE-") || (id.as_str() == "SI" && unit == Unit::Metre)
+            }
             _ => id.as_str() == "SI" || id.as_str().starts_with("BASE-"),
         };
         if !identity_matches {
@@ -136,7 +172,10 @@ impl BasisRow {
             | (BasisDefinition::Dimensionless, Unit::Fraction | Unit::FractionDelta)
             | (BasisDefinition::AbsolutePressure, Unit::Pascal)
             | (BasisDefinition::AbsoluteTemperature, Unit::Kelvin)
-            | (BasisDefinition::TemperatureDelta, Unit::KelvinDelta) => true,
+            | (BasisDefinition::TemperatureDelta, Unit::KelvinDelta)
+            | (BasisDefinition::Duration, Unit::Hour | Unit::Second)
+            | (BasisDefinition::Power, Unit::MechanicalHorsepower | Unit::Watt)
+            | (BasisDefinition::Length, Unit::Mile | Unit::Metre) => true,
             (
                 BasisDefinition::Energy {
                     btu,
@@ -183,6 +222,9 @@ impl BasisRow {
             (BasisDefinition::VolumeDistance(_), _) => {
                 constants::barrel_cubic_metres().checked_mul(constants::mile_metres())?
             }
+            (BasisDefinition::Duration, Unit::Hour) => constants::hour_seconds(),
+            (BasisDefinition::Power, Unit::MechanicalHorsepower) => constants::mechanical_horsepower_watts(),
+            (BasisDefinition::Length, Unit::Mile) => constants::mile_metres(),
             _ => Rational::ONE,
         })
     }

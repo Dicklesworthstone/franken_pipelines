@@ -6,6 +6,10 @@ Turn pinned filing bytes into exact, source-bound schedule observations, with
 explicit missing and ineligible outcomes. Share one immutable concept map between
 Survey ingestion and future Stamp consumers. Decode actual FERC eTariff export
 records and compare snapshots without inferring operative legal authority.
+Map legacy DBF schedule cells and bridge usable XBRL/DBF observations into
+immutable Plumb FilingFacts using a separate admitted FilingAct.
+Append source-bound parser and mapping corrections on the same issuer vintage,
+preserving the earlier extraction and its restrictions (BD-035 / BD-051).
 
 ## Inputs
 
@@ -31,6 +35,25 @@ exact XBRL periods. No period, context or taxonomy fallback is available.
 wire profile. It is distinct from the submission XML schemas. Export creation
 time is not a publication timestamp.
 
+`extract_dbf` accepts the exact DBF/FPT byte pair, expected digests, an immutable
+`DbfScheduleMap`, explicit table/respondent/report-year selectors and bounds. The
+map pins the physical descriptor structure, supported reporting years, row and
+additional field selectors, current/prior columns and output unit bindings.
+
+`admit_xbrl` and `admit_dbf` select an observation inside its immutable batch.
+Callers also supply an admitted FilingAct, source restrictions, sender taint,
+filing metadata and a registered exact unit basis. Respondent identity requires
+an explicit authority-pinned entity-scheme binding or period-scoped legacy
+crosswalk. Zone-less reporting dates require an explicit offset convention and
+its source-owner authority; no geography or host timezone is consulted.
+
+`reextract_xbrl` and `reextract_dbf` take the previous opaque FilingFact followed
+by the corresponding admission arguments. They use the same immutable-batch
+selection and validation paths as initial admission. The current parser version,
+mapping digest, respondent authority, period convention and applicable mapping
+date determine the new extraction identity; callers cannot supply a replacement
+number or a fabricated parser identity.
+
 ## Outputs
 
 An immutable `ExtractionBatch` retains the decoded source document, mapping,
@@ -54,6 +77,15 @@ bytes and SHA-256. RTF receives bounded structural validation; it is not rendere
 or executed. Snapshot diff retains original and new record locations. Omission
 from a later export is `AbsentFromExport`, never an inferred legal withdrawal.
 
+DBF observations retain original fixed-width field bytes, physical record/field
+coordinates, deletion markers and descriptor precision. Selected respondent/year
+records outside the mapping remain in an explicit unmatched census. An
+`AdmittedExtraction` couples the opaque FilingFact with companion provenance for
+trusted storage; external record projections still use Plumb's disclosure guard.
+Successful re-extraction returns another `AdmittedExtraction`, with current
+source provenance and a FilingFact whose ancestry names the exact predecessor.
+The earlier body remains available unchanged; the issuer vintage is retained.
+
 ## Invariants
 
 - Source bytes are hashed before decoding; taxonomy and mapping pins must agree.
@@ -73,6 +105,19 @@ from a later export is `AbsentFromExport`, never an inferred legal withdrawal.
   legal authority, publication evidence or complete action history.
 - Unknown schemas and exhausted limits return typed failures without partial
   successful documents.
+- DBF numeric identifiers and character selectors match exact declared types;
+  deleted rows remain auditable but cannot supply an admitted value.
+- Admission binds the original source, filing instrument, publication, world,
+  mapping digest, mapping date, respondent authority and period convention.
+  Source, FilingAct and sender restrictions survive admission.
+- Re-extraction additionally preserves the prior world, cell key, issuer vintage,
+  filing instrument, FilingAct, publication, raw source digest and exact token.
+  Its extraction identity must change. Core `FilingFact::reextract` joins the
+  predecessor's confidentiality, rights and existence restrictions directly;
+  a weaker new handoff cannot remove them.
+- Reporting precision remains separate from lexical scale. Fractional currency
+  minor units refuse instead of rounding. Unsupported XBRL accuracy remains in
+  extraction rather than becoming an overstated FilingFact.
 
 ## Refusals
 
@@ -80,6 +125,11 @@ Map/schema drift is 242 `SchemaDrift`; changed source/reparse identity is 247
 `ReparseMismatch`; duplicate use is 207 `Conflicted`; incompatible or absent unit
 bindings are 184 `UndeclaredUnit`; unasked use is 250 `UnaskedAsZero`; required
 missing, blank or unsupported cells are 270 `FilingIncomplete`.
+At re-extraction, a changed source/token, key/vintage, instrument, FilingAct or
+publication, or an unchanged extraction identity, refuses 108 `EditNotSupersede`.
+A changed world refuses 305 `WorldMismatch`. The shared source checks still
+refuse duplicate, unavailable, unmapped or incompatible-unit observations before
+construction; a correction does not bypass those checks.
 
 Lexical parsing rejects malformed and nonfinite numbers, overflow, excess scale,
 fractional currency minor units, unsupported calendar duration components,
@@ -106,6 +156,8 @@ They do not themselves authenticate an issuer, prove acquisition/publication,
 admit a schema, mint legal authority, certify a schedule or establish measured
 physical truth. Official source acquisition, mapping qualification and FilingAct
 admission remain separate source-owner responsibilities.
+The optional bridge consumes that upstream admission; it does not replace it or
+upgrade reported values into measured evidence or operative tariff authority.
 
 ## Validity domain
 
@@ -114,6 +166,9 @@ Maps use the registry's bounded 4 MiB TOML profile. Extraction separately bounds
 mapped rows, candidate/dimension comparisons, one value and retained value bytes.
 The default extraction limits are 100,000 rows, two million comparisons, 1 MiB per
 mapped value and 32 MiB of retained mapped text, in addition to decoder limits.
+Canonical dimensional identities have a separate 32 MiB cumulative budget.
+Numeric/duration duplicates cannot be split into usable observations merely by
+changing language, context IDs, unit IDs, XML prefixes or CDATA boundaries.
 
 Decimal scales are at most 38. Duration parsing covers nonnegative ordered day,
 hour, minute and second components; years, months and weeks are unsupported.
@@ -124,6 +179,24 @@ eTariff supports the export V1 namespace `http://ferc.gov/etariffExport.xsd`
 and the field sequence published in the public September 2015 Viewer Guide.
 Limits bound XML, headers/records, decoded payload bytes, retained text and RTF
 nesting. Opaque non-RTF payloads are preserved without document validation.
+
+DBF mapping currently covers numeric cells in annual Forms 2, 2-A and 6; quarterly
+forms refuse rather than being assigned an annual interval. Limits separately
+bound decoded bytes, one million mapped observations and eight million selector
+checks. Annual current/prior columns retain distinct reporting years.
+
+FilingFact admission covers registered exact quantities, money and XBRL nil.
+Physical quantities include duration (`h`, `s`), power (`hp_mechanical`, `W`) and
+international length (`mi`, `m`). The duration-hours transformation admits only
+exact finite hours and retains the original ISO token. Its transformed decimal
+scales do not assert the source duration's accuracy. Plain `hp` is ambiguous and
+refuses. Every output still requires its matching registered basis; admission
+does not silently convert a seconds basis into hours or miles into metres.
+XBRL `decimals` from zero through 38 and `INF` are representable; negative decimals
+and finite significant-digit precision refuse at this bridge. Date-only XBRL
+end/instant values use the following midnight, while dateTime values retain their
+stated instant. Fractional seconds that the integer-second core cannot represent
+refuse; explicit timezones and source-owner offsets are range checked.
 
 ## Oracles
 
@@ -139,6 +212,16 @@ version diffs. The actual `etariff_xml` cargo-fuzz entry point uses the same rea
 decoder driver as integration tests and retains three synthetic corpus seeds.
 Registry execution counts remain zero until an executed campaign supplies evidence.
 
+Synthetic DBF and admission integration tests exercise actual physical decoding,
+pinned mapping, exact current/prior values, crosswalk identity, source byte
+coordinates, separate lexical/reporting precision, missing/deleted/duplicate
+refusals, leap-year intervals, source/act binding and guarded disclosure. These
+are authored regression tests, not independently qualified official filings.
+Correction regressions use separately pinned synthetic mapping interpretations
+over identical raw XBRL/DBF bytes. They cover immutable predecessor links and
+issuer vintages, unchanged-identity and changed-source/key refusals, and inherited
+restrictions through the core constructor.
+
 ### Primary format references
 
 - [FERC eTariff Viewer Guide, public September 2015 edition, export schema pp.44–45](https://www.ferc.gov/sites/default/files/2020-06/etariff-viewer-guide.pdf).
@@ -152,8 +235,13 @@ or qualified here. Full XSD/custom datatype validation, full-form census gates,
 governed acquisition, persistent schema-quarantine admission, live weekly harvest,
 eCFR/submission-XML readers, independent publication proof, CLI integration and
 the full BD-055/BD-063 acceptance suites remain outstanding.
+The correction APIs construct immutable records; they do not append an admission
+event, update an anchor or qualify a changed schema for decision use. BD-051's
+historical cuts and operational admission coordinates remain store responsibilities.
 
-Duration, date and text extraction does not yet extend Plumb's exact quantity
-kinds to hours/horsepower/mileage or admit those shapes as FilingFacts. Official
-captures, fresh-process/ISA replay, native tests and million-input fuzz campaigns
-are not claimed by the authored fixtures. No bead or acceptance gate is closed.
+Civil date support and free text remain extraction outputs; the core does not
+yet admit those nonnumeric value shapes as FilingFacts. The new physical kinds
+do not establish operating availability, certificated capacity, calendar-day
+semantics or an interval-total Claim. Official captures, fresh-process/ISA replay,
+native tests and million-input fuzz campaigns are not claimed by the authored
+fixtures. No bead or acceptance gate is closed.

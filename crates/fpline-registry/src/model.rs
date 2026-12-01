@@ -20,7 +20,8 @@ text_enum!(RegistryKind {
 text_enum!(UnitKind {
     Energy => "energy", GasVolume => "std_gas_volume", LiquidVolume => "liq_volume",
     VolumeDistance => "volume_distance", Fraction => "fraction", FractionDelta => "fraction_delta",
-    Pressure => "pressure", TemperatureAbsolute => "temperature_absolute", TemperatureDelta => "temperature_delta"
+    Pressure => "pressure", TemperatureAbsolute => "temperature_absolute", TemperatureDelta => "temperature_delta",
+    Duration => "duration", Power => "power", Length => "length"
 });
 text_enum!(Representation { ScaledDecimal => "scaled_decimal" });
 text_enum!(EvidenceOrigin { Synthetic => "synthetic", Specification => "specification", Captured => "captured" });
@@ -125,6 +126,11 @@ pub enum BasisDefinition {
     AbsolutePressure,
     AbsoluteTemperature,
     TemperatureDelta,
+    /// Physical elapsed duration. No gas-day or calendar convention is implied.
+    Duration,
+    /// Physical power; the unit distinguishes mechanical horsepower from watts.
+    Power,
+    Length,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BasisRow {

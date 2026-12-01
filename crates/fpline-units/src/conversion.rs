@@ -105,6 +105,9 @@ pub fn convert_basis<K: Kind>(
         ) => true,
         (BasisDefinition::Liquid(a), BasisDefinition::Liquid(b))
         | (BasisDefinition::VolumeDistance(a), BasisDefinition::VolumeDistance(b)) => a == b,
+        (BasisDefinition::Duration, BasisDefinition::Duration)
+        | (BasisDefinition::Power, BasisDefinition::Power)
+        | (BasisDefinition::Length, BasisDefinition::Length) => true,
         (a, b) => a == b && from.id() == target.id(),
     };
     if !compatible {
