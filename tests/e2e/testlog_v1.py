@@ -680,16 +680,21 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
         raise AssertionError(f"seq {idx}: exec.bin_digest must be blake3 digest")
     if bdig != expected_bin_digests[bname]:
         raise AssertionError(f"seq {idx}: exec.bin_digest mismatch against run.start inputs")
-    if exec_rec["outcome"] not in VALID_EXEC_OUTCOMES:
-        raise AssertionError(f"seq {idx}: invalid exec.outcome {exec_rec['outcome']!r}")
-    if exec_rec["exit"] is not None and (
-        not isinstance(exec_rec["exit"], int) or exec_rec["exit"] < 0
-    ):
+    outcome = exec_rec["outcome"]
+    if not isinstance(outcome, str) or outcome not in VALID_EXEC_OUTCOMES:
+        raise AssertionError(f"seq {idx}: invalid exec.outcome {outcome!r}")
+    exit_code = exec_rec["exit"]
+    signal = exec_rec["signal"]
+    if exit_code is not None and (type(exit_code) is not int or exit_code < 0):
         raise AssertionError(f"seq {idx}: exec.exit must be non-negative int or null")
-    if exec_rec["signal"] is not None and (
-        not isinstance(exec_rec["signal"], int) or exec_rec["signal"] <= 0
-    ):
+    if signal is not None and (type(signal) is not int or signal <= 0):
         raise AssertionError(f"seq {idx}: exec.signal must be positive int or null")
+    if exit_code is not None and signal is not None:
+        raise AssertionError(f"seq {idx}: exec.exit and exec.signal cannot both be set")
+    if outcome == "exit_no_envelope" and exit_code is None:
+        raise AssertionError(f"seq {idx}: exit_no_envelope requires an exit code")
+    if outcome == "signal" and signal is None:
+        raise AssertionError(f"seq {idx}: signal requires a signal number")
 
 
 def validate_log_bytes(
@@ -1240,6 +1245,23 @@ def evidence_self_test() -> int:
     exec_rec["bin_digest"] = blake3_bytes(b"wrong")
     reject(validate, "exec.bin_digest mismatch")
     exec_rec["bin_digest"] = pin
+
+    for fields, diagnostic in (
+        ({"exit": True}, "exec.exit must be non-negative int or null"),
+        ({"exit": None, "signal": True, "outcome": "signal"}, "exec.signal must be positive int or null"),
+        ({"exit": None}, "exit_no_envelope requires an exit code"),
+        ({"signal": 9}, "exec.exit and exec.signal cannot both be set"),
+        ({"exit": None, "outcome": "signal"}, "signal requires a signal number"),
+        ({"outcome": ["signal"]}, "invalid exec.outcome"),
+    ):
+        rows[1]["exec"] = {**exec_rec, **fields}
+        reject(validate, diagnostic)
+        cases += 1
+    rows[1]["exec"] = {**exec_rec, "exit": None, "signal": 9, "outcome": "signal"}
+    validate()
+    cases += 1
+    rows[1]["exec"] = exec_rec
+
     del rows[0]["inputs"]["bin:xtask"]
     rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
     reject(validate, "missing or mismatched run.start pin")
