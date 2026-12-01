@@ -4546,19 +4546,29 @@ mod tests {
         let e1 = reconcile_deployed_parsers(&reg_no_rss, &[], true).expect_err("omitted ferc_rss must fail");
         assert!(e1.iter().any(|d| d.code == "unregistered_parser" && d.subject == "ferc_rss"));
 
-        // 2. Target bound to wrong parser crate (`etariff_xml` -> `fpline-xbrl` instead of `fpline-filing`)
+        // 2a. A planned target with the wrong crate parses but fails the M0 census.
         let wrong_bind = txt.replace(
-            "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"",
-            "target_id = \"etariff_xml\"\ncrate = \"fpline-xbrl\"",
+            "target_id = \"cer_csv\"\ncrate = \"fpline-harvest\"",
+            "target_id = \"cer_csv\"\ncrate = \"fpline-xbrl\"",
         );
-        assert_ne!(wrong_bind, txt, "etariff_xml binding mutation must not be a no-op");
+        assert_ne!(wrong_bind, txt, "cer_csv binding mutation must not be a no-op");
         let reg_wrong = parse_fuzz_registry(&wrong_bind, Some(&root)).expect("parses");
         assert_eq!(
-            reg_wrong.targets.iter().find(|t| t.target_id == "etariff_xml").expect("etariff_xml").crate_name,
+            reg_wrong.targets.iter().find(|t| t.target_id == "cer_csv").expect("cer_csv").crate_name,
             "fpline-xbrl"
         );
         let e2 = reconcile_deployed_parsers(&reg_wrong, &[], true).expect_err("wrong parser binding must fail");
-        assert!(e2.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "etariff_xml"));
+        assert!(e2.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "cer_csv"));
+
+        // 2b. An implemented target's harness must be inside its declared crate.
+        let wrong_harness_owner = txt.replace(
+            "target_id = \"etariff_xml\"\ncrate = \"fpline-filing\"",
+            "target_id = \"etariff_xml\"\ncrate = \"fpline-xbrl\"",
+        );
+        assert_ne!(wrong_harness_owner, txt, "etariff_xml binding mutation must not be a no-op");
+        let e2b = parse_fuzz_registry(&wrong_harness_owner, Some(&root))
+            .expect_err("implemented target with a harness outside its declared crate must fail");
+        assert!(e2b.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "etariff_xml"));
 
         // 3. Changed BD-232 bootstrap client executable digest
         let bc_txt = fs::read_to_string(root.join("data/fixtures/bd-011/m0-closure/bootstrap-client-valid.toml")).expect("bc");
