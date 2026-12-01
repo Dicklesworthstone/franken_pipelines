@@ -4094,7 +4094,8 @@ pub fn verify_fixture_suite(
     let deny_src = fs::read_to_string(deny_path)
         .map_err(|e| format!("failed to read {}: {e}", deny_path.display()))?;
     let deny_policy = parse_deny_toml(&deny_src)?;
-    let extra_layers = load_budget_layers(&repo_root.join("registries/budgets.toml"));
+    let budgets_path = resolve_fixture_entry(repo_root, "registries/budgets.toml")?;
+    let extra_layers = load_budget_layers(&budgets_path);
 
     let mut failures = Vec::new();
     let mut total_files_pinned = 0usize;
@@ -4139,7 +4140,7 @@ pub fn verify_fixture_suite(
     }
 
     // 2. Compute and assert top-level digests (1..4 here; 5 & 6 after running clean cases) (4.7).
-    let live_profiles_path = repo_root.join("registries/build_profiles.toml");
+    let live_profiles_path = resolve_fixture_entry(repo_root, "registries/build_profiles.toml")?;
     let live_profiles_src = fs::read_to_string(&live_profiles_path)
         .map_err(|e| format!("failed to read {}: {e}", live_profiles_path.display()))?;
     let live_profiles = parse_build_profiles_toml(&live_profiles_src)?;
@@ -4156,7 +4157,7 @@ pub fn verify_fixture_suite(
                     "top-level digest mismatch 'fd_as_00.checksum': declared={declared_cs}, expected={FD_AS_00_CHECKSUM}"
                 ));
             }
-            let stack_lock_path = repo_root.join("franken-stack.lock");
+            let stack_lock_path = resolve_fixture_entry(repo_root, "franken-stack.lock")?;
             match read_stack_lock_fd_as_00_checksum(&stack_lock_path) {
                 Ok(sl_cs) if sl_cs != declared_cs => {
                     failures.push(format!(
@@ -7926,6 +7927,37 @@ pub const ALSO_BAD: usize = unsafe { 2 };
         symlink(outside, fixture.join("outside-alias")).unwrap();
         assert!(collect_fixture_rel_files(&fixture).unwrap_err().contains("resolves outside"));
         assert!(resolve_fixture_entry(&fixture, "outside-alias/benign.txt").unwrap_err().contains("resolves outside"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fixture_suite_refuses_repository_inputs_linked_outside_the_repository() {
+        use std::os::unix::fs::symlink;
+        let root = repo_root();
+        let fixture = root.join("data/fixtures/bd-004");
+        let inputs = ["registries/budgets.toml", "registries/build_profiles.toml", "franken-stack.lock"];
+        let temp = std::env::temp_dir().join(format!("fpline-fixture-repo-inputs-{}", std::process::id()));
+        for (index, outside) in std::iter::once(None).chain(inputs.map(Some)).enumerate() {
+            let repo = temp.join(index.to_string());
+            fs::create_dir_all(repo.join("registries")).unwrap();
+            let deny = repo.join("deny.toml");
+            fs::copy(root.join("deny.toml"), &deny).unwrap();
+            for input in inputs {
+                if outside == Some(input) {
+                    symlink(root.join(input), repo.join(input)).unwrap();
+                } else {
+                    fs::copy(root.join(input), repo.join(input)).unwrap();
+                }
+            }
+            let result = verify_fixture_suite(&fixture, &deny);
+            if let Some(input) = outside {
+                let error = result.expect_err("linked repository input must be refused");
+                assert!(error.contains(input) && error.contains("resolves outside"), "{error}");
+            } else {
+                let summary = result.expect("contained inputs must run the fixture suite");
+                assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+            }
+        }
     }
 
     #[test]
