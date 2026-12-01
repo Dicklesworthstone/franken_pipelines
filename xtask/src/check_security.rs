@@ -2155,7 +2155,8 @@ pub fn validate_fuzz_run_receipt_json(src: &str) -> Result<(), Vec<SecurityDiag>
                 }
             }
         }
-        let n = t.get("inputs_executed").and_then(Json::as_usize).map(|v| v as u64).unwrap_or(0);
+        let inputs_executed = t.get("inputs_executed").and_then(Json::as_usize);
+        let n = inputs_executed.unwrap_or(0) as u64;
         let crashes_opt = t.get("crashes").and_then(Json::as_usize).map(|v| v as u64);
         let timeouts_opt = t.get("timeouts").and_then(Json::as_usize).map(|v| v as u64);
         match (crashes_opt, timeouts_opt) {
@@ -2172,7 +2173,12 @@ pub fn validate_fuzz_run_receipt_json(src: &str) -> Result<(), Vec<SecurityDiag>
             }
         }
         if run_class == "wiring_smoke_1e3" && exec_status == Some("NOT-RUN") {
-            if n != 0 {
+            if inputs_executed.is_none() {
+                diags.push(SecurityDiag::ci(
+                    "fuzz_receipt_missing_inputs", tid,
+                    format!("NOT-RUN target {tid:?} must explicitly report integer inputs_executed=0"),
+                ));
+            } else if n != 0 {
                 diags.push(SecurityDiag::ci("planned_target_nonzero_counts", tid, format!("NOT-RUN target `{tid}` must report inputs_executed=0, got {n}")));
             }
         } else if n < min_inputs {
@@ -4590,6 +4596,18 @@ mod tests {
         let p_errs = reconcile_deployed_parsers(&reg, &[("new_unregistered_parser".to_owned(), "fpline-harvest".to_owned())], true)
             .expect_err("adding a new parser without registry entry must fail");
         assert!(p_errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "new_unregistered_parser"));
+    }
+
+    #[test]
+    fn fuzz_not_run_requires_an_explicit_integer_zero() {
+        let valid = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2","execution_status":"NOT-RUN","inputs_executed":0,"crashes":0,"timeouts":0}]}"#;
+        validate_fuzz_run_receipt_json(valid).expect("explicit zero is permitted");
+        for replacement in [r#""inputs_executed":0.25,"#, r#""inputs_executed":-1,"#, ""] {
+            let raw = valid.replace(r#""inputs_executed":0,"#, replacement);
+            assert_ne!(valid, raw);
+            let errors = validate_fuzz_run_receipt_json(&raw).expect_err("invalid or missing count");
+            assert!(errors.iter().any(|d| d.code == "fuzz_receipt_missing_inputs"), "{errors:?}");
+        }
     }
 
     #[test]
