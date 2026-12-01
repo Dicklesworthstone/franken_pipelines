@@ -36,6 +36,8 @@ const EXPECTED_REQUIRED_CHECKS: &[&str] = &[
     "check-cx", "check-names", "check-lifts", "check-flags", "check-claims", "check-ci",
 ];
 const COVERED_PREFIXES: &[&str] = &["asupersync", "fsqlite", "frankensim"];
+const WORKSPACE_CLIPPY_COMMAND: &str = "cargo clippy --locked --workspace --all-targets -- -D warnings";
+const CODEC_FUZZ_CHECK_COMMAND: &str = "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets";
 const ALL_ADRS: &[&str] = &[
     "ADR-NAME-01", "ADR-RNG-01", "ADR-LEAD-01", "ADR-LEAD-02", "ADR-LEAD-03",
     "ADR-LEAD-04", "ADR-LEAD-05", "ADR-LEAD-06", "ADR-LEAD-07", "ADR-LEAD-08",
@@ -414,8 +416,8 @@ pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str
         ("ci_wf_ka_sub_12_probe", "bd012_probe_ka_sub_12"),
         ("ci_wf_ka_sub_12_flag", "--ka-sub-12-digest"),
         ("ci_wf_fpline_core_test", "-p fpline-core"),
-        ("ci_wf_clippy", "cargo clippy --locked --workspace --all-targets -- -D warnings"),
-        ("ci_wf_fuzz_check", "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets"),
+        ("ci_wf_clippy", WORKSPACE_CLIPPY_COMMAND),
+        ("ci_wf_fuzz_check", CODEC_FUZZ_CHECK_COMMAND),
         ("ci_wf_aggregate_cmd", "--aggregate-receipts"),
     ] {
         if !clean.contains(tok) {
@@ -656,6 +658,11 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
     required_workflow_steps(&clean, "plan_lint", &[], label, &mut errs);
     let aggregate = required_workflow_steps(&clean, "aggregate", &["verify_aggregate"], label, &mut errs);
     let step_lines = |id: &str| lane.get(id).map_or(&[][..], Vec::as_slice);
+    for (step, command) in [("clippy_check", WORKSPACE_CLIPPY_COMMAND), ("fuzz_check", CODEC_FUZZ_CHECK_COMMAND)] {
+        if !step_lines(step).iter().any(|line| line == command) {
+            errs.push(format!("ci_wf_check_execution ({label}): missing executable {step} gate"));
+        }
+    }
     let checks = step_lines("workspace_checks");
     if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.windows(3).any(|lines| {
         lines == ["cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\", "--require-live \\"]
@@ -1746,6 +1753,20 @@ mod tests {
             assert!(workflow.contains(from), "mutation source drift: {from}");
             let errs = validate_live_workflow(&workflow.replacen(from, to, 1), &cfg, "mutated");
             assert!(errs.iter().any(|e| e.contains(diagnostic)), "{from}: {errs:?}");
+        }
+    }
+
+    #[test]
+    fn live_workflow_rejects_cargo_gates_that_only_echo_the_command() {
+        let cfg = load_live_lanes();
+        let workflow = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        for (step, command) in [("clippy_check", WORKSPACE_CLIPPY_COMMAND), ("fuzz_check", CODEC_FUZZ_CHECK_COMMAND)] {
+            let changed = workflow.replacen(command, &format!("echo '{command}'"), 1);
+            assert_ne!(changed, workflow, "missing command for {step}");
+            let errors = validate_live_workflow(&changed, &cfg, "echoed");
+            assert!(errors.iter().any(|error| error == &format!(
+                "ci_wf_check_execution (echoed): missing executable {step} gate",
+            )), "{step}: {errors:?}");
         }
     }
 
