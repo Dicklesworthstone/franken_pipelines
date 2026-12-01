@@ -435,34 +435,46 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
     })
 }
 
-fn sorted_md_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension().and_then(|e| e.to_str()) == Some("md")
-                && p.file_name().and_then(|s| s.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-        })
-        .collect();
-    paths.sort();
-    paths
+pub(crate) fn read_adr_markdown(dir: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let canonical = dir.canonicalize().map_err(|e| format!("failed to resolve ADR directory {}: {e}", dir.display()))?;
+    let entries = fs::read_dir(&canonical).map_err(|e| format!("failed to read ADR directory {}: {e}", dir.display()))?;
+    let paths = crate::rust_scan::sort_directory_entries(entries.map(|entry| entry.map(|entry| entry.path())))
+        .map_err(|e| format!("failed to enumerate ADR directory {}: {e}", dir.display()))?;
+    let mut documents = Vec::new();
+    for path in paths {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("md")
+            || path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
+        {
+            continue;
+        }
+        if let Some(text) = read_contained_adr(&canonical, &path)? {
+            documents.push((path, text));
+        }
+    }
+    Ok(documents)
 }
 
-pub fn load_budget_amend_adrs(adr_dir: &Path) -> Vec<ParsedBudgetAmendAdr> {
-    sorted_md_files(adr_dir)
-        .into_iter()
-        .filter_map(|p| fs::read_to_string(&p).ok().and_then(|t| parse_budget_amend_adr(&t, &p)))
-        .collect()
+pub(crate) fn read_contained_adr(root: &Path, path: &Path) -> Result<Option<String>, String> {
+    let resolved = crate::rust_scan::resolve_contained_path(root, path)?;
+    let metadata = fs::metadata(&resolved).map_err(|e| format!("failed to inspect ADR {}: {e}", path.display()))?;
+    if metadata.is_dir() { return Ok(None); }
+    if !metadata.is_file() { return Err(format!("ADR {} is not a regular file", path.display())); }
+    fs::read_to_string(resolved).map(Some).map_err(|e| format!("failed to read ADR {}: {e}", path.display()))
 }
 
-fn load_hub_adr_allowed_edges(adr_dir: &Path) -> BTreeSet<String> {
+pub fn load_budget_amend_adrs(adr_dir: &Path) -> Result<Vec<ParsedBudgetAmendAdr>, String> {
+    Ok(parse_budget_amend_documents(&read_adr_markdown(adr_dir)?))
+}
+
+fn parse_budget_amend_documents(documents: &[(PathBuf, String)]) -> Vec<ParsedBudgetAmendAdr> {
+    documents.iter().filter_map(|(path, text)| parse_budget_amend_adr(text, path)).collect()
+}
+
+fn hub_adr_allowed_edges(documents: &[(PathBuf, String)]) -> BTreeSet<String> {
     let mut allowed = BTreeSet::new();
-    for path in sorted_md_files(adr_dir) {
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+    for (_, text) in documents {
         // REVIEW-falsepass-4 3.5: only approved/accepted ADRs may lift a §42.3 fpline-hub deny.
-        if !has_approved_adr_status(&text) {
+        if !has_approved_adr_status(text) {
             continue;
         }
         for line in text.lines().map(str::trim) {
@@ -832,8 +844,18 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
 
     let row_by_name: BTreeMap<String, &BudgetRow> = opts.registry.crates.iter().map(|r| (r.crate_name.clone(), r)).collect();
     let layer_by_name = crate_layer_map(opts.registry);
-    let budget_adrs = load_budget_amend_adrs(opts.adr_dir);
-    let hub_adr_edges = load_hub_adr_allowed_edges(opts.adr_dir);
+    let adr_documents = match read_adr_markdown(opts.adr_dir) {
+        Ok(documents) => documents,
+        Err(error) => {
+            diags.push(LayerDiagnostic::new(
+                pid, inv, "PR2", "check-layers::adr_scan_failed", pid, "profile", None, None,
+                "§0.7 / §42.4 (ADR evidence must be readable)", error,
+            ));
+            Vec::new()
+        }
+    };
+    let budget_adrs = parse_budget_amend_documents(&adr_documents);
+    let hub_adr_edges = hub_adr_allowed_edges(&adr_documents);
     let allow_lists = compute_milestone_allow_lists(opts.registry, profile_ms, &hub_adr_edges);
 
     let roots = select_profile_root_ids(meta, profile);
@@ -1592,14 +1614,59 @@ mod tests {
 
     fn eval(meta: &CargoMetadata, profile: &BuildProfile, reg: &BudgetRegistry) -> ProfileLayerReport {
         let empty = Path::new("/nonexistent-bd003-test");
+        static EMPTY_ADRS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let adr_dir = EMPTY_ADRS.get_or_init(|| temp_test_dir("empty-adrs"));
         let report = evaluate_profile_layers(meta, &LayerEvalOptions {
             profile, invocation: "unit-test-invocation", registry: reg,
-            repo_root: empty, adr_dir: empty, check_contracts_on_disk: false,
+            repo_root: empty, adr_dir, check_contracts_on_disk: false,
         });
         for d in &report.diagnostics {
             assert!(!d.message.contains("FPLINE-REF-") && !d.clause.contains("FPLINE-REF-"), "must never emit FPLINE-REF-*: {d:?}");
         }
         report
+    }
+
+    #[test]
+    fn layers_reports_adr_directory_and_read_failures() {
+        let root = temp_test_dir("adr-io");
+        let adr_dir = root.join("adrs");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let meta = clean_m0_metadata();
+        let profile = clean_m0_profile();
+        let registry = load_repo_budgets();
+        let check = |dir: &Path| evaluate_profile_layers(&meta, &LayerEvalOptions {
+            profile: &profile, invocation: "unit-adr-io", registry: &registry,
+            repo_root: &root, adr_dir: dir, check_contracts_on_disk: false,
+        });
+        assert_eq!(check(&adr_dir).verdict, "PASS");
+        let path = adr_dir.join("ADR-IO.md");
+        fs::write(&path, [0xff]).unwrap();
+        for (dir, detail) in [(&path, "failed to read ADR directory"), (&adr_dir, "failed to read ADR")] {
+            let report = check(dir);
+            assert_eq!(report.verdict, "FAIL");
+            assert!(report.diagnostics.iter().any(|d| d.check == "check-layers::adr_scan_failed" && d.message.contains(detail)));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn adr_scan_accepts_contained_files_and_rejects_outside_links() {
+        use std::os::unix::fs::symlink;
+        let root = temp_test_dir("adr-links");
+        let adr_dir = root.join("adrs");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let approved = "# ADR-HUB-001\n- **Status:** approved\nfpline-hub-edge: fpline-tariff\n";
+        let local = adr_dir.join("local.txt");
+        fs::write(&local, approved).unwrap();
+        symlink(&local, adr_dir.join("inside.md")).unwrap();
+        assert!(hub_adr_allowed_edges(&read_adr_markdown(&adr_dir).unwrap()).contains("fpline-tariff"));
+
+        let outside = root.join("outside.md");
+        fs::write(&outside, approved).unwrap();
+        symlink(outside, adr_dir.join("outside.md")).unwrap();
+        let error = read_adr_markdown(&adr_dir).unwrap_err();
+        assert!(error.contains("outside.md") && error.contains("resolves outside"), "{error}");
+        assert!(load_budget_amend_adrs(&adr_dir).is_err());
     }
 
     #[test]

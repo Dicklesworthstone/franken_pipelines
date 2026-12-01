@@ -23,7 +23,8 @@ use crate::check_deps::{
 use crate::check_layers::{
     CommonProfileArgs, ParsedBudgetAmendAdr, has_approved_adr_status, is_bead_id,
     is_first_party_pkg, jnum, jobj, jopt, jstr, load_budget_amend_adrs, load_build_profiles,
-    load_metadata_for_profile, reachable_resolved_ids, select_profile_root_ids,
+    load_metadata_for_profile, reachable_resolved_ids, read_adr_markdown, read_contained_adr,
+    select_profile_root_ids,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::Json as JsonValue;
@@ -666,33 +667,31 @@ fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
 
 /// Requires an actual ADR file matching `adr_ref` by filename/heading/Record-ID AND carrying
 /// an approved/accepted `Status:` header (REVIEW-falsepass-4 3.5).
-fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> bool {
+fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> Result<bool, String> {
     let c = adr_ref.trim();
     if Path::new(c).file_name().and_then(|name| name.to_str()) != Some(c)
         || c.contains('<') || c.contains("..")
     {
-        return false;
+        return Ok(false);
     }
     let direct_candidates = [adr_dir.join(c), adr_dir.join(format!("{c}.md"))];
     for p in direct_candidates {
-        if p.is_file()
-            && p.file_name().and_then(|x| x.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-            && let Ok(path) = crate::rust_scan::resolve_contained_path(adr_dir, &p)
-            && let Ok(body) = fs::read_to_string(path)
-        {
-            return has_approved_adr_status(&body);
+        if p.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("BUDGET-AMEND-template.md")) {
+            continue;
+        }
+        match fs::symlink_metadata(&p) {
+            Ok(_) => {
+                if let Some(body) = read_contained_adr(adr_dir, &p)? {
+                    return Ok(has_approved_adr_status(&body));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("failed to inspect ADR {}: {error}", p.display())),
         }
     }
-    fs::read_dir(adr_dir).ok().into_iter().flatten().filter_map(Result::ok).any(|e| {
-        let p = e.path();
-        p.is_file()
-            && p.extension().and_then(|x| x.to_str()) == Some("md")
-            && p.file_name().and_then(|x| x.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-            && crate::rust_scan::resolve_contained_path(adr_dir, &p)
-                .ok()
-                .and_then(|path| fs::read_to_string(path).ok())
-                .is_some_and(|body| adr_file_identifies_ref(&p, &body, c) && has_approved_adr_status(&body))
-    })
+    Ok(read_adr_markdown(adr_dir)?.iter().any(|(path, body)| {
+        adr_file_identifies_ref(path, body, c) && has_approved_adr_status(body)
+    }))
 }
 
 /// Exact Gregorian UTC date `YYYY-MM-DD` (Howard Hinnant's civil-from-days algorithm).
@@ -970,9 +969,13 @@ fn evaluate_profile_scope_with_catalog(
                 VarianceClass::DeferredIntegration if rec.deferred_slice.is_none() || rec.evidence.trim().is_empty() => {
                     diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::variance_missing_deferred_slice", cn, "§42.4 class 3", "class 3 (deferred_integration) requires non-empty `deferred_slice` and `evidence`"));
                 }
-                VarianceClass::RemovedScope if !rec.scope_change_adr.as_deref().is_some_and(|r| approved_scope_change_adr_exists(opts.adr_dir, r)) => {
-                    diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::removed_scope_requires_adr", cn, "§42.4 class 4 (only low-LOC class requiring approved scope-change ADR)", format!("crate `{cn}` class 4 (removed_scope) lacks an approved scope-change ADR in {}", opts.adr_dir.display())));
-                }
+                VarianceClass::RemovedScope => match rec.scope_change_adr.as_deref()
+                    .map(|reference| approved_scope_change_adr_exists(opts.adr_dir, reference)).transpose()
+                {
+                    Ok(Some(true)) => {}
+                    Ok(_) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::removed_scope_requires_adr", cn, "§42.4 class 4 (only low-LOC class requiring approved scope-change ADR)", format!("crate `{cn}` class 4 (removed_scope) lacks an approved scope-change ADR in {}", opts.adr_dir.display()))),
+                    Err(error) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::scope_change_adr_scan_failed", cn, "§42.4 class 4", error)),
+                },
                 _ => {}
             }
             rec
@@ -1192,7 +1195,13 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let adr_dir = common.adr_dir();
     let lifts_resolved = lifts_path.unwrap_or_else(|| common.repo_root.join("registries/lifts.toml"));
-    let budget_adrs = load_budget_amend_adrs(&adr_dir);
+    let budget_adrs = match load_budget_amend_adrs(&adr_dir) {
+        Ok(adrs) => adrs,
+        Err(error) => {
+            eprintln!("check-scope::adr_scan_failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let stack_dig = fs::read(common.repo_root.join("franken-stack.lock")).ok().map(|b| blake3_digest(&b));
     // Explicit metadata can describe an isolated source fixture; the consumer
     // evidence still comes from the checked-in export beside the tool's inputs.
@@ -1610,6 +1619,15 @@ mod tests {
         assert_eq!(eval_var(v4).verdict, "FAIL", "proposed scope ADR must fail");
         fs::write(adr_dir.join("ADR-SCOPE-001.md"), "# ADR-SCOPE-001\n- **Status:** approved\n").unwrap();
         assert_eq!(eval_var(v4).verdict, "PASS", "approved scope ADR must pass");
+
+        let fallback_ref = v4.replace("ADR-SCOPE-001", "ADR-SCOPE-002");
+        fs::write(adr_dir.join("scope-change-record.md"), "# ADR-SCOPE-002\n- **Status:** approved\n").unwrap();
+        assert_eq!(eval_var(&fallback_ref).verdict, "PASS");
+        fs::write(adr_dir.join("000-unreadable.md"), [0xff]).unwrap();
+        let scan_error = eval_var(&fallback_ref);
+        assert_eq!(scan_error.verdict, "FAIL");
+        assert!(scan_error.diagnostics.iter().any(|d| d.check == "check-scope::scope_change_adr_scan_failed"
+            && d.message.contains("000-unreadable.md")));
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -2165,7 +2183,7 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
             (ThresholdVerdict::Pass, "PASS")
         };
 
-        let live_adrs = load_budget_amend_adrs(&adr_dir_live);
+        let live_adrs = load_budget_amend_adrs(&adr_dir_live).unwrap();
         let xtask_meta = single_crate_meta("xtask", xtask_dir);
         let live_report = evaluate_profile_scope(&xtask_meta, &ScopeEvalOptions {
             profile: &profile,
