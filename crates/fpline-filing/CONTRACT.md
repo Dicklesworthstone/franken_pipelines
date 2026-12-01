@@ -6,6 +6,8 @@ Turn pinned filing bytes into exact, source-bound schedule observations, with
 explicit missing and ineligible outcomes. Share one immutable concept map between
 Survey ingestion and future Stamp consumers. Decode actual FERC eTariff export
 records and compare snapshots without inferring operative legal authority.
+Map legacy DBF schedule cells and bridge usable XBRL/DBF observations into
+immutable Plumb FilingFacts using a separate admitted FilingAct.
 
 ## Inputs
 
@@ -31,6 +33,18 @@ exact XBRL periods. No period, context or taxonomy fallback is available.
 wire profile. It is distinct from the submission XML schemas. Export creation
 time is not a publication timestamp.
 
+`extract_dbf` accepts the exact DBF/FPT byte pair, expected digests, an immutable
+`DbfScheduleMap`, explicit table/respondent/report-year selectors and bounds. The
+map pins the physical descriptor structure, supported reporting years, row and
+additional field selectors, current/prior columns and output unit bindings.
+
+`admit_xbrl` and `admit_dbf` select an observation inside its immutable batch.
+Callers also supply an admitted FilingAct, source restrictions, sender taint,
+filing metadata and a registered exact unit basis. Respondent identity requires
+an explicit authority-pinned entity-scheme binding or period-scoped legacy
+crosswalk. Zone-less reporting dates require an explicit offset convention and
+its source-owner authority; no geography or host timezone is consulted.
+
 ## Outputs
 
 An immutable `ExtractionBatch` retains the decoded source document, mapping,
@@ -54,6 +68,12 @@ bytes and SHA-256. RTF receives bounded structural validation; it is not rendere
 or executed. Snapshot diff retains original and new record locations. Omission
 from a later export is `AbsentFromExport`, never an inferred legal withdrawal.
 
+DBF observations retain original fixed-width field bytes, physical record/field
+coordinates, deletion markers and descriptor precision. Selected respondent/year
+records outside the mapping remain in an explicit unmatched census. An
+`AdmittedExtraction` couples the opaque FilingFact with companion provenance for
+trusted storage; external record projections still use Plumb's disclosure guard.
+
 ## Invariants
 
 - Source bytes are hashed before decoding; taxonomy and mapping pins must agree.
@@ -73,6 +93,14 @@ from a later export is `AbsentFromExport`, never an inferred legal withdrawal.
   legal authority, publication evidence or complete action history.
 - Unknown schemas and exhausted limits return typed failures without partial
   successful documents.
+- DBF numeric identifiers and character selectors match exact declared types;
+  deleted rows remain auditable but cannot supply an admitted value.
+- Admission binds the original source, filing instrument, publication, world,
+  mapping digest, mapping date, respondent authority and period convention.
+  Source, FilingAct and sender restrictions survive admission.
+- Reporting precision remains separate from lexical scale. Fractional currency
+  minor units refuse instead of rounding. Unsupported XBRL accuracy remains in
+  extraction rather than becoming an overstated FilingFact.
 
 ## Refusals
 
@@ -106,6 +134,8 @@ They do not themselves authenticate an issuer, prove acquisition/publication,
 admit a schema, mint legal authority, certify a schedule or establish measured
 physical truth. Official source acquisition, mapping qualification and FilingAct
 admission remain separate source-owner responsibilities.
+The optional bridge consumes that upstream admission; it does not replace it or
+upgrade reported values into measured evidence or operative tariff authority.
 
 ## Validity domain
 
@@ -125,6 +155,18 @@ and the field sequence published in the public September 2015 Viewer Guide.
 Limits bound XML, headers/records, decoded payload bytes, retained text and RTF
 nesting. Opaque non-RTF payloads are preserved without document validation.
 
+DBF mapping currently covers numeric cells in annual Forms 2, 2-A and 6; quarterly
+forms refuse rather than being assigned an annual interval. Limits separately
+bound decoded bytes, one million mapped observations and eight million selector
+checks. Annual current/prior columns retain distinct reporting years.
+
+FilingFact admission covers registered exact quantities, money and XBRL nil.
+XBRL `decimals` from zero through 38 and `INF` are representable; negative decimals
+and finite significant-digit precision refuse at this bridge. Date-only XBRL
+end/instant values use the following midnight, while dateTime values retain their
+stated instant. Fractional seconds that the integer-second core cannot represent
+refuse; explicit timezones and source-owner offsets are range checked.
+
 ## Oracles
 
 Authored synthetic tests cover exact mapping pins, date effectiveness, entity,
@@ -138,6 +180,12 @@ nil/blank/source distinctions, base64 and RTF faults, limits, duplicate keys and
 version diffs. The actual `etariff_xml` cargo-fuzz entry point uses the same real
 decoder driver as integration tests and retains three synthetic corpus seeds.
 Registry execution counts remain zero until an executed campaign supplies evidence.
+
+Synthetic DBF and admission integration tests exercise actual physical decoding,
+pinned mapping, exact current/prior values, crosswalk identity, source byte
+coordinates, separate lexical/reporting precision, missing/deleted/duplicate
+refusals, leap-year intervals, source/act binding and guarded disclosure. These
+are authored regression tests, not independently qualified official filings.
 
 ### Primary format references
 

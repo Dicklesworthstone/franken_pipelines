@@ -5,6 +5,8 @@
 //! filing authority. Admission requires the separate source-owner handoff.
 #![forbid(unsafe_code)]
 
+pub mod admission;
+pub mod dbf;
 pub mod etariff;
 pub mod extract;
 pub mod lexical;

@@ -11,7 +11,7 @@ use fpline_time::CivilDate;
 use fpline_xbrl::sha256::sha256_bytes;
 use fpline_xbrl::taxonomy::{PeriodType, TaxonomySet};
 use fpline_xbrl::xbrl::{ContextMember, DuplicateStatus, UnitMeasures, XbrlContext, XbrlDocument, XbrlError, XbrlErrorKind, XbrlFact, XbrlLimits, XbrlPeriod, XbrlValue};
-use fpline_xbrl::xml::ExpandedName;
+use fpline_xbrl::xml::{ExpandedName, XmlContent, XmlDocument, XmlNode, is_ncname};
 use fpline_xbrl::decode_xbrl_with_limits;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -39,10 +39,13 @@ pub struct ExtractionLimits {
     pub max_comparisons: usize,
     pub max_value_bytes: usize,
     pub max_retained_value_bytes: usize,
+    /// Cumulative canonical dimensional keys and their working storage. Source
+    /// context IDs and a numeric fact's language cannot split one reported cell.
+    pub max_scope_identity_bytes: usize,
 }
 impl Default for ExtractionLimits {
     fn default() -> Self {
-        Self { xbrl: XbrlLimits::default(), max_rows: 100_000, max_comparisons: 2_000_000, max_value_bytes: 1024 * 1024, max_retained_value_bytes: 32 * 1024 * 1024 }
+        Self { xbrl: XbrlLimits::default(), max_rows: 100_000, max_comparisons: 2_000_000, max_value_bytes: 1024 * 1024, max_retained_value_bytes: 32 * 1024 * 1024, max_scope_identity_bytes: 32 * 1024 * 1024 }
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -334,6 +337,7 @@ pub fn extract_xbrl_with_limits<'a>(
             cells[candidate].facts.push(ExtractedFact { fact_index, context_index, value, issues });
         }
     }
+    mark_numeric_scope_collisions(&document, &selected, &mut cells, limits.max_scope_identity_bytes)?;
     // Selected rules inherit the map's stable id order; no value sorting erases
     // a duplicate or changes its original source location.
     Ok(ExtractionBatch { document, mapping: mapping.clone(), request: request.clone(), cells, unmapped })
@@ -417,6 +421,161 @@ fn same_measures(a: &UnitMeasures, b: &UnitMeasures) -> bool {
     }
     let (an, ad) = parts(a); let (bn, bd) = parts(b);
     same(an, bn) && same(ad, bd)
+}
+// The decoder preserves language as an aspect because it also handles textual
+// facts. A numeric schedule cell cannot use language to select two values. A map
+// row already fixes concept, entity, exact period and unit; complete dimensional
+// scope is the remaining identity. Compute it once per source context, ignoring
+// context IDs and fact language but preserving every typed-domain distinction.
+fn mark_numeric_scope_collisions(
+    document: &XbrlDocument<'_>, rules: &[&MappingRule], cells: &mut [MappedCell],
+    mut remaining: usize,
+) -> Result<(), ExtractionError> {
+    let cache_bytes = document.contexts.len().checked_mul(std::mem::size_of::<Option<usize>>())
+        .ok_or(ExtractionError::ResourceLimit("scope identity cache"))?;
+    spend_scope(&mut remaining, cache_bytes)?;
+    let mut context_classes = vec![None; document.contexts.len()];
+    let mut classes = BTreeMap::<Vec<u8>, usize>::new();
+    for (rule, cell) in rules.iter().zip(cells) {
+        if !matches!(rule.transform(), Some(ValueTransform::Decimal | ValueTransform::DurationHours)) { continue; }
+        let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+        for (position, mapped) in cell.facts.iter().enumerate() {
+            let source = &document.facts[mapped.fact_index];
+            if source.parent_tuple.is_some()
+                || matches!(source.value, XbrlValue::Tuple { .. } | XbrlValue::Fraction { .. })
+                || mapped.issues.iter().any(|issue| issue.kind == ExtractionIssueKind::UndeclaredUnit) {
+                continue;
+            }
+            spend_scope(&mut remaining, std::mem::size_of::<usize>() * 6)?;
+            let class = match context_classes[mapped.context_index] {
+                Some(class) => class,
+                None => {
+                    let key = scope_key(&document.contexts[mapped.context_index], document.xml(), &mut remaining)?;
+                    let next = classes.len();
+                    let class = *classes.entry(key).or_insert(next);
+                    context_classes[mapped.context_index] = Some(class);
+                    class
+                }
+            };
+            groups.entry(class).or_default().push(position);
+        }
+        for positions in groups.into_values().filter(|positions| positions.len() > 1) {
+            for position in positions {
+                let mapped = &mut cell.facts[position];
+                if !mapped.issues.iter().any(|issue| matches!(issue.kind, ExtractionIssueKind::Duplicate(_))) {
+                    mapped.issues.insert(0, ExtractionIssue {
+                        kind: ExtractionIssueKind::Duplicate(DuplicateStatus::RequiresAnalysis),
+                        detail: "Conflicted: numeric observations share complete mapped scope regardless of source language or context ID",
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn spend_scope(remaining: &mut usize, count: usize) -> Result<(), ExtractionError> {
+    *remaining = remaining.checked_sub(count).ok_or(ExtractionError::ResourceLimit("canonical scope identity bytes"))?;
+    Ok(())
+}
+fn scope_key(context: &XbrlContext<'_>, xml: &XmlDocument<'_>, remaining: &mut usize) -> Result<Vec<u8>, ExtractionError> {
+    let mut key = ScopeWriter { bytes: Vec::new(), remaining };
+    for container in [&context.segment, &context.scenario] {
+        let Some(container) = container else { key.tag(0)?; continue; };
+        key.tag(1)?;
+        let working = container.members.len().checked_mul(std::mem::size_of::<(&ExpandedName, &ContextMember<'_>)>())
+            .ok_or(ExtractionError::ResourceLimit("scope dimension index"))?;
+        spend_scope(key.remaining, working)?;
+        let mut members = Vec::with_capacity(container.members.len());
+        for member in &container.members {
+            let axis = match member {
+                ContextMember::Explicit { dimension, .. } | ContextMember::Typed { dimension, .. } => dimension,
+                ContextMember::Other(_) => return Err(ExtractionError::SchemaDrift("unsupported content in a mapped dimensional scope")),
+            };
+            members.push((axis, member));
+        }
+        // The complete axis membership is unordered; the content of each typed
+        // member remains ordered and structurally exact after XML decoding.
+        members.sort_by(|(a, _), (b, _)| a.cmp(b));
+        key.count(members.len())?;
+        for (axis, member) in members {
+            key.name(axis)?;
+            match member {
+                ContextMember::Explicit { member, .. } => { key.tag(2)?; key.name(member)?; }
+                ContextMember::Typed { domain_node, .. } => { key.tag(3)?; key.element(xml, *domain_node)?; }
+                ContextMember::Other(_) => return Err(ExtractionError::SchemaDrift("unsupported dimensional member")),
+            }
+        }
+        key.tag(4)?;
+    }
+    Ok(key.bytes)
+}
+struct ScopeWriter<'a> { bytes: Vec<u8>, remaining: &'a mut usize }
+impl ScopeWriter<'_> {
+    fn raw(&mut self, bytes: &[u8]) -> Result<(), ExtractionError> {
+        spend_scope(self.remaining, bytes.len())?; self.bytes.extend_from_slice(bytes); Ok(())
+    }
+    fn tag(&mut self, value: u8) -> Result<(), ExtractionError> { self.raw(&[value]) }
+    fn count(&mut self, value: usize) -> Result<(), ExtractionError> { self.raw(&(value as u64).to_be_bytes()) }
+    fn text(&mut self, text: &str) -> Result<(), ExtractionError> { self.count(text.len())?; self.raw(text.as_bytes()) }
+    fn name(&mut self, name: &ExpandedName) -> Result<(), ExtractionError> { self.text(&name.namespace)?; self.text(&name.local) }
+    fn qname_bindings(&mut self, node: &XmlNode, text: &str) -> Result<(), ExtractionError> {
+        // The pinned mapper does not perform full XSD simple-type validation.
+        // Preserve possible QName interpretations conservatively, matching the
+        // decoder's opaque typed-domain policy rather than collapsing labels.
+        for (position, atom) in text.split([' ', '\t', '\r', '\n']).enumerate() {
+            let (prefix, local) = atom.split_once(':').unwrap_or(("", atom));
+            if !is_ncname(local) || (!prefix.is_empty() && !is_ncname(prefix)) { continue; }
+            self.tag(5)?; self.count(position)?;
+            self.text(node.namespaces.get(prefix).map_or("", String::as_str))?;
+        }
+        self.tag(6)
+    }
+    fn texts(&mut self, node: &XmlNode, parts: &[XmlContent]) -> Result<(), ExtractionError> {
+        let length = parts.iter().filter_map(|part| match part { XmlContent::Text { value, .. } => Some(value.len()), _ => None })
+            .try_fold(0usize, usize::checked_add).ok_or(ExtractionError::ResourceLimit("scope text bytes"))?;
+        if length == 0 { return Ok(()); }
+        // Charge the temporary concatenation before allocation, as well as the
+        // retained framed text. Adjacent CDATA/comments cannot split a value.
+        let cost = length.checked_mul(2).and_then(|n| n.checked_add(9)).ok_or(ExtractionError::ResourceLimit("scope text bytes"))?;
+        if cost > *self.remaining { return Err(ExtractionError::ResourceLimit("canonical scope identity bytes")); }
+        spend_scope(self.remaining, length)?;
+        let mut text = String::with_capacity(length);
+        for part in parts { if let XmlContent::Text { value, .. } = part { text.push_str(value); } }
+        self.tag(7)?; self.text(&text)?; self.qname_bindings(node, &text)
+    }
+    fn element(&mut self, xml: &XmlDocument<'_>, index: usize) -> Result<(), ExtractionError> {
+        enum Event { Element(usize), Content { node: usize, offset: usize } }
+        let mut pending = vec![Event::Element(index)];
+        while let Some(event) = pending.pop() {
+            match event {
+                Event::Element(index) => {
+                    let node = &xml.nodes()[index];
+                    self.tag(8)?; self.name(&node.name)?;
+                    spend_scope(self.remaining, node.attributes.len().checked_mul(std::mem::size_of::<usize>()).ok_or(ExtractionError::ResourceLimit("scope attributes"))?)?;
+                    let mut attributes: Vec<_> = node.attributes.iter().collect();
+                    attributes.sort_by(|a, b| a.name.cmp(&b.name));
+                    self.count(attributes.len())?;
+                    for attribute in attributes {
+                        self.name(&attribute.name)?; self.text(&attribute.value)?;
+                        self.qname_bindings(node, &attribute.value)?;
+                    }
+                    pending.push(Event::Content { node: index, offset: 0 });
+                }
+                Event::Content { node, offset } => {
+                    let node_value = &xml.nodes()[node];
+                    let content = &node_value.content;
+                    let mut end = offset;
+                    while end < content.len() && !matches!(content[end], XmlContent::Element { .. }) { end += 1; }
+                    self.texts(node_value, &content[offset..end])?;
+                    if let Some(XmlContent::Element { node: child }) = content.get(end) {
+                        pending.push(Event::Content { node, offset: end + 1 });
+                        pending.push(Event::Element(*child));
+                    } else { self.tag(9)?; }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 fn convert_value(fact: &XbrlFact<'_>, rule: &MappingRule) -> Result<MappedValue, ()> {
     if fact.nil { return Ok(MappedValue::Nil); }
