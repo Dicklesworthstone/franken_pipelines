@@ -90,6 +90,7 @@ mod record_decode;
 mod state;
 mod support;
 mod transform;
+mod untrusted_text;
 
 pub use calibration::*;
 pub use charges::*;
@@ -112,6 +113,7 @@ pub use record_archive::*;
 pub use state::*;
 pub use support::*;
 pub use transform::*;
+pub use untrusted_text::*;
 pub use fpline_units::rate_basis;
 
 use fpline_units::{ClassifiedOutput, OutputClass};

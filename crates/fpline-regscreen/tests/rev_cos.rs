@@ -286,8 +286,10 @@ fn current_rights_are_rechecked_before_calculation_and_every_cached_projection()
     let s = scenario(100, 100, negotiated(None));
     let calculation = s.calculate().unwrap();
     let revoked = reader(true, false);
-    assert!(hidden(calculation.project(&revoked.context()).unwrap()));
-    assert!(hidden(screen(&s.mapping, &s.inputs, &Label::public(), &revoked.context()).unwrap()));
+    assert!(matches!(calculation.project(&revoked.context()),
+        Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
+    assert!(matches!(screen(&s.mapping, &s.inputs, &Label::public(), &revoked.context()),
+        Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
     assert!(!format!("{calculation:?}").contains("C000001"));
 }
 
@@ -307,7 +309,8 @@ fn missing_amounts_do_not_erase_the_declared_source_permissions() {
     s.inputs.revenue = None;
     s.inputs.filed_cos = None;
     let revoked = reader(true, false);
-    assert!(hidden(screen(&s.mapping, &s.inputs, &Label::public(), &revoked.context()).unwrap()));
+    assert!(matches!(screen(&s.mapping, &s.inputs, &Label::public(), &revoked.context()),
+        Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
     s.remap(|spec| spec.admission.restrictions.rights = RightsManifest::new([]).unwrap());
     assert!(hidden(screen(&s.mapping, &s.inputs, &Label::public(), &s.reader.context()).unwrap()));
 }
@@ -317,7 +320,8 @@ fn source_only_authorization_is_not_an_artifact_or_public_export_grant() {
     let mut s = scenario(100, 100, negotiated(None));
     let calculation = s.calculate().unwrap();
     s.reader.usage.form = DisclosureForm::Artifact;
-    assert!(hidden(calculation.project(&s.reader.context()).unwrap()));
+    assert!(matches!(calculation.project(&s.reader.context()),
+        Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
     s.reader.usage.form = DisclosureForm::TypedValue;
     s.reader.viewer = ViewerContext::from_resolved(world(), Recipient::Public, scope("rev-cos-review"), cut().at());
     assert!(hidden(calculation.project(&s.reader.context()).unwrap()));

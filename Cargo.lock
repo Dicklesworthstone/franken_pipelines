@@ -69,6 +69,7 @@ dependencies = [
 name = "fpline-claim"
 version = "0.0.1"
 dependencies = [
+ "fpline-core",
  "fpline-money",
  "fpline-time",
  "fpline-units",
@@ -222,6 +223,9 @@ dependencies = [
 [[package]]
 name = "fpline-xbrl"
 version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
 
 [[package]]
 name = "libm"

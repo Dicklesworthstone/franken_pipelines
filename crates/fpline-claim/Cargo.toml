@@ -8,6 +8,7 @@ repository.workspace = true
 autobins = false
 
 [dependencies]
+fpline-core = { path = "../fpline-core" }
 fpline-money = { path = "../fpline-money" }
 fpline-units = { path = "../fpline-units" }
 fpline-time = { path = "../fpline-time" }
