@@ -112,6 +112,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-crosswalk"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-envelope"
 version = "0.0.1"
 dependencies = [

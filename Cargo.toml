@@ -20,6 +20,7 @@ members = [
     "crates/fpline-tariff",
     "crates/fpline-regscreen",
     "crates/fpline-ratebase",
+    "crates/fpline-crosswalk",
     "crates/fpline-coupon",
 ]
 exclude = [

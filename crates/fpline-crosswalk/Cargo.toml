@@ -1,0 +1,18 @@
+[package]
+name = "fpline-crosswalk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Explainable source-bound identity matching and historical crosswalk resolution"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true

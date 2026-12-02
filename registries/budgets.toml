@@ -558,7 +558,8 @@ main_deps = ["claim", "alignment from M3"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0 (identity slice)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-crosswalk/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-synth"
