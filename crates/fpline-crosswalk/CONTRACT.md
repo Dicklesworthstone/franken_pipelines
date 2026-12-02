@@ -1,5 +1,7 @@
 # fpline-crosswalk contract (BD-072, partial implementation)
 
+- **Earliest consuming bead:** `BD-073` (`fpl-bd-073-7rk`)
+
 ## Purpose
 
 Provide deterministic comparison, scoring and source-guarded identity history
@@ -8,7 +10,9 @@ establish issuer identity, calibration, source authenticity or permission to
 join records. The guarded history releases issuer-exact joins only when the
 retained evidence supports them without an unresolved identity conflict.
 
-## Inputs and outputs
+## Inputs
+
+### Scoring and normalization
 
 `matching::FsModel` requires an explicit feature roster, strictly interior finite
 agreement probabilities and match prior, a source pin, a registry pin and the
@@ -36,7 +40,7 @@ implicit suffix dictionary, compatibility transliteration or fuzzy identity
 claim. Controls, private-use and unassigned scalars refuse under this profile.
 Original legal names remain with their sources, outside this comparison key.
 
-## Candidate generation
+### Candidate generation
 
 `candidates::CandidateIndex` holds a bounded, source-pinned profile universe.
 Its commodity and state postings are indexed by vocabulary, so only observed,
@@ -46,29 +50,7 @@ set refuses at construction; absence must be declared as unavailable. Physical
 validity must overlap under half-open intervals. Duplicate IDs, foreign worlds
 and a query that rebinds an indexed ID to different content refuse.
 
-Each surviving pair has all five feature outcomes and explanations: normalized
-name, commodity, state and county Jaccard ratios, and coordinates. State/county
-thresholds are explicitly admitted exact rationals. Continued-fraction
-comparison handles their complete integer domain without cross-product
-overflow. Coordinates use bounded integer latitude/longitude microdegrees,
-an explicit reference and per-axis angular tolerance, with wrapped longitude.
-Different references are unavailable; this is not a geodesic distance or an
-implicit coordinate transform.
-
-The receipt binds the query, complete declared universe, source pins, name and
-comparison policies, implementation, feature details, every blocked ID and all
-applicable block reasons. Counts form a complete canonical partition. Input
-permutation changes neither the universe nor its result. The source owner must
-freeze the original-cut universe before constructing this pure index; changing
-that manifest is a different input, even when extra profiles are blocked.
-
-A candidate-pair receipt is not `history::candidate_input_digest`. An owner must
-admit the comparison evidence, bind the actual identifier, entity, validity and
-source references, and score that historical input before requesting a guarded
-join. This numerical API never authenticates source features, promotes a
-statistical match or grants disclosure.
-
-## Source identity and historical reads
+### Source identity and historical reads
 
 `identity` keeps company UUIDs distinct from key-point UUIDs. FERC CID, legacy
 DBF respondent, PHMSA OPID, EIA-176 company, CER company name and CER key point
@@ -93,6 +75,24 @@ its world, context, principal and observation policy. The authority owner must
 authenticate membership of admissions and query cuts in that context. Opaque
 anchor names and numerical sequence comparisons alone do not prove ancestry.
 
+## Outputs
+
+Each surviving pair has all five feature outcomes and explanations: normalized
+name, commodity, state and county Jaccard ratios, and coordinates. State/county
+thresholds are explicitly admitted exact rationals. Continued-fraction
+comparison handles their complete integer domain without cross-product
+overflow. Coordinates use bounded integer latitude/longitude microdegrees,
+an explicit reference and per-axis angular tolerance, with wrapped longitude.
+Different references are unavailable; this is not a geodesic distance or an
+implicit coordinate transform.
+
+The receipt binds the query, complete declared universe, source pins, name and
+comparison policies, implementation, feature details, every blocked ID and all
+applicable block reasons. Counts form a complete canonical partition. Input
+permutation changes neither the universe nor its result. The source owner must
+freeze the original-cut universe before constructing this pure index; changing
+that manifest is a different input, even when extra profiles are blocked.
+
 `CrosswalkHistory::get` and `explain` retain the complete eligible candidate
 universe, not only a winning score. `join` checks conflict before confidence:
 issuer disagreement and distinct top candidate weights within two nats remain
@@ -100,6 +100,18 @@ conflicted (248). Issuer-exact links have confidence one absent contradiction.
 Statistical scores retain their proposed state, including the 0.98 threshold,
 but remain Estimated for decision use without the independent audit; an
 unsupported join refuses 210 even when its numerical posterior is near one.
+
+`history::project_crosswalk_calculation` combines several retained reads with
+actual filing selections, additional source restrictions and all original and
+current sender labels before invoking a domain callback. The callback can join
+each authorized view at its required floor; a hidden losing candidate suppresses
+the whole combined calculation before another row's conflict or missing-input
+diagnostic. Views and decision joins retain their original scope, cut and valid-at
+time so the composition owner can check them against its selected filing period.
+This crosswalk-side helper does not create a forbidden dependency from a
+Ratebase kernel to Survey, or itself qualify the downstream calculation.
+
+## Invariants
 
 Explicit retirement and supersession events preserve predecessors, sources and
 authority evidence. They never rewrite links. Cyclic supersessions remain
@@ -117,35 +129,37 @@ schema, provenance, temporal, conflict or score diagnostics. The cached
 `CrosswalkRead` repeats that guard and retains its original sender taint on each
 projection or join. An already released view is not a continuing grant.
 
-`history::project_crosswalk_calculation` combines several retained reads with
-actual filing selections, additional source restrictions and all original and
-current sender labels before invoking a domain callback. The callback can join
-each authorized view at its required floor; a hidden losing candidate suppresses
-the whole combined calculation before another row's conflict or missing-input
-diagnostic. Views and decision joins retain their original scope, cut and valid-at
-time so the composition owner can check them against its selected filing period.
-This crosswalk-side helper does not create a forbidden dependency from a
-Ratebase kernel to Survey, or itself qualify the downstream calculation.
-
-Broken evidence chains refuse 246, missing source-rights coverage 344, unknown
-original availability 221 and future original availability 208. These are
-existing refusal codes. A derived receipt is neither durable CELL-FIL admission
-nor proof that a company is the physical operator of a pipeline or point.
-
-## Invariants and determinism
-
 All reductions follow canonical feature or candidate order. Logarithms and
 exponentials use the sole `fpline_core::det` boundary. Models, scores and fitting
 receipts bind the matching implementation. Name-policy identity binds both the
 normalizer and its frozen Unicode tables. Runtime behavior uses neither host
 Unicode tables, locale, filesystem, network, wall clock nor randomness.
 
+## Refusals
+
+Broken evidence chains refuse 246, missing source-rights coverage 344, unknown
+original availability 221 and future original availability 208. These are
+existing refusal codes. A derived receipt is neither durable CELL-FIL admission
+nor proof that a company is the physical operator of a pipeline or point.
+
+## Determinism class
+
 The numerical output class is BitwisePortable under the core arithmetic
 contract. Cross-platform execution remains pending. This is not an interval
 error bound or statistical audit. Source admission and disclosure belong to the
 owning evidence/history boundary; the pure kernels assume access to their inputs.
 
-## Bounds and errors
+## Evidence class of outputs
+
+A candidate-pair receipt is not `history::candidate_input_digest`. An owner must
+admit the comparison evidence, bind the actual identifier, entity, validity and
+source references, and score that historical input before requesting a guarded
+join. This numerical API never authenticates source features, promotes a
+statistical match or grants disclosure.
+
+## Validity domain
+
+### Bounds and errors
 
 EM accepts at most 65,536 observations and 1,000 iterations. The complete roster
 has at most the five named features. Names and suffixes are bounded at 4,096
@@ -156,7 +170,7 @@ feature set and 262,144 members across the declared universe.
 input and representation failures. They are library errors, not invented
 FPLINE refusal-registry entries.
 
-## Oracles and remaining qualification
+## Oracles
 
 The synthetic Rust regressions cover the bead's exact one-fifth posterior,
 exact two-thirds Jaccard overlap, missing terms, permutation, contribution sums,
@@ -177,6 +191,8 @@ clearly synthetic snapshot handoffs. They cover original-context isolation,
 form/CID evidence, availability, explicit and cyclic lifecycle changes,
 same-cut replay, hidden losing evidence, source revocation, missing provenance
 and refusal precedence. They do not substitute for the official source audit.
+
+## Known gaps
 
 This increment does not supply source acquisition, the complete official filer
 population, durable CELL-FIL rows, the product
