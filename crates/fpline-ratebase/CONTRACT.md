@@ -1,5 +1,8 @@
 # fpline-ratebase contract (BD-076/BD-077, partial implementation)
 
+- **Authoring beads:** `BD-076`, `BD-077`
+- **Earliest consuming bead:** `BD-082` (`fpl-bd-082-oen`)
+
 ## Purpose
 
 Provide the shared D-11 five-year Kahn oil-index calculation, an admitted workbook
