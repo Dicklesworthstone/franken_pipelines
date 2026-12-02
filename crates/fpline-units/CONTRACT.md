@@ -1,5 +1,7 @@
 # fpline-units contract (BD-014)
 
+- **Earliest consuming bead:** `BD-015` (`fpl-bd-015-xhz`)
+
 ## Purpose
 Provide typed quantities, checked bases, exact constants and explicit,
 source-bearing conversions for the units spine. No fs-qty, runtime or platform
