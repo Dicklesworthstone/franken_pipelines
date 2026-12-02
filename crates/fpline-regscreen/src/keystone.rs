@@ -7,10 +7,17 @@ use fpline_time::Month;
 use fpline_units::{constants::barrel_cubic_metres, Digest, Rational, UnitError};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod filing;
+pub use filing::*;
+
 pub const HASKETT: &str = "International boundary at or near Haskett, Manitoba";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Product { Heavy, Light }
+
+/// The source owner's interpretation of the published flow direction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BorderDirection { IntoUnitedStates, IntoCanada }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FlowUnit { ThousandCubicMetresPerDay, CubicMetresPerDay }
@@ -26,6 +33,7 @@ pub struct CerFlow {
     pub company: String,
     pub point: String,
     pub trade_type: String,
+    pub direction: BorderDirection,
     pub unit: FlowUnit,
     pub daily_token: String,
 }
@@ -96,6 +104,14 @@ pub struct VolumeComparison {
     pub within_one_percent: bool,
 }
 
+impl VolumeComparison {
+    /// Reduced absolute relative error as a numerator and positive denominator.
+    pub fn absolute_relative_residual(&self) -> (u128, u128) {
+        let residual = self.signed_relative_residual;
+        (residual.numerator().unsigned_abs(), residual.denominator())
+    }
+}
+
 pub fn compare_volumes(year: i32, published_company: &str, snapshot: &SourcePin,
     rows: &[CerFlow], filed_barrels: Rational) -> Result<VolumeComparison, KeystoneError> {
     if !(2020..=2025).contains(&year) || published_company.is_empty()
@@ -107,7 +123,8 @@ pub fn compare_volumes(year: i32, published_company: &str, snapshot: &SourcePin,
     let mut records = BTreeSet::new();
     for row in rows {
         if row.source != snapshot.fingerprint() || row.record == 0 || row.company != published_company
-            || row.point != HASKETT || row.trade_type != "Export" || row.period.year() != year {
+            || row.point != HASKETT || row.trade_type != "Export" || row.direction != BorderDirection::IntoUnitedStates
+            || row.period.year() != year {
             return Err(KeystoneError::SourceMismatch);
         }
         if !records.insert(row.record) || ordered.insert((row.period, row.product), row).is_some() {

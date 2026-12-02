@@ -17,7 +17,8 @@ fn fixture(year: i32) -> (SourcePin, Vec<CerFlow>) {
             rows.push(CerFlow {
                 source: source.fingerprint(), record: rows.len() as u64 + 1,
                 period: Month::new(year, month).unwrap(), product, company: "synthetic company".into(),
-                point: HASKETT.into(), trade_type: "Export".into(), unit: FlowUnit::ThousandCubicMetresPerDay,
+                point: HASKETT.into(), trade_type: "Export".into(), direction: BorderDirection::IntoUnitedStates,
+                unit: FlowUnit::ThousandCubicMetresPerDay,
                 daily_token: if product == Product::Light { "0" } else { "1.0" }.into(),
             });
         }
@@ -68,13 +69,14 @@ fn mixed_coordinates_missing_or_padded_panels_cannot_pass() {
     assert_eq!(reject(&duplicate), KeystoneError::Duplicate);
     let mut duplicate = rows.clone(); duplicate[1].record = duplicate[0].record;
     assert_eq!(reject(&duplicate), KeystoneError::Duplicate);
-    for change in 0..5 {
+    for change in 0..6 {
         let mut panel = rows.clone();
         match change {
             0 => panel[0].source = hash(b"another source vintage"),
             1 => panel[0].company = "different company".into(),
             2 => panel[0].point = "different key point".into(),
             3 => panel[0].trade_type = "Import".into(),
+            4 => panel[0].direction = BorderDirection::IntoCanada,
             _ => panel[0].period = Month::new(2023, 1).unwrap(),
         }
         assert_eq!(reject(&panel), KeystoneError::SourceMismatch);
