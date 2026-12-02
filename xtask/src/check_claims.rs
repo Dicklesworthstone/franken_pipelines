@@ -9,6 +9,7 @@
 //! public trait `impl` headers/members) as well as `as f64`/`as f32` casts inside K/E bodies.
 //! Dimensionless positions pass only behind a named newtype or an explicit in-comment exemption
 //! naming the item, each exempted parameter/return slot, and a meaningful >= 20-char reason.
+//! Body casts require an individual review in `registries/claim_cast_exemptions.toml`.
 //!
 //! Std-only; reuses `crate::rust_scan` (single shared `cfg(test)` stripper + Cargo target walker),
 //! `crate::check_budgets`, `crate::check_layers`, `crate::check_flags::{lex_rust, find_matching,
@@ -22,10 +23,11 @@ use std::fs;
 use crate::check_budgets::{Layer, load_budgets_from_path};
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
 use crate::check_flags::{Tok, TokKind, discover_crate_roots, find_matching, lex_rust};
-use crate::check_layers::{crate_layer_map, crates_in_layers};
+use crate::check_layers::{crate_layer_map, crates_in_layers, is_bead_id};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::Json;
-use crate::rust_scan::{collect_crate_non_test_sources, strip_cfg_test_preserving_lines};
+use crate::rust_scan::{collect_crate_non_test_sources, resolve_contained_path, strip_cfg_test_preserving_lines};
+use crate::toml_lite::{self, Value as TomlValue};
 
 // ============================================================================
 // Data Structures
@@ -69,11 +71,20 @@ pub struct ClaimExemption {
     pub item: String,
     pub params: Vec<String>,
     pub reason: String,
+    pub cast: Option<ClaimCastSite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClaimCastSite {
+    col: usize,
+    expression: String,
+    cast_index: usize,
+    owner_bead: String,
 }
 
 impl ClaimExemption {
     pub fn to_json_value(&self) -> Json {
-        jobj(vec![
+        let mut fields = vec![
             ("crate", jstr(&self.crate_name)),
             ("file", jstr(&self.file)),
             ("item", jstr(&self.item)),
@@ -81,7 +92,16 @@ impl ClaimExemption {
             ("line", jnum(self.line)),
             ("params", jstr_arr(&self.params)),
             ("reason", jstr(&self.reason)),
-        ])
+        ];
+        if let Some(site) = &self.cast {
+            fields.extend([
+                ("col", jnum(site.col)),
+                ("expression", jstr(&site.expression)),
+                ("cast_index", jnum(site.cast_index)),
+                ("owner_bead", jstr(&site.owner_bead)),
+            ]);
+        }
+        jobj(fields)
     }
 }
 
@@ -588,12 +608,160 @@ fn extract_head_type_ident(slice: &[Tok]) -> String {
 // Public Boundary & K/E Cast Inspector (F7.4 & F7.5)
 // ============================================================================
 
+const CAST_EXEMPTION_REGISTRY: &str = "registries/claim_cast_exemptions.toml";
+
+struct ReviewedCast {
+    crate_name: String,
+    file: String,
+    item: String,
+    expression: String,
+    expression_tokens: Vec<TokKind>,
+    cast_index: usize,
+    target_offset: usize,
+    item_digest: String,
+    reason: String,
+    owner_bead: String,
+}
+
+fn parse_cast_exemptions(text: &str) -> Result<Vec<ReviewedCast>, String> {
+    let doc = toml_lite::parse(text)?;
+    let root = &doc.root;
+    let owner_bead = root.get("owner_bead").and_then(TomlValue::as_str).filter(|id| is_bead_id(id));
+    let rows = root.get("cast").and_then(TomlValue::as_array);
+    let (Some(owner_bead), Some(rows)) = (owner_bead, rows) else {
+        return Err("cast exemption registry requires owner_bead and [[cast]] records".into());
+    };
+    if root.len() != 3 || root.get("schema").and_then(TomlValue::as_i64) != Some(1) {
+        return Err("invalid cast exemption registry schema".into());
+    }
+    rows.iter().enumerate().map(|(index, row)| {
+        let error = |message: &str| format!("cast exemption {}: {message}", index + 1);
+        let fields = row.as_table().filter(|fields| fields.len() == 7)
+            .ok_or_else(|| error("expected exactly crate, file, item, expression, cast_index, item_digest, and reason"))?;
+        let required = |key: &str| fields.get(key).and_then(TomlValue::as_str)
+            .filter(|value| !value.trim().is_empty()).ok_or_else(|| error(key));
+        let crate_name = required("crate")?;
+        let file = required("file")?;
+        let item = required("item")?;
+        let reason = required("reason")?;
+        let item_digest = required("item_digest")?;
+        let expression = required("expression")?;
+        let cast_index = fields.get("cast_index").and_then(TomlValue::as_i64)
+            .and_then(|value| usize::try_from(value).ok()).filter(|&value| value > 0)
+            .ok_or_else(|| error("cast_index must be a positive integer"))?;
+        if !is_meaningful_reason(reason) {
+            return Err(error("reason must explain the conversion"));
+        }
+        if !item_digest.strip_prefix("blake3:").is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err(error("item_digest must be a lowercase BLAKE3 digest"));
+        }
+        let expression_tokens: Vec<_> = lex_rust(expression).into_iter().map(|token| token.kind).collect();
+        let target_offset = expression_tokens.windows(2).enumerate().filter_map(|(at, pair)| {
+            match pair {
+                [TokKind::Ident(keyword), TokKind::Ident(ty)]
+                    if keyword == "as" && matches!(ty.as_str(), "f64" | "f32") => Some(at + 1),
+                _ => None,
+            }
+        }).nth(cast_index - 1).ok_or_else(|| error("cast_index does not identify a float cast in expression"))?;
+        Ok(ReviewedCast {
+            crate_name: crate_name.to_owned(), file: file.to_owned(), item: item.to_owned(),
+            expression: expression.to_owned(), expression_tokens, cast_index, target_offset,
+            item_digest: item_digest.to_owned(), reason: reason.to_owned(), owner_bead: owner_bead.to_owned(),
+        })
+    }).collect()
+}
+
+fn load_cast_exemptions(root: &Path) -> Result<Vec<ReviewedCast>, String> {
+    let path = root.join(CAST_EXEMPTION_REGISTRY);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("failed to inspect {}: {error}", path.display())),
+    }
+    let path = resolve_contained_path(root, &path)?;
+    let text = fs::read_to_string(&path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+    parse_cast_exemptions(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn token_byte_offset(src: &str, lines: &[usize], token: &Tok) -> usize {
+    let line_start = lines[token.line - 1];
+    line_start + src[line_start..].char_indices().nth(token.col - 1).expect("token position in source").0
+}
+
+/// Resolve reviews only in conventional crate modules and only for file-scope free functions.
+/// Matches are token-based within the full expression. The item digest also binds the uses
+/// of its result, so moving a reviewed computation into a raw export cannot inherit the review.
+fn reviewed_cast_sites<'a>(
+    crate_name: &str, file: &str, src: &str, toks: &[Tok], reviews: &'a [ReviewedCast],
+) -> BTreeMap<usize, Option<&'a ReviewedCast>> {
+    let mut sites = BTreeMap::new();
+    let Some(module) = file.strip_prefix(&format!("crates/{crate_name}/src/"))
+        .and_then(|relative| relative.strip_suffix(".rs")).filter(|stem| !stem.contains('/')) else {
+        return sites;
+    };
+    let module_prefix = if module == "lib" { "crate::".to_owned() } else { format!("crate::{module}::") };
+    let reviews: Vec<_> = reviews.iter().filter(|review| review.crate_name == crate_name && review.file == file).collect();
+    if reviews.is_empty() { return sites; }
+    let lines: Vec<_> = std::iter::once(0).chain(src.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let mut matched_reviews = BTreeMap::new();
+    let (mut i, mut item_start) = (0, 0);
+    while i < toks.len() {
+        match &toks[i].kind {
+            TokKind::Ident(keyword) if keyword == "fn" => {
+                let open = scan_top_level(toks, i + 1, toks.len(), &['{', ';'], false);
+                if toks.get(open).is_some_and(|token| token.kind == TokKind::Punct('{')) {
+                    let close = find_matching(toks, open, '{', '}');
+                    if let Some(Tok { kind: TokKind::Ident(name), .. }) = toks.get(i + 1)
+                        && toks[close].kind == TokKind::Punct('}')
+                    {
+                        let item = format!("{module_prefix}{name}");
+                        let digest = || {
+                            let start = token_byte_offset(src, &lines, &toks[item_start]);
+                            let end = token_byte_offset(src, &lines, &toks[close]) + 1;
+                            blake3_digest(&src.as_bytes()[start..end])
+                        };
+                        for (row, review) in reviews.iter().copied().enumerate().filter(|(_, r)| r.item == item) {
+                            if review.item_digest != digest() { continue; }
+                            let mut matches = toks[open + 1..close].windows(review.expression_tokens.len())
+                                .enumerate().filter(|(_, window)| window.iter().map(|token| &token.kind).eq(&review.expression_tokens));
+                            if let Some((start, _)) = matches.next() && matches.next().is_none() {
+                                let target = open + 1 + start + review.target_offset;
+                                if let Some(previous) = matched_reviews.insert(row, target) {
+                                    sites.insert(previous, None);
+                                    sites.insert(target, None);
+                                } else {
+                                    sites.entry(target).and_modify(|site| *site = None).or_insert(Some(review));
+                                }
+                            }
+                        }
+                    }
+                    item_start = close + 1;
+                    i = item_start;
+                    continue;
+                }
+            }
+            TokKind::Punct(open @ ('(' | '[' | '{')) => {
+                let close = match open { '(' => ')', '[' => ']', _ => '}' };
+                i = find_matching(toks, i, *open, close);
+                if *open == '{' { item_start = i + 1; }
+            }
+            TokKind::Punct(';') => item_start = i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    sites
+}
+
 struct ScanCtx<'a> {
     crate_name: &'a str,
     layer: &'a str,
     file: &'a str,
     tainted: &'a BTreeSet<String>,
     exemptions_src: &'a [ParsedExemption],
+    reviewed_casts: BTreeMap<usize, Option<&'a ReviewedCast>>,
     violations: Vec<ClaimViolation>,
     active_exemptions: Vec<ClaimExemption>,
 }
@@ -622,6 +790,7 @@ impl<'a> ScanCtx<'a> {
                 item: ex.item.clone(),
                 params: ex.params.clone(),
                 reason: ex.reason.clone(),
+                cast: None,
             });
             return;
         }
@@ -680,7 +849,7 @@ impl<'a> ScanCtx<'a> {
         }
     }
 
-    fn scan_body_for_float_casts(&mut self, toks: &[Tok], start: usize, end: usize, symbol: &str, item_line: usize) {
+    fn scan_body_for_float_casts(&mut self, toks: &[Tok], start: usize, end: usize, symbol: &str) {
         let mut i = start;
         while i < end {
             if matches!(&toks[i].kind, TokKind::Ident(id) if id == "use") {
@@ -709,15 +878,21 @@ impl<'a> ScanCtx<'a> {
                     j += 2;
                 }
                 if j < end && let TokKind::Ident(ty) = &toks[j].kind && self.tainted.contains(ty) {
-                    if let Some(ex) = match_exemption(self.exemptions_src, item_line, &[symbol], &["cast"]) {
+                    if let Some(Some(review)) = self.reviewed_casts.remove(&j) {
                         self.active_exemptions.push(ClaimExemption {
                             crate_name: self.crate_name.to_owned(),
                             layer: self.layer.to_owned(),
                             file: self.file.to_owned(),
-                            line: ex.line,
-                            item: ex.item.clone(),
-                            params: ex.params.clone(),
-                            reason: ex.reason.clone(),
+                            line: toks[j].line,
+                            item: review.item.clone(),
+                            params: Vec::new(),
+                            reason: review.reason.clone(),
+                            cast: Some(ClaimCastSite {
+                                col: toks[j].col,
+                                expression: review.expression.clone(),
+                                cast_index: review.cast_index,
+                                owner_bead: review.owner_bead.clone(),
+                            }),
                         });
                     } else {
                         self.violations.push(ClaimViolation {
@@ -838,7 +1013,7 @@ impl<'a> ScanCtx<'a> {
         // 3. Scan body for `as f64`/`as f32` casts.
         if hdr_end < limit && lex[hdr_end].kind == TokKind::Punct('{') {
             let body_close = find_matching(lex, hdr_end, '{', '}').min(limit.saturating_sub(1));
-            self.scan_body_for_float_casts(lex, hdr_end + 1, body_close, name, *item_line);
+            self.scan_body_for_float_casts(lex, hdr_end + 1, body_close, name);
             (body_close + 1).min(limit)
         } else {
             (hdr_end + 1).min(limit)
@@ -993,7 +1168,7 @@ impl<'a> ScanCtx<'a> {
                     );
                     let semi = if ty_end < close && lex[ty_end].kind == TokKind::Punct('=') {
                         let s = scan_top_level(lex, ty_end + 1, close, &[';'], false);
-                        self.scan_body_for_float_casts(lex, ty_end + 1, s, cname, *cline);
+                        self.scan_body_for_float_casts(lex, ty_end + 1, s, cname);
                         s
                     } else {
                         ty_end
@@ -1231,7 +1406,7 @@ impl<'a> ScanCtx<'a> {
                             );
                             let semi = if ty_end < end && toks[ty_end].kind == TokKind::Punct('=') {
                                 let s = scan_top_level(toks, ty_end + 1, end, &[';'], false);
-                                self.scan_body_for_float_casts(toks, ty_end + 1, s, cname, *cline);
+                                self.scan_body_for_float_casts(toks, ty_end + 1, s, cname);
                                 s
                             } else {
                                 ty_end
@@ -1377,13 +1552,13 @@ impl<'a> ScanCtx<'a> {
                 } else {
                     i + 1
                 };
-                if let Some(Tok { kind: TokKind::Ident(cname), line: cline, .. }) = toks.get(name_idx)
+                if let Some(Tok { kind: TokKind::Ident(cname), .. }) = toks.get(name_idx)
                     && toks.get(name_idx + 1).is_some_and(|t| t.kind == TokKind::Punct(':'))
                 {
                     let eq_or_semi = scan_top_level(toks, name_idx + 2, end, &['=', ';'], false);
                     let semi = if eq_or_semi < end && toks[eq_or_semi].kind == TokKind::Punct('=') {
                         let s = scan_top_level(toks, eq_or_semi + 1, end, &[';'], false);
-                        self.scan_body_for_float_casts(toks, eq_or_semi + 1, s, cname, *cline);
+                        self.scan_body_for_float_casts(toks, eq_or_semi + 1, s, cname);
                         s
                     } else {
                         eq_or_semi
@@ -1395,14 +1570,14 @@ impl<'a> ScanCtx<'a> {
 
             // Private `fn`: skip signature for public boundary checks, but scan body for `as f64`/`as f32` casts.
             if matches!(&toks[i].kind, TokKind::Ident(id) if id == "fn") {
-                let (fname, fline) = match toks.get(i + 1) {
-                    Some(Tok { kind: TokKind::Ident(n), line, .. }) => (n.as_str(), *line),
-                    _ => ("<fn>", toks[i].line),
+                let fname = match toks.get(i + 1) {
+                    Some(Tok { kind: TokKind::Ident(n), .. }) => n.as_str(),
+                    _ => "<fn>",
                 };
                 let body_start = scan_top_level(toks, i + 1, end, &['{', ';'], false);
                 i = if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
                     let close = find_matching(toks, body_start, '{', '}').min(end.saturating_sub(1));
-                    self.scan_body_for_float_casts(toks, body_start + 1, close, fname, fline);
+                    self.scan_body_for_float_casts(toks, body_start + 1, close, fname);
                     (close + 1).min(end)
                 } else {
                     (body_start + 1).min(end)
@@ -1416,40 +1591,54 @@ impl<'a> ScanCtx<'a> {
 
 /// Scans a single K/E crate's `(file_label, source_text)` entries for bare float boundaries and
 /// `as f64`/`as f32` casts, stripping `cfg(test)` items via the shared `rust_scan` analyzer (F7.4).
-pub fn scan_crate_sources_for_claims(
+#[cfg(test)]
+fn scan_crate_sources_for_claims(
     crate_name: &str,
     layer: Layer,
     files: &[(String, String)],
 ) -> (Vec<ClaimViolation>, Vec<ClaimExemption>) {
+    scan_claims_with_reviews(crate_name, layer, files, &[])
+}
+
+fn scan_claims_with_reviews(
+    crate_name: &str,
+    layer: Layer,
+    files: &[(String, String)],
+    reviews: &[ReviewedCast],
+) -> (Vec<ClaimViolation>, Vec<ClaimExemption>) {
     if !matches!(layer, Layer::K | Layer::E) {
         return (Vec::new(), Vec::new());
     }
-    let tokenized: Vec<(&str, Vec<Tok>, Vec<ParsedExemption>)> = files
+    let tokenized: Vec<_> = files
         .iter()
         .map(|(label, src)| {
             let stripped = strip_cfg_test_preserving_lines(src);
-            (label.as_str(), lex_rust(&stripped), parse_exemptions_from_src(&stripped))
+            let tokens = lex_rust(&stripped);
+            let exemptions = parse_exemptions_from_src(&stripped);
+            let sites = reviewed_cast_sites(crate_name, label, &stripped, &tokens, reviews);
+            (label.as_str(), tokens, exemptions, sites)
         })
         .collect();
 
     let mut aliases = BTreeMap::new();
-    for (_, toks, _) in &tokenized {
+    for (_, toks, _, _) in &tokenized {
         collect_type_aliases(toks, &mut aliases);
     }
     let tainted = compute_tainted_types(&aliases);
 
     let (mut violations, mut exemptions) = (Vec::new(), Vec::new());
-    for (file_label, toks, ex_src) in &tokenized {
+    for (file_label, toks, ex_src, sites) in tokenized {
         let mut ctx = ScanCtx {
             crate_name,
             layer: layer.as_str(),
             file: file_label,
             tainted: &tainted,
-            exemptions_src: ex_src,
+            exemptions_src: &ex_src,
+            reviewed_casts: sites,
             violations: Vec::new(),
             active_exemptions: Vec::new(),
         };
-        ctx.inspect_items(toks, 0, toks.len());
+        ctx.inspect_items(&toks, 0, toks.len());
         violations.extend(ctx.violations);
         exemptions.extend(ctx.active_exemptions);
     }
@@ -1465,6 +1654,7 @@ pub fn check_workspace_claims(
     budgets_path: &Path,
     extra_crates: &[(String, PathBuf)],
 ) -> Result<ClaimsReport, String> {
+    let reviews = load_cast_exemptions(root)?;
     let budgets_bytes = fs::read(budgets_path)
         .map_err(|e| format!("failed to read `{}`: {e}", budgets_path.display()))?;
     let budgets_digest = blake3_digest(&budgets_bytes);
@@ -1498,7 +1688,7 @@ pub fn check_workspace_claims(
             scanned_files += 1;
         }
         scanned_ke_crates.push(crate_name.clone());
-        let (v, ex) = scan_crate_sources_for_claims(crate_name, layer, &file_pairs);
+        let (v, ex) = scan_claims_with_reviews(crate_name, layer, &file_pairs, &reviews);
         violations.extend(v);
         exemptions.extend(ex);
     }
@@ -1581,6 +1771,79 @@ mod tests {
 
     fn repo_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask under repo root").to_path_buf()
+    }
+
+    #[test]
+    fn live_cast_reviews_admit_the_six_ratebase_sites() {
+        let root = repo_root();
+        let report = check_workspace_claims(&root, &root.join("registries/budgets.toml"), &[]).unwrap();
+        assert!(report.passed(), "{:?}", report.violations);
+        let observed: BTreeSet<_> = report.exemptions.iter().filter_map(|review| {
+            let site = review.cast.as_ref()?;
+            assert_eq!(review.crate_name, "fpline-ratebase");
+            assert_eq!(site.owner_bead, "BD-076");
+            Some((review.item.as_str(), site.cast_index, review.line, site.col))
+        }).collect();
+        assert_eq!(observed, BTreeSet::from([
+            ("crate::comparison::compare_workpaper", 1, 213, 61),
+            ("crate::kahn::mean", 1, 605, 92),
+            ("crate::kahn::growth_factor_float", 1, 631, 48),
+            ("crate::kahn::growth_factor_float", 2, 631, 69),
+            ("crate::kahn::rational_float", 1, 644, 33),
+            ("crate::kahn::rational_float", 2, 644, 62),
+        ]));
+    }
+
+    #[test]
+    fn cast_review_is_bound_to_one_operand_in_one_item() {
+        let source = "pub fn reviewed(a: u64, b: u64) -> CanonicalF64 {\n    let value = a as f64 / b as f64;\n    CanonicalF64::new(value).unwrap()\n}";
+        let file = "crates/fpline-ratebase/src/kahn.rs";
+        let registry = format!(r#"
+schema = 1
+owner_bead = "BD-076"
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "{file}"
+item = "crate::kahn::reviewed"
+expression = "let value = a as f64 / b as f64;"
+cast_index = 1
+item_digest = "{}"
+reason = "Converts one operand only for a locally validated arithmetic ratio."
+"#, blake3_digest(source.as_bytes()));
+        let reviews = parse_cast_exemptions(&registry).unwrap();
+        let scan = |label: &str, text: &str| {
+            scan_claims_with_reviews("fpline-ratebase", Layer::K, &[(label.to_owned(), text.to_owned())], &reviews)
+        };
+        let (violations, admitted) = scan(file, source);
+        assert_eq!(admitted.len(), 1, "{admitted:?}");
+        assert_eq!(admitted[0].cast.as_ref().unwrap().cast_index, 1);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].col > admitted[0].cast.as_ref().unwrap().col);
+        assert_eq!(violations[0].code, "bare_float_cast");
+
+        for (label, changed) in [
+            (file, source.replace("let value", "let sibling = a as f64; let value")),
+            (file, source.replace("a as f64", "(a + 1) as f64")),
+            (file, source.replace("/ b as f64;", "/ b as f64 + a as f64;")),
+            (file, source.replace("fn reviewed", "fn copied")),
+            (file, format!("mod nested {{ {source} }}")),
+            ("crates/fpline-ratebase/src/copied.rs", source.to_owned()),
+            (file, source.replace("-> CanonicalF64", "-> f64").replace("CanonicalF64::new(value).unwrap()", "value")),
+            (file, source.replace("CanonicalF64::new(value)", "write_raw_export(value); CanonicalF64::new(value)")),
+        ] {
+            let (violations, admitted) = scan(label, &changed);
+            assert!(admitted.is_empty(), "{label}: {changed}: {admitted:?}");
+            assert!(violations.iter().filter(|v| v.code == "bare_float_cast").count() >= 2,
+                "{label}: {changed}: {violations:?}");
+        }
+
+        let item_wide = format!("// fpline-claims-exempt(item = \"reviewed\", params = [\"cast\"], reason = \"A comment cannot review every cast in the item\")\n{source}");
+        let (violations, admitted) = scan_crate_sources_for_claims(
+            "fpline-ratebase", Layer::K, &[(file.to_owned(), item_wide)],
+        );
+        assert!(admitted.is_empty());
+        assert_eq!(violations.iter().filter(|v| v.code == "bare_float_cast").count(), 2);
     }
 
     #[test]
