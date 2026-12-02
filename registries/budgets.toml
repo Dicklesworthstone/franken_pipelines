@@ -746,11 +746,12 @@ crate = "xtask"
 layer = "T"
 subsystem = "Coupon (checks and scoped bootstrap capture)"
 main_deps = ["std", "capture invokes the pinned external HTTPS client below"]
-kloc_target = 8.0
+kloc_target = 32.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "xtask/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-001"
 
 [[crate]]
 crate = "fpline-mcp"
