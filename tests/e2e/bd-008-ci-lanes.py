@@ -415,6 +415,7 @@ try:
     false_lane = {k: v for k, v in control.items() if k != "check_layers_receipt_digest"}
     false_lane.update(
         verdict="FAIL", resolved_profiles=[], exact_digest=None, bitwise_portable_digest=None,
+        formats_output_digest=None,
         checks={**false_lane.get("checks", {}), **dict.fromkeys(gate_digests, "NOT-ACTIVE"),
                 "check-claims": "FAIL"},
         profile_receipts={"activation_history": "current_workspace_snapshot_only", "profiles_digest": manifest_digest,
