@@ -1,0 +1,676 @@
+//! Synthetic workbook-owned cells; these tests are not sealed FERC workpapers,
+//! independent filing-lineage evidence or production known-answer qualification.
+use fpline_claim::*;
+use fpline_core::{BasisId, Digest, RuntimeId, hash::hash};
+use fpline_money::Ccy;
+use fpline_ratebase::{
+    kahn::{KahnError, QuantileConvention},
+    workpaper::*,
+};
+use fpline_time::{AvailabilityTime, Instant, SupportedTime, TimeInterval};
+use fpline_units::{BasisDefinition, BasisRow, LiqBasis, Rational, Source, Unit, WorldId};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn digest(text: &str) -> Digest {
+    hash(text.as_bytes())
+}
+fn scope(text: &str) -> ScopeId {
+    ScopeId::parse(text).unwrap()
+}
+fn time(seconds: i64) -> Instant {
+    Instant::from_unix_seconds(seconds)
+}
+fn interval(start: i64, end: i64) -> TimeInterval {
+    TimeInterval::new(time(start), time(end)).unwrap()
+}
+fn cell(sheet: &str, a1: &str) -> WorkbookCell {
+    WorkbookCell::new(sheet, a1).unwrap()
+}
+fn text(sheet: &str, a1: &str, raw: &str) -> WorkbookText {
+    WorkbookText::new(cell(sheet, a1), raw).unwrap()
+}
+fn decimal(sheet: &str, a1: &str, raw: &str) -> WorkbookDecimal {
+    WorkbookDecimal::new(cell(sheet, a1), raw).unwrap()
+}
+fn rights(name: &str) -> SourceRights {
+    SourceRights {
+        source: digest(name),
+        terms: digest("synthetic source terms"),
+    }
+}
+fn admission(name: &str, sequence: u64) -> FilingAdmission {
+    FilingAdmission {
+        sequence,
+        ordinal: 0,
+        available_to_decider: AvailabilityTime::at(time(20)),
+        witness: digest(&format!("synthetic receipt {name}")),
+        restrictions: SourceRestrictions {
+            label: Label::public(),
+            rights: RightsManifest::new([rights(name)]).unwrap(),
+        },
+    }
+}
+fn source_admission(
+    source: WorkpaperSourceId,
+    name: &str,
+    sequence: u64,
+) -> (WorkpaperSourceId, FilingAdmission) {
+    let mut admission = admission(name, sequence);
+    admission.restrictions.rights = RightsManifest::new([SourceRights {
+        source: source.rights_source(),
+        terms: digest("synthetic source terms"),
+    }])
+    .unwrap();
+    (source, admission)
+}
+fn basis(unit: Unit, liquid: LiqBasis, reference: &str) -> BasisRow {
+    BasisRow::new(
+        BasisId::parse("BASE-WORKBOOK-BM").unwrap(),
+        unit,
+        if unit == Unit::BarrelMile {
+            BasisDefinition::VolumeDistance(liquid)
+        } else {
+            BasisDefinition::Liquid(liquid)
+        },
+        Source::new(reference, digest("synthetic BM basis")).unwrap(),
+    )
+    .unwrap()
+}
+fn spec() -> WorkpaperSpec {
+    let basis = basis(
+        Unit::BarrelMile,
+        LiqBasis::Gsv60F,
+        "synthetic barrel-mile basis",
+    );
+    let mut rows = Vec::new();
+    for index in 0..10 {
+        let row = index + 2;
+        rows.push(WorkpaperRow {
+            cid: text("Inputs", &format!("A{row}"), &format!("C{:06}", index + 1)),
+            disposition: WorkpaperDisposition::Eligible {
+                base: WorkpaperEndpoint {
+                    year: 2019,
+                    cost: decimal("Inputs", &format!("B{row}"), "1000"),
+                    currency: Ccy::Usd,
+                    barrel_miles: decimal("Inputs", &format!("D{row}"), "100"),
+                    barrel_mile_basis: basis.clone(),
+                },
+                end: WorkpaperEndpoint {
+                    year: 2024,
+                    cost: decimal(
+                        "Inputs",
+                        &format!("C{row}"),
+                        &(1000 + index * 10).to_string(),
+                    ),
+                    currency: Ccy::Usd,
+                    barrel_miles: decimal("Inputs", &format!("E{row}"), "100"),
+                    barrel_mile_basis: basis.clone(),
+                },
+            },
+        });
+    }
+    let exclusion = WorkpaperSourceId::Exclusion(digest("synthetic exclusion source"));
+    rows.push(WorkpaperRow {
+        cid: text("Inputs", "A12", "C000011"),
+        disposition: WorkpaperDisposition::Excluded {
+            reason: text("Inputs", "G12", "source-owner exclusion: missing endpoint"),
+            evidence: BTreeSet::from([exclusion.clone()]),
+        },
+    });
+    let source = SourceSha256::parse_hex(&"11".repeat(32)).unwrap();
+    let mapping = digest("synthetic input-cell mapping");
+    WorkpaperSpec {
+        schema_version: WORKPAPER_SCHEMA,
+        world: WorldId::parse("shp.workpaper").unwrap(),
+        cut: QueryCut::new(RuntimeId::parse("anc_workpaper").unwrap(), 10, time(100)).unwrap(),
+        source_sha256: source,
+        accession: "20000101-0001".into(),
+        vintage: "synthetic workbook v1".into(),
+        publication_time: AvailabilityTime::at(time(10)),
+        admission: admission("extraction", 5),
+        mapping_digest: mapping,
+        base_year: 2019,
+        end_year: 2024,
+        declared_cids: rows.iter().map(|row| row.cid.raw().to_owned()).collect(),
+        rows,
+        ppi: WorkpaperPpi {
+            series: text("Index", "A2", "synthetic-PPI-series"),
+            base_year: 2019,
+            end_year: 2024,
+            base: decimal("Index", "B2", "100.00"),
+            end: decimal("Index", "C2", "100"),
+        },
+        quantiles: WorkpaperQuantiles {
+            convention: QuantileConvention::Type7,
+            lower_formula: text("Summary", "B10", "=PERCENTILE.INC(Inputs!F2:F11,0.1)"),
+            upper_formula: text("Summary", "B11", "=PERCENTILE.INC(Inputs!F2:F11,0.9)"),
+        },
+        sources: BTreeMap::from([
+            source_admission(WorkpaperSourceId::Workbook(source), "workbook", 1),
+            source_admission(WorkpaperSourceId::Mapping(mapping), "mapping", 2),
+            source_admission(
+                WorkpaperSourceId::Basis(basis.source().digest()),
+                "basis",
+                3,
+            ),
+            source_admission(exclusion, "exclusion", 4),
+        ]),
+    }
+}
+struct Reader {
+    viewer: ViewerContext,
+    policy: DisclosurePolicy,
+    usage: DisclosureUse,
+}
+impl Reader {
+    fn context(&self) -> ViewContext<'_> {
+        ViewContext {
+            viewer: &self.viewer,
+            policy: &self.policy,
+            usage: &self.usage,
+        }
+    }
+}
+fn reader_with(
+    spec: &WorkpaperSpec,
+    omitted: Option<SourceRights>,
+    compartments: Label,
+    form: DisclosureForm,
+) -> Reader {
+    let viewer = ViewerContext::from_resolved(
+        spec.world.clone(),
+        Recipient::Principal(scope("reviewer")),
+        scope("workpaper-review"),
+        time(1000),
+    );
+    let venue = DisclosureVenue::Internal(scope("private-review"));
+    let sources: BTreeSet<_> = std::iter::once(&spec.admission)
+        .chain(spec.sources.values())
+        .flat_map(|admission| admission.restrictions.rights.sources().iter().copied())
+        .collect();
+    let grants = sources
+        .iter()
+        .filter(|source| Some(**source) != omitted)
+        .enumerate()
+        .map(|(index, source)| RightsGrant {
+            id: scope(&format!("grant-{index}")),
+            source: *source,
+            world: spec.world.clone(),
+            recipients: BTreeSet::from([viewer.recipient().clone()]),
+            purposes: BTreeSet::from([viewer.purpose().clone()]),
+            venues: BTreeSet::from([venue.clone()]),
+            forms: BTreeSet::from([form]),
+            fields: BTreeSet::new(),
+            byte_objects: BTreeSet::new(),
+            reconstruction_inputs: BTreeSet::new(),
+            required_conditions: BTreeSet::new(),
+            validity: interval(0, 2000),
+        })
+        .collect();
+    let entitlement = EntitlementGrant {
+        id: scope("internal-review"),
+        principal: scope("reviewer"),
+        world: spec.world.clone(),
+        compartments,
+        purposes: BTreeSet::from([viewer.purpose().clone()]),
+        access: EntitlementAccess::Content,
+        validity: interval(0, 2000),
+    };
+    Reader {
+        viewer,
+        policy: DisclosurePolicy::new(
+            1,
+            vec![(spec.world.clone(), Label::public())],
+            vec![entitlement],
+            grants,
+        )
+        .unwrap(),
+        usage: DisclosureUse {
+            venue,
+            form,
+            sources: sources
+                .into_iter()
+                .map(|source| (source, SourceUse::default()))
+                .collect(),
+        },
+    }
+}
+fn internal() -> Label {
+    Label::new([Restriction::Internal]).unwrap()
+}
+fn reader(spec: &WorkpaperSpec) -> Reader {
+    reader_with(spec, None, internal(), DisclosureForm::TypedValue)
+}
+fn visible<T>(result: Result<Projected<Result<T, WorkpaperError>>, ClaimError>) -> T {
+    match result {
+        Ok(Projected::Visible(Ok(value))) => value,
+        _ => panic!("expected authorized workpaper value"),
+    }
+}
+fn domain_error(
+    result: Result<Projected<Result<WorkpaperCalculation, WorkpaperError>>, ClaimError>,
+) -> WorkpaperError {
+    match result {
+        Ok(Projected::Visible(Err(error))) => error,
+        _ => panic!("expected guarded workpaper refusal"),
+    }
+}
+fn workpaper_view(spec: WorkpaperSpec) -> WorkpaperView {
+    let reader = reader(&spec);
+    let workpaper = Workpaper::from_admitted(spec).unwrap();
+    let calculation = visible(workpaper.project(&Label::public(), &reader.context()));
+    visible(calculation.project(&reader.context()))
+}
+
+#[test]
+fn exact_workbook_operands_and_excluded_rows_survive_guarded_reproduction() {
+    let spec = spec();
+    let reader = reader(&spec);
+    let workpaper = Workpaper::from_admitted(spec).unwrap();
+    let calculation = visible(workpaper.project(&Label::public(), &reader.context()));
+    let view = visible(calculation.project(&reader.context()));
+    assert_eq!(view.receipt().eligible_count(), 10);
+    assert_eq!(view.receipt().retained_count(), 8);
+    assert_eq!(view.receipt().input_digest(), view.input().digest());
+    assert_eq!(view.function_digest(), function_digest());
+    assert_ne!(view.fingerprint(), view.identity().content_digest);
+    assert_eq!(view.identity(), workpaper.identity());
+    assert_eq!(view.spec().rows.len(), 11);
+    assert_eq!(view.spec().ppi.base.raw(), "100.00");
+    assert_eq!(view.spec().ppi.base.cell(), &cell("Index", "B2"));
+    assert_eq!(
+        view.input().rows()[0].base_cost(),
+        Rational::from_integer(1000)
+    );
+    assert_eq!(
+        view.input().rows()[0].base_barrel_miles(),
+        Rational::from_integer(100)
+    );
+    assert!(matches!(
+        view.spec().rows[10].disposition,
+        WorkpaperDisposition::Excluded { .. }
+    ));
+    for debug in [
+        format!("{workpaper:?}"),
+        format!("{calculation:?}"),
+        format!("{view:?}"),
+        format!("{:?}", view.spec()),
+    ] {
+        assert!(!debug.contains("C000001"));
+        assert!(!debug.contains("100.00"));
+        assert!(!debug.contains("Inputs"));
+    }
+}
+
+#[test]
+fn source_revocation_including_nonnumeric_exclusions_blocks_cached_reads() {
+    let spec = spec();
+    let allowed = reader(&spec);
+    let workpaper = Workpaper::from_admitted(spec.clone()).unwrap();
+    let cached = visible(workpaper.project(&Label::public(), &allowed.context()));
+    for source in std::iter::once(&spec.admission)
+        .chain(spec.sources.values())
+        .flat_map(|admission| admission.restrictions.rights.sources())
+    {
+        let revoked = reader_with(&spec, Some(*source), internal(), DisclosureForm::TypedValue);
+        assert!(matches!(
+            cached.project(&revoked.context()),
+            Err(ClaimError::Refused(Refusal {
+                code: RefusalCode::GrantConditionsExceeded,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            workpaper.project(&Label::public(), &revoked.context()),
+            Err(ClaimError::Refused(Refusal {
+                code: RefusalCode::GrantConditionsExceeded,
+                ..
+            }))
+        ));
+    }
+    let narrowed = reader_with(&spec, None, internal(), DisclosureForm::Identifier);
+    assert_eq!(
+        domain_error(workpaper.project(&Label::public(), &narrowed.context())).refusal_code(),
+        Some(344)
+    );
+}
+
+#[test]
+fn sender_taint_internal_audience_and_world_survive_caching() {
+    let spec = spec();
+    let allowed = reader(&spec);
+    let workpaper = Workpaper::from_admitted(spec.clone()).unwrap();
+    let sender = Label::new([Restriction::ShipperConfidential(scope("shipper-a"))]).unwrap();
+    assert!(matches!(
+        workpaper.project(&sender, &allowed.context()).unwrap(),
+        Projected::NotFound
+    ));
+    let tainted_reader = reader_with(
+        &spec,
+        None,
+        internal().join(&sender).unwrap(),
+        DisclosureForm::TypedValue,
+    );
+    let cached = visible(workpaper.project(&sender, &tainted_reader.context()));
+    assert!(matches!(
+        cached.project(&allowed.context()).unwrap(),
+        Projected::NotFound
+    ));
+    let no_internal = reader_with(&spec, None, Label::public(), DisclosureForm::TypedValue);
+    assert!(matches!(
+        workpaper
+            .project(&Label::public(), &no_internal.context())
+            .unwrap(),
+        Projected::NotFound
+    ));
+    let mut other = reader(&spec);
+    other.viewer = ViewerContext::from_resolved(
+        WorldId::parse("shp.other").unwrap(),
+        other.viewer.recipient().clone(),
+        other.viewer.purpose().clone(),
+        other.viewer.at(),
+    );
+    assert!(matches!(
+        workpaper
+            .project(&Label::public(), &other.context())
+            .unwrap(),
+        Projected::NotFound
+    ));
+    let mut public = reader(&spec);
+    public.usage.venue = DisclosureVenue::Public(scope("public"));
+    assert!(matches!(
+        workpaper
+            .project(&Label::public(), &public.context())
+            .unwrap(),
+        Projected::NotFound
+    ));
+}
+
+#[test]
+fn publication_and_every_original_admission_must_be_available_at_the_cut() {
+    let mut variants = Vec::new();
+    for (publication, error) in [
+        (
+            AvailabilityTime::Unknown,
+            WorkpaperError::VintageUnspecified,
+        ),
+        (
+            AvailabilityTime::at(time(101)),
+            WorkpaperError::AvailabilityLookahead,
+        ),
+        (
+            AvailabilityTime::Supported(SupportedTime::new(time(99), time(101)).unwrap()),
+            WorkpaperError::AvailabilityLookahead,
+        ),
+    ] {
+        let mut changed = spec();
+        changed.publication_time = publication;
+        variants.push((changed, error));
+    }
+    for condition in 0..3 {
+        let mut changed = spec();
+        let error = if condition == 0 {
+            changed.admission.available_to_decider = AvailabilityTime::Unknown;
+            WorkpaperError::VintageUnspecified
+        } else if condition == 1 {
+            changed.admission.sequence = 11;
+            WorkpaperError::AvailabilityLookahead
+        } else {
+            changed.admission.available_to_decider = AvailabilityTime::at(time(101));
+            WorkpaperError::AvailabilityLookahead
+        };
+        variants.push((changed, error.clone()));
+        for key in spec().sources.keys() {
+            let mut changed = spec();
+            let admission = changed.sources.get_mut(key).unwrap();
+            if condition == 0 {
+                admission.available_to_decider = AvailabilityTime::Unknown;
+            } else if condition == 1 {
+                admission.sequence = 11;
+            } else {
+                admission.available_to_decider = AvailabilityTime::at(time(101));
+            }
+            variants.push((changed, error.clone()));
+        }
+    }
+    for (changed, expected) in variants {
+        let allowed = reader(&changed);
+        let hidden = reader_with(&changed, None, Label::public(), DisclosureForm::TypedValue);
+        let workpaper = Workpaper::from_admitted(changed).unwrap();
+        assert_eq!(
+            domain_error(workpaper.project(&Label::public(), &allowed.context())),
+            expected
+        );
+        assert!(matches!(
+            workpaper
+                .project(&Label::public(), &hidden.context())
+                .unwrap(),
+            Projected::NotFound
+        ));
+    }
+    assert_eq!(WorkpaperError::VintageUnspecified.refusal_code(), Some(221));
+    assert_eq!(
+        WorkpaperError::AvailabilityLookahead.refusal_code(),
+        Some(208)
+    );
+}
+
+#[test]
+fn each_material_source_requires_its_own_rights_pin_inside_the_guard() {
+    for key in spec().sources.keys() {
+        for mismatched in [false, true] {
+            let mut changed = spec();
+            changed.sources.get_mut(key).unwrap().restrictions.rights = if mismatched {
+                RightsManifest::new([rights("unrelated source")]).unwrap()
+            } else {
+                RightsManifest::new([]).unwrap()
+            };
+            let allowed = reader(&changed);
+            let hidden = reader_with(&changed, None, Label::public(), DisclosureForm::TypedValue);
+            // An untrusted handoff can be stored without turning absent source
+            // rights into a grant. Diagnostics are delayed until disclosure.
+            let workpaper = Workpaper::from_admitted(changed).unwrap();
+            assert_eq!(
+                domain_error(workpaper.project(&Label::public(), &allowed.context())),
+                WorkpaperError::SourceManifestMismatch
+            );
+            assert!(matches!(
+                workpaper
+                    .project(&Label::public(), &hidden.context())
+                    .unwrap(),
+                Projected::NotFound
+            ));
+        }
+    }
+}
+
+#[test]
+fn schema_year_currency_and_full_barrel_mile_basis_are_binding() {
+    let mut wrong = spec();
+    wrong.schema_version = 2;
+    assert!(matches!(
+        Workpaper::from_admitted(wrong),
+        Err(WorkpaperError::InvalidSchema(_))
+    ));
+    for years in [(2024, 2019), (2019, 2023), (2019, 2025)] {
+        let mut wrong = spec();
+        wrong.base_year = years.0;
+        wrong.end_year = years.1;
+        assert!(matches!(
+            Workpaper::from_admitted(wrong),
+            Err(WorkpaperError::InvalidYears)
+        ));
+    }
+    let mut wrong = spec();
+    wrong.ppi.end_year = 2023;
+    assert!(matches!(
+        Workpaper::from_admitted(wrong),
+        Err(WorkpaperError::InvalidYears)
+    ));
+    let mut wrong = spec();
+    if let WorkpaperDisposition::Eligible { base, .. } = &mut wrong.rows[0].disposition {
+        base.currency = Ccy::Cad;
+    }
+    assert!(matches!(
+        Workpaper::from_admitted(wrong),
+        Err(WorkpaperError::CurrencyMismatch)
+    ));
+    for changed in [
+        basis(
+            Unit::Barrel,
+            LiqBasis::Gsv60F,
+            "synthetic barrel-mile basis",
+        ),
+        basis(
+            Unit::BarrelMile,
+            LiqBasis::Nsv60F,
+            "synthetic barrel-mile basis",
+        ),
+        basis(
+            Unit::BarrelMile,
+            LiqBasis::Gsv60F,
+            "different source citation",
+        ),
+    ] {
+        let mut wrong = spec();
+        if let WorkpaperDisposition::Eligible { end, .. } = &mut wrong.rows[0].disposition {
+            end.barrel_mile_basis = changed;
+        }
+        assert!(matches!(
+            Workpaper::from_admitted(wrong),
+            Err(WorkpaperError::BasisMismatch)
+        ));
+    }
+}
+
+#[test]
+fn declared_cids_and_all_source_pins_prevent_silent_omission() {
+    let mut missing = spec();
+    missing.rows.pop();
+    assert!(matches!(
+        Workpaper::from_admitted(missing),
+        Err(WorkpaperError::CohortMismatch)
+    ));
+    let mut duplicate = spec();
+    duplicate.rows[1] = duplicate.rows[0].clone();
+    assert!(matches!(
+        Workpaper::from_admitted(duplicate),
+        Err(WorkpaperError::CohortMismatch)
+    ));
+    let mut missing = spec();
+    missing.sources.remove(&WorkpaperSourceId::Exclusion(digest(
+        "synthetic exclusion source",
+    )));
+    assert!(matches!(
+        Workpaper::from_admitted(missing),
+        Err(WorkpaperError::SourceManifestMismatch)
+    ));
+    let mut extra = spec();
+    extra.sources.insert(
+        WorkpaperSourceId::Exclusion(digest("unconsumed")),
+        admission("extra", 1),
+    );
+    assert!(matches!(
+        Workpaper::from_admitted(extra),
+        Err(WorkpaperError::SourceManifestMismatch)
+    ));
+    // A numerically unusable eligible row must refuse the complete calculation;
+    // it cannot silently shrink the eligible universe or become an exclusion.
+    let mut zero = spec();
+    if let WorkpaperDisposition::Eligible { base, .. } = &mut zero.rows[0].disposition {
+        base.barrel_miles = decimal("Inputs", "D2", "0");
+    }
+    let reader = reader(&zero);
+    let workpaper = Workpaper::from_admitted(zero).unwrap();
+    assert_eq!(
+        domain_error(workpaper.project(&Label::public(), &reader.context())),
+        WorkpaperError::Kahn(KahnError::NonPositiveBarrelMiles)
+    );
+}
+
+#[test]
+fn canonical_order_is_stable_but_tokens_locators_and_evidence_remain_material() {
+    let base = spec();
+    let baseline = workpaper_view(base.clone());
+    let mut shuffled = base.clone();
+    shuffled.rows.reverse();
+    let shuffled = workpaper_view(shuffled);
+    assert_eq!(baseline.identity(), shuffled.identity());
+    assert_eq!(baseline.receipt(), shuffled.receipt());
+    assert_eq!(baseline.fingerprint(), shuffled.fingerprint());
+    let mut changed = base.clone();
+    if let WorkpaperDisposition::Eligible { base, .. } = &mut changed.rows[0].disposition {
+        base.cost = decimal("Inputs", "B2", "01000.00");
+    }
+    let lexical = workpaper_view(changed);
+    assert_ne!(lexical.identity(), baseline.identity());
+    assert_eq!(lexical.input().digest(), baseline.input().digest());
+    assert_eq!(lexical.function_digest(), baseline.function_digest());
+    assert_ne!(lexical.fingerprint(), baseline.fingerprint());
+    let mut changed = base.clone();
+    changed.ppi.base = decimal("Index", "B3", "100.00");
+    assert_ne!(workpaper_view(changed).identity(), baseline.identity());
+    let mut changed = base.clone();
+    changed.admission.witness = digest("another admitted receipt");
+    assert_ne!(workpaper_view(changed).identity(), baseline.identity());
+    let mut changed = base;
+    if let WorkpaperDisposition::Excluded { reason, .. } = &mut changed.rows[10].disposition {
+        *reason = text(
+            "Inputs",
+            "G12",
+            "a different explicit source-owner exclusion",
+        );
+    }
+    assert_ne!(workpaper_view(changed).identity(), baseline.identity());
+}
+
+#[test]
+fn source_decimals_are_exact_bounded_and_keep_their_lexical_spelling() {
+    for (raw, expected) in [
+        ("00100.00", Rational::from_integer(100)),
+        ("1e2", Rational::from_integer(100)),
+        (".125", Rational::new(1, 8).unwrap()),
+        ("-1.50e-2", Rational::new(-3, 200).unwrap()),
+        ("-0.00", Rational::ZERO),
+        ("1e38", Rational::from_integer(10_i128.pow(38))),
+    ] {
+        let token = decimal("Input", "A1", raw);
+        assert_eq!(token.value(), expected);
+        assert_eq!(token.raw(), raw);
+    }
+    for raw in [
+        "NaN", "inf", "1,000", " 1", "1 ", ".", "1e", "1e39", "1/2", "1..0",
+    ] {
+        assert!(WorkbookDecimal::new(cell("Input", "A1"), raw).is_err());
+    }
+    for coordinate in ["A0", "A01", "a1", "$A$1", "XFE1", "A1048577", "A1:B2", "é1"] {
+        assert!(WorkbookCell::new("Input", coordinate).is_err());
+    }
+    assert!(WorkbookCell::new("Input", "XFD1048576").is_ok());
+}
+
+#[test]
+fn workbook_percentile_formula_cannot_be_silently_reinterpreted() {
+    let mut wrong = spec();
+    wrong.quantiles.lower_formula = text("Summary", "B10", "=PERCENTILE.EXC(Inputs!F2:F11,0.1)");
+    assert!(matches!(
+        Workpaper::from_admitted(wrong),
+        Err(WorkpaperError::UnsupportedFormula)
+    ));
+    let mut wrong = spec();
+    wrong.quantiles.lower_formula = text("Summary", "B10", "=PERCENTILE.INC(Inputs!F2:F11,0.2)");
+    assert!(matches!(
+        Workpaper::from_admitted(wrong),
+        Err(WorkpaperError::UnsupportedFormula)
+    ));
+    let mut type6 = spec();
+    type6.quantiles.convention = QuantileConvention::Type6;
+    type6.quantiles.lower_formula = text("Summary", "B10", "=PERCENTILE.EXC(Inputs!F2:F11,0.1)");
+    type6.quantiles.upper_formula = text("Summary", "B11", "=PERCENTILE.EXC(Inputs!F2:F11,0.9)");
+    let reader = reader(&type6);
+    let workpaper = Workpaper::from_admitted(type6).unwrap();
+    assert_eq!(
+        domain_error(workpaper.project(&Label::public(), &reader.context())),
+        WorkpaperError::Kahn(KahnError::UnsupportedQuantile)
+    );
+}

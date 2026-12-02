@@ -7,3 +7,7 @@
 
 pub mod comparison;
 pub mod kahn;
+pub mod oracle;
+pub mod workpaper;
+
+mod canonical;

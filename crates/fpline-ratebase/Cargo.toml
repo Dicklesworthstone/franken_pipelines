@@ -9,7 +9,10 @@ autobins = false
 description = "Source-bound Ratebase workpaper reproduction and exact cohort controls"
 
 [dependencies]
+fpline-claim = { path = "../fpline-claim" }
 fpline-core = { path = "../fpline-core" }
+fpline-money = { path = "../fpline-money" }
+fpline-time = { path = "../fpline-time" }
 fpline-units = { path = "../fpline-units" }
 
 [lints]
