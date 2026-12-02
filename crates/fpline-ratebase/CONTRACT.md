@@ -91,6 +91,18 @@ the Rust/libm path. It neither imports the candidate nor rewrites its targets.
 These examples are not the BD-060 sealed workbooks. The Rust regressions require
 the repository's remote runner or central CI before any runtime PASS is claimed.
 
+## Workpaper comparison
+
+`comparison::compare_workpaper` checks the supplied bytes against a reviewed
+BLAKE3 pin, compares the eligible and retained CIDs and every exact base-year
+weight, then checks the complete extracted numerical input digest. On agreement
+it returns the signed residual, exact decimal tolerance comparison and
+two-place display for the specified RM26-6 answer cell. The manifest owner
+must establish workbook custody and independently obtain the pin, rows and
+expected input identity. The comparison does not extract an XLSX or issue a
+gate receipt. Synthetic panels exercise both population shapes and each
+mismatch, including adjacent binary64 values on both sides of the tolerance.
+
 ## Known gaps
 
 The official workbook extraction/admission, independently frozen BD-060 oracle

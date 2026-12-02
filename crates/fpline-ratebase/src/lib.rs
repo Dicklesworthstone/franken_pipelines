@@ -5,4 +5,5 @@
 //! authenticated capture, independent filing-lineage proof or public release.
 #![forbid(unsafe_code)]
 
+pub mod comparison;
 pub mod kahn;
