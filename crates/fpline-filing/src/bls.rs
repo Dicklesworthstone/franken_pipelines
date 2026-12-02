@@ -2,10 +2,7 @@
 //! Receipts, rights and release times come from the capture owner. The parser
 //! never infers a release date or finality from the reference month.
 
-use fpline_envelope::json::{self, Value};
-use fpline_regscreen::multiplier::{
-    MonthlyObservation, MonthlySet, MonthlySetSpec, MultiplierError, ObservationStatus, SourcePin,
-};
+use fpline_formats::json::{self, Value};
 use fpline_time::Month;
 use fpline_xbrl::sha256::sha256_bytes;
 use std::fmt;
@@ -21,7 +18,7 @@ pub enum BlsError {
     MissingSeries,
     DuplicateSeries,
     UnknownFootnote,
-    Monthly(MultiplierError),
+    IncompleteYear,
 }
 
 impl fmt::Display for BlsError {
@@ -34,13 +31,18 @@ impl fmt::Display for BlsError {
             Self::MissingSeries => f.write_str("requested BLS series is absent"),
             Self::DuplicateSeries => f.write_str("requested BLS series occurs more than once"),
             Self::UnknownFootnote => f.write_str("BLS observation has an unsupported footnote"),
-            Self::Monthly(error) => fmt::Display::fmt(error, f),
+            Self::IncompleteYear => f.write_str("twelve distinct ordinary months are required"),
         }
     }
 }
 impl std::error::Error for BlsError {}
-impl From<MultiplierError> for BlsError {
-    fn from(error: MultiplierError) -> Self { Self::Monthly(error) }
+/// Captured BLS row and versioned coordinate inside the exact source bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlsObservation {
+    pub period: Month,
+    pub raw_token: String,
+    pub preliminary: bool,
+    pub locator: String,
 }
 
 fn array(v: Option<&Value>) -> Result<&[Value], BlsError> {
@@ -53,19 +55,19 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, BlsError> {
     v.get(key).and_then(Value::as_str).ok_or(BlsError::InvalidResponse)
 }
 
-fn status(row: &Value) -> Result<ObservationStatus, BlsError> {
-    let mut status = ObservationStatus::Unmarked;
+fn preliminary(row: &Value) -> Result<bool, BlsError> {
+    let mut preliminary = false;
     for note in array(row.get("footnotes"))? {
         let Value::Object(fields) = note else { return Err(BlsError::InvalidResponse) };
         if fields.is_empty() { continue; }
         // Both "Preliminary." and the longer PPI release qualification occur.
         // The machine-readable BLS P code supplies the classification.
         match field(note, "code")? {
-            "P" if !field(note, "text")?.is_empty() => status = ObservationStatus::Preliminary,
+            "P" if !field(note, "text")?.is_empty() => preliminary = true,
             _ => return Err(BlsError::UnknownFootnote),
         }
     }
-    Ok(status)
+    Ok(preliminary)
 }
 
 /// Decode one exact annual input in the requested series. Multiple years and
@@ -73,10 +75,10 @@ fn status(row: &Value) -> Result<ObservationStatus, BlsError> {
 /// pointers into those bytes, including their actual row order. BLS period M13
 /// is an annual statistic and never supplies a missing ordinary month.
 pub fn decode_bls_months(
-    bytes: &[u8], source: &SourcePin, series_id: &str, year: i32,
-) -> Result<MonthlySet, BlsError> {
+    bytes: &[u8], sha256: [u8; 32], series_id: &str, year: i32,
+) -> Result<Vec<BlsObservation>, BlsError> {
     if bytes.len() > json::MAX_BYTES { return Err(BlsError::Limit); }
-    if sha256_bytes(bytes) != source.spec().source_sha256 { return Err(BlsError::DigestMismatch); }
+    if sha256_bytes(bytes) != sha256 { return Err(BlsError::DigestMismatch); }
     let root = json::parse(bytes).map_err(|_| BlsError::InvalidResponse)?;
     if field(&root, "status")? != "REQUEST_SUCCEEDED" || !array(root.get("message"))?.is_empty() {
         return Err(BlsError::PublisherDiagnostic);
@@ -111,17 +113,15 @@ pub fn decode_bls_months(
         let period = Month::new(year, (tens - b'0') * 10 + (ones - b'0'))
             .map_err(|_| BlsError::InvalidResponse)?;
         if observations.len() == 12 { return Err(BlsError::InvalidResponse); }
-        let mut row_source = source.spec().clone();
-        row_source.locator = format!("{PARSER_ID}:{result_path}/series/{i}/data/{j}/value");
-        observations.push(MonthlyObservation {
-            series_id: series_id.into(), period,
-            release_vintage: source.spec().vintage.clone(),
-            raw_token: field(row, "value")?.into(), status: status(row)?,
-            source: SourcePin::from_supplied(row_source)?,
+        observations.push(BlsObservation {
+            period, raw_token: field(row, "value")?.into(), preliminary: preliminary(row)?,
+            locator: format!("{PARSER_ID}:{result_path}/series/{i}/data/{j}/value"),
         });
     }
-    Ok(MonthlySet::from_supplied(MonthlySetSpec {
-        series_id: series_id.into(), calendar_year: year,
-        release_vintage: source.spec().vintage.clone(), source: source.clone(), observations,
-    })?)
+    observations.sort_by_key(|row| row.period);
+    if observations.len() != 12 || observations.iter().enumerate()
+        .any(|(i, row)| usize::from(row.period.month()) != i + 1) {
+        return Err(BlsError::IncompleteYear);
+    }
+    Ok(observations)
 }

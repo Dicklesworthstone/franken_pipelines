@@ -1,24 +1,9 @@
 //! Synthetic wire-format and revision tests. These capture pins are independent
 //! of historical publisher releases and never qualify a notice vintage.
-use fpline_filing::bls::{BlsError, decode_bls_months};
-use fpline_regscreen::multiplier::{MonthlySet, ObservationStatus, SourcePin, SourcePinSpec};
-use fpline_time::{AvailabilityTime, Instant, SupportedTime};
-use fpline_units::{RuntimeId, WorldId, hash};
+use fpline_filing::bls::{BlsError, BlsObservation, decode_bls_months};
 use fpline_xbrl::sha256::sha256_bytes;
 
 const ID: &str = "WPUFD49207";
-fn pin(raw: &[u8], vintage: &str) -> SourcePin {
-    let at = Instant::from_unix_seconds(1_800_000_000);
-    SourcePin::from_supplied(SourcePinSpec {
-        world: WorldId::parse("shp.bls").unwrap(),
-        receipt: RuntimeId::parse("rcpt_fixture").unwrap(),
-        receipt_digest: hash(b"synthetic capture"),
-        source_sha256: sha256_bytes(raw),
-        locator: "synthetic response".into(), vintage: vintage.into(),
-        publication_time: SupportedTime::at(at), available_to_decider: AvailabilityTime::at(at),
-        sequence: 1,
-    }).unwrap()
-}
 fn row(month: u8) -> String {
     let notes = if month == 12 {
         r#"[{"code":"P","text":"Preliminary. All indexes are subject to monthly revisions."}]"#
@@ -34,10 +19,9 @@ fn response(series: &str, array_wrapper: bool) -> String {
     if array_wrapper { result = format!("[{result}]"); }
     format!(r#"{{"status":"REQUEST_SUCCEEDED","message":[],"Results":{result}}}"#)
 }
-fn parse(raw: &str) -> Result<MonthlySet, BlsError> {
-    decode_bls_months(raw.as_bytes(), &pin(raw.as_bytes(), "fixture-release-A"), ID, 2025)
+fn parse(raw: &str) -> Result<Vec<BlsObservation>, BlsError> {
+    decode_bls_months(raw.as_bytes(), sha256_bytes(raw.as_bytes()), ID, 2025)
 }
-
 #[test]
 fn locates_exact_tokens_in_either_wrapper_without_inventing_finality() {
     for wrapped in [true, false] {
@@ -45,21 +29,17 @@ fn locates_exact_tokens_in_either_wrapper_without_inventing_finality() {
         let first = series("WPSFD49207", 1..=12);
         let requested = series(ID, (1..=13).rev());
         let raw = response(&format!("{first},{requested}"), wrapped);
-        let set = parse(&raw).unwrap();
-        assert_eq!(parse(&raw).unwrap().fingerprint(), set.fingerprint());
-        let rows = &set.spec().observations;
+        let rows = parse(&raw).unwrap();
+        assert_eq!(parse(&raw).unwrap(), rows);
         assert_eq!(rows.len(), 12);
         let prefix = if wrapped { "/Results/0" } else { "/Results" };
         for (i, row) in rows.iter().enumerate() {
             let month = i + 1;
             assert_eq!(usize::from(row.period.month()), month);
             assert_eq!(row.raw_token, format!("{month}.030"));
-            assert_eq!(row.source.spec().locator, format!("bls.ppi.api-json@1:{prefix}/series/1/data/{}/value", 13-month));
-            assert_eq!(row.source.spec().source_sha256, sha256_bytes(raw.as_bytes()));
-            assert_eq!(row.status, if month == 12 { ObservationStatus::Preliminary } else { ObservationStatus::Unmarked });
+            assert_eq!(row.locator, format!("bls.ppi.api-json@1:{prefix}/series/1/data/{}/value", 13-month));
+            assert_eq!(row.preliminary, month == 12);
         }
-        let other = pin(raw.as_bytes(), "fixture-release-B");
-        assert_ne!(decode_bls_months(raw.as_bytes(), &other, ID, 2025).unwrap().fingerprint(), set.fingerprint());
     }
 }
 
@@ -67,9 +47,13 @@ fn locates_exact_tokens_in_either_wrapper_without_inventing_finality() {
 fn missing_periods_diagnostics_and_changed_source_bytes_cannot_reconstruct_a_year() {
     let full = series(ID, 1..=12);
     let raw = response(&full, false);
-    let fixed = pin(raw.as_bytes(), "fixture-release-A");
+    // Whitespace is legal between tokens, never inside a number or literal.
+    let indented = raw.replace(":{", ": \n {").replace(",\"", ", \t \"");
+    assert_eq!(parse(&indented).unwrap(), parse(&raw).unwrap());
+    assert!(parse(&raw.replace(r#""1.030""#, "1 2")).is_err());
+    let fixed = sha256_bytes(raw.as_bytes());
     let altered = raw.replace("1.030", "1.040");
-    assert_eq!(decode_bls_months(altered.as_bytes(), &fixed, ID, 2025), Err(BlsError::DigestMismatch));
+    assert_eq!(decode_bls_months(altered.as_bytes(), fixed, ID, 2025), Err(BlsError::DigestMismatch));
     assert_eq!(parse(&response(&series("WPSFD49207", 1..=12), false)), Err(BlsError::MissingSeries));
     assert_eq!(parse(&response(&format!("{full},{full}"), false)), Err(BlsError::DuplicateSeries));
     assert!(parse(&response(&series(ID, (1..12).chain([13])), false)).is_err());

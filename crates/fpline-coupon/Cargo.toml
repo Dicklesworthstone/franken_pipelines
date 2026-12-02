@@ -1,0 +1,23 @@
+[package]
+name = "fpline-coupon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+
+[features]
+default = []
+m0-ratebase = ["dep:fpline-filing", "dep:fpline-regscreen"]
+
+[dependencies]
+fpline-filing = { path = "../fpline-filing", optional = true }
+fpline-regscreen = { path = "../fpline-regscreen", optional = true }
+
+[dev-dependencies]
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+fpline-xbrl = { path = "../fpline-xbrl" }
+
+[lints]
+workspace = true

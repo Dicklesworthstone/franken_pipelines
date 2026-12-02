@@ -729,7 +729,8 @@ main_deps = ["all, behind milestone-profile features (§42.2)"]
 kloc_target = 10.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-coupon/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-matdb-pack"

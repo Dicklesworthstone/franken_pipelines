@@ -85,6 +85,7 @@ name = "fpline-filing"
 version = "0.0.1"
 dependencies = [
  "fpline-claim",
+ "fpline-formats",
  "fpline-money",
  "fpline-registry",
  "fpline-time",
