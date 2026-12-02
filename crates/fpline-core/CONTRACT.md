@@ -5,7 +5,8 @@
 - **Subsystem (§42.3):** `Trench, Plumb`
 - **kLOC TARGET (§42.3):** `8`
 - **First-ship milestone (§42.3):** `M0`
-- **Earliest consuming bead:** `BD-012` (`fpl-bd-012-odd`)
+- **Authoring bead:** `BD-012`
+- **Earliest consuming bead:** `BD-013` (`fpl-bd-013-u8u`)
 
 ## Purpose
 
