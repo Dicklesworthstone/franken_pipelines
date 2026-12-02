@@ -1250,7 +1250,7 @@ fn group_duplicates(
     let mut groups: BTreeMap<DuplicateKey, Vec<usize>> = BTreeMap::new();
     for (index, fact) in facts.iter().enumerate() {
         let Some(context) = fact.context_index else { continue; };
-        groups.entry(DuplicateKey { concept: fact.concept.clone(), context: context_classes[context], unit: fact.unit_index.map(|unit| unit_classes[unit]), parent: fact.parent_tuple, language: fact.language.clone() }).or_default().push(index);
+        groups.entry(DuplicateKey { concept: fact.concept.clone(), context: context_classes[context], unit: fact.unit_index.map(|unit| unit_classes[unit]), parent: fact.parent_tuple, language: fact.language.as_deref().filter(|tag| !tag.is_empty()).map(str::to_ascii_lowercase) }).or_default().push(index);
     }
     let mut duplicates = Vec::new();
     for indices in groups.into_values().filter(|indices| indices.len() > 1) {

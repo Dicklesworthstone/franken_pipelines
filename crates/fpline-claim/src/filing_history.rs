@@ -10,7 +10,7 @@ use crate::{
     LegalKind, Projected, QueryCut, RecordError, RightsManifest, ScopeId,
     SourceRestrictions, SourceSha256, ViewContext, guard,
 };
-use crate::record::{Canonical, nonzero, put_availability, put_supported};
+use crate::record::{Canonical, guard_typed_record, nonzero, put_availability, put_supported};
 use fpline_time::{AvailabilityTime, Instant, SupportedTime};
 use fpline_units::{Digest, WorldId, hash};
 use std::collections::{BTreeMap, BTreeSet};
@@ -447,14 +447,13 @@ impl FilingHistory {
         let fingerprint = match self.fingerprint(query, &versions, &revision_rows, order) {
             Ok(digest) => digest, Err(_) => return Ok(Projected::NotFound),
         };
-        guard(Some(GuardedOutput {
+        let output = GuardedOutput {
             world: &self.scope.world, label: &label, existence: &Existence::ContentOnly,
             digest: fingerprint, rights: &rights,
-        }), context, || {
-            crate::filing::guard_filing_payload(context, &rights,
-                versions.iter().any(|version| version.fact.contains_free_text()))?;
-            self.select(query, &versions, &revision_rows, order, fingerprint,
-                SourceRestrictions { label: label.clone(), rights: rights.clone() })
+        };
+        guard(Some(output), context, || {
+            guard_typed_record(context)?;
+            self.select(query, &versions, &revision_rows, order, output, context)
         })
     }
 
@@ -496,8 +495,8 @@ impl FilingHistory {
 
     fn select(
         &self, query: &FilingQuery, versions: &[&AdmittedFilingFact],
-        revisions: &[&FilingRevision], order: Option<&FilingOrderInputs>, digest: Digest,
-        source_restrictions: SourceRestrictions,
+        revisions: &[&FilingRevision], order: Option<&FilingOrderInputs>,
+        output: GuardedOutput<'_>, context: &ViewContext<'_>,
     ) -> Result<FilingSelection, FilingQueryError> {
         let policy = query.policy.as_ref().ok_or(FilingQueryError::VintageUnspecified)?;
         let at = match policy { FilingVintagePolicy::LatestAsKnownAt(at) => *at, _ => query.cut.at() };
@@ -586,11 +585,16 @@ impl FilingHistory {
                 material_witnesses.insert(proof.witness);
             }
         }
+        // The typed selection always requires every material source's rights.
+        // Only the winning payload is rendered, so match the direct and cached
+        // read rules before exposing its source token.
+        crate::filing::guard_filing_payload(context, output.rights, selected.fact.contains_free_text())?;
+        let source_restrictions = SourceRestrictions { label: output.label.clone(), rights: output.rights.clone() };
         Ok(FilingSelection {
             fact: selected.fact.view()?, policy: policy.clone(), cut: query.cut.clone(),
             scope: self.scope.clone(), mode: query.mode, admission_witness: selected.admission.witness,
             public_proof: if query.mode == FilingReadMode::HistoricalPublic { selected.public_proof.clone() } else { None },
-            revision_witnesses: witnesses, order_witness: order.map(|v| v.admission.witness), selection_digest: digest,
+            revision_witnesses: witnesses, order_witness: order.map(|v| v.admission.witness), selection_digest: output.digest,
             source_restrictions, source_existence: Existence::ContentOnly, admission: selected.admission.clone(),
             material_filing_ids, material_legal_ids, material_source_hashes, material_witnesses,
             material_availability, material_sequence,

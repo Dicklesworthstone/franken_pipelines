@@ -699,6 +699,7 @@ fn validate_total_binding(
         ));
     }
     match &binding.cell.locator {
+        FilingLocator::XbrlText { .. } => return Err(PctSourceError::SchemaDrift),
         FilingLocator::PageLine { page, line, column } => {
             if page != "700" || line != "9" {
                 return Err(PctSourceError::SchemaDrift);
@@ -909,12 +910,11 @@ impl Encoder {
                     }
                 }
             }
-            FilingLocator::Xbrl {
-                element,
-                context,
-                dimensions,
-            } => {
-                self.byte(1);
+            FilingLocator::Xbrl { element, context, dimensions }
+            | FilingLocator::XbrlText { element, context, dimensions, .. } => {
+                if let FilingLocator::XbrlText { language, .. } = &cell.locator {
+                    self.byte(2); self.text(language);
+                } else { self.byte(1); }
                 self.text(&element.namespace);
                 self.text(&element.local_name);
                 self.text(context);

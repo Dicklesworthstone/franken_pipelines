@@ -49,8 +49,11 @@ impl Encoder {
                 self.tag(0); self.text(page); self.text(line);
                 match column { None => self.tag(0), Some(column) => { self.tag(1); self.text(column); } }
             }
-            FilingLocator::Xbrl { element, context, dimensions } => {
-                self.tag(1); self.text(&element.namespace); self.text(&element.local_name); self.text(context);
+            FilingLocator::Xbrl { element, context, dimensions }
+            | FilingLocator::XbrlText { element, context, dimensions, .. } => {
+                if let FilingLocator::XbrlText { language, .. } = &cell.locator {
+                    self.tag(2); self.text(language);
+                } else { self.tag(1); } self.text(&element.namespace); self.text(&element.local_name); self.text(context);
                 self.u64(u64::try_from(dimensions.len()).expect("bounded source dimensions"));
                 for (axis, member) in dimensions {
                     self.text(&axis.namespace); self.text(&axis.local_name);

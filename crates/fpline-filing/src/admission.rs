@@ -8,7 +8,7 @@ use crate::{
     dbf::{DbfExtractionBatch, DbfExtractionError, DBF_SCHEDULE_PARSER_ID, DBF_SCHEDULE_PARSER_VERSION},
     extract::{ExtractionBatch, ExtractionUseError, MappedValue, FILING_PARSER_ID, FILING_PARSER_VERSION},
     lexical::{DateSupport, Decimal, LexicalError},
-    mapping::{MemberRole, ScheduleAddress},
+    mapping::{MemberRole, ScheduleAddress, ValueTransform},
 };
 use fpline_claim::{
     Existence, FilingAccuracy, FilingCell, FilingDateSupport, FilingDimensionValue, FilingExtraction, FilingFact,
@@ -250,9 +250,7 @@ fn build_xbrl(
             DateSupport::List(dates) => FilingDateSupport::List(dates.clone()),
             DateSupport::InclusiveRange { start, end } => FilingDateSupport::InclusiveRange { start: *start, end: *end },
         })?,
-        // Free text remains an explicit extraction output until the core can
-        // preserve its nonnumeric value shape without conferring numeric use.
-        _ => return Err(AdmissionError::UnsupportedValue),
+        MappedValue::Text(text) => FilingValue::text(text)?,
     };
     let mut dimensions = BTreeMap::new();
     for container in [&source_context.segment, &source_context.scenario].into_iter().flatten() {
@@ -266,10 +264,21 @@ fn build_xbrl(
         }
     }
     let source_sha256 = source_digest(batch.source_sha256())?;
-    let parser = parser_binding(FILING_PARSER_ID, FILING_PARSER_VERSION, batch.mapping().sha256(), convention, Some(respondent.authority), Some(batch.request().effective_on))?;
+    let textual = rule.transform() == Some(ValueTransform::Text);
+    // The textual profile adds the language aspect to the filing cell. Keep
+    // existing numeric/date extraction identities stable for pinned replays.
+    let parser_version = if textual { "3" } else { FILING_PARSER_VERSION };
+    let parser = parser_binding(FILING_PARSER_ID, parser_version, batch.mapping().sha256(), convention, Some(respondent.authority), Some(batch.request().effective_on))?;
+    let element = qname(&decoded.concept);
+    let context_id = source_context.id.clone();
+    let locator = match decoded.language.as_deref().filter(|lang| textual && !lang.is_empty()) {
+        Some(language) => FilingLocator::XbrlText {
+            element, context: context_id, dimensions, language: language.to_ascii_lowercase(),
+        },
+        None => FilingLocator::Xbrl { element, context: context_id, dimensions },
+    };
     let spec = fact_spec(context, FilingCell {
-        respondent: respondent.respondent.clone(), form: rule.address().form.clone(), period,
-        locator: FilingLocator::Xbrl { element: qname(&decoded.concept), context: source_context.id.clone(), dimensions },
+        respondent: respondent.respondent.clone(), form: rule.address().form.clone(), period, locator,
     }, filing_value, decoded.raw_lexical_token.to_owned(), source_sha256, parser.clone());
     let fact = admit_fact(previous, spec, act, source, sender_taint)?;
     Ok(AdmittedExtraction { fact, provenance: ExtractionProvenance {

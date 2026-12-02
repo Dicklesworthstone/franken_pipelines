@@ -45,7 +45,7 @@ impl FilingFact {
             7 if domain == FILING_V3 => FilingValue::text(input.text()?)?,
             _ => return Err(RecordError::Invalid("filing archive value tag")),
         };
-        if value.body_domain() != domain {
+        if value.body_domain(&key.cell.locator)? != domain {
             return Err(RecordError::Invalid("filing archive value/version mismatch"));
         }
         let publication_time = input.availability()?;
@@ -177,7 +177,8 @@ fn read_key(input: &mut Reader<'_>) -> Result<FilingKey, RecordError> {
             page: input.text()?.to_owned(), line: input.text()?.to_owned(),
             column: input.optional_text()?.map(str::to_owned),
         },
-        1 => {
+        tag @ (1 | 2) => {
+            let language = if tag == 2 { Some(input.text()?.to_owned()) } else { None };
             let element = read_name(input)?;
             let context = input.text()?.to_owned();
             let count = input.count()?;
@@ -197,7 +198,10 @@ fn read_key(input: &mut Reader<'_>) -> Result<FilingKey, RecordError> {
                 };
                 dimensions.insert(axis, value);
             }
-            FilingLocator::Xbrl { element, context, dimensions }
+            match language {
+                Some(language) => FilingLocator::XbrlText { element, context, dimensions, language },
+                None => FilingLocator::Xbrl { element, context, dimensions },
+            }
         }
         _ => return Err(RecordError::Invalid("filing archive locator tag")),
     };

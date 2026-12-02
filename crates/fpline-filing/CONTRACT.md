@@ -323,8 +323,13 @@ The correction APIs construct immutable records; they do not append an admission
 event, update an anchor or qualify a changed schema for decision use. BD-051's
 historical cuts and operational admission coordinates remain store responsibilities.
 
-Free text remains an extraction output; its nonnumeric shape is not yet admitted
-as a FilingFact. Civil date support does not become a numeric Claim. The new physical kinds
+Mapped text cells retain both their XML-decoded string and original lexical token
+as FilingFacts. A nonempty inherited xml:lang is part of the cell identity, with
+case-insensitive language matching. Nil retains its language coordinate. Blank
+observations follow the same strict and observational admission modes as other cells.
+Text and localized nil records restore through v3 archives. Licensed text projections
+require current typed-record and free-text permissions. Text cannot enter a
+numerical Reported Claim or monetary calculation. Civil date support does not become a numeric Claim. The new physical kinds
 do not establish operating availability, certificated capacity, calendar-day
 semantics or an interval-total Claim. Official captures, fresh-process/ISA replay,
 native tests and million-input fuzz campaigns are not claimed by the authored

@@ -778,3 +778,24 @@ fn text_source_rights_follow_raw_reads_history_and_retained_calculations() {
     assert_eq!(records_common::visible(projection).unwrap_err().refusal_code(), Some(344));
     assert!(!called.get());
 }
+
+#[test]
+fn a_numeric_issuer_amendment_and_its_cached_read_have_the_same_payload_permissions() {
+    let source = SourceRights { source: digest("licensed original"), terms: digest("original terms") };
+    let (mut spec, act) = fc::fixture(7, FilingVintage::OriginallyFiled, 11);
+    spec.value = FilingValue::text("station caption").unwrap();
+    spec.raw_token = "station caption".into();
+    spec.rights = RightsManifest::new([source]).unwrap();
+    let before = fc::build(spec, &act);
+    let after = fc::make_fact(8, FilingVintage::Resubmitted(1), 21);
+    let edge = FilingRevision { predecessor: before.id().clone(), successor: after.id().clone(),
+        source_sha256: fc::source(), admission: admission(3, 21), public_proof: None };
+    let h = history(vec![admitted(before, 1, 11), admitted(after.clone(), 2, 21)], vec![edge]);
+    let mut reader = disclosure(&fc::world(), false);
+    grant(&mut reader, &[source], false);
+    let selection = select(&h, &query(&after, 3, 150), &reader);
+    assert_eq!(selection.fact().id(), after.id());
+    let projected = project_filing_calculation(&fc::world(), &[&selection], &[], &Label::public(),
+        &reader.context(), || Ok::<_, RecordError>(selection.fact().raw_token().to_owned())).unwrap();
+    assert_eq!(records_common::visible(projected).unwrap(), selection.fact().raw_token());
+}

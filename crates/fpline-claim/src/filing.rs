@@ -131,6 +131,12 @@ pub enum FilingLocator {
         element: FilingQName, context: String,
         dimensions: BTreeMap<FilingQName, FilingDimensionValue>,
     },
+    /// A nonempty language aspect distinguishes translations of one XBRL concept.
+    XbrlText {
+        element: FilingQName, context: String,
+        dimensions: BTreeMap<FilingQName, FilingDimensionValue>,
+        language: String,
+    },
 }
 impl FilingLocator {
     fn validate(&self) -> Result<(), RecordError> {
@@ -139,7 +145,18 @@ impl FilingLocator {
                 checked_text(page, false)?; checked_text(line, false)?;
                 if let Some(column) = column { checked_text(column, false)?; }
             }
-            Self::Xbrl { element, context, dimensions } => {
+            Self::Xbrl { element, context, dimensions }
+            | Self::XbrlText { element, context, dimensions, .. } => {
+                if let Self::XbrlText { language, .. } = self {
+                    let mut subtags = language.split('-');
+                    let primary = subtags.next().unwrap_or("");
+                    if language.len() > MAX_FILING_TEXT || primary.is_empty() || primary.len() > 8
+                        || !primary.bytes().all(|b| b.is_ascii_lowercase())
+                        || !subtags.all(|s| !s.is_empty() && s.len() <= 8
+                            && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())) {
+                        return Err(RecordError::Invalid("canonical XBRL text language"));
+                    }
+                }
                 element.validate()?; checked_text(context, false)?;
                 if dimensions.len() > MAX_XBRL_DIMENSIONS {
                     return Err(RecordError::Invalid("XBRL dimension bound"));
@@ -154,8 +171,12 @@ impl FilingLocator {
             Self::PageLine { page, line, column } => {
                 out.tag(0); out.text(page); out.text(line); out.optional_text(column.as_deref());
             }
-            Self::Xbrl { element, context, dimensions } => {
-                out.tag(1); element.encode(out); out.text(context); out.count(dimensions.len());
+            Self::Xbrl { element, context, dimensions }
+            | Self::XbrlText { element, context, dimensions, .. } => {
+                if let Self::XbrlText { language, .. } = self {
+                    out.tag(2); out.text(language);
+                } else { out.tag(1); }
+                element.encode(out); out.text(context); out.count(dimensions.len());
                 for (axis, value) in dimensions { axis.encode(out); value.encode(out); }
             }
         }
@@ -334,12 +355,18 @@ impl FilingValue {
             _ => return Err(RecordError::Invalid("accuracy requires an unbound numerical filing value")),
         }))
     }
-    fn body_domain(&self) -> &'static [u8] {
-        match self.0 {
+    fn body_domain(&self, locator: &FilingLocator) -> Result<&'static [u8], RecordError> {
+        if matches!(locator, FilingLocator::XbrlText { .. }) {
+            return match self.0 {
+                Value::Text(_) | Value::Nil(_) | Value::Withdrawn(_) => Ok(FILING_V3),
+                _ => Err(RecordError::Invalid("localized XBRL locator requires a textual filing cell")),
+            };
+        }
+        Ok(match self.0 {
             Value::Text(_) => FILING_V3,
             Value::ReportedQuantity { .. } | Value::ReportedMoney { .. } => FILING_V2,
             _ => FILING_V1,
-        }
+        })
     }
     fn is_withdrawn(&self) -> bool { matches!(&self.0, Value::Withdrawn(_)) }
     fn permits_empty_token(&self) -> bool { matches!(&self.0, Value::Nil(_)) }
@@ -549,7 +576,7 @@ impl FilingFact {
         }
 
         let reporting_scope = ScopeId::parse(&format!("filing-cell.{}", spec.key.cell.digest()?))?;
-        let mut out = Canonical::new(spec.value.body_domain());
+        let mut out = Canonical::new(spec.value.body_domain(&spec.key.cell.locator)?);
         spec.key.encode(&mut out); out.text(&spec.world.to_string());
         out.text(spec.filing_id.as_str()); spec.value.encode(&mut out)?;
         put_availability(&mut out, spec.publication_time);
