@@ -1,0 +1,385 @@
+mod common;
+
+use common::*;
+use fpline_core::{det, pairwise_sum};
+use fpline_forecast::*;
+use fpline_registry::ToleranceKind;
+
+fn mixture(parts: &[(f64, f64, f64)]) -> GaussianMixture {
+    GaussianMixture::new(
+        parts.iter().map(|&(mean, sigma, _)| {
+            if sigma == 0.0 { MixtureComponent::Atom(target(mean)) }
+            else { MixtureComponent::Gaussian(gaussian(mean, sigma)) }
+        }).collect(),
+        parts.iter().map(|&(_, _, mass)| weight(mass)).collect(),
+    ).unwrap()
+}
+
+fn measure(atoms: &[f64]) -> DominatingMeasure {
+    DominatingMeasure::lebesgue_with_atoms(
+        space(), atoms.iter().copied().map(target).collect(),
+    ).unwrap()
+}
+
+fn mixed_oracle(case: &str) -> f64 {
+    include_str!("../fixtures/mixture_oracles.tsv").lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(name, _)| *name == case).unwrap().1.parse().unwrap()
+}
+
+fn mixed_close(actual: f64, expected: f64) {
+    let bound = tolerance("TOL-SCORE-MIXTURE-CLOSED-FORM", ToleranceKind::Absolute);
+    assert!(actual.is_finite() && expected.is_finite());
+    assert!((actual - expected).abs() <= bound, "actual {actual:?}, expected {expected:?}, bound {bound:?}");
+}
+
+#[test]
+fn zero_inflated_gaussian_crps_and_log_match_independent_closed_forms() {
+    let law = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    let shared = measure(&[0.0]);
+    for (y, suffix) in [(0.0, "0"), (0.7, "p7"), (2.0, "2")] {
+        let crps = law.crps(&target(y)).unwrap();
+        let log = law.log_score(&target(y), &shared).unwrap();
+        mixed_close(finite(&crps), mixed_oracle(&format!("zero_crps_{suffix}")));
+        mixed_close(finite(&log), mixed_oracle(&format!("zero_log_{suffix}")));
+        crps.require_full_law().unwrap();
+        log.require_full_law().unwrap();
+        assert_eq!(crps.evaluation(), Evaluation::AnalyticMixtureCrps);
+        assert_eq!(crps.representation(), Representation::GaussianMixture);
+        assert_eq!(crps.representation().schema_name(), "cdf_closed_form");
+        assert_eq!(crps.contract().elicited_object(), ElicitedObject::FullDistribution);
+        assert_eq!(log.contract().units(), ScoreUnits::Nats(shared.clone()));
+    }
+}
+
+#[test]
+fn multimodal_continuous_and_atomic_laws_match_independent_references() {
+    let law = mixture(&[(0.0, 0.0, 0.2), (-2.0, 0.5, 0.35), (3.0, 1.25, 0.45)]);
+    let shared = measure(&[0.0]);
+    for (y, suffix) in [(0.0, "0"), (1.0, "1"), (-3.0, "minus3")] {
+        mixed_close(
+            finite(&law.crps(&target(y)).unwrap()), mixed_oracle(&format!("modes_crps_{suffix}")),
+        );
+        mixed_close(
+            finite(&law.log_score(&target(y), &shared).unwrap()),
+            mixed_oracle(&format!("modes_log_{suffix}")),
+        );
+    }
+    let continuous = mixture(&[(-2.0, 0.5, 0.25), (3.0, 1.25, 0.75)]);
+    mixed_close(finite(&continuous.crps(&target(1.0)).unwrap()), mixed_oracle("continuous_crps_1"));
+    mixed_close(
+        finite(&continuous.log_score(&target(1.0), &measure(&[])).unwrap()),
+        mixed_oracle("continuous_log_1"),
+    );
+}
+
+#[test]
+fn a_mixed_law_has_positive_crps_at_its_atom_even_when_the_median_loss_is_zero() {
+    let law = mixture(&[(0.0, 0.0, 0.3), (0.0, 1.0, 0.7)]);
+    mixed_close(finite(&law.crps(&target(0.0)).unwrap()), mixed_oracle("centered_crps_0"));
+    mixed_close(finite(&law.crps(&target(0.7)).unwrap()), mixed_oracle("centered_crps_p7"));
+    assert_eq!(finite(&quantiles(&[0.5], &[1.0], &[0.0]).score(&target(0.0)).unwrap()), 0.0);
+    let at_atom = law.log_score(&target(0.0), &measure(&[0.0])).unwrap();
+    mixed_close(finite(&at_atom), mixed_oracle("centered_log_0"));
+    mixed_close(
+        finite(&law.log_score(&target(0.7), &measure(&[0.0])).unwrap()),
+        mixed_oracle("centered_log_p7"),
+    );
+}
+
+#[test]
+fn a_single_or_repeated_gaussian_reduces_to_the_existing_gaussian_law() {
+    let one = mixture(&[(0.2, 0.8, 7.0)]);
+    let repeated = mixture(&[(0.2, 0.8, 1.0), (0.2, 0.8, 3.0)]);
+    for y in [-3.0, 0.2, 0.7, 5.0] {
+        let original = gaussian(0.2, 0.8);
+        for report in [&one, &repeated] {
+            let crps = report.crps(&target(y)).unwrap();
+            let log = report.log_score(&target(y), &measure(&[])).unwrap();
+            mixed_close(finite(&crps), finite(&original.crps(&target(y)).unwrap()));
+            mixed_close(finite(&log), finite(&original.log_score(&target(y)).unwrap()));
+            crps.ensure_compatible_with(&original.crps(&target(y)).unwrap()).unwrap();
+            log.ensure_compatible_with(&original.log_score(&target(y)).unwrap()).unwrap();
+        }
+    }
+    assert_eq!(measure(&[]), DominatingMeasure::lebesgue(space()));
+}
+
+#[test]
+fn all_atomic_and_repeated_atom_components_reduce_to_a_finite_law() {
+    let report = mixture(&[(0.0, 0.0, 1.0), (0.0, 0.0, 2.0), (1.0, 0.0, 1.0)]);
+    let reference = discrete(&[0.0, 1.0], &[3.0, 1.0]);
+    let shared = measure(&[0.0, 1.0]);
+    for y in [-2.0, 0.0, 0.7, 1.0, 3.0] {
+        let result = report.crps(&target(y)).unwrap();
+        let exact = reference.crps(&target(y)).unwrap();
+        mixed_close(finite(&result), finite(&exact));
+        result.ensure_compatible_with(&exact).unwrap();
+    }
+    for y in [0.0, 1.0] {
+        mixed_close(
+            finite(&report.log_score(&target(y), &shared).unwrap()),
+            finite(&reference.log_score(&target(y)).unwrap()),
+        );
+    }
+    assert_eq!(report.log_score(&target(0.7), &shared).unwrap().loss(), LossValue::PositiveInfinity);
+    // Numerically equal values do not erase the different measure contracts.
+    refusal(report.log_score(&target(0.0), &shared).unwrap().ensure_compatible_with(
+        &reference.log_score(&target(0.0)).unwrap(),
+    ));
+}
+
+#[test]
+fn continuous_density_is_never_added_to_mass_at_a_declared_atom() {
+    let sharp = mixture(&[(0.0, 0.0, 0.3), (0.0, 0.001, 0.7)]);
+    let wide = mixture(&[(0.0, 0.0, 0.3), (0.0, 100.0, 0.7)]);
+    for law in [sharp, wide] {
+        mixed_close(
+            finite(&law.log_score(&target(0.0), &measure(&[0.0])).unwrap()),
+            mixed_oracle("zero_log_0"),
+        );
+    }
+    let no_mass = mixture(&[(0.0, 0.001, 1.0)]);
+    let atom_score = no_mass.log_score(&target(0.0), &measure(&[0.0])).unwrap();
+    assert_eq!(atom_score.loss(), LossValue::PositiveInfinity);
+    atom_score.require_full_law().unwrap();
+    assert!(finite(&no_mass.log_score(&target(0.0), &measure(&[])).unwrap()) < 0.0);
+}
+
+#[test]
+fn shared_measure_can_include_atoms_absent_from_one_of_the_reports() {
+    let zero = mixture(&[(0.0, 0.0, 0.2), (2.0, 1.0, 0.8)]);
+    let one = mixture(&[(1.0, 0.0, 0.4), (2.0, 1.0, 0.6)]);
+    let shared = measure(&[0.0, 1.0]);
+    let finite_mass = zero.log_score(&target(0.0), &shared).unwrap();
+    let impossible = one.log_score(&target(0.0), &shared).unwrap();
+    assert!(finite_mass.loss().finite().is_some());
+    assert_eq!(impossible.loss(), LossValue::PositiveInfinity);
+    finite_mass.ensure_compatible_with(&impossible).unwrap();
+    let continuous = zero.log_score(&target(2.0), &shared).unwrap();
+    continuous.ensure_compatible_with(&one.log_score(&target(2.0), &shared).unwrap()).unwrap();
+}
+
+#[test]
+fn measures_must_dominate_the_whole_law_and_match_across_comparisons() {
+    let law = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    refusal(law.log_score(&target(2.0), &measure(&[])));
+    refusal(law.log_score(&target(2.0), &measure(&[1.0])));
+    refusal(law.log_score(&target(2.0), &DominatingMeasure::quantity_counting(space())));
+    refusal(law.log_score(
+        &target(2.0), &DominatingMeasure::named("gas-day-flow", "lebesgue-plus-unit-atoms").unwrap(),
+    ));
+    let one = law.log_score(&target(2.0), &measure(&[0.0])).unwrap();
+    let other = law.log_score(&target(2.0), &measure(&[0.0, 1.0])).unwrap();
+    assert_eq!(one.loss(), other.loss());
+    refusal(one.ensure_compatible_with(&other));
+    refusal(one.ensure_compatible_with(&law.log_score(&target(3.0), &measure(&[0.0])).unwrap()));
+}
+
+#[test]
+fn mixed_measure_validation_preserves_exact_coordinate_support() {
+    refusal(DominatingMeasure::lebesgue_with_atoms(space(), vec![target(1.0), target(0.0)]));
+    refusal(DominatingMeasure::lebesgue_with_atoms(space(), vec![target(0.0), target(0.0)]));
+    let other = TargetValue::new(QuantitySpace::new("gas-day-flow", "MMcf/d").unwrap(), number(0.0));
+    refusal(DominatingMeasure::lebesgue_with_atoms(space(), vec![other]));
+    let shared = measure(&[-1.0, 0.0, 2.0]);
+    assert_eq!(shared.atom_support().unwrap(), &[target(-1.0), target(0.0), target(2.0)]);
+    assert_eq!(shared.quantity_space(), Some(&space()));
+    assert_eq!(shared.sample_space(), "gas-day-flow");
+    assert_eq!(shared.measure_name(), "lebesgue-plus-unit-atoms");
+}
+
+#[test]
+fn constructor_rejects_shapes_ineffective_weights_and_coordinate_substitution() {
+    refusal(GaussianMixture::new(vec![], vec![]));
+    refusal(GaussianMixture::new(vec![MixtureComponent::Atom(target(0.0))], vec![]));
+    let excessive = GaussianMixture::MAX_COMPONENTS + 1;
+    refusal(GaussianMixture::new(
+        vec![MixtureComponent::Atom(target(0.0)); excessive], vec![weight(1.0); excessive],
+    ));
+    refusal(GaussianMixture::new(
+        vec![MixtureComponent::Atom(target(0.0)), MixtureComponent::Gaussian(gaussian(0.0, 1.0))],
+        vec![weight(f64::MAX), weight(f64::from_bits(1))],
+    ));
+    let other = TargetValue::new(QuantitySpace::new("other-flow", "Bcf/d").unwrap(), number(0.0));
+    refusal(GaussianMixture::new(
+        vec![MixtureComponent::Atom(other.clone()), MixtureComponent::Gaussian(gaussian(0.0, 1.0))],
+        vec![weight(1.0); 2],
+    ));
+    let valid = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    refusal(valid.crps(&other));
+    refusal(valid.log_score(&other, &measure(&[0.0])));
+    let wrong_measure = DominatingMeasure::lebesgue_with_atoms(
+        other.space().clone(), vec![other],
+    ).unwrap();
+    refusal(valid.log_score(&target(0.0), &wrong_measure));
+}
+
+#[test]
+fn maximum_size_is_finite_and_original_component_order_and_weights_are_retained() {
+    let count = GaussianMixture::MAX_COMPONENTS;
+    let report = GaussianMixture::new(
+        vec![MixtureComponent::Atom(target(0.0)); count], vec![weight(f64::MAX); count],
+    ).unwrap();
+    assert_eq!(report.components().len(), count);
+    assert_eq!(report.weights(), vec![weight(f64::MAX); count]);
+    assert_eq!(finite(&report.crps(&target(0.0)).unwrap()), 0.0);
+    assert_eq!(finite(&report.log_score(&target(0.0), &measure(&[0.0])).unwrap()), 0.0);
+}
+
+#[test]
+fn weight_scaling_and_component_reordering_preserve_the_law() {
+    let first = mixture(&[(0.0, 0.0, 1.0), (-2.0, 0.5, 2.0), (3.0, 1.25, 3.0)]);
+    let permuted = mixture(&[(3.0, 1.25, 6.0), (0.0, 0.0, 2.0), (-2.0, 0.5, 4.0)]);
+    mixed_close(finite(&first.crps(&target(1.0)).unwrap()), finite(&permuted.crps(&target(1.0)).unwrap()));
+    mixed_close(
+        finite(&first.log_score(&target(1.0), &measure(&[0.0])).unwrap()),
+        finite(&permuted.log_score(&target(1.0), &measure(&[0.0])).unwrap()),
+    );
+    let huge = mixture(&[(0.0, 0.0, f64::MAX), (0.0, 1.0, f64::MAX)]);
+    let unit = mixture(&[(0.0, 0.0, 1.0), (0.0, 1.0, 1.0)]);
+    assert_eq!(huge.crps(&target(0.0)).unwrap(), unit.crps(&target(0.0)).unwrap());
+}
+
+#[test]
+fn crps_and_mixed_log_respect_translation_and_coordinate_scaling() {
+    let base = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    let translated = mixture(&[(8.0, 0.0, 0.3), (10.0, 1.0, 0.7)]);
+    let scaled = mixture(&[(8.0, 0.0, 0.3), (16.0, 4.0, 0.7)]);
+    for y in [0.0, 0.7, 2.0] {
+        let original = finite(&base.crps(&target(y)).unwrap());
+        mixed_close(finite(&translated.crps(&target(y + 8.0)).unwrap()), original);
+        mixed_close(finite(&scaled.crps(&target(4.0 * y + 8.0)).unwrap()), 4.0 * original);
+    }
+    let atomic_log = finite(&base.log_score(&target(0.0), &measure(&[0.0])).unwrap());
+    mixed_close(finite(&scaled.log_score(&target(8.0), &measure(&[8.0])).unwrap()), atomic_log);
+    let continuous_log = finite(&base.log_score(&target(0.7), &measure(&[0.0])).unwrap());
+    mixed_close(
+        finite(&scaled.log_score(&target(10.8), &measure(&[8.0])).unwrap()),
+        continuous_log + mixed_oracle("ln_4"),
+    );
+}
+
+#[test]
+fn a_rare_continuous_component_keeps_its_squared_crps_and_atomic_log_complement() {
+    let report = mixture(&[(0.0, 0.0, 1.0), (0.0, 1.0, 1.0e-20)]);
+    let crps = finite(&report.crps(&target(0.0)).unwrap());
+    assert!(crps > 0.0);
+    mixed_close(crps / 1.0e-40, oracle("gaussian_standard_zero"));
+    let log = finite(&report.log_score(&target(0.0), &measure(&[0.0])).unwrap());
+    assert!(log > 0.0);
+    mixed_close(log / 1.0e-20, 1.0);
+}
+
+#[test]
+fn dimensional_kernel_is_weighted_before_tiny_probabilities_are_squared() {
+    let report = mixture(&[(0.0, 0.0, 1.0), (0.0, 1.0e300, 1.0e-200)]);
+    let crps = finite(&report.crps(&target(0.0)).unwrap());
+    assert!(crps > 0.0);
+    mixed_close(crps * 1.0e100, oracle("gaussian_standard_zero"));
+    let too_small = mixture(&[(0.0, 0.0, 1.0), (0.0, 1.0, 1.0e-200)]);
+    refusal(too_small.crps(&target(0.0)));
+}
+
+#[test]
+fn unequal_centered_scales_use_the_rationalized_positive_cross_moment() {
+    let wide = mixture(&[(0.0, 1.0e200, 1.0e-100), (0.0, 1.0, 1.0)]);
+    mixed_close(finite(&wide.crps(&target(0.0)).unwrap()), 2.0 * oracle("gaussian_standard_zero"));
+    let huge = mixture(&[(0.0, f64::MAX, 1.0), (0.0, f64::MAX * 0.5, 1.0)]);
+    let unit = mixture(&[(0.0, 1.0, 1.0), (0.0, 0.5, 1.0)]);
+    mixed_close(finite(&huge.crps(&target(0.0)).unwrap()) / f64::MAX, finite(&unit.crps(&target(0.0)).unwrap()));
+}
+
+#[test]
+fn log_sum_exp_keeps_finite_far_tail_loss_when_every_raw_density_underflows() {
+    let law = mixture(&[(0.0, 1.0, 0.4), (1.0, 1.0, 0.6)]);
+    let score = law.log_score(&target(40.0), &measure(&[])).unwrap();
+    mixed_close(finite(&score), mixed_oracle("log_tail_40"));
+    score.require_full_law().unwrap();
+    let rare = mixture(&[(10.0, 0.0, 1.0), (0.0, 1.0, 1.0e-300)]);
+    assert!(finite(&rare.log_score(&target(0.0), &measure(&[10.0])).unwrap()) > 690.0);
+}
+
+#[test]
+fn true_zero_and_arithmetic_range_failure_are_distinct_log_outcomes() {
+    let absent = mixture(&[(0.0, 0.0, 1.0)]);
+    assert_eq!(absent.log_score(&target(1.0), &measure(&[0.0])).unwrap().loss(), LossValue::PositiveInfinity);
+    let unrepresentable_relative_density = mixture(&[(0.0, 1.0, 1.0), (100.0, 1.0, 1.0)]);
+    refusal(unrepresentable_relative_density.log_score(&target(0.0), &measure(&[])));
+    refusal(mixture(&[(0.0, f64::MIN_POSITIVE, 1.0)]).log_score(&target(f64::MAX), &measure(&[])));
+}
+
+#[test]
+fn unresolved_positive_cross_terms_refuse_instead_of_becoming_atoms_or_clipped_zero() {
+    let unresolved = mixture(&[(0.0, 1.0, 1.0), (1.0 + f64::EPSILON, 0.0, 1.0)]);
+    refusal(unresolved.crps(&target(1.0)));
+    let tiny_tail = mixture(&[(0.0, 1.0, 1.0), (1.0, 1.0, 1.0)]);
+    refusal(tiny_tail.crps(&target(40.0)));
+    refusal(mixture(&[(-f64::MAX, 0.0, 1.0)]).crps(&target(f64::MAX)));
+}
+
+#[test]
+fn identical_input_order_replays_all_score_metadata_and_bits() {
+    let law = mixture(&[(0.0, 0.0, 0.2), (-2.0, 0.5, 0.35), (3.0, 1.25, 0.45)]);
+    let crps = law.crps(&target(1.0)).unwrap();
+    let log = law.log_score(&target(1.0), &measure(&[0.0])).unwrap();
+    for _ in 0..100 {
+        assert_eq!(law.crps(&target(1.0)).unwrap(), crps);
+        assert_eq!(law.log_score(&target(1.0), &measure(&[0.0])).unwrap(), log);
+    }
+}
+
+/// Test-only integration against an independent expectation. It is neither a
+/// public numerical CRPS algorithm nor a numerical error certificate.
+fn integrate(f: impl Fn(f64) -> f64, lower: f64, upper: f64) -> f64 {
+    let count = 8192_u32;
+    let step = (upper - lower) / f64::from(count);
+    let mut terms = vec![f(lower), f(upper)];
+    for index in 1..count {
+        let factor = if index % 2 == 0 { 2.0 } else { 4.0 };
+        terms.push(factor * f(lower + f64::from(index) * step));
+    }
+    pairwise_sum(&terms).unwrap() * step / 3.0
+}
+
+#[test]
+fn honest_mixed_distribution_minimizes_expected_crps_against_weight_and_width_distortions() {
+    let mut scores = Vec::new();
+    for (atom_weight, sigma, name) in [
+        (0.3, 1.0, "honest"), (0.6, 1.0, "wrong_mass"), (0.3, 1.25, "inflated"),
+    ] {
+        let law = mixture(&[(0.0, 0.0, atom_weight), (2.0, sigma, 1.0 - atom_weight)]);
+        let integrand = |y: f64| {
+            let z = y - 2.0;
+            finite(&law.crps(&target(y)).unwrap())
+                * det::exp(-0.5 * z * z).unwrap() / std::f64::consts::TAU.sqrt()
+        };
+        // Split the cusp at the atom; twelve Gaussian standard deviations
+        // surround the continuous truth. The separate atomic expectation is exact.
+        let expected = 0.3 * finite(&law.crps(&target(0.0)).unwrap())
+            + 0.7 * (integrate(integrand, -10.0, 0.0) + integrate(integrand, 0.0, 14.0));
+        mixed_close(expected, mixed_oracle(&format!("expected_zero_{name}")));
+        scores.push(expected);
+    }
+    assert!(scores[0] < scores[1] && scores[0] < scores[2]);
+}
+
+#[test]
+fn honest_mixed_log_loss_minimizes_the_known_atomic_and_gaussian_expectation() {
+    let mut scores = Vec::new();
+    for (atom_weight, sigma, name) in [
+        (0.3, 1.0, "honest"), (0.6, 1.0, "wrong_mass"), (0.3, 1.25, "inflated"),
+    ] {
+        let law = mixture(&[(0.0, 0.0, atom_weight), (2.0, sigma, 1.0 - atom_weight)]);
+        let shared = measure(&[0.0]);
+        let log = |y| finite(&law.log_score(&target(y), &shared).unwrap());
+        // Off the atom this one-Gaussian log density is quadratic. These normal
+        // quadrature nodes integrate that polynomial exactly and never hit zero.
+        let offset = 3.0_f64.sqrt();
+        let continuous = log(2.0 - offset) / 6.0 + 2.0 * log(2.0) / 3.0 + log(2.0 + offset) / 6.0;
+        let expected = 0.3 * log(0.0) + 0.7 * continuous;
+        mixed_close(expected, mixed_oracle(&format!("expected_zero_log_{name}")));
+        scores.push(expected);
+    }
+    assert!(scores[0] < scores[1] && scores[0] < scores[2]);
+}

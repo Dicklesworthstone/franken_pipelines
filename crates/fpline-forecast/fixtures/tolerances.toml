@@ -20,3 +20,12 @@ value = { numerator = "1", denominator = "10" }
 class = "BitwisePortable"
 source = { reference = "SPEC-51-8", locator = "fixture:oracles.tsv", digest = { algorithm = "sha256", hex = "62cb345d6331400199955e9e68bf489302ca32977a64e51dcf790ce4493d5710" }, origin = "synthetic" }
 owner = "51"
+
+[[tolerances]]
+id = "TOL-SCORE-MIXTURE-CLOSED-FORM"
+qoi = "score.closed_form"
+kind = "abs"
+value = { numerator = "1", denominator = "1000000000000" }
+class = "BitwisePortable"
+source = { reference = "GATE-CORE-16", locator = "fixture:mixture_oracles.tsv", digest = { algorithm = "sha256", hex = "d812ce6629d9893546836fc0a56933726da0c3fb4cc428cc72c6f71b2b86bf12" }, origin = "synthetic" }
+owner = "10"
