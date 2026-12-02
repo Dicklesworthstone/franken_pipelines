@@ -36,6 +36,38 @@ implicit suffix dictionary, compatibility transliteration or fuzzy identity
 claim. Controls, private-use and unassigned scalars refuse under this profile.
 Original legal names remain with their sources, outside this comparison key.
 
+## Candidate generation
+
+`candidates::CandidateIndex` holds a bounded, source-pinned profile universe.
+Its commodity and state postings are indexed by vocabulary, so only observed,
+comparable disjoint sets block a pair. Missing fields or different identifier
+vocabularies remain eligible and carry explicit unavailable reasons. An empty
+set refuses at construction; absence must be declared as unavailable. Physical
+validity must overlap under half-open intervals. Duplicate IDs, foreign worlds
+and a query that rebinds an indexed ID to different content refuse.
+
+Each surviving pair has all five feature outcomes and explanations: normalized
+name, commodity, state and county Jaccard ratios, and coordinates. State/county
+thresholds are explicitly admitted exact rationals. Continued-fraction
+comparison handles their complete integer domain without cross-product
+overflow. Coordinates use bounded integer latitude/longitude microdegrees,
+an explicit reference and per-axis angular tolerance, with wrapped longitude.
+Different references are unavailable; this is not a geodesic distance or an
+implicit coordinate transform.
+
+The receipt binds the query, complete declared universe, source pins, name and
+comparison policies, implementation, feature details, every blocked ID and all
+applicable block reasons. Counts form a complete canonical partition. Input
+permutation changes neither the universe nor its result. The source owner must
+freeze the original-cut universe before constructing this pure index; changing
+that manifest is a different input, even when extra profiles are blocked.
+
+A candidate-pair receipt is not `history::candidate_input_digest`. An owner must
+admit the comparison evidence, bind the actual identifier, entity, validity and
+source references, and score that historical input before requesting a guarded
+join. This numerical API never authenticates source features, promotes a
+statistical match or grants disclosure.
+
 ## Source identity and historical reads
 
 `identity` keeps company UUIDs distinct from key-point UUIDs. FERC CID, legacy
@@ -108,6 +140,8 @@ owning evidence/history boundary; the pure kernels assume access to their inputs
 EM accepts at most 65,536 observations and 1,000 iterations. The complete roster
 has at most the five named features. Names and suffixes are bounded at 4,096
 input bytes, and a policy holds at most 64 distinct canonical suffixes.
+Candidate indexes accept at most 4,096 profiles, 4,096 members per observed
+feature set and 262,144 members across the declared universe.
 `MatchError` and `NormalizationError` report schema, domain, pin, convergence
 input and representation failures. They are library errors, not invented
 FPLINE refusal-registry entries.
@@ -123,6 +157,11 @@ cover decomposed accents, Greek combining iota, Hangul, full case folding,
 suffix boundaries and explicit Unicode/policy bounds. The table generator is
 reproducible Unicode data generation, not a source-identity oracle.
 
+Candidate regressions cover exact threshold boundaries beyond safe cross-product
+width, missingness and vocabulary mismatch, source and policy substitution,
+half-open validity, incompatible coordinate frames, longitude wrapping,
+same-ID rebinding and a complete 800-profile partition.
+
 Source/history regressions use actual guarded FilingHistory selections alongside
 clearly synthetic snapshot handoffs. They cover original-context isolation,
 form/CID evidence, availability, explicit and cyclic lifecycle changes,
@@ -130,7 +169,7 @@ same-cut replay, hidden losing evidence, source revocation, missing provenance
 and refusal precedence. They do not substitute for the official source audit.
 
 This increment does not supply source acquisition, the complete official filer
-population, candidate blocking, durable CELL-FIL rows, the product
+population, durable CELL-FIL rows, the product
 `xwalk get`/`explain` CLI, or the independent labelled BD-073 audit.
 No score constitutes GATE-NET-XWALK-01 or GATE-DATA-02 acceptance. Native Rust
 regressions need the genuine remote runner or central CI; no bead is closed.

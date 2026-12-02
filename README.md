@@ -114,7 +114,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
 | `fpline-ratebase` | Five-year Kahn oil-index kernel, exact workbook-cell handoff, current source-rights checks and oracle comparison of complete CID sets, base weights and unrounded residuals; official workbook qualification remains pending |
-| `fpline-crosswalk` | Explainable matching and EM fitting; six source-bound identifier schemes, immutable identity history, explicit conflicts and guarded decision joins; independent statistical qualification remains pending |
+| `fpline-crosswalk` | Indexed candidate blocking, exact overlap comparisons, explainable matching and EM; six source-bound identifier schemes, immutable history, explicit conflicts and guarded joins; independent statistical qualification remains pending |
 | `fpline-cli` (`fpline`) | Offline command discovery and public foundation pins from the binary’s build-time snapshot |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
