@@ -17,15 +17,15 @@ use crate::check_cx::{check_single_asupersync_identity, jnum, jobj, jstr, jstr_a
 use crate::check_deps::{
     BuildProfile, BuildProfilesManifest, CargoMetadata, JsonValue, MetaPackage, ProcessSpec,
     ProfileReceipt, REFUSAL_SECOND_ASUPERSYNC_ID, REFUSAL_SECOND_ASUPERSYNC_TITLE, TomlValue,
-    is_full_40_hex, parse_build_profiles_toml, parse_cargo_lock_checksums,
+    is_full_40_hex, load_isolated_profile_graph, parse_build_profiles_toml, parse_cargo_lock_checksums,
     parse_cargo_metadata_json, parse_git_source_rev, parse_json, parse_profile_receipt_json,
     parse_toml,
 };
 use crate::check_layers::{
-    inactive_profile_row, live_activation_metadata, load_locked_profile_metadata,
-    profile_rows_verdict, reachable_resolved_ids, require_all_profile_roots,
+    inactive_profile_row, profile_rows_verdict, reachable_resolved_ids, require_all_profile_roots,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
+use crate::profile_activation::load_locked_workspace_metadata;
 
 pub const REFUSAL_STACK_LOCK_MISMATCH: &str = "FPLINE-REF-500";
 pub const REFUSAL_STACK_LOCK_MISMATCH_TITLE: &str = "StackLockMismatch";
@@ -1242,7 +1242,7 @@ fn run_live_profiles(base: &StackCheckInput<'_>, selected: Option<&str>, json_ou
         eprintln!("check-stack-lock: profile '{id}' not declared");
         return ExitCode::FAILURE;
     }
-    let catalog = match live_activation_metadata(true, repo_root) {
+    let catalog = match load_locked_workspace_metadata(repo_root) {
         Ok(catalog) => catalog,
         Err(error) => { eprintln!("check-stack-lock: locked workspace metadata: {error}"); return ExitCode::FAILURE; }
     };
@@ -1250,18 +1250,20 @@ fn run_live_profiles(base: &StackCheckInput<'_>, selected: Option<&str>, json_ou
     let mut code = pins.exit_code();
     let mut reports = Vec::new();
     for profile in manifest.profiles.values().filter(|profile| selected.is_none_or(|id| profile.id == id)) {
-        let row = if let Some(inactive) = inactive_profile_row(catalog.as_ref(), profile, "profile_id") {
+        let row = if let Some(inactive) = inactive_profile_row(Some(&catalog), profile, "profile_id") {
             inactive
         } else {
-            match load_locked_profile_metadata(profile, repo_root) {
-                Ok((metadata, invocation)) => {
+            match load_isolated_profile_graph(profile, &catalog) {
+                Ok(graph) => {
                     let report = evaluate_stack_lock_with_graph(&StackCheckInput {
-                        profile_id: Some(&profile.id), metadata_src: Some(&metadata),
+                        profile_id: Some(&profile.id), metadata_src: Some(&graph.metadata),
                         require_resolved_invocation: true, ..*base
                     }, true);
                     code = code.max(report.exit_code());
                     let JsonValue::Object(mut row) = report.to_json_value() else { unreachable!() };
-                    row.insert("invocation".into(), jstr(invocation));
+                    row.insert("invocation".into(), jstr(graph.metadata_invocation));
+                    row.insert("unit_graph_invocation".into(), jstr(graph.unit_graph_invocation));
+                    row.insert("unit_graph_digest".into(), jstr(graph.unit_graph_digest));
                     row.insert("inventory".into(), report.inventory.as_ref().map_or(JsonValue::Null, StackInventory::to_json_value));
                     JsonValue::Object(row)
                 }

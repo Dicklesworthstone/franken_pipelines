@@ -20,6 +20,7 @@ use std::process::{Command, ExitCode};
 use crate::check_security::{CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo, timed_output};
 
 mod live;
+pub(crate) use live::load_isolated_profile_graph;
 
 // ============================================================================
 // Constants: Canonical policies, digests, layer map, and refusal metadata

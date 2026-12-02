@@ -77,9 +77,10 @@ def run_step(
     fault_class: str | None = None,
     fault_control: str | None = None,
     fixture_seed: str | None = None,
+    cwd: pathlib.Path = repo_root,
 ):
     proc, exec_rec, elapsed_ms = tl.run_binary(
-        "xtask", xtask_bin, bin_digest, argv_tail, str(repo_root)
+        "xtask", xtask_bin, bin_digest, argv_tail, str(cwd)
     )
     parsed = None
     if proc.stdout.strip():
@@ -935,6 +936,104 @@ run_step(
     expected_exit=0,
     fixture_seed="bd005_manifest_v1",
 )
+
+# Resolve a real path-dependency graph in a scratch workspace. Only the selected
+# profile roots may supply features to the shared dependency.
+isolation = work_base / "isolated-workspace"
+member_manifests = {}
+for member in ["app", "shared", "extra", "unrelated"]:
+    member_root = isolation / member
+    (member_root / "src").mkdir(parents=True)
+    target = "main.rs" if member in {"app", "unrelated"} else "lib.rs"
+    source = "fn main() {}\n" if target == "main.rs" else "pub const VALUE: u8 = 1;\n"
+    (member_root / "src" / target).write_text(source, encoding="utf-8")
+    member_manifests[member] = member_root / "Cargo.toml"
+
+(isolation / "Cargo.toml").write_text(
+    '[workspace]\nresolver = "3"\nmembers = ["app", "shared", "extra", "unrelated"]\n', encoding="utf-8",
+)
+for name, path in member_manifests.items():
+    text = f'[package]\nname = "fpline-probe-{name}"\nversion = "0.1.0"\nedition = "2024"\n'
+    if name in {"app", "unrelated"}:
+        text += '\n[dependencies]\nfpline-probe-shared = { path = "../shared" }\n'
+    elif name == "shared":
+        text += ('\n[dependencies]\nfpline-probe-extra = { path = "../extra", optional = true }\n'
+                 '\n[features]\nextra = ["dep:fpline-probe-extra"]\n')
+    path.write_text(text, encoding="utf-8")
+lock = "version = 4\n"
+for name, dependency in [("app", "shared"), ("extra", None), ("shared", "extra"), ("unrelated", "shared")]:
+    lock += f'\n[[package]]\nname = "fpline-probe-{name}"\nversion = "0.1.0"\n'
+    if dependency:
+        lock += f'dependencies = ["fpline-probe-{dependency}"]\n'
+(isolation / "Cargo.lock").write_text(lock, encoding="utf-8")
+probe_profiles = isolation / "profiles.toml"
+probe_profiles.write_text(
+    'schema = 1\n[[profile]]\nid = "isolation-probe"\nbinaries = ["fpline-probe-app"]\n'
+    'target_triple = "x86_64-unknown-linux-gnu"\nmilestone = "M0"\nfallbacks = []\n'
+    'edge_classes_allowed = ["normal", "build"]\n[profile.features]\n[profile.process]\n'
+    'fpline-probe-app = { package = "fpline-probe-app", os_user = "tester", role = "cli", uses_runtime = false }\n',
+    encoding="utf-8",
+)
+probe_args = [
+    "check-stack-lock", "--live", "--stack-lock", str(three_row_lock), "--toolchain", str(toolchain_path),
+    "--profiles", str(probe_profiles), "--as-of", "2026-11-30", "--json",
+]
+
+
+def only_profile(result):
+    profiles = (result or {}).get("profiles", [])
+    return profiles[0] if len(profiles) == 1 else {}
+
+
+def activates_extra(path):
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace('path = "../shared" }', 'path = "../shared", features = ["extra"] }'), encoding="utf-8",
+    )
+
+
+def isolated_pass(parsed, _proc, clean_digest=None):
+    row = only_profile(parsed)
+    inventory = row.get("inventory") or {}
+    names = {p["name"] for p in inventory.get("packages", [])}
+    ok = (
+        row.get("verdict") == "PASS"
+        and names == {"fpline-probe-app", "fpline-probe-shared"}
+        and "--unit-graph" in row.get("unit_graph_invocation", "")
+        and (clean_digest is None or row.get("inventory_digest") == clean_digest)
+    )
+    return ok, f"profile inventory leaked a feature or package: {row.get('diagnostics', [])}, {sorted(names)}"
+
+
+for case in ["clean", "unrelated_feature", "selected_feature"]:
+    if case == "unrelated_feature":
+        activates_extra(member_manifests["unrelated"])
+    elif case == "selected_feature":
+        activates_extra(member_manifests["app"])
+    if case == "selected_feature":
+        def accept_expected_failure(parsed, _proc):
+            row = only_profile(parsed)
+            ok = row.get("verdict") == "FAIL" and any(
+                diag.get("code") == "unadmitted_feature_activation" and diag.get("package") == "fpline-probe-shared"
+                for diag in row.get("diagnostics", [])
+            )
+            return ok, f"selected root's unadmitted feature was not refused: {row.get('diagnostics', [])}"
+
+        extra_check = accept_expected_failure
+    elif case == "clean":
+        extra_check = isolated_pass
+    else:
+        extra_check = lambda parsed, proc: isolated_pass(parsed, proc, baseline_digest)
+    output, _ = run_step(
+        step=f"isolated_live_graph.{case}", argv_tail=probe_args, cwd=isolation,
+        inputs={"lock": tl.blake3_file(str(isolation / "Cargo.lock")),
+                "profiles": tl.blake3_file(str(probe_profiles)),
+                **{name: tl.blake3_file(str(path)) for name, path in member_manifests.items()}},
+        expected_exit=1 if case == "selected_feature" else 0, extra_check=extra_check,
+        fixture_seed=case,
+    )
+    if case == "clean":
+        baseline_digest = only_profile(output).get("inventory_digest")
 
 summary = writer.finish_and_write(log_out_s)
 print(

@@ -156,7 +156,7 @@ fn binary_args(
     Ok(args)
 }
 
-struct BinaryGraph<'a> {
+struct UnitGraph<'a> {
     features: BTreeMap<&'a str, BTreeSet<&'a str>>,
     edges: BTreeSet<(&'a str, &'a str, bool)>,
 }
@@ -165,7 +165,7 @@ fn binary_graph<'a>(
     json: &'a JsonValue,
     root: &str,
     binary: &str,
-) -> Result<BinaryGraph<'a>, String> {
+) -> Result<UnitGraph<'a>, String> {
     if json.get("version").and_then(JsonValue::as_usize) != Some(1) {
         return Err("unsupported Cargo unit graph version".into());
     }
@@ -189,12 +189,18 @@ fn binary_graph<'a>(
             "Cargo unit root does not match binary `{binary}` in `{root}`"
         ));
     }
-    let mut graph = BinaryGraph {
+    collect_units(units, vec![index])
+}
+
+fn collect_units(units: &[JsonValue], mut pending: Vec<usize>) -> Result<UnitGraph<'_>, String> {
+    let get_unit = |index: usize| {
+        units.get(index).ok_or_else(|| format!("invalid Cargo unit index {index}"))
+    };
+    let mut graph = UnitGraph {
         features: BTreeMap::new(),
         edges: BTreeSet::new(),
     };
     let mut visited = BTreeSet::new();
-    let mut pending = vec![index];
     while let Some(index) = pending.pop() {
         if !visited.insert(index) {
             continue;
@@ -228,8 +234,9 @@ fn binary_graph<'a>(
 /// reached from the selected binary. Cargo already evaluated target conditions.
 fn project_metadata(
     raw: &JsonValue,
-    graph: &BinaryGraph<'_>,
-    root: &str,
+    graph: &UnitGraph<'_>,
+    roots: &BTreeSet<&str>,
+    include_dev: bool,
 ) -> Result<JsonValue, String> {
     let resolve = raw.get("resolve").ok_or("Cargo metadata missing resolve")?;
     let mut entries = raw
@@ -246,7 +253,7 @@ fn project_metadata(
         .cloned()
         .collect::<Vec<_>>();
     if packages.len() != graph.features.len() {
-        return Err("Cargo binary units include packages absent from profile metadata".into());
+        return Err("Cargo units include packages absent from profile metadata".into());
     }
     let mut matched = BTreeSet::new();
     let mut nodes = Vec::new();
@@ -261,16 +268,17 @@ fn project_metadata(
             let dep = string(edge, "pkg")?;
             let mut kinds = BTreeSet::new();
             for kind in array(edge, "dep_kinds")? {
-                let Some(build) = (match kind.get("kind") {
-                    Some(JsonValue::Null) => Some(false),
-                    Some(JsonValue::Str(value)) if value == "build" => Some(true),
+                let Some((class, build)) = (match kind.get("kind") {
+                    Some(JsonValue::Null) => Some((None, false)),
+                    Some(JsonValue::Str(value)) if value == "build" => Some((Some("build"), true)),
+                    Some(JsonValue::Str(value)) if include_dev && value == "dev" => Some((Some("dev"), false)),
                     _ => None,
                 }) else {
                     continue;
                 };
                 if graph.edges.contains(&(package, dep, build)) {
                     matched.insert((package, dep, build));
-                    kinds.insert(build);
+                    kinds.insert(class);
                 }
             }
             if kinds.is_empty() {
@@ -285,16 +293,9 @@ fn project_metadata(
                     JsonValue::Array(
                         kinds
                             .into_iter()
-                            .map(|build| {
+                            .map(|kind| {
                                 jobj(vec![
-                                    (
-                                        "kind",
-                                        if build {
-                                            jstr("build")
-                                        } else {
-                                            JsonValue::Null
-                                        },
-                                    ),
+                                    ("kind", kind.map_or(JsonValue::Null, jstr)),
                                     ("target", JsonValue::Null),
                                 ])
                             })
@@ -312,7 +313,7 @@ fn project_metadata(
     }
     if matched != graph.edges || nodes.len() != graph.features.len() {
         return Err(format!(
-            "Cargo binary graph diverged from metadata (unmapped edges: {:?})",
+            "Cargo unit graph diverged from metadata (unmapped edges: {:?})",
             graph.edges.difference(&matched).collect::<Vec<_>>()
         ));
     }
@@ -321,16 +322,87 @@ fn project_metadata(
         .filter_map(JsonValue::as_str)
         .filter(|id| graph.features.contains_key(id));
     entries.insert("workspace_members".into(), strings(members));
-    entries.insert("workspace_default_members".into(), strings([root]));
+    entries.insert("workspace_default_members".into(), strings(roots.iter().copied()));
+    let root = if roots.len() == 1 { roots.first().copied() } else { None };
     entries.insert("packages".into(), JsonValue::Array(packages));
     entries.insert(
         "resolve".into(),
         jobj(vec![
-            ("root", jstr(root)),
+            ("root", root.map_or(JsonValue::Null, jstr)),
             ("nodes", JsonValue::Array(nodes)),
         ]),
     );
     Ok(JsonValue::Object(entries))
+}
+
+fn locked_metadata_args(profile: &BuildProfile) -> Vec<String> {
+    let mut args = build_live_cargo_metadata_args(profile);
+    // The units select target and host edges. Keep metadata edges for both during the join.
+    if let Some(at) = args.iter().position(|arg| arg == "--filter-platform") {
+        args.drain(at..=at + 1);
+    }
+    args.extend(["--locked".into(), "--offline".into()]);
+    args
+}
+
+pub(crate) struct IsolatedProfileGraph {
+    pub(crate) metadata: String,
+    pub(crate) metadata_invocation: String,
+    pub(crate) unit_graph_invocation: String,
+    pub(crate) unit_graph_digest: String,
+}
+
+/// Resolve only the profile packages, then join the selected Cargo units to package metadata.
+pub(crate) fn load_isolated_profile_graph(
+    profile: &BuildProfile, workspace: &LockedWorkspaceMetadata,
+) -> Result<IsolatedProfileGraph, String> {
+    let names = profile.features.keys().chain(profile.process.values().map(|process| &process.package))
+        .collect::<BTreeSet<_>>();
+    let ids = names.iter().map(|name| {
+        let package = workspace.package(name).ok_or_else(|| format!("missing workspace package `{name}`"))?;
+        string(package, "id")
+    }).collect::<Result<BTreeSet<_>, _>>()?;
+    if ids.is_empty() {
+        return Err(format!("profile `{}` has no package roots", profile.id));
+    }
+    let include_dev = profile.allows_edge_class("dev");
+    let mut unit_args = [
+        "check", "-Z", "unstable-options", "--unit-graph", "--locked", "--offline",
+        "--no-default-features", "--target", &profile.target_triple,
+    ].map(str::to_owned).to_vec();
+    for name in names {
+        unit_args.extend(["--package".into(), name.clone()]);
+    }
+    if include_dev { unit_args.push("--all-targets".into()); }
+    let metadata_args = locked_metadata_args(profile);
+    if let Some(features) = metadata_args.windows(2).find(|pair| pair[0] == "--features") {
+        unit_args.extend_from_slice(features);
+    }
+    let units = cargo_json(&unit_args)?;
+    if units.get("version").and_then(JsonValue::as_usize) != Some(1) {
+        return Err("unsupported Cargo unit graph version".into());
+    }
+    let unit_list = array(&units, "units")?;
+    let mut root_ids = BTreeSet::new();
+    let mut roots = Vec::new();
+    for root in array(&units, "roots")? {
+        let index = root.as_usize().ok_or("invalid Cargo unit root index")?;
+        let unit = unit_list.get(index).ok_or("Cargo unit root index out of range")?;
+        root_ids.insert(string(unit, "pkg_id")?);
+        roots.push(index);
+    }
+    if root_ids != ids {
+        return Err(format!("Cargo unit roots disagree with profile packages for `{}`", profile.id));
+    }
+    let graph = collect_units(unit_list, roots)?;
+    let raw = cargo_json(&metadata_args)?;
+    let metadata = project_metadata(&raw, &graph, &ids, include_dev)?.to_canonical_json();
+    Ok(IsolatedProfileGraph {
+        metadata,
+        metadata_invocation: format!("cargo {}", metadata_args.join(" ")),
+        unit_graph_invocation: format!("cargo {}", unit_args.join(" ")),
+        unit_graph_digest: blake3_digest(units.to_canonical_json().as_bytes()),
+    })
 }
 
 fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> JsonValue {
@@ -445,16 +517,7 @@ impl LiveProfileCheck<'_> {
             binary_units.push((bin, package, args, units));
         }
 
-        let mut metadata_args = build_live_cargo_metadata_args(profile);
-        // The unit graph distinguishes target and host build units. Preserve all
-        // metadata edges for joining those already-selected units.
-        if let Some(at) = metadata_args
-            .iter()
-            .position(|arg| arg == "--filter-platform")
-        {
-            metadata_args.drain(at..=at + 1);
-        }
-        metadata_args.extend(["--locked".into(), "--offline".into()]);
+        let metadata_args = locked_metadata_args(profile);
         let raw = cargo_json(&metadata_args)?;
         let (checksums, lock_digest) =
             load_cargo_lock(&Path::new(string(&raw, "workspace_root")?).join("Cargo.lock"))?;
@@ -466,7 +529,7 @@ impl LiveProfileCheck<'_> {
         for (bin, package, args, units) in binary_units {
             let root = string(package, "id")?;
             let graph = binary_graph(&units, root, bin)?;
-            let projected = project_metadata(&raw, &graph, root)?.to_canonical_json();
+            let projected = project_metadata(&raw, &graph, &BTreeSet::from([root]), false)?.to_canonical_json();
             let metadata = parse_cargo_metadata_json(&projected, None)?;
             let mut binary_profile = profile.clone();
             binary_profile.binaries.retain(|binary| binary == bin);
