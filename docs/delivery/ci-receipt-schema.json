@@ -139,12 +139,21 @@
           "description": "Digest of the sibling <lane_id>-resolved-profiles.txt artifact from the workflow's check-layers step."
         },
         "profile_receipts": { "$ref": "#/$defs/ProfileReceipts" },
-        "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
-        "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "exact_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "bitwise_portable_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
         "verdict": { "$ref": "#/$defs/Verdict" },
         "diagnostic": { "type": ["string", "null"] }
       },
       "allOf": [
+        {
+          "if": { "properties": { "verdict": { "enum": ["PASS", "NOT-ACTIVE"] } } },
+          "then": {
+            "properties": {
+              "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" }
+            }
+          }
+        },
         {
           "if": { "properties": { "evidence_class": { "const": "live_ci" } } },
           "then": { "properties": { "results_provenance": { "const": "workflow_reported" } } },
@@ -204,14 +213,13 @@
       "properties": {
         "schema": { "const": "fpline.ci_aggregate_receipt/1" },
         "receipt_kind": { "const": "aggregate" },
-        "evidence_class": { "$ref": "#/$defs/EvidenceClass" },
-        "candidate_rev": { "type": "string", "minLength": 7 },
-        "plan_rev": { "$ref": "#/$defs/Blake3Digest" },
-        "stack_lock_digest": { "$ref": "#/$defs/Blake3Digest" },
-        "toolchain": { "const": "nightly-2026-08-31" },
+        "evidence_class": { "enum": ["local_synthetic", "live_ci", "mixed", null] },
+        "candidate_rev": { "type": ["string", "null"], "minLength": 7 },
+        "plan_rev": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "stack_lock_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "toolchain": { "enum": ["nightly-2026-08-31", null] },
         "declared_profiles": {
           "type": "array",
-          "minItems": 2,
           "items": { "type": "string", "minLength": 1 }
         },
         "resolved_profiles": {
@@ -238,14 +246,35 @@
           "items": { "type": "string" }
         }
       },
-      "if": { "properties": { "verdict": { "const": "NOT-ACTIVE" } } },
-      "then": {
-        "required": ["activation_history", "profiles_digest", "inactive_profiles"],
-        "properties": {
-          "qualified": { "const": false },
-          "inactive_profiles": { "minProperties": 1 }
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "NOT-ACTIVE" } } },
+          "then": {
+            "required": ["activation_history", "profiles_digest", "inactive_profiles"],
+            "properties": { "inactive_profiles": { "minProperties": 1 } }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "enum": ["PASS", "NOT-ACTIVE"] } } },
+          "then": {
+            "properties": {
+              "evidence_class": { "$ref": "#/$defs/EvidenceClass" },
+              "candidate_rev": { "type": "string" },
+              "plan_rev": { "$ref": "#/$defs/Blake3Digest" },
+              "stack_lock_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "toolchain": { "const": "nightly-2026-08-31" },
+              "declared_profiles": { "minItems": 2 },
+              "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "PASS" } } },
+          "then": { "properties": { "qualified": { "const": true } } },
+          "else": { "properties": { "qualified": { "const": false } } }
         }
-      }
+      ]
     }
   }
 }

@@ -238,16 +238,25 @@ jobs:
           set -euo pipefail
           mkdir -p ci-receipts
           touch ci-receipts/checks.kv
+          failed_steps=""
+          for step in \
+            "roster_gate:${{ steps.roster_gate.outcome }}" \
+            "scaffold_check:${{ steps.scaffold_check.outcome }}" \
+            "foundation_contract_tests:${{ steps.foundation_contract_tests.outcome }}" \
+            "workspace_checks:${{ steps.workspace_checks.outcome }}" \
+            "clippy_check:${{ steps.clippy_check.outcome }}" \
+            "fuzz_check:${{ steps.fuzz_check.outcome }}" \
+            "core_tests:${{ steps.core_tests.outcome }}" \
+            "xtask_tests:${{ steps.xtask_tests.outcome }}"; do
+            if [ "${step#*:}" != "success" ]; then
+              failed_steps+=" ${step}"
+            fi
+          done
           verdict="PASS"
-          if [ "${{ steps.roster_gate.outcome }}" != "success" ] || \
-             [ "${{ steps.scaffold_check.outcome }}" != "success" ] || \
-             [ "${{ steps.foundation_contract_tests.outcome }}" != "success" ] || \
-             [ "${{ steps.workspace_checks.outcome }}" != "success" ] || \
-             [ "${{ steps.clippy_check.outcome }}" != "success" ] || \
-             [ "${{ steps.fuzz_check.outcome }}" != "success" ] || \
-             [ "${{ steps.core_tests.outcome }}" != "success" ] || \
-             [ "${{ steps.xtask_tests.outcome }}" != "success" ]; then
+          diagnostic=""
+          if [ -n "${failed_steps}" ]; then
             verdict="FAIL"
+            diagnostic="Workflow steps:${failed_steps}"
           fi
           if [ -n "${XTASK_BIN:-}" ] && [ -x "${XTASK_BIN}" ]; then
             "${XTASK_BIN}" check-ci --emit-receipt "ci-receipts/${{ matrix.lane_id }}.json" \
@@ -267,9 +276,10 @@ jobs:
               --checks-file ci-receipts/checks.kv \
               --ka-sub-12-digest "${KA_SUB_12_DIGEST:-}" \
               --verdict "${verdict}" \
+              --diagnostic "${diagnostic}" \
               --json
           else
-            echo "ERROR: xtask binary unavailable; cannot emit PASS receipt" >&2
+            echo "ERROR: xtask binary unavailable; cannot emit lane receipt" >&2
             exit 1
           fi
 
@@ -292,19 +302,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Require all matrix lanes and plan_lint to succeed
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ needs.lane.result }}" != "success" ]; then
-            echo "ERROR: lane matrix job result is '${{ needs.lane.result }}', expected 'success'" >&2
-            exit 1
-          fi
-          if [ "${{ needs.plan_lint.result }}" != "success" ]; then
-            echo "ERROR: plan_lint job result is '${{ needs.plan_lint.result }}', expected 'success'" >&2
-            exit 1
-          fi
-
       - name: Install pinned FD-RUST-00 toolchain
         shell: bash
         run: |
@@ -321,13 +318,17 @@ jobs:
 
       - name: Verify 4-lane aggregate (fails on any missing, failed, or drifted lane)
         id: verify_aggregate
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p ci-receipts
           cargo run --locked -p xtask -- check-ci \
             --aggregate-receipts ci-receipts \
             --require-live \
             --candidate-rev "${GITHUB_SHA}" \
+            --lane-job-result "${{ needs.lane.result }}" \
+            --plan-lint-result "${{ needs.plan_lint.result }}" \
             --lanes docs/delivery/lanes.toml \
             --out ci-receipts/aggregate.json \
             --json

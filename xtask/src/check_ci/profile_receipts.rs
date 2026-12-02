@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use super::EXPECTED_LANES;
-use crate::check_deps::BuildProfilesManifest;
+use crate::check_deps::{BuildProfilesManifest, parse_build_profiles_toml};
 use crate::hash::{blake3, is_valid_blake3_digest};
 use crate::json::{self, Json};
 use crate::profile_activation::{load_locked_workspace_metadata, profile_activation};
@@ -163,9 +163,23 @@ fn resolved_evidence(gate: &str, row: &Json) -> bool {
         }
         "check-stack-lock" => {
             locked_invocation(row, "invocation")
-                && ["lock_digest", "inventory_digest", "resolved_graph_digest"]
-                    .into_iter()
-                    .all(|key| digest(row, key))
+                && row
+                    .get("unit_graph_invocation")
+                    .and_then(Json::as_str)
+                    .is_some_and(|invocation| {
+                        invocation.starts_with("cargo check ")
+                            && ["--unit-graph", "--locked", "--package"]
+                                .into_iter()
+                                .all(|flag| invocation.split_whitespace().any(|arg| arg == flag))
+                    })
+                && [
+                    "lock_digest",
+                    "inventory_digest",
+                    "resolved_graph_digest",
+                    "unit_graph_digest",
+                ]
+                .into_iter()
+                .all(|key| digest(row, key))
                 && row.get("inventory").and_then(Json::as_object).is_some()
         }
         _ => false,
@@ -316,6 +330,23 @@ pub(super) fn verify_workspace(
         return Err("ci_profile_receipt: missing requirements disagree with locked Cargo workspace metadata".into());
     }
     Ok(())
+}
+
+pub(super) fn verify_receipt_activation(
+    inactive: &BTreeMap<String, Json>,
+    profiles_digest: &str,
+    workspace: &Path,
+    path: &Path,
+) -> Result<(), String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("ci_profiles_read ({}): {error}", path.display()))?;
+    let manifest = parse_build_profiles_toml(&raw)?;
+    if manifest.canonical_digest != profiles_digest {
+        return Err(
+            "ci_receipt_profile_drift: receipt profiles differ from the workspace manifest".into(),
+        );
+    }
+    verify_workspace(inactive, &manifest, workspace)
 }
 
 #[cfg(test)]

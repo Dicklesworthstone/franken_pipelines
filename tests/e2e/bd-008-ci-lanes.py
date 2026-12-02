@@ -353,6 +353,75 @@ try:
             ),
         )
 
+    # All four report digests and the lane agree on this forged missing package.
+    # The standalone validator must still compare the claim to locked Cargo metadata.
+    meta, _, _ = tl.run_binary("xtask", XTASK_BIN, bin_digest, ["profile-activation"], REPO_ROOT)
+    metadata = json.loads(meta.stdout) if meta.stdout.strip() else {}
+    manifest_digest = metadata.get("manifest_digest", tl.blake3_bytes(b"false-binary-smoke"))
+    false_dir = os.path.join(tmpdir, "false-activation-protocol")
+    false_gate_dir = os.path.join(false_dir, "L1-profile-gates")
+    os.makedirs(false_gate_dir)
+    fake_missing = {"missing_packages": ["fpline-core"], "missing_features": []}
+    fake_digest = tl.blake3_bytes(tl.canonical_json(fake_missing).encode())
+    gate_digests = {}
+    for gate in ("check-deps", "check-layers", "check-scope", "check-stack-lock"):
+        id_key = "profile_id" if gate in {"check-deps", "check-stack-lock"} else "profile"
+        fields = ({"mode": "live_profiles", "manifest_digest": manifest_digest} if gate == "check-deps"
+                  else {"evidence_class": "live", "profiles_digest": manifest_digest})
+        report = {
+            "check": gate, **fields, "verdict": "NOT-ACTIVE",
+            "activation_history": "current_workspace_snapshot_only",
+            "profiles": [{id_key: name, "verdict": "NOT-ACTIVE", "activation": fake_missing,
+                          "activation_digest": fake_digest} for name in ("m0", "m0-kill-fsql")],
+        }
+        if gate == "check-stack-lock":
+            report["pins"] = {"verdict": "PASS"}
+        gate_path = os.path.join(false_gate_dir, gate + ".json")
+        with open(gate_path, "w", encoding="utf-8") as fh:
+            json.dump(report, fh)
+        gate_digests[gate] = tl.blake3_file(gate_path)
+    false_lane = {k: v for k, v in control.items() if k != "check_layers_receipt_digest"}
+    false_lane.update(
+        verdict="FAIL", resolved_profiles=[], exact_digest=None, bitwise_portable_digest=None,
+        checks={**false_lane.get("checks", {}), **dict.fromkeys(gate_digests, "NOT-ACTIVE"),
+                "check-claims": "FAIL"},
+        profile_receipts={"activation_history": "current_workspace_snapshot_only", "profiles_digest": manifest_digest,
+                          "inactive_profiles": dict.fromkeys(("m0", "m0-kill-fsql"), fake_missing),
+                          "gate_digests": gate_digests},
+    )
+    false_lane_path = os.path.join(false_dir, "L1.json")
+    with open(false_lane_path, "w", encoding="utf-8") as fh:
+        json.dump(false_lane, fh)
+    run_step(
+        step="negative.standalone_receipt_refuses_false_activation",
+        argv=["check-ci", "--validate-receipt", false_lane_path, "--json"],
+        inputs={**base_inputs, "lane_fixture": tl.blake3_file(false_lane_path), **gate_digests},
+        expect_rc=1,
+        expected_src="BD-008/profile-activation/protocol-fixture",
+        extra_check=lambda _o, _e, p: (
+            isinstance(p, dict) and any("disagree with locked Cargo workspace metadata" in d for d in p.get("diagnostics", [])),
+            f"standalone validator did not independently reject false activation: {p}",
+        ),
+    )
+
+    no_lanes = os.path.join(tmpdir, "missing-workflow-receipts")
+    os.makedirs(no_lanes)
+    run_step(
+        step="negative.upstream_failure_still_emits_aggregate",
+        argv=["check-ci", "--aggregate-receipts", no_lanes, "--require-live",
+              "--lane-job-result", "failure", "--plan-lint-result", "failure", "--json"],
+        inputs=base_inputs,
+        expect_rc=1,
+        expected_src="BD-008/failed-workflow/protocol-fixture",
+        extra_check=lambda _o, _e, p: (
+            isinstance(p, dict) and p.get("verdict") == "FAIL" and p.get("qualified") is False
+            and p.get("lanes_missing") == ["L1", "L2", "L3", "L4"]
+            and any("lane matrix reported" in d for d in p.get("diagnostics", []))
+            and any("plan_lint reported" in d for d in p.get("diagnostics", [])),
+            f"failed prerequisites were not recorded in an aggregate: {p}",
+        ),
+    )
+
     rerun_l1 = os.path.join(tmpdir, "rerun_L1.json")
     run_step(
         step="metamorphic.rerun_same_digests",

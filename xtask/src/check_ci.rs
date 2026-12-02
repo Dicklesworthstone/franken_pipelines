@@ -89,8 +89,8 @@ pub(crate) struct LaneReceipt {
     pub(crate) checks: BTreeMap<String, String>,
     pub(crate) check_layers_receipt_digest: Option<String>,
     profile_receipts: Option<profile_receipts::Evidence>,
-    pub(crate) exact_digest: String,
-    pub(crate) bitwise_portable_digest: String,
+    pub(crate) exact_digest: Option<String>,
+    pub(crate) bitwise_portable_digest: Option<String>,
     pub(crate) verdict: String,
     pub(crate) diagnostic: Option<String>,
 }
@@ -636,6 +636,11 @@ fn required_workflow_steps(
                 && step_ids.contains(&id)
             {
                 require_workflow_gate(properties(), label, id, errors);
+                if matches!(id, "lane_receipt" | "verify_aggregate")
+                    && !properties().any(|property| property == "if: always()")
+                {
+                    errors.push(format!("ci_wf_failure_receipt ({label}): {job}.{id} must run after failures"));
+                }
                 let run = step.iter().position(|&(indent, line)| indent == step_indent + 2 && line == "run: |")
                     .map_or(&[][..], |n| &step[n + 1..]);
                 let commands = run.iter().take_while(|(indent, _)| *indent > step_indent + 2)
@@ -669,9 +674,11 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
         }
     }
     let checks = step_lines("workspace_checks");
-    if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.windows(4).any(|lines| {
+    if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.windows(6).any(|lines| {
         lines == ["cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\",
-            "--require-live \\", r#"--candidate-rev "${GITHUB_SHA}" \"#]
+            "--require-live \\", r#"--candidate-rev "${GITHUB_SHA}" \"#,
+            r#"--lane-job-result "${{ needs.lane.result }}" \"#,
+            r#"--plan-lint-result "${{ needs.plan_lint.result }}" \"#]
     })) {
         errs.push(format!("ci_wf_live_aggregate ({label}): CI must require live lane receipts"));
     }
@@ -1123,8 +1130,8 @@ pub(crate) fn render_lane_receipt_json(r: &LaneReceipt) -> String {
         jstr(&r.candidate_rev), jstr(&r.plan_rev), jstr(&r.stack_lock_digest),
         str_array(&r.declared_profiles),
         jstr(&r.runner_operator), jstr(&r.runner_model_family), r.covered_build, r.roster_admitted,
-        jstr(&r.roster_digest), checks.join(","), jstr(&r.exact_digest),
-        jstr(&r.bitwise_portable_digest), jstr(&r.verdict), opt_str(r.diagnostic.as_deref()),
+        jstr(&r.roster_digest), checks.join(","), opt_str(r.exact_digest.as_deref()),
+        opt_str(r.bitwise_portable_digest.as_deref()), jstr(&r.verdict), opt_str(r.diagnostic.as_deref()),
     )
 }
 
@@ -1148,35 +1155,36 @@ fn layers_receipt_digest(lane_path: &Path, lane_id: &str, profiles: &[String]) -
     Ok(blake3::prefixed_digest(&bytes))
 }
 
-fn read_verified_lane_receipt(path: &Path) -> Result<String, Vec<String>> {
+fn read_verified_lane_receipt(path: &Path) -> Result<(String, LaneReceipt), Vec<String>> {
     let raw = fs::read_to_string(path)
         .map_err(|error| vec![format!("ci_receipt_read ({}): {error}", path.display())])?;
     let lane = parse_lane_receipt(&raw, &path.display().to_string(), true)?;
-    if let Some(expected) = lane.profile_receipts {
+    if let Some(expected) = &lane.profile_receipts {
         let actual = profile_receipts::load(path, &lane.lane_id, &lane.declared_profiles, &expected.profiles_digest)
             .map_err(|error| vec![error])?;
-        if actual != expected {
+        if &actual != expected {
             return Err(vec![format!("ci_profile_receipt_digest ({}): profile-gate artifacts differ from lane receipt", path.display())]);
         }
-    } else if let Some(expected) = lane.check_layers_receipt_digest {
+    } else if let Some(expected) = &lane.check_layers_receipt_digest {
         let actual = layers_receipt_digest(path, &lane.lane_id, lane.resolved_profiles.as_deref().unwrap_or(&[]))
             .map_err(|error| vec![error])?;
-        if actual != expected {
+        if &actual != expected {
             return Err(vec![format!("ci_layers_receipt_digest ({}): check-layers receipt digest mismatch", path.display())]);
         }
     }
-    Ok(raw)
+    Ok((raw, lane))
 }
 
 pub(crate) fn render_aggregate_receipt_json(a: &AggregateReceipt) -> String {
+    let observed = |value: &str| opt_str((!value.is_empty()).then_some(value));
     let activation = a.profiles_digest.as_ref().map_or_else(String::new, |digest| format!(
         ",\"activation_history\":\"current_workspace_snapshot_only\",\"profiles_digest\":{},\"inactive_profiles\":{}",
         jstr(digest), Json::Object(a.inactive_profiles.clone()).to_canonical_json(),
     ));
     format!(
         "{{\"schema\":\"fpline.ci_aggregate_receipt/1\",\"receipt_kind\":\"aggregate\",\"evidence_class\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"toolchain\":{},\"declared_profiles\":{},\"resolved_profiles\":{}{activation},\"lanes_present\":{},\"lanes_missing\":{},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"qualified\":{},\"verdict\":{},\"diagnostics\":{}}}",
-        jstr(&a.evidence_class), jstr(&a.candidate_rev), jstr(&a.plan_rev), jstr(&a.stack_lock_digest),
-        jstr(&a.toolchain), str_array(&a.declared_profiles), str_array(&a.resolved_profiles),
+        observed(&a.evidence_class), observed(&a.candidate_rev), observed(&a.plan_rev), observed(&a.stack_lock_digest),
+        observed(&a.toolchain), str_array(&a.declared_profiles), str_array(&a.resolved_profiles),
         str_array(&a.lanes_present), str_array(&a.lanes_missing),
         opt_str(a.exact_digest.as_deref()), opt_str(a.bitwise_portable_digest.as_deref()),
         a.qualified, jstr(&a.verdict), str_array(&a.diagnostics),
@@ -1242,18 +1250,26 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
     let plan_rev = j_req_str(obj, "plan_rev", label, &mut errs);
     let stack_lock_digest = j_req_str(obj, "stack_lock_digest", label, &mut errs);
     let roster_digest = j_req_str(obj, "roster_digest", label, &mut errs);
-    let exact_digest = j_req_str(obj, "exact_digest", label, &mut errs);
-    let bitwise_portable_digest = j_req_str(obj, "bitwise_portable_digest", label, &mut errs);
-    for (k, v) in [("plan_rev", &plan_rev), ("stack_lock_digest", &stack_lock_digest), ("roster_digest", &roster_digest), ("exact_digest", &exact_digest), ("bitwise_portable_digest", &bitwise_portable_digest)] {
+    for (k, v) in [("plan_rev", &plan_rev), ("stack_lock_digest", &stack_lock_digest), ("roster_digest", &roster_digest)] {
         if !is_valid_blake3_digest(v) { errs.push(format!("ci_receipt_digest ({label}): invalid blake3 `{k}`")); }
     }
     let declared_profiles = j_str_vec(obj, "declared_profiles", label, &mut errs);
     let resolved_profiles = j_str_vec(obj, "resolved_profiles", label, &mut errs);
     let verdict = j_req_str(obj, "verdict", label, &mut errs);
+    let mut read_digest = |key| match obj.get(key) {
+        Some(Json::Str(digest)) if is_valid_blake3_digest(digest) => Some(digest.clone()),
+        Some(Json::Null) if verdict == "FAIL" => None,
+        _ => {
+            errs.push(format!("ci_receipt_digest ({label}): invalid blake3 `{key}`"));
+            None
+        }
+    };
+    let exact_digest = read_digest("exact_digest");
+    let bitwise_portable_digest = read_digest("bitwise_portable_digest");
     let profile_receipts = obj.get("profile_receipts").and_then(|value| {
         match profile_receipts::Evidence::parse(value, &declared_profiles) {
-            Ok(evidence) if evidence_class == "live_ci" && verdict != "FAIL" => Some(evidence),
-            Ok(_) => { errs.push(format!("ci_profile_receipt ({label}): required a successful live workflow")); None }
+            Ok(evidence) if evidence_class == "live_ci" => Some(evidence),
+            Ok(_) => { errs.push(format!("ci_profile_receipt ({label}): required a live workflow")); None }
             Err(error) => { errs.push(format!("ci_profile_receipt ({label}): {error}")); None }
         }
     });
@@ -1294,7 +1310,9 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
         errs.push(format!("ci_layers_receipt_digest ({label}): digest requires a workflow-reported check-layers PASS"));
     }
     let has_inactive = profile_receipts.as_ref().is_some_and(|evidence| !evidence.inactive_profiles.is_empty());
-    if !matches!(verdict.as_str(), "PASS" | "FAIL" | "NOT-ACTIVE") || (verdict == "NOT-ACTIVE") != has_inactive {
+    if !matches!(verdict.as_str(), "PASS" | "FAIL" | "NOT-ACTIVE")
+        || (verdict != "FAIL" && (verdict == "NOT-ACTIVE") != has_inactive)
+    {
         errs.push(format!("ci_receipt_verdict ({label}): verdict disagrees with profile activation"));
     }
     if verdict != "FAIL" && (!roster_admitted || checks.values().any(|v| v == "FAIL")) {
@@ -1303,7 +1321,7 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
     for (name, status) in &checks {
         let profile_gate = profile_receipts::GATES.contains(&name.as_str());
         if (status == "NOT-ACTIVE" && !(has_inactive && profile_gate))
-            || (has_inactive && profile_gate && status != "NOT-ACTIVE")
+            || (has_inactive && profile_gate && status == "PASS")
         {
             errs.push(format!("ci_receipt_check_val ({label}): `{name}` disagrees with profile activation"));
         }
@@ -1352,20 +1370,26 @@ pub(crate) fn aggregate_lane_receipts(receipts_raw: &[(String, String)], lanes: 
     let stack_lock_digest = first.map(|r| r.stack_lock_digest.clone()).unwrap_or_default();
     let toolchain = first.map(|r| r.toolchain.clone()).unwrap_or_default();
     let declared_profiles = first.map(|r| r.declared_profiles.clone()).unwrap_or_default();
-    let resolved_profiles = first.and_then(|r| r.resolved_profiles.clone()).unwrap_or_default();
-    let profile_evidence = first.and_then(|r| r.profile_receipts.as_ref());
+    let profile_evidence = by_lane.values().find_map(|r| r.profile_receipts.as_ref());
+    let resolved_profiles = profile_evidence.map(|evidence| evidence.resolved_profiles(&declared_profiles))
+        .or_else(|| first.and_then(|r| r.resolved_profiles.clone())).unwrap_or_default();
     let inactive_profiles = profile_evidence.map(|evidence| evidence.inactive_profiles.clone()).unwrap_or_default();
     let profiles_digest = profile_evidence.map(|evidence| evidence.profiles_digest.clone());
-    let mut exact_digest = first.map(|r| r.exact_digest.clone());
-    let mut bitwise_portable_digest = first.map(|r| r.bitwise_portable_digest.clone());
+    let baseline_exact = by_lane.values().find_map(|r| r.exact_digest.as_ref());
+    let baseline_bitwise = by_lane.values().find_map(|r| r.bitwise_portable_digest.as_ref());
+    let mut exact_digest = baseline_exact.cloned();
+    let mut bitwise_portable_digest = baseline_bitwise.cloned();
 
     for (id, r) in &by_lane {
         if !r.roster_admitted { diagnostics.push(format!("ci_agg_roster_refused: `{id}` not admitted")); }
-        if r.verdict == "FAIL" { diagnostics.push(format!("ci_agg_lane_failed: `{id}` verdict FAIL")); }
+        if r.verdict == "FAIL" {
+            let detail = r.diagnostic.as_deref().unwrap_or("failed checks or workflow step");
+            diagnostics.push(format!("ci_agg_lane_failed: `{id}` verdict FAIL: {detail}"));
+        }
         if r.evidence_class == "live_ci" && r.verdict != "FAIL" && r.profile_receipts.is_none() {
             diagnostics.push(format!("ci_agg_profile_evidence_required: `{id}` missing live profile-gate artifacts"));
         }
-        if r.profile_receipts.as_ref().map(|evidence| (&evidence.profiles_digest, &evidence.inactive_profiles))
+        if r.profile_receipts.is_some() && r.profile_receipts.as_ref().map(|evidence| (&evidence.profiles_digest, &evidence.inactive_profiles))
             != profile_evidence.map(|evidence| (&evidence.profiles_digest, &evidence.inactive_profiles))
         {
             diagnostics.push(format!("ci_agg_activation_drift: `{id}` activation evidence differs"));
@@ -1384,11 +1408,19 @@ pub(crate) fn aggregate_lane_receipts(receipts_raw: &[(String, String)], lanes: 
         if r.candidate_rev != candidate_rev || r.plan_rev != plan_rev || r.stack_lock_digest != stack_lock_digest {
             diagnostics.push(format!("ci_agg_stale_lane: `{id}` rev/plan/lock differs"));
         }
-        if r.toolchain != toolchain || r.declared_profiles != declared_profiles || r.resolved_profiles.as_deref() != Some(resolved_profiles.as_slice()) {
+        if r.toolchain != toolchain || r.declared_profiles != declared_profiles
+            || ((r.verdict != "FAIL" || r.profile_receipts.is_some()) && r.resolved_profiles.as_deref() != Some(resolved_profiles.as_slice()))
+        {
             diagnostics.push(format!("ci_agg_profile_drift: `{id}` toolchain/profiles differ"));
         }
-        if exact_digest.as_deref() != Some(r.exact_digest.as_str()) { diagnostics.push(format!("ci_agg_exact_mismatch: `{id}`")); exact_digest = None; }
-        if bitwise_portable_digest.as_deref() != Some(r.bitwise_portable_digest.as_str()) { diagnostics.push(format!("ci_agg_bitwise_mismatch: `{id}`")); bitwise_portable_digest = None; }
+        if r.exact_digest.as_ref().is_some_and(|digest| Some(digest) != baseline_exact) {
+            diagnostics.push(format!("ci_agg_exact_mismatch: `{id}`"));
+            exact_digest = None;
+        }
+        if r.bitwise_portable_digest.as_ref().is_some_and(|digest| Some(digest) != baseline_bitwise) {
+            diagnostics.push(format!("ci_agg_bitwise_mismatch: `{id}`"));
+            bitwise_portable_digest = None;
+        }
     }
     let complete = diagnostics.is_empty() && lanes_missing.is_empty() && lanes_present.len() == EXPECTED_LANES.len();
     let qualified = complete && inactive_profiles.is_empty();
@@ -1411,7 +1443,7 @@ fn synthetic_green_receipt(id: &str, tgt: &str, mode: &str) -> LaneReceipt {
         runner_operator: "owner".into(), runner_model_family: "gemini".into(),
         covered_build: false, roster_admitted: true, roster_digest: format!("blake3:{}", "3".repeat(64)),
         checks, check_layers_receipt_digest: None, profile_receipts: None,
-        exact_digest: format!("blake3:{}", "4".repeat(64)), bitwise_portable_digest: format!("blake3:{}", "5".repeat(64)),
+        exact_digest: Some(format!("blake3:{}", "4".repeat(64))), bitwise_portable_digest: Some(format!("blake3:{}", "5".repeat(64))),
         verdict: "PASS".into(), diagnostic: None,
     }
 }
@@ -1492,6 +1524,7 @@ pub fn run(args: &[String]) -> ExitCode {
         "--verify-fixtures", "--root", "--lanes", "--workflow", "--golden", "--roster", "--profiles",
         "--stack-lock", "--plan", "--workspace", "--metadata", "--runner-operator", "--runner-model-family",
         "--build-scope", "--declared-covered", "--lane", "--target", "--mode", "--candidate-rev",
+        "--lane-job-result", "--plan-lint-result",
         "--evidence-class", "--checks-file", "--resolved-profiles", "--ka-sub-12-digest",
         "--verdict", "--diagnostic", "--out",
     ].into_iter().collect();
@@ -1672,38 +1705,39 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut final_v = if !gate.admitted || checks.values().any(|v| v != "PASS") || get("--verdict", "PASS") != "PASS" { "FAIL" } else { "PASS" };
             let lane_id = get("--lane", "");
             let mut profile_receipts = None;
+            let mut activation_diagnostic = None;
             if evidence_class == "live_ci" {
                 if vals.contains_key("--resolved-profiles") {
                     return emit_result(json_out, "emit-receipt", &["ci_profile_receipt: live resolved profiles must come from gate artifacts".into()]);
                 }
                 resolved_profiles = Some(Vec::new());
-                if final_v == "PASS" {
-                    let evidence = parse_build_profiles_toml(&profiles_raw).and_then(|manifest| {
-                        let evidence = profile_receipts::load(&out_p, &lane_id, &declared_profiles, &manifest.canonical_digest)?;
-                        profile_receipts::verify_workspace(&evidence.inactive_profiles, &manifest, &ws)?;
-                        Ok(evidence)
-                    });
-                    match evidence {
-                        Ok(evidence) => {
-                            resolved_profiles = Some(evidence.resolved_profiles(&declared_profiles));
-                            if !evidence.inactive_profiles.is_empty() {
-                                final_v = "NOT-ACTIVE";
-                                for name in profile_receipts::GATES {
-                                    if let Some(status) = checks.get_mut(name) {
-                                        *status = "NOT-ACTIVE".into();
-                                    }
+                let evidence = parse_build_profiles_toml(&profiles_raw).and_then(|manifest| {
+                    let evidence = profile_receipts::load(&out_p, &lane_id, &declared_profiles, &manifest.canonical_digest)?;
+                    profile_receipts::verify_workspace(&evidence.inactive_profiles, &manifest, &ws)?;
+                    Ok(evidence)
+                });
+                match evidence {
+                    Ok(evidence) => {
+                        resolved_profiles = Some(evidence.resolved_profiles(&declared_profiles));
+                        if !evidence.inactive_profiles.is_empty() {
+                            if final_v == "PASS" { final_v = "NOT-ACTIVE"; }
+                            for name in profile_receipts::GATES {
+                                if let Some(status) = checks.get_mut(name) && status == "PASS" {
+                                    *status = "NOT-ACTIVE".into();
                                 }
                             }
-                            profile_receipts = Some(evidence);
                         }
-                        Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
+                        profile_receipts = Some(evidence);
                     }
+                    Err(error) if final_v == "FAIL" => activation_diagnostic = Some(error),
+                    Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
                 }
             }
             let ka_dig = get("--ka-sub-12-digest", "");
             let rp_for_hash = resolved_profiles.as_deref().unwrap_or(&[]);
             let (exact_digest, bitwise_portable_digest) = match compute_determinism_digests(&rev, &plan_rev, &lock_dig, EXPECTED_TOOLCHAIN, rp_for_hash, &lanes_dig, &rulings_dig, &ka_dig) {
-                Ok(pair) => pair,
+                Ok((exact, bitwise)) => (Some(exact), Some(bitwise)),
+                Err(_) if evidence_class == "live_ci" && final_v == "FAIL" && ka_dig.is_empty() => (None, None),
                 Err(e) => return emit_result(json_out, "emit-receipt", &[e]),
             };
             let r = LaneReceipt {
@@ -1715,7 +1749,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 covered_build: gate.derived_covered || declared_covered.unwrap_or(false),
                 roster_admitted: gate.admitted, roster_digest: gate.roster_digest,
                 checks, check_layers_receipt_digest: None, profile_receipts, exact_digest, bitwise_portable_digest, verdict: final_v.into(),
-                diagnostic: vals.get("--diagnostic").cloned().or(gate.diagnostic),
+                diagnostic: vals.get("--diagnostic").filter(|detail| !detail.is_empty()).cloned()
+                    .or(gate.diagnostic).or(activation_diagnostic),
             };
             let rendered = render_lane_receipt_json(&r);
             if let Err(e) = parse_and_validate_lane_receipt(&rendered, "emitted") { return emit_result(json_out, "emit-receipt", &e); }
@@ -1726,7 +1761,16 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "--validate-receipt" => {
             let p = PathBuf::from(get("--validate-receipt", ""));
-            let errs = read_verified_lane_receipt(&p).err().unwrap_or_default();
+            let errs = read_verified_lane_receipt(&p).and_then(|(_, lane)| {
+                if let Some(evidence) = lane.profile_receipts {
+                    let workspace = vals.get("--workspace").map_or(root.as_path(), Path::new);
+                    let manifest = root.join(get("--profiles", "registries/build_profiles.toml"));
+                    profile_receipts::verify_receipt_activation(
+                        &evidence.inactive_profiles, &evidence.profiles_digest, workspace, &manifest,
+                    ).map_err(|error| vec![error])?;
+                }
+                Ok(())
+            }).err().unwrap_or_default();
             emit_result(json_out, "validate-receipt", &errs)
         }
         "--aggregate-receipts" => {
@@ -1743,31 +1787,31 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut read_errs = Vec::new();
             for p in paths {
                 match read_verified_lane_receipt(&p) {
-                    Ok(s) => receipts.push((p.display().to_string(), s)),
+                    Ok((raw, _)) => receipts.push((p.display().to_string(), raw)),
                     Err(errors) => read_errs.extend(errors),
                 }
             }
             let mut agg = aggregate_lane_receipts(&receipts, &cfg);
             if bools.contains("--require-live") {
                 require_live_aggregate(&mut agg);
-                if agg.verdict != "FAIL" {
+                if let Some(digest) = &agg.profiles_digest {
                     let verify = || -> Result<(), String> {
-                        let path = get("--profiles", "registries/build_profiles.toml");
-                        let raw = fs::read_to_string(&path).map_err(|error| format!("ci_profiles_read ({path}): {error}"))?;
-                        let manifest = parse_build_profiles_toml(&raw)?;
-                        if agg.profiles_digest.as_deref() != Some(manifest.canonical_digest.as_str()) {
-                            return Err("ci_agg_profile_drift: live lane profiles differ from the aggregate checkout".into());
-                        }
                         if let Some(rev) = vals.get("--candidate-rev") && *rev != agg.candidate_rev {
                             return Err("ci_agg_stale_lane: live lane candidate differs from the workflow revision".into());
                         }
                         let workspace = vals.get("--workspace").map_or(root.as_path(), Path::new);
-                        profile_receipts::verify_workspace(&agg.inactive_profiles, &manifest, workspace)
+                        let manifest = root.join(get("--profiles", "registries/build_profiles.toml"));
+                        profile_receipts::verify_receipt_activation(
+                            &agg.inactive_profiles, digest, workspace, &manifest,
+                        )
                     };
                     if let Err(error) = verify() {
-                        agg.diagnostics.push(error);
-                        agg.qualified = false;
-                        agg.verdict = "FAIL".into();
+                        read_errs.push(error);
+                    }
+                }
+                for (argument, job) in [("--lane-job-result", "lane matrix"), ("--plan-lint-result", "plan_lint")] {
+                    if let Some(result) = vals.get(argument) && result != "success" {
+                        read_errs.push(format!("ci_agg_upstream_job_failed: {job} reported `{result}`"));
                     }
                 }
             }
@@ -1936,6 +1980,19 @@ mod tests {
         assert_eq!(result.resolved_profiles, ["m0-kill-fsql"]);
         assert!(result.inactive_profiles.contains_key("m0"));
 
+        let mut failed_lanes = lanes.clone();
+        let failed = &mut failed_lanes[0];
+        failed.verdict = "FAIL".into();
+        failed.checks.insert("check-claims".into(), "FAIL".into());
+        failed.exact_digest = None;
+        failed.bitwise_portable_digest = None;
+        failed.diagnostic = Some("claims check failed before the determinism probe".into());
+        let failure = aggregate(&failed_lanes);
+        assert_eq!(failure.verdict, "FAIL");
+        assert!(!failure.qualified);
+        assert_eq!(failure.inactive_profiles, result.inactive_profiles);
+        assert!(failure.diagnostics.iter().any(|d| d.contains("claims check failed")));
+
         let lane = lanes.last_mut().unwrap();
         lane.profile_receipts.as_mut().unwrap().inactive_profiles.insert(
             "m0".into(), json::parse(r#"{"missing_packages":["fpline-service"],"missing_features":[]}"#).unwrap(),
@@ -2100,7 +2157,7 @@ mod tests {
         let cfg = load_live_lanes();
         let mut recs = four_green_receipts();
         let mut l3 = synthetic_green_receipt("L3", "aarch64-apple-darwin", "debug");
-        l3.bitwise_portable_digest = d_arm.1;
+        l3.bitwise_portable_digest = Some(d_arm.1);
         recs[2] = ("L3.json".into(), render_lane_receipt_json(&l3));
         let agg = aggregate_lane_receipts(&recs, &cfg);
         assert!(!agg.qualified && agg.diagnostics.iter().any(|d| d.contains("ci_agg_bitwise_mismatch")));
