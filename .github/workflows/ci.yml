@@ -149,6 +149,8 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
+          export PROFILE_REPORT_DIR="ci-receipts/${{ matrix.lane_id }}-profile-gates"
+          mkdir -p "${PROFILE_REPORT_DIR}" || exit 1
           run_chk() {
             local name="$1"
             shift
@@ -165,21 +167,22 @@ jobs:
           run_chk check-budgets  "${XTASK_BIN}" check-budgets --json
 
           run_chk check-layers bash -euo pipefail -c '
-            out="$("${XTASK_BIN}" check-layers --live --json)"
-            printf "%s\n" "${out}"
-            printf "%s" "${out}" | python3 -c "import json,sys; ps=json.load(sys.stdin)[\"profiles\"]; live=ps and all(p.get(\"verdict\")==\"PASS\" and p.get(\"packages_checked\",0)>0 and p.get(\"invocation\", \"\").startswith(\"cargo metadata \") for p in ps); print(\",\".join(p[\"profile\"] for p in ps)) if live else sys.exit(\"missing live profile evidence\")" > "ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt"
+            "${XTASK_BIN}" check-layers --live --json | tee "${PROFILE_REPORT_DIR}/check-layers.json"
           '
-          run_chk check-scope "${XTASK_BIN}" check-scope --live --json
+          run_chk check-scope bash -euo pipefail -c '
+            "${XTASK_BIN}" check-scope --live --json | tee "${PROFILE_REPORT_DIR}/check-scope.json"
+          '
 
           run_chk check-deps bash -euo pipefail -c '
             profile_rc=0
-            "${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json > ci-receipts/${{ matrix.lane_id }}-dependency-profiles.json || profile_rc=$?
-            cat ci-receipts/${{ matrix.lane_id }}-dependency-profiles.json
+            "${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json | tee "${PROFILE_REPORT_DIR}/check-deps.json" || profile_rc=$?
             "${XTASK_BIN}" check-deps --require-m0-pair --json
             cargo-deny --locked --config deny.toml check advisories licenses bans sources
             exit "${profile_rc}"
           '
-          run_chk check-stack-lock "${XTASK_BIN}" check-stack-lock --verify --json
+          run_chk check-stack-lock bash -euo pipefail -c '
+            "${XTASK_BIN}" check-stack-lock --verify --live --json | tee "${PROFILE_REPORT_DIR}/check-stack-lock.json"
+          '
           run_chk check-cx         "${XTASK_BIN}" check-cx --json
           run_chk check-names      "${XTASK_BIN}" check-names --json
           run_chk check-lifts      "${XTASK_BIN}" check-lifts --json
@@ -245,14 +248,6 @@ jobs:
              [ "${{ steps.xtask_tests.outcome }}" != "success" ]; then
             verdict="FAIL"
           fi
-          resolved_csv=""
-          if [ -s "ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt" ]; then
-            resolved_csv="$(tr -d '[:space:]' < "ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt")"
-          fi
-          resolved_args=()
-          if [ -n "${resolved_csv}" ]; then
-            resolved_args=(--resolved-profiles "${resolved_csv}")
-          fi
           if [ -n "${XTASK_BIN:-}" ] && [ -x "${XTASK_BIN}" ]; then
             "${XTASK_BIN}" check-ci --emit-receipt "ci-receipts/${{ matrix.lane_id }}.json" \
               --lane "${{ matrix.lane_id }}" \
@@ -270,7 +265,6 @@ jobs:
               --evidence-class live_ci \
               --checks-file ci-receipts/checks.kv \
               --ka-sub-12-digest "${KA_SUB_12_DIGEST:-}" \
-              "${resolved_args[@]}" \
               --verdict "${verdict}" \
               --json
           else
@@ -285,7 +279,7 @@ jobs:
           name: ci-lane-receipt-${{ matrix.lane_id }}
           path: |
             ci-receipts/${{ matrix.lane_id }}.json
-            ci-receipts/${{ matrix.lane_id }}-resolved-profiles.txt
+            ci-receipts/${{ matrix.lane_id }}-profile-gates/
           if-no-files-found: warn
 
   aggregate:
@@ -332,6 +326,7 @@ jobs:
           cargo run --locked -p xtask -- check-ci \
             --aggregate-receipts ci-receipts \
             --require-live \
+            --candidate-rev "${GITHUB_SHA}" \
             --lanes docs/delivery/lanes.toml \
             --out ci-receipts/aggregate.json \
             --json
