@@ -12,7 +12,7 @@ use crate::{
     ViewContext, guard,
 };
 use crate::legal::put_basis_row;
-use crate::record::{Canonical, guard_named_record, put_availability, put_existence, put_interval};
+use crate::record::{Canonical, guard_typed_record, put_availability, put_existence, put_interval};
 use fpline_money::{Money, MoneyPrecision};
 use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::{BasisRow, Digest, ExactQty, Kind, WorldId, formats, hash};
@@ -595,7 +595,7 @@ impl FilingFact {
         guard(Some(GuardedOutput {
             world: self.world(), label: self.label(), existence: self.existence(),
             digest: self.digest, rights: self.rights(),
-        }), context, || { guard_named_record(context)?; self.view() })
+        }), context, || { guard_typed_record(context)?; self.view() })
     }
 }
 

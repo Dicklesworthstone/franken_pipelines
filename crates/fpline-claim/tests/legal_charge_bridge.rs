@@ -166,6 +166,60 @@ fn reservation_uses_actual_selected_records_and_original_admission_clocks() {
 }
 
 #[test]
+fn identifier_and_log_grants_cannot_execute_or_read_cached_typed_charges() {
+    let licensed = SourceRights { source: digest("charge-form-source"), terms: digest("charge-form-terms") };
+    let reader_for = |form| {
+        let mut reader = disclosure(&world(), false);
+        let grant = RightsGrant {
+            id: scope("charge-form-grant"), source: licensed, world: world(),
+            recipients: BTreeSet::from([reader.viewer.recipient().clone()]),
+            purposes: BTreeSet::from([reader.viewer.purpose().clone()]),
+            venues: BTreeSet::from([reader.usage.venue.clone()]),
+            forms: BTreeSet::from([form]), fields: BTreeSet::new(),
+            byte_objects: BTreeSet::new(), reconstruction_inputs: BTreeSet::new(),
+            required_conditions: BTreeSet::new(), validity: interval(0, 2000),
+        };
+        reader.policy = DisclosurePolicy::new(2, vec![(world(), Label::public())], vec![], vec![grant]).unwrap();
+        reader.usage.form = form;
+        reader.usage.sources.insert(licensed, SourceUse::default());
+        reader
+    };
+    let typed = reader_for(DisclosureForm::TypedValue);
+    let mut spec = rate_spec(final_status(), 40, 2);
+    spec.rights = RightsManifest::new([licensed]).unwrap();
+    let rate = select(LegalFact::from_admitted_act(spec, &Label::public()).unwrap(), 3, &typed);
+    let mdq = select(mdq(500_000, Label::public()), 4, &typed);
+    let ri = interpretation(&rate, LegalChargeRole::ReservationRatePerCivilDay);
+    let mi = interpretation(&mdq, LegalChargeRole::MdqPerCivilDay);
+    let ui = interpretation(&rate, LegalChargeRole::UsageRate);
+    let receipt = receipt(14_880_000);
+    let rules = Rules::new();
+    let exposures = BTreeMap::new();
+    let rate_map = BTreeMap::from([(ri.fact, ri.clone())]);
+    let mdq_map = BTreeMap::from([(mi.fact, mi.clone())]);
+    let cached = visible(rules.reservation(&rate, &ri, &mdq, &mi, &exposures, &typed).unwrap()).unwrap();
+    assert_eq!(minor(&show(&cached, &typed)), 620_000_000);
+
+    for form in [DisclosureForm::Identifier, DisclosureForm::Log] {
+        let reader = reader_for(form);
+        // Each owning path returns 344 before domain execution even though the
+        // supplied grant authorizes the caller's narrower declared form.
+        for result in [
+            rules.reservation(&rate, &ri, &mdq, &mi, &exposures, &reader),
+            rules.usage(&rate, &ui, &receipt, &exposures, &reader),
+            rules.schedule(&rate, &rate_map, &mdq, &mdq_map, &exposures, &reader),
+        ] {
+            assert_eq!(visible(result.unwrap()).unwrap_err().refusal_code(), Some(344));
+        }
+        assert_eq!(visible(cached.project(&reader.context()).unwrap()).unwrap_err().refusal_code(), Some(344));
+        let mut invalid = ri.clone();
+        invalid.witness = Digest::parse_hex(&"0".repeat(64)).unwrap();
+        assert_eq!(visible(rules.reservation(&rate, &invalid, &mdq, &mi, &exposures, &reader)
+            .unwrap()).unwrap_err().refusal_code(), Some(344));
+    }
+}
+
+#[test]
 fn usage_retains_refund_exposure_and_actual_receipt_vintage() {
     let reader = disclosure(&world(),false);
     let rate = select(rate(LegalStatus::EffectiveSubjectToRefund,100,4),3,&reader);

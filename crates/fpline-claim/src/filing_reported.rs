@@ -18,7 +18,7 @@ use crate::{
     guard,
 };
 use crate::error::refuse;
-use crate::record::{guard_named_record, nonzero};
+use crate::record::{guard_typed_record, nonzero};
 use crate::filing_history::later_availability;
 use fpline_time::{Instant, QuadTemporalStamp, SupportedTime, TimeEvidence, TimeInterval};
 use fpline_units::{BasisDefinition, BasisRow, KindId, Rational, Registry, WorldId};
@@ -110,7 +110,7 @@ impl FilingSelection {
             digest: self.selection_digest(),
             rights: &rights,
         }), context, || {
-            guard_named_record(context)?;
+            guard_typed_record(context)?;
             // A later public reconstruction is not an operational information
             // set. Its availability cannot be relabelled by a new Claim clock.
             self.require_operational()?;

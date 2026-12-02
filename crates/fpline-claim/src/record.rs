@@ -384,7 +384,7 @@ impl Claim {
             world: self.world(), label: &self.label, existence: &self.descriptor.existence,
             digest: self.digest, rights: &self.rights,
         }), context, || {
-            guard_named_record(context)?;
+            guard_typed_record(context)?;
             render_numeric_series(Some(&self.numeric), request).map_err(RecordError::from)
         })?;
         Ok(match projected {
@@ -417,6 +417,20 @@ pub(crate) fn guard_named_record(context: &ViewContext<'_>) -> Result<(), Record
             | crate::DisclosureForm::PublicReplay | crate::DisclosureForm::RobotDocs
             | crate::DisclosureForm::UnnamedPublication);
     if public { crate::request_public_naming_m0()?; }
+    Ok(())
+}
+
+/// Typed record readers own their delivery form. An identifier, log or archive
+/// grant cannot authorize the complete value, provenance and locator view merely
+/// because a caller describes this read as that other form. Run inside the lazy
+/// disclosure closure: hidden records and existence-only views keep the common
+/// guard's outcome, and public naming keeps its registered refusal precedence.
+pub(crate) fn guard_typed_record(context: &ViewContext<'_>) -> Result<(), RecordError> {
+    guard_named_record(context)?;
+    if context.usage.form != crate::DisclosureForm::TypedValue {
+        return Err(crate::error::refuse(crate::RefusalCode::GrantConditionsExceeded,
+            "G-RIGHTS", "a typed record requires TypedValue disclosure").into());
+    }
     Ok(())
 }
 

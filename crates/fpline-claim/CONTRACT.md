@@ -157,6 +157,16 @@ G-EXEC checks hidden existence, visibility, observability, conflict, freshness
 and knowledge in that order. Unknown or indeterminate knowledge never becomes
 a numeric zero. Finality is retained as an independent axis.
 
+Full typed Claim, LegalFact and FilingFact reads, pinned history selections,
+Reported conversions and legal-charge execution/cached views require the actual
+`TypedValue` disclosure form. A grant limited to identifiers, logs, receipts,
+free text or artifacts cannot release those complete typed payloads by
+misdescribing the operation. All these boundaries share the same post-disclosure
+form check and refuse 344 on a mismatch; current source rights still apply.
+Hidden records and existence-only redactions retain the outer guard's result,
+and the public naming refusal keeps precedence. Canonical archive export keeps
+its separate derived `Artifact` form and exact-body-byte grant requirements.
+
 Pointwise uses shared subject/time support. AdditiveUnion counts an identical
 source cell once; unequal duplicate values conflict, and partial overlapping
 aggregate cells refuse because their distribution within the overlap is unknown.
@@ -658,6 +668,16 @@ Access decisions, admissible witness facts and source resolution are external
 inputs.
 
 ## Oracles
+
+`typed_record_disclosure.rs` specifies delivery-form isolation using actual
+Identifier/Log-only source grants across raw records, legal point/interval
+histories, filing selections and the Reported bridge. Positive TypedValue reads,
+hidden and wrong-world absence, existence-only redaction and public naming
+precedence are retained. `legal_charge_bridge.rs` extends this regression to
+reservation, usage and schedule execution plus cached charge views. These
+synthetic regression sources have not been executed in this authoring environment:
+the required `rch` runner and Rust toolchain are unavailable. No runtime PASS or
+BD-037 closure is claimed.
 
 Legal interval regressions specify complete status timelines, expanded and
 narrowed corrections, true forks, incomplete coverage and half-open boundaries.

@@ -173,7 +173,7 @@ impl LegalChargeCalculation {
             existence: &Existence::ContentOnly, digest: self.view.fingerprint,
             rights: &self.restrictions.rights,
         }), context, || {
-            guard_named_record(context)?;
+            guard_typed_record(context)?;
             Ok(self.view.clone())
         })
     }
@@ -249,7 +249,7 @@ fn project_calculation<'a>(
         world, label: &label, existence: &Existence::ContentOnly,
         digest: selection_digest, rights: &rights,
     }), context, || {
-        guard_named_record(context)?;
+        guard_typed_record(context)?;
         let mut view = execute()?;
         view.fingerprint = fingerprint(&view)?;
         Ok(LegalChargeCalculation { view, restrictions: SourceRestrictions {
