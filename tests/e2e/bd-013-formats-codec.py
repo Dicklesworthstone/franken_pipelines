@@ -550,33 +550,44 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# Step 14: Emit and validate lane digest receipt (no self-compare)
+# Emit the measured encoder outputs so BD-008 can compare distinct lanes.
 # ----------------------------------------------------------------------------
 t0 = tl.time.monotonic_ns()
+encoded_outputs = {
+    "schema": "fpline.bd013_encoded_outputs/1",
+    "fmt_qty_1_v1": str(qty_obs.get("all_goldens_blake3", "missing")),
+    "fmt_testlog_1_v1": str(tl_obs.get("golden_blake3", "missing")),
+    "kit_dispatch_v3": str(kd_obs.get("migration_blake3", "missing")),
+}
+lane_errs: list[str] = []
+if not (crc_ok and qty_ok and kd_ok and tl_ok):
+    lane_errs.append("lane receipt incomplete (one or more codec steps failed)")
+for key in ("fmt_qty_1_v1", "fmt_testlog_1_v1", "kit_dispatch_v3"):
+    if not tl.BLAKE3_RE.fullmatch(encoded_outputs[key]):
+        lane_errs.append(f"invalid encoded output digest for {key}")
+lane_ok = not lane_errs
 lane_receipt = {
+    "candidate_rev": git_label,
     "corpus_digest": expected_corpus_digest,
     "crc32c_check": str(crc_obs.get("check", "missing")),
     "crc32c_iscsi_read10": str(crc_obs.get("iscsi_read10", "missing")),
+    "encoded_outputs": encoded_outputs,
+    "formats_output_digest": tl.blake3_bytes(tl.canonical_json(encoded_outputs).encode("utf-8")) if lane_ok else None,
+    "lane_id": os.environ.get("FPLINE_FORMATS_LANE_ID"),
     "lane_machine": tl.detect_lane(),
-    "qty_all_goldens_blake3": str(qty_obs.get("all_goldens_blake3", "missing")),
-    "schema": "fpline.bd013_lane_receipt/1",
-    "testlog_golden_blake3": str(tl_obs.get("golden_blake3", "missing")),
+    "mode": os.environ.get("FPLINE_FORMATS_MODE"),
+    "schema": "fpline.bd013_lane_receipt/2",
+    "stack_lock_digest": stack_lock_digest,
+    "target": os.environ.get("FPLINE_FORMATS_TARGET"),
+    "toolchain": os.environ.get("FPLINE_FORMATS_TOOLCHAIN"),
+    "verdict": "PASS" if lane_ok else "FAIL",
 }
 if RECEIPT_OUT:
     os.makedirs(os.path.dirname(os.path.abspath(RECEIPT_OUT)), exist_ok=True)
     with open(RECEIPT_OUT, "w", encoding="utf-8") as rf:
         rf.write(tl.canonical_json(lane_receipt) + "\n")
 
-lane_errs: list[str] = []
-if not (crc_ok and qty_ok and kd_ok and tl_ok):
-    lane_errs.append("lane receipt incomplete (one or more codec steps failed)")
-if not tl.BLAKE3_RE.match(lane_receipt["qty_all_goldens_blake3"]):
-    lane_errs.append("invalid qty_all_goldens_blake3")
-if not tl.BLAKE3_RE.match(lane_receipt["testlog_golden_blake3"]):
-    lane_errs.append("invalid testlog_golden_blake3")
-
 dt_lane = (tl.time.monotonic_ns() - t0) / 1_000_000.0
-lane_ok = len(lane_errs) == 0
 lane_receipt_digest = tl.blake3_bytes(tl.canonical_json(lane_receipt).encode("utf-8"))
 
 writer.emit(

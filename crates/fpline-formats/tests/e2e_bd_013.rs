@@ -88,12 +88,16 @@ fn bd013_probe_qty_goldens() {
         "usd",
     ];
     let mut agg = fpline_core::hash::Hasher::new();
+    agg.update(b"fpline.bd013.fmt_qty_1_v1/1\0");
     for name in names {
         let bytes = fs::read(dir.join(format!("{name}.bin"))).expect("read qty bin");
         let decoded = qty::decode(&bytes).unwrap_or_else(|e| panic!("decode {name}: {e}"));
         let reencoded = qty::encode(&decoded).unwrap_or_else(|e| panic!("encode {name}: {e}"));
         assert_eq!(reencoded, bytes, "byte-for-byte roundtrip mismatch on {name}");
-        agg.update(&bytes);
+        agg.update(&u64::try_from(name.len()).unwrap().to_le_bytes());
+        agg.update(name.as_bytes());
+        agg.update(&u64::try_from(reencoded.len()).unwrap().to_le_bytes());
+        agg.update(&reencoded);
     }
 
     let p2 = fs::read(dir.join("precision2.bin")).unwrap();
@@ -149,9 +153,10 @@ fn bd013_probe_kit_dispatch() {
     // Migration from N-1 (v2) to N (v3) matches v3 golden bytes verbatim.
     let migrated = frame::encode(u16::MAX, 3, v2_val.to_string().as_bytes(), 64).unwrap();
     assert_eq!(migrated, v3);
+    let migration_digest = hash(&migrated).to_hex();
 
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"v1_archived_value\":{v1_val},\"v2_live_value\":{v2_val},\"v3_live_value\":{v3_val},\"n_minus_2_archived_error\":true,\"migration_exact\":true}}"
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"v1_archived_value\":{v1_val},\"v2_live_value\":{v2_val},\"v3_live_value\":{v3_val},\"n_minus_2_archived_error\":true,\"migration_exact\":true,\"migration_blake3\":\"blake3:{migration_digest}\"}}"
     );
 }
 
@@ -185,7 +190,7 @@ fn bd013_probe_testlog_v1() {
     let non_nfc_rejected = Record::from_fields(map) == Err(CodecError::NonCanonical("non-NFC string"));
     assert!(non_nfc_rejected);
 
-    let dig = format!("blake3:{}", hash(&raw).to_hex());
+    let dig = format!("blake3:{}", hash(&reencoded).to_hex());
     println!(
         "BD013_JSON:{{\"verdict\":\"PASS\",\"records\":{},\"sealed_commitment\":true,\"seed_commitment_rejected\":{seed_commitment_rejected},\"non_nfc_rejected\":{non_nfc_rejected},\"golden_blake3\":\"{dig}\"}}",
         recs.len()
@@ -331,17 +336,12 @@ fn e2e_bd_013_formats_codec() {
         "fpline-e2e-bd-013-{}.ndjson",
         std::process::id()
     ));
-    let receipt_path = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-013-lane-{}.json",
-        std::process::id()
-    ));
-
+    // The shell inherits FPLINE_LANE_RECEIPT_OUT when CI asks to retain the receipt.
     let output = Command::new("bash")
         .arg(&script)
         .arg(&log_path)
         .current_dir(&root)
         .env("FPLINE_FORMATS_TEST_BIN", &current_exe)
-        .env("FPLINE_LANE_RECEIPT_OUT", &receipt_path)
         .output()
         .expect("failed to execute tests/e2e/bd-013-formats-codec.sh");
 
@@ -350,7 +350,6 @@ fn e2e_bd_013_formats_codec() {
     if !output.status.success() {
         let failing_steps = common::format_non_pass_steps(&log_path);
         let _ = fs::remove_file(&log_path);
-        let _ = fs::remove_file(&receipt_path);
         panic!(
             "BD-013 e2e script failed ({}):\nnon-PASS steps:\n{failing_steps}\nstdout: {stdout}\nstderr: {stderr}",
             output.status
@@ -393,5 +392,4 @@ fn e2e_bd_013_formats_codec() {
     }
 
     let _ = fs::remove_file(&log_path);
-    let _ = fs::remove_file(&receipt_path);
 }

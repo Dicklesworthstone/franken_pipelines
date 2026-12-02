@@ -59,6 +59,12 @@ ka_mf_digest = tl.blake3_file(ka_mf_path)
 with open(ka_mf_path, "rb") as ka_fh:
     KA_SUB_12_OUT_DIGEST = tomllib.load(ka_fh)["expected_output_blake3"]
 
+FORMATS_OUTPUTS_FIXTURE = {
+    "schema": "fpline.bd013_encoded_outputs/1",
+    **{key: tl.blake3_bytes(key.encode()) for key in ("fmt_qty_1_v1", "fmt_testlog_1_v1", "kit_dispatch_v3")},
+}
+FORMATS_OUT_DIGEST = tl.blake3_bytes(tl.canonical_json(FORMATS_OUTPUTS_FIXTURE).encode())
+
 git_label, commit_dig = tl.commit_digest(
     REPO_ROOT, [lanes_digest, wf_digest, lock_digest, golden_mf_digest]
 )
@@ -232,6 +238,7 @@ try:
                 "--evidence-class", "local_synthetic",
                 "--checks-file", checks_kv,
                 "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
+                "--formats-output-digest", FORMATS_OUT_DIGEST,
                 "--verdict", "PASS",
                 "--json",
             ],
@@ -245,6 +252,7 @@ try:
                 and p.get("mode") == _m
                 and p.get("toolchain") == "nightly-2026-08-31"
                 and p.get("results_provenance") == "synthetic"
+                and p.get("formats_output_digest") == FORMATS_OUT_DIGEST
                 and p.get("verdict") == "PASS",
                 f"bad receipt for {_lid}: {p}",
             ),
@@ -252,7 +260,7 @@ try:
         if ok and isinstance(parsed, dict):
             lane_receipts[lid] = parsed
 
-    # 5. Aggregate all four green receipts and assert identical Exact & BitwisePortable digests.
+    # 5. Aggregate all four green receipts and compare each digest independently.
     agg_out = os.path.join(green_dir, "aggregate.json")
     run_step(
         step="aggregate.four_green",
@@ -271,7 +279,8 @@ try:
             and p.get("lanes_present") == ["L1", "L2", "L3", "L4"]
             and p.get("lanes_missing") == []
             and p.get("exact_digest") == lane_receipts.get("L1", {}).get("exact_digest")
-            and p.get("bitwise_portable_digest") == lane_receipts.get("L1", {}).get("bitwise_portable_digest"),
+            and p.get("bitwise_portable_digest") == lane_receipts.get("L1", {}).get("bitwise_portable_digest")
+            and p.get("formats_output_digest") == FORMATS_OUT_DIGEST,
             f"aggregate mismatch: {p}",
         ),
     )
@@ -318,6 +327,17 @@ try:
         "results_provenance": "workflow_reported",
         "check_layers_receipt_digest": proof_digest,
     }
+    formats_fixture = {
+        **{key: control.get(key) for key in ("candidate_rev", "stack_lock_digest", "toolchain", "lane_id", "target", "mode")},
+        "schema": "fpline.bd013_lane_receipt/2",
+        "lane_machine": "x86_64-linux",
+        "verdict": "PASS",
+        "encoded_outputs": FORMATS_OUTPUTS_FIXTURE,
+        "formats_output_digest": FORMATS_OUT_DIGEST,
+    }
+    formats_dir = os.path.join(evidence_dir, "L1-formats")
+    os.makedirs(formats_dir)
+    formats_path = os.path.join(formats_dir, "receipt.json")
     cases = [
         ("negative.workflow_reported_receipt_missing_file", control, b"", "ci_layers_receipt_read"),
         ("positive.workflow_reported_receipt_bound", control, profiles_bytes, None),
@@ -330,10 +350,22 @@ try:
         ("negative.workflow_reported_receipt_profile_drift",
          control, b"m0\n", "ci_layers_receipt_profiles"),
     ]
-    for name, fixture, layer_bytes, diag in cases:
+    receipt_cases = [(*case, formats_fixture) for case in cases]
+    receipt_cases.append((
+        "negative.workflow_reported_receipt_stale_formats_artifact", control, profiles_bytes,
+        "candidate_rev does not match",
+        {**formats_fixture, "candidate_rev": "2" * 40},
+    ))
+    for name, fixture, layer_bytes, diag, formats_case in receipt_cases:
         with open(lane_path, "w", encoding="utf-8") as fh:
             json.dump(fixture, fh)
-        fixture_inputs = {**base_inputs, "protocol_fixture": tl.blake3_file(lane_path)}
+        with open(formats_path, "w", encoding="utf-8") as fh:
+            fh.write(tl.canonical_json(formats_case) + "\n")
+        fixture_inputs = {
+            **base_inputs,
+            "protocol_fixture": tl.blake3_file(lane_path),
+            "formats_receipt_fixture": tl.blake3_file(formats_path),
+        }
         if layer_bytes:
             with open(layers_path, "wb") as fh:
                 fh.write(layer_bytes)
@@ -435,6 +467,7 @@ try:
             "--runner-operator", "owner", "--runner-model-family", "gemini",
             "--declared-covered", "false", "--evidence-class", "local_synthetic",
             "--checks-file", checks_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
+            "--formats-output-digest", FORMATS_OUT_DIGEST,
             "--verdict", "PASS", "--json",
         ],
         inputs=base_inputs,
@@ -443,7 +476,8 @@ try:
         extra_check=lambda _o, _e, p: (
             isinstance(p, dict)
             and p.get("exact_digest") == lane_receipts.get("L1", {}).get("exact_digest")
-            and p.get("bitwise_portable_digest") == lane_receipts.get("L1", {}).get("bitwise_portable_digest"),
+            and p.get("bitwise_portable_digest") == lane_receipts.get("L1", {}).get("bitwise_portable_digest")
+            and p.get("formats_output_digest") == FORMATS_OUT_DIGEST,
             "re-run digests drifted",
         ),
     )
@@ -484,6 +518,7 @@ try:
             "--runner-operator", "owner", "--runner-model-family", "gemini",
             "--declared-covered", "false", "--evidence-class", "local_synthetic",
             "--checks-file", l3_fail_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
+            "--formats-output-digest", FORMATS_OUT_DIGEST,
             "--verdict", "FAIL", "--diagnostic", "seeded_l3_check_failure", "--json",
         ],
         inputs=base_inputs,
@@ -521,7 +556,8 @@ try:
         expected_src="BD-008/missing-l4-aggregate",
         fault={"class": "missing_lane_receipt", "library": fixtures_mf_digest, "trial": 3, "control": "check-ci::aggregate-receipts"},
         extra_check=lambda _o, _e, p: (
-            isinstance(p, dict) and p.get("qualified") is False and p.get("lanes_missing") == ["L4"],
+            isinstance(p, dict) and p.get("qualified") is False and p.get("lanes_missing") == ["L4"]
+            and p.get("formats_output_digest") is None,
             f"missing L4 not detected: {p}",
         ),
     )
@@ -619,6 +655,7 @@ try:
             "--runner-operator", "owner", "--runner-model-family", "gemini",
             "--declared-covered", "false", "--evidence-class", "local_synthetic",
             "--checks-file", checks_kv, "--ka-sub-12-digest", "blake3:" + ("f" * 64),
+            "--formats-output-digest", FORMATS_OUT_DIGEST,
             "--verdict", "PASS", "--json",
         ],
         inputs=base_inputs,
@@ -639,6 +676,33 @@ try:
             f"KA-SUB-12 divergence did not block aggregate: {p}",
         ),
     )
+
+    # Mutate only L3's formats digest, remove only that value, or stale only its candidate.
+    for trial, (name, field, value, code) in enumerate([
+        ("digest_mismatch", "formats_output_digest", tl.blake3_bytes(b"diverged formats"), "ci_agg_formats_mismatch"),
+        ("missing_digest", "formats_output_digest", None, "ci_agg_formats_missing"),
+        ("stale_candidate", "candidate_rev", "0" * 40 if cand_rev != "0" * 40 else "1" * 40, "ci_agg_stale_lane"),
+    ], start=40):
+        case_dir = os.path.join(tmpdir, code)
+        os.makedirs(case_dir)
+        for lid, parsed in lane_receipts.items():
+            row = {**parsed, field: value} if lid == "L3" else parsed
+            with open(os.path.join(case_dir, f"{lid}.json"), "w", encoding="utf-8") as fh:
+                fh.write(tl.canonical_json(row) + "\n")
+        run_step(
+            step=f"mutation.formats_{name}",
+            argv=["check-ci", "--aggregate-receipts", case_dir, "--lanes", "docs/delivery/lanes.toml", "--json"],
+            inputs=base_inputs,
+            expect_rc=1,
+            expected_src="BD-013/paired-formats-receipts",
+            fault={"class": code, "library": fixtures_mf_digest, "trial": trial, "control": "check-ci::aggregate-receipts"},
+            extra_check=lambda _o, _e, p, diagnostic=code: (
+                isinstance(p, dict) and p.get("verdict") == "FAIL" and p.get("qualified") is False
+                and p.get("formats_output_digest") is None
+                and any(diagnostic in d and "L3" in d for d in p.get("diagnostics", [])),
+                f"expected {diagnostic} for L3: {p}",
+            ),
+        )
 
     # 8f. Findings 8.4 & 8.5: cargo metadata derives covered scope on [dependencies.x] fsqlite-core
     # inside xtask member and blocks unlisted runner WITHOUT --require-listed.

@@ -221,6 +221,20 @@ jobs:
           ka_digest="$(printf '%s\n' "${ka_out}" | python3 -c 'import json,sys; lines=[l.split("BD012_JSON:",1)[1] for l in sys.stdin if "BD012_JSON:" in l]; print(json.loads(lines[-1])["output_blake3"])')"
           echo "KA_SUB_12_DIGEST=${ka_digest}" >> "${GITHUB_ENV}"
 
+      - name: Run BD-013 codec probes and retain measured encoder outputs
+        id: formats_tests
+        shell: bash
+        env:
+          FPLINE_FORMATS_LANE_ID: ${{ matrix.lane_id }}
+          FPLINE_FORMATS_MODE: ${{ matrix.mode }}
+          FPLINE_FORMATS_TARGET: ${{ matrix.target }}
+          FPLINE_FORMATS_TOOLCHAIN: ${{ env.FD_RUST_TOOLCHAIN }}
+        run: |
+          set -euo pipefail
+          export FPLINE_LANE_RECEIPT_OUT="${GITHUB_WORKSPACE}/ci-receipts/${{ matrix.lane_id }}-formats/receipt.json"
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-formats --test e2e_bd_013 -- --exact e2e_bd_013_formats_codec
+          test -s "${FPLINE_LANE_RECEIPT_OUT}"
+
       - name: Run xtask unit and e2e test suite (BD004_REQUIRE_CARGO_DENY=1)
         id: xtask_tests
         shell: bash
@@ -247,6 +261,7 @@ jobs:
             "clippy_check:${{ steps.clippy_check.outcome }}" \
             "fuzz_check:${{ steps.fuzz_check.outcome }}" \
             "core_tests:${{ steps.core_tests.outcome }}" \
+            "formats_tests:${{ steps.formats_tests.outcome }}" \
             "xtask_tests:${{ steps.xtask_tests.outcome }}"; do
             if [ "${step#*:}" != "success" ]; then
               failed_steps+=" ${step}"
@@ -291,6 +306,7 @@ jobs:
           path: |
             ci-receipts/${{ matrix.lane_id }}.json
             ci-receipts/${{ matrix.lane_id }}-profile-gates/
+            ci-receipts/${{ matrix.lane_id }}-formats/
           if-no-files-found: warn
 
   aggregate:

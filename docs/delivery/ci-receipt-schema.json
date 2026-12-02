@@ -141,6 +141,10 @@
         "profile_receipts": { "$ref": "#/$defs/ProfileReceipts" },
         "exact_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
         "bitwise_portable_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "formats_output_digest": {
+          "description": "Digest of the BD-013 encoder output manifest in <lane_id>-formats/receipt.json.",
+          "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }]
+        },
         "verdict": { "$ref": "#/$defs/Verdict" },
         "diagnostic": { "type": ["string", "null"] }
       },
@@ -152,6 +156,18 @@
               "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
               "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" }
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "verdict": { "enum": ["PASS", "NOT-ACTIVE"] }
+            }
+          },
+          "then": {
+            "required": ["formats_output_digest"],
+            "properties": { "formats_output_digest": { "$ref": "#/$defs/Blake3Digest" } }
           }
         },
         {
@@ -239,6 +255,10 @@
         },
         "exact_digest": { "type": ["string", "null"] },
         "bitwise_portable_digest": { "type": ["string", "null"] },
+        "formats_output_digest": {
+          "description": "Common BD-013 encoder output digest validated across all four lanes.",
+          "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }]
+        },
         "qualified": { "type": "boolean" },
         "verdict": { "$ref": "#/$defs/Verdict" },
         "diagnostics": {
@@ -247,6 +267,18 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "verdict": { "enum": ["PASS", "NOT-ACTIVE"] }
+            }
+          },
+          "then": {
+            "required": ["formats_output_digest"],
+            "properties": { "formats_output_digest": { "$ref": "#/$defs/Blake3Digest" } }
+          }
+        },
         {
           "if": { "properties": { "verdict": { "const": "NOT-ACTIVE" } } },
           "then": {
