@@ -22,6 +22,7 @@ REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 MAX_XML = 32 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_MAP = 4 * 1024 * 1024
+MAX_REPORT = 1024 * 1024  # fpline_formats::json::MAX_BYTES
 PROFILES = {
     "20251120-3018": ("2025 Five Year Index Review Workpapers (File)_1.0 (1).xlsx",
                       1_108_256, ("Exhibit 1", "C11"), 196, 156),
@@ -220,6 +221,8 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
     uses.update(coordinate(v) for v in retained)
     for role in ("ppi_base", "ppi_end", "quantile_lower", "quantile_upper"):
         uses.add(coordinate(mapping[role]))
+    if "ppi_series" in mapping:
+        uses.add(coordinate(mapping["ppi_series"]))
     cells = read_cells(blob, uses)
 
     def resolve(locator, kind):
@@ -251,7 +254,15 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
             require(cell.get("formula") and cell["formula_type"] in ("normal", "shared"),
                     "missing local percentile expression")
         result[role] = cell
+    if "ppi_series" in mapping:
+        result["ppi_series"] = resolve(coordinate(mapping["ppi_series"]), "text")
     return result
+
+
+def encode_report(result):
+    data = (json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    require(len(data) <= MAX_REPORT, "extracted report exceeds the guarded reader size bound")
+    return data
 
 
 def main():
@@ -265,11 +276,11 @@ def main():
         receipt = json_object(read_bounded(args.receipt, 64 * 1024))
         result = extract(read_bounded(args.workbook, max(p[1] for p in PROFILES.values())), receipt,
                          read_bounded(args.cell_map, MAX_MAP), args.map_sha256)
+        encoded = encode_report(result)
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, zipfile.BadZipFile,
             ET.ParseError, zlib.error) as error:
         parser.exit(2, f"workpaper extraction refused: {error}\n")
-    json.dump(result, sys.stdout, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    print()
+    sys.stdout.buffer.write(encoded)
 
 
 if __name__ == "__main__":

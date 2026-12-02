@@ -192,9 +192,18 @@ fixed by accession. The output carries original numeric spellings including
 exponents, decoded string values, formula text and cached values as stored
 in the workbook. Excel percentage formatting is not applied to raw values.
 Reviewers retain units, basis, endpoint years, terms, custody and independent
-approval in the capture record. Feeding these extracted cells into the
-rights-bound calculation still requires the corresponding `WorkpaperSpec`
-and source admissions.
+approval in the capture record. `capture::admit_rm26_report` consumes this JSON with a reviewed report BLAKE3,
+both reviewed map digests, source SHA-256, source admissions, physical basis,
+complete declared universe and any explicit exclusions. The capture reader
+recomputes SHA-256 from the exact map bytes. The admitting owner supplies the
+BLAKE3 of those same bytes as the mapping rights key. Verifying the reviewed
+pair belongs to that owner. The Rust importer checks the report BLAKE3 and
+both SHA-256 fields against custody pins. The JSON report is limited to 1 MiB
+including the final newline before it is emitted. Include a `ppi_series`
+text coordinate in the map when constructing the guarded Rust calculation.
+The importer reads every operand from its located raw token and restores the
+Excel formula prefix for the existing workpaper validation. The retained and
+answer cells stay on the comparison side of the calculation.
 
 ## Known gaps
 

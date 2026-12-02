@@ -675,8 +675,8 @@ fn validate_formula(
         .ok_or(WorkpaperError::UnsupportedFormula)?;
     let name = name.trim().to_ascii_uppercase();
     let supported = match convention {
-        QuantileConvention::Type7 => matches!(name.as_str(), "PERCENTILE" | "PERCENTILE.INC"),
-        QuantileConvention::Type6 => name == "PERCENTILE.EXC",
+        QuantileConvention::Type7 => matches!(name.as_str(), "PERCENTILE" | "PERCENTILE.INC" | "_XLFN.PERCENTILE.INC"),
+        QuantileConvention::Type6 => matches!(name.as_str(), "PERCENTILE.EXC" | "_XLFN.PERCENTILE.EXC"),
     };
     let args = args
         .strip_suffix(')')

@@ -47,8 +47,10 @@ def make_fixture(accession, change=None):
             cell = ET.SubElement(row, t("c"), r=addr(col)[1])
             ET.SubElement(cell, t("v")).text = token
         if n == 1:
+            series = ET.SubElement(row, t("c"), r=addr("K")[1], t="str")
+            ET.SubElement(series, t("v")).text = "SYNTHETIC-PPI-FG"
             for col, token, formula in [("F","240",None),("G","300",None),
-                                        ("H","0.010000","PERCENTILE(B1:B196,0.1)"),
+                                        ("H","0.010000","_xlfn.PERCENTILE.INC(B1:B196,0.1)"),
                                         ("I","0.206","PERCENTILE(B1:B196,0.9)")]:
                 cell = ET.SubElement(row, t("c"), r=addr(col)[1])
                 if formula:
@@ -74,7 +76,8 @@ def make_fixture(accession, change=None):
     digest = sha(blob)
     mapping = {"schema": "fpline.rm26-cell-map/1", "accession": accession, "source_sha256": digest,
                "eligible": eligible[::-1], "retained": retained[::-1], "ppi_base": ["Inputs","F1"],
-               "ppi_end": ["Inputs","G1"], "quantile_lower": ["Inputs","H1"], "quantile_upper": ["Inputs","I1"]}
+               "ppi_end": ["Inputs","G1"], "quantile_lower": ["Inputs","H1"], "quantile_upper": ["Inputs","I1"],
+               "ppi_series": ["Inputs","K1"]}
     receipt = {"docket": "RM26-6-000", "availability": "P", "accession": accession,
                "file_name": name, "byte_size": size, "sha256": digest}
     return blob, receipt, mapping
@@ -91,13 +94,21 @@ class WorkbookExtraction(unittest.TestCase):
             with self.subTest(accession=accession):
                 blob, receipt, mapping = make_fixture(accession)
                 report = extract(blob, receipt, mapping)
+                self.assertLess(len(reader.encode_report(report)), reader.MAX_REPORT)
                 self.assertEqual(report["answer"], {"sheet": answer[0], "cell": answer[1], "value": "-1.23400E-2",
                                  "kind": "number", "formula": "F1-G1", "formula_type": "normal"})
                 self.assertEqual((len(report["eligible"]),len(report["retained"])), (n,k))
                 self.assertEqual(report["eligible"][0]["cid"]["value"], "C000001")
+                self.assertEqual(report["ppi_series"]["value"], "SYNTHETIC-PPI-FG")
                 self.assertEqual(report["eligible"][0]["base_barrel_miles"]["value"], "5.00E+3")
                 self.assertEqual(report["retained"][0]["value"], "C000021")
-                self.assertEqual(report["quantile_lower"]["formula"], "PERCENTILE(B1:B196,0.1)")
+                self.assertEqual(report["quantile_lower"]["formula"], "_xlfn.PERCENTILE.INC(B1:B196,0.1)")
+
+    def test_encoded_size_limit_includes_final_newline(self):
+        overhead = len(reader.encode_report({"witness": ""}))
+        self.assertEqual(len(reader.encode_report({"witness": "x" * (reader.MAX_REPORT - overhead)})), reader.MAX_REPORT)
+        with self.assertRaisesRegex(ValueError, "size bound"):
+            reader.encode_report({"witness": "x" * (reader.MAX_REPORT - overhead + 1)})
 
     def test_cli_and_no_partial_evidence_on_wrong_receipt(self):
         blob, receipt, mapping = make_fixture("20251120-3018")
