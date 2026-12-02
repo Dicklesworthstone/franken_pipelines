@@ -28,8 +28,12 @@ impl Encoder {
                 self.byte(0); self.text(page); self.text(line);
                 match column { None => self.byte(0), Some(value) => { self.byte(1); self.text(value); } }
             },
-            FilingLocator::Xbrl { element, context, dimensions } => {
-                self.byte(1); self.text(&element.namespace); self.text(&element.local_name); self.text(context);
+            FilingLocator::Xbrl { element, context, dimensions }
+            | FilingLocator::XbrlText { element, context, dimensions, .. } => {
+                if let FilingLocator::XbrlText { language, .. } = &value.cell.locator {
+                    self.byte(2); self.text(language);
+                } else { self.byte(1); }
+                self.text(&element.namespace); self.text(&element.local_name); self.text(context);
                 self.u64(dimensions.len() as u64);
                 for (axis, member) in dimensions {
                     self.text(&axis.namespace); self.text(&axis.local_name);

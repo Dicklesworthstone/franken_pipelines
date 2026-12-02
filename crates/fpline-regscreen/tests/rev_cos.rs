@@ -223,6 +223,28 @@ fn role_substitution_parser_scope_and_period_changes_are_not_accepted() {
 }
 
 #[test]
+fn language_scoped_text_cells_cannot_supply_any_monetary_role() {
+    let source = scenario(100, 100, negotiated(Some(100)));
+    for language in ["en", "fr-ca"] {
+        for role in 0..3 {
+            let mut spec = source.mapping.spec().clone();
+            let binding = match role {
+                0 => &mut spec.revenue,
+                1 => &mut spec.filed_cos,
+                _ => spec.basis[0].revenue.as_mut().unwrap(),
+            };
+            binding.cell.locator = FilingLocator::XbrlText {
+                element: FilingQName {
+                    namespace: "urn:ferc:form6".into(), local_name: "RevenueCaption".into(),
+                },
+                context: "annual".into(), dimensions: Default::default(), language: language.into(),
+            };
+            assert_eq!(RevenueCosMapping::from_admitted(spec).unwrap_err(), RevenueCosError::UndeclaredUnit);
+        }
+    }
+}
+
+#[test]
 fn missing_legal_sources_and_substituted_clauses_fail_the_basis_join() {
     let mut s = scenario(100, 100, negotiated(None));
     s.inputs.basis[0].legal_sources.clear();

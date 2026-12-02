@@ -186,6 +186,7 @@ fn validate_filing(binding: &RevenueFilingBinding, respondent: &FilingRespondent
         return Err(RevenueCosError::Invalid("filing source pin set"));
     }
     match &binding.cell.locator {
+        FilingLocator::XbrlText { .. } => return Err(RevenueCosError::UndeclaredUnit),
         FilingLocator::PageLine { page, line, column } => {
             bounded_text(page)?; bounded_text(line)?;
             if let Some(column) = column { bounded_text(column)?; }
