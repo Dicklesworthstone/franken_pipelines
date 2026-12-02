@@ -46,8 +46,8 @@ dependency (L-4), no layer edge (L-1) and no frankensim code (§45.7).
 ## Raise-or-Split Decision
 
 Raise. A split would move the same checks into a second tool crate with its own budget row. That adds a boundary
-and a second std-only parser copy without reducing coupling, because every check shares the same registry,
-hash and lexer code.
+without reducing coupling, because every check shares the same registry, hash and lexer code. The shared code would
+have to move into a third crate or be duplicated; neither shrinks the total.
 
 32.0 kLOC puts today's 27,674 LOC at 86.5%, inside the 80% warning band, and leaves the 1.15× block at 36.8 kLOC.
 A behaviour-preserving dedup pass is still expected. The warning stays visible on every run until xtask falls below
@@ -55,9 +55,12 @@ A behaviour-preserving dedup pass is still expected. The warning stays visible o
 
 ## Consuming Beads Affected
 
-- `BD-003`: GATE-SCOPE-01's live step should pass with a warning, not a block.
+- `BD-003`: xtask's own LOC disposition on GATE-SCOPE-01 becomes a warning instead of a block. This changes only
+  xtask's row: the live step still needs every other crate's contract and first-consumer evidence, which int47
+  (2026-12-02) showed failing separately.
 - `BD-002`: `check-budgets` reconciles budgets.toml against §42.3 cell by cell. The xtask row now differs from
-  §42.3 in `kloc_target` only, and it carries `budget_amend = "BUDGET-AMEND-001"`. The reconciliation accepts that
+  §42.3 in `kloc_target` only, and it carries `budget_amend = "BUDGET-AMEND-001"`. Support for this landed after this
+  ADR in 53bea48: the checker at the ADR's own commit (9ae7db1) still rejected the changed cell. It now accepts that
   one cell only when this ADR is approved, names the same crate, states Current kLOC equal to the §42.3 value and
   Proposed kLOC equal to the registry value. The §42.3 and §42.4 goldens stay pinned to the plan text.
 
