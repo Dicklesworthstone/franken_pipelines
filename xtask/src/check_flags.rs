@@ -9,7 +9,8 @@
 //! serde attributes, `concat!`, kebab-case, SCREAMING_SNAKE_CASE, PascalCase, or config files
 //! under a crate) is a violation anywhere in product crate source. The ONLY exemption is an
 //! exact structural allow-list inside `fpline-envelope` for zero-sized `HardFalse` definitions,
-//! literal `HardFalse` initializers, and read-only `&HardFalse` getters. Retired aliases are
+//! literal `HardFalse` initializers, and read-only `&HardFalse` getters, plus branch-free JSON
+//! schema declarations that pin canonical flag properties to `false`. Retired aliases are
 //! rejected unconditionally everywhere (including `fpline-envelope`).
 //!
 //! Std-only; reuses `crate::{hash, json, rust_scan, toml_lite}`, `crate::check_deps`,
@@ -1017,14 +1018,14 @@ fn is_const_false_schema(value: &Json) -> bool {
     })
 }
 
-fn visit_json_flag_text(value: &Json, is_schema: bool, visit: &mut impl FnMut(&str, bool)) {
+fn visit_json_flag_text(value: &Json, declaration_path: bool, visit: &mut impl FnMut(&str, bool)) {
     match value {
         Json::Object(fields) => {
             for (key, child) in fields {
                 visit(key, false);
-                // Follow schema declarations. Data under `enum` or `default` and
-                // predicates under `if` or `not` cannot pin a flag property.
-                match (is_schema, key.as_str(), child) {
+                // Only nested `properties` declarations and their local `required`
+                // entries can pin a flag. Other paths are scanned for every mention.
+                match (declaration_path, key.as_str(), child) {
                     (true, "properties", Json::Object(properties)) => {
                         for (name, property_schema) in properties {
                             visit(name, is_const_false_schema(property_schema));
@@ -1043,20 +1044,6 @@ fn visit_json_flag_text(value: &Json, is_schema: bool, visit: &mut impl FnMut(&s
                             }
                         }
                     }
-                    (true, "$defs" | "definitions" | "patternProperties" | "dependentSchemas", Json::Object(schemas)) => {
-                        for (name, schema) in schemas {
-                            visit(name, false);
-                            visit_json_flag_text(schema, true, visit);
-                        }
-                    }
-                    (true, "allOf" | "anyOf" | "oneOf" | "prefixItems" | "items", Json::Array(schemas)) => {
-                        for schema in schemas {
-                            visit_json_flag_text(schema, true, visit);
-                        }
-                    }
-                    (true, "items" | "contains" | "additionalProperties" | "additionalItems"
-                        | "unevaluatedProperties" | "unevaluatedItems" | "contentSchema"
-                        | "then" | "else", _) => visit_json_flag_text(child, true, visit),
                     _ => visit_json_flag_text(child, false, visit),
                 }
             }
@@ -1071,12 +1058,14 @@ fn visit_json_flag_text(value: &Json, is_schema: bool, visit: &mut impl FnMut(&s
     }
 }
 
+const INVALID_FLAG_SCHEMA: &str = "flag_config_schema_invalid";
+
 /// Scans crate config for hard-false flags or retired aliases (F7.1). A JSON
 /// schema may declare a canonical flag property pinned to `false` and require it.
 pub fn scan_config_for_flags(
     crate_name: &str,
     file_label: &str,
-    text: &str,
+    bytes: &[u8],
     scan_flags: &BTreeSet<String>,
     retired_aliases: &BTreeMap<String, String>,
 ) -> Vec<FlagViolation> {
@@ -1104,11 +1093,27 @@ pub fn scan_config_for_flags(
             });
         }
     };
-    if file_label.ends_with(".schema.json") && let Ok(schema) = json::parse(text) {
+    if file_label.ends_with(".schema.json") {
+        let parsed = std::str::from_utf8(bytes)
+            .map_err(|error| error.to_string())
+            .and_then(json::parse);
+        let schema = match parsed {
+            Ok(schema) => schema,
+            Err(error) => return vec![FlagViolation {
+                crate_name: crate_name.to_owned(),
+                file: file_label.to_owned(),
+                line: 1,
+                col: 1,
+                code: INVALID_FLAG_SCHEMA.to_owned(),
+                symbol: String::new(),
+                canonical: String::new(),
+                detail: format!("invalid JSON schema: {error}"),
+            }],
+        };
         // The shared JSON parser does not retain source spans.
         visit_json_flag_text(&schema, true, &mut |text, pinned| scan(text, 1, pinned));
     } else {
-        for (idx, line) in text.lines().enumerate() {
+        for (idx, line) in String::from_utf8_lossy(bytes).lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
                 continue;
@@ -1439,8 +1444,7 @@ fn scan_one_crate_dir(
         material.push(0);
         material.extend_from_slice(&bytes);
         material.push(0);
-        let text = String::from_utf8_lossy(&bytes);
-        violations.extend(scan_config_for_flags(crate_name, &rel, &text, scan_flags, scan_aliases));
+        violations.extend(scan_config_for_flags(crate_name, &rel, &bytes, scan_flags, scan_aliases));
         files_count += 1;
     }
 
@@ -1591,7 +1595,10 @@ pub fn check_workspace_flags_with_profiles(
     violations.sort();
     violations.dedup();
     let candidate_digest = blake3_digest(&candidate_material);
-    let filing_claim_violations = violations.iter().filter(|v| v.canonical == "filing_claim").count();
+    // A schema parse error also prevents certifying the filing_claim subset.
+    let filing_claim_violations = violations.iter()
+        .filter(|v| v.canonical == "filing_claim" || v.code == INVALID_FLAG_SCHEMA)
+        .count();
 
     let witness = if !loaded.parity.ok || manifest.profiles.is_empty() {
         None
@@ -1826,17 +1833,17 @@ mod tests {
     fn live_stack_show_schema_pins_hard_false_flags() {
         let (flags, aliases) = canonical_sets();
         let path = "catalog/stack-show.schema.json";
-        let text = fs::read_to_string(repo_root().join("crates/fpline-cli").join(path))
+        let bytes = fs::read(repo_root().join("crates/fpline-cli").join(path))
             .expect("read the live stack.show robot schema");
-        let violations = scan_config_for_flags("fpline-cli", path, &text, &flags, &aliases);
+        let violations = scan_config_for_flags("fpline-cli", path, &bytes, &flags, &aliases);
         assert!(violations.is_empty(), "{violations:?}");
     }
 
     #[test]
     fn flag_schema_exception_refuses_every_other_config_occurrence() {
         let (flags, aliases) = canonical_sets();
-        let expect_violation = |file, source, code, canonical| {
-            let violations = scan_config_for_flags("fpline-cli", file, source, &flags, &aliases);
+        let expect_violation = |file, source: &str, code, canonical| {
+            let violations = scan_config_for_flags("fpline-cli", file, source.as_bytes(), &flags, &aliases);
             assert!(violations.iter().any(|v| v.code == code && v.canonical == canonical),
                 "{file} {source}: {violations:?}");
         };
@@ -1848,9 +1855,12 @@ mod tests {
             r#"{"enum":["filing_claim"]}"#,
             r#"{"enum":[{"properties":{"filing_claim":{"const":false}}}]}"#,
             r#"{"not":{"properties":{"filing_claim":{"const":false}}}}"#,
+            r#"{"anyOf":[{"properties":{"filing_claim":{"const":false}}},{}]}"#,
+            r#"{"$defs":{"never-used":{"properties":{"filing_claim":{"const":false}}}}}"#,
+            r#"{"then":{"properties":{"filing_claim":{"const":false}}}}"#,
             r#"{"properties":{"filing_claim":{"const":false}},"description":"mentions filing\u005fclaim"}"#,
             r#"{"required":["filing_claim"]}"#,
-            r#"{"properties":{"filing_claim":{"const":false},"filing_claim":{"const":true}}}"#,
+            r#"{"properties":{"filing_claim":{"const":false},"nested":{"required":["filing_claim"]}}}"#,
         ] {
             expect_violation("robot.schema.json", source, "flag_config_route", "filing_claim");
         }
@@ -1864,6 +1874,29 @@ mod tests {
             r#"{"properties":{"filing_claim":{"const":false}},"required":["filing_claim"]}"#,
             "flag_config_route", "filing_claim",
         );
+    }
+
+    #[test]
+    fn invalid_flag_schemas_get_a_file_level_diagnostic() {
+        let (flags, aliases) = canonical_sets();
+        let cases: [(&[u8], &str); 4] = [
+            (br#"{"properties":{"filing_claim":{"const":false},"filing_claim":{"const":true}}}"#,
+                "duplicate JSON object key \"filing_claim\""),
+            (br#"{"properties":{"filing\u005fclaim":{"const":false},"filing\u005Fclaim":{"const":true}}}"#,
+                "duplicate JSON object key \"filing_claim\""),
+            (br#"{"properties": "#, "unexpected EOF"),
+            (b"{\"description\":\"\xff\"}", "invalid utf-8"),
+        ];
+        for (bytes, error) in cases {
+            let violations = scan_config_for_flags("fpline-cli", "robot.schema.json", bytes, &flags, &aliases);
+            let [violation] = violations.as_slice() else {
+                panic!("expected one file diagnostic: {violations:?}");
+            };
+            assert_eq!(violation.code, "flag_config_schema_invalid");
+            assert_eq!(violation.file, "robot.schema.json");
+            assert!(violation.symbol.is_empty() && violation.canonical.is_empty());
+            assert!(violation.detail.contains(error), "{violation:?}");
+        }
     }
 
     #[test]
@@ -1943,7 +1976,7 @@ mod tests {
             ("override.yaml", "tariff-effectiveness-claim: true\n", "tariff_effectiveness_claim"),
         ];
         for &(file, text, want_canon) in cfg_cases {
-            let v = scan_config_for_flags("fpline-service", file, text, &flags, &aliases);
+            let v = scan_config_for_flags("fpline-service", file, text.as_bytes(), &flags, &aliases);
             assert!(
                 v.iter().any(|d| d.code == "flag_config_route" && d.canonical == want_canon),
                 "config route `{file}` MUST fail citing `{want_canon}`, got {v:?}"
@@ -2318,6 +2351,7 @@ struct FilingClaimX;
         fs::write(tmp.join("crates/fpline-cli/src/lib.rs"), "pub fn cli_ok() -> u32 { 2 }\n").unwrap();
         // Seed violation ONLY in `fpline-fsql-only`, which is reachable ONLY in `m0`.
         fs::write(tmp.join("crates/fpline-fsql-only/src/lib.rs"), "pub fn leak() -> bool { std::env::var(\"EXECUTION_AUTHORIZED\").is_ok() }\n").unwrap();
+        fs::write(tmp.join("crates/fpline-fsql-only/robot.schema.json"), br#"{"properties": "#).unwrap();
 
         let mk_pkg = |name: &str| {
             format!(
@@ -2364,6 +2398,12 @@ struct FilingClaimX;
         assert!(kf_res.eligible);
         assert_ne!(m0_res.closure_digest, kf_res.closure_digest);
         assert!(!rep.passed(), "overall witness fails while m0 fails");
+        assert!(rep.violations.iter().any(|v| v.canonical == "execution_authorized"));
+        assert!(rep.violations.iter().any(|v| v.code == INVALID_FLAG_SCHEMA));
+        let report_json = rep.to_json_value();
+        let filing = report_json.get("gate_file_04_filing_claim").expect("filing report");
+        assert_eq!(filing.get("eligible").and_then(Json::as_bool), Some(false));
+        assert_eq!(filing.get("verdict").and_then(Json::as_str), Some("FAIL"));
 
         // 2. Duplicate stage_id conjunction: [w_static_pass, w_static_fail, w_golden, w_fuzz] MUST FAIL.
         let cut = GateCore02Cut {
