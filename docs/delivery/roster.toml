@@ -18,6 +18,7 @@ covered_scope = ["development", "test", "ci", "verification", "review"]
 recorded_at = "2026-12-02T05:50:00Z"
 record_digest = "blake3:b08c966c9a106bede786b2cb8d2c5e060a031b50524876b0ba26f6a90b82be9b"
 transcriber = "claude-orchestrator"
+reviewer = "codex-build-1"
 
 [[runner]]
 runner_id = "agy-build-1"
