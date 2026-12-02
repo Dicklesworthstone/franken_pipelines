@@ -5,7 +5,7 @@ use super::*;
 use fpline_claim::{
     ClaimError, DisclosureVenue, FilingAccuracyDeclaration, FilingDecisionScope, FilingForm, FilingLocator,
     FilingPeriod, FilingQName, FilingReadMode, FilingRespondent, FilingSelection,
-    FilingValueView, Label, Projected, QueryCut, RecordError, SourceRestrictions, ViewContext,
+    FilingValueView, Label, Projected, QueryCut, RecordError, Restriction, SourceRestrictions, ViewContext,
     project_filing_calculation,
 };
 use fpline_time::{AvailabilityTime, CivilDate, TimeInterval};
@@ -51,7 +51,8 @@ pub struct Page520Snapshot {
     pub totals: BTreeSet<FilingDimensionValue>,
     pub basis: BasisRow,
     pub minutes_east_of_utc: i16,
-    /// Restrictions of the roster, including absent cells, mapping and all pins.
+    /// Declared rights must cover the three pins and every eligible raw filing,
+    /// including those represented only by absent cells.
     pub restrictions: SourceRestrictions,
     pub roster: Vec<Page520Selections>,
 }
@@ -61,6 +62,7 @@ pub enum SourceCensusError {
     Record(RecordError),
     Census(CensusError),
     InvalidMapping,
+    MissingSourceRights,
     SourceMismatch,
     UnknownAccuracy,
     UnsupportedValue,
@@ -75,12 +77,22 @@ impl Page520Snapshot {
     pub fn project(&self, sender: &Label, context: &ViewContext<'_>)
         -> Result<Projected<Result<CensusResult, SourceCensusError>>, ClaimError> {
         if self.roster.len() > MAX_CENSUS_FILINGS { return Ok(Projected::NotFound); }
+        let sender = sender.join(&Label::new([Restriction::Internal])?)?;
         let eligible = || self.roster.iter().filter(|row| row.published <= self.cut.at());
         let selections: Vec<_> = eligible().flat_map(|row| row.lines().into_iter().flatten()).collect();
         project_filing_calculation(&self.decision.world, &selections, &[&self.restrictions],
-            sender, context, || {
+            &sender, context, || {
                 if !matches!(context.usage.venue, DisclosureVenue::Internal(_)) {
                     return Err(SourceCensusError::Record(RecordError::Invalid("census requires internal disclosure")));
+                }
+                // A missing line and even the size of its denominator depend on
+                // the roster. Missing selections supply no rights of their own.
+                let covered: BTreeSet<_> = self.restrictions.rights.sources().iter()
+                    .map(|right| right.source).collect();
+                let mut material = [self.pins.snapshot, self.pins.linkbase, self.pins.tolerance_row]
+                    .into_iter().chain(eligible().map(|row| row.source));
+                if material.any(|source| !covered.contains(&Digest::from_bytes(*source.as_bytes()))) {
+                    return Err(SourceCensusError::MissingSourceRights);
                 }
                 let concepts = [&self.concepts.receipts_16, &self.concepts.deliveries_30,
                     &self.concepts.lauf_32, &self.concepts.filed_total_34];

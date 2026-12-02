@@ -17,6 +17,32 @@ fn period(year: i32) -> TimeInterval {
     let start = |y| Instant::from_utc(CivilDate::new(y, 1, 1).unwrap(), 0, 0, 0).unwrap();
     TimeInterval::new(start(year), start(year + 1)).unwrap()
 }
+fn source_right() -> SourceRights {
+    SourceRights { source: fpline_core::Digest::from_bytes(*fc::source().as_bytes()),
+        terms: digest("synthetic-census-terms") }
+}
+
+fn authorized_reader() -> records_common::Disclosure {
+    let mut reader = records_common::disclosure(&fc::world(), true);
+    let principal = scope("reviewer");
+    let purpose = scope("fixture");
+    let validity = common::interval(-100_000, 40_000_000);
+    let right = source_right();
+    reader.usage.sources.insert(right, SourceUse::default());
+    reader.policy = DisclosurePolicy::new(1, vec![(fc::world(), Label::public())], vec![
+        EntitlementGrant { id: scope("census-reader"), principal, world: fc::world(),
+            compartments: Label::new([Restriction::Internal]).unwrap(), purposes: [purpose.clone()].into(),
+            access: EntitlementAccess::Content, validity },
+    ], vec![RightsGrant {
+        id: scope("census-source"), source: right, world: fc::world(),
+        recipients: [reader.viewer.recipient().clone()].into(), purposes: [purpose].into(),
+        venues: [reader.usage.venue.clone()].into(), forms: [DisclosureForm::TypedValue].into(),
+        fields: BTreeSet::new(), byte_objects: BTreeSet::new(), reconstruction_inputs: BTreeSet::new(),
+        required_conditions: BTreeSet::new(), validity,
+    }]).unwrap();
+    reader
+}
+
 fn snapshot() -> Page520Snapshot {
     // Test dates are 1970 and 1971 so the cut also falls after the reporting period.
     let key = CensusKey { cid: scope("C000001"), year: 1970,
@@ -61,14 +87,15 @@ fn snapshot() -> Page520Snapshot {
             lauf_32: q("Lauf"), filed_total_34: q("Total") },
         system_axis: axis, members: BTreeMap::from([(FilingDimensionValue::Typed("<gas>north</gas>".into()),
             FilingDimensionValue::Typed("north".into()))]), totals: BTreeSet::new(), basis: energy(1).basis_row().clone(),
-        minutes_east_of_utc: 0, restrictions: fc::restrictions(), roster: vec![row],
+        minutes_east_of_utc: 0, restrictions: SourceRestrictions { label: Label::public(),
+            rights: RightsManifest::new([source_right()]).unwrap() }, roster: vec![row],
     }
 }
 
 #[test]
 fn census_reads_actual_filing_values_and_rejects_swapped_operands_or_civil_windows() {
     let mut snapshot = snapshot();
-    let reader = records_common::disclosure(&fc::world(), false);
+    let reader = authorized_reader();
     let run = |s: &Page520Snapshot| s.project(&Label::public(), &reader.context()).unwrap();
     let Projected::Visible(Ok(result)) = run(&snapshot) else { panic!("expected a visible census"); };
     assert_eq!(result.complete_receipts.matched.len(), 1);
@@ -90,8 +117,14 @@ fn census_roster_rights_hide_both_member_counts_and_diagnostics() {
     snapshot.restrictions.label = Label::new([Restriction::Internal]).unwrap();
     snapshot.concepts.lauf_32 = snapshot.concepts.receipts_16.clone();
     let public = records_common::disclosure(&fc::world(), false);
-    let internal = records_common::disclosure(&fc::world(), true);
+    let internal = authorized_reader();
+    let revoked = records_common::disclosure(&fc::world(), true);
     assert!(matches!(snapshot.project(&Label::public(), &public.context()).unwrap(), Projected::NotFound));
+    assert!(matches!(snapshot.project(&Label::public(), &revoked.context()),
+        Err(ClaimError::Refused(refusal)) if refusal.code == RefusalCode::GrantConditionsExceeded));
     assert!(matches!(snapshot.project(&Label::public(), &internal.context()).unwrap(),
         Projected::Visible(Err(SourceCensusError::InvalidMapping))));
+    snapshot.restrictions.rights = RightsManifest::new([]).unwrap();
+    assert!(matches!(snapshot.project(&Label::public(), &internal.context()).unwrap(),
+        Projected::Visible(Err(SourceCensusError::MissingSourceRights))));
 }
