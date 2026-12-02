@@ -5,6 +5,7 @@
 - Owners: §9, §38
 - First ship: M0
 - Bead: BD-016 (fpl-bd-016-0fw), partial qualification
+- **Earliest consuming bead:** `BD-021` (`fpl-bd-021-uvv`)
 
 ## Purpose
 
