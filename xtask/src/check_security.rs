@@ -4743,7 +4743,7 @@ mod tests {
         fs::write(&source, "pub const READY: bool = true;\n").unwrap();
         assert!(discover_workspace_fuzz_targets(&tmp).unwrap().is_empty(), "crate presence alone proves nothing");
 
-        fs::write(&source, r##"
+        fs::write(&source, concat!(r##"
 // #[doc = "fpline-fuzz-entry: comment_only"] pub fn parse() {}
 const EXAMPLE: &str = r#"#[doc = "fpline-fuzz-entry: string_only"] pub fn parse() {}"#;
 #[cfg(test)]
@@ -4771,7 +4771,12 @@ fn documented_test_reader(raw: &[u8]) -> bool { raw == b"test" }
 pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
     std::str::from_utf8(raw).ok()?.strip_prefix("record,")
 }
-"##).unwrap();
+"##,
+            "#[doc = \"fpline-fuzz-entry: form_feed_test_only\"]\n",
+            "\u{000c}# [cfg(any(test))]\n",
+            "fn form_feed_test_only() {}\n",
+            "fn live() {}\n",
+        )).unwrap();
         fs::create_dir_all(tmp.join("crates/fpline-formats/fuzz/fuzz_targets")).unwrap();
         fs::write(tmp.join("crates/fpline-formats/fuzz/fuzz_targets/rogue_parser.rs"), "").unwrap();
         fs::write(tmp.join("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec_driver.rs"), "").unwrap();

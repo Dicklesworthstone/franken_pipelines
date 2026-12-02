@@ -159,8 +159,16 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
             i += 1;
             continue;
         }
-        if matches!(b, b'\r' | b' ' | b'\t') {
-            i += 1;
+        let whitespace_width = if b.is_ascii() {
+            is_rust_whitespace(char::from(b)).then_some(1)
+        } else {
+            src.get(i..)
+                .and_then(|rest| rest.chars().next())
+                .filter(|&ch| is_rust_whitespace(ch))
+                .map(char::len_utf8)
+        };
+        if let Some(width) = whitespace_width {
+            i += width;
             continue;
         }
 
@@ -258,12 +266,12 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
 
         // Rust attribute openers may contain whitespace and non-doc comments.
         if b == b'#' {
-            let opener = attribute_opener(src, i);
-            if let Some((open, inner)) = opener {
+            if let Some(opener) = attribute_opener(src, i) {
+                let open = opener.bracket;
                 let end = scan_balanced_brackets(bytes, open);
                 let attr = &src[open + 1..end.saturating_sub(1)];
 
-                if inner {
+                if opener.bang.is_some() {
                     outer_attr_start = None;
                     if is_test_cfg_attr(attr) {
                         if brace_depth == 0 {
@@ -304,7 +312,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                         continue;
                     }
                     if skip == SkipState::None {
-                        count_literal_lines(&bytes[i..end], &mut line_code, &mut scan.loc);
+                        count_attribute_lines(bytes, i, opener, end, &mut line_code, &mut scan.loc);
                     } else {
                         blank_range(&mut stripped, i, end);
                     }
@@ -342,7 +350,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 if skip == SkipState::None {
                     mark_block_not_fresh(&mut block_snapshots, brace_depth);
                     vis_byte_start = None;
-                    count_literal_lines(&bytes[i..end], &mut line_code, &mut scan.loc);
+                    count_attribute_lines(bytes, i, opener, end, &mut line_code, &mut scan.loc);
                 } else {
                     blank_range(&mut stripped, i, end);
                 }
@@ -939,24 +947,53 @@ fn skip_rust_comment(bytes: &[u8], mut i: usize) -> Option<usize> {
     Some(i)
 }
 
-fn attribute_opener(src: &str, hash: usize) -> Option<(usize, bool)> {
+struct AttributeOpener {
+    bracket: usize,
+    bang: Option<usize>,
+}
+
+fn attribute_opener(src: &str, hash: usize) -> Option<AttributeOpener> {
     let after_hash = skip_attribute_trivia(src, hash + 1);
-    let inner = src.as_bytes().get(after_hash) == Some(&b'!');
-    let open = if inner {
+    let bang = (src.as_bytes().get(after_hash) == Some(&b'!')).then_some(after_hash);
+    let bracket = if bang.is_some() {
         skip_attribute_trivia(src, after_hash + 1)
     } else {
         after_hash
     };
-    (src.as_bytes().get(open) == Some(&b'[')).then_some((open, inner))
+    (src.as_bytes().get(bracket) == Some(&b'[')).then_some(AttributeOpener { bracket, bang })
+}
+
+fn count_attribute_lines(
+    bytes: &[u8],
+    hash: usize,
+    opener: AttributeOpener,
+    end: usize,
+    line_code: &mut bool,
+    loc: &mut u64,
+) {
+    // Between opener tokens, only the line with the preceding token is code.
+    let mut previous = hash;
+    for token in opener.bang.into_iter().chain([opener.bracket]) {
+        if bytes[previous + 1..token].contains(&b'\n') {
+            *loc += 1;
+        }
+        previous = token;
+    }
+    *line_code = true;
+    count_literal_lines(&bytes[opener.bracket..end], line_code, loc);
+}
+
+fn is_rust_whitespace(ch: char) -> bool {
+    matches!(
+        ch, '\u{0009}'..='\u{000d}' | ' ' | '\u{0085}' | '\u{200e}' | '\u{200f}'
+            | '\u{2028}' | '\u{2029}'
+    )
 }
 
 fn skip_attribute_trivia(src: &str, mut pos: usize) -> usize {
     loop {
         let rest = &src[pos..];
-        let token = rest.trim_start_matches(|c| matches!(
-            c, '\u{0009}'..='\u{000d}' | ' ' | '\u{0085}' | '\u{200e}' | '\u{200f}'
-                | '\u{2028}' | '\u{2029}'
-        ));
+        let token = rest.trim_start_matches(is_rust_whitespace);
         pos += rest.len() - token.len();
         // Doc comments are attributes themselves. Four slashes, three or more
         // asterisks, and the empty /**/ are ordinary comments.
@@ -2120,6 +2157,29 @@ mod tests {
         assert!(stripped[..source.find("fn visible").unwrap()].bytes().all(|b| b == b' ' || b == b'\n'));
         assert_eq!(stripped.find("fn visible"), source.find("fn visible"));
         assert!(stripped.match_indices('\n').eq(source.match_indices('\n')));
+    }
+
+    #[test]
+    fn active_attribute_opener_counts_only_token_lines() {
+        for (source, expected) in [
+            ("#\n/* ordinary comment */\n[allow(dead_code)]\nfn live() {}\n", 3),
+            ("#\n/* nested /* comment */ */\n!\n// ordinary comment\n[allow(dead_code)]\nfn live() {}\n", 4),
+        ] {
+            assert_eq!(count_non_test_rust_loc_str(source).0, expected, "{source}");
+            assert_eq!(strip_cfg_test_preserving_lines(source), source);
+        }
+    }
+
+    #[test]
+    fn rust_whitespace_preserves_the_inactive_items_attribute_bundle() {
+        for whitespace in ['\u{000b}', '\u{000c}', '\u{0085}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}'] {
+            let source = format!("#[doc = \"fpline-fuzz-entry: hidden\"]\n{whitespace}# [cfg(any(test))]\nfn hidden() {{}}\nfn live() {{}}\n");
+            let stripped = strip_cfg_test_preserving_lines(&source);
+            let live = source.find("fn live").unwrap();
+            assert!(stripped.as_bytes()[..live].iter().all(|&b| matches!(b, b' ' | b'\n')));
+            assert_eq!(stripped[live..], source[live..]);
+            assert!(stripped.match_indices('\n').eq(source.match_indices('\n')));
+        }
     }
 
     #[test]
