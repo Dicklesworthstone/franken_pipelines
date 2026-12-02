@@ -1,5 +1,7 @@
 # fpline-xbrl contract (BD-053, partial implementation and qualification)
 
+- **Earliest consuming bead:** `BD-051` (`fpl-bd-051-d7l`)
+
 ## Purpose
 
 Provide bounded, source-preserving, sans-I/O decoding for the fixed-width FoxPro
