@@ -2437,6 +2437,7 @@ pub(crate) const CARGO_METADATA_OFFLINE_TIMEOUT: Duration = Duration::from_secs(
 pub(crate) enum ProcessIo<'a> {
     Capture,
     Stdin(&'a [u8]),
+    StdinCapture(&'a [u8]),
 }
 
 #[derive(Debug)]
@@ -2533,11 +2534,12 @@ pub(crate) fn timed_output(
     match streams {
         ProcessIo::Capture => command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()),
         ProcessIo::Stdin(_) => command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()),
+        ProcessIo::StdinCapture(_) => command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
     };
     let mut child = command.spawn().map_err(TimedProcessError::Spawn)?;
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
-    let writer = if let ProcessIo::Stdin(input) = streams {
+    let writer = if let ProcessIo::Stdin(input) | ProcessIo::StdinCapture(input) = streams {
         child.stdin.take().map(|mut pipe| {
             let input = input.to_vec();
             thread::spawn(move || {

@@ -63,10 +63,12 @@ fn e2e_bd_004_check_deps() {
     for required_step in [
         "\"step\":\"workspace.live_check_deps\"",
         "\"step\":\"workspace.live_cargo_deny\"",
-        "\"step\":\"profile.m0.check_deps\"",
-        "\"step\":\"profile.m0.cargo_deny\"",
-        "\"step\":\"profile.m0_kill_fsql.check_deps\"",
-        "\"step\":\"profile.m0_kill_fsql.cargo_deny\"",
+        "\"step\":\"profile.live.m0\"",
+        "\"step\":\"profile.live.m0_kill_fsql\"",
+        "\"step\":\"fixture.m0.check_deps\"",
+        "\"step\":\"fixture.m0.cargo_deny\"",
+        "\"step\":\"fixture.m0_kill_fsql.check_deps\"",
+        "\"step\":\"fixture.m0_kill_fsql.cargo_deny\"",
         "\"step\":\"fault.second_asupersync_501\"",
         "\"code\":\"FPLINE-REF-501\"",
         "\"step\":\"fault.floating_branch.cargo_deny\"",
@@ -88,6 +90,87 @@ fn e2e_bd_004_check_deps() {
             "BD-004 e2e log missing required record marker: {required_step}"
         );
     }
+}
+
+#[test]
+fn live_profiles_check_actual_binary_closures_and_block_missing_features() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("fpline-bd004-live-{}-{unique}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::copy(repo_root().join("rust-toolchain.toml"), root.join("rust-toolchain.toml")).unwrap();
+    fs::write(root.join("Cargo.toml"), r#"
+[workspace]
+resolver = "3"
+members = ["app", "builder", "noise", "shared", "tokio"]
+"#).unwrap();
+    for (name, extra) in [
+        ("app", r#"
+[features]
+net = ["shared/net"]
+[dependencies]
+shared = { path = "../shared", default-features = false }
+[dev-dependencies]
+tokio = { path = "../tokio" }
+"#),
+        ("builder", "[build-dependencies]\ntokio = { path = \"../tokio\" }\n"),
+        ("shared", r#"
+[features]
+net = ["dep:tokio"]
+[dependencies]
+tokio = { path = "../tokio", optional = true }
+"#),
+        ("noise", "[dependencies]\nshared = { path = \"../shared\", features = [\"net\"] }\n"),
+        ("tokio", ""),
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let target = if matches!(name, "app" | "builder") { "main.rs" } else { "lib.rs" };
+        fs::write(dir.join("src").join(target), if target == "main.rs" { "fn main() {}\n" } else { "" }).unwrap();
+        fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.0.1\"\nedition = \"2024\"\nlicense = \"MIT\"\npublish = false\n{extra}")).unwrap();
+    }
+    fs::write(root.join("builder/build.rs"), "fn main() {}\n").unwrap();
+    let lock = Command::new("cargo").args(["generate-lockfile", "--offline"]).current_dir(&root).output().unwrap();
+    assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
+
+    let target = if cfg!(target_os = "macos") { "aarch64-apple-darwin" } else { "x86_64-unknown-linux-gnu" };
+    let mut profiles = String::from("schema = 1\n");
+    for (id, package, features) in [("clean", "app", "[]"), ("banned", "app", "[\"net\"]"),
+        ("build", "builder", "[]"), ("missing", "app", "[\"not_present\"]")]
+    {
+        profiles.push_str(&format!(r#"
+[[profile]]
+id = "{id}"
+binaries = ["{package}"]
+target_triple = "{target}"
+milestone = "M0"
+fallbacks = []
+edge_classes_allowed = ["normal", "build"]
+[profile.features]
+{package} = {features}
+[profile.process]
+{package} = {{ os_user = "test", package = "{package}", uses_runtime = false }}
+"#));
+    }
+    fs::write(root.join("profiles.toml"), profiles).unwrap();
+    let invoke = |id, code| {
+        let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .current_dir(&root)
+            .args(["check-deps", "--profiles", "profiles.toml", "--profile", id, "--deny"])
+            .arg(repo_root().join("deny.toml"))
+            .arg("--json").output().unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{id}: {stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        stdout
+    };
+    let clean = invoke("clean", 0);
+    assert!(clean.contains("\"cargo_deny\":{") && !clean.contains("\"name\":\"tokio\""), "{clean}");
+    for id in ["banned", "build"] {
+        let report = invoke(id, 1);
+        assert!(report.contains("\"code\":\"l4_banned_crate\"") && report.contains("error[banned]"), "{report}");
+    }
+    let missing = invoke("missing", 3);
+    assert!(missing.contains("\"verdict\":\"NOT-RUN\"") && missing.contains("missing feature `app/not_present`"), "{missing}");
+    assert!(missing.contains("\"evidence\":null") && !missing.contains("\"cargo_deny\":"), "{missing}");
 }
 
 #[test]
@@ -183,16 +266,14 @@ fn missing_cargo_deny_fails_honestly_without_not_run() {
     let log_text = fs::read_to_string(&log_out)
         .expect("bd-004-check-deps.sh must still emit FMT-TESTLOG-1 log when cargo-deny is absent");
     assert!(
-        log_text.contains("\"reason\":\"cargo-deny not found\""),
+        log_text.lines().any(|line| line.contains("\"step\":\"workspace.live_cargo_deny\"")
+            && line.contains("\"verdict\":\"FAIL\"") && line.contains("\"reason\":\"cargo-deny not found\"")),
         "absent cargo-deny steps must fail with reason 'cargo-deny not found'"
     );
     assert!(
-        log_text.contains("\"not_run\":\"0\""),
-        "absent cargo-deny must record FAIL, never NOT-RUN"
-    );
-    assert!(
-        !log_text.contains("\"verdict\":\"NOT-RUN\""),
-        "no record may have verdict NOT-RUN when cargo-deny is absent"
+        log_text.lines().filter(|line| line.contains("\"verdict\":\"NOT-RUN\"")).all(|line|
+            line.contains("\"step\":\"profile.live.") && line.contains("missing ") && !line.contains("cargo-deny not found")),
+        "only unavailable profile inputs may record NOT-RUN"
     );
     assert!(
         common::validate_testlog_pass(&log_out).is_err(),
