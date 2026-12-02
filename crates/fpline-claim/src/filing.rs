@@ -615,12 +615,10 @@ impl FilingFact {
     }
 
     pub(crate) fn key(&self) -> &FilingKey { &self.spec.key }
-    pub(crate) const fn publication_time(&self) -> AvailabilityTime { self.spec.publication_time }
     pub(crate) const fn filing_act(&self) -> LegalFactId { self.filing_act }
     pub(crate) fn extraction(&self) -> &FilingExtraction { &self.spec.extraction }
     pub(crate) fn supersedes_extraction(&self) -> Option<&FilingFactId> { self.supersedes_extraction.as_ref() }
     pub(crate) const fn source_sha256(&self) -> SourceSha256 { self.spec.source_sha256 }
-    pub(crate) fn value_is_withdrawn(&self) -> bool { self.spec.value.is_withdrawn() }
     pub(crate) fn label(&self) -> &Label { &self.spec.confidentiality }
     pub(crate) fn rights(&self) -> &RightsManifest { &self.spec.rights }
     pub(crate) fn existence(&self) -> &Existence { &self.spec.existence }
