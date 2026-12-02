@@ -381,6 +381,7 @@ impl<'a> XbrlDocument<'a> {
     }
 }
 
+#[doc = "fpline-fuzz-entry: xbrl_form2"]
 pub fn decode_xbrl<'a>(bytes: &'a [u8], taxonomy: &TaxonomySet<'_>) -> Result<XbrlDocument<'a>, XbrlError> {
     decode_xbrl_with_limits(bytes, taxonomy, XbrlLimits::default())
 }

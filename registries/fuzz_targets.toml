@@ -5,6 +5,9 @@
 # Honesty rules:
 # - Every parser or codec target owned by a downstream bead stays `status = "planned"` with
 #   `harness = ""` until that owner bead lands the real fuzz harness. Never point at a nonexistent harness.
+# - Mark each production entry point that decodes external input or a durable format with
+#   `#[doc = "fpline-fuzz-entry: <target_id>"]` on its function. The source census uses this
+#   declaration independently of the registry and requires a matching implemented fuzz target.
 # - The 10^3 dry wiring smoke (BD-011), the 24 h codec fuzz run (BD-013), and the 10^6-per-parser
 #   M0 acceptance smoke (BD-103) remain strictly distinct run classes (no pooled denominators).
 # - BD-071 (EBB HTML) stays `planned` and `optional_outside_m0 = true` under OPEN-010 (OPEN-EBB-HARVEST).
@@ -212,7 +215,7 @@ note = "Bounded processed eCFR versioner PART/SECTION XML reader with a real sha
 
 [[target]]
 target_id = "bls_ppi_fg"
-crate = "fpline-harvest"
+crate = "fpline-filing"
 owner_bead = "BD-065"
 kind = "external_parser"
 status = "planned"
@@ -229,7 +232,7 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust BLS PPI-FG series parser (PR2 deployed M0 parser census)."
+note = "crates/fpline-filing/src/bls.rs::decode_bls_months is deployed. Its BLS PPI-FG fuzz harness is still missing."
 
 [[target]]
 target_id = "eia_bulk"

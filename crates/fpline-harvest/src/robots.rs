@@ -25,6 +25,7 @@ pub(crate) fn client_valid(client: &str) -> bool {
 }
 
 impl RobotsRules {
+    #[doc = "fpline-fuzz-entry: robots_txt"]
     pub fn parse(bytes: &[u8], client: &str) -> Result<Self, HarvestError> {
         if bytes.len() > MAX_ROBOTS_BYTES || !client_valid(client) { return Err(bad()); }
         let text = std::str::from_utf8(bytes).map_err(|_| bad())?;

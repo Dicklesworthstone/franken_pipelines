@@ -259,6 +259,7 @@ impl<'a> EcfrDocument<'a> {
     }
 }
 
+#[doc = "fpline-fuzz-entry: ecfr_xml"]
 pub fn decode_ecfr<'a>(
     bytes: &'a [u8], expected_sha256: [u8; 32], source: &EcfrSource,
 ) -> Result<EcfrDocument<'a>, EcfrError> {

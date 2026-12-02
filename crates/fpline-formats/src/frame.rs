@@ -134,6 +134,7 @@ pub fn encode(
 
 /// Decode exactly one frame. Concatenated records require explicit framing by
 /// their owner; trailing bytes are never silently ignored.
+#[doc = "fpline-fuzz-entry: fpln_codec"]
 pub fn decode(
     bytes: &[u8],
     expected_kind: u16,
