@@ -230,7 +230,7 @@ never falls back to floating point or a guessed display.
 
 ## 6. Determinism class
 
-The arithmetic and canonical receipts are exact and deterministic over identical
+Exact. The arithmetic and canonical receipts are exact and deterministic over identical
 inputs and implementation bytes. Fixed-width little-endian integer fields,
 length-delimited UTF-8, fixed enum tags and raw digests define the receipt. No
 `Debug` formatting, map iteration order, process clock, network, filesystem I/O
