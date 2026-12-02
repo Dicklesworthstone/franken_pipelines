@@ -362,7 +362,7 @@ try:
     false_gate_dir = os.path.join(false_dir, "L1-profile-gates")
     os.makedirs(false_gate_dir)
     fake_missing = {"missing_packages": ["fpline-core"], "missing_features": []}
-    fake_digest = tl.blake3_bytes(tl.canonical_json(fake_missing).encode())
+    fake_digest = tl.blake3_bytes(json.dumps(fake_missing, sort_keys=True, separators=(",", ":")).encode())
     gate_digests = {}
     for gate in ("check-deps", "check-layers", "check-scope", "check-stack-lock"):
         id_key = "profile_id" if gate in {"check-deps", "check-stack-lock"} else "profile"

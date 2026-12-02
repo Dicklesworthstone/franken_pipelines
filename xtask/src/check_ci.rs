@@ -40,6 +40,8 @@ const EXPECTED_REQUIRED_CHECKS: &[&str] = &[
 const COVERED_PREFIXES: &[&str] = &["asupersync", "fsqlite", "frankensim"];
 const WORKSPACE_CLIPPY_COMMAND: &str = "cargo clippy --locked --workspace --all-targets -- -D warnings";
 const CODEC_FUZZ_CHECK_COMMAND: &str = "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets";
+const LANE_RESULT_ARG: &str = r#"--lane-job-result "${{ needs.lane.result }}" \"#;
+const PLAN_LINT_RESULT_ARG: &str = r#"--plan-lint-result "${{ needs.plan_lint.result }}" \"#;
 const ALL_ADRS: &[&str] = &[
     "ADR-NAME-01", "ADR-RNG-01", "ADR-LEAD-01", "ADR-LEAD-02", "ADR-LEAD-03",
     "ADR-LEAD-04", "ADR-LEAD-05", "ADR-LEAD-06", "ADR-LEAD-07", "ADR-LEAD-08",
@@ -446,12 +448,13 @@ pub(crate) fn validate_workflow_yaml(raw: &str, lanes: &LanesConfig, label: &str
             }
             let agg_sec = &clean[agg_start..agg_end];
             let has_success = agg_sec.contains("'success'") || agg_sec.contains("\"success\"");
-            if !agg_sec.contains("needs.lane.result")
-                || !agg_sec.contains("needs.plan_lint.result")
-                || !has_success
-            {
+            let forwards_results = [LANE_RESULT_ARG, PLAN_LINT_RESULT_ARG].iter()
+                .all(|arg| agg_sec.lines().any(|line| line.trim() == *arg));
+            let legacy_gates_results = has_success && agg_sec.contains("needs.lane.result")
+                && agg_sec.contains("needs.plan_lint.result");
+            if !(forwards_results || legacy_gates_results) {
                 errs.push(format!(
-                    "ci_wf_aggregate_needs_result ({label}): aggregate job must require both needs.lane.result and needs.plan_lint.result == 'success'"
+                    "ci_wf_aggregate_needs_result ({label}): aggregate job must require or forward both upstream job results"
                 ));
             }
         }
@@ -677,8 +680,7 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
     if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.windows(6).any(|lines| {
         lines == ["cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\",
             "--require-live \\", r#"--candidate-rev "${GITHUB_SHA}" \"#,
-            r#"--lane-job-result "${{ needs.lane.result }}" \"#,
-            r#"--plan-lint-result "${{ needs.plan_lint.result }}" \"#]
+            LANE_RESULT_ARG, PLAN_LINT_RESULT_ARG]
     })) {
         errs.push(format!("ci_wf_live_aggregate ({label}): CI must require live lane receipts"));
     }
@@ -2398,7 +2400,7 @@ mod tests {
         let cfg = load_live_lanes();
         let live = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).expect("live ci.yml");
 
-        // (a) Isolated missing `needs.lane.result` while `needs.plan_lint.result` and `"success"`
+        // (a) Isolated missing `needs.lane.result` while `needs.plan_lint.result`
         // remain present: fails with ONLY `ci_wf_aggregate_needs_result`.
         // Guard-deletion proof: deleting `!agg_sec.contains("needs.lane.result")` lets this pass.
         let no_lane_res = live.replace("needs.lane.result", "needs.other.result");
@@ -2480,8 +2482,8 @@ mod tests {
         let nested_needs_hijack = live
             .replacen("    needs: [lane, plan_lint]\n", "", 1)
             .replacen(
-                "          if [ \"${{ needs.lane.result }}\" != \"success\" ]; then",
-                "          needs: [lane, plan_lint]\n          if [ \"${{ needs.lane.result }}\" != \"success\" ]; then",
+                "          cargo run --locked -p xtask -- check-ci \\",
+                "          needs: [lane, plan_lint]\n          cargo run --locked -p xtask -- check-ci \\",
                 1,
             );
         assert_ne!(nested_needs_hijack, live);
