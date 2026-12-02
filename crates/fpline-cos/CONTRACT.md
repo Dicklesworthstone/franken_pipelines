@@ -1,5 +1,7 @@
 # fpline-cos contract (BD-074, partial implementation)
 
+- **Earliest consuming bead:** `BD-079` (`fpl-bd-079-stz`)
+
 ## Purpose
 
 Compute the signed Form 6 Page 700 cost-of-service identity from seven actual,
