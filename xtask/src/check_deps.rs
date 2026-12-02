@@ -20,7 +20,7 @@ use std::process::{Command, ExitCode};
 use crate::check_security::{CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo, timed_output};
 
 mod live;
-pub(crate) use live::load_isolated_profile_graph;
+pub(crate) use live::{build_isolated_unit_graph_args, load_isolated_profile_graph};
 
 // ============================================================================
 // Constants: Canonical policies, digests, layer map, and refusal metadata
@@ -218,6 +218,12 @@ pub struct BuildProfile {
 }
 
 impl BuildProfile {
+    pub(crate) fn package_roots(&self) -> BTreeSet<&str> {
+        self.features.keys().map(String::as_str)
+            .chain(self.process.values().map(|process| process.package.as_str()))
+            .collect()
+    }
+
     pub fn has_fallback(&self, name: &str) -> bool {
         self.fallbacks.iter().any(|f| f == name)
     }
@@ -566,13 +572,11 @@ pub fn parse_profile_receipt_json(src: &str) -> Result<ProfileReceipt, String> {
     let cargo_argv = val
         .get("cargo_argv")
         .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(JsonValue::as_str)
-                .map(ToOwned::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .iter()
+        .map(|arg| arg.as_str().map(ToOwned::to_owned)
+            .ok_or("profile receipt cargo_argv must contain only strings"))
+        .collect::<Result<Vec<_>, _>>()?;
 
     let mut declared_features = BTreeMap::new();
     if let Some(obj) = val.get("declared_features").and_then(JsonValue::as_object) {

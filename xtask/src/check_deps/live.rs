@@ -359,13 +359,28 @@ pub(crate) struct IsolatedProfileGraph {
     pub(crate) unit_graph_digest: String,
 }
 
+/// Canonical argv after `cargo` for the package-rooted profile graph.
+pub(crate) fn build_isolated_unit_graph_args(profile: &BuildProfile) -> Vec<String> {
+    let mut unit_args = [
+        "check", "-Z", "unstable-options", "--unit-graph", "--locked",
+        "--no-default-features", "--target", &profile.target_triple,
+    ].map(str::to_owned).to_vec();
+    for name in profile.package_roots() {
+        unit_args.extend(["--package".into(), name.to_owned()]);
+    }
+    if profile.allows_edge_class("dev") { unit_args.push("--all-targets".into()); }
+    let metadata_args = build_live_cargo_metadata_args(profile);
+    if let Some(features) = metadata_args.windows(2).find(|pair| pair[0] == "--features") {
+        unit_args.extend_from_slice(features);
+    }
+    unit_args
+}
+
 /// Resolve only the profile packages, then join the selected Cargo units to package metadata.
 pub(crate) fn load_isolated_profile_graph(
     profile: &BuildProfile, workspace: &LockedWorkspaceMetadata,
 ) -> Result<IsolatedProfileGraph, String> {
-    let names = profile.features.keys().chain(profile.process.values().map(|process| &process.package))
-        .collect::<BTreeSet<_>>();
-    let ids = names.iter().map(|name| {
+    let ids = profile.package_roots().into_iter().map(|name| {
         let package = workspace.package(name).ok_or_else(|| format!("missing workspace package `{name}`"))?;
         string(package, "id")
     }).collect::<Result<BTreeSet<_>, _>>()?;
@@ -373,18 +388,8 @@ pub(crate) fn load_isolated_profile_graph(
         return Err(format!("profile `{}` has no package roots", profile.id));
     }
     let include_dev = profile.allows_edge_class("dev");
-    let mut unit_args = [
-        "check", "-Z", "unstable-options", "--unit-graph", "--locked",
-        "--no-default-features", "--target", &profile.target_triple,
-    ].map(str::to_owned).to_vec();
-    for name in names {
-        unit_args.extend(["--package".into(), name.clone()]);
-    }
-    if include_dev { unit_args.push("--all-targets".into()); }
+    let unit_args = build_isolated_unit_graph_args(profile);
     let metadata_args = locked_metadata_args(profile, false);
-    if let Some(features) = metadata_args.windows(2).find(|pair| pair[0] == "--features") {
-        unit_args.extend_from_slice(features);
-    }
     let units = cargo_json(&unit_args)?;
     if units.get("version").and_then(JsonValue::as_usize) != Some(1) {
         return Err("unsupported Cargo unit graph version".into());

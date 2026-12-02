@@ -352,8 +352,9 @@ _, t_stack_ms = run_step(
         isinstance(p, dict)
         and p.get("stage_key") == "M0/profile:m0"
         and "fplined" in (p.get("invoking_process") or {})
-        and "fpline" in (p.get("invoking_process") or {}),
-        "missing stage_key or invoking_process for BD-022/BD-238",
+        and "fpline" in (p.get("invoking_process") or {})
+        and "package-name heuristics" in (p.get("native_unsafe_evidence") or ""),
+        "missing stage, process, or native evidence scope on profile receipt",
     ),
     fixture_seed="m0_clean_golden",
 )
@@ -846,6 +847,86 @@ run_step(
     fault_class="bd005.binding.missing_resolved_invocation",
     fault_control="xtask.check_stack_lock.invocation_binding",
     fixture_seed="profile_lacks_resolved_invocation",
+)
+
+# Keep the approved profile, metadata, lock and graph fixed for each argv fault.
+m0_receipt_path = fixture_dir / "receipts/m0_valid.json"
+m0_receipt = json.loads(m0_receipt_path.read_bytes())
+m0_argv = m0_receipt["cargo_argv"]
+darwin_argv = m0_argv.copy()
+darwin_argv[m0_argv.index("--target") + 1] = "aarch64-apple-darwin"
+m0_profile_args = [
+    "check-stack-lock",
+    "--stack-lock", str(three_row_lock),
+    "--profile", "m0",
+    "--metadata", str(fixture_dir / "metadata/m0_clean.json"),
+    "--lock", str(fixture_dir / "locks/m0.lock"),
+    "--fixture-root", str(fixture_dir),
+    "--as-of", "2026-11-30",
+    "--require-resolved-invocation",
+    "--json",
+]
+m0_profile_inputs = {
+    "registry": profiles_digest,
+    "stack_lock": three_row_lock_digest,
+    "metadata": tl.blake3_file(str(fixture_dir / "metadata/m0_clean.json")),
+    "lock": tl.blake3_file(str(fixture_dir / "locks/m0.lock")),
+}
+for case, argv in [("wrong_invocation_target", darwin_argv), ("wrong_invocation_command", ["cargo", "--version"])]:
+    path = work_base / f"{case}.json"
+    path.write_text(tl.canonical_json({**m0_receipt, "cargo_argv": argv}) + "\n", encoding="utf-8")
+    run_step(
+        step=f"mutation.{case}",
+        argv_tail=[*m0_profile_args, "--receipt", str(path)],
+        inputs={**m0_profile_inputs, "receipt": tl.blake3_file(str(path))},
+        expected_exit=1,
+        expected_diag="profile_lacks_resolved_invocation",
+        fault_class=f"bd005.binding.{case}",
+        fault_control="xtask.check_stack_lock.invocation_binding",
+        fixture_seed=case,
+    )
+
+run_step(
+    step="mutation.profile_has_metadata_and_lock_but_no_receipt",
+    argv_tail=m0_profile_args,
+    inputs=m0_profile_inputs,
+    expected_exit=1,
+    expected_diag="profile_lacks_resolved_invocation",
+    extra_check=lambda report, _: (
+        isinstance(report, dict) and any(
+            "--receipt" in diagnostic.get("detail", "") for diagnostic in report.get("diagnostics", [])
+        ),
+        "expected a refusal for the missing receipt",
+    ),
+    fault_class="bd005.binding.missing_receipt",
+    fault_control="xtask.check_stack_lock.invocation_binding",
+)
+
+m0_inventory = json.loads((fixture_dir / "inventories/m0_golden.json").read_bytes())
+drifted_inventory = work_base / "inventory_wrong_target.json"
+drifted_inventory.write_text(
+    tl.canonical_json({**m0_inventory, "target_triple": "aarch64-apple-darwin"}) + "\n",
+    encoding="utf-8",
+)
+run_step(
+    step="mutation.inventory_target_drift",
+    argv_tail=[*m0_profile_args, "--receipt", str(m0_receipt_path), "--inventory", str(drifted_inventory)],
+    inputs={
+        **m0_profile_inputs,
+        "inventory": tl.blake3_file(str(drifted_inventory)),
+        "receipt": tl.blake3_file(str(m0_receipt_path)),
+    },
+    expected_exit=8,
+    expected_refusal="FPLINE-REF-500",
+    expected_diag="inventory_profile_mismatch",
+    extra_check=lambda report, _: (
+        isinstance(report, dict) and any(
+            "target_triple" in diagnostic.get("detail", "") for diagnostic in report.get("diagnostics", [])
+        ),
+        "expected the inventory refusal to name target_triple",
+    ),
+    fault_class="bd005.inventory.target_drift",
+    fault_control="xtask.check_stack_lock.inventory_profile_binding",
 )
 
 # ----------------------------------------------------------------------------
