@@ -93,6 +93,16 @@ pub struct FilingAdmission {
     pub restrictions: SourceRestrictions,
 }
 impl FilingAdmission {
+    /// Stable identity of this complete admitted handoff. The identity includes
+    /// the supported availability interval, authority coordinate, witness and
+    /// all source restrictions. It does not authenticate the witness, establish
+    /// availability at a particular query cut, or acknowledge a durable write.
+    pub fn fingerprint(&self) -> Result<Digest, RecordError> {
+        self.validate()?;
+        let mut out = Canonical::new(b"fpline.filing-admission/1\0");
+        self.encode(&mut out);
+        Ok(hash(&out.finish()?))
+    }
     fn coordinate(&self) -> (u64, u32) { (self.sequence, self.ordinal) }
     fn validate(&self) -> Result<(), RecordError> {
         nonzero(self.witness)?;
@@ -208,6 +218,11 @@ impl FilingSelection {
     pub fn revision_witnesses(&self) -> &BTreeSet<Digest> { &self.revision_witnesses }
     pub const fn order_witness(&self) -> Option<Digest> { self.order_witness }
     pub const fn selection_digest(&self) -> Digest { self.selection_digest }
+    /// Exact source bytes that influenced the original guarded selection,
+    /// including revision, order and publication evidence. This is an earlier
+    /// disclosure, not a continuing permission: derived views recheck every
+    /// retained source with project_filing_calculation before inspecting it.
+    pub fn material_source_sha256s(&self) -> &BTreeSet<SourceSha256> { &self.material_source_hashes }
     pub(crate) fn source_restrictions(&self) -> &SourceRestrictions { &self.source_restrictions }
     pub(crate) fn source_existence(&self) -> &Existence { &self.source_existence }
     pub(crate) fn admission(&self) -> &FilingAdmission { &self.admission }

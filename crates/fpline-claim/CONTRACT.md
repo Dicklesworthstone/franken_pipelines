@@ -501,6 +501,30 @@ The result is Reported, not Measured, and has Computed authority. Separate filin
 cells keep their separate reporting scopes; this bridge supplies no cross-cell
 semantic mapping, requalification, official extraction or authority-store write.
 
+### Guarded filing calculations
+
+project_filing_calculation rechecks all retained FilingSelection restrictions
+together before a domain calculation or diagnostic materializes. The union
+includes the complete selection lineage, every separately admitted mapping or
+blank-value rule, and the author's supplied taint. A hidden input or foreign
+world suppresses the whole result; the guard does not expose a partial total,
+missing-field list or the identity of the protected row.
+
+Named calculations use the existing naming guard and TypedValue disclosure
+only. Artifact, raw-body and public publication surfaces require their owning
+guards and are not authorized here. Downstream kernels retain their selections
+and interpretation admissions and apply this same check on every projection.
+This helper does not change a filing's reporting scope, authenticate a source,
+admit a mapping, qualify a transform or authorize a write.
+
+FilingAdmission::fingerprint binds its sequence, ordinal, supported availability,
+witness and complete source restrictions through the existing canonical codec.
+It is an identity of a supplied handoff, not a receipt of durable admission.
+The selection's material_source_sha256s includes influential revision and order
+sources, so snapshot admission can cover more than the winning filing's bytes.
+Regressions cover whole-result suppression, revoked permissions, interpretation
+rules, sender taint, naming, export forms and canonical admission identity.
+
 ### Canonical archive and restoration
 
 Claim, LegalFact and FilingFact expose project_archive through the same current world,
