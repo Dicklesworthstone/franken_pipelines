@@ -6,4 +6,5 @@
 //! Arithmetic results retain their distinct price roles and uncertainty states.
 #![forbid(unsafe_code)]
 
+pub mod multiplier;
 pub mod pct;

@@ -112,7 +112,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `fpline-tariff` | Exact oil-index ceilings and dated movement assessments with distinct price roles, notice/basis evidence, required-decrease checks and guarded internal views |
-| `fpline-regscreen` | Exact signed preliminary percentage comparisons, preserving missing operands, zero denominators and exact threshold ties separately from rounded display |
+| `fpline-regscreen` | Pinned monthly oil-index reconstruction with published annual precision and independent multiplier comparison; exact signed percentage screening preserving missing inputs and threshold ties |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:

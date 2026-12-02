@@ -3,11 +3,12 @@
 ## Purpose
 
 Supply exact, inspectable oil-index and regulatory screening calculations. The
-initial implementation is the signed preliminary percentage-change test (PCT).
+implementation includes annual notice multiplier reconstruction and the signed
+preliminary percentage-change test (PCT).
 The shared ceiling function belongs to `fpline-tariff::ceiling::next`; this crate
 does not duplicate that function or select a rounding direction at an exact tie.
 
-## Inputs and outputs
+## Signed percentage inputs and outputs
 
 `pct::evaluate` consumes four distinct optional operands: the prior filed rate,
 the proposed rate, earlier filed cost of service and later filed cost of service.
@@ -42,7 +43,7 @@ oil-index certificate, production gate receipt or authorization to charge.
 The raw kernel exposes numeric outputs to callers that already possess the
 inputs; it is not a disclosure boundary for confidential records. Domain
 adapters must guard complete source sets before calculation and every cached
-read. The source-bearing adapter is not part of this initial increment.
+read. The source-bearing adapters are not part of this increment.
 
 ## Refusals and determinism
 
@@ -68,3 +69,56 @@ price/COS roles, full-width cancellation, display overflow and all five nearest
 half modes. These synthetic tests are not the independent BD-079 oil-index oracle.
 No production qualification or bead closure is claimed. Rust checks and tests
 must execute on the repository's required remote runner or central CI.
+
+## Annual notice multiplier reconstruction
+
+`multiplier::reconstruct` consumes an immutable `NoticeBasis` and two annual
+`MonthlySet` snapshots. Each snapshot contains exactly twelve distinct ordinary
+calendar months from one named series and one frozen release vintage. It retains
+raw decimal tokens, preliminary/final status and every source reference. Missing
+months, duplicate months, a wrong year or series and mixed release snapshots
+refuse. Monthly import order does not change identity. This profile does not
+assemble a year from independently selected releases.
+
+The notice binds the exact two snapshot fingerprints, the world, original
+knowledge cut, accession, version, docket, source, explicit July index-year
+calendar and selection/history evidence. Publication time, supported original
+availability and sequence are checked independently against the supplied cut.
+Unknown availability refuses with 221; later evidence refuses with 208; a
+different world refuses with 305. Source pins are structurally validated owner
+handoffs, not authenticated capture receipts or selected LegalFacts.
+
+Annual precision is mandatory. Under `PublishedFigures`, the notice's original
+annual decimal figures control the formula. The independently calculated monthly
+means and signed differences remain visible; they cannot replace those figures.
+Under `RoundedMonthlyMean`, each exact twelve-month mean is rounded once under
+an explicitly named and source-bound rule. Unstated precision refuses.
+
+The exact formula is `recent_annual / prior_annual + signed_adjustment`. The
+adjustment is checked against its retained `PPI-FG +/- decimal%` source token
+(including Unicode minus); an offset is derived by negation, never added again.
+Final six-place rounding uses a separately pinned rule. The published six-place
+multiplier is an independent comparator, never an operand in reconstruction.
+A mismatch remains inspectable but `matched_published_millionths` refuses it.
+Consumers must separately establish the notice's applicable source and authority.
+
+The reconstruction retains every influential source, including selection and
+history, adjustment, annual precision, final rounding, published comparator,
+monthly snapshots and all twenty-four observations. Canonical fingerprints bind
+those inputs and the exact arithmetic. History citations are sorted as an
+evidence set; their order never establishes legal precedence. No acquisition,
+BLS parser, order precedence resolver or automatic preliminary/final selection
+policy is supplied.
+
+Arithmetic uses bounded checked rationals. An intermediate sum or diagnostic
+may refuse even when a subsequent division would make the mathematical result
+representable; this is explicit failure, never truncation or floating point.
+
+Twenty-two authored synthetic regressions cover published annual versus raw
+monthly inputs, annual rounding after averaging, sign and source-token checks,
+six-place comparator mismatch, exact final ties, month/series/release/source
+substitution, cut boundaries, history permutation, status preservation, complete
+material source enumeration, malformed tokens, bounds and checked overflow.
+The arithmetic example uses the published 2026 notice's annual figures but its
+monthly test inputs are synthetic. These tests do not establish the sealed
+fourteen-notice oracle, authenticated authority or production gate qualification.
