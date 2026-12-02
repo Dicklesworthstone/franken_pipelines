@@ -334,7 +334,108 @@ source precision, source-grain/cut/policy/admission mismatches, deterministic
 identity, both source families' current rights, influential filing predecessors,
 mapping and notice permissions, hidden-input diagnostics and cached reads.
 
-## 10. Known gaps
+## 10. Declared July rollover population (BD-079 increment)
+
+`freeze_rollover_inventory` validates an owner-declared inventory of indexed
+movements active immediately before the July boundary.
+`reconcile_rollover` joins that inventory to actual opaque `MovementCeiling`
+assessments in both directions. Both calls return guarded, opaque calculations;
+`RolloverInventory::project` and `Rollover::project` repeat current disclosure
+checks against their complete retained sources.
+
+Each `RolloverAnchor` carries an actual operative `SelectedMovementBasis`,
+selected `IndexCeiling` and selected filed rate. The selected movement interval
+ends exactly at July 1 under the declared reporting offset. The existing movement
+owner validates the basis citations, price roles, issuer, world, cut, schedule,
+component, full physical barrel basis and operative status. An equal numeric
+amount from another record cannot replace the anchored rate or ceiling.
+
+The population binds its explicit identity, carrier, index year, reporting
+offset, knowledge cut, mapping admission and sender restrictions. Its
+`InventoryTiming` reports `RetrospectiveAtCut` whenever the cut is on or after
+rollover, even when the underlying sources have earlier dates.
+`BeforeRolloverAtCut` describes a knowledge state whose cut precedes the
+boundary. Neither state is an independently witnessed historical precommitment.
+The admission must be available at the same cut as all retained selections.
+Every supplied assessment must also share one exact rule-evaluation time.
+The result exposes that time as `evaluated_at`, which may precede the knowledge
+cut for an explicit retrospective calculation. A mixed pre-deadline/post-deadline
+population refuses before grouping, after disclosure. An empty assessment set
+has `evaluated_at = None` and supplies no evaluated population decision.
+
+Reconciliation preserves the complete declared baseline:
+
+- A supplied assessment beginning exactly at July 1 must consume the same prior
+  basis handoff, actual legal selections, prior ceiling and prior filed rate.
+  Its source roles, mapping and physical denominator identities must match.
+- Every baseline movement produces a row. A wholly missing assessment or
+  evidence beginning after July 1 produces
+  `Undecidable(MissingBoundaryAssessment)`. Later intervals remain visible as
+  later evidence; they cannot repair the boundary decision.
+- Valid boundary assessments retain increase, decrease required, decrease filed,
+  unchanged and changed-basis states. A no-proposal assessment can distinguish an
+  unchanged supplied case from a missing required decrease. This does not prove
+  that the input set contains every filing.
+- An exact ceiling rounding tie remains undecidable and retains both numerical
+  candidates. Grandfathering, legal status and decrease timeliness stay in the
+  original movement assessment.
+- Current movement grains absent from the declared baseline appear separately in
+  `entrants`. They are new **to this declared inventory**; the library does not
+  infer that those movements were newly created. An explicitly empty declared
+  baseline is allowed under the same admission and disclosure checks.
+- Missing evidence never establishes retirement. No retirement classification or
+  undocumented retirement-source schema is invented by this adapter.
+
+A grain includes carrier, endpoints, service **or** tariff item, and customer
+scope. Duplicate baseline grains and overlapping intervals within a current
+grain refuse. Service/item ambiguity and all-customer/specific-customer overlap
+refuse instead of silently joining by endpoints or double-counting. Distinct
+current intervals for one exact grain are sorted and retained. Their independent
+assessments do not constitute a new order-driven rate-history reconstruction.
+
+Every matched row reports signed differences in USD 0.0001 per barrel while
+retaining the full physical denominator:
+
+- `filed_rate_change`: supplied proposed rate minus the anchored prior filed
+  rate; unavailable when no proposed rate was supplied;
+- `ceiling_change`: lower and upper applicable ceilings minus the separately
+  anchored prior ceiling;
+- `ceiling_headroom`: lower and upper applicable ceilings minus the anchored
+  prior filed rate.
+
+For example, prior ceiling 100, prior filed rate 80 and applicable ceiling 90
+give ceiling change −10 and nominal headroom +10. The two baselines never
+collapse into one number. Nominal headroom is not authorization to charge and
+does not replace the retained grandfathering or rule comparison.
+
+`RolloverCoverage` reports the declared denominator, rows assessed at the
+boundary, rows missing at the boundary, baseline rows with later evidence and
+unmatched current grains. `population_scope()` is always
+`declared-inventory-only`. `require_ceiling_rules()` refuses an incomplete
+baseline and applies the existing 706/707/tie checks to every supplied boundary,
+later and entrant assessment. It does not certify a complete census or tariff
+effectiveness. `require_assured()` always refuses.
+
+The aggregate guard includes baseline sources even when their assessments are
+missing, unmatched entrant sources, all influential legal predecessors retained
+by each selection, inventory/notice/movement interpretation restrictions and
+every sender restriction. Hidden sources suppress the complete result before
+row counts, joins or semantic diagnostics. Cached reads recheck the same union.
+
+Fingerprints bind the implementation, declared population, admission, cut,
+complete source selections and all supplied movement assessments. Baseline and
+arrival-order permutations preserve output order and identity. Input counts,
+total selected segments and scope-comparison work are bounded.
+
+`tests/rollover.rs` uses real admitted synthetic LegalHistory selections to
+exercise omitted movements, empty baselines, unmatched entrants, decrease and
+no-filing cases, alternate basis, later-only evidence, rounding ties,
+grandfathering, separate delta baselines, source substitution, exact movement
+grain, duplicate and ambiguous scope refusal, admission timing, current source
+rights, hidden diagnostics and deterministic permutation. These are library
+regressions, not independently captured official fixtures or a July census.
+
+## 11. Known gaps
 
 These arithmetic and movement slices do not close BD-079 or BD-089. Their independent
 official captures, all SFPP and Item 310 comparisons, automatic dated-authority acquisition,
@@ -343,7 +444,8 @@ candidate-cut multiplier and movement witnesses, registered CLI, FMT-TESTLOG-1
 evidence and CAS retention must be completed by their owning paths. No M0
 KA-RB-02 PASS or tariff-effectiveness claim follows from these unit regressions.
 
-Docket exceptions, rollover population reconciliation, same-year
-reset comparisons and order-driven ceiling recomputation remain separate work.
+Docket exceptions, source-backed retirement and next-disposition events,
+population completeness and the all-filer July audit, same-year reset comparisons
+and order-driven ceiling recomputation remain separate work.
 The explicit admissions are trusted in-process handoffs; authenticated mapping,
 notice-term storage and source acquisition remain upstream responsibilities.

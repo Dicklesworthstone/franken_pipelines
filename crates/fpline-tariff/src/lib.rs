@@ -9,6 +9,7 @@
 pub mod ceiling;
 pub mod movement;
 pub mod pct;
+pub mod rollover;
 
 pub use ceiling::{
     CeilingCents, CeilingError, CeilingOperand, CeilingOutcome, CeilingRoundingWitness,
@@ -26,4 +27,12 @@ pub use pct::{
     PctCostBinding, PctCostRole, PctCostRules, PctCostRulesSpec, PctDisplay, PctError,
     PctNotApplicable, PctRequest, PctScreen, PctScreenView, PctState, PctUndecidable,
     screen_pct,
+};
+
+pub use rollover::{
+    InventoryTiming, Rollover, RolloverAnchor, RolloverAnchorView, RolloverCoverage,
+    RolloverEntrant, RolloverError, RolloverGrain, RolloverInventory,
+    RolloverInventorySpec, RolloverInventoryView, RolloverRateDeltas, RolloverRow,
+    RolloverState, RolloverUndecidable, RolloverView, freeze_rollover_inventory,
+    reconcile_rollover,
 };
