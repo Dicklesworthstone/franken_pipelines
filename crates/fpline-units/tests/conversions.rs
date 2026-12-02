@@ -159,6 +159,32 @@ fn same_base_gas_unit_change_needs_no_rebase_claim() {
 }
 
 #[test]
+fn same_unit_and_gas_base_cannot_move_between_basis_ids() {
+    let quantity = qty::<GasVolume>(1_000_000, 3, "BASE-US-1473-60F-DRY");
+    let from = quantity.basis_row();
+    let target = id("BASE-US-1473-60F-DRY-OTHER");
+    let alias = BasisRow::new(
+        target.clone(),
+        from.unit(),
+        from.definition().clone(),
+        from.source().clone(),
+    )
+    .unwrap();
+    let fixtures = registry();
+    let registry = Registry::new(
+        [from.clone(), alias],
+        [fixtures.rounding(&exact_rule()).unwrap().clone()],
+    )
+    .unwrap();
+
+    let control = convert_basis(&quantity, from.id(), 3, &exact_rule(), &registry).unwrap();
+    assert_eq!(control.quantity, quantity);
+    let error = convert_basis(&quantity, &target, 3, &exact_rule(), &registry).unwrap_err();
+    assert_eq!(error.code(), Some("FPLINE-REF-180"));
+    assert_eq!(error.exit_code(), 3);
+}
+
+#[test]
 fn gas_conversions_refuse_an_absent_or_mismatched_source_row() {
     let qty = qty::<GasVolume>(1_000_000, 3, "BASE-US-1473-60F-DRY");
     let source_row = qty.basis_row();
@@ -484,6 +510,50 @@ fn gsv_to_nsv_needs_fraction_claim_and_keeps_volume_definition() {
     assert!(
         net_liquid_volume(&gross, &id("BASE-BBL-60F-NSV"), &bad, 2, &rule(), &registry).is_err()
     );
+}
+
+#[test]
+fn net_liquid_volume_requires_the_registered_gross_row_and_unit() {
+    let fixtures = registry();
+    let gross = qty::<LiquidVolume>(1_000_000, 2, "BASE-BBL-60F-GSV");
+    let from = gross.basis_row();
+    let target = fixtures
+        .basis::<LiquidVolume>(&id("BASE-BBL-60F-NSV"))
+        .unwrap();
+    let round = fixtures.rounding(&exact_rule()).unwrap();
+    let claim = SedimentWaterClaim {
+        id: ClaimId::parse("clm_sw").unwrap(),
+        gross_basis: from.id().clone(),
+        fraction: Rational::new(5, 1000).unwrap(),
+        source: source(),
+    };
+    let different_unit = BasisRow::new(
+        from.id().clone(),
+        Unit::CubicMetre,
+        from.definition().clone(),
+        from.source().clone(),
+    )
+    .unwrap();
+    let convert = |registered_gross| {
+        let registry = Registry::new(
+            std::iter::once(target.clone()).chain(registered_gross),
+            [round.clone()],
+        )
+        .unwrap();
+        net_liquid_volume(&gross, target.id(), &claim, 2, &exact_rule(), &registry)
+    };
+
+    let control = convert(Some(from.clone())).unwrap();
+    oracles::oracle("GSV-TO-NSV").assert_quantity(&control.quantity);
+    assert_eq!(control.receipt.cap, EvidenceCap::RequiresClaimAdmission);
+    for (registered_gross, expected) in [
+        (None, "FPLINE-REF-184"),
+        (Some(different_unit), "FPLINE-REF-180"),
+    ] {
+        let error = convert(registered_gross).unwrap_err();
+        assert_eq!(error.code(), Some(expected));
+        assert_eq!(error.exit_code(), 3);
+    }
 }
 
 #[test]

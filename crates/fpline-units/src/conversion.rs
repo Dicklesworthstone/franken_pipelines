@@ -118,7 +118,9 @@ pub fn convert_basis<K: Kind>(
             BasisDefinition::Energy { .. } | BasisDefinition::SiEnergy,
             BasisDefinition::Energy { .. } | BasisDefinition::SiEnergy,
         ) => true,
-        (BasisDefinition::Gas(a), BasisDefinition::Gas(b)) => a == b,
+        (BasisDefinition::Gas(a), BasisDefinition::Gas(b)) => {
+            a == b && (from.id() == target.id() || from.unit() != target.unit())
+        }
         (BasisDefinition::Liquid(a), BasisDefinition::Liquid(b))
         | (BasisDefinition::VolumeDistance(a), BasisDefinition::VolumeDistance(b)) => a == b,
         (BasisDefinition::Duration, BasisDefinition::Duration)
@@ -370,9 +372,10 @@ pub fn net_liquid_volume(
     rounding: &RuleId,
     registry: &Registry,
 ) -> Result<Conversion<LiquidVolume>, UnitError> {
+    let from = registered_source(gross, registry)?;
     let target = registry.basis::<LiquidVolume>(to)?;
     let permitted = matches!(
-        (gross.basis_row().definition(), target.definition()),
+        (from.definition(), target.definition()),
         (
             BasisDefinition::Liquid(LiqBasis::Gsv60F),
             BasisDefinition::Liquid(LiqBasis::Nsv60F)
@@ -391,11 +394,7 @@ pub fn net_liquid_volume(
         return Err(UnitError::Invalid("sediment and water fraction"));
     }
     let factors = vec![
-        factor(
-            "source volume unit to m3",
-            gross.basis_row().si_factor()?,
-            gross.basis_row().source(),
-        ),
+        factor("source volume unit to m3", from.si_factor()?, from.source()),
         factor(
             "one minus sediment and water",
             Rational::ONE.checked_sub(sediment_water.fraction)?,
