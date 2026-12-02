@@ -674,3 +674,67 @@ fn workbook_percentile_formula_cannot_be_silently_reinterpreted() {
         WorkpaperError::Kahn(KahnError::UnsupportedQuantile)
     );
 }
+
+#[test]
+fn pinned_xlsx_reader_output_enters_guarded_workpaper_calculation() {
+    use fpline_ratebase::capture::{Rm26Admission, admit_rm26_report};
+    use fpline_ratebase::comparison::Workpaper as Review;
+    use std::{path::Path, process::Command};
+
+    // Run the actual ZIP/XML reader over a separately generated synthetic NOPR package.
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let output = Command::new("python3").args(["-B", "-c", r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from test_rm26_workpaper import make_fixture, extract
+print(json.dumps(extract(*make_fixture('20251120-3018')), sort_keys=True, separators=(',', ':')))
+"#]).arg(tests).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let data = &output.stdout;
+    let report = fpline_formats::json::parse(data).unwrap();
+    let pin = |key| SourceSha256::parse_hex(report.get(key).unwrap().as_str().unwrap()).unwrap();
+    let source = pin("source_sha256");
+    let map_sha256 = pin("mapping_sha256");
+    let mut authority = spec();
+    let excluded = authority.rows.pop().unwrap();
+    // Choose a separate synthetic excluded CID outside the 196 eligible rows.
+    let excluded = WorkpaperRow {
+        cid: text("Exclusions", "A2", "C900000"),
+        disposition: excluded.disposition,
+    };
+    authority.declared_cids = (1..=196).map(|n| format!("C{n:06}")).collect();
+    authority.declared_cids.insert("C900000".to_owned());
+    authority.sources.remove(&WorkpaperSourceId::Workbook(authority.source_sha256));
+    let (key, grant) = source_admission(WorkpaperSourceId::Workbook(source), "capture", 1);
+    authority.sources.insert(key, grant);
+    let reader = reader(&authority);
+    let admission = || Rm26Admission {
+        review: Review::Nopr, report_digest: hash(data), source_sha256: source, map_sha256,
+        mapping_digest: authority.mapping_digest, world: authority.world.clone(), cut: authority.cut.clone(),
+        vintage: authority.vintage.clone(), publication_time: authority.publication_time,
+        admission: authority.admission.clone(), sources: authority.sources.clone(),
+        barrel_mile_basis: basis(Unit::BarrelMile, LiqBasis::Gsv60F, "synthetic barrel-mile basis"),
+        declared_cids: authority.declared_cids.clone(), exclusions: vec![excluded.clone()],
+        quantile_convention: QuantileConvention::Type7,
+    };
+    let approved = admit_rm26_report(data, admission()).unwrap();
+    let calc = visible(approved.project(&Label::public(), &reader.context()));
+    let view = visible(calc.project(&reader.context()));
+    assert_eq!(view.spec().rows.len(), 197);
+    assert_eq!(view.spec().ppi.series.raw(), "SYNTHETIC-PPI-FG");
+    assert_eq!(view.spec().quantiles.lower_formula.raw(), "=_xlfn.PERCENTILE.INC(B1:B196,0.1)");
+    let WorkpaperDisposition::Eligible { base, .. } = &view.spec().rows[0].disposition else {
+        panic!("expected captured eligible row");
+    };
+    assert_eq!(base.barrel_miles.raw(), "5.00E+3");
+    assert_eq!(base.barrel_miles.cell().a1(), "C1");
+    let mut changed = data.to_vec();
+    changed.push(b' ');
+    assert!(matches!(admit_rm26_report(&changed, admission()), Err(WorkpaperError::SourceManifestMismatch)));
+    let mut swapped = admission();
+    swapped.review = Review::Final;
+    assert!(matches!(admit_rm26_report(data, swapped), Err(WorkpaperError::SourceManifestMismatch)));
+    let mut absent = admission();
+    absent.declared_cids.remove("C000196");
+    assert!(matches!(admit_rm26_report(data, absent), Err(WorkpaperError::CohortMismatch)));
+}

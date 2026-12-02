@@ -1,10 +1,11 @@
-# fpline-ratebase contract (BD-076, partial implementation)
+# fpline-ratebase contract (BD-076/BD-077, partial implementation)
 
 ## Purpose
 
 Provide the shared D-11 five-year Kahn oil-index calculation, an admitted workbook
 cell adapter and a source-guarded comparison against independently supplied oracle
-expectations. Calculations expose their cohort and intermediate witnesses. They
+expectations, plus independently pinned selected-filing reconstruction and its
+transformation ledger. Calculations expose their cohort and intermediate witnesses. They
 do not certify the Commission's NOPR or final workpaper, independent filing
 lineage, a regulatory finding or a completed delivery milestone.
 
@@ -165,10 +166,106 @@ expected input identity. The comparison does not extract an XLSX or issue a
 gate receipt. Synthetic panels exercise both population shapes and each
 mismatch, including adjacent binary64 values on both sides of the tolerance.
 
+## Reading an admitted RM26-6 workbook
+
+The offline capture-side extractor reads original XLSX bytes and a separately
+reviewed cell map. Run it once for each accession. The command writes its JSON
+result only after resolving every cell and checking the cohorts.
+
+```sh
+python3 crates/fpline-ratebase/tools/read_rm26_workpaper.py \
+  workbook.xlsx receipt.json cell-map.json --map-sha256 "$REVIEWED_MAP_SHA256"
+```
+
+The receipt requires `docket` (`RM26-6-000`), `accession`, `availability`
+(`P`), original `file_name`, integer `byte_size`, and lowercase `sha256`.
+Obtain the receipt, exact original and map pin through the admitted capture
+route. File listing metadata alone cannot supply the workbook SHA-256.
+
+The map has schema `fpline.rm26-cell-map/1`, the same `accession` and
+`source_sha256`, and absolute worksheet coordinates written as
+`["worksheet name","A1"]`. Each row of `eligible` maps `cid`, `base_cost`,
+`base_barrel_miles`, `end_cost` and `end_barrel_miles`. The `retained` list
+locates the independently selected CID cells. `ppi_base`, `ppi_end`,
+`quantile_lower` and `quantile_upper` each locate one numeric cell. The
+two percentile cells must contain a local formula. The answer coordinate is
+fixed by accession. The output carries original numeric spellings including
+exponents, decoded string values, formula text and cached values as stored
+in the workbook. Excel percentage formatting is not applied to raw values.
+Reviewers retain units, basis, endpoint years, terms, custody and independent
+approval in the capture record. `capture::admit_rm26_report` consumes this JSON with a reviewed report BLAKE3,
+both reviewed map digests, source SHA-256, source admissions, physical basis,
+complete declared universe and any explicit exclusions. The capture reader
+recomputes SHA-256 from the exact map bytes. The admitting owner supplies the
+BLAKE3 of those same bytes as the mapping rights key. Verifying the reviewed
+pair belongs to that owner. The Rust importer checks the report BLAKE3 and
+both SHA-256 fields against custody pins. The JSON report is limited to 1 MiB
+including the final newline before it is emitted. Include a `ppi_series`
+text coordinate in the map when constructing the guarded Rust calculation.
+The importer reads every operand from its located raw token and restores the
+Excel formula prefix for the existing workpaper validation. The retained and
+answer cells stay on the comparison side of the calculation.
+
+## Independent selected-filing reconstruction
+
+`lineage::LineagePlan` freezes the complete CID roster, eligibility and exclusion
+authorities, endpoint periods, exact selected-fact identities, filing keys and
+vintages, parser/version, publication support, raw-source pins and encoding
+scales. It is constructed and checked against an externally supplied content
+pin without receiving a comparator workpaper. The owner must independently
+register and authenticate that plan; a matching content digest is not proof of
+independence or official custody.
+
+`lineage::Reconstruction` retains actual `FilingSelection` objects. Every raw
+operand must match its frozen source selection, original scope and cut, Form 6
+Page 700 or mapped numeric XBRL cell, annual endpoint period, currency or complete
+barrel-mile basis, and exact declared scale. Current and prior columns, equal
+values from different filing vintages and different source locators remain
+distinct. Historical-public hindcast selections cannot enter this operational
+calculation. Missing or mismatched required facts leave the CID incomplete; no
+comparator cell fills the gap and no incomplete filer is silently dropped.
+
+The ledger retains original facts and explicitly sourced scale, correction,
+2019 final-order ROE and consolidation steps with pre/post rational values,
+source URI/locator, admission and any added fact. It does not infer a merger or
+legal adjustment from a name. Frozen expected operands remain inspectable even
+when the observed filing is absent or mismatched. The named ROE step requires a
+2019 base-cost operand; every consolidation contributor requires a canonical
+Form 6 CID. Each declared exclusion remains in the report
+with its reason and authority. Only a complete numerical population reaches the
+existing shared `kahn::compute_kahn` path; this module introduces no alternate
+median, percentile or annualization implementation.
+
+`Reconstruction::compare_workpaper` first reconstructs the independent filing
+candidate, then opens the separately supplied workbook under one aggregate
+current disclosure guard. It reports each workbook row/cell, exact operand and
+base-weight residual, missing/unexpected CID, eligibility difference, retained
+set difference, basis/period/PPI mismatch and signed differential. Matching
+counts or a two-decimal display cannot overcome an exact row or weight mismatch.
+All source, mapping, exclusion and comparator rights remain material, including
+unused supplied selections, and every call rechecks them before diagnostics.
+
+This K-layer source calculator does not import or execute the V-layer crosswalk.
+Its arithmetic may be Complete or an ExactTie, but every filer retains
+`IdentityResolutionRequired` and lineage status is permanently Incomplete in
+this boundary. No caller flag can promote it. Actual qualified crosswalk
+composition belongs to a permitted orchestration owner; statistical audit,
+official source equality and the sealed independent workpaper remain separate
+prerequisites. These diagnostics do not assert KA-RB-01R or a production gate.
+
+Synthetic integration controls construct actual legal and filing histories and
+independently declared workbook constants. They cover equal-value column and
+restatement substitutions, missing eligible rows, unsupported source clocks,
+explicit ROE adjustments, hidden material, grant revocation and permutation.
+An independently controlled 100-to-3200 cost case with unchanged volumes and PPI
+has a 100 pp differential; changing both volume endpoints preserves that display
+while the exact base-weight comparator still fails. Native Rust execution and
+official-source qualification remain pending.
+
 ## Known gaps
 
-The actual official workbook extraction/admission, independently frozen BD-060
-oracle manifests, both official residuals at 1e-9 pp, KA-RB-01R filing lineage,
+The two official captures and their reviewed cell maps, independently frozen BD-060
+oracle manifests, both official residuals at 1e-9 pp, qualified KA-RB-01R filing lineage,
 Coupon gate records, durable storage and the registered product CLI remain
 incomplete. Existing publication defaults and production qualification
 prerequisites remain binding. No bead is closed by this increment.

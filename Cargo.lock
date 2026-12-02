@@ -69,6 +69,7 @@ dependencies = [
 name = "fpline-claim"
 version = "0.0.1"
 dependencies = [
+ "fpline-core",
  "fpline-money",
  "fpline-time",
  "fpline-units",
@@ -100,6 +101,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-coupon"
+version = "0.0.1"
+dependencies = [
+ "fpline-filing",
+ "fpline-regscreen",
+ "fpline-time",
+ "fpline-units",
+ "fpline-xbrl",
+]
+
+[[package]]
+name = "fpline-crosswalk"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-envelope"
 version = "0.0.1"
 dependencies = [
@@ -112,11 +134,20 @@ name = "fpline-filing"
 version = "0.0.1"
 dependencies = [
  "fpline-claim",
+ "fpline-formats",
  "fpline-money",
  "fpline-registry",
  "fpline-time",
  "fpline-units",
  "fpline-xbrl",
+]
+
+[[package]]
+name = "fpline-forecast"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-registry",
 ]
 
 [[package]]
@@ -141,6 +172,7 @@ version = "0.0.1"
 dependencies = [
  "fpline-claim",
  "fpline-core",
+ "fpline-formats",
  "fpline-money",
  "fpline-time",
  "fpline-units",
@@ -201,6 +233,9 @@ dependencies = [
 [[package]]
 name = "fpline-xbrl"
 version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
 
 [[package]]
 name = "libm"

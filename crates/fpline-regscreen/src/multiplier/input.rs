@@ -131,7 +131,12 @@ impl NoticeContext {
 pub enum MonthlyCalendar { CalendarYear }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObservationStatus { Preliminary, Final }
+pub enum ObservationStatus {
+    Preliminary,
+    Final,
+    /// The captured release did not mark the observation as preliminary or final.
+    Unmarked,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MonthlyObservation {

@@ -1,0 +1,22 @@
+# Local typed mathematical-test rows; no admitted production registry or gate PASS.
+registry = "tolerances"
+schema_version = 1
+epoch = 1
+
+[[tolerances]]
+id = "TOL-SCORE-CLOSED-FORM"
+qoi = "score.closed_form"
+kind = "abs"
+value = { numerator = "1", denominator = "1000000000000" }
+class = "BitwisePortable"
+source = { reference = "GATE-CORE-16", locator = "fixture:oracles.tsv", digest = { algorithm = "sha256", hex = "62cb345d6331400199955e9e68bf489302ca32977a64e51dcf790ce4493d5710" }, origin = "synthetic" }
+owner = "10"
+
+[[tolerances]]
+id = "TOL-SCORE-SHARPNESS"
+qoi = "score.width_inflation"
+kind = "rel"
+value = { numerator = "1", denominator = "10" }
+class = "BitwisePortable"
+source = { reference = "SPEC-51-8", locator = "fixture:oracles.tsv", digest = { algorithm = "sha256", hex = "62cb345d6331400199955e9e68bf489302ca32977a64e51dcf790ce4493d5710" }, origin = "synthetic" }
+owner = "51"

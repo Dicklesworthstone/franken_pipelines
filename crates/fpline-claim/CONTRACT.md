@@ -4,7 +4,7 @@
 - Layer: K
 - Owners: comprehensive plan §§7–8
 - First ship: M0
-- Beads: BD-032, BD-033, BD-035 and BD-037 (partial implementation; qualification remains open)
+- Beads: BD-032, BD-033, BD-035, BD-037 and BD-115 (partial implementation; qualification remains open)
 - Direct dependencies: fpline-units, fpline-money and fpline-time
 
 ## Purpose
@@ -817,6 +817,102 @@ refusals, and leaves gate null. The scenario checks equality of full selections,
 selected raw-token bytes and fingerprints at the old anchor; it does not claim
 a production persistence/transport byte-replay test. Native execution remains
 pending; authored scenarios are not PASS evidence.
+
+## Source-bound untrusted text (BD-115)
+
+`UntrustedText` is an opaque retained source-text boundary. It has no raw-text,
+quarantine or source-identity getter outside current disclosure and no
+content-bearing `Debug` or equality implementation. Its structural
+`require_instruction_argument` guard always refuses 483 `ToolRoutingInData`,
+including when no detector matched. It provides no conversion into a command,
+action argument, `why`, `fix` or MCP description. There is no model classifier.
+
+`from_utf8_source` accepts actual captured bytes, a UTF-8 byte span and an
+explicit source-owner admission. It computes SHA-256 over the complete capture
+and checks the admitted capture digest, validates that the selected span is a
+whole UTF-8 slice, and separately computes SHA-256 over exactly the carried text.
+The admission pins the world, original knowledge cut, source reference, parser
+and version, original locator/language, sequence, availability, witness and
+complete rights. The raw capture requires an explicit source-rights row even
+when its confidentiality label is public. Hash equality verifies byte
+consistency; authentication, publication authority and source truth still belong
+to the source owner.
+
+`FilingSelection::project_untrusted_text` is a real integration entry point for
+admitted textual filing values. It passes the actual selection through
+`project_filing_calculation` before any text-kind diagnostic, preserves its
+complete material restrictions and requires rights for every consumed raw source.
+The opaque value retains the immutable selection. Its authorized provenance
+includes the exact `ff_`, selection digest, original filing cell and language,
+parser/version, filing vintage and policy, decision scope/cut, admission,
+influential filing/legal IDs, source hashes, witnesses, availability and sequence.
+Historical-public selections remain explicitly marked as reconstruction.
+Non-text values refuse 184 rather than becoming instructions or invented text.
+The decoded text hash is distinct from the raw capture hash; this adapter does
+not claim to re-decode or authenticate the original capture bytes.
+
+`InjectionPatterns::load` consumes the existing schema-1
+`registries/injection_patterns.toml` profile, rejecting duplicate/unknown fields,
+invalid separators, unsupported syntax, empty pattern families and malformed
+hosts. Its version is the BLAKE3 digest of the exact registry bytes, including
+comments. All five pattern classes are represented: reader imperatives, fpline
+commands, tool routing, unregistered URLs and long encoded blobs. The existing
+schema now also explicitly recognizes the bead's `call packet_prepare` example.
+Pattern and matcher implementation identities remain attached to every result.
+
+The bounded deterministic matcher applies ASCII case folding and whitespace
+collapse only to phrase matching. Match spans refer to original UTF-8 byte
+coordinates; the actual text is never normalized or rewritten. URL host checks
+reject misleading suffixes, userinfo, percent-encoded authorities and invalid
+ports. Registered hostnames and their exact subdomains are permitted by this
+registry profile. These heuristics are quarantine signals, not a proof that
+unmatched text is safe to execute. Exhausting the text, pattern or match budget
+refuses the entire operation instead of silently truncating data or findings.
+
+`project` rechecks the full label, world, current rights, named-record policy,
+TypedValue and independent FreeText permission every time. The authorized
+`UntrustedTextData` encoder returns only the envelope data object containing
+`untrusted[]`, with exactly its existing `source_ref`, `sha256`, `lane` and `text`
+fields. JSON metacharacters stay escaped inside the text value. A public label
+uses `public`; other lanes use `label.<canonical-label-digest>`, while the same
+view retains the full typed `Label` and `RightsManifest`. These strings do not
+grant or reconstruct permissions. Quarantine and provenance are separate typed
+data on the authorized view, never caller-facing instruction prose. This is not
+an artifact export grant or a complete CLI/envelope renderer.
+
+`replay` accepts only a registry already pinned to the immutable value and
+recomputes its findings under the pinned matcher. Replacing the live registry
+cannot silently reinterpret historical text. `rescan` explicitly adds a new
+registry snapshot and unions findings; removing a pattern later cannot remove
+its earlier quarantine. Source restrictions do not change during either action.
+`UntrustedTextTaint` joins the retained citations, source rights and labels
+commutatively and idempotently, rejects cross-world joins and requires current
+text disclosure even for its citation/quarantine metadata. It is a downstream
+handoff, not an effect record, authority grant or durable session implementation.
+
+Bounds are 1 MiB per carried text, 4 MiB per verified capture, 256 KiB per pattern
+registry, 128 rows per pattern array, 4,096 retained findings, 32 pattern versions,
+and 256 cited text sources with a 16 MiB combined text limit. Canonical identity
+binds the complete origin, original cut/admission, computed text hash,
+restrictions, pinned registries, matcher and quarantine history. SHA-256 is now
+one shared S0 implementation in `fpline-core::hash`; the prior XBRL API delegates
+to it and its original published and padding-boundary vectors remain in core.
+
+Seventeen authored regression tests cover source-byte/hash and UTF-8-span
+failures, all pattern families, deceptive URLs, original Unicode offsets, JSON
+escaping, unmatched text's structural refusal, malformed registries, historical
+replay, monotone rescanning, hidden-source diagnostic suppression, source-right
+and FreeText revocation, sender taint, world/form restrictions, deterministic
+citation joins, resource limits, actual filing selections, language and
+influential parser-correction ancestors. The source fixtures are synthetic
+admissions exercising the real history and disclosure APIs, not authenticated
+production parser oracles. Rust and compile-fail tests have not been executed
+in this session; native rch verification remains outstanding.
+
+Production parser-exit coverage (BD-313), the complete daemon/envelope route,
+effect and Gym citation recording, durable quarantine/taint replay, independent
+source admission, and the real-ingest security campaign (BD-182) remain with
+their owners. This library increment does not close BD-115 or claim any gate.
 
 ## Known gaps
 

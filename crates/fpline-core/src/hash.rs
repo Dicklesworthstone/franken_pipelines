@@ -1,4 +1,7 @@
 //! The sole BLAKE3 boundary. FD-CORE-00 pins a portable, pure Rust build.
+mod sha256;
+pub use sha256::sha256_bytes;
+
 use crate::determinism::{ClassifiedOutput, OutputClass};
 use std::{fmt, str::FromStr};
 

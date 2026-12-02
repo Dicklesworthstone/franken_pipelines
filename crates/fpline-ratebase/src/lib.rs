@@ -1,12 +1,15 @@
-//! Ratebase's shared five-year oil-index calculation (BD-076, partial).
+//! Ratebase oil-index calculations and the Form 2 Page 520 reporting census.
 //!
 //! Cohort selection uses exact quantities; means and fifth roots use canonical
 //! deterministic arithmetic. A calculation is not a production gate,
 //! authenticated capture, independent filing-lineage proof or public release.
 #![forbid(unsafe_code)]
 
+pub mod capture;
+pub mod census;
 pub mod comparison;
 pub mod kahn;
+pub mod lineage;
 pub mod oracle;
 pub mod workpaper;
 

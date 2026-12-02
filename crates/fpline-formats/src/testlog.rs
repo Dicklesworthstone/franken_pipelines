@@ -652,9 +652,23 @@ fn execution(value: &mut Value) -> Result<(), CodecError> {
 }
 
 fn parse_json(bytes: &[u8]) -> Result<Value, CodecError> {
+    parse_document(bytes, false)
+}
+
+/// Bounded source-document profile with JSON whitespace between tokens.
+/// It preserves number spellings and rejects duplicate object keys.
+pub fn parse_source_json(bytes: &[u8]) -> Result<Value, CodecError> {
+    parse_document(bytes, true)
+}
+
+fn parse_document(bytes: &[u8], allow_whitespace: bool) -> Result<Value, CodecError> {
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(CodecError::LengthLimit { declared: bytes.len(), maximum: MAX_RECORD_BYTES });
+    }
     let source = std::str::from_utf8(bytes).map_err(|_| CodecError::InvalidUtf8)?;
-    let mut parser = Parser { source, pos: 0 };
+    let mut parser = Parser { source, pos: 0, allow_whitespace };
     let value = parser.value(0)?;
+    parser.space();
     if parser.pos != bytes.len() {
         return Err(CodecError::TrailingBytes);
     }
@@ -662,11 +676,18 @@ fn parse_json(bytes: &[u8]) -> Result<Value, CodecError> {
 }
 
 struct Parser<'a> {
+    allow_whitespace: bool,
     source: &'a str,
     pos: usize,
 }
 
 impl Parser<'_> {
+    fn space(&mut self) {
+        if self.allow_whitespace {
+            while matches!(self.byte(), Some(b' ' | b'\t' | b'\r' | b'\n')) { self.pos += 1; }
+        }
+    }
+
     fn error(&self) -> CodecError {
         CodecError::InvalidJson { offset: self.pos }
     }
@@ -684,6 +705,7 @@ impl Parser<'_> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Value, CodecError> {
+        self.space();
         if depth > MAX_DEPTH {
             return Err(CodecError::DepthLimit);
         }
@@ -704,12 +726,14 @@ impl Parser<'_> {
             Some(b'[') => {
                 self.pos += 1;
                 let mut items = Vec::new();
+                self.space();
                 if self.byte() == Some(b']') {
                     self.pos += 1;
                     return Ok(Value::Array(items));
                 }
                 loop {
                     items.push(self.value(depth + 1)?);
+                    self.space();
                     if self.byte() == Some(b']') {
                         self.pos += 1;
                         break;
@@ -722,17 +746,21 @@ impl Parser<'_> {
                 self.pos += 1;
                 let mut entries = Vec::new();
                 let mut names = BTreeSet::new();
+                self.space();
                 if self.byte() == Some(b'}') {
                     self.pos += 1;
                     return Ok(Value::Object(entries));
                 }
                 loop {
+                    self.space();
                     let key = self.string()?;
                     if !names.insert(key.clone()) {
                         return Err(CodecError::DuplicateKey);
                     }
+                    self.space();
                     self.consume(b':')?;
                     entries.push((key, self.value(depth + 1)?));
+                    self.space();
                     if self.byte() == Some(b'}') {
                         self.pos += 1;
                         break;
@@ -903,6 +931,7 @@ impl Writer {
                 let mut parser = Parser {
                     source: spelling,
                     pos: 0,
+                    allow_whitespace: false,
                 };
                 parser.number()?;
                 if parser.pos != spelling.len() {

@@ -11,6 +11,7 @@ members = [
     "crates/fpline-envelope",
     "crates/fpline-claim",
     "crates/fpline-authz",
+    "crates/fpline-forecast",
     "crates/fpline-verbs",
     "crates/fpline-cli",
     "crates/fpline-xbrl",
@@ -19,6 +20,8 @@ members = [
     "crates/fpline-tariff",
     "crates/fpline-regscreen",
     "crates/fpline-ratebase",
+    "crates/fpline-crosswalk",
+    "crates/fpline-coupon",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",

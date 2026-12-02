@@ -1,0 +1,17 @@
+[package]
+name = "fpline-forecast"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+description = "Typed proper-scoring kernels for explicit forecast representations"
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+
+[dev-dependencies]
+fpline-registry = { path = "../fpline-registry" }
+
+[lints]
+workspace = true

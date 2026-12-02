@@ -7,5 +7,8 @@ license-file = "../../LICENSE"
 repository.workspace = true
 description = "Bounded, lossless, sans-I/O filing format decoders"
 
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+
 [lints]
 workspace = true

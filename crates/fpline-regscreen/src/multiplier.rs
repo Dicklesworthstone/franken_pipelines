@@ -22,6 +22,11 @@ pub use input::{
     NoticeContext, NoticeHistoryEvidence, NoticeHistoryRole, ObservationStatus,
     PinnedRounding, PublishedAnnualFigure, SourcePin, SourcePinSpec,
 };
+/// Shared bounded lexical profile for published decimal observations.
+pub(crate) fn source_rational(token: &str) -> Result<Rational, MultiplierError> {
+    Ok(input::decimal(token)?.value)
+}
+
 use fingerprint::Fingerprint;
 use fpline_units::{Digest, Rational, RoundedInteger, UnitError};
 use std::fmt;

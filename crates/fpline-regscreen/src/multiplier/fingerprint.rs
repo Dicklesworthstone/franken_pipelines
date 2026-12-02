@@ -70,7 +70,10 @@ impl Fingerprint {
             self.tag(row.period.month());
             self.text(&row.release_vintage);
             self.text(&row.raw_token);
-            self.tag(match row.status { ObservationStatus::Preliminary => 0, ObservationStatus::Final => 1 });
+            self.tag(match row.status {
+                ObservationStatus::Preliminary => 0, ObservationStatus::Final => 1,
+                ObservationStatus::Unmarked => 2,
+            });
             self.digest(row.source.fingerprint());
         }
     }

@@ -181,7 +181,8 @@ main_deps = ["claim"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0, with typed forecast registrations and score representations staged per §10.4–§10.5"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-forecast/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-cos"
@@ -557,7 +558,8 @@ main_deps = ["claim", "alignment from M3"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0 (identity slice)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-crosswalk/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-synth"
@@ -729,7 +731,8 @@ main_deps = ["all, behind milestone-profile features (§42.2)"]
 kloc_target = 10.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-coupon/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-matdb-pack"

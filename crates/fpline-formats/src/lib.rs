@@ -7,6 +7,10 @@
 pub mod frame;
 pub mod qty;
 pub mod testlog;
+/// Bounded source-document JSON with exact number spellings.
+pub mod json {
+    pub use crate::testlog::{MAX_RECORD_BYTES as MAX_BYTES, Value, parse_source_json as parse};
+}
 mod unicode;
 
 pub use qty::QtyParts;

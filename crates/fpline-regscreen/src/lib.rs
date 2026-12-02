@@ -6,6 +6,7 @@
 //! Arithmetic results retain their distinct price roles and uncertainty states.
 #![forbid(unsafe_code)]
 
+pub mod keystone;
 pub mod multiplier;
 pub mod notice_source;
 pub mod pct;

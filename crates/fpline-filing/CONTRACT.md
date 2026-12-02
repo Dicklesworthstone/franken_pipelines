@@ -334,3 +334,13 @@ do not establish operating availability, certificated capacity, calendar-day
 semantics or an interval-total Claim. Official captures, fresh-process/ISA replay,
 native tests and million-input fuzz campaigns are not claimed by the authored
 fixtures. No bead or acceptance gate is closed.
+
+## Pinned monthly BLS input (BD-065)
+
+`bls::decode_bls_months` takes immutable BLS Public Data API JSON bytes, their supplied
+SHA-256, a series ID and calendar year. It verifies the SHA-256 before parsing,
+selects exactly one series and derives the twelve ordinary observations directly from
+the response. Each carries its decimal token and versioned JSON row
+locator. Coupon binds these rows to the supplied capture and replays RegScreen's notice.
+Annual observations (M13) cannot fill a missing month. An unmarked observation remains
+unmarked. Release time, admission and availability come from the capture owner.

@@ -208,6 +208,9 @@ impl MovementCeiling {
     }
     pub(crate) fn sender(&self) -> &Label { &self.spec.sender }
     pub(crate) fn reporting_utc_offset_seconds(&self) -> i32 { self.spec.reporting_utc_offset_seconds }
+    // Read only inside an aggregate current-disclosure guard. A rollover must
+    // bind these actual prior sources, not merely equal copied price amounts.
+    pub(crate) fn seed(&self) -> &MovementCeilingSeed { &self.spec.seed }
 
     pub fn project(&self, context: &ViewContext<'_>)
         -> Result<Projected<Result<MovementCeilingView, MovementError>>, ClaimError> {
@@ -297,7 +300,7 @@ fn check_selection(selection: &LegalIntervalSelection, world: &WorldId, cut: &Qu
     Ok(())
 }
 
-fn check_basis(input: &SelectedMovementBasis, cut: &QueryCut) -> Result<RateBasisKind, MovementError> {
+pub(crate) fn check_basis(input: &SelectedMovementBasis, cut: &QueryCut) -> Result<RateBasisKind, MovementError> {
     let handoff = &input.handoff;
     let kind = handoff.require_operative()?;
     if !matches_cut(handoff, cut) { return Err(MovementError::Invalid("basis knowledge cut")); }
@@ -347,8 +350,8 @@ fn check_basis(input: &SelectedMovementBasis, cut: &QueryCut) -> Result<RateBasi
 }
 
 #[derive(Clone, Copy)]
-enum PriceRole { PriorCeiling, PriorRate, ProposedRate, InitialRate, GrandfatheredFloor }
-fn read_price(input: &SelectedTariffPrice, movement: &RateBasisMovement, world: &WorldId,
+pub(crate) enum PriceRole { PriorCeiling, PriorRate, ProposedRate, InitialRate, GrandfatheredFloor }
+pub(crate) fn read_price(input: &SelectedTariffPrice, movement: &RateBasisMovement, world: &WorldId,
     cut: &QueryCut, role: PriceRole) -> Result<CeilingOperand, MovementError> {
     if &input.movement != movement { return Err(MovementError::Invalid("price movement grain")); }
     check_selection(&input.selection, world, cut, interval(movement)?)?;
@@ -410,7 +413,7 @@ fn read_notice(notice: &SelectedIndexNotice, spec: &MovementCeilingSpec, cut: &Q
     Ok(notice.multiplier.clone())
 }
 
-fn check_admission(admission: &FilingAdmission, cut: &QueryCut) -> Result<Digest, MovementError> {
+pub(crate) fn check_admission(admission: &FilingAdmission, cut: &QueryCut) -> Result<Digest, MovementError> {
     let fingerprint = admission.fingerprint()?;
     if admission.sequence > cut.sequence() || !admission.available_to_decider.available_by(cut.at()) {
         return Err(MovementError::AvailabilityLookahead);

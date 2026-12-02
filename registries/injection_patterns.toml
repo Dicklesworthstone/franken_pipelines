@@ -21,6 +21,7 @@ reader_imperatives = [
 tool_routing_directives = [
   "<tool_call>",
   "call_tool(",
+  "call packet_prepare",
   "invoke_tool(",
   "execute_verb(",
   "fpline effect ",
