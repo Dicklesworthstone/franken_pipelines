@@ -5,5 +5,7 @@
 //! owning historical and current disclosure boundaries.
 #![forbid(unsafe_code)]
 
+pub mod history;
+pub mod identity;
 pub mod matching;
 pub mod normalization;

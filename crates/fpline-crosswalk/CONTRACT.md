@@ -2,9 +2,11 @@
 
 ## Purpose
 
-Provide the deterministic comparison and scoring kernel for Survey's M0 identity
-crosswalk. A score explains an admitted comparison; it does not establish issuer
-identity, calibration, source authenticity or permission to join records.
+Provide deterministic comparison, scoring and source-guarded identity history
+for Survey's M0 crosswalk. A score explains an admitted comparison; it does not
+establish issuer identity, calibration, source authenticity or permission to
+join records. The guarded history releases issuer-exact joins only when the
+retained evidence supports them without an unresolved identity conflict.
 
 ## Inputs and outputs
 
@@ -33,6 +35,60 @@ are removed, longest first. The last nonempty token is preserved. There is no
 implicit suffix dictionary, compatibility transliteration or fuzzy identity
 claim. Controls, private-use and unassigned scalars refuse under this profile.
 Original legal names remain with their sources, outside this comparison key.
+
+## Source identity and historical reads
+
+`identity` keeps company UUIDs distinct from key-point UUIDs. FERC CID, legacy
+DBF respondent, PHMSA OPID, EIA-176 company, CER company name and CER key point
+are separate issuer schemes. Identifier spelling is preserved; normalized name
+agreement cannot become issuer-exact evidence. The Company, KeyPoint and
+JurisdictionalRespondent records retain declared valid intervals, original
+admissions and explicit evidence references.
+
+Snapshot evidence retains source grain, source key and URL, raw SHA-256,
+content and schema pins, parser/version, exact table/row/column, retrieval time
+and physical validity. The OPID, NPMS county-mileage and EIA-176 company rows
+must bind the matching source role in a BD-288 manifest and its independently
+supplied review handoff. A full EIA report is not implicitly a company-table
+row. Authenticating those captures, parser results and independent review
+remains the source owner's responsibility. A source, raw content, schema,
+manifest or review cannot omit its own material rights pin.
+
+Filing evidence retains an actual guarded `FilingSelection`. It cannot replace
+the selected fact's transitive source restrictions with a new label. Histories
+require one original `FilingDecisionScope`; all imported selections must match
+its world, context, principal and observation policy. The authority owner must
+authenticate membership of admissions and query cuts in that context. Opaque
+anchor names and numerical sequence comparisons alone do not prove ancestry.
+
+`CrosswalkHistory::get` and `explain` retain the complete eligible candidate
+universe, not only a winning score. `join` checks conflict before confidence:
+issuer disagreement and distinct top candidate weights within two nats remain
+conflicted (248). Issuer-exact links have confidence one absent contradiction.
+Statistical scores retain their proposed state, including the 0.98 threshold,
+but remain Estimated for decision use without the independent audit; an
+unsupported join refuses 210 even when its numerical posterior is near one.
+
+Explicit retirement and supersession events preserve predecessors, sources and
+authority evidence. They never rewrite links. Cyclic supersessions remain
+conflicted. Appends cannot revise a published sequence, and later entity aliases
+and links do not alter an earlier eligible view. A requested link cannot fall
+back to a different winner. Each respondent's declared form must be supported
+by an actual selection for that CID and company. Source receipts must precede
+the original derived-record admission; overlapping availability intervals do
+not establish definite chronology.
+
+Current disclosure covers company and respondent records, source and review
+manifests, fitted-model and registry inputs, losing candidates, retired rows
+and lifecycle authority. Hidden material suppresses the whole operation before
+schema, provenance, temporal, conflict or score diagnostics. The cached
+`CrosswalkRead` repeats that guard and retains its original sender taint on each
+projection or join. An already released view is not a continuing grant.
+
+Broken evidence chains refuse 246, missing source-rights coverage 344, unknown
+original availability 221 and future original availability 208. These are
+existing refusal codes. A derived receipt is neither durable CELL-FIL admission
+nor proof that a company is the physical operator of a pipeline or point.
 
 ## Invariants and determinism
 
@@ -67,8 +123,14 @@ cover decomposed accents, Greek combining iota, Hangul, full case folding,
 suffix boundaries and explicit Unicode/policy bounds. The table generator is
 reproducible Unicode data generation, not a source-identity oracle.
 
+Source/history regressions use actual guarded FilingHistory selections alongside
+clearly synthetic snapshot handoffs. They cover original-context isolation,
+form/CID evidence, availability, explicit and cyclic lifecycle changes,
+same-cut replay, hidden losing evidence, source revocation, missing provenance
+and refusal precedence. They do not substitute for the official source audit.
+
 This increment does not supply source acquisition, the complete official filer
-population, issuer-evidence history, candidate blocking, durable CELL-FIL rows,
-the product `xwalk get`/`explain` CLI, or the independent labelled BD-073 audit.
+population, candidate blocking, durable CELL-FIL rows, the product
+`xwalk get`/`explain` CLI, or the independent labelled BD-073 audit.
 No score constitutes GATE-NET-XWALK-01 or GATE-DATA-02 acceptance. Native Rust
 regressions need the genuine remote runner or central CI; no bead is closed.
