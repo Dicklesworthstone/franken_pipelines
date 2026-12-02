@@ -137,6 +137,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-tariff"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-money",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-time"
 version = "0.0.1"
 dependencies = [

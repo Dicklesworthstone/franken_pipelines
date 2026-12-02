@@ -51,6 +51,8 @@ impl LegalIntervalSelection {
     pub fn segments(&self) -> &[LegalIntervalSegment] { &self.segments }
     pub const fn fingerprint(&self) -> Digest { self.fingerprint }
     pub fn sources(&self) -> &[LegalSelectionSource] { &self.sources }
+    /// Complete query restrictions, including influential nonwinning records.
+    pub(crate) fn source_restrictions(&self) -> &SourceRestrictions { &self.restrictions }
 }
 
 /// One independently eligible admission consumed by an interval selection.

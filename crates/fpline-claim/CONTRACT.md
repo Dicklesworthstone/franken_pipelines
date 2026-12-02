@@ -525,6 +525,30 @@ sources, so snapshot admission can cover more than the winning filing's bytes.
 Regressions cover whole-result suppression, revoked permissions, interpretation
 rules, sender taint, naming, export forms and canonical admission identity.
 
+### Guarded legal calculations
+
+project_legal_calculation rechecks complete LegalIntervalSelection query
+restrictions before a domain calculation or diagnostic materializes. Eligible
+ancestors and nonwinning replacement evidence remain material even when the
+selected payload is public. The guard joins these restrictions with every
+separately admitted interpretation source and the supplied author's taint.
+A foreign world, hidden source or exceeded combined input bound suppresses the
+whole result before invoking the domain callback. Missing-input diagnostics
+with no selections still require their interpretation and sender restrictions.
+
+This boundary reuses the named TypedValue calculation guard. It supplies no
+artifact permission, result identity, legal-use admission or authorization
+cache. Domain owners retain the original selections and interpretation evidence,
+repeat the guard for every cached projection, and check compatible knowledge
+cuts, effective coverage, operability and interpretation inside the callback.
+
+Authored regressions use actual LegalHistory interval selections, including a
+public winner whose applicability depends on a separate restricted correction.
+They cover ancestor and revision restrictions, revoked entitlement and source
+grants, additional interpretation rights, lazy semantic errors, foreign worlds,
+combined bounds, missing inputs and disallowed disclosure surfaces. Native
+execution of these regressions remains pending.
+
 ### Canonical archive and restoration
 
 Claim, LegalFact and FilingFact expose project_archive through the same current world,

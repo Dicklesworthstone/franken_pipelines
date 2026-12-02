@@ -81,6 +81,7 @@ mod filing_reported;
 mod guards;
 mod identity;
 mod legal;
+pub mod legal_calculation;
 mod meter_correction;
 mod numeric;
 mod record;
@@ -103,6 +104,7 @@ pub use filing_reported::*;
 pub use guards::*;
 pub use identity::*;
 pub use legal::*;
+pub use legal_calculation::project_legal_calculation;
 pub use meter_correction::*;
 pub use numeric::*;
 pub use record::*;
@@ -110,6 +112,7 @@ pub use record_archive::*;
 pub use state::*;
 pub use support::*;
 pub use transform::*;
+pub use fpline_units::rate_basis;
 
 use fpline_units::{ClassifiedOutput, OutputClass};
 

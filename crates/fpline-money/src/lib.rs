@@ -21,5 +21,11 @@ pub use fx::{
     FxClaim, FxClaimSpec, FxConversion, FxDate, FxPair, FxRateType, FxSource, convert_fx,
 };
 pub use price::{InvoiceLine, Price};
+// Price consumers retain the actual denominator basis and use the existing
+// exact wide product rather than copying decimal arithmetic into each domain.
+pub use fpline_units::{
+    BasisDefinition, BasisRow, LiqBasis, ProductRounding, RoundingMode, Unit,
+    UnitError, round_decimal_product,
+};
 pub use rounding::{ExactMajor, FaRoundingLaw, RoundedMoney, RoundingWitness, round_decimal};
 pub use split::{Allocation, AllocationReceipt, LargestRemainderRule, Share, split};

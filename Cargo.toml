@@ -15,6 +15,7 @@ members = [
     "crates/fpline-xbrl",
     "crates/fpline-filing",
     "crates/fpline-cos",
+    "crates/fpline-tariff",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",

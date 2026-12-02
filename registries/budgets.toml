@@ -222,7 +222,8 @@ main_deps = ["claim", "money", "time"]
 kloc_target = 14.0
 first_ship = "M0"
 first_ship_slices = ["M0 (ceiling slice)", "M1"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-tariff/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-decide"

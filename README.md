@@ -111,6 +111,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
+| `fpline-tariff` | Shared exact oil-index ceiling calculation with source-bound USD/barrel prices, published notice precision and explicit rounding-tie candidates |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
@@ -183,6 +184,17 @@ success. Source pins cover influential revision and ordering evidence as well
 as the winning facts. Counts and exceptions remain guarded on later reads;
 meeting the diagnostic target leaves the result `screen-only`. The declaration
 is an immutable supplied handoff, not proof of durable preregistration.
+
+Oil-index ceiling arithmetic uses the prior ceiling and the published six-decimal
+notice multiplier, with one rounding step to USD 0.0001 per barrel per index year.
+The shared kernel retains the complete physical denominator basis, source identities,
+declared precision and exact rounding witnesses. An exact half retains both adjacent
+ceilings and refuses a single-value answer. Its arithmetic receipts do not establish
+tariff effectiveness or independent-source qualification. Calculations over selected
+legal records can use the shared current-disclosure guard, which retains restrictions
+from the complete legal query and rechecks them when cached results are read.
+The specification regressions can be run with
+`rch exec --require-remote -- cargo test -p fpline-tariff`.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected
