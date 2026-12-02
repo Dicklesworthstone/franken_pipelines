@@ -6,6 +6,8 @@
 //! admission and durable writes remain with the consuming service.
 mod input;
 pub use input::{Argument, ArgumentKind, InputContract};
+mod action;
+pub use action::{ContinuationContext, ContinuationError, ContinuationInvocation, ContinuationSpec};
 
 use crate::{Digest, VerbClass, VerbRow};
 use fpline_envelope::{IdempotencyKey, JsonValue, McpRoute, json};

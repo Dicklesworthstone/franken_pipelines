@@ -79,6 +79,7 @@ impl KeySpec {
     }
     pub fn family(&self) -> &str { &self.family }
     pub fn generation(&self) -> u64 { self.generation }
+    pub fn supersede_key(&self) -> Option<&IdempotencyKey> { self.supersede_key.as_ref() }
     fn to_value(&self) -> JsonValue {
         let mut map=BTreeMap::from([
             ("family".into(),JsonValue::string(&self.family)),
@@ -246,6 +247,9 @@ impl Action {
     pub fn disposition(&self)->Disposition{self.disposition}
     pub fn args(&self)->&BTreeMap<String,JsonValue>{&self.args}
     pub fn key(&self)->&ActionKey{&self.key}
+    pub fn anchor(&self)->Option<&str>{self.anchor.as_deref()}
+    pub fn bindings(&self)->&ActionBindings{&self.bindings}
+    pub fn why(&self)->&str{&self.why}
     pub fn authorize<'a>(&'a self,row:&VerbRow,expected_route:Option<&McpRoute>,
         context:&ActionContext<'_>)->Result<AuthorizedAction<'a>,EnvelopeError>
     {
