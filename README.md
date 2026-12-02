@@ -113,6 +113,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
+| `fpline-ratebase` | Five-year Kahn oil-index kernel with exact inclusive cohort selection, full-cohort median, base-year weights, separate annualization and deterministic calculation receipts |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:

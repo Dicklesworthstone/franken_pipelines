@@ -129,6 +129,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-ratebase"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-registry"
 version = "0.0.1"
 dependencies = [

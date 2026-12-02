@@ -1,0 +1,16 @@
+[package]
+name = "fpline-ratebase"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Source-bound Ratebase workpaper reproduction and exact cohort controls"
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true
