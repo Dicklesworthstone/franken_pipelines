@@ -19,4 +19,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "ecfr_xml"
+path = "fuzz_targets/ecfr_xml.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

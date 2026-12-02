@@ -1,0 +1,1 @@
+<!DOCTYPE DIV8 [<!ENTITY x SYSTEM "https://example.invalid/entity">]><DIV8 N="284.13" TYPE="SECTION"><P>&x;</P></DIV8>

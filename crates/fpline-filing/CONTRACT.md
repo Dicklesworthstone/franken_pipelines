@@ -10,6 +10,8 @@ Map legacy DBF schedule cells and bridge usable XBRL/DBF observations into
 immutable Plumb FilingFacts using a separate admitted FilingAct.
 Append source-bound parser and mapping corrections on the same issuer vintage,
 preserving the earlier extraction and its restrictions (BD-035 / BD-051).
+Decode pinned eCFR versioner PART and SECTION XML into source-preserving
+hierarchy, section and paragraph views for later citation verification.
 
 ## Inputs
 
@@ -34,6 +36,13 @@ exact XBRL periods. No period, context or taxonomy fallback is available.
 `decode_etariff` and `decode_etariff_with_limits` read the public FERC export V1
 wire profile. It is distinct from the submission XML schemas. Export creation
 time is not a publication timestamp.
+
+`decode_ecfr` and `decode_ecfr_with_limits` consume exact source bytes, their
+expected SHA-256 and explicit `EcfrSource { title, part, edition }` coordinates.
+Processed XML does not independently authenticate its title or edition: those
+remain acquisition-owner assertions. Source part/section designations must
+match the supplied part. No source date or metadata field substitutes for
+publication evidence, and no network retrieval occurs.
 
 `extract_dbf` accepts the exact DBF/FPT byte pair, expected digests, an immutable
 `DbfScheduleMap`, explicit table/respondent/report-year selectors and bounds. The
@@ -85,6 +94,13 @@ trusted storage; external record projections still use Plumb's disclosure guard.
 Successful re-extraction returns another `AdmittedExtraction`, with current
 source provenance and a FilingFact whose ancestry names the exact predecessor.
 The earlier body remains available unchanged; the issuer vintage is retained.
+
+The immutable eCFR document retains its original XML tree, DIV5–DIV9 hierarchy,
+source designations, headings and source-order paragraph occurrences. Each
+text view has separate exact-element and decoded-text digests and checked byte
+locators. Duplicate sections remain visible; exact lookup refuses to choose
+one. Paragraph ordinals do not infer nesting from repeated `(a)/(1)/(i)` labels.
+Tables, source credits, footnotes and appendices remain in the original tree.
 
 ## Invariants
 
@@ -142,6 +158,12 @@ unclosed or malformed RTF groups/binary spans and exhausted limits. Export diff
 refuses duplicate keys or unavailable company identity instead of inventing them.
 Untrusted text remains data; no payload can request tool or parser execution.
 
+eCFR rejects a source-pin mismatch (247), incompatible source scope or hierarchy
+(242), absent requested sections (270) and ambiguous section identity (207).
+Malformed XML, DTDs/entities outside the XML profile and exhausted resource
+budgets fail without returning a partial successful document. Locators from
+other bytes, or altered locations, do not resolve.
+
 ## Determinism class
 
 Exact. The same bytes, pins, selectors and limits produce the same output. Stable
@@ -196,6 +218,14 @@ exact finite hours and retains the original ISO token. Its transformed decimal
 scales do not assert the source duration's accuracy. Plain `hp` is ambiguous and
 refuses. Every output still requires its matching registered basis; admission
 does not silently convert a seconds basis into hours or miles into metres.
+
+eCFR supports processed versioner PART/DIV5 and standalone SECTION/DIV8 documents
+with increasing, possibly skipped subdivision levels. Whole-title bulk XML and
+eCFR JSON metadata are outside this reader's profile. Its XML bounds are joined
+by limits of 100,000 divisions, 50,000 sections, 250,000 paragraphs, 512 bytes per
+identity, 2 MiB per decoded text and 64 MiB of cumulative retained metadata/text.
+Section and paragraph selection require exact source coordinates.
+
 XBRL `decimals` from zero through 38 and `INF` are representable; negative decimals
 and finite significant-digit precision refuse at this bridge. Date-only XBRL
 end/instant values use the following midnight, while dateTime values retain their
@@ -216,6 +246,13 @@ version diffs. The actual `etariff_xml` cargo-fuzz entry point uses the same rea
 decoder driver as integration tests and retains three synthetic corpus seeds.
 Registry execution counts remain zero until an executed campaign supplies evidence.
 
+eCFR regressions cover both processed source shapes, hierarchy, exact raw and
+decoded text, duplicate sections, source mismatch, locator tampering, reserved
+sections, hostile XML, truncation and resource limits. The real `ecfr_xml` fuzz
+target shares its decoder driver with an authored 1,024-input mutation test and
+four retained synthetic seeds. Neither the synthetic fixtures nor unexecuted
+tests supply independent KA-DATA-01 or million-input campaign qualification.
+
 Synthetic DBF and admission integration tests exercise actual physical decoding,
 pinned mapping, exact current/prior values, crosswalk identity, source byte
 coordinates, separate lexical/reporting precision, missing/deleted/duplicate
@@ -231,14 +268,18 @@ restrictions through the core constructor.
 - [FERC eTariff Viewer Guide, public September 2015 edition, export schema pp.44–45](https://www.ferc.gov/sites/default/files/2020-06/etariff-viewer-guide.pdf).
 - [FERC submission XML schema V2, a distinct wire profile](https://www.ferc.gov/sites/default/files/2024-11/XML%20Schema%20Version%202.pdf).
 - [XBRL 2.1, corrected 2013 errata](https://www.xbrl.org/Specification/XBRL-2.1/REC-2003-12-31/XBRL-2.1-REC-2003-12-31%2Bcorrected-errata-2013-02-20.html).
+- [eCFR versioner API contract](https://www.ecfr.gov/developers/documentation/api/v1.json).
+- [GPO eCFR XML User Guide](https://github.com/usgpo/bulk-data/blob/main/ECFR-XML-User-Guide.md).
 
 ## Known gaps
 
 Official per-vintage FERC maps and independent BD-285 witnesses are not supplied
 or qualified here. Full XSD/custom datatype validation, full-form census gates,
 governed acquisition, persistent schema-quarantine admission, live weekly harvest,
-eCFR/submission-XML readers, independent publication proof, CLI integration and
+eCFR JSON/full-title and submission-XML readers, independent publication proof, CLI integration and
 the full BD-055/BD-063 acceptance suites remain outstanding.
+The eCFR XML reader does not qualify legal authority, resolve a citation
+registry, acquire an edition, or mint a RegulationText record.
 The correction APIs construct immutable records; they do not append an admission
 event, update an anchor or qualify a changed schema for decision use. BD-051's
 historical cuts and operational admission coordinates remain store responsibilities.

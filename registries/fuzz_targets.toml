@@ -190,6 +190,27 @@ elapsed_ms = 0
 note = "Pure-Rust eCFR versioner API XML/JSON parser (PR2 deployed M0 parser census)."
 
 [[target]]
+target_id = "ecfr_xml"
+crate = "fpline-filing"
+owner_bead = "BD-063"
+kind = "external_parser"
+status = "implemented"
+harness = "crates/fpline-filing/fuzz/fuzz_targets/ecfr_xml.rs"
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "Bounded processed eCFR versioner PART/SECTION XML reader with a real shared decoder driver and four synthetic seeds. Governed acquisition, JSON metadata, official edition fixtures and the million-input campaign remain outstanding. Zero counts assert no execution."
+
+[[target]]
 target_id = "bls_ppi_fg"
 crate = "fpline-harvest"
 owner_bead = "BD-065"
