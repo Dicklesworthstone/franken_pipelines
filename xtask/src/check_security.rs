@@ -4146,7 +4146,8 @@ mod tests {
             run_honest_wiring_smoke(&reg, &root, 1_000, 0xBD00_0011, 500, &BTreeMap::new(), &BTreeMap::new());
         assert!(no_runner_diags.is_empty(), "unexpected diags: {no_runner_diags:?}");
         let rows = no_runner_rcpt.get("targets").and_then(Json::as_array).expect("targets");
-        assert_eq!(rows.len(), 11);
+        // Tripwire on the live registry size: 12 rows since robots_txt was registered (8157dc6).
+        assert_eq!(rows.len(), 12);
         for row in rows {
             assert_eq!(row.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"), "row: {row:?}");
             assert_eq!(row.get("inputs_executed").and_then(Json::as_usize), Some(0), "fabricated count in {row:?}");
