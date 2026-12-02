@@ -3976,7 +3976,7 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml"]),
+            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml"]),
             "implemented fuzz targets changed in the live registry",
         );
         assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
@@ -3991,7 +3991,7 @@ mod tests {
             run_honest_wiring_smoke(&reg, &root, 1_000, 0xBD00_0011, 500, &BTreeMap::new(), &BTreeMap::new());
         assert!(no_runner_diags.is_empty(), "unexpected diags: {no_runner_diags:?}");
         let rows = no_runner_rcpt.get("targets").and_then(Json::as_array).expect("targets");
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 11);
         for row in rows {
             assert_eq!(row.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"), "row: {row:?}");
             assert_eq!(row.get("inputs_executed").and_then(Json::as_usize), Some(0), "fabricated count in {row:?}");
@@ -4433,6 +4433,10 @@ mod tests {
         assert!(
             discovered.contains(&("fpln_codec".to_owned(), "fpline-formats".to_owned())),
             "live discovery must find fpln_codec: {discovered:?}"
+        );
+        assert!(
+            discovered.contains(&("ecfr_xml".to_owned(), "fpline-filing".to_owned())),
+            "live discovery must find ecfr_xml: {discovered:?}"
         );
         let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
         let reg = parse_fuzz_registry(&txt, Some(&root)).expect("parse");

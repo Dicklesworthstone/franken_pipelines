@@ -9,6 +9,7 @@ REPO_ROOT = os.environ["FPLINE_E2E_REPO_ROOT"]
 XTASK_BIN = os.environ["FPLINE_E2E_XTASK_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
+EXPECTED_FUZZ_TARGET_COUNT = 11
 
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
@@ -225,7 +226,7 @@ proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_RO
 parsed = parse_json_out(proc)
 smoke = parsed.get("smoke_receipt") or {}
 smoke_targets = smoke.get("targets", [])
-all_honest_not_run = len(smoke_targets) == 10 and all(
+all_honest_not_run = len(smoke_targets) == EXPECTED_FUZZ_TARGET_COUNT and all(
     t.get("execution_status") == "NOT-RUN"
     and t.get("inputs_executed") == 0
     and t.get("crashes") == 0
@@ -247,7 +248,7 @@ writer.emit(
         "fuzz_registry": fuzz_digest,
         "taxonomy_fixture": tl.blake3_file(fpath("data/fixtures/bd-011/m0-closure/taxonomy-vintages.toml")),
     },
-    expected={"t": "map", "v": {"not_run_zero_targets": {"t": "int", "v": "10"}, "run_class": {"t": "str", "v": "wiring_smoke_1e3"}, "verdict": {"t": "str", "v": "PASS"}}, "src": "spec:BD-011"},
+    expected={"t": "map", "v": {"not_run_zero_targets": {"t": "int", "v": str(EXPECTED_FUZZ_TARGET_COUNT)}, "run_class": {"t": "str", "v": "wiring_smoke_1e3"}, "verdict": {"t": "str", "v": "PASS"}}, "src": "spec:BD-011"},
     observed={"t": "map", "v": {"not_run_zero_targets": {"t": "int", "v": str(sum(1 for t in smoke_targets if t.get("execution_status") == "NOT-RUN" and t.get("inputs_executed") == 0))}, "run_class": {"t": "str", "v": str(smoke.get("run_class", "ERR"))}, "verdict": {"t": "str", "v": str(parsed.get("verdict", "ERR"))}}},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
@@ -296,7 +297,7 @@ proc, exec_rec, dt = tl.run_binary(
 )
 parsed = parse_json_out(proc)
 sc_smoke_targets = (parsed.get("wiring_smoke_1e3") or {}).get("targets", [])
-sc_honest = len(sc_smoke_targets) == 10 and all(
+sc_honest = len(sc_smoke_targets) == EXPECTED_FUZZ_TARGET_COUNT and all(
     t.get("execution_status") == "NOT-RUN" and t.get("inputs_executed") == 0 for t in sc_smoke_targets
 )
 live_sbom_ok = str(parsed.get("live_workspace_sbom_digest", "")).startswith("blake3:")
@@ -354,6 +355,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     rows_ok = (j_ok.get("smoke_receipt") or {}).get("targets", [])
     codec_ok = next((r for r in rows_ok if r.get("target_id") == "fpln_codec"), {})
     # This command binds only the codec. Every unbound target must stay NOT-RUN, including implemented parsers.
+    expected_unbound = EXPECTED_FUZZ_TARGET_COUNT - 1
     unbound_not_run = sum(1 for r in rows_ok if r.get("target_id") != "fpln_codec" and r.get("execution_status") == "NOT-RUN" and r.get("inputs_executed") == 0)
 
     p_cr, _, dt_cr = tl.run_binary(
@@ -376,8 +378,8 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         p_ok.returncode == 0
         and codec_ok.get("execution_status") == "EXECUTED"
         and codec_ok.get("inputs_executed") == 4
-        and len(rows_ok) == 10
-        and unbound_not_run == 9
+        and len(rows_ok) == EXPECTED_FUZZ_TARGET_COUNT
+        and unbound_not_run == expected_unbound
         and p_cr.returncode != 0
         and codec_cr.get("crashes") == 2
         and any(d.get("code") == "fuzz_smoke_crash" for d in j_cr.get("diagnostics", []))
@@ -389,7 +391,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         step="fuzz.honest_subprocess_measurement",
         gate="GATE-SEC-01",
         inputs={"fuzz_registry": fuzz_digest},
-        expected={"t": "str", "v": "EXECUTED:4:9:crash2:timeout1", "src": "spec:BD-011"},
+        expected={"t": "str", "v": f"EXECUTED:4:{expected_unbound}:crash2:timeout1", "src": "spec:BD-011"},
         observed={"t": "str", "v": f"{codec_ok.get('execution_status', 'ERR')}:{codec_ok.get('inputs_executed', -1)}:{unbound_not_run}:crash{codec_cr.get('crashes', -1)}:timeout{codec_to.get('timeouts', -1)}"},
         cmp_op="eq",
         verdict="PASS" if honest_subproc_ok else "FAIL",
