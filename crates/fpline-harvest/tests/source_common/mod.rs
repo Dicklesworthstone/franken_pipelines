@@ -7,6 +7,7 @@ use fpline_claim::{
 };
 use fpline_core::{Digest, WorldId, hash::{hash, sha256_bytes}};
 use fpline_harvest::*;
+use fpline_registry::{AccessMethod, AccessOperation};
 use fpline_time::{CivilDate, Instant, TimeInterval};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -122,7 +123,18 @@ impl Fixture {
                 SourceOperation::Acquire, SourceOperation::FitInternal, SourceOperation::TransferToModelProvider,
                 SourceOperation::ObservationDelivery, SourceOperation::Debrief, SourceOperation::ReplayOpen, SourceOperation::Publish,
             ] {
-                let registry_grant = match operation { SourceOperation::Acquire => 0, SourceOperation::FitInternal => 1, _ => 2 };
+                // Registry loading canonicalizes grant order by operation/scope.
+                // Bind the loaded typed row, never the authored TOML position.
+                let registered_operation = match operation {
+                    // This fixture deliberately exercises refusal of ManualImport;
+                    // its only acquisition-adjacent row is Parse, never Fetch.
+                    SourceOperation::Acquire if terms.access_method == AccessMethod::ManualImport => AccessOperation::Parse,
+                    SourceOperation::Acquire => AccessOperation::Fetch,
+                    SourceOperation::FitInternal => AccessOperation::Derive,
+                    _ => AccessOperation::Redistribute,
+                };
+                let registry_grant = terms.grants.iter().position(|grant| grant.operation == registered_operation)
+                    .expect("synthetic source has the declared operation row");
                 let rights = RightsGrant {
                     id: id(&format!("right.{key}.{}", operation as u8)), source: source.rights(), world: world(),
                     recipients: BTreeSet::from([Recipient::Principal(id("reader")), Recipient::Public]),

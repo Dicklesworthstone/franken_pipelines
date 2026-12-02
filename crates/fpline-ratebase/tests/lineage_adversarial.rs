@@ -481,13 +481,20 @@ fn every_material_source_right_is_rechecked_on_reconstruction_and_comparison() {
     let workbook_right =
         rights(WorkpaperSourceId::Workbook(fixture.workbook.source_sha256).rights_source());
     let comparator_revoked = reader(fixture.rights(), Some(workbook_right), internal());
-    // Workbook custody is material to comparison, not to the independent
-    // source reconstruction. Revocation cannot manufacture a mismatch report.
+    // A declared use of the revoked workbook remains forbidden even when the
+    // reconstruction does not need it. A reconstruction-only operation omits
+    // that source from its actual use as well as from its grants.
+    rights_refusal(reconstruction.project(&Label::public(), &comparator_revoked.context()));
+    let mut reconstruction_rights = fixture.rights();
+    assert!(reconstruction_rights.remove(&workbook_right));
+    let reconstruction_reader = reader(reconstruction_rights, None, internal());
     assert_eq!(
-        visible(reconstruction.project(&Label::public(), &comparator_revoked.context(),))
+        visible(reconstruction.project(&Label::public(), &reconstruction_reader.context(),))
             .arithmetic_status(),
         ArithmeticStatus::Complete
     );
+    // Workbook custody is material to comparison; revocation cannot
+    // manufacture a mismatch report.
     rights_refusal(reconstruction.compare_workpaper(
         &fixture.workpaper(),
         &Label::public(),

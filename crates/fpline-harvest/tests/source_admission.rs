@@ -12,6 +12,14 @@ use std::collections::BTreeSet;
 fn actual_registry_bytes_and_common_rights_produce_pinned_admission() {
     let fixture = Fixture::one();
     let view = fixture.view();
+    for (operation, expected) in [
+        (SourceOperation::Acquire, fpline_registry::AccessOperation::Fetch),
+        (SourceOperation::FitInternal, fpline_registry::AccessOperation::Derive),
+    ] {
+        let permission = fixture.spec.permissions.iter().find(|row| row.operation == operation).unwrap();
+        assert_eq!(fixture.catalog.terms(permission.source.source_key()).unwrap().grants[permission.registry_grant].operation,
+            expected);
+    }
     assert_eq!(view.data.catalog, fixture.catalog.pin());
     assert_eq!(view.data.source_policy, fixture.policy().pin());
     assert_eq!(view.data.disclosure_policy, fixture.disclosure.digest());
