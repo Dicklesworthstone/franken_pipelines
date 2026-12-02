@@ -238,6 +238,14 @@ impl FilingSelection {
     }
 }
 
+// Version and revision indices follow authority-coordinate order within each cell.
+#[derive(Clone, Default)]
+struct CellIndex {
+    versions: Vec<usize>,
+    revisions: Vec<usize>,
+    order_inputs: BTreeMap<LegalFactId, usize>,
+}
+
 /// Immutable indexed projection, not a persistence acknowledgement. Rebuilding
 /// from the same admitted rows is independent of input iteration order.
 #[derive(Clone)]
@@ -247,7 +255,8 @@ pub struct FilingHistory {
     revisions: Vec<FilingRevision>,
     orders: Vec<FilingOrderInputs>,
     by_id: BTreeMap<FilingFactId, usize>,
-    by_cell: BTreeMap<FilingCell, Vec<usize>>,
+    by_cell: BTreeMap<FilingCell, CellIndex>,
+    orders_by_id: BTreeMap<LegalFactId, usize>,
     roots: BTreeMap<FilingFactId, FilingFactId>,
     high_water_sequence: u64,
 }
@@ -280,7 +289,7 @@ impl FilingHistory {
         }
         let high_water_sequence = coordinates.last().map_or(0, |(seq, _)| *seq);
         let mut by_id: BTreeMap<FilingFactId, usize> = BTreeMap::new();
-        let mut by_cell: BTreeMap<FilingCell, Vec<usize>> = BTreeMap::new();
+        let mut by_cell: BTreeMap<FilingCell, CellIndex> = BTreeMap::new();
         let mut roots = BTreeMap::new();
         let mut depths = BTreeMap::new();
         let mut act_vintages = BTreeMap::new();
@@ -309,10 +318,10 @@ impl FilingHistory {
             if by_id.insert(fact.id().clone(), index).is_some() { return Err(RecordError::EditNotSupersede.into()); }
             roots.insert(fact.id().clone(), root); depths.insert(fact.id().clone(), depth);
             let cell = by_cell.entry(fact.key().cell.clone()).or_default();
-            cell.push(index);
-            if cell.len() > MAX_CELL_VERSIONS { return Err(RecordError::Invalid("filing cell version bound").into()); }
+            cell.versions.push(index);
+            if cell.versions.len() > MAX_CELL_VERSIONS { return Err(RecordError::Invalid("filing cell version bound").into()); }
         }
-        for edge in &revisions {
+        for (index, edge) in revisions.iter().enumerate() {
             let before = lookup(&versions, &by_id, &edge.predecessor)?;
             let after = lookup(&versions, &by_id, &edge.successor)?;
             if before.fact.key().cell != after.fact.key().cell
@@ -326,15 +335,18 @@ impl FilingHistory {
                 return Err(RecordError::Invalid("revision evidence precedes its fact admission").into());
             }
             validate_public_proof(edge.public_proof.as_ref(), edge.source_sha256)?;
+            let cell = by_cell.get_mut(&before.fact.key().cell)
+                .ok_or(RecordError::Invalid("missing filing revision cell"))?;
+            cell.revisions.push(index);
         }
-        let mut order_ids = BTreeSet::new();
+        let mut orders_by_id = BTreeMap::new();
         let mut input_count = 0_usize;
-        for order in &orders {
+        for (index, order) in orders.iter().enumerate() {
             if order.order.world() != &scope.world { return Err(RecordError::WorldMismatch.into()); }
             if order.order.record_spec().kind != LegalKind::Order || !order.order.verify_identity() {
                 return Err(RecordError::Invalid("recorded filing inputs require an issuer Order").into());
             }
-            if !order_ids.insert(order.order.id()) { return Err(RecordError::EditNotSupersede.into()); }
+            if orders_by_id.insert(order.order.id(), index).is_some() { return Err(RecordError::EditNotSupersede.into()); }
             input_count = input_count.checked_add(order.inputs.len()).ok_or(RecordError::Invalid("order input bound"))?;
             if order.inputs.is_empty() || input_count > MAX_FILING_RECORDS {
                 return Err(RecordError::Invalid("order input bound").into());
@@ -345,18 +357,19 @@ impl FilingHistory {
                     return Err(RecordError::Invalid("order publication proof names other bytes").into());
                 }
             }
-            let mut cells = BTreeSet::new();
             for id in &order.inputs {
                 let version = lookup(&versions, &by_id, id)?;
                 if version.admission.coordinate() > order.admission.coordinate() {
                     return Err(RecordError::Invalid("order input manifest precedes its fact admission").into());
                 }
-                if !cells.insert(version.fact.key().cell.clone()) {
+                let cell = by_cell.get_mut(&version.fact.key().cell)
+                    .ok_or(RecordError::Invalid("missing filing order input cell"))?;
+                if cell.order_inputs.insert(order.order.id(), by_id[id]).is_some() {
                     return Err(RecordError::Invalid("order input manifest has two facts for one cell").into());
                 }
             }
         }
-        Ok(Self { scope, versions, revisions, orders, by_id, by_cell, roots, high_water_sequence })
+        Ok(Self { scope, versions, revisions, orders, by_id, by_cell, orders_by_id, roots, high_water_sequence })
     }
 
     /// Extension cannot add to an already published sequence: anchors cut at
@@ -391,19 +404,21 @@ impl FilingHistory {
         let at = match policy { FilingVintagePolicy::LatestAsKnownAt(at) => *at, _ => query.cut.at() };
         if at > query.cut.at() { return Ok(Projected::Visible(Err(FilingQueryError::AvailabilityLookahead))); }
         let order = match policy {
-            FilingVintagePolicy::AsUsedBy(id) => self.orders.iter().find(|order|
-                order.order.id() == *id && order.admission.sequence <= query.cut.sequence()),
+            FilingVintagePolicy::AsUsedBy(id) => self.orders_by_id.get(id).map(|index| &self.orders[*index])
+                .filter(|order| order.admission.sequence <= query.cut.sequence()),
             _ => None,
         };
-        let versions: Vec<_> = self.by_cell.get(&query.cell).into_iter().flatten()
+        let cell = self.by_cell.get(&query.cell);
+        let order_input = order.and_then(|o| self.order_input(o, &query.cell));
+        let versions: Vec<_> = cell.into_iter().flat_map(|cell| &cell.versions)
             .map(|index| &self.versions[*index])
-            .filter(|v| v.admission.sequence <= query.cut.sequence())
+            .take_while(|v| v.admission.sequence <= query.cut.sequence())
             .filter(|v| {
                 let forced = query.require_fact.as_ref() == Some(v.fact.id());
                 let selected_policy = match policy {
                     FilingVintagePolicy::AsOriginallyFiled => v.fact.key().vintage == FilingVintage::OriginallyFiled,
                     FilingVintagePolicy::LatestAsKnownAt(_) => true,
-                    FilingVintagePolicy::AsUsedBy(_) => order.is_none_or(|o| o.inputs.contains(v.fact.id())),
+                    FilingVintagePolicy::AsUsedBy(_) => order.is_none() || order_input == Some(v.fact.id()),
                 };
                 forced || (selected_policy && available(&v.admission, v.public_proof.as_ref(), query.mode, at))
             }).collect();
@@ -455,16 +470,13 @@ impl FilingHistory {
         let eligible: BTreeSet<_> = versions.iter()
             .filter(|v| available(&v.admission, v.public_proof.as_ref(), query.mode, at))
             .map(|v| self.roots[v.fact.id()].clone()).collect();
-        let anchored: BTreeSet<_> = self.by_cell.get(&query.cell).into_iter().flatten()
-            .map(|index| &self.versions[*index])
-            .filter(|v| v.admission.sequence <= query.cut.sequence())
-            .map(|v| self.roots[v.fact.id()].clone()).collect();
-        let rows: Vec<_> = self.revisions.iter().filter(|edge|
-            edge.admission.sequence <= query.cut.sequence()
-                && anchored.contains(&self.roots[&edge.predecessor])
-                && anchored.contains(&self.roots[&edge.successor])
-                && available(&edge.admission, edge.public_proof.as_ref(), query.mode, at)
-        ).collect();
+        // Admission requires both endpoints to belong to this cell and precede
+        // their edge. A revision inside the cut therefore has anchored endpoints.
+        let rows: Vec<_> = self.by_cell.get(&query.cell).into_iter()
+            .flat_map(|cell| &cell.revisions).map(|index| &self.revisions[*index])
+            .take_while(|edge| edge.admission.sequence <= query.cut.sequence())
+            .filter(|edge| available(&edge.admission, edge.public_proof.as_ref(), query.mode, at))
+            .collect();
         let mut forward: BTreeMap<FilingFactId, BTreeSet<FilingFactId>> = BTreeMap::new();
         let mut reverse: BTreeMap<FilingFactId, BTreeSet<FilingFactId>> = BTreeMap::new();
         for edge in &rows {
@@ -504,9 +516,7 @@ impl FilingHistory {
                 if !available(&order.admission, order.public_proof.as_ref(), query.mode, at) {
                     return Err(FilingQueryError::AvailabilityLookahead);
                 }
-                let id = order.inputs.iter().find(|id|
-                    self.versions[self.by_id[*id]].fact.key().cell == query.cell
-                ).ok_or(FilingQueryError::NoFactInDomain)?;
+                let id = self.order_input(order, &query.cell).ok_or(FilingQueryError::NoFactInDomain)?;
                 let selected = eligible.iter().copied().find(|v| v.fact.id() == id)
                     .ok_or(FilingQueryError::AvailabilityLookahead)?;
                 if selected.fact.extraction() != &query.parser { return Err(FilingQueryError::NoFactInDomain); }
@@ -542,14 +552,7 @@ impl FilingHistory {
                 // Order issuer vintages BEFORE choosing the pinned parser.
                 // Missing extraction of a newer vintage must not resurrect an
                 // old value, particularly when the issuer withdrew that value.
-                let parsed: Vec<_> = maximal[0].iter().copied()
-                    .filter(|v| v.fact.extraction() == &query.parser).collect();
-                if parsed.is_empty() { return Err(FilingQueryError::NoFactInDomain); }
-                let leaves: Vec<_> = parsed.iter().copied().filter(|candidate|
-                    !parsed.iter().any(|other| self.extraction_ancestor(candidate.fact.id(), other.fact.id()))
-                ).collect();
-                if leaves.len() != 1 { return Err(FilingQueryError::Conflicted); }
-                leaves[0]
+                self.latest_extraction(maximal[0], &query.parser)?
             }
         };
         if query.require_fact.as_ref().is_some_and(|id| selected.fact.id() != id) { return Err(FilingQueryError::Conflicted); }
@@ -593,14 +596,28 @@ impl FilingHistory {
         })
     }
 
-    fn extraction_ancestor(&self, ancestor: &FilingFactId, descendant: &FilingFactId) -> bool {
-        if ancestor == descendant { return false; }
-        let mut next = self.versions[self.by_id[descendant]].fact.supersedes_extraction();
-        while let Some(id) = next {
-            if id == ancestor { return true; }
-            next = self.versions[self.by_id[id]].fact.supersedes_extraction();
+    fn order_input(&self, order: &FilingOrderInputs, cell: &FilingCell) -> Option<&FilingFactId> {
+        let index = self.by_cell.get(cell)?.order_inputs.get(&order.order.id())?;
+        Some(self.versions[*index].fact.id())
+    }
+
+    fn latest_extraction<'a>(
+        &self, versions: &[&'a AdmittedFilingFact], parser: &FilingExtraction,
+    ) -> Result<&'a AdmittedFilingFact, FilingQueryError> {
+        // The last matching extraction is the unique maximal one exactly when
+        // its chain contains all earlier matches. Admission orders parents before
+        // children, so one reverse pass suffices even with unavailable intermediates.
+        let mut matches = versions.iter().copied().rev().filter(|v| v.fact.extraction() == parser);
+        let latest = matches.next().ok_or(FilingQueryError::NoFactInDomain)?;
+        let mut predecessor = latest.fact.supersedes_extraction();
+        for earlier in matches {
+            loop {
+                let id = predecessor.ok_or(FilingQueryError::Conflicted)?;
+                predecessor = self.versions[self.by_id[id]].fact.supersedes_extraction();
+                if id == earlier.fact.id() { break; }
+            }
         }
-        false
+        Ok(latest)
     }
 
     fn fingerprint(
@@ -637,9 +654,7 @@ impl FilingHistory {
             // The Order and admission evidence bind the input manifest. Only
             // this cell's input is consumed and disclosure-authorized here;
             // unrelated private input identities must not affect its digest.
-            let input = order.inputs.iter().find(|id|
-                self.versions[self.by_id[*id]].fact.key().cell == query.cell
-            );
+            let input = self.order_input(order, &query.cell);
             out.optional_text(input.map(FilingFactId::as_str));
         }
         Ok(hash(&out.finish()?))
