@@ -15,7 +15,7 @@ use std::path::Path;
 
 #[allow(dead_code)]
 #[path = "../../src/json.rs"]
-mod json;
+pub(super) mod json;
 
 use json::Json;
 
@@ -83,6 +83,15 @@ pub fn format_non_pass_steps(log_path: &Path) -> String {
 /// or `Err(diagnostic)` on any false-pass or structural violation.
 #[allow(dead_code)]
 pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
+    validate_testlog_allowing_not_run(log_path, |_| false)
+}
+
+/// Validate a nonblocking suite with an explicitly verified subset of NOT-RUN steps.
+#[allow(dead_code)]
+pub fn validate_testlog_allowing_not_run(
+    log_path: &Path,
+    mut accept_not_run: impl FnMut(&Json) -> bool,
+) -> Result<(u64, usize), String> {
     let bytes = fs::read(log_path)
         .map_err(|e| format!("failed to read testlog {}: {e}", log_path.display()))?;
     if bytes.is_empty() {
@@ -135,6 +144,7 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
 
     let last_idx = records.len() - 1;
     let mut counted_pass: u64 = 0;
+    let mut counted_not_run: u64 = 0;
     let mut non_pass_diags: Vec<String> = Vec::new();
 
     for (idx, rec) in records[1..last_idx].iter().enumerate() {
@@ -154,6 +164,7 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
             .ok_or_else(|| format!("testlog seq {seq} (`{step}`) missing `verdict`"))?;
         match verdict {
             "PASS" => counted_pass += 1,
+            "NOT-RUN" if accept_not_run(rec) => counted_not_run += 1,
             "FAIL" | "NOT-RUN" => {
                 let decision = rec.get("decision").and_then(Json::as_str).unwrap_or("<none>");
                 let reason = rec.get("reason").and_then(Json::as_str).unwrap_or("<null>");
@@ -184,9 +195,10 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
             "last NDJSON record must be run.end; got: {last_line}"
         ));
     }
-    if last.get("verdict").and_then(Json::as_str) != Some("PASS") {
+    let end_verdict = if counted_not_run == 0 { "PASS" } else { "NOT-RUN" };
+    if last.get("verdict").and_then(Json::as_str) != Some(end_verdict) {
         return Err(format!(
-            "run.end must have verdict == PASS; got: {last_line}"
+            "run.end must have verdict == {end_verdict}; got: {last_line}"
         ));
     }
 
@@ -198,9 +210,9 @@ pub fn validate_testlog_pass(log_path: &Path) -> Result<(u64, usize), String> {
     let fail = parse_count_field(obs, "fail", last_line)?;
     let not_run = parse_count_field(obs, "not_run", last_line)?;
 
-    if not_run != 0 {
+    if not_run != counted_not_run {
         return Err(format!(
-            "run.end must have not_run == 0 (got {not_run}): {last_line}"
+            "run.end not_run ({not_run}) disagrees with {counted_not_run} verified NOT-RUN records: {last_line}"
         ));
     }
     if fail != 0 {
