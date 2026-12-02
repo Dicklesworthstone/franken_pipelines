@@ -9,6 +9,7 @@ pub mod capture;
 pub mod census;
 pub mod comparison;
 pub mod kahn;
+pub mod lineage;
 pub mod oracle;
 pub mod workpaper;
 
