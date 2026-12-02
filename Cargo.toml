@@ -12,6 +12,7 @@ members = [
     "crates/fpline-claim",
     "crates/fpline-authz",
     "crates/fpline-verbs",
+    "crates/fpline-cli",
     "crates/fpline-xbrl",
     "crates/fpline-filing",
     "crates/fpline-cos",

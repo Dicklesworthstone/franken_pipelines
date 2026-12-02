@@ -75,6 +75,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-cli"
+version = "0.0.1"
+dependencies = [
+ "fpline-verbs",
+]
+
+[[package]]
 name = "fpline-core"
 version = "0.0.1"
 dependencies = [

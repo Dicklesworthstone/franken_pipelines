@@ -285,6 +285,12 @@ impl<H> SurfaceCatalog<H> {
         Ok(self.command(verb)?.binding.input.schema())
     }
 
+    /// Registered output contract for discovery and the CLI's --schema path.
+    pub fn output_schema(&self, verb: &str) -> Result<&JsonValue, SurfaceError> {
+        let command = self.command(verb)?;
+        self.outputs.get(&command.row.output_schema).ok_or(SurfaceError::MissingSchema)
+    }
+
     /// The route passed to envelope Action::authorize comes from this lookup,
     /// never from decoded response JSON. This lookup authenticates no caller.
     pub fn mcp_route(&self, verb: &str) -> Result<Option<&McpRoute>, SurfaceError> {

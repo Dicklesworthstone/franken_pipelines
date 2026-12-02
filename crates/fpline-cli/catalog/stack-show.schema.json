@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:stack.show:output:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "verb",
+    "anchor",
+    "mode",
+    "certificate",
+    "flags",
+    "warnings",
+    "refusal",
+    "next_actions",
+    "data"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "event": {
+      "const": "result"
+    },
+    "verb": {
+      "const": "stack.show"
+    },
+    "anchor": {
+      "type": "null"
+    },
+    "mode": {
+      "const": "shadow"
+    },
+    "certificate": {
+      "type": "null"
+    },
+    "flags": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_authorized",
+        "integrity_signoff",
+        "maop_of_record_claim",
+        "regulatory_compliance_claim",
+        "custody_transfer_certified",
+        "filing_claim",
+        "return_to_service",
+        "hca_designation",
+        "no_leak_claim",
+        "tariff_effectiveness_claim"
+      ],
+      "properties": {
+        "execution_authorized": {
+          "const": false
+        },
+        "integrity_signoff": {
+          "const": false
+        },
+        "maop_of_record_claim": {
+          "const": false
+        },
+        "regulatory_compliance_claim": {
+          "const": false
+        },
+        "custody_transfer_certified": {
+          "const": false
+        },
+        "filing_claim": {
+          "const": false
+        },
+        "return_to_service": {
+          "const": false
+        },
+        "hca_designation": {
+          "const": false
+        },
+        "no_leak_claim": {
+          "const": false
+        },
+        "tariff_effectiveness_claim": {
+          "const": false
+        }
+      }
+    },
+    "warnings": {
+      "const": []
+    },
+    "refusal": {
+      "type": "null"
+    },
+    "next_actions": {
+      "const": []
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "source",
+        "snapshot_blake3",
+        "stale",
+        "access_record_written",
+        "untrusted"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "pin",
+              "posture",
+              "admission_gate",
+              "drift_gate",
+              "last_verified",
+              "first_needed"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "pin": {
+                "type": "string"
+              },
+              "posture": {
+                "type": "string"
+              },
+              "admission_gate": {
+                "type": "string"
+              },
+              "drift_gate": {
+                "type": "string"
+              },
+              "last_verified": {
+                "type": "string"
+              },
+              "first_needed": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "source": {
+          "const": "franken-stack.lock"
+        },
+        "snapshot_blake3": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "stale": {
+          "const": true
+        },
+        "access_record_written": {
+          "const": false
+        },
+        "untrusted": {
+          "const": []
+        }
+      }
+    }
+  }
+}
