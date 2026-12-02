@@ -2446,10 +2446,15 @@ def _parse_job_step_commands(job_body: str) -> list[dict[str, Any]]:
         while i < len(lines) and not re.match(r"^      -\s+", lines[i]):
             step_lines.append(lines[i])
             i += 1
+        properties = [
+            sl[8:] for sl in step_lines
+            if sl.startswith("        ") and sl[8:9] not in ("", " ", "\t", "#")
+        ]
+        # This stdlib-only parser supports plain step mapping keys. Quoted keys
+        # can decode to reserved names, and explicit or merge keys can add them.
+        keys = [re.match(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)", prop) for prop in properties]
         continue_on_error = any(
-            re.match(r"^\s*continue-on-error:\s*true\b", sl, re.I)
-            for sl in step_lines
-            if not sl.lstrip().startswith("#")
+            re.match(r"^continue-on-error:\s*true\b", prop, re.I) for prop in properties
         )
         run_lines: list[str] = []
         j = 0
@@ -2458,8 +2463,8 @@ def _parse_job_step_commands(job_body: str) -> list[dict[str, Any]]:
             if sl.lstrip().startswith("#"):
                 j += 1
                 continue
-            m_run_block = re.match(r"^(\s*)run:\s*\|[-+]?\s*$", sl)
-            m_run_inline = re.match(r"^(\s*)run:\s*(.+)$", sl)
+            m_run_block = re.match(r"^( {8})run:\s*\|[-+]?\s*$", sl)
+            m_run_inline = re.match(r"^( {8})run:\s*(.+)$", sl)
             if m_run_block:
                 base_indent = len(m_run_block.group(1))
                 j += 1
@@ -2496,7 +2501,8 @@ def _parse_job_step_commands(job_body: str) -> list[dict[str, Any]]:
         steps_out.append({
             "name": step_name,
             "continue_on_error": continue_on_error,
-            "conditional": any(re.match(r"""^        (?:if|"if"|'if')\s*:""", sl) for sl in step_lines),
+            "conditional": any(key and key.group(1) == "if" for key in keys),
+            "unsupported_key": any(key is None for key in keys),
             "yaml_lines": [sl.strip() for sl in step_lines if not sl.lstrip().startswith("#")],
             "commands": cmds,
         })
@@ -2625,6 +2631,8 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
                 required_step = True
         if required_step and st["conditional"]:
             problems.append(f"plan_lint required step `{sname}` must run without an `if:` condition")
+        if required_step and st["unsupported_key"]:
+            problems.append(f"plan_lint required step `{sname}` contains an unsupported YAML step key")
 
     if not has_scope_cmd:
         problems.append("plan_lint job missing active `--check-scope planning/tools/plan_lint_scope.toml` step")
@@ -3037,15 +3045,22 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         )
         missing_guards = []
         for step in required_steps:
-            variant, edits = re.subn(
-                rf"(^      - name: {re.escape(step)}[^\n]*$)",
-                r"\1\n        if: ${{ false }}",
-                wf_text, count=1, flags=re.M,
-            )
-            if edits != 1 or not any(
-                step in p and "must run without an" in p for p in validate_ci_workflow(variant)
+            for key, expected in (
+                ("if", "must run without an"),
+                ("'if'", "unsupported YAML step key"),
+                (r'"\x69f"', "unsupported YAML step key"),
+                (r'"\u0069f"', "unsupported YAML step key"),
+                ("<<", "unsupported YAML step key"),
             ):
-                missing_guards.append(step)
+                variant, edits = re.subn(
+                    rf"(^      - name: {re.escape(step)}[^\n]*$)",
+                    lambda match: f"{match[1]}\n        {key}: " + "${{ false }}",
+                    wf_text, count=1, flags=re.M,
+                )
+                if edits != 1 or not any(
+                    step in p and expected in p for p in validate_ci_workflow(variant)
+                ):
+                    missing_guards.append(f"{step} ({key})")
         for name, variant, diagnostic in (
             (
                 "missing_receipt_check",
