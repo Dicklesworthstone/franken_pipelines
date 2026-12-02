@@ -77,6 +77,7 @@ mod fallback;
 mod filing;
 pub mod filing_calculation;
 mod filing_history;
+pub mod filing_quarters;
 mod filing_reported;
 mod guards;
 mod identity;
