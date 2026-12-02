@@ -158,6 +158,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-harvest"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-registry",
+ "fpline-time",
+]
+
+[[package]]
 name = "fpline-money"
 version = "0.0.1"
 dependencies = [

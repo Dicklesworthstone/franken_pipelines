@@ -36,7 +36,7 @@ fn admission(sequence: u64) -> FilingAdmission {
 }
 fn row() -> SnapshotRowSpec {
     SnapshotRowSpec {
-        world: WorldId::parse("shp.identity-unit").unwrap(),
+        world: WorldId::parse("shp.identityunit").unwrap(),
         grain: SourceGrain::CerCompany,
         source_key: scope("synthetic.cer-company"),
         url: "https://example.invalid/company.csv".into(),

@@ -1,0 +1,409 @@
+mod source_common;
+use source_common::*;
+use fpline_claim::{
+    ClaimError, DisclosureVenue, EntitlementAccess, EntitlementGrant, Label, Projected, Recipient,
+    Restriction, RightsManifest, SourceRights, ViewerContext,
+};
+use fpline_harvest::*;
+use fpline_time::TimeInterval;
+use std::collections::BTreeSet;
+
+#[test]
+fn actual_registry_bytes_and_common_rights_produce_pinned_admission() {
+    let fixture = Fixture::one();
+    let view = fixture.view();
+    for (operation, expected) in [
+        (SourceOperation::Acquire, fpline_registry::AccessOperation::Fetch),
+        (SourceOperation::FitInternal, fpline_registry::AccessOperation::Derive),
+    ] {
+        let permission = fixture.spec.permissions.iter().find(|row| row.operation == operation).unwrap();
+        assert_eq!(fixture.catalog.terms(permission.source.source_key()).unwrap().grants[permission.registry_grant].operation,
+            expected);
+    }
+    assert_eq!(view.data.catalog, fixture.catalog.pin());
+    assert_eq!(view.data.source_policy, fixture.policy().pin());
+    assert_eq!(view.data.disclosure_policy, fixture.disclosure.digest());
+    assert_eq!(view.data.checked_at, at(0));
+    assert_eq!(view.data.endpoint, fixture.endpoint());
+    assert_eq!(view.data.rights, fixture.request().manifest().clone());
+    assert_eq!(view.data.attributions, ["Synthetic credit fixture.one"]);
+    assert_eq!(view.data.permissions.len(), 1);
+    assert_eq!(view.data.permissions[0].registry_conditions.len(), 2);
+    assert_eq!(view.data.permissions[0].satisfied_conditions.len(), 2);
+    assert_eq!(fixture.spec.states[0].current.as_ref().unwrap().terms_sha256(),
+        fpline_core::hash::sha256_bytes(TERMS));
+    assert_eq!(view, fixture.view());
+}
+
+#[test]
+fn unknown_source_and_incomplete_material_bindings_cannot_enter() {
+    let mut fixture = Fixture::one();
+    assert_eq!(fixture.catalog.bind_source("missing.source", "fixture/missing", digest("missing"))
+        .unwrap_err().refusal_code(), Some(240));
+    fixture.request_spec.material_rights = RightsManifest::new([
+        fixture.sources[0].rights(), SourceRights { source: digest("orphan"), terms: digest("orphan-terms") },
+    ]).unwrap();
+    assert!(SourceRequest::new(fixture.request_spec).is_err());
+}
+
+#[test]
+fn recorded_reading_must_match_computed_raw_hashes() {
+    let fixture = Fixture::one();
+    let mut spec = fixture.spec.clone();
+    let capture = spec.states[0].reading.as_ref().unwrap().documents.capture().clone();
+    spec.states[0].reading.as_mut().unwrap().documents =
+        PolicyDocuments::from_received_bytes(capture, LICENCE, b"changed reading bytes", ROBOTS).unwrap();
+    assert!(SourcePolicy::from_admitted(&fixture.catalog, spec).is_err());
+}
+
+#[test]
+fn ninety_day_boundary_is_inclusive_and_next_second_refuses() {
+    let mut fixture = Fixture::one();
+    fixture.set_time(TERMS_REVIEW_SECONDS);
+    assert_eq!(fixture.view().data.checked_at, at(TERMS_REVIEW_SECONDS));
+    fixture.set_time(TERMS_REVIEW_SECONDS + 1);
+    assert_eq!(fixture.refusal(), 340);
+}
+
+#[test]
+fn unread_missing_future_or_invalid_terms_fail_closed() {
+    let mut unread = Fixture::one();
+    unread.spec.states[0].reading = None;
+    assert_eq!(unread.refusal(), 340);
+    let mut missing = Fixture::one();
+    missing.spec.states[0].current = None;
+    assert_eq!(missing.refusal(), 340);
+    let mut future = Fixture::one();
+    future.spec.states[0].access.observed_at = at(1);
+    assert_eq!(future.refusal(), 340);
+    for edit in ["valid = false", "automated_access = \"unknown\""] {
+        let text = if edit.starts_with("valid") {
+            registry(&["fixture.one"], ROBOTS).replace("valid = true", edit)
+        } else {
+            registry(&["fixture.one"], ROBOTS).replace("automated_access = \"permitted\"", edit)
+        };
+        assert_eq!(Fixture::from_text(text, ROBOTS).refusal(), 340);
+    }
+}
+
+#[test]
+fn changed_licence_terms_or_robots_bytes_require_a_new_reading() {
+    for changed in 0..3 {
+        let mut fixture = Fixture::one();
+        fixture.replace_current(
+            if changed == 0 { b"changed licence" } else { LICENCE },
+            if changed == 1 { b"changed terms" } else { TERMS },
+            if changed == 2 { b"User-agent: *\nDisallow: /\n" } else { ROBOTS },
+        );
+        assert_eq!(fixture.refusal(), 340);
+    }
+}
+
+#[test]
+fn cease_and_observed_access_barriers_are_distinct_refusals() {
+    for (barrier, expected) in [
+        (AccessBarrier::Login, 342), (AccessBarrier::Captcha, 342),
+        (AccessBarrier::BotChallenge, 342), (AccessBarrier::Blocked, 347),
+    ] {
+        let mut fixture = Fixture::one();
+        fixture.spec.states[0].access.state = barrier;
+        assert_eq!(fixture.refusal(), expected);
+    }
+    let mut fixture = Fixture::one();
+    fixture.spec.states[0].cease = Some(CeaseNotice { since: at(0), record: digest("cease") });
+    assert_eq!(fixture.refusal(), 347);
+}
+
+#[test]
+fn restricted_class_and_manual_registration_do_not_bypass_source_policy() {
+    let text = registry(&["fixture.one"], ROBOTS).replace("licence_class = \"L1\"", "licence_class = \"L4\"");
+    assert_eq!(Fixture::from_text(text, ROBOTS).refusal(), 343);
+    let text = registry(&["fixture.one"], ROBOTS).replace("access_method = \"http_get\"", "access_method = \"manual_import\"")
+        .replace("operation = \"fetch\"", "operation = \"parse\"");
+    let mut fixture = Fixture::from_text(text, ROBOTS);
+    fixture.request_spec.action = Some(AcquisitionAction::ManualRegister);
+    assert_eq!(fixture.refusal(), 342);
+}
+
+#[test]
+fn entitled_ceii_and_ssi_still_cannot_be_acquired() {
+    for (restriction, expected) in [(Restriction::Ceii(id("analysis")), 382), (Restriction::Ssi, 343)] {
+        let mut fixture = Fixture::from_text(
+            registry(&["fixture.one"], ROBOTS).replace("licence_class = \"L1\"", "licence_class = \"L3\""), ROBOTS);
+        let label = Label::new([restriction]).unwrap();
+        fixture.spec.states[0].label = label.clone();
+        fixture.entitlements.push(EntitlementGrant {
+            id: id("fixture-content"), principal: id("reader"), world: world(), compartments: label,
+            purposes: BTreeSet::from([id("analysis")]), access: EntitlementAccess::Content, validity: validity(),
+        });
+        fixture.refresh_disclosure(1);
+        assert_eq!(fixture.refusal(), expected);
+    }
+}
+
+#[test]
+fn raw_robots_and_registry_disallow_both_apply() {
+    let robot_bytes = b"User-agent: *\nDisallow: /fixture.one/data/\n";
+    assert_eq!(Fixture::from_text(registry(&["fixture.one"], robot_bytes), robot_bytes).refusal(), 341);
+    let text = registry(&["fixture.one"], ROBOTS).replace("disallow = [\"/blocked\"]",
+        "disallow = [\"/fixture.one/data/\"]");
+    assert_eq!(Fixture::from_text(text, ROBOTS).refusal(), 341);
+}
+
+#[test]
+fn all_archive_acquisition_actions_need_exact_owner_scope() {
+    let mut fixture = Fixture::many(&["ebb.archive"]);
+    for action in [
+        AcquisitionAction::Fetch, AcquisitionAction::Retry, AcquisitionAction::Redirect,
+        AcquisitionAction::Probe, AcquisitionAction::Bootstrap, AcquisitionAction::LinkCheck, AcquisitionAction::ManualRegister,
+    ] {
+        fixture.request_spec.action = Some(action);
+        assert_eq!(fixture.refusal(), 340);
+    }
+    fixture.request_spec.action = Some(AcquisitionAction::Fetch);
+    let scope = OwnerDecisionScope::Archive { source_key: "ebb.archive".into(), operator: id("operator"),
+        dataset: id("archive"), endpoint: fixture.endpoint(), actions: BTreeSet::from([AcquisitionAction::Fetch]) };
+    fixture.spec.owner_decisions.push(fixture.decision("OWNER-ARCHIVE", scope));
+    assert_eq!(fixture.view().data.owner_decisions, [id("OWNER-ARCHIVE")]);
+    fixture.request_spec.action = Some(AcquisitionAction::Probe);
+    assert_eq!(fixture.refusal(), 340);
+    fixture.request_spec.action = Some(AcquisitionAction::Fetch);
+    fixture.spec.owner_decisions[0].world = fpline_core::WorldId::parse("shp.other").unwrap();
+    assert_eq!(fixture.refusal(), 340);
+    fixture.spec.owner_decisions[0].world = world();
+    if let OwnerDecisionScope::Archive { dataset, .. } = &mut fixture.spec.owner_decisions[0].scope {
+        *dataset = id("different-dataset");
+    }
+    assert_eq!(fixture.refusal(), 340);
+}
+
+#[test]
+fn customer_index_has_independent_scope_even_on_the_archive_host() {
+    let mut fixture = Fixture::many(&["ebb.customer.index"]);
+    fixture.spec.states[0].route = SourceRoute::CustomerIndex { operator: id("operator"), dataset: id("customer-index") };
+    assert!(fixture.view().data.owner_decisions.is_empty());
+    fixture.spec.states[0].route = SourceRoute::EbbArchive { operator: id("operator"), dataset: id("archive") };
+    assert_eq!(fixture.refusal(), 340);
+}
+
+#[test]
+fn keyed_source_defaults_off_and_needs_exact_current_principal_key_decision() {
+    let text = registry(&["fixture.one"], ROBOTS).replace("access = \"public_keyless\"", "access = \"keyed\"")
+        .replace("key_requirement = \"none\"", "key_requirement = \"required\"");
+    let mut fixture = Fixture::from_text(text, ROBOTS);
+    assert_eq!(fixture.refusal(), 342);
+    fixture.request_spec.credential = Some(id("service-key"));
+    fixture.spec.states[0].key = Some(KeyAvailability { reference: id("service-key"), principal: id("reader"),
+        validity: validity(), receipt: digest("key-availability") });
+    let scope = OwnerDecisionScope::Key { source_key: "fixture.one".into(), endpoint: fixture.endpoint(), key: id("service-key") };
+    fixture.spec.owner_decisions.push(fixture.decision("OWNER-KEY", scope));
+    assert_eq!(fixture.view().data.owner_decisions, [id("OWNER-KEY")]);
+    fixture.spec.states[0].key.as_mut().unwrap().principal = id("someone-else");
+    assert_eq!(fixture.refusal(), 342);
+    fixture.spec.states[0].key.as_mut().unwrap().principal = id("reader");
+    fixture.request_spec.credential = None;
+    assert_eq!(fixture.refusal(), 342);
+}
+
+#[test]
+fn sec_contact_is_explicit_and_source_scoped() {
+    let mut fixture = Fixture::many(&["sec.edgar.fixture"]);
+    assert_eq!(fixture.refusal(), 340);
+    fixture.spec.states[0].contact = Some(DeclaredContact { reference: id("owner-contact"), validity: validity(), receipt: digest("contact") });
+    let scope = OwnerDecisionScope::Contact { source_key: "sec.edgar.fixture".into(), contact: id("owner-contact") };
+    fixture.spec.owner_decisions.push(fixture.decision("OWNER-CONTACT", scope));
+    assert_eq!(fixture.view().data.owner_decisions, [id("OWNER-CONTACT")]);
+    fixture.spec.owner_decisions.clear();
+    assert_eq!(fixture.refusal(), 340);
+}
+
+#[test]
+fn owner_ruling_is_not_a_rights_holder_grant() {
+    let text = registry(&["fixture.one"], ROBOTS).replace("permission_ref = \"PERM-fixture.one\"",
+        "permission_ref = \"OWNER-ARCHIVE\"");
+    assert_eq!(Fixture::from_text(text, ROBOTS).refusal(), 344);
+}
+
+#[test]
+fn each_operation_requires_its_own_permission_and_venue() {
+    for operation in [
+        SourceOperation::Acquire, SourceOperation::FitInternal, SourceOperation::TransferToModelProvider,
+        SourceOperation::ObservationDelivery, SourceOperation::Debrief, SourceOperation::ReplayOpen, SourceOperation::Publish,
+    ] {
+        let mut fixture = Fixture::one();
+        fixture.set_operation(operation);
+        assert_eq!(fixture.view().data.operation, operation);
+        fixture.spec.permissions.retain(|permission| permission.operation != operation);
+        // Actual current common rights are deliberately still broad.
+        assert_eq!(fixture.refusal(), 344);
+    }
+    let mut fixture = Fixture::one();
+    fixture.set_operation(SourceOperation::TransferToModelProvider);
+    fixture.usage.venue = DisclosureVenue::Internal(id("research"));
+    assert_eq!(fixture.refusal(), 344);
+}
+
+#[test]
+fn exact_operation_grant_cannot_widen_field_or_reconstruction_permissions() {
+    for narrow_fields in [true, false] {
+        let mut fixture = Fixture::one();
+        let permission = fixture.spec.permissions.iter_mut().find(|p| p.operation == SourceOperation::Acquire).unwrap();
+        if narrow_fields { permission.rights.fields.clear(); } else { permission.rights.reconstruction_inputs.clear(); }
+        assert_eq!(fixture.refusal(), 344);
+    }
+}
+
+#[test]
+fn every_transitive_source_and_its_attribution_remain_required() {
+    let mut fixture = Fixture::many(&["fixture.one", "fixture.two"]);
+    let view = fixture.view();
+    assert_eq!(view.data.permissions.len(), 2);
+    assert_eq!(view.data.attributions, ["Synthetic credit fixture.one", "Synthetic credit fixture.two"]);
+    let omitted = fixture.sources[1].rights();
+    fixture.spec.permissions.retain(|permission| permission.source.rights() != omitted);
+    assert_eq!(fixture.refusal(), 344);
+}
+
+#[test]
+fn all_condition_evidence_and_current_source_rights_are_enforced() {
+    let mut fixture = Fixture::one();
+    fixture.usage.sources.values_mut().next().unwrap().conditions.clear();
+    assert_eq!(fixture.refusal(), 344);
+    let mut fixture = Fixture::one();
+    fixture.current_rights.clear();
+    fixture.refresh_disclosure(2);
+    assert!(matches!(fixture.result(), Err(ClaimError::Refused(refusal)) if refusal.code.number() == 344));
+}
+
+#[test]
+fn share_alike_publication_needs_compatible_licence_and_separate_owner_disposition() {
+    let text = registry(&["fixture.one"], ROBOTS).replace("licence_class = \"L1\"", "licence_class = \"L2\"");
+    let mut fixture = Fixture::from_text(text, ROBOTS);
+    fixture.set_operation(SourceOperation::Publish);
+    fixture.request_spec.output_licence = Some(id("share-alike"));
+    assert_eq!(fixture.refusal(), 344);
+    let scope = OwnerDecisionScope::Publication { source_key: "fixture.one".into(), artifact_scope: "fixture/fixture.one".into(),
+        operation: SourceOperation::Publish, output_licence: Some(id("share-alike")) };
+    fixture.spec.owner_decisions.push(fixture.decision("OWNER-PUBLICATION", scope));
+    assert_eq!(fixture.refusal(), 344);
+    fixture.spec.permissions.iter_mut().find(|p| p.operation == SourceOperation::Publish).unwrap().output_licence = Some(id("share-alike"));
+    assert_eq!(fixture.view().data.owner_decisions, [id("OWNER-PUBLICATION")]);
+    fixture.request_spec.output_licence = Some(id("incompatible"));
+    assert_eq!(fixture.refusal(), 344);
+}
+
+#[test]
+fn incompatible_transitive_output_licences_cannot_be_joined() {
+    let mut fixture = Fixture::many(&["fixture.one", "fixture.two"]);
+    fixture.set_operation(SourceOperation::Publish);
+    fixture.request_spec.output_licence = Some(id("licence-one"));
+    for permission in &mut fixture.spec.permissions {
+        if permission.operation == SourceOperation::Publish {
+            permission.output_licence = Some(id(if permission.source.source_key() == "fixture.one" { "licence-one" } else { "licence-two" }));
+        }
+    }
+    assert_eq!(fixture.refusal(), 344);
+}
+
+#[test]
+fn hidden_source_suppresses_domain_diagnostics_and_missing_policy_is_hidden() {
+    let mut fixture = Fixture::one();
+    fixture.spec.states[0].label = Label::new([Restriction::Internal]).unwrap();
+    fixture.spec.states[0].reading = None;
+    assert!(matches!(fixture.result(), Ok(Projected::NotFound)));
+    fixture.spec.states.clear();
+    assert!(matches!(fixture.result(), Ok(Projected::NotFound)));
+}
+
+#[test]
+fn foreign_world_is_hidden_before_source_diagnostics() {
+    let mut fixture = Fixture::one();
+    fixture.viewer = ViewerContext::from_resolved(fpline_core::WorldId::parse("shp.other").unwrap(),
+        Recipient::Principal(id("reader")), id("analysis"), at(0));
+    fixture.spec.states[0].reading = None;
+    assert!(matches!(fixture.result(), Ok(Projected::NotFound)));
+}
+
+#[test]
+fn policy_identity_is_order_independent_but_evidence_sensitive() {
+    let mut fixture = Fixture::many(&["fixture.one", "fixture.two"]);
+    let original = fixture.policy().pin();
+    fixture.spec.states.reverse();
+    fixture.spec.permissions.reverse();
+    assert_eq!(fixture.policy().pin(), original);
+    fixture.spec.permissions[0].evidence = digest("different-permission-evidence");
+    assert_ne!(fixture.policy().pin(), original);
+}
+
+#[test]
+fn exact_operation_expiry_is_enforced_against_broad_current_rights() {
+    let mut fixture = Fixture::one();
+    fixture.spec.permissions.iter_mut().find(|p| p.operation == SourceOperation::Acquire).unwrap().rights.validity =
+        TimeInterval::new(at(-1), at(60)).unwrap();
+    fixture.set_time(59);
+    fixture.view();
+    fixture.set_time(60);
+    assert_eq!(fixture.refusal(), 344);
+}
+
+#[test]
+fn cached_admission_rechecks_time_and_does_not_accept_changed_pins() {
+    let mut fixture = Fixture::one();
+    let admission = fixture.admission();
+    fixture.set_time(1);
+    assert_eq!(visible(admission.project(&fixture.catalog, &fixture.policy(), &fixture.context())).data.checked_at, at(1));
+    fixture.set_time(TERMS_REVIEW_SECONDS + 1);
+    assert_eq!(refusal(admission.project(&fixture.catalog, &fixture.policy(), &fixture.context())), 340);
+    fixture.set_time(0);
+    fixture.spec.epoch += 1;
+    assert_eq!(refusal(admission.project(&fixture.catalog, &fixture.policy(), &fixture.context())), 340);
+    fixture.spec.epoch -= 1;
+    fixture.refresh_disclosure(2);
+    assert_eq!(refusal(admission.project(&fixture.catalog, &fixture.policy(), &fixture.context())), 340);
+}
+
+#[test]
+fn cached_admission_does_not_silently_change_material_use() {
+    let mut fixture = Fixture::one();
+    let admission = fixture.admission();
+    fixture.usage.sources.values_mut().next().unwrap().byte_objects.clear();
+    // Clearing a use remains permitted by rights, but is a different request context.
+    assert_eq!(refusal(admission.project(&fixture.catalog, &fixture.policy(), &fixture.context())), 340);
+}
+
+#[test]
+fn historical_metadata_replay_preserves_old_pins_but_checks_current_rights() {
+    let original = Fixture::one();
+    let admission = original.admission();
+    let original_policy = original.policy();
+    let expected = original.view();
+    let mut current = original.clone();
+    current.set_time(TERMS_REVIEW_SECONDS + 1);
+    let replay = visible(admission.replay(&original.catalog, &original_policy, &original.context(), &current.context()));
+    assert_eq!(replay.original, expected);
+    assert_eq!(refusal(admission.project(&current.catalog, &current.policy(), &current.context())), 340);
+    current.current_rights.clear();
+    current.refresh_disclosure(2);
+    assert_eq!(refusal(admission.replay(&original.catalog, &original_policy, &original.context(), &current.context())), 344);
+}
+
+#[test]
+fn metadata_replay_does_not_substitute_for_current_replay_open_admission() {
+    let mut fixture = Fixture::one();
+    fixture.spec.permissions.retain(|permission| permission.operation != SourceOperation::ReplayOpen);
+    let admission = fixture.admission();
+    let policy = fixture.policy();
+    visible(admission.replay(&fixture.catalog, &policy, &fixture.context(), &fixture.context()));
+    fixture.set_operation(SourceOperation::ReplayOpen);
+    assert_eq!(fixture.refusal(), 344);
+}
+
+#[test]
+fn request_and_policy_resource_bounds_refuse_without_truncation() {
+    let mut fixture = Fixture::one();
+    fixture.request_spec.inputs = vec![fixture.sources[0].clone(); MAX_OPERATION_INPUTS + 1];
+    assert!(SourceRequest::new(fixture.request_spec).is_err());
+    let mut fixture = Fixture::one();
+    fixture.spec.states.push(fixture.spec.states[0].clone());
+    assert!(SourcePolicy::from_admitted(&fixture.catalog, fixture.spec).is_err());
+}

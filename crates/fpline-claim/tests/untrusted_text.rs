@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const REGISTRY: &str = include_str!("../../../registries/injection_patterns.toml");
 fn patterns() -> InjectionPatterns { InjectionPatterns::load(REGISTRY).unwrap() }
-fn world() -> WorldId { WorldId::parse("shp.text-fixture").unwrap() }
+fn world() -> WorldId { WorldId::parse("shp.textfixture").unwrap() }
 fn cut() -> QueryCut { QueryCut::new(RuntimeId::parse("anc_text_fixture").unwrap(), 10, time(100)).unwrap() }
 fn sha(bytes: &[u8]) -> SourceSha256 { SourceSha256::parse_hex(&Digest::from_bytes(sha256_bytes(bytes)).to_hex()).unwrap() }
 fn secret() -> Label { Label::new([Restriction::Restricted(scope("TEXT-SECRET"))]).unwrap() }

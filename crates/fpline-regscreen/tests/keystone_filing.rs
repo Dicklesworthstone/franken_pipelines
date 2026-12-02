@@ -122,8 +122,10 @@ fn six_actual_selections_require_each_annual_comparison_and_current_source_right
     years[0] = years[1].clone();
     assert_eq!(panel(&years).unwrap_err(), KeystoneError::Duplicate);
     let denied = rights_reader(false);
-    assert!(!matches!(reconcile_panel(&years, &decision_scope(), &cut(), &policy(),
-        &Label::public(), &denied.context()).unwrap(), Projected::Visible(_)));
+    // Current source rights refuse before revealing the duplicate-year diagnostic.
+    assert!(matches!(reconcile_panel(&years, &decision_scope(), &cut(), &policy(),
+        &Label::public(), &denied.context()),
+        Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
 }
 
 #[test]

@@ -27,7 +27,7 @@ fn source_digest(value: SourceSha256) -> Digest {
     Digest::from_bytes(*value.as_bytes())
 }
 fn world() -> WorldId {
-    WorldId::parse("shp.crosswalk-adversarial").unwrap()
+    WorldId::parse("shp.crosswalkadversarial").unwrap()
 }
 fn decision_scope() -> FilingDecisionScope {
     FilingDecisionScope {

@@ -144,7 +144,7 @@ Map/schema drift is 242 `SchemaDrift`; changed source/reparse identity is 247
 `ReparseMismatch`; duplicate use is 207 `Conflicted`; incompatible or absent unit
 bindings are 184 `UndeclaredUnit`; unasked use is 250 `UnaskedAsZero`; required
 missing, blank or unsupported cells are 270 `FilingIncomplete`.
-The explicit observation admission APIs may retain a present, valid blank as a
+The explicit observation admission APIs may retain a present, structurally checked blank as a
 nonnumeric FilingFact; they do not satisfy this numeric completeness requirement.
 At re-extraction, a changed source/token, key/vintage, instrument, FilingAct or
 publication, or an unchanged extraction identity, refuses 108 `EditNotSupersede`.
@@ -236,6 +236,17 @@ continue to refuse blanks. No new path supplies a zero or authorizes arithmetic:
 a consumer needs a separately admitted interpretation matching the retained
 reason and source. Blank records use the existing guarded archive format and
 preserve their state through replay and parser-correction ancestry.
+
+The decoder's `BlankNumeric` state makes empty or XML-whitespace-only numeric
+items available to this observation path after the usual context, unit,
+accuracy and content checks. These newly supported observations use filing
+parser profile `4`; existing successful numeric/date observations keep profile
+`2`, and textual observations keep profile `3` with their language coordinate.
+Previously supported text, date and custom-simple blank observations do not
+change profiles. Nonempty malformed numeric tokens fail decoding before an
+extraction batch exists, even alongside an otherwise retainable blank; no
+partial batch or blank substitute is returned. This is source retention, not
+an assertion of XSD validity or numeric schedule completeness.
 
 Nine added source-byte integration regressions exercise both decoders through
 admission and disclosure, including exact lexical retention, archive restore,

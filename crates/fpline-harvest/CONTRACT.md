@@ -1,0 +1,261 @@
+# Crate Contract: fpline-harvest
+
+- **Crate:** fpline-harvest
+- **Layer:** V
+- **Subsystem:** Survey (sans-I/O harvesters)
+- **kLOC TARGET:** 16.0
+- **First-ship milestone:** M0, staged source admission
+- **Earliest consuming bead:** BD-049; governed acquisition remains BD-050
+
+## Purpose
+
+This partial BD-049 increment implements the reusable source-catalogue and
+operation-admission boundary from §§46 and 47. It loads actual BD-017
+SourceSchema registry rows, checks policy-document bytes against their recorded
+SHA-256 values, intersects explicit exact-operation permissions with current
+common disclosure rights, and prepares offline link-check classifications.
+It supplies a functional prerequisite for governed collection and downstream
+use of acquired data.
+
+There is no network client, credential resolver, scheduler, command, durable
+catalogue, CAS admission, policy authority or capability mint in this crate.
+A positive result is a necessary pure check over supplied admitted inputs.
+It neither records nor proves that a request, reading, owner decision,
+rights-holder grant or acquisition actually occurred.
+
+## Inputs
+
+SourceCatalog consumes Registry directly, retaining its actual epoch and digest.
+Every original SourceCard and AccessTerms field is bound, including source
+identity, template, publisher, parser identities, artifact scope, licence class,
+rights holder, attribution, all three recorded hashes, robots evidence, access
+method, grant references and owner ruling references. The existing registry
+schema is unchanged; real sources are not added by this increment.
+
+PolicyDocuments computes SHA-256 over the supplied licence, terms and robots
+bytes. PolicyCapture names their declared endpoints, fixed client, capture time
+and receipt. A TermsReading additionally names the reviewer role, reading time
+and witness. Loading checks exact raw hashes, endpoints, client and the recorded
+robots capture timestamp. The hashes authenticate byte equality only: capture
+origin, receipt authenticity, review authority and source completeness remain
+with their owners. Policy prose is not interpreted as an instruction.
+
+SourcePolicy is an immutable, versioned snapshot of already admitted source
+states, exact-operation permissions and owner decisions. States retain current
+document observations, confidentiality labels, archive/customer-index/EDGAR
+classification, observed access controls, cease notices and any service-held
+credential or declared contact reference. No secret or contact value is stored.
+Missing observations do not become an implicit permission.
+
+OperationPermission binds a real BoundSource, exact operation, actual registry
+grant index, evidence record and existing fpline-claim RightsGrant. That common
+grant carries world, recipient, purpose, venue, form, fields, byte objects,
+reconstruction inputs, conditions and validity. The current DisclosurePolicy
+must independently permit the same complete use. SourceRequest supplies the
+exact primary material identity, complete transitive RightsManifest and source
+bindings, sender label, operation, endpoint target, template parameters and any
+explicit requested credential or output licence. Acquisition may bind a
+declared artifact identity; this is not an acquired-body hash or a capture
+receipt. Undeclared upstream inputs remain an integration error at their owner.
+
+Dependencies are fpline-claim, fpline-core, fpline-registry and fpline-time.
+There are no added external, runtime or licensed foundation dependencies.
+
+## Outputs
+
+SourceCatalog::admit returns a disclosure-guarded opaque SourceAdmission or
+typed refusal. Its current project method rechecks policy and catalogue pins,
+the exact requester/use fingerprint, current rights, original label, terms age
+and permission validity. AdmissionView retains all source and policy pins,
+check time, endpoint, exact operation, selected permissions, condition evidence,
+combined attributions, owner decision references, material bindings and label.
+
+SourceAdmission::replay recomputes the original admitted snapshot and check time,
+then returns a distinct HistoricalAdmissionView after a separate current
+disclosure check. It reveals historical admission metadata only. It opens no
+source bytes, derived values, model state, parameters or seeds. Opening such
+material requires a new admit with SourceOperation::ReplayOpen under current
+SourcePolicy and DisclosurePolicy. Neither view is a dispatch or replay token.
+
+SourceCatalog::link_check_plan classifies data, terms and robots endpoints as
+Attempt or Unattempted with a source refusal. It performs no request. Projecting
+a prepared plan rechecks all original Attempt entries at the current time and
+returns its original immutable identity; if an originally permitted entry now
+refuses, projection returns that refusal. Unattempted entries stay unattempted.
+A new attempt set requires preparing a new LinkCheckPlan. This lets an
+independently recorded result bind unambiguously to the exact plan it names.
+
+LinkCheckResult computes the hash of an independently supplied response body or
+records an independently supplied transport-failure observation. alert_for
+checks its original plan, exact endpoint and recorded time, then returns an
+optional LinkAlert with a deadline exactly 24 hours after the recorded failure.
+HTTP non-success, transport failure and changed terms/robots bytes are distinct.
+This creates no durable obligation, does not send an alert, and proves no weekly
+coverage. Current policy changes cannot suppress detection of a prior attempted
+terms change; current rights and retained confidentiality still guard disclosure.
+
+## Invariants
+
+Admission is lazy behind the existing claim guard. World mismatch, unavailable
+state and unreadable labels suppress domain diagnostics. Every material input
+contributes its current label and common source rights; sender restrictions and
+cached labels are joined monotonically. A label-join limit fails closed.
+The same guarded path protects prepared admissions, historical metadata, link
+plans and result diagnostics. Current rights denial remains the existing outer
+ClaimError refusal 344.
+
+Licence class, confidentiality and operation rights are independent. The seven
+operations are Acquire, FitInternal, TransferToModelProvider,
+ObservationDelivery, Debrief, ReplayOpen and Publish. A broad legacy registry
+operation is an additional upper bound: Fetch for Acquire, Derive or Train for
+FitInternal, and Redistribute for the remaining five. An exact-operation
+permission and current common rights are always required. One complete
+candidate grant must cover a source use; candidate grants cannot be spliced
+together to bypass fields, reconstruction restrictions or conditions.
+
+All original registry conditions and attribution duties have stable identifiers
+bound to the complete terms digest. Each must be required by the exact grant
+and satisfied by nonzero supplied evidence through the common rights engine.
+All input attributions survive. Required output licences must agree with the
+one requested licence; L2 publication additionally requires an explicit licence
+and L2/L3 publication an exact owner disposition. An owner ruling reference alone
+never satisfies the rights-holder permission-reference check.
+
+Acquire requires an internal principal using Artifact form and refuses Sim.
+FitInternal requires an internal principal; provider transfer requires an
+external venue and principal; Publish requires a public venue. Remaining
+operations still obey their exact current recipient/purpose/venue/form grants.
+CEII acquisition invokes the existing claim ingest ban even for an entitled
+reader. SSI acquisition and L4 sources are refused independently of grants.
+
+An archive owner decision must match world, source key, operator, dataset,
+exact endpoint, action and validity. The rule covers fetch, retry, redirect,
+probe, bootstrap, link check and manual registration, including terms and
+robots endpoints. A customer index has a distinct source scope and conveys no
+archive approval. Keyed acquisition defaults off and needs an explicit requested
+key, matching current principal/key availability and exact endpoint owner
+decision. EDGAR needs a current declared contact and matching owner decision.
+None of those decisions creates a rights-holder grant.
+
+Active cease notices, blocked observations, login, CAPTCHA, bot challenges,
+private/walled sources, raw robots rules and registry disallow rules are all
+enforced. Cross-host terms endpoints need their own source/robots admission.
+ManualRegister is an action subject to the same checks, not an access bypass.
+The legacy ManualImport access method is deliberately refused: this slice does
+not claim complete authorized manual-import support.
+
+## Refusals
+
+SourceRefusal retains the planned codes: 240 NoSourceCard, 340 TermsUnresolved,
+341 RobotsDisallowed, 342 AccessControlPresent, 343 RestrictedClass,
+344 GrantConditionsExceeded, 347 CeaseActive and 305 WorldMismatch.
+The common CEII ingest check retains 382 CeiiAtIngest. Missing or unreadable
+inputs may instead produce Projected::NotFound before any of those diagnostics.
+
+TermsUnresolved covers absent, future, stale or changed readings and observations,
+unapproved archive/contact routes, invalid automated-access terms, stale cached
+pins and unsupported cross-host policy collection. The 90-day window is
+inclusive; the following second refuses. A recorded valid Boolean alone is not
+a reading. Registry verification date, reading time, current captured policy
+time and observed access state must all be current at the supplied check time.
+
+Malformed, ambiguous and oversized structures produce static-field HarvestError
+values or the existing registry/claim validation errors. No refusal contains
+raw policy prose, secrets or downloaded source data. This API supplies no new
+wire format, CLI refusal renderer or gate receipt.
+
+## Determinism class
+
+The pure predicates, canonical identities and exact integer time arithmetic are
+intended BitwisePortable. SHA-256 and BLAKE3 use the existing core implementations.
+Canonical encodings have bounded, length-prefixed fields, explicit enum tags and
+ordered maps/sets. Full admitted terms, every permission/owner observation,
+requester/use details and implementation source digests participate in identity.
+Source arrival order and permission arrival order do not change a policy pin.
+
+Time is supplied explicitly by ViewContext. There is no ambient clock, RNG,
+filesystem, network, process or host locale. Identical original snapshots and
+check context must reproduce the complete historical view exactly. Replaying
+old terms cannot create a current source-operation permission. No operational
+replay or both-lane qualification result is claimed.
+
+## Evidence class of outputs
+
+These are declared-input policy calculations without a Claim evidence class.
+The opaque constructors prove structural consistency, actual supplied-byte hash
+equality and the predicates evaluated; they do not authenticate grants, reviewers,
+owner decisions, publication status, access observations or material manifests.
+
+The authority owners must admit and supply those records and bind their source
+and receipt identities. The governed requester must repeat applicable checks
+immediately before dispatch and admission, resolve credentials, enforce host
+scheduling and redirects, and record real captures and effects. A link result
+receipt in this crate is a retained reference supplied by that owner.
+
+## Validity domain
+
+At most 2,048 source cards/terms or source states; 4,096 policy rows/owner
+decisions; 64 permission candidates and 64 exact endpoints per source permission;
+128 additional material bindings and 32 template parameters. Policy byte input
+is at most 4 MiB, robots input 512 KiB, and selected robots records/agents 2,048.
+Canonical encodings are capped at 4 MiB. Bounds refuse rather than truncate.
+
+Endpoints use a deliberately strict bounded HTTP(S) DNS profile: canonical
+lowercase authority, nondefault canonical ports, no userinfo, fragments, IPv6,
+backslashes, encoded separators, double escapes, dot segments or raw star/dollar
+characters. Template values are bounded unreserved components and cannot replace
+scheme, authority or structure. This is not a general URL library.
+
+The robots profile implements fixed product-token groups, exact-group merging,
+wildcard fallback, case-insensitive product matching, normalized percent
+encodings, wildcard/terminal-anchor paths, longest normalized rule-path
+precedence and allow on ties. The registry disallow set adds restrictions.
+Unsupported/malformed syntax refuses. A fixed aggregate matching-work budget
+denies on exhaustion. Crawl-delay and related scheduling directives are retained
+by the raw hash but not scheduled by this pure predicate; governed scheduling
+remains mandatory. This bounded profile is not a claim of full crawler or
+arbitrary robots.txt implementation. The public specification used for the
+matching cases is RFC 9309, https://www.rfc-editor.org/rfc/rfc9309.html.
+
+## Oracles
+
+The integration fixtures load actual registry rows and use the actual existing
+DisclosurePolicy/RightsGrant engine. All endpoints use .invalid, all policy
+bytes and authority records are explicitly synthetic, and no fixture is live
+source qualification.
+
+tests/source_admission.rs covers computed raw-policy hash bindings, 90-day and
+permission-expiry boundaries, changed/unread/future terms, access controls,
+CEII/SSI, archive action and owner scope, customer-index separation, keyed and
+contact defaults, every exact operation, recipient/venue constraints, current
+rights revocation, conditions, full transitive attribution and incompatible
+licences, hidden diagnostics, cached pins and historical metadata replay.
+
+tests/source_links.rs covers all three targets, unattempted policy probes,
+cross-host terms, stable plan identity after revalidation, current expiry,
+actual response hashes, terms/robots changes, transport/HTTP failures, exact
+24-hour deadlines, wrong-plan/time/endpoint refusal and current-rights denial.
+robots/tests.rs and url/tests.rs cover group selection, wildcard/anchor
+precedence, encoded literal specials, normalization, ambiguity, template
+injection, bounds and denial on work-budget exhaustion.
+
+These regression sources were authored and statically syntax-checked.
+Native Rust compilation and execution were unavailable in this environment;
+static parsing is not a passing Rust test run.
+
+## Known gaps
+
+BD-049 remains partial and no bead or gate closes. The full real §46 catalogue,
+verified current source readings, rights-holder evidence, appointed owner
+decisions, capture packs, public zero-secret review and GATE-DATA-01 catalogue
+receipt are not supplied or fabricated. The existing schema's thirteen runtime
+fields are consumed directly; planned broader catalogue and persisted policy
+formats still need their owning integration.
+
+BD-050's governed requester, robots/terms bootstrap capture, scheduling,
+redirect/network behavior, durable alerts, CAS, source admission log, weekly
+coverage and FMT-TESTLOG-1 execution receipts remain outstanding. No fake
+in-memory ledger, network stub or licensed runtime replacement stands in for
+them. This crate exposes the pure decision boundary those owners can consume.
+Strict Clippy, native tests, UBS and both determinism lanes remain unverified
+until the authorized build environment executes them.

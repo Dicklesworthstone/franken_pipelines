@@ -23,7 +23,7 @@ use fpline_units::{
     Kind, LengthKind, LiquidVolume, PowerKind, PressureKind, Registry, TempAbsKind, TempDeltaKind,
     Unit, VolumeDistance, WorldId,
 };
-use fpline_xbrl::xbrl::{ContextMember, PeriodDate, PeriodDateKind, SourceLocator, XbrlPeriod};
+use fpline_xbrl::xbrl::{ContextMember, PeriodDate, PeriodDateKind, SourceLocator, XbrlPeriod, XbrlValue};
 use std::{collections::BTreeMap, fmt, ops::Range};
 
 /// Nonnumeric observation reasons. These remain distinct from `xsi-nil` and
@@ -265,9 +265,11 @@ fn build_xbrl(
     }
     let source_sha256 = source_digest(batch.source_sha256())?;
     let textual = rule.transform() == Some(ValueTransform::Text);
-    // The textual profile adds the language aspect to the filing cell. Keep
-    // existing numeric/date extraction identities stable for pinned replays.
-    let parser_version = if textual { "3" } else { FILING_PARSER_VERSION };
+    // Newly retained numeric blanks have their own observation profile. The
+    // textual profile still adds the language aspect; existing successful
+    // numeric/date/text extraction identities stay stable for pinned replays.
+    let parser_version = if matches!(decoded.value, XbrlValue::BlankNumeric) { "4" }
+        else if textual { "3" } else { FILING_PARSER_VERSION };
     let parser = parser_binding(FILING_PARSER_ID, parser_version, batch.mapping().sha256(), convention, Some(respondent.authority), Some(batch.request().effective_on))?;
     let element = qname(&decoded.concept);
     let context_id = source_context.id.clone();

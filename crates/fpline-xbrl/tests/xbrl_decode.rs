@@ -18,6 +18,7 @@ const SCHEMA: &[u8] = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
  </xs:appinfo></xs:annotation>
  <xs:element id="amount" name="Amount" type="xbrli:monetaryItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
  <xs:element name="Count" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
+ <xs:element name="Integer" type="xbrli:integerItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
  <xs:element name="Float" type="xbrli:doubleItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
  <xs:element name="Note" type="xbrli:stringItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
  <xs:element name="InstantAmount" type="xbrli:monetaryItemType" substitutionGroup="xbrli:item" xbrli:periodType="instant" nillable="true"/>
@@ -121,6 +122,101 @@ fn nil_vs_zero_vs_absent() {
     assert_eq!(doc.facts[1].value, XbrlValue::Numeric(NumericToken::Finite { negative: false, coefficient: "0".to_owned(), exponent: 0 }));
     assert!(!doc.facts[1].nil);
     assert!(!doc.facts.iter().any(|fact| fact.concept.local == "Note"));
+}
+
+#[test]
+fn numeric_blanks_retain_exact_lexical_bytes_and_source_locators() {
+    for concept in ["Amount", "Count", "Integer", "Float"] {
+        for token in ["", " \t\r\n", "&#32;", "&#x9;&#xD;&#xA;", "<![CDATA[ \t\r\n]]>"] {
+            let element = format!(r#"<t:{concept} contextRef="c" unitRef="usd" decimals="INF">{token}</t:{concept}>"#);
+            let source = basic(&element);
+            let doc = decode(&source).unwrap();
+            assert_eq!(doc.facts.len(), 1);
+            let fact = &doc.facts[0];
+            assert_eq!(fact.value, XbrlValue::BlankNumeric);
+            assert!(!fact.nil);
+            assert_eq!(fact.raw_lexical_token, token);
+            assert!(fact.text.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n')));
+            assert_eq!(fact.context_index, Some(0));
+            assert_eq!(fact.unit_index, Some(0));
+            assert_eq!(fact.decimals.as_deref(), Some("INF"));
+            assert_eq!(doc.resolve_locator(&fact.locator), Some(element.as_str()));
+            assert_eq!(doc.document_sha256(), sha256_bytes(source.as_bytes()));
+            assert_eq!(doc, decode(&source).unwrap());
+        }
+        let source = basic(&format!(r#"<t:{concept} contextRef="c" unitRef="usd" decimals="0"/>"#));
+        let doc = decode(&source).unwrap();
+        assert_eq!(doc.facts[0].value, XbrlValue::BlankNumeric);
+        assert_eq!(doc.facts[0].raw_lexical_token, "");
+    }
+}
+
+#[test]
+fn numeric_blanks_cannot_bypass_context_unit_accuracy_or_content_rules() {
+    for (fact, expected) in [
+        (r#"<t:Amount unitRef="usd" decimals="0"/>"#, XbrlErrorKind::UnknownContext),
+        (r#"<t:Amount contextRef="missing" unitRef="usd" decimals="0"/>"#, XbrlErrorKind::UnknownContext),
+        (r#"<t:Amount contextRef="c" decimals="0"/>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:Amount contextRef="c" unitRef="missing" decimals="0"/>"#, XbrlErrorKind::UnknownUnit),
+        (r#"<t:Amount contextRef="c" unitRef="usd"/>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:Amount contextRef="c" unitRef="usd" decimals=""/>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:Amount contextRef="c" unitRef="usd" decimals="0" precision="1"/>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:Amount contextRef="c" unitRef="usd" xsi:nil="true"> </t:Amount>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:InstantAmount contextRef="c" unitRef="usd" decimals="0"/>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:Amount contextRef="c" unitRef="usd" decimals="0"><t:Note/></t:Amount>"#, XbrlErrorKind::UnsupportedFact),
+        (r#"<t:Fraction contextRef="c" unitRef="usd"/>"#, XbrlErrorKind::InvalidFact),
+        (r#"<t:Fraction contextRef="c" unitRef="usd"><xbrli:numerator> </xbrli:numerator><xbrli:denominator>1</xbrli:denominator></t:Fraction>"#, XbrlErrorKind::InvalidFact),
+    ] {
+        assert_eq!(decode(&basic(fact)).unwrap_err().kind, expected, "{fact}");
+    }
+}
+
+#[test]
+fn malformed_or_nonfinite_numeric_tokens_never_become_blank_observations() {
+    for concept in ["Amount", "Count", "Integer", "Float"] {
+        for token in ["not-a-number", "+", "-", ".", "1 2", "1..2", "&#160;", "&#x200B;"] {
+            let source = basic(&format!(r#"<t:{concept} contextRef="c" unitRef="usd" decimals="INF">{token}</t:{concept}>"#));
+            assert_eq!(decode(&source).unwrap_err().kind, XbrlErrorKind::InvalidFact, "{concept}: {token}");
+        }
+    }
+    for concept in ["Amount", "Count", "Integer"] {
+        for token in ["INF", "-INF", "NaN", "1e2"] {
+            let source = basic(&format!(r#"<t:{concept} contextRef="c" unitRef="usd" decimals="INF">{token}</t:{concept}>"#));
+            assert_eq!(decode(&source).unwrap_err().kind, XbrlErrorKind::InvalidFact, "{concept}: {token}");
+        }
+    }
+    for (token, expected) in [
+        ("INF", NumericToken::PositiveInfinity),
+        ("-INF", NumericToken::NegativeInfinity),
+        ("NaN", NumericToken::NaN),
+    ] {
+        let source = basic(&format!(r#"<t:Float contextRef="c" unitRef="usd" decimals="INF">{token}</t:Float>"#));
+        assert_eq!(decode(&source).unwrap().facts[0].value, XbrlValue::Numeric(expected));
+    }
+    for (concept, token) in [("Integer", "1.0"), ("Float", "1e")] {
+        let source = basic(&format!(r#"<t:{concept} contextRef="c" unitRef="usd" decimals="INF">{token}</t:{concept}>"#));
+        assert_eq!(decode(&source).unwrap_err().kind, XbrlErrorKind::InvalidFact);
+    }
+}
+
+#[test]
+fn duplicate_blank_observations_remain_distinct_from_nil_and_numeric_zero() {
+    for (second, expected) in [
+        (r#"<t:Amount contextRef="c" unitRef="usd" decimals="INF"/>"#, DuplicateStatus::Identical),
+        (r#"<t:Amount contextRef="c" unitRef="usd" decimals="INF">&#32;</t:Amount>"#, DuplicateStatus::Identical),
+        (r#"<t:Amount contextRef="c" unitRef="usd" xsi:nil="true"/>"#, DuplicateStatus::Conflicting),
+        (r#"<t:Amount contextRef="c" unitRef="usd" decimals="INF">0</t:Amount>"#, DuplicateStatus::RequiresAnalysis),
+    ] {
+        let source = basic(&format!(r#"<t:Amount contextRef="c" unitRef="usd" decimals="INF"/>{second}"#));
+        let doc = decode(&source).unwrap();
+        assert_eq!(doc.facts.len(), 2);
+        assert_eq!(doc.facts[0].value, XbrlValue::BlankNumeric);
+        assert_ne!(doc.facts[0].locator, doc.facts[1].locator);
+        assert_eq!(doc.resolve_locator(&doc.facts[1].locator), Some(second));
+        assert_eq!(doc.duplicate_groups.len(), 1);
+        assert_eq!(doc.duplicate_groups[0].fact_indices, vec![0, 1]);
+        assert_eq!(doc.duplicate_groups[0].status, expected);
+    }
 }
 
 #[test]
@@ -462,6 +558,10 @@ fn context_period_type_and_xsi_type_cannot_be_reinterpreted() {
     let doc = decode(&custom).unwrap();
     assert_eq!(doc.facts[0].value, XbrlValue::UnvalidatedSimple);
     assert_eq!(doc.facts[0].raw_lexical_token, "001-unknown-custom-value");
+    let custom_blank = basic(r#"<t:Custom contextRef="c">&#32;</t:Custom>"#);
+    let doc = decode(&custom_blank).unwrap();
+    assert_eq!(doc.facts[0].value, XbrlValue::UnvalidatedSimple);
+    assert_eq!(doc.facts[0].raw_lexical_token, "&#32;");
 }
 
 #[test]

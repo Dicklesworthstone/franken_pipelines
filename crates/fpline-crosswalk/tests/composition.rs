@@ -27,7 +27,7 @@ fn interval(start: i64, end: i64) -> TimeInterval {
     TimeInterval::new(time(start), time(end)).unwrap()
 }
 fn world() -> WorldId {
-    WorldId::parse("shp.crosswalk-composition").unwrap()
+    WorldId::parse("shp.crosswalkcomposition").unwrap()
 }
 fn sha(byte: &str) -> SourceSha256 {
     SourceSha256::parse_hex(&byte.repeat(32)).unwrap()

@@ -61,7 +61,11 @@ footnote links. Every fact has its expanded concept QName, original lexical
 token, decoded text, nil/accuracy/type metadata and a hash-bound element locator.
 Numeric tokens use decimal coefficient strings and exponents, with no binary
 floating point or rounding. Fractions and tuple parentage have separate shapes.
-The XBRL parser identity is `fpline-xbrl.xbrl@1`.
+The XBRL parser identity is `fpline-xbrl.xbrl@2`. Version 2 adds an explicit
+`BlankNumeric` source observation for empty or XML-whitespace-only simple
+decimal, integer and float items; it never represents that observation as a
+numeric token. Original lexical bytes, decoded whitespace and metadata remain
+available. This retention does not claim the source satisfies its XSD datatype.
 
 ## Invariants
 
@@ -101,13 +105,17 @@ admitted manifest. Discovery handles cycles and chameleon namespace adoption.
 Entry-point lookup is exact; a newer package or a separately retained frozen
 calculation oracle cannot supply a missing historical dependency or entrypoint.
 
-XBRL distinguishes nil, zero and absence; keeps total members separate from
+XBRL distinguishes blank numeric observations, nil, zero and absence; keeps total members separate from
 station dimensions; preserves all nested typed-member text; and retains every
 duplicate at its original locator. Equivalent decoded context/unit aspects are
 grouped without choosing a winning observation. Certain nil/exact-numeric
 disagreements are `Conflicting`; other differing observations are explicitly
 `RequiresAnalysis`. Prefix and CDATA segmentation differences do not conceal
 otherwise equivalent supported context aspects. Raw XML is never rewritten.
+Equivalent blank numeric observations can be grouped as identical, but every
+locator remains present and downstream duplicate use still requires an explicit
+resolution. A blank versus nil conflicts; a blank versus a numeric value needs
+analysis and never becomes a numerical comparison with zero.
 
 Footnotes retain text, XHTML, labels, local fact locators, arcs, priority/use
 metadata and expanded source/target relationships. These are raw relationships,
@@ -146,6 +154,12 @@ dates/numbers, illegal nil/accuracy combinations, invalid footnote targets and
 exhausted limits. Unsupported type overrides and external footnote locators are
 refused. Custom simple types can remain `UnvalidatedSimple`, retaining their
 declared type and lexical bytes without inventing a typed numerical value.
+`BlankNumeric` is the narrow observation exception for empty decoded content or
+only U+0020, tab, CR and LF. All context, unit, period-type, accuracy, nil and
+simple-content checks still apply before it can be retained; missing accuracy
+is not inferred. Fraction components and nonempty malformed numeric tokens
+still refuse. Unicode spaces outside that XML set are not blank, and the
+existing float-specific nonfinite tokens remain distinct nonfinite tokens.
 
 ## Determinism class
 
@@ -216,7 +230,7 @@ cyclic graphs, chameleon namespaces, concept provenance, XML Base, local linkbas
 targets, RFC URI-resolution examples and cumulative limits. Their illustrative
 filing-year labels are not official FERC taxonomy qualifications.
 
-XBRL regressions cover prefix changes, nested typed axes, periods, nil/zero/
+XBRL regressions cover prefix changes, nested typed axes, periods, blank/nil/zero/
 absence, accuracy metadata, exact numeric/fraction tokens, tuples, units,
 duplicate/conflict preservation, footnotes, locators, malformed references and
 resource amplification. The `xbrl_form2` cargo-fuzz target and its integration

@@ -27,7 +27,7 @@ pub fn annual(year: i32) -> TimeInterval {
     TimeInterval::new(date(year, 1, 1), date(year + 1, 1, 1)).unwrap()
 }
 pub fn world() -> WorldId {
-    WorldId::parse("shp.lineage-adversarial").unwrap()
+    WorldId::parse("shp.lineageadversarial").unwrap()
 }
 pub fn decision_scope() -> FilingDecisionScope {
     FilingDecisionScope {
