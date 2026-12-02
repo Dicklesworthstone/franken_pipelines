@@ -16,6 +16,7 @@ members = [
     "crates/fpline-filing",
     "crates/fpline-cos",
     "crates/fpline-tariff",
+    "crates/fpline-regscreen",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",

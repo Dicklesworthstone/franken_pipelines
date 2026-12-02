@@ -137,6 +137,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-regscreen"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-cos",
+ "fpline-money",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-tariff"
 version = "0.0.1"
 dependencies = [
