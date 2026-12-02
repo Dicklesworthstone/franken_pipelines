@@ -5,10 +5,10 @@
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 use common::{scope, time};
 use fpline_claim::*;
-use fpline_filing::{admission::*, extract::{ExtractionBatch, ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
+use fpline_filing::{admission::*, extract::{ExtractionBatch, ExtractionError, ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
 use fpline_time::{AvailabilityTime, CivilDate};
 use fpline_units::{BasisDefinition, BasisId, BasisRow, Registry, Source, Unit, WorldId};
-use fpline_xbrl::{sha256::sha256_bytes, taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256}, xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod}};
+use fpline_xbrl::{sha256::sha256_bytes, taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256}, xbrl::{PeriodDate, PeriodDateKind, XbrlErrorKind, XbrlPeriod, XbrlValue}};
 use std::collections::{BTreeMap, BTreeSet};
 
 const ENTRY: &str = "https://example.invalid/admission.xsd";
@@ -40,6 +40,9 @@ fn batch<'a>(bytes: &'a str, monetary: bool, extra: &str) -> ExtractionBatch<'a>
     batch_with_map(bytes, monetary, extra, |text| text)
 }
 fn batch_with_map<'a>(bytes: &'a str, monetary: bool, extra: &str, change: impl FnOnce(String) -> String) -> ExtractionBatch<'a> {
+    try_batch_with_map(bytes, monetary, extra, change).unwrap()
+}
+fn try_batch_with_map<'a>(bytes: &'a str, monetary: bool, extra: &str, change: impl FnOnce(String) -> String) -> Result<ExtractionBatch<'a>, ExtractionError> {
     let resources = [PinnedResource { uri: ENTRY, bytes: SCHEMA, sha256: sha256_bytes(SCHEMA) }];
     let mut p = PinnedTaxonomyPackage { package_id: "synthetic", version: "1", entrypoint: ENTRY, resources: &resources, package_sha256: [0;32] };
     p.package_sha256 = package_manifest_sha256(&p).unwrap();
@@ -79,7 +82,7 @@ authority = "synthetic:independent-map-handoff"
     let request = ExtractionRequest { form: FilingForm::Form2, entity_scheme: "urn:synthetic:cid".into(),
         entity_identifier: "C001060".into(), effective_on: CivilDate::new(2025, 7, 1).unwrap(),
         periods: BTreeMap::from([("current".into(), period("2025-01-01", "2025-12-31"))]) };
-    extract_xbrl(bytes.as_bytes(), sha256_bytes(bytes.as_bytes()), &taxonomy, &map, &request).unwrap()
+    extract_xbrl(bytes.as_bytes(), sha256_bytes(bytes.as_bytes()), &taxonomy, &map, &request)
 }
 fn identity() -> XbrlRespondentBinding {
     XbrlRespondentBinding { scheme: "urn:synthetic:cid".into(), identifier: "C001060".into(),
@@ -240,10 +243,12 @@ fn observed(batch: &ExtractionBatch<'_>) -> Result<AdmittedExtraction, Admission
 
 #[test]
 fn observed_xbrl_blanks_keep_exact_source_bytes_without_satisfying_numeric_completeness() {
-    for token in ["", " \t\r\n", "&#32;"] {
+    for token in ["", " \t\r\n", "&#32;", "&#x9;&#xD;&#xA;", "<![CDATA[ \t\r\n]]>"] {
         let xml = source(&energy(token)); let extracted = batch(&xml, false, "");
         let admitted = observed(&extracted).unwrap(); let shown = view(&admitted);
+        assert_eq!(extracted.document().facts[0].value, XbrlValue::BlankNumeric);
         assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(XBRL_BLANK_REASON) });
+        assert!(shown.extraction().parser_version.as_str().starts_with("4.map."));
         assert_eq!(shown.raw_token(), token);
         assert_eq!(shown.source_sha256(), sha(xml.as_bytes()));
         assert!(admitted.fact().verify_identity());
@@ -271,11 +276,13 @@ fn observation_admission_preserves_xsi_nil_and_reported_zero_as_distinct_states(
     let nil_xml = source(r#"<t:Energy contextRef="c" unitRef="u" xsi:nil="true"/>"#);
     let nil = observed(&batch(&nil_xml, false, "")).unwrap();
     assert_eq!(view(&nil).value(), &FilingValueView::Nil { reason: scope("xsi-nil") });
+    assert!(view(&nil).extraction().parser_version.as_str().starts_with("2.map."));
     assert_ne!(view(&blank).value(), view(&nil).value());
     let zero_xml = source(&energy("0.00")); let zero_batch = batch(&zero_xml, false, "");
     let zero = observed(&zero_batch).unwrap(); let shown = view(&zero);
     let FilingValueView::ReportedQuantity { quantity, .. } = shown.value() else { panic!("reported numeric zero") };
     assert_eq!(quantity.mantissa, 0); assert_eq!(quantity.source_scale, 2);
+    assert!(shown.extraction().parser_version.as_str().starts_with("2.map."));
     assert_eq!(zero.fact().id(), admitted(&zero_batch).fact().id());
     let absent = source("");
     assert_eq!(observed(&batch(&absent, false, "")).unwrap_err().refusal_code(), Some(270));
@@ -283,7 +290,8 @@ fn observation_admission_preserves_xsi_nil_and_reported_zero_as_distinct_states(
 
 #[test]
 fn observation_admission_cannot_turn_invalid_or_duplicate_xbrl_cells_into_blanks() {
-    for facts in [energy("") + &energy(""), energy("") + &energy("7")] {
+    for facts in [energy("") + &energy(""), energy("") + &energy("&#32;"), energy("") + &energy("7"),
+        energy("") + r#"<t:Energy contextRef="c" unitRef="u" xsi:nil="true"/>"#] {
         let xml = source(&facts); let extracted = batch(&xml, false, "");
         let (ctx, act, restrictions) = handoff(xml.as_bytes());
         for occurrence in 0..2 {
@@ -294,7 +302,37 @@ fn observation_admission_cannot_turn_invalid_or_duplicate_xbrl_cells_into_blanks
     let wrong_unit = source(&energy("").replace("unitRef=\"u\"", "unitRef=\"usd\""));
     assert_eq!(observed(&batch(&wrong_unit, false, "")).unwrap_err().refusal_code(), Some(184));
     let invalid = source(&energy("not-a-number"));
-    assert_eq!(observed(&batch(&invalid, false, "")).unwrap_err().refusal_code(), Some(270));
+    assert!(matches!(try_batch_with_map(&invalid, false, "", |map| map),
+        Err(ExtractionError::Decode(error)) if error.kind == XbrlErrorKind::InvalidFact));
+}
+
+#[test]
+fn malformed_numeric_or_incomplete_documents_never_return_partial_blank_observations() {
+    for token in ["not-a-number", "INF", "-INF", "NaN", "1e2", "&#160;", "&#x200B;"] {
+        let xml = source(&(energy("") + &energy(token)));
+        assert!(matches!(try_batch_with_map(&xml, false, "", |map| map),
+            Err(ExtractionError::Decode(error)) if error.kind == XbrlErrorKind::InvalidFact), "{token}");
+    }
+    let xml = source(&energy(""));
+    let truncated = xml.strip_suffix("</xbrli:xbrl>").unwrap();
+    assert!(matches!(try_batch_with_map(truncated, false, "", |map| map),
+        Err(ExtractionError::Decode(error)) if matches!(error.kind, XbrlErrorKind::MalformedXml(_))));
+}
+
+#[test]
+fn preexisting_text_and_date_blank_observations_keep_their_parser_profiles() {
+    let text = source(r#"<t:StationName contextRef="c" xml:lang="fr"> </t:StationName>"#);
+    let extracted = station_text_batch(&text);
+    assert_eq!(extracted.document().facts[0].value, XbrlValue::Text);
+    let admitted = observed(&extracted).unwrap(); let shown = view(&admitted);
+    assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(XBRL_BLANK_REASON) });
+    assert!(shown.extraction().parser_version.as_str().starts_with("3.map."));
+    assert!(matches!(&shown.key().cell.locator, FilingLocator::XbrlText { language, .. } if language == "fr"));
+    let date = peak_date_source(" ");
+    let admitted = observed(&peak_date_batch(&date)).unwrap();
+    let shown = view(&admitted);
+    assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(XBRL_BLANK_REASON) });
+    assert!(shown.extraction().parser_version.as_str().starts_with("2.map."));
 }
 
 #[test]

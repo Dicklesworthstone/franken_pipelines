@@ -15,7 +15,7 @@ use std::fmt;
 use std::ops::Range;
 
 pub const XBRL_PARSER_ID: &str = "fpline-xbrl.xbrl";
-pub const XBRL_PARSER_VERSION: &str = "1";
+pub const XBRL_PARSER_VERSION: &str = "2";
 
 const INSTANCE: &str = "http://www.xbrl.org/2003/instance";
 const LINKBASE: &str = "http://www.xbrl.org/2003/linkbase";
@@ -240,6 +240,10 @@ pub enum NumericToken {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum XbrlValue {
     Nil,
+    /// Present simple numeric item whose decoded text is empty or XML whitespace.
+    /// This retains an incomplete source observation, not a numeric value or a
+    /// claim that the source satisfies its XML Schema datatype.
+    BlankNumeric,
     Numeric(NumericToken),
     Fraction { numerator: NumericToken, denominator: NumericToken },
     Text,
@@ -1038,8 +1042,13 @@ fn decode_fact<'a>(
         if !node.children.is_empty() { return Err(error(node, XbrlErrorKind::UnsupportedFact, "non-fraction item must have simple content")); }
         match encoding {
             Encoding::Decimal | Encoding::Integer | Encoding::Float => {
-                let number = parse_numeric(trim_xml(&text), encoding).ok_or_else(|| error(node, XbrlErrorKind::InvalidFact, "invalid or unsupported numeric lexical token"))?;
-                XbrlValue::Numeric(number)
+                let token = trim_xml(&text);
+                if token.is_empty() {
+                    XbrlValue::BlankNumeric
+                } else {
+                    let number = parse_numeric(token, encoding).ok_or_else(|| error(node, XbrlErrorKind::InvalidFact, "invalid or unsupported numeric lexical token"))?;
+                    XbrlValue::Numeric(number)
+                }
             }
             Encoding::Text => XbrlValue::Text,
             _ => XbrlValue::UnvalidatedSimple,
@@ -1287,7 +1296,7 @@ fn is_exact(fact: &XbrlFact<'_>) -> bool {
 fn duplicate_status(left: &XbrlFact<'_>, right: &XbrlFact<'_>) -> DuplicateStatus {
     if left.nil != right.nil { return DuplicateStatus::Conflicting; }
     if left.value == right.value && left.decimals == right.decimals && left.precision == right.precision
-        && (matches!(left.value, XbrlValue::Nil | XbrlValue::Numeric(_)) || left.text == right.text)
+        && (matches!(left.value, XbrlValue::Nil | XbrlValue::BlankNumeric | XbrlValue::Numeric(_)) || left.text == right.text)
         && !matches!(left.value, XbrlValue::Numeric(NumericToken::NaN))
     { return DuplicateStatus::Identical; }
     if is_exact(left) && is_exact(right)
