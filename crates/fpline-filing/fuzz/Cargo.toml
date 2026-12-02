@@ -26,4 +26,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "bls_ppi_fg"
+path = "fuzz_targets/bls_ppi_fg.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
