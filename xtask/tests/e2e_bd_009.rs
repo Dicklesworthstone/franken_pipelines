@@ -57,9 +57,12 @@ fn plan_lint_self_test_and_fixtures_pass() {
         "plan_lint.py --self-test reported non-zero cases_failed: {stdout}"
     );
     assert!(
-        stdout.contains("\"cases_passed\":45"),
-        "plan_lint.py --self-test expected cases_passed=45: {stdout}"
+        stdout.contains("\"cases_passed\":47"),
+        "plan_lint.py --self-test expected cases_passed=47: {stdout}"
     );
+    for case in ["mutation.lmeaning_source_denominator", "ci.workflow_required_steps_and_receipts"] {
+        assert!(stdout.contains(case), "plan_lint.py --self-test did not run {case}: {stdout}");
+    }
 }
 
 #[test]

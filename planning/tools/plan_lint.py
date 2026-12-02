@@ -1908,6 +1908,20 @@ class Linter:
 
     def check_lmeaning(self) -> None:
         pairs = self.reg.lmeaning_pairs
+        if self.require_lmeaning:
+            identities = {
+                ("sibling", tuple(sorted(pair["codes"])))
+                if pair["kind"] == "sibling"
+                else ("subset", pair["parent"], tuple(sorted(pair["members"])))
+                for pair in pairs
+            }
+            if len(pairs) != 6 or len(identities) != 6:
+                self.add(
+                    self.docs[0] if self.docs else None, 1, "LMEANING-UNDECIDED", ERROR,
+                    f"expected 6 distinct L-MEANING source pairs in the {self.reg.source_mode} registry; "
+                    f"parsed {len(pairs)} rows with {len(identities)} distinct pairs",
+                )
+                return
         if not pairs:
             return
         # Locate §0.8 disposition block in the file set
@@ -2482,6 +2496,8 @@ def _parse_job_step_commands(job_body: str) -> list[dict[str, Any]]:
         steps_out.append({
             "name": step_name,
             "continue_on_error": continue_on_error,
+            "conditional": any(re.match(r"""^        (?:if|"if"|'if')\s*:""", sl) for sl in step_lines),
+            "yaml_lines": [sl.strip() for sl in step_lines if not sl.lstrip().startswith("#")],
             "commands": cmds,
         })
     return steps_out
@@ -2535,6 +2551,15 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
     has_pass2_cmd = False
     has_selftest_cmd = False
     has_e2e_cmd = False
+    has_receipt_check = False
+    has_strict_upload = False
+    receipt_paths = (
+        "ci-receipts/plan-lint-scope.json",
+        "ci-receipts/plan-lint-live-pass1.ndjson",
+        "ci-receipts/plan-lint-live-pass2.ndjson",
+        "ci-receipts/plan-lint-self-test.json",
+        "ci-receipts/bd-009-plan-lint.ndjson",
+    )
 
     swallow_re = re.compile(r"(?:\|\|\s*(?:true|:|exit\s+0)\b|;\s*true\b|\bset\s+\+e\b)")
     download_re = re.compile(r"\b(?:curl|wget|pip\s+install)\b")
@@ -2543,6 +2568,13 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
         sname = st["name"]
         if st["continue_on_error"]:
             problems.append(f"plan_lint step `{sname}` sets `continue-on-error: true`")
+        yaml_lines = st["yaml_lines"]
+        if "name: ci-plan-lint-artifacts" in yaml_lines:
+            has_strict_upload = (
+                any(line.startswith("uses: actions/upload-artifact@") for line in yaml_lines)
+                and "if-no-files-found: error" in yaml_lines
+                and all(path in yaml_lines for path in receipt_paths)
+            )
         cmds = st["commands"]
         if not cmds:
             continue
@@ -2551,6 +2583,10 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
             for c in cmds
         )
         step_text = "\n".join(cmds)
+        required_step = False
+        if "set -euo pipefail" in cmds and all(f"test -s {path}" in cmds for path in receipt_paths):
+            has_receipt_check = True
+            required_step = True
         for cmd in cmds:
             if swallow_re.search(cmd):
                 problems.append(f"plan_lint step `{sname}` swallows errors: `{cmd[:90]}`")
@@ -2574,6 +2610,7 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
                     and ("contract_files" in cmd and "find crates" in step_text and "CONTRACT.md" in step_text)
                 ):
                     has_pass1_cmd = True
+                    required_step = True
                 if (
                     "--source auto" in cmd
                     and "--require-lmeaning" in cmd
@@ -2582,8 +2619,12 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
                     and "planning/PLAN_SPINE.md" in cmd
                 ):
                     has_pass2_cmd = True
+                    required_step = True
             if "tests/e2e/bd-009-plan-lint.sh" in cmd:
                 has_e2e_cmd = True
+                required_step = True
+        if required_step and st["conditional"]:
+            problems.append(f"plan_lint required step `{sname}` must run without an `if:` condition")
 
     if not has_scope_cmd:
         problems.append("plan_lint job missing active `--check-scope planning/tools/plan_lint_scope.toml` step")
@@ -2601,6 +2642,10 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
         problems.append("plan_lint job missing active `planning/tools/plan_lint.py --self-test` step")
     if not has_e2e_cmd:
         problems.append("plan_lint job missing active `tests/e2e/bd-009-plan-lint.sh` step")
+    if not has_receipt_check:
+        problems.append("plan_lint job must verify that all five receipt files exist and are nonempty")
+    if not has_strict_upload:
+        problems.append("ci-plan-lint-artifacts must upload all five receipt paths with if-no-files-found: error")
 
     return problems
 
@@ -2763,6 +2808,35 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         and ocm.get("status") == "none_present_in_linted_files",
         f"rc={rc} errs={errs[:3]} canon={summary['canonical_codes']} sec76={summary['sec76_codes']} lm={summary['lmeaning_pairs']} ocm={ocm}",
     )
+
+    registry_text = pathlib.Path(reg_file).read_text(encoding="utf-8")
+    first_pair = "  - 209 IntradayCap ⊂ 230 EvidenceCeilingExceeded;\n"
+    another_pair = "  - 207 Conflicted ⊃ 248 ConflictedLinkJoin;\n"
+    denominator_mutations = (
+        ("unrecognized_header", registry_text.replace("Same-meaning pairs", "Same meaning pairs", 1), 0),
+        ("omitted_pair", registry_text.replace(another_pair, "", 1), 5),
+        ("duplicate_pair", registry_text.replace(another_pair, first_pair, 1), 6),
+    )
+    missed_denominator_mutants = []
+    with tempfile.TemporaryDirectory() as td:
+        for name, mutated, parsed in denominator_mutations:
+            fixture = pathlib.Path(td) / f"{name}.md"
+            fixture.write_text(mutated, encoding="utf-8")
+            rc_mut, found, summary_mut = run_lint(
+                [plan_file], source="bootstrap", registry_path=str(fixture), spine_path=spine_file,
+                require_lmeaning=True, require_reg_parity=True,
+            )
+            if (
+                mutated == registry_text or rc_mut != 1 or summary_mut["lmeaning_pairs"]["total"] != parsed
+                or not any(
+                    f["check"] == "LMEANING-UNDECIDED"
+                    and f["severity"] == ERROR
+                    and "expected 6 distinct L-MEANING source pairs" in f["msg"]
+                    for f in found
+                )
+            ):
+                missed_denominator_mutants.append(name)
+    check("mutation.lmeaning_source_denominator", not missed_denominator_mutants, str(missed_denominator_mutants))
 
     # 2. Golden: Pass 1 (plan + docs/ + crates/*/CONTRACT.md) and Pass 2 (planning/draft/P*.md + PLAN_SPINE.md)
     doc_files = sorted(str(p) for p in (repo_root / "docs").rglob("*.md") if p.is_file())
@@ -2955,6 +3029,42 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         ]
         missed_muts = [mname for mname, mtext in wf_muts if mtext == wf_text or not validate_ci_workflow(mtext)]
         check("ci.workflow_bypass_negatives", not missed_muts, f"missed={missed_muts}")
+        required_steps = (
+            "Run GATE-PLAN-LINT-01 Pass 1",
+            "Run GATE-PLAN-LINT-01 Pass 2",
+            "Run BD-009 FMT-TESTLOG-1 e2e verification",
+            "Require all GATE-PLAN-LINT-01 receipts",
+        )
+        missing_guards = []
+        for step in required_steps:
+            variant, edits = re.subn(
+                rf"(^      - name: {re.escape(step)}[^\n]*$)",
+                r"\1\n        if: ${{ false }}",
+                wf_text, count=1, flags=re.M,
+            )
+            if edits != 1 or not any(
+                step in p and "must run without an" in p for p in validate_ci_workflow(variant)
+            ):
+                missing_guards.append(step)
+        for name, variant, diagnostic in (
+            (
+                "missing_receipt_check",
+                wf_text.replace("          test -s ci-receipts/bd-009-plan-lint.ndjson\n", "", 1),
+                "must verify that all five receipt files exist and are nonempty",
+            ),
+            (
+                "warn_on_missing_receipts",
+                wf_text.replace(
+                    "            ci-receipts/bd-009-plan-lint.ndjson\n          if-no-files-found: error",
+                    "            ci-receipts/bd-009-plan-lint.ndjson\n          if-no-files-found: warn",
+                    1,
+                ),
+                "must upload all five receipt paths with if-no-files-found: error",
+            ),
+        ):
+            if variant == wf_text or not any(diagnostic in p for p in validate_ci_workflow(variant)):
+                missing_guards.append(name)
+        check("ci.workflow_required_steps_and_receipts", not missing_guards, str(missing_guards))
     else:
         failures.append(f"ci.missing: {ci_path}")
 
@@ -3053,7 +3163,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.list_lmeaning:
         print(json.dumps(summary["lmeaning_pairs"], ensure_ascii=False, indent=2))
-        return 0
+        return rc if args.require_lmeaning else 0
 
     if not args.quiet:
         for f in findings:

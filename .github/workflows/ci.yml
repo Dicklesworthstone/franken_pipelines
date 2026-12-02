@@ -407,6 +407,16 @@ jobs:
           set -euo pipefail
           FPLINE_TESTLOG_OUT="ci-receipts/bd-009-plan-lint.ndjson" bash tests/e2e/bd-009-plan-lint.sh
 
+      - name: Require all GATE-PLAN-LINT-01 receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s ci-receipts/plan-lint-scope.json
+          test -s ci-receipts/plan-lint-live-pass1.ndjson
+          test -s ci-receipts/plan-lint-live-pass2.ndjson
+          test -s ci-receipts/plan-lint-self-test.json
+          test -s ci-receipts/bd-009-plan-lint.ndjson
+
       - name: Upload GATE-PLAN-LINT-01 artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -418,4 +428,4 @@ jobs:
             ci-receipts/plan-lint-live-pass2.ndjson
             ci-receipts/plan-lint-self-test.json
             ci-receipts/bd-009-plan-lint.ndjson
-          if-no-files-found: warn
+          if-no-files-found: error
