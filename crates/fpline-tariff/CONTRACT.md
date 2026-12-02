@@ -14,6 +14,13 @@ evidence; it does not authenticate the source or establish operative authority.
 The dated movement adapter is responsible for applicable basis, effective dates,
 legal status, source disclosure and the separate filed-rate and PCT decisions.
 
+
+`assess_movement` connects this shared function to actual retained legal interval
+selections and the neutral BD-409 rate-basis handoff. It checks movement grain,
+knowledge cut, operative source status, the separate price roles, notice vintage,
+physical basis and annual reset eligibility before producing an internal,
+`screen-only` assessment. It does not create a registered persistent record.
+
 ## 2. Inputs
 
 - `CeilingCents`: a nonnegative exact USD `Price`, a complete cited `BasisRow`,
@@ -37,6 +44,26 @@ same checks. Values and input units use the nonnegative range of `i128`; exact
 decimal input scale is bounded by `Price`'s existing maximum of 38. Conversion
 to hundredth-cent units must be exact and representable.
 
+
+### Dated movement inputs
+
+`MovementCeilingSpec` carries a current `SelectedMovementBasis`, an explicit
+indexed, non-index reset or initial-rate seed, optional proposed rate and evidenced
+grandfathered floor, applicable notice, index year, fixed reporting UTC offset,
+evaluation time, source-owner mapping admission, rules and sender restrictions.
+Each basis handoff retains its actual `LegalIntervalSelection` sources. Rate
+operands retain selected Rate payloads plus the admitted movement, schedule,
+component and complete denominator row.
+
+A `SelectedIndexNotice` binds an actual operative FERC Notice selection to its
+accession, version, year and explicit six-decimal `NoticeMultiplier` extraction.
+The extraction carries its own `FilingAdmission`; its source reference and digest
+must identify that exact selected notice. This is an admitted source-owner term,
+not a parser or source authentication facility. A Notice Clause can carry the
+underlying published text. Ordinary bounded fractions are not abused to represent
+an index multiplier greater than one. Mapping and extraction admissions must be
+available by the knowledge cut and have valid nonzero admission witnesses.
+
 ## 3. Outputs
 
 `CeilingOutcome` retains the original ceiling Price and its full basis, both
@@ -55,6 +82,17 @@ persistent `oic_` record, `LegalFact`, Claim, qualification receipt or export.
 The kernel's getters are usable by callers already holding these supplied
 inputs. A wrapper that adds named or restricted evidence must preserve and
 reapply its own aggregate disclosure guard.
+
+
+`MovementCeiling` is opaque and retains the complete input specification. Its
+`project` method rechecks current source rights before releasing a
+`MovementCeilingView`. The view distinguishes prior ceiling, prior filed rate,
+proposed rate, reset base, grandfathered floor, arithmetic outcome, ceiling
+comparison, change classification, required decrease disposition, and each
+consumed legal status with refund conditions. Filed proposals remain identified
+as Filed; they do not establish an operative rate or discharge an effective
+decrease. `require_ceiling_rules` checks only the supported mathematical screen;
+`require_assured` always refuses while this path is unqualified.
 
 ## 4. Invariants
 
@@ -76,6 +114,30 @@ reapply its own aggregate disclosure guard.
 8. `ceiling::next` is the single ceiling formula. It makes no statement that a
    filed rate is effective, a legal action is permitted, or an oracle has passed.
 
+
+9. Basis evidence must resolve to the actual selected legal facts and match the
+   source digest, vintage, locator and status witness. Every selected status
+   interval is checked; a supported label cannot promote a Filed authority.
+10. A prior ceiling must come from an IndexCeiling record. Prior and current
+    rates require their own rate records. All selections use the same world and
+    knowledge cut and the exact declared movement intervals. Prior and current
+    movement keys match and their intervals are adjacent.
+11. The movement interval lies within the explicitly offset July index year.
+    A prior ceiling or non-index reset can enter one annual multiplication only
+    when its actual legal effective start falls in the preceding index year. A reset inside
+    the current year or with missing intervening years is refused; it is never
+    silently compounded. Initial-rate assessment requires an actual effective start in the current
+    index year and establishes its base without an additional proposal, notice
+    or grandfather floor. Evaluation time cannot exceed the knowledge cut.
+12. Required decreases use the underlying rate's legal effective start, not the
+    start of a sliced query interval. The July deadline is inclusive. A
+    grandfathered floor can limit a required decrease but cannot authorize an
+    increase above the nominal indexed ceiling.
+13. The union of restrictions includes the complete legal query, nonwinning
+    selection evidence, mapping admission, notice extraction admission and
+    sender taint. Named TypedValue access and internal disclosure are required
+    before semantic inspection. Cached results retain inputs, not access grants.
+
 ## 5. Refusals
 
 | Condition | Result |
@@ -90,6 +152,16 @@ reapply its own aggregate disclosure guard.
 The kernel assigns no fabricated legal refusal number to a rounding tie.
 Movement-level 706, 707, 221, 222 and 272 belong to the dated source/authority
 assessment; an arithmetic result alone cannot supply those decisions.
+
+
+The movement adapter additionally reports 221 for a missing applicable notice,
+222 for insufficient actual legal status, 272 for an unresolved or missing basis,
+208 for an admission unavailable at the cut, 706 for an indexed ceiling breach,
+and 707 for an overdue required decrease. These are diagnostic outcomes; this
+slice does not resolve a production legal proposition or authorize a charge.
+Wrong movement, year, cut, source binding, price role or unsupported reset timing
+is a typed input error. Unauthorized aggregate reads return the common suppressed
+projection without revealing semantic errors or a result fingerprint.
 
 ## 6. Determinism class
 
@@ -106,6 +178,14 @@ Price representations differ. The module-source digest is an implementation
 identity, not an attestation of executable bytes or of the shared arithmetic
 dependency. Build and gate owners must also bind the applicable dependency
 revision and independent replay evidence.
+
+
+Movement identity binds the complete basis handoffs and selected evidence,
+role-tagged rates, all physical denominator definitions and their sources, mapping
+and notice extraction admissions, exact notice term, year, offset, evaluation
+time, sender restriction, movement implementation source and arithmetic receipt. Canonically sorted selection
+identities make basis citation ordering irrelevant while retaining duplicates.
+The assessment takes an explicit evaluation time and reads no process clock.
 
 ## 7. Evidence class of outputs
 
@@ -131,6 +211,14 @@ and knowledge cut, preserve rate and ceiling roles, determine basis and reset
 applicability, and retain non-final status and refund exposure. Docket outcomes,
 PCT and revenue/COS have separate meanings and are not inferred here.
 
+
+The movement adapter supports one complete interval with stable rate values;
+a rate change within that interval requires a split. Aggregate selection and
+segment bounds are checked before derived allocations. Initial assessments and
+non-index assessments reject inapplicable notice/floor inputs. Non-index reset
+bases require an operative current rate. A Filed-only indexed proposal may be
+screened arithmetically while its nonoperative status remains visible.
+
 ## 9. Oracles
 
 `tests/ceiling.rs` contains synthetic and bead-specification regressions:
@@ -150,11 +238,24 @@ PCT and revenue/COS have separate meanings and are not inferred here.
 These tests do not contain the sealed independent BD-061 notice chain or all
 BD-062 SFPP/Epping movement captures. They are not official-source goldens.
 
+
+`tests/movement.rs` builds actual LegalFacts and LegalHistory selections. Its
+synthetic regressions exercise the Epping specification values, explicit notice
+extractions, source and status binding, incorrect price roles, basis/cut/movement
+mismatches, annual resets, initial and non-index cases, required-decrease timing,
+grandfathered floors, rounding ties, fingerprint identity and current disclosure
+on both calculation and cached projection. They are not sealed official captures.
+
 ## 10. Known gaps
 
-This arithmetic slice alone does not close BD-079 or BD-089. Their independent
-official captures, all SFPP and Item 310 comparisons, dated authority chain,
+These arithmetic and movement slices do not close BD-079 or BD-089. Their independent
+official captures, all SFPP and Item 310 comparisons, automatic dated-authority acquisition,
 production extraction/comparator replay, shared-path absorption comparison,
 candidate-cut multiplier and movement witnesses, registered CLI, FMT-TESTLOG-1
 evidence and CAS retention must be completed by their owning paths. No M0
 KA-RB-02 PASS or tariff-effectiveness claim follows from these unit regressions.
+
+Signed PCT, docket exceptions, rollover population reconciliation, same-year
+reset comparisons and order-driven ceiling recomputation remain separate work.
+The explicit admissions are trusted in-process handoffs; authenticated mapping,
+notice-term storage and source acquisition remain upstream responsibilities.

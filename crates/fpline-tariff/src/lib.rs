@@ -1,4 +1,4 @@
-//! Pure tariff calculations over explicit source-bearing inputs.
+//! Exact tariff calculations over explicit source-bearing inputs.
 //!
 //! The ceiling kernel computes an exact USD/barrel result and leaves an exact
 //! half-way rounding case unresolved. Input citations identify supplied sources;
@@ -7,8 +7,16 @@
 #![forbid(unsafe_code)]
 
 pub mod ceiling;
+pub mod movement;
 
 pub use ceiling::{
     CeilingCents, CeilingError, CeilingOperand, CeilingOutcome, CeilingRoundingWitness,
     CeilingRules, NoticeMultiplier, SourceIdentity,
+};
+
+pub use movement::{
+    CeilingComparison, DecreaseDisposition, MovementCeiling, MovementCeilingSeed,
+    MovementCeilingSpec, MovementCeilingView, MovementChange, MovementError,
+    MovementLegalStatus, SelectedIndexNotice, SelectedMovementBasis, SelectedTariffPrice,
+    assess_movement, index_period,
 };

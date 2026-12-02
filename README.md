@@ -111,7 +111,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
-| `fpline-tariff` | Shared exact oil-index ceiling calculation with source-bound USD/barrel prices, published notice precision and explicit rounding-tie candidates |
+| `fpline-tariff` | Exact oil-index ceilings and dated movement assessments with distinct price roles, notice/basis evidence, required-decrease checks and guarded internal views |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
@@ -195,6 +195,17 @@ legal records can use the shared current-disclosure guard, which retains restric
 from the complete legal query and rechecks them when cached results are read.
 The specification regressions can be run with
 `rch exec --require-remote -- cargo test -p fpline-tariff`.
+
+Dated movement assessment uses actual legal-history selections and the shared
+rate-basis handoff. It checks source status, vintage, movement scope and knowledge
+cut; distinguishes prior ceiling from prior filed rate; and reports indexed
+breaches, required decreases and evidenced grandfather floors separately.
+A filed proposal is not promoted to an effective rate. Reset eligibility uses the
+underlying rate's effective date, and a grandfather floor never permits an indexed
+increase above the nominal ceiling. Results retain refund conditions and recheck
+source rights on later reads. These are internal `screen-only` diagnostics; the
+independent official-source replay, complete legal workflow and product CLI are
+still required.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected
