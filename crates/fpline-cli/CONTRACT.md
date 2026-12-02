@@ -1,5 +1,8 @@
 # fpline-cli
 
+- **Authoring bead:** `BD-045`
+- **Earliest consuming bead:** `BD-046` (`fpl-bd-046-k82`)
+
 ## Purpose
 
 Expose installed Faceplate commands through the `fpline` binary. This BD-045
