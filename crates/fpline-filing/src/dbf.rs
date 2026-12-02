@@ -217,14 +217,21 @@ impl<'a> DbfMappedCell<'a> {
     pub const fn reporting_year(&self) -> i32 { self.reporting_year }
     pub const fn status(&self) -> DbfCellStatus { self.status }
     pub fn observations(&self) -> &[DbfObservation<'a>] { &self.observations }
-    pub fn require_usable(&self) -> Result<&DbfObservation<'a>, DbfExtractionError> {
+    /// A retained blank still needs a unique, active source row. Deleted,
+    /// absent, unasked and conflicting rows never become blank observations.
+    pub(crate) fn require_observed(&self) -> Result<&DbfObservation<'a>, DbfExtractionError> {
         match self.status {
             DbfCellStatus::Conflicted => Err(DbfExtractionError::Conflicted),
             DbfCellStatus::NotCollected => Err(DbfExtractionError::UnaskedAsZero),
-            DbfCellStatus::Absent | DbfCellStatus::Blank => Err(DbfExtractionError::Incomplete),
-            DbfCellStatus::Present => self.observations.iter().find(|x| !x.deleted)
+            DbfCellStatus::Absent => Err(DbfExtractionError::Incomplete),
+            DbfCellStatus::Present | DbfCellStatus::Blank => self.observations.iter().find(|x| !x.deleted)
                 .ok_or(DbfExtractionError::Incomplete),
         }
+    }
+    pub fn require_usable(&self) -> Result<&DbfObservation<'a>, DbfExtractionError> {
+        let observed = self.require_observed()?;
+        if observed.value().is_none() { return Err(DbfExtractionError::Incomplete); }
+        Ok(observed)
     }
 }
 

@@ -11,11 +11,11 @@
 //! lazy domain callback after all material sources pass current disclosure.
 
 use crate::{
-    ClaimError, DisclosureForm, Existence, FilingSelection, GuardedOutput, Label,
+    ClaimError, Existence, FilingSelection, GuardedOutput, Label,
     MAX_RECORD_ITEMS, Projected, RecordError, RightsManifest, SourceRestrictions,
     ViewContext, guard,
 };
-use crate::record::guard_named_record;
+use crate::filing::guard_filing_payload;
 use std::collections::BTreeSet;
 
 // These are the same value owners already used by the public filing API. The
@@ -75,6 +75,8 @@ where
     bytes.extend_from_slice(&world.to_canonical_bytes());
     bytes.extend_from_slice(label.digest().as_bytes());
     bytes.extend_from_slice(hash(&rights.canonical_bytes()).as_bytes());
+    let contains_text = selections.iter()
+        .any(|selection| selection.fact().contains_free_text());
     let selections: BTreeSet<_> = selections.iter().map(|selection| selection.selection_digest()).collect();
     bytes.extend_from_slice(&(selections.len() as u64).to_le_bytes());
     for selection in selections { bytes.extend_from_slice(selection.as_bytes()); }
@@ -83,10 +85,7 @@ where
         world, label: &label, existence: &Existence::ContentOnly,
         digest: hash(&bytes), rights: &rights,
     }), context, || {
-        guard_named_record(context).map_err(E::from)?;
-        if context.usage.form != DisclosureForm::TypedValue {
-            return Err(RecordError::Invalid("filing calculation requires TypedValue disclosure").into());
-        }
+        guard_filing_payload(context, &rights, contains_text).map_err(E::from)?;
         materialize()
     })
 }

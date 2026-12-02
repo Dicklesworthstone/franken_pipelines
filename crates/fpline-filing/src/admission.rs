@@ -8,7 +8,7 @@ use crate::{
     dbf::{DbfExtractionBatch, DbfExtractionError, DBF_SCHEDULE_PARSER_ID, DBF_SCHEDULE_PARSER_VERSION},
     extract::{ExtractionBatch, ExtractionUseError, MappedValue, FILING_PARSER_ID, FILING_PARSER_VERSION},
     lexical::{DateSupport, Decimal, LexicalError},
-    mapping::{MemberRole, ScheduleAddress},
+    mapping::{MemberRole, ScheduleAddress, ValueTransform},
 };
 use fpline_claim::{
     Existence, FilingAccuracy, FilingCell, FilingDateSupport, FilingDimensionValue, FilingExtraction, FilingFact,
@@ -25,6 +25,11 @@ use fpline_units::{
 };
 use fpline_xbrl::xbrl::{ContextMember, PeriodDate, PeriodDateKind, SourceLocator, XbrlPeriod};
 use std::{collections::BTreeMap, fmt, ops::Range};
+
+/// Nonnumeric observation reasons. These remain distinct from `xsi-nil` and
+/// from an absent cell; interpreting either as zero needs a separate cited rule.
+pub const XBRL_BLANK_REASON: &str = "xbrl-blank";
+pub const DBF_BLANK_REASON: &str = "dbf-blank";
 
 #[derive(Debug)]
 pub enum AdmissionError {
@@ -165,7 +170,20 @@ pub fn admit_xbrl(
     respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
-    build_xbrl(None, batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
+    build_xbrl(None, false, batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+/// Retain an actual source observation, including a present blank, as an
+/// immutable FilingFact. A blank is `Nil` with `XBRL_BLANK_REASON`, retaining its
+/// exact lexical token and locator. It grants no numeric use or completeness;
+/// `admit_xbrl` and the extraction's `require_usable` still refuse blanks.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_xbrl_observation(
+    batch: &ExtractionBatch<'_>, rule_id: &str, occurrence: usize,
+    respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_xbrl(None, true, batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
 }
 
 /// Append a corrected interpretation of the same source cell and issuer vintage.
@@ -178,19 +196,30 @@ pub fn reextract_xbrl(
     respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
-    build_xbrl(Some(previous), batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
+    build_xbrl(Some(previous), false, batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+/// Reinterpret an observed cell while preserving blank state and the core's
+/// immutable source, issuer-vintage and inherited-restriction checks.
+#[allow(clippy::too_many_arguments)]
+pub fn reextract_xbrl_observation(
+    previous: &FilingFact, batch: &ExtractionBatch<'_>, rule_id: &str, occurrence: usize,
+    respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_xbrl(Some(previous), true, batch, rule_id, occurrence, respondent, context, convention, registry, act, source, sender_taint)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_xbrl(
-    previous: Option<&FilingFact>, batch: &ExtractionBatch<'_>, rule_id: &str, occurrence: usize,
+    previous: Option<&FilingFact>, retain_blank: bool, batch: &ExtractionBatch<'_>, rule_id: &str, occurrence: usize,
     respondent: &XbrlRespondentBinding, context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
     let rule = batch.mapping().rule(rule_id).ok_or(AdmissionError::MissingCell)?;
     let cell = batch.cell(rule_id).ok_or(AdmissionError::MissingCell)?;
     let mapped = cell.require_present()?.get(occurrence).ok_or(AdmissionError::MissingCell)?;
-    let value = mapped.require_usable()?;
+    let value = if retain_blank { mapped.require_observed()? } else { mapped.require_usable()? };
     let decoded = &batch.document().facts[mapped.fact_index()];
     let source_context = &batch.document().contexts[mapped.context_index()];
     if source_context.entity.scheme != respondent.scheme || source_context.entity.identifier != respondent.identifier {
@@ -200,6 +229,7 @@ fn build_xbrl(
     let unit = rule.unit();
     let filing_value = match value {
         MappedValue::Nil => FilingValue::nil(scope("xsi-nil")?),
+        MappedValue::Blank => FilingValue::nil(scope(XBRL_BLANK_REASON)?),
         MappedValue::Decimal(decimal) => {
             let unit = unit.ok_or(AdmissionError::UndeclaredUnit)?;
             let accuracy = FilingAccuracy::from_xbrl(decoded.decimals.as_deref(), decoded.precision.as_deref())
@@ -220,9 +250,7 @@ fn build_xbrl(
             DateSupport::List(dates) => FilingDateSupport::List(dates.clone()),
             DateSupport::InclusiveRange { start, end } => FilingDateSupport::InclusiveRange { start: *start, end: *end },
         })?,
-        // Free text remains an explicit extraction output until the core can
-        // preserve its nonnumeric value shape without conferring numeric use.
-        _ => return Err(AdmissionError::UnsupportedValue),
+        MappedValue::Text(text) => FilingValue::text(text)?,
     };
     let mut dimensions = BTreeMap::new();
     for container in [&source_context.segment, &source_context.scenario].into_iter().flatten() {
@@ -236,10 +264,21 @@ fn build_xbrl(
         }
     }
     let source_sha256 = source_digest(batch.source_sha256())?;
-    let parser = parser_binding(FILING_PARSER_ID, FILING_PARSER_VERSION, batch.mapping().sha256(), convention, Some(respondent.authority), Some(batch.request().effective_on))?;
+    let textual = rule.transform() == Some(ValueTransform::Text);
+    // The textual profile adds the language aspect to the filing cell. Keep
+    // existing numeric/date extraction identities stable for pinned replays.
+    let parser_version = if textual { "3" } else { FILING_PARSER_VERSION };
+    let parser = parser_binding(FILING_PARSER_ID, parser_version, batch.mapping().sha256(), convention, Some(respondent.authority), Some(batch.request().effective_on))?;
+    let element = qname(&decoded.concept);
+    let context_id = source_context.id.clone();
+    let locator = match decoded.language.as_deref().filter(|lang| textual && !lang.is_empty()) {
+        Some(language) => FilingLocator::XbrlText {
+            element, context: context_id, dimensions, language: language.to_ascii_lowercase(),
+        },
+        None => FilingLocator::Xbrl { element, context: context_id, dimensions },
+    };
     let spec = fact_spec(context, FilingCell {
-        respondent: respondent.respondent.clone(), form: rule.address().form.clone(), period,
-        locator: FilingLocator::Xbrl { element: qname(&decoded.concept), context: source_context.id.clone(), dimensions },
+        respondent: respondent.respondent.clone(), form: rule.address().form.clone(), period, locator,
     }, filing_value, decoded.raw_lexical_token.to_owned(), source_sha256, parser.clone());
     let fact = admit_fact(previous, spec, act, source, sender_taint)?;
     Ok(AdmittedExtraction { fact, provenance: ExtractionProvenance {
@@ -259,7 +298,19 @@ pub fn admit_dbf(
     context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
-    build_dbf(None, batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
+    build_dbf(None, false, batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+/// Preserve an active, uniquely mapped DBF blank field as a nonnumeric
+/// `DBF_BLANK_REASON` observation with its original padded bytes and coordinates.
+/// Missing, unasked, deleted and conflicting cells still refuse admission.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_dbf_observation(
+    batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
+    context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_dbf(None, true, batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
 }
 
 /// Append a parser or mapping correction for an existing DBF FilingFact. The
@@ -271,12 +322,23 @@ pub fn reextract_dbf(
     context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
-    build_dbf(Some(previous), batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
+    build_dbf(Some(previous), false, batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
+}
+
+/// Re-extract a retained DBF observation under a changed pinned interpretation.
+/// Blank fields keep their source bytes, lineage and nonnumeric reason.
+#[allow(clippy::too_many_arguments)]
+pub fn reextract_dbf_observation(
+    previous: &FilingFact, batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
+    context: &FilingAdmissionContext, convention: PeriodConvention,
+    registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
+) -> Result<AdmittedExtraction, AdmissionError> {
+    build_dbf(Some(previous), true, batch, rule_id, respondent, context, convention, registry, act, source, sender_taint)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn build_dbf(
-    previous: Option<&FilingFact>, batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
+    previous: Option<&FilingFact>, retain_blank: bool, batch: &DbfExtractionBatch<'_>, rule_id: &str, respondent: &LegacyRespondentBinding,
     context: &FilingAdmissionContext, convention: PeriodConvention,
     registry: &Registry, act: &LegalFact, source: &SourceRestrictions, sender_taint: &Label,
 ) -> Result<AdmittedExtraction, AdmissionError> {
@@ -285,9 +347,11 @@ fn build_dbf(
         || respondent.legacy_respondent != request.respondent { return Err(AdmissionError::IdentityMismatch); }
     let rule = batch.mapping().rule(rule_id).ok_or(AdmissionError::MissingCell)?;
     let cell = batch.cell(rule_id).ok_or(AdmissionError::MissingCell)?;
-    let observed = cell.require_usable()?;
-    let decimal = *observed.value().ok_or(AdmissionError::UnsupportedValue)?;
-    let value = exact_value(decimal, &rule.unit.unit, rule.unit.basis.as_deref(), rule.unit.currency.as_deref(), observed.declared_decimal_count(), registry)?;
+    let observed = if retain_blank { cell.require_observed()? } else { cell.require_usable()? };
+    let value = match observed.value() {
+        Some(decimal) => exact_value(*decimal, &rule.unit.unit, rule.unit.basis.as_deref(), rule.unit.currency.as_deref(), observed.declared_decimal_count(), registry)?,
+        None => FilingValue::nil(scope(DBF_BLANK_REASON)?),
+    };
     let year = cell.reporting_year();
     let period = filing_period(&XbrlPeriod::Duration {
         start: PeriodDate { kind: PeriodDateKind::Date, lexical: format!("{year:04}-01-01") },

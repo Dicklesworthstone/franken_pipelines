@@ -1,0 +1,174 @@
+# fpline-ratebase contract (BD-076, partial implementation)
+
+## Purpose
+
+Provide the shared D-11 five-year Kahn oil-index calculation, an admitted workbook
+cell adapter and a source-guarded comparison against independently supplied oracle
+expectations. Calculations expose their cohort and intermediate witnesses. They
+do not certify the Commission's NOPR or final workpaper, independent filing
+lineage, a regulatory finding or a completed delivery milestone.
+
+## Inputs
+
+`kahn::KahnInput` contains an explicitly declared eligible cohort. Each row has
+a canonical CID and exact compatible USD costs and barrel-mile quantities for
+both endpoints. Separate exact PPI endpoints and the workbook's admitted
+percentile convention are mandatory. The numerical caller owns period, currency,
+unit, source and scope admission; no input is silently inferred from a label.
+
+Rows normalize to CID order. Duplicate CIDs, nonpositive base costs, negative
+endpoint costs, nonpositive volumes and nonpositive PPI refuse. A zero endpoint
+cost is valid. The implementation supports type 7; a supplied type-6 convention
+refuses rather than silently changing the workbook's method.
+
+`workpaper::WorkpaperSpec` is a handoff from the extraction/admission owner, not
+an XLSX parser. It retains exact decimal/scientific tokens and worksheet/A1 cells,
+workbook SHA-256, accession and vintage, original publication and admission
+clocks, a mapping digest, the complete declared CID universe, explicit exclusions,
+PPI endpoints/series, percentile formulas and every consumed source admission.
+Five-year endpoint dates, USD costs and a complete compatible barrel-mile basis
+are checked. Each source must explicitly bind its own digest in its rights
+manifest; an empty manifest does not implicitly authorize it.
+
+`oracle::KahnOracleSpec` separately supplies a frozen expected eligible panel,
+retained CID set, base weights, endpoint operands, expected unrounded answer,
+original world/cut, answer cell and registered absolute tolerance. The caller
+must obtain the expected content pin independently and authenticate the
+admission. A caller-supplied matching digest alone does not prove independence.
+
+## Outputs
+
+`kahn::compute_kahn` returns a receipt retaining every exact per-CID growth ratio,
+inclusive band membership, full and retained cohort counts, exact interpolation
+witnesses, full-cohort and diagnostic band medians, simple and base-weighted
+trimmed means, separate annualization components, PPI growth and the signed
+percentage-point differential. Input and receipt identities are canonical.
+
+`Workpaper::project` returns an opaque calculation; projecting it under current
+permissions releases the admitted source cells, exact kernel inputs and receipt.
+`oracle::compare_workpaper` aggregates actual and expected source restrictions
+before calculation or comparison. Its opaque cached handle repeats that check.
+The comparison records structural mismatches or an exact unrounded residual,
+absolute error, tolerance verdict and separately rounded display witnesses.
+Source, adapter, numerical and comparison function identities are bound in the
+corresponding fingerprints.
+
+## Invariants
+
+The median is over all eligible rows. Only the two means use the inclusive
+linearly interpolated 10th-to-90th percentile band. Base-year barrel-miles supply
+the weights. Each statistic is annualized separately before averaging; the
+workbook PPI endpoint ratio is annualized separately before subtraction.
+
+Membership is decided using exact rational comparisons, including ties and
+values that collapse to the same binary64 representation. A bounded private wide
+integer workspace avoids overflow in comparisons. Means use a fixed balanced
+reduction in CID order, avoiding an ever-growing product of unrelated rational
+denominators. Positive growth factors are retained through annualization so a
+near-total decline does not become an exact total decline after rounding.
+
+The implementation never drops an invalid eligible row, silently changes a
+quantile convention, substitutes an endpoint weight, or uses display rounding
+to establish agreement. The diagnostic median of the retained band never enters
+the differential. No network, filesystem, host clock or locale participates.
+
+The workbook adapter enforces the declared universe including excluded rows.
+Exclusion, mapping and basis sources remain authorization inputs even when they
+contribute no number. Original source availability must precede the original cut.
+The literal `PERCENTILE`/`PERCENTILE.INC` formula profile preserves the original
+range expression; the extraction owner remains responsible for resolving its
+complete cohort. Arbitrary Excel evaluation is outside this adapter.
+
+Oracle comparison checks workbook identity, exact eligible and retained CID
+sets, exact base weights and all endpoint operands before numerical acceptance.
+Agreement of counts or displayed answers cannot compensate for a structural
+mismatch. The actual binary64 answer is decoded exactly for rational residual
+comparison against a registered tolerance no greater than 1e-9 percentage points.
+An unrepresentable comparison refuses; it never underflows into acceptance.
+
+Actual workbook, expected workbook, oracle-manifest and tolerance-source rights
+all participate in the combined guard. A substituted candidate cannot expose
+an inaccessible expected workbook. Hidden material suppresses the operation
+before temporal or numeric diagnostics. Full views require current internal
+TypedValue disclosure, and cached handles retain their original sender taint.
+
+## Refusals
+
+`KahnError` distinguishes missing or oversized cohorts, malformed or repeated
+CIDs, invalid operand domains, unsupported percentile methods, empty retained
+bands and arithmetic/range failures. These are library errors, not invented
+FPLINE refusal-registry entries. An unrepresentable exact row growth refuses
+instead of silently converting its selection to floating point.
+
+The source adapter distinguishes schema/formula errors (242), source-rights
+coverage (344), incompatible basis (180), currency (182), unknown availability
+(221) and known future availability/admission (208). Existing shared projection
+refusals and hidden-record precedence remain authoritative. These are existing
+registered codes; numerical and structural mismatches do not invent new ones.
+
+## Determinism class
+
+Row operands and growth ratios are Exact. Receipts, means and fifth roots use
+canonical binary64 and the sole `fpline_core::det::pow` software boundary with
+fixed ordering. Their declared class is BitwisePortable, matching the core's
+deterministic arithmetic contract; cross-platform execution remains pending.
+This is not an interval enclosure or a proof of a numerical-error bound.
+
+## Evidence class of outputs
+
+A numerical receipt is a calculation over supplied inputs. It is not a Reported
+FilingFact, authenticated source capture, production GateRecord, tariff
+effectiveness assertion or authority to publish named pipeline information.
+No official-source conformance or independent filing-lineage claim is made.
+
+## Validity domain
+
+The bounded panel accepts up to 4,096 eligible CIDs. Exact operands and reduced
+row-growth values must fit the shared i128/u128 Rational boundary. The model is
+the five-year D-11 formula and supports only explicit type-7 percentiles.
+Physical dimensions and the five-year dates must be verified by a source owner;
+the bare numerical kernel is not a source-admission or disclosure boundary.
+The adapter checks declared dimensions and dates, but does not authenticate the
+source bytes, execute extraction, infer missing inputs or establish that a
+supplied mapping came from the named workbook. The pure `oracle::compare` helper
+is for callers already entitled to its inputs; the combined guarded API is the
+owning projection boundary.
+
+## Oracles
+
+Authored synthetic Rust regressions cover asymmetric quantile ties, full versus
+band median, exact 196/156 and 195/155 selection counts, base-year weights,
+annualization order, realistic coprime denominators, scalar re-expression,
+permutation, source-independent receipt identity and near-total declines.
+
+`tests/fixtures/kahn_reference.py` uses Python Fraction and 100-digit Decimal
+Newton fifth roots to check frozen synthetic expected values independently of
+the Rust/libm path. It neither imports the candidate nor rewrites its targets.
+These examples are not the BD-060 sealed workbooks. The Rust regressions require
+the repository's remote runner or central CI before any runtime PASS is claimed.
+
+Source and oracle regressions cover missing or substituted CIDs and weights,
+raw-token/cell changes, stale pins, display-only agreement, exact tolerance
+boundaries, full source revocation, hidden-input precedence, cached rereads,
+world/cut isolation and original availability. Expected synthetic answers are
+declared independently of candidate results. No test constructs an official
+workbook acceptance claim from a candidate-generated target.
+## Workpaper comparison
+
+`comparison::compare_workpaper` checks the supplied bytes against a reviewed
+BLAKE3 pin, compares the eligible and retained CIDs and every exact base-year
+weight, then checks the complete extracted numerical input digest. On agreement
+it returns the signed residual, exact decimal tolerance comparison and
+two-place display for the specified RM26-6 answer cell. The manifest owner
+must establish workbook custody and independently obtain the pin, rows and
+expected input identity. The comparison does not extract an XLSX or issue a
+gate receipt. Synthetic panels exercise both population shapes and each
+mismatch, including adjacent binary64 values on both sides of the tolerance.
+
+## Known gaps
+
+The actual official workbook extraction/admission, independently frozen BD-060
+oracle manifests, both official residuals at 1e-9 pp, KA-RB-01R filing lineage,
+Coupon gate records, durable storage and the registered product CLI remain
+incomplete. Existing publication defaults and production qualification
+prerequisites remain binding. No bead is closed by this increment.

@@ -16,10 +16,10 @@ impl FilingFact {
         expected_id: &FilingFactId, expected_world: &WorldId, body: &[u8],
         registry: &Registry, act: &LegalFact, previous: Option<&FilingFact>,
     ) -> Result<Self, RecordError> {
-        let has_accuracy = body.starts_with(b"fpline.filing-fact/2\0");
-        let mut input = Reader::new(body, if has_accuracy {
-            b"fpline.filing-fact/2\0"
-        } else { b"fpline.filing-fact/1\0" })?;
+        let domain = [FILING_V1, FILING_V2, FILING_V3].into_iter()
+            .find(|domain| body.starts_with(domain))
+            .ok_or(RecordError::Invalid("filing archive version"))?;
+        let mut input = Reader::new(body, domain)?;
         if expected_id.as_str() != format!("ff_{}", hash(body)) {
             return Err(RecordError::Invalid("filing archive identity mismatch"));
         }
@@ -36,16 +36,17 @@ impl FilingFact {
             2 => FilingValue::nil(input.scope()?),
             3 => FilingValue::withdrawn(input.scope()?),
             4 => FilingValue::date_support(read_date_support(&mut input)?)?,
-            5 if has_accuracy => {
+            5 if domain == FILING_V2 => {
                 let (encoded, basis) = decode_quantity(&mut input, registry)?;
                 FilingValue(Value::Quantity { encoded, basis }).with_xbrl_accuracy(read_accuracy(&mut input)?)?
             }
-            6 if has_accuracy => FilingValue::money(decode_money(&mut input)?)
+            6 if domain == FILING_V2 => FilingValue::money(decode_money(&mut input)?)
                 .with_xbrl_accuracy(read_accuracy(&mut input)?)?,
+            7 if domain == FILING_V3 => FilingValue::text(input.text()?)?,
             _ => return Err(RecordError::Invalid("filing archive value tag")),
         };
-        if value.has_explicit_accuracy() != has_accuracy {
-            return Err(RecordError::Invalid("filing archive accuracy version"));
+        if value.body_domain(&key.cell.locator)? != domain {
+            return Err(RecordError::Invalid("filing archive value/version mismatch"));
         }
         let publication_time = input.availability()?;
         let raw_bytes = input.blob()?;
@@ -176,7 +177,8 @@ fn read_key(input: &mut Reader<'_>) -> Result<FilingKey, RecordError> {
             page: input.text()?.to_owned(), line: input.text()?.to_owned(),
             column: input.optional_text()?.map(str::to_owned),
         },
-        1 => {
+        tag @ (1 | 2) => {
+            let language = if tag == 2 { Some(input.text()?.to_owned()) } else { None };
             let element = read_name(input)?;
             let context = input.text()?.to_owned();
             let count = input.count()?;
@@ -196,7 +198,10 @@ fn read_key(input: &mut Reader<'_>) -> Result<FilingKey, RecordError> {
                 };
                 dimensions.insert(axis, value);
             }
-            FilingLocator::Xbrl { element, context, dimensions }
+            match language {
+                Some(language) => FilingLocator::XbrlText { element, context, dimensions, language },
+                None => FilingLocator::Xbrl { element, context, dimensions },
+            }
         }
         _ => return Err(RecordError::Invalid("filing archive locator tag")),
     };

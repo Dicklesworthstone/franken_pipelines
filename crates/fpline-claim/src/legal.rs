@@ -17,7 +17,7 @@ use crate::{
     RightsManifest, ScopeId, ViewContext, guard,
 };
 use crate::record::{
-    Canonical, RecordError, RecordInputId, RecordProvenance, SourceRestrictions, SourceSha256, bound, guard_named_record, nonzero,
+    Canonical, RecordError, RecordInputId, RecordProvenance, SourceRestrictions, SourceSha256, bound, guard_typed_record, nonzero,
     put_availability, put_existence, put_interval, put_supported, put_time_evidence,
 };
 use fpline_money::{Money, Price};
@@ -509,7 +509,7 @@ impl LegalFact {
         guard(Some(GuardedOutput {
             world: self.world(), label: &self.spec.confidentiality, existence: &self.spec.existence,
             digest: self.id.digest(), rights: &self.spec.rights,
-        }), context, || { guard_named_record(context)?; self.view() })
+        }), context, || { guard_typed_record(context)?; self.view() })
     }
 }
 

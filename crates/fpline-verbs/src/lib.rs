@@ -7,6 +7,14 @@ mod admission;
 mod key;
 mod request;
 mod surface;
+mod stack_snapshot;
+pub use stack_snapshot::StackSnapshot;
+pub use fpline_registry::Registry;
+
+/// Wire vocabulary used by generated command clients.
+pub mod wire {
+    pub use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, json, validate_ndjson};
+}
 pub use admission::*;
 pub use key::*;
 pub use request::*;

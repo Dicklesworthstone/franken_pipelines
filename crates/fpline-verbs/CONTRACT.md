@@ -17,6 +17,8 @@ Generate a common input contract, CLI argument parser, robot-docs, MCP tool
 definitions and TUI discovery data from admitted registry rows joined to the
 consumer's installed handler handles. The surface API is reusable by BD-045/046
 without inventing a shipped command catalog.
+Generate typed eligible continuations and re-admit decoded actions against the
+same catalog, input schemas, key-family rules and current caller policy.
 This library neither claims a key nor appends authority, dispatches a handler,
 authenticates a session, or grants release authority.
 
@@ -46,6 +48,15 @@ not submitted domain text. Input contracts support strings, finite string enums,
 booleans, exact JSON-number tokens, objects and arrays. Nested object/array
 semantics and unit normalization remain the domain handler's responsibility.
 
+`ContinuationSpec` supplies domain arguments, an optional pinned anchor, one
+typed key binding and applicable origin metadata. `ContinuationContext` supplies
+the authenticated world, mode, principal and surface, the schema owner's exact
+input-schema identity and version, and the admitted key-family register. These
+context fields must come from trusted service state, never from decoded action
+JSON. Every generation and resolution call also requires a current-policy
+callback over the registered verb and complete resolved invocation. That owner
+checks scope, disclosure, filing identity and lifecycle eligibility as applicable.
+
 ## Outputs
 
 Key retains the original canonical wire identity and a validated temporal
@@ -71,6 +82,16 @@ handler only against the same catalog digest. `render_argv` emits a lossless
 argument vector without executing a shell. The generated MCP route can be passed
 to the envelope owner's action authorization boundary as trusted routing data.
 `validate_refusal` resolves only codes declared by that command.
+
+`suggest_action` returns the existing envelope `Action` type, deriving its class,
+route and `why` from the catalog. `resolve_action` rechecks a decoded or cached
+action and returns a catalog-bound `ContinuationInvocation` with its exact key,
+anchor and origin bindings. It does not invoke the handler. Supplied argument
+copies of keys or metadata must agree exactly; supported shared options are
+materialized before the current-policy callback sees the invocation. Keys retain
+either their declared KeySpec or bound form on the wire, with the resolved key in
+the command arguments. A refusal fix can use this same typed-action API; expansion
+of the registry's dynamic fix-template bindings is still a separate owner task.
 
 ## Invariants
 
@@ -115,6 +136,27 @@ the ten reserved record names retain their class and explicit principal binding.
 Administrative and reserved records have no MCP tool. Discovery alone grants
 no principal entitlement, and TUI entries must still pass current policy.
 
+Continuation resolution validates the action against the installed handler's
+actual input contract, the independently selected schema version and the
+catalog's MCP route. It checks full family, scope and temporal key syntax and
+exact same-lineage g+1 predecessors when supplied. Foreign worlds or unserved
+modes refuse with 305; admin, reserved records or wrong reserved principals on
+ineligible surfaces refuse with 309. Wait and terminal dispositions never become
+invocations. The callback is mandatory on each call and its refusal is preserved
+unchanged. Structural checks read only supplied values and immutable registry
+metadata; they precede policy and perform no key lookup or object read.
+
+Origin metadata is retained even when it has no matching domain input property.
+When a property exists, its argument value must be the same typed binding.
+`workflow_ref` is admitted only for a binding that supports the common workflow
+option. Decoded `why` text must equal the catalog's trusted description; a
+substituted or stale description fails before the policy callback.
+Continuation inputs, handoffs and diagnostics omit payloads from Debug output.
+These handoffs are not durable grants: the consuming service rechecks current
+policy and lifecycle witnesses at execution. Plain `render_argv` covers the
+domain/shared options; BD-045 must additionally carry `--as-of` and applicable
+transport metadata to construct a complete anchored call.
+
 Every prepare, record and admin input gets exactly one required `key` field.
 Workflow input appears only when the owning prepare/record binding supports it;
 supersede and structured review answers appear only for effect-producing
@@ -156,6 +198,11 @@ write failed to commit.
 SurfaceError is a separate typed usage-diagnostic family (exit 2), not new
 FPLINE refusal codes. Parser rejection is not an authorization decision or an
 assertion about any earlier write's outcome.
+
+`ContinuationError` preserves an owning policy's typed refusal or the existing
+world/surface/key errors. Its local binding and non-callable diagnostics introduce
+no refusal code. Debug and Display do not expose refusal evidence, fixes or
+explanatory text; the owning refusal renderer still receives the original value.
 
 ## Determinism class
 
@@ -218,6 +265,16 @@ route/tool/cluster negatives; registry refusal lookup; help/filter behavior;
 bounded diagnostics that omit a private canary. Synthetic handlers only inspect
 their parsed arguments, with no fake authority or transport result.
 
+`tests/action_continuations.rs` exercises generation, wire decoding and current
+catalog resolution for reads, prepares, ordinary records and privileged actions.
+It covers exact argument/key/origin binding, schema and route substitution, full
+key-family and temporal validation, exact successors, foreign worlds, current
+policy revocation and unchanged typed refusals, owner-checked filing scopes,
+reserved surfaces, wait/terminal rejection, exact numeric tokens, catalog
+changes, deterministic generation and payload-free diagnostics. The policy
+fixtures exercise the supplied-policy handoff; they do not authenticate a real
+principal or qualify a transport.
+
 Rust tests require the repository's rch execution path. No native test,
 formatting, clippy or qualification result is asserted by this contract.
 
@@ -226,7 +283,7 @@ formatting, clippy or qualification result is asserted by this contract.
 BD-044 remains open. This slice supplies the common surface-generator library;
 the production verbs/key-family catalogs, standalone CLI/global framing flags,
 top-level bare `fpline`/`explain`/`doctor`/`robot-docs` routing, transport binding,
-typed registry-generated eligible continuations, handler/schema/example execution
+registered dynamic fix-template expansion, handler/schema/example execution
 coverage and complete goldens/e2e evidence remain open. The generated help retains
 the registry's descriptive/staged example argv; it does not claim those examples
 have been expanded and executed against the joined input contract. Shipped

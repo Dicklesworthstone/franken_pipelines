@@ -142,6 +142,8 @@ Map/schema drift is 242 `SchemaDrift`; changed source/reparse identity is 247
 `ReparseMismatch`; duplicate use is 207 `Conflicted`; incompatible or absent unit
 bindings are 184 `UndeclaredUnit`; unasked use is 250 `UnaskedAsZero`; required
 missing, blank or unsupported cells are 270 `FilingIncomplete`.
+The explicit observation admission APIs may retain a present, valid blank as a
+nonnumeric FilingFact; they do not satisfy this numeric completeness requirement.
 At re-extraction, a changed source/token, key/vintage, instrument, FilingAct or
 publication, or an unchanged extraction identity, refuses 108 `EditNotSupersede`.
 A changed world refuses 305 `WorldMismatch`. The shared source checks still
@@ -219,6 +221,26 @@ exact finite hours and retains the original ISO token. Its transformed decimal
 scales do not assert the source duration's accuracy. Plain `hp` is ambiguous and
 refuses. Every output still requires its matching registered basis; admission
 does not silently convert a seconds basis into hours or miles into metres.
+
+`admit_xbrl_observation` and `admit_dbf_observation`, with their matching
+`reextract_*_observation` functions, also preserve present blanks. They retain
+the original lexical or padded field bytes, full source coordinates, mapping,
+issuer act, period, vintage and restrictions. The core's existing nonnumeric
+`Nil` value carries a distinct `xbrl-blank` or `dbf-blank` reason; explicit XBRL
+nil keeps `xsi-nil`. Absent, unasked, deleted, malformed and conflicting cells
+cannot enter as blanks. Exact numeric zero remains a numerical observation.
+The original admission functions and the extraction completeness/use checks
+continue to refuse blanks. No new path supplies a zero or authorizes arithmetic:
+a consumer needs a separately admitted interpretation matching the retained
+reason and source. Blank records use the existing guarded archive format and
+preserve their state through replay and parser-correction ancestry.
+
+Nine added source-byte integration regressions exercise both decoders through
+admission and disclosure, including exact lexical retention, archive restore,
+nil/zero separation, duplicate/deleted/absent/unasked rows, invalid values and
+unit mappings, source substitution, restriction retention and re-extraction.
+They are synthetic regressions, not official-source or gate qualification;
+Rust execution through the required remote verification path remains pending.
 
 eCFR supports processed versioner PART/DIV5 and standalone SECTION/DIV8 documents
 with increasing, possibly skipped subdivision levels. Whole-title bulk XML and
@@ -301,8 +323,13 @@ The correction APIs construct immutable records; they do not append an admission
 event, update an anchor or qualify a changed schema for decision use. BD-051's
 historical cuts and operational admission coordinates remain store responsibilities.
 
-Free text remains an extraction output; its nonnumeric shape is not yet admitted
-as a FilingFact. Civil date support does not become a numeric Claim. The new physical kinds
+Mapped text cells retain both their XML-decoded string and original lexical token
+as FilingFacts. A nonempty inherited xml:lang is part of the cell identity, with
+case-insensitive language matching. Nil retains its language coordinate. Blank
+observations follow the same strict and observational admission modes as other cells.
+Text and localized nil records restore through v3 archives. Licensed text projections
+require current typed-record and free-text permissions. Text cannot enter a
+numerical Reported Claim or monetary calculation. Civil date support does not become a numeric Claim. The new physical kinds
 do not establish operating availability, certificated capacity, calendar-day
 semantics or an interval-total Claim. Official captures, fresh-process/ISA replay,
 native tests and million-input fuzz campaigns are not claimed by the authored

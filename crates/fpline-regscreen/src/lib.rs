@@ -1,4 +1,4 @@
-//! Exact oil-index and regulatory screening primitives (BD-078/079).
+//! Exact oil-index and regulatory screening primitives (BD-078/079/081).
 //!
 //! These calculations do not authenticate source admissions, determine legal
 //! effectiveness, mint authority records or certify a known-answer gate. The
@@ -10,3 +10,4 @@ pub mod multiplier;
 pub mod notice_source;
 pub mod pct;
 pub mod pct_source;
+pub mod rev_cos;

@@ -126,6 +126,7 @@ impl Page700Rules {
             }
             representation = Some(is_xbrl);
             match &binding.cell.locator {
+                FilingLocator::XbrlText { .. } => return Err(CosError::Invalid("text locator is not a monetary binding")),
                 FilingLocator::PageLine { page, line, column: this_column } => {
                     if page != "700" || line != binding.line.printed_line() {
                         return Err(CosError::Invalid("Page 700 printed line does not match its role"));

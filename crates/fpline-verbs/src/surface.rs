@@ -6,6 +6,8 @@
 //! admission and durable writes remain with the consuming service.
 mod input;
 pub use input::{Argument, ArgumentKind, InputContract};
+mod action;
+pub use action::{ContinuationContext, ContinuationError, ContinuationInvocation, ContinuationSpec};
 
 use crate::{Digest, VerbClass, VerbRow};
 use fpline_envelope::{IdempotencyKey, JsonValue, McpRoute, json};
@@ -281,6 +283,12 @@ impl<H> SurfaceCatalog<H> {
 
     pub fn input_schema(&self, verb: &str) -> Result<JsonValue, SurfaceError> {
         Ok(self.command(verb)?.binding.input.schema())
+    }
+
+    /// Registered output contract for discovery and the CLI's --schema path.
+    pub fn output_schema(&self, verb: &str) -> Result<&JsonValue, SurfaceError> {
+        let command = self.command(verb)?;
+        self.outputs.get(&command.row.output_schema).ok_or(SurfaceError::MissingSchema)
     }
 
     /// The route passed to envelope Action::authorize comes from this lookup,

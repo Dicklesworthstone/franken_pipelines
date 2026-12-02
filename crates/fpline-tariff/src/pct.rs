@@ -199,6 +199,7 @@ fn validate_binding(binding: &PctCostBinding, respondent: &FilingRespondent, per
         return Err(PctError::Invalid("line 9 binding must match CID, annual Form 6 and required year"));
     }
     match &binding.cell.locator {
+        FilingLocator::XbrlText { .. } => return Err(PctError::Invalid("text locator is not a monetary binding")),
         FilingLocator::PageLine { page, line, column } => {
             if page != "700" || line != "9" || column.as_deref().is_some_and(|s| !bounded(s)) {
                 return Err(PctError::Invalid("printed Page 700 line 9 coordinate"));
@@ -615,8 +616,11 @@ impl Encoder {
                 self.byte(0); self.text(page); self.text(line);
                 self.byte(u8::from(column.is_some())); if let Some(column) = column { self.text(column); }
             }
-            FilingLocator::Xbrl { element, context, dimensions } => {
-                self.byte(1); self.text(&element.namespace); self.text(&element.local_name); self.text(context);
+            FilingLocator::Xbrl { element, context, dimensions }
+            | FilingLocator::XbrlText { element, context, dimensions, .. } => {
+                if let FilingLocator::XbrlText { language, .. } = &cell.locator {
+                    self.byte(2); self.text(language);
+                } else { self.byte(1); } self.text(&element.namespace); self.text(&element.local_name); self.text(context);
                 self.u64(dimensions.len() as u64);
                 for (axis, member) in dimensions {
                     self.text(&axis.namespace); self.text(&axis.local_name);

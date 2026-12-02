@@ -267,7 +267,7 @@ impl LegalHistory {
         &self, inputs: &QueryInputs, world: &WorldId, cut: &QueryCut,
         context: &ViewContext<'_>,
     ) -> Result<(), RecordError> {
-        guard_named_record(context)?;
+        guard_typed_record(context)?;
         if self.versions[0].fact.world() != world { return Err(RecordError::WorldMismatch); }
         // Tombstones, conflicting candidates and their eligible lineage are
         // consumed even if no value is ultimately selected. Check them before

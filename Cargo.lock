@@ -75,6 +75,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-cli"
+version = "0.0.1"
+dependencies = [
+ "fpline-verbs",
+]
+
+[[package]]
 name = "fpline-core"
 version = "0.0.1"
 dependencies = [
@@ -125,6 +132,17 @@ version = "0.0.1"
 dependencies = [
  "fpline-core",
  "fpline-formats",
+ "fpline-units",
+]
+
+[[package]]
+name = "fpline-ratebase"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-money",
+ "fpline-time",
  "fpline-units",
 ]
 

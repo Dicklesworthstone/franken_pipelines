@@ -122,7 +122,7 @@ pub(crate) fn calculate(
                 continue;
             }
             FilingValueView::Quantity { .. } | FilingValueView::ReportedQuantity { .. }
-                | FilingValueView::DateSupport(_) => return Err(CosError::UndeclaredUnit),
+                | FilingValueView::Text(_) | FilingValueView::DateSupport(_) => return Err(CosError::UndeclaredUnit),
             value => {
                 let (amount, _) = value.exact_money().map_err(CosError::Record)?;
                 if amount.ccy() != Ccy::Usd { return Err(CosError::CurrencyMismatch); }

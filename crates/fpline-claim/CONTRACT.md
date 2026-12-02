@@ -157,6 +157,16 @@ G-EXEC checks hidden existence, visibility, observability, conflict, freshness
 and knowledge in that order. Unknown or indeterminate knowledge never becomes
 a numeric zero. Finality is retained as an independent axis.
 
+Full typed Claim, LegalFact and FilingFact reads, pinned history selections,
+Reported conversions and legal-charge execution/cached views require the actual
+`TypedValue` disclosure form. A grant limited to identifiers, logs, receipts,
+free text or artifacts cannot release those complete typed payloads by
+misdescribing the operation. All these boundaries share the same post-disclosure
+form check and refuse 344 on a mismatch; current source rights still apply.
+Hidden records and existence-only redactions retain the outer guard's result,
+and the public naming refusal keeps precedence. Canonical archive export keeps
+its separate derived `Artifact` form and exact-body-byte grant requirements.
+
 Pointwise uses shared subject/time support. AdditiveUnion counts an identical
 source cell once; unequal duplicate values conflict, and partial overlapping
 aggregate cells refuse because their distribution within the overlap is unknown.
@@ -354,10 +364,43 @@ It cannot use the first rate for later days, clip an exposure to hide missing
 coverage, fill a legal gap, or borrow a mapping from another fact or cut. All
 original selections and restriction floors remain material, including an input
 that applies to only part of the period. The final amount rounds once after
-the full exact sum. Usage totals remain indivisible and refuse changing rates.
+the full exact sum. Individual usage totals remain indivisible.
 Schedule fingerprints use fpline.legal-charge-schedule/1 and explicitly bind
 each chronological interval to its selected rate and MDQ identities. Existing
 single-span calculation fingerprint bytes retain their original domain.
+
+The guarded usage-schedule projection pairs a complete partition of measured
+receipt totals with the actual usage-rate history. Each whole receipt must fit
+one selected legal span; neither elapsed time nor equal adjacent prices can
+justify splitting it across a change in legal identity or conditions. Different
+receipts may subdivide a legal span, including intraday boundaries. Missing,
+overlapping, duplicate or outside intervals refuse the whole calculation.
+The current one-total receipt handoff requires distinct immutable Claim
+identities; a shared source document is allowed, but a typed series must be
+refined into independently admitted cell Claims upstream. The kernel never
+counts one receipt Claim twice under different support.
+
+Usage schedules retain every receipt's original world, cut, sequence,
+availability, source identity, quantity basis and restrictions, plus all
+influential legal history, role mappings, exposures and calculation-source
+restrictions. Full selected-span exposure and availability checks precede
+arithmetic. Exact products are summed before the invoice line's single rounding;
+currencies and complete physical basis rows cannot mix implicitly. The opaque
+result rechecks current disclosure on every read. Its disclosed chronological
+segments retain their actual rates and measurement vintages, while
+`usage_receipts()` retains the complete original admissions. Fingerprints use
+`fpline.legal-usage-schedule/1`, bind the interval-to-rate-to-receipt associations
+and all receipt fields, and are independent of receipt input order. Existing
+single-span and reservation-schedule fingerprint bytes remain unchanged.
+
+Synthetic `usage_schedule` regressions cover changing rates, four whole receipt
+totals, intraday partitions, single final rounding, input-order independence,
+receipt-identity and admission binding, missing/overlapping/straddling support,
+duplicate measurements, foreign worlds and cuts, unavailable sources,
+currency/basis mismatches, segment-scoped refund and remand exposure, current
+rights revocation, narrow disclosure forms, hidden inputs, naming policy and
+reusing a selected rate outside its admitted span. Native execution requires the
+repository's rch verification path and is not claimed by this source increment.
 
 Bridge-derived legal inputs also retain a private selection-support bound. Their
 original LegalTime remains unchanged, but cloning an input from a calculation
@@ -658,6 +701,16 @@ Access decisions, admissible witness facts and source resolution are external
 inputs.
 
 ## Oracles
+
+`typed_record_disclosure.rs` specifies delivery-form isolation using actual
+Identifier/Log-only source grants across raw records, legal point/interval
+histories, filing selections and the Reported bridge. Positive TypedValue reads,
+hidden and wrong-world absence, existence-only redaction and public naming
+precedence are retained. `legal_charge_bridge.rs` extends this regression to
+reservation, usage and schedule execution plus cached charge views. These
+synthetic regression sources have not been executed in this authoring environment:
+the required `rch` runner and Rust toolchain are unavailable. No runtime PASS or
+BD-037 closure is claimed.
 
 Legal interval regressions specify complete status timelines, expanded and
 narrowed corrections, true forks, incomplete coverage and half-open boundaries.

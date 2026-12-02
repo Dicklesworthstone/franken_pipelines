@@ -291,6 +291,95 @@ fn monetary_fractional_cents_never_round_at_admission() {
     assert!(matches!(admit(&batch(&bytes), "current"), Err(AdmissionError::Lexical(LexicalError::FractionalMinorUnit))));
 }
 
+fn observe(batch: &DbfExtractionBatch<'_>, rule: &str) -> Result<AdmittedExtraction, AdmissionError> {
+    let (context, act, source) = handoff(batch.table().raw_bytes());
+    admit_dbf_observation(batch, rule, &identity(), &context, convention(), &registry(), &act, &source, &Label::public())
+}
+
+#[test]
+fn dbf_blank_observation_preserves_padded_field_without_becoming_a_complete_schedule() {
+    let bytes = table(&[(286, 2020, 110, "", "0.00", false)]); let extracted = batch(&bytes);
+    let blank = observe(&extracted, "current").unwrap(); let shown = view(&blank);
+    assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(DBF_BLANK_REASON) });
+    assert_eq!(shown.raw_token(), "              ");
+    assert_eq!(shown.source_sha256(), sha(&bytes)); assert_year(&shown, 2020, 366);
+    assert!(blank.fact().verify_identity());
+    let ExtractionCoordinate::Dbf { byte_range, record_index, field_name, .. } = &blank.provenance_for_storage().coordinate else { panic!("DBF locator") };
+    assert_eq!(*record_index, 0); assert_eq!(field_name, "CURRENT");
+    assert_eq!(&bytes[byte_range.clone()], shown.raw_token().as_bytes());
+    assert_eq!(extracted.require_complete().unwrap_err().refusal_code(), Some(270));
+    assert_eq!(extracted.cell("current").unwrap().require_usable().unwrap_err().refusal_code(), Some(270));
+    assert_eq!(admit(&extracted, "current").unwrap_err().refusal_code(), Some(270));
+    assert_eq!(blank.fact().id(), observe(&batch(&bytes), "current").unwrap().fact().id());
+    let zero = observe(&extracted, "prior").unwrap(); let zero_view = view(&zero);
+    let FilingValueView::Money(money) = zero_view.value() else { panic!("reported zero money") };
+    assert_eq!(money.minor(), 0);
+    assert_eq!(zero.fact().id(), admit(&extracted, "prior").unwrap().fact().id());
+    let (_, act, _) = handoff(&bytes);
+    let reader = records_common::disclosure(blank.fact().world(), false);
+    let archive = records_common::visible(blank.fact().project_archive(&reader.context()).unwrap()).unwrap();
+    let restored = FilingFact::restore(blank.fact().id(), blank.fact().world(), archive.body(), &registry(), &act, None).unwrap();
+    let restored_view = records_common::visible(restored.project(&reader.context()).unwrap()).unwrap();
+    assert_eq!(restored_view.value(), shown.value()); assert_eq!(restored_view.raw_token(), shown.raw_token());
+}
+
+#[test]
+fn dbf_observation_cannot_invent_an_absent_deleted_unasked_or_conflicted_blank() {
+    for rows in [vec![], vec![(286, 2020, 110, "", "1.00", true)]] {
+        let bytes = table(&rows);
+        assert_eq!(observe(&batch(&bytes), "current").unwrap_err().refusal_code(), Some(270));
+    }
+    for second in ["", "7.00"] {
+        let bytes = table(&[(286, 2020, 110, "", "1.00", false), (286, 2020, 110, second, "1.00", false)]);
+        assert_eq!(observe(&batch(&bytes), "current").unwrap_err().refusal_code(), Some(207));
+    }
+    let bytes = table(&[(286, 2020, 110, "", "1.00", false)]);
+    let mut spec = money_spec(&bytes); spec.rules[0].required = false; spec.rules[0].collected = false;
+    assert_eq!(observe(&extracted(&bytes, &pinned(spec)), "current").unwrap_err().refusal_code(), Some(250));
+    let bytes = table(&[(286, 2020, 110, "", "1.00", true), (286, 2020, 110, "", "1.00", false)]);
+    let blank = observe(&batch(&bytes), "current").unwrap();
+    let ExtractionCoordinate::Dbf { record_index, .. } = &blank.provenance_for_storage().coordinate else { panic!("DBF locator") };
+    assert_eq!(*record_index, 1);
+}
+
+#[test]
+fn dbf_observation_preserves_source_guards_and_checked_money_admission() {
+    let bytes = table(&[(286, 2020, 110, "", "1.00", false)]); let extracted = batch(&bytes);
+    let (context, act, source) = handoff(&bytes);
+    let other_act = handoff(b"unrelated source").1;
+    assert!(admit_dbf_observation(&extracted, "current", &identity(), &context, convention(),
+        &registry(), &other_act, &source, &Label::public()).is_err());
+    let internal = Label::new([Restriction::Internal]).unwrap();
+    let blank = admit_dbf_observation(&extracted, "current", &identity(), &context, convention(),
+        &registry(), &act, &source, &internal).unwrap();
+    let public_reader = records_common::disclosure(blank.fact().world(), false);
+    assert!(!matches!(blank.fact().project(&public_reader.context()).unwrap(), Projected::Visible(_)));
+    let reader = records_common::disclosure(blank.fact().world(), true);
+    let shown = records_common::visible(blank.fact().project(&reader.context()).unwrap()).unwrap();
+    assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(DBF_BLANK_REASON) });
+    let fractional = table(&[(286, 2020, 110, "12.345", "1.00", false)]);
+    assert!(matches!(observe(&batch(&fractional), "current"), Err(AdmissionError::Lexical(LexicalError::FractionalMinorUnit))));
+}
+
+#[test]
+fn dbf_blank_reextraction_keeps_source_and_predecessor_under_a_changed_mapping() {
+    let bytes = table(&[(286, 2020, 110, "", "1.00", false)]);
+    let first = observe(&batch(&bytes), "current").unwrap();
+    let mut spec = money_spec(&bytes); spec.rules[0].required = false;
+    let changed = extracted(&bytes, &pinned(spec)); let (context, act, source) = handoff(&bytes);
+    let next = reextract_dbf_observation(first.fact(), &changed, "current", &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap();
+    let shown = view(&next);
+    assert_ne!(first.fact().id(), next.fact().id());
+    assert_eq!(shown.supersedes_extraction(), Some(first.fact().id()));
+    assert_eq!(shown.value(), view(&first).value());
+    assert_eq!(shown.raw_token(), view(&first).raw_token());
+    let replacement = table(&[(286, 2020, 110, "0.00", "1.00", false)]);
+    let changed = batch(&replacement); let (context, act, source) = handoff(&replacement);
+    assert_eq!(reextract_dbf_observation(first.fact(), &changed, "current", &identity(), &context,
+        convention(), &registry(), &act, &source, &Label::public()).unwrap_err().refusal_code(), Some(108));
+}
+
 #[test]
 fn source_and_sender_restrictions_survive_the_actual_dbf_bridge() {
     let bytes = table(&[(286, 2020, 110, "7.00", "1.00", false)]); let extracted = batch(&bytes);

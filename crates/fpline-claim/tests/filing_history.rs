@@ -255,10 +255,22 @@ fn partial_amendment_changes_only_explicitly_replaced_cells() {
         let mut edge = revision(&originals[n + 1], &fact, 3, 21); edge.admission.ordinal = n as u32;
         revisions.push(edge); amendments.push(fact);
     }
-    let history = history(versions, revisions);
+    let panel = history(versions.clone(), revisions.clone());
     for (page, expected) in [("520", 10), ("521", 21), ("331", 22)] {
         let mut request = query(3, 30); request.cell = fc::cell(page, "synthetic-receipts");
-        assert_eq!(amount(&history, &request), expected);
+        assert_eq!(amount(&panel, &request), expected);
+        // Independent one-cell rebuild: unrelated cells and revision evidence
+        // must not affect the selected fact, its fingerprint or a conflict.
+        let cell_versions: Vec<_> = versions.iter().filter(|row| row.fact.key().cell == request.cell)
+            .cloned().collect();
+        let cell_revisions = revisions.iter().filter(|edge|
+            cell_versions.iter().any(|row| row.fact.id() == &edge.predecessor)
+        ).cloned().collect();
+        let isolated = history(cell_versions, cell_revisions);
+        for sequence in 1..=3 {
+            let mut cut = query(sequence, 30); cut.cell = request.cell.clone();
+            assert_eq!(selected(&panel, &cut), selected(&isolated, &cut));
+        }
     }
     assert_eq!(amendments.len(), 2);
 }
@@ -523,4 +535,28 @@ fn unrelated_private_order_inputs_do_not_change_the_requested_cells_fingerprint(
     ], vec![], vec![changed_order]).unwrap();
     let mut request = query(4, 40); request.policy = Some(FilingVintagePolicy::AsUsedBy(order_id));
     assert_eq!(selected(&first, &request).unwrap(), selected(&changed, &request).unwrap());
+}
+
+#[test]
+fn parser_corrections_cross_unavailable_intermediates_and_refuse_sibling_branches() {
+    let (spec, act) = fc::fixture(10, FilingVintage::OriginallyFiled, 11);
+    let root = fc::build(spec.clone(), &act);
+    let corrected = |parent: &FilingFact, version: &str, value| {
+        let mut correction = spec.clone();
+        correction.extraction = fc::parser(version);
+        correction.value = FilingValue::quantity(&energy(value)).unwrap();
+        FilingFact::reextract(parent, correction, &act, &fc::restrictions(), &Label::public()).unwrap()
+    };
+    let left = corrected(&root, "v2", 20);
+    let right = corrected(&root, "v2", 30);
+    let left_leaf = corrected(&left, "v1", 21);
+    let right_leaf = corrected(&right, "v1", 31);
+    let history = history(vec![
+        admitted(root, 1, 11), admitted(left, 2, 100), admitted(right, 3, 100),
+        admitted(left_leaf, 4, 20), admitted(right_leaf, 5, 40),
+    ], vec![]);
+    assert_eq!(amount(&history, &query(3, 30)), 10);
+    assert_eq!(amount(&history, &query(4, 30)), 21);
+    assert_eq!(amount(&history, &query(5, 30)), 21);
+    assert_eq!(selected(&history, &query(5, 40)).unwrap_err(), FilingQueryError::Conflicted);
 }

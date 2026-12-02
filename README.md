@@ -103,7 +103,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
 | `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
 | `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
-| `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point (no standalone binary under D-32 until the `fpline` CLI lands) |
+| `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point |
 | `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
 | `fpline-claim` | Evidence/support algebra and exact calculations; immutable Claim, LegalFact and FilingFact records; explicit filing-vintage policies at pinned cuts; guarded confidentiality projections and conservative affine calibration transport |
 | `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
@@ -113,7 +113,20 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
+| `fpline-ratebase` | Five-year Kahn oil-index kernel, exact workbook-cell handoff, current source-rights checks and oracle comparison of complete CID sets, base weights and unrounded residuals; official workbook qualification remains pending |
+| `fpline-cli` (`fpline`) | Offline command discovery and public foundation pins from the binary’s build-time snapshot |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
+
+The `fpline` binary can inspect the public dependency snapshot offline. For example:
+
+```bash
+fpline stack show --row FD-FSQL-00
+fpline stack show --schema
+fpline robot-docs --verb stack.show
+```
+
+Each command writes a single JSON envelope to stdout. `--human` adds a readable explanation on stderr.
+The stack response includes the snapshot digest and its stale status.
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
 
