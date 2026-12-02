@@ -9,9 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use crate::check_budgets::{load_budgets_from_path, BudgetRegistry, CrateStatus};
+use crate::check_deps::parse_cargo_metadata_json;
+use crate::check_security::{CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo, timed_output};
 use crate::hash::blake3::hex_digest as blake3_hex;
 use crate::json::escape_str as json_escape;
 use crate::toml_lite;
@@ -424,8 +426,37 @@ fn parse_manifest_file(
     })
 }
 
+fn cargo_workspace_member_manifests(root: &Path) -> Result<BTreeSet<String>, String> {
+    crate::rust_scan::resolve_contained_path(root, &root.join("Cargo.toml"))?;
+    let root = fs::canonicalize(root).map_err(|error| format!("workspace root: {error}"))?;
+    let mut command = Command::new("cargo");
+    command.current_dir(&root).args(["metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"]);
+    let output = timed_output(&mut command, CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo::Capture)
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata exited with {}: {}", output.status,
+            String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let metadata = parse_cargo_metadata_json(
+        std::str::from_utf8(&output.stdout).map_err(|error| error.to_string())?, None,
+    )?;
+    if !fs::canonicalize(&metadata.workspace_root).is_ok_and(|found| found == root)
+        || metadata.workspace_members.is_empty()
+    {
+        return Err("cargo metadata did not resolve members of the requested workspace".to_owned());
+    }
+    metadata.workspace_members.iter().map(|id| {
+        let package = metadata.packages.get(id)
+            .ok_or_else(|| format!("workspace member `{id}` has no package record"))?;
+        let manifest = crate::rust_scan::resolve_contained_path(&root, Path::new(&package.manifest_path))?;
+        manifest.strip_prefix(&root).ok().and_then(Path::to_str).map(str::to_owned)
+            .ok_or_else(|| format!("invalid workspace member manifest `{}`", manifest.display()))
+    }).collect()
+}
+
 fn discover_workspace_manifests(
     root: &Path,
+    cargo_members: &BTreeSet<String>,
     diags: &mut Vec<NameDiagnostic>,
 ) -> Vec<DiscoveredManifest> {
     let mut manifests = Vec::new();
@@ -475,16 +506,17 @@ fn discover_workspace_manifests(
             });
             continue;
         }
-        let rel = format!("{member}/Cargo.toml");
-        if seen_rel.insert(rel.clone()) {
-            match parse_manifest_file(root, &root.join(&rel), rel.clone(), ws_publish_false) {
-                Ok(m) => manifests.push(m),
-                Err(msg) => diags.push(NameDiagnostic {
-                    code: "manifest_parse_error",
-                    subject: rel,
-                    message: msg,
-                }),
-            }
+        seen_rel.insert(format!("{member}/Cargo.toml"));
+    }
+    seen_rel.extend(cargo_members.iter().cloned());
+    for rel in &seen_rel {
+        match parse_manifest_file(root, &root.join(rel), rel.clone(), ws_publish_false) {
+            Ok(m) => manifests.push(m),
+            Err(msg) => diags.push(NameDiagnostic {
+                code: "manifest_parse_error",
+                subject: rel.clone(),
+                message: msg,
+            }),
         }
     }
 
@@ -642,7 +674,15 @@ pub fn check_workspace_names(
     }
 
     // 2. Discover active workspace manifests and validate every single one
-    let manifests = discover_workspace_manifests(root, &mut diags);
+    let cargo_members = cargo_workspace_member_manifests(root).map_err(|message| {
+        diags.push(NameDiagnostic {
+            code: "cargo_workspace_membership",
+            subject: "Cargo.toml".to_owned(),
+            message,
+        });
+    });
+    let no_members = BTreeSet::new();
+    let manifests = discover_workspace_manifests(root, cargo_members.as_ref().unwrap_or(&no_members), &mut diags);
     let mut candidate_hash_material = Vec::new();
     let mut found_active_pkgs: BTreeSet<String> = BTreeSet::new();
     let mut active_manifest_labels = Vec::new();
@@ -652,7 +692,10 @@ pub fn check_workspace_names(
         candidate_hash_material.push(0);
         candidate_hash_material.extend_from_slice(&m.raw_bytes);
         candidate_hash_material.push(0);
-        active_manifest_labels.push(format!("{} ({})", m.rel_path, m.pkg_name));
+        let is_member = cargo_members.as_ref().is_ok_and(|paths| paths.contains(&m.rel_path));
+        if is_member {
+            active_manifest_labels.push(format!("{} ({})", m.rel_path, m.pkg_name));
+        }
 
         // D-32 publish = false check
         if !m.publish_false {
@@ -692,7 +735,9 @@ pub fn check_workspace_names(
         // Canonical / synonym / not-a-crate / planned-in-active check
         match crosswalk.canonicalize_crate_name(&m.pkg_name) {
             CanonicalNameResult::Canonical(cname) => {
-                found_active_pkgs.insert(cname.clone());
+                if is_member {
+                    found_active_pkgs.insert(cname.clone());
+                }
                 match budgets.by_name(&cname) {
                     Some(row) if row.status == CrateStatus::Planned => {
                         diags.push(NameDiagnostic {
@@ -754,11 +799,11 @@ pub fn check_workspace_names(
 
     // 3. Every `status = "active"` row in registries/budgets.toml must resolve in the workspace
     for row in budgets.active_crates() {
-        if !found_active_pkgs.contains(&row.crate_name) {
+        if cargo_members.is_ok() && !found_active_pkgs.contains(&row.crate_name) {
             diags.push(NameDiagnostic {
                 code: "active_budget_missing_manifest",
                 subject: row.crate_name.clone(),
-                message: "row has `status = \"active\"` in registries/budgets.toml but no active manifest was found in workspace".to_owned(),
+                message: "row has `status = \"active\"` in registries/budgets.toml but no matching Cargo workspace member".to_owned(),
             });
         }
     }
@@ -1011,14 +1056,15 @@ mod tests {
         let manifest = root.join("crates/member/Cargo.toml");
         fs::write(&manifest, contents).unwrap();
         let mut diagnostics = Vec::new();
-        assert_eq!(discover_workspace_manifests(&root, &mut diagnostics).len(), 1);
+        let no_members = BTreeSet::new();
+        assert_eq!(discover_workspace_manifests(&root, &no_members, &mut diagnostics).len(), 1);
         assert!(diagnostics.is_empty());
 
         let other = tmp.join("other.toml");
         fs::write(&other, contents).unwrap();
         fs::create_dir_all(root.join("satellites/other")).unwrap();
         symlink(other, root.join("satellites/other/Cargo.toml")).unwrap();
-        assert_eq!(discover_workspace_manifests(&root, &mut diagnostics).len(), 1);
+        assert_eq!(discover_workspace_manifests(&root, &no_members, &mut diagnostics).len(), 1);
         assert!(diagnostics.iter().any(|d| d.message.contains("outside")));
     }
 
@@ -1028,10 +1074,11 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
         let mut diagnostics = Vec::new();
-        discover_workspace_manifests(&root, &mut diagnostics);
+        let no_members = BTreeSet::new();
+        discover_workspace_manifests(&root, &no_members, &mut diagnostics);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         fs::write(root.join("satellites"), "not a directory").unwrap();
-        discover_workspace_manifests(&root, &mut diagnostics);
+        discover_workspace_manifests(&root, &no_members, &mut diagnostics);
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, "manifest_scan_error");
         assert!(diagnostics[0].subject.ends_with("satellites"));
@@ -1286,10 +1333,8 @@ mod tests {
         fs::write(dir.join("xtask/src/main.rs"), "fn main() {}\n").expect("write xtask/src/main.rs");
     }
 
-    /// Writes a hermetic budgets fixture where ONLY `xtask` is `status = "active"` so minimal
-    /// `xtask`-only fixture workspaces never fire `active_budget_missing_manifest` as live crates
-    /// (e.g. `fpline-core`) activate in `registries/budgets.toml`.
-    fn write_xtask_only_budgets_fixture(root: &Path, dir: &Path) -> PathBuf {
+    /// Freeze active rows to the packages in a hermetic test workspace.
+    fn write_active_budgets_fixture(root: &Path, dir: &Path, active_names: &[&str]) -> PathBuf {
         fs::create_dir_all(dir).expect("mkdir budgets fixture dir");
         let live = fs::read_to_string(root.join("registries/budgets.toml")).expect("read live budgets.toml");
         let mut out = String::with_capacity(live.len());
@@ -1299,8 +1344,11 @@ mod tests {
         }
         for block in parts {
             out.push_str("[[crate]]");
-            let is_xtask = block.lines().any(|l| l.trim() == "crate = \"xtask\"");
-            if is_xtask {
+            let is_active = block.lines().any(|line| {
+                line.trim().strip_prefix("crate = \"").and_then(|name| name.strip_suffix('"'))
+                    .is_some_and(|name| active_names.contains(&name))
+            });
+            if is_active {
                 out.push_str(block);
             } else {
                 for line in block.split_inclusive('\n') {
@@ -1315,9 +1363,53 @@ mod tests {
                 }
             }
         }
-        let path = dir.join("budgets-xtask-only.toml");
+        let path = dir.join("fixture-budgets.toml");
         fs::write(&path, out).expect("write hermetic budgets fixture");
         path
+    }
+
+    #[test]
+    fn active_row_requires_cargo_membership_even_if_manifest_exists() {
+        let root = repo_root();
+        let (crosswalk, crosswalk_hex) = load_golden_crosswalk();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let workspace = std::env::temp_dir().join(format!("fpline-bd006-members-{}-{stamp}", std::process::id()));
+        let with_core = "[workspace]\nresolver = \"3\"\nmembers = [\"xtask\", \"crates/fpline-core\"]\n";
+        write_minimal_ws(
+            &workspace, with_core,
+            "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n",
+        );
+        let core = workspace.join("crates/fpline-core");
+        fs::create_dir_all(core.join("src")).unwrap();
+        fs::write(core.join("Cargo.toml"),
+            "[package]\nname = \"fpline-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n").unwrap();
+        fs::write(core.join("src/lib.rs"), "").unwrap();
+        let budgets_path = write_active_budgets_fixture(&root, &workspace, &["xtask", "fpline-core"]);
+        let budgets = load_budgets_from_path(&budgets_path, None).unwrap();
+        let check = || check_workspace_names(&workspace, &budgets, "blake3:0".to_owned(),
+            &crosswalk, format!("blake3:{crosswalk_hex}"), None);
+
+        let member = check();
+        assert!(member.passed(), "{:?}", member.diagnostics);
+        assert_eq!(member.active_manifests.len(), 2);
+
+        fs::write(workspace.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"xtask\"]\nexclude = [\"crates/fpline-core\"]\n").unwrap();
+        let excluded = check();
+        assert_eq!(excluded.active_manifests, ["xtask/Cargo.toml (xtask)"]);
+        assert_eq!(excluded.diagnostics.len(), 1, "{:?}", excluded.diagnostics);
+        assert_eq!(excluded.diagnostics[0].code, "active_budget_missing_manifest");
+        assert_eq!(excluded.diagnostics[0].subject, "fpline-core");
+
+        fs::write(workspace.join("Cargo.toml"), with_core).unwrap();
+        let rogue = workspace.join("crates/fpline-mystery");
+        fs::create_dir_all(&rogue).unwrap();
+        fs::write(rogue.join("Cargo.toml"),
+            "[package]\nname = \"fpline-mystery\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n").unwrap();
+        let undisclosed = check();
+        assert_eq!(undisclosed.diagnostics.len(), 1, "{:?}", undisclosed.diagnostics);
+        assert_eq!(undisclosed.diagnostics[0].code, "undeclared_crate");
+        assert_eq!(undisclosed.diagnostics[0].subject, "fpline-mystery");
     }
 
     #[test]
@@ -1326,7 +1418,7 @@ mod tests {
         let (cw, cw_hex) = load_golden_crosswalk();
         let cw_path = root.join("data/golden/bd-006/crosswalk-42.1.toml");
         let base = std::env::temp_dir().join(format!("fpline-bd006-d32-{}", std::process::id()));
-        let budgets_path = write_xtask_only_budgets_fixture(&root, &base);
+        let budgets_path = write_active_budgets_fixture(&root, &base, &["xtask"]);
         let budgets = load_budgets_from_path(&budgets_path, None).expect("hermetic budgets");
 
         // Positive control: clean xtask-only workspace passes both check_workspace_names and CLI.
@@ -1380,6 +1472,7 @@ mod tests {
             ws_pre.join("crates/fmine-core/Cargo.toml"),
             "[package]\nname = \"fmine-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish.workspace = true\n",
         ).expect("write fmine-core Cargo.toml");
+        fs::write(ws_pre.join("crates/fmine-core/src/lib.rs"), "").expect("write fmine-core target");
         let rep_pre = check_workspace_names(&ws_pre, &budgets, "blake3:0".to_owned(), &cw, format!("blake3:{cw_hex}"), None);
         assert!(!rep_pre.passed());
         assert!(
@@ -1552,6 +1645,7 @@ mod tests {
             "[package]\nname = \"fpline-registry\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish.workspace = true\nautobins = false\n",
         )
         .expect("write reg Cargo.toml");
+        fs::write(ws_disabled.join("crates/fpline-registry/src/lib.rs"), "").expect("write registry library target");
         fs::write(
             ws_disabled.join("crates/fpline-registry/src/bin/registry-check.rs"),
             "pub fn run_cli() -> i32 { 0 }\n",
