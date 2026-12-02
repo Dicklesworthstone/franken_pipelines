@@ -6,9 +6,11 @@
 mod admission;
 mod key;
 mod request;
+mod surface;
 pub use admission::*;
 pub use key::*;
 pub use request::*;
+pub use surface::*;
 pub use fpline_envelope::{JsonValue, Refusal};
 pub use fpline_registry::{Digest, RuntimeId, VerbClass, VerbRow, WorldId};
 

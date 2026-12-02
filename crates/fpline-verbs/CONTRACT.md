@@ -13,6 +13,10 @@
 Provide the world-first idempotency key and stable submitted-request boundary,
 with pure authorization-ordered retry decisions. A successful New decision
 contains the predecessor condition the service must commit atomically.
+Generate a common input contract, CLI argument parser, robot-docs, MCP tool
+definitions and TUI discovery data from admitted registry rows joined to the
+consumer's installed handler handles. The surface API is reusable by BD-045/046
+without inventing a shipped command catalog.
 This library neither claims a key nor appends authority, dispatches a handler,
 authenticates a session, or grants release authority.
 
@@ -31,6 +35,17 @@ object must have removed transport-only fields. Reserved origin fields have
 one typed home in RequestBindings. A WorkflowOrigin is a resolved handoff from
 the workflow owner; constructing it does not resolve or authorize a workflow.
 
+`SurfaceCatalog<H>` accepts the existing validated verbs and refusals Registry
+types, a CommandBinding for each verb, typed InputContracts, matching object-root
+OutputSchemas, and the service's actual handler-handle map. A binding names one
+installed handle; its presence does not prove that the handler implementation
+or its authority path has been qualified. Output schema documents retain their
+declared `$id`; their full interpretation remains with the schema owner.
+Descriptions, argument units/bases and registry examples are trusted metadata,
+not submitted domain text. Input contracts support strings, finite string enums,
+booleans, exact JSON-number tokens, objects and arrays. Nested object/array
+semantics and unit normalization remain the domain handler's responsibility.
+
 ## Outputs
 
 Key retains the original canonical wire identity and a validated temporal
@@ -46,6 +61,16 @@ stages pass.
 
 These are library interfaces. The CLI, daemon, NDJSON framing and dispatch remain
 with BD-045/046; the envelope dependency supplies the common wire types.
+
+The surface catalog emits deterministic canonical JSON for robot-docs (all,
+verb, noun or cluster), grouped MCP tools and a TUI palette. One InputContract
+produces the exposed JSON Schema and both CLI/JSON input checking. Help lists
+registry examples, argument descriptions with units/bases, and registered refusal
+definitions. `ParsedCommand` retains exact input values and resolves its installed
+handler only against the same catalog digest. `render_argv` emits a lossless
+argument vector without executing a shell. The generated MCP route can be passed
+to the envelope owner's action authorization boundary as trusted routing data.
+`validate_refusal` resolves only codes declared by that command.
 
 ## Invariants
 
@@ -82,6 +107,33 @@ Existing unchanged authorized probe replays remain available. All Rust forbids
 unsafe code. This pure slice has no runtime cancellation/crash/partition protocol;
 the durable owner must test those failures and atomic predecessor transitions.
 
+The surface join refuses missing or extra bindings, absent installed handlers,
+missing input/output/refusal metadata, unknown vocabulary, overlapping command
+prefixes or prepare family/stage routes, MCP-name collisions and an eighth tool
+in a cluster. The plan's known administrative commands retain their class;
+the ten reserved record names retain their class and explicit principal binding.
+Administrative and reserved records have no MCP tool. Discovery alone grants
+no principal entitlement, and TUI entries must still pass current policy.
+
+Every prepare, record and admin input gets exactly one required `key` field.
+Workflow input appears only when the owning prepare/record binding supports it;
+supersede and structured review answers appear only for effect-producing
+prepares. Owners cannot shadow these common fields. The parser rejects duplicate
+and unknown options, wrong types, absent required inputs, malformed wire keys,
+wrong key families and foreign-world predecessor syntax. Authenticated world,
+full temporal/family grammar, origin resolution and predecessor lifecycle
+eligibility are still checked by their existing owners before admission.
+Optional positional inputs require a contiguous supplied prefix; generated
+schemas express that same rule through `dependentRequired`.
+
+CLI options have one spelling, converting property underscores to hyphens.
+Boolean options support a bare flag or explicit `=true`/`=false`. `--` ends
+option interpretation. Number tokens never pass through floating point, including
+large integers and significant trailing zeros. Generated argv uses equals for
+named options and a delimiter before positional data. NUL-containing CLI argv
+and JSON strings that cannot be represented as an OS argument refuse instead of
+producing an unusable command. Parsed-command Debug and diagnostics omit payloads.
+
 ## Refusals
 
 FPLINE-REF-201 NoClaimInDomain (exit 3): missing or rebound filing identity,
@@ -101,12 +153,22 @@ not invented refusal codes. A mismatched stored key is a foundation diagnostic
 (exit 5). Lookup failures preserve the owner's error. An error does not prove that a prior
 write failed to commit.
 
+SurfaceError is a separate typed usage-diagnostic family (exit 2), not new
+FPLINE refusal codes. Parser rejection is not an authorization decision or an
+assertion about any earlier write's outcome.
+
 ## Determinism class
 
 Exact. Canonical request object ordering, domain-separated BLAKE3 identity and
 key decisions depend only on the explicit supplied values. There is no clock,
 random seed, environment, filesystem or network input. Family and filing rows
 use ordered collections; duplicate rows/scopes are rejected.
+
+Surface generation binds the canonical verb/refusal registry digests, exact
+generated contracts, output schemas, handler identifiers and routing metadata.
+Argument and enum declaration order normalize before generation. Function
+addresses and runtime session state are excluded: the digest identifies the
+surface contract, not the candidate binary or authenticity of its registrations.
 
 ## Evidence class of outputs
 
@@ -129,6 +191,13 @@ Key text is bounded by the envelope's 2048-byte limit. Components are at most
 The key parser is more restrictive than the wire envelope: structurally valid
 wire keys still need family, date and current identity admission here.
 
+Surface catalogs contain at most 512 commands and output schemas, with at most
+64 input properties including common options and 256 enum members per property.
+Generated artifacts and JSON inputs use the envelope's 1 MiB/32-depth bounds.
+CLI parsing additionally bounds argv to 256 entries and 1 MiB of argument text.
+These APIs cover registered noun/subnoun/verb commands only. They do not resolve
+opaque JSON Schema references or implement a general-purpose schema interpreter.
+
 ## Oracles
 
 tests/key_admission.rs exercises actual library calls: all world/time forms,
@@ -139,16 +208,31 @@ outcome replay after head movement, exact predecessor comparison, forbidden
 surfaces and fresh repair withholding. Fixtures are synthetic pure-library
 inputs and are never represented as production authority or transport evidence.
 
+`tests/surface_catalog.rs` exercises the actual generator and parser: a manually
+written input-schema golden across all discovery surfaces; required keys for all
+write classes; shared-option ownership; reserved names and MCP exclusion;
+exact-decimal and nested-JSON preservation; CLI/JSON type parity; positional and
+shell-looking argument round trips; missing registry/handler/schema bindings;
+route/tool/cluster negatives; registry refusal lookup; help/filter behavior;
+1,000 deterministic registry/binding permutations; catalog-change rejection; and
+bounded diagnostics that omit a private canary. Synthetic handlers only inspect
+their parsed arguments, with no fake authority or transport result.
+
 Rust tests require the repository's rch execution path. No native test,
 formatting, clippy or qualification result is asserted by this contract.
 
 ## Known gaps
 
-BD-044 remains open. The production verbs/key-family catalogs, complete surface
-generator, CLI parser/help, robot-docs, MCP definitions, TUI palette, typed
-registry-generated continuations, handler/schema/example coverage and their
-goldens/e2e evidence are not supplied by this slice. A row with synthetic
-examples in a library test does not represent a shipped command.
+BD-044 remains open. This slice supplies the common surface-generator library;
+the production verbs/key-family catalogs, standalone CLI/global framing flags,
+top-level bare `fpline`/`explain`/`doctor`/`robot-docs` routing, transport binding,
+typed registry-generated eligible continuations, handler/schema/example execution
+coverage and complete goldens/e2e evidence remain open. The generated help retains
+the registry's descriptive/staged example argv; it does not claim those examples
+have been expanded and executed against the joined input contract. Shipped
+example validation remains with BD-102/183. Fix templates are not emitted as
+callable commands without current eligibility. A synthetic row in a library
+test does not represent a shipped command or production principal grant.
 
 The durable table, atomic compare-and-append, authenticated sessions and
 dispatch belong to BD-046. The original outcome authorization callback must use
