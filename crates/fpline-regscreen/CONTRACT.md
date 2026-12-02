@@ -354,3 +354,62 @@ rendered packets and stage gates remain outstanding. The regression sources
 exercise real filing/quarter owners using labelled synthetic admissions; they
 are not independent official fixtures or evidence of native test execution.
 BD-084 remains open.
+
+## Total-capital return intervals and population ranks
+
+`ror_interval` evaluates source-admitted construction cards over actual selected
+Form 2 money observations. Its output is labelled `ReturnOnRateBase`,
+"total-capital ROR screen", and `screen-only`. It cannot supply an
+`EarnedEquityReturn`, staff-comparable return, assured result or public export.
+Income is divided by the applicable rate base using exact rational USD minor
+units; no FX, display rounding or inferred tax treatment is performed.
+
+The declared population and annual reporting period are fixed by the mapping.
+Cards declare ending or average opening/closing balances, NOI definition,
+capital and debt bases, tax regime, effective period, weighted terms and an
+immutable source identity. Their effective periods must cover the whole year.
+C1 is net utility plant less ADIT, C2 adds working capital and regulatory assets
+less liabilities, and C4 adds CWIP to C1. C3 requires an explicit source-owned
+501-G worksheet interpretation; no official line map is invented. A C5
+no-allowance variant cannot retain ADIT or an income-tax allowance. Construction
+digests and all used FilingFact identities accompany the resulting exact ratios.
+
+C1 must exceed USD 50 million. At least three valid construction families are
+required for an interval. Nonpositive bases remain explicit unavailable
+constructions. Fewer than three valid bases produce either missing-input refusal
+270 or `UndecidableConstructionsBelowThree`; neither yields an interval. Optional
+C4/C5 values participate in the same min/max and cannot narrow an existing
+interval. Negative or zero filed income retains its actual sign and value.
+
+Every non-C1 operand requires an explicit independent concept-check receipt
+bound to its exact role, account, cell, parser and complete material source set.
+A receipt citing the operand's own source as its independent check refuses.
+Missing, nil, withdrawn, unknown-accuracy, foreign-currency or untyped values
+remain unavailable, never numerical zero. All operands used by one construction
+must share the issuer filing, FilingAct and vintage, as well as the exact
+operational scope, cut and policy. These checks validate supplied admissions;
+they do not authenticate a source owner or establish a BD-285 gate pass.
+
+Per-construction medians use exact midpoint arithmetic for even populations.
+An interval touching or spanning any construction's median refuses rank with
+271. Otherwise ranks retain each construction's position and explicit tie span,
+with no blended ordering. Missing declared members are retained in the output.
+Incomplete cohort coverage withholds ranks rather than silently shrinking their
+denominator; diagnostic medians always include their own population counts.
+
+All expected source and receipt pins, even for missing operands, and every
+actual selected material source must be covered by the mapping's rights.
+Card permissions and retained source restrictions are guarded before domain
+diagnostics; cached calculations recheck current rights on every projection.
+Canonical population/card/cell ordering and implementation-bound fingerprints
+make exact replay independent of caller input order.
+
+This is a typed library increment, not the BD-092 reader verb or a durable
+`rsc_` artifact. Official concept contracts, authenticated independent BD-285
+receipts, frozen production construction cards, a complete source population,
+native acceptance execution and downstream KA-RB-GAS/T-4 qualifications remain
+outstanding. The synthetic test cards exercise arithmetic and actual filing
+owners without claiming official 501-G mappings or real-source qualification.
+No COS adjustment is synthesized or copied into this profile; a card needing
+such an adjustment requires the existing COS owner's explicit supported path.
+BD-085 remains open.

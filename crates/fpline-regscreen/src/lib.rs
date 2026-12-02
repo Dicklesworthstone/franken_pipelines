@@ -1,4 +1,4 @@
-//! Exact, source-bound oil-index and gas regulatory screens (BD-078/079/081/084).
+//! Exact, source-bound oil-index and gas regulatory screens (BD-078/079/081/084/085).
 //!
 //! These calculations do not authenticate source admissions, determine legal
 //! effectiveness, mint authority records or certify a known-answer gate. The
@@ -13,3 +13,4 @@ pub mod notice_source;
 pub mod pct;
 pub mod pct_source;
 pub mod rev_cos;
+pub mod ror_interval;
