@@ -23,7 +23,7 @@ use crate::check_deps::{
 };
 use crate::check_layers::{
     inactive_profile_row, live_activation_metadata, load_locked_profile_metadata,
-    profile_rows_verdict, require_all_profile_roots,
+    profile_rows_verdict, reachable_resolved_ids, require_all_profile_roots,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 
@@ -712,6 +712,28 @@ const R507: Option<(&str, &str)> = Some((REFUSAL_FOUNDATION_STALE, REFUSAL_FOUND
 const R509: Option<(&str, &str)> = Some((REFUSAL_TOOLCHAIN_MISMATCH, REFUSAL_TOOLCHAIN_MISMATCH_TITLE));
 
 pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
+    evaluate_stack_lock_with_graph(inp, false)
+}
+
+fn retain_live_profile_graph(meta: &mut CargoMetadata, profile: &BuildProfile) -> Result<(), String> {
+    let declared = profile.features.keys().chain(profile.process.values().map(|spec| &spec.package));
+    let roots: BTreeSet<String> = declared.map(|package| meta.profile_package_id(package).map(str::to_owned))
+        .collect::<Result<_, _>>()?;
+    let reachable = reachable_resolved_ids(meta, &roots, profile);
+    // A virtual workspace's metadata includes all members. Mark only the declared roots;
+    // packages reached through dependencies retain their incoming edge classes.
+    meta.workspace_members = roots;
+    meta.resolve_root = None;
+    meta.packages.retain(|id, _| reachable.contains(id));
+    meta.resolve_nodes.retain(|id, node| {
+        if !reachable.contains(id) { return false; }
+        node.deps.retain(|dep| reachable.contains(&dep.pkg_id));
+        true
+    });
+    Ok(())
+}
+
+fn evaluate_stack_lock_with_graph(inp: &StackCheckInput<'_>, isolate_live_graph: bool) -> StackCheckReport {
     let t0 = Instant::now();
     let as_of = inp.as_of_date.map_or_else(today_utc_ymd, ToOwned::to_owned);
     let mut rep = StackCheckReport {
@@ -827,11 +849,13 @@ pub fn evaluate_stack_lock(inp: &StackCheckInput<'_>) -> StackCheckReport {
 
     // 5. Resolved metadata + lock + inventory + receipt checks.
     if let (Some(meta_src), Some(prof)) = (inp.metadata_src, sel) {
-        let meta = match parse_cargo_metadata_json(meta_src, inp.fixture_root) {
+        let mut meta = match parse_cargo_metadata_json(meta_src, inp.fixture_root) {
             Ok(m) => m,
             Err(e) => { add_diag(&mut rep, "metadata_parse_error", None, None, None, e); rep.elapsed_ms = t0.elapsed().as_millis(); return rep; }
         };
-        if let Err(e) = require_all_profile_roots(&meta, prof) {
+        if let Err(e) = require_all_profile_roots(&meta, prof).and_then(|()| {
+            if isolate_live_graph { retain_live_profile_graph(&mut meta, prof) } else { Ok(()) }
+        }) {
             add_diag(&mut rep, "profile_lacks_resolved_invocation", None, None, None, e);
             rep.elapsed_ms = t0.elapsed().as_millis();
             return rep;
@@ -1231,10 +1255,10 @@ fn run_live_profiles(base: &StackCheckInput<'_>, selected: Option<&str>, json_ou
         } else {
             match load_locked_profile_metadata(profile, repo_root) {
                 Ok((metadata, invocation)) => {
-                    let report = evaluate_stack_lock(&StackCheckInput {
+                    let report = evaluate_stack_lock_with_graph(&StackCheckInput {
                         profile_id: Some(&profile.id), metadata_src: Some(&metadata),
                         require_resolved_invocation: true, ..*base
-                    });
+                    }, true);
                     code = code.max(report.exit_code());
                     let JsonValue::Object(mut row) = report.to_json_value() else { unreachable!() };
                     row.insert("invocation".into(), jstr(invocation));
@@ -1471,6 +1495,28 @@ mod tests {
 
     fn pinned_three_row_lock() -> String {
         read_fix("locks/stack_m0_three_rows.lock")
+    }
+
+    #[test]
+    fn live_stack_graph_keeps_profile_dependencies_but_excludes_an_unrelated_member() {
+        let profiles = validate_build_profiles_schema(&read_fix("registries/build_profiles.toml")).unwrap();
+        let profile = &profiles.profiles["m0"];
+        let mut meta = parse_cargo_metadata_json(&read_fix("metadata/m0_clean.json"), Some(repo_root())).unwrap();
+        let cli_id = meta.profile_package_id("fpline-cli").unwrap().to_owned();
+        let mut unrelated = meta.packages[&cli_id].clone();
+        unrelated.name = "fpline-unrelated".into();
+        unrelated.id = "unrelated-workspace-member".into();
+        let mut node = meta.resolve_nodes[&cli_id].clone();
+        node.id = unrelated.id.clone();
+        meta.workspace_members.insert(unrelated.id.clone());
+        meta.resolve_nodes.insert(unrelated.id.clone(), node);
+        meta.packages.insert(unrelated.id.clone(), unrelated);
+
+        retain_live_profile_graph(&mut meta, profile).unwrap();
+        assert!(!meta.packages.contains_key("unrelated-workspace-member"));
+        assert!(!meta.resolve_nodes.contains_key("unrelated-workspace-member"));
+        assert!(meta.packages.values().any(|package| package.name == "fsqlite"));
+        assert!(meta.packages.values().any(|package| package.name == "ring"));
     }
 
     #[test]
