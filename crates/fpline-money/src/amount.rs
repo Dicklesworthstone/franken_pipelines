@@ -3,6 +3,7 @@ use fpline_formats::qty::{self, QtyParts};
 use fpline_units::{ClassifiedOutput, OutputClass};
 use std::{
     fmt,
+    hash::{Hash, Hasher},
     marker::PhantomData,
     ops::{Add, Sub},
     str::FromStr,
@@ -67,7 +68,9 @@ impl MoneyPrecision {
 ///
 /// The private wire mantissa retains source encodings such as 1.500 at scale 3.
 /// The minor amount is always cents. Constructors verify exact agreement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+/// Equality and hashing use currency and minor units. Compare `to_parts` or
+/// `encode` output when source precision is part of the comparison.
+#[derive(Clone, Copy, Debug)]
 pub struct Money {
     ccy: Ccy,
     minor: i128,
@@ -187,6 +190,17 @@ impl Money {
     }
     pub fn same_amount(self, other: Self) -> bool {
         self.ccy == other.ccy && self.minor == other.minor
+    }
+}
+impl PartialEq for Money {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_amount(*other)
+    }
+}
+impl Eq for Money {}
+impl Hash for Money {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.ccy, self.minor).hash(state);
     }
 }
 impl ClassifiedOutput for Money {

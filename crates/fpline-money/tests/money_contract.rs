@@ -354,12 +354,24 @@ fn amounts_roundtrip_wire_fa_and_signed_extremes() {
                 },
             )
             .unwrap();
-            assert_eq!(Money::decode(&amount.encode().unwrap()).unwrap(), amount);
-            assert_eq!(Money::from_parts(amount.to_parts()).unwrap(), amount);
+            let parts = amount.to_parts();
             assert_eq!(
-                Money::from_fa_mapping(amount.to_fa_mapping()).unwrap(),
-                amount
+                (
+                    parts.mantissa,
+                    parts.scale,
+                    parts.source_scale,
+                    parts.reporting_scale
+                ),
+                (minor, 2, 38, 0),
             );
+            for restored in [
+                Money::decode(&amount.encode().unwrap()).unwrap(),
+                Money::from_parts(parts.clone()).unwrap(),
+                Money::from_fa_mapping(amount.to_fa_mapping()).unwrap(),
+            ] {
+                assert_eq!(restored, amount);
+                assert_eq!(restored.to_parts(), parts);
+            }
             let fa = amount.to_fa_amount();
             assert_eq!(FaAmount::decode(&fa.encode()).unwrap(), fa);
             assert!(Money::from_fa_amount(fa).unwrap().same_amount(amount));
@@ -402,7 +414,7 @@ fn canonical_usd_and_cad_goldens_roundtrip_through_money_and_fa() {
 }
 
 #[test]
-fn adding_or_subtracting_zero_exposes_amount_and_wire_equality_difference() {
+fn adding_or_subtracting_zero_preserves_value_equality_and_hash() {
     let filed = Money::with_precision(
         Ccy::Usd,
         150,
@@ -419,10 +431,48 @@ fn adding_or_subtracting_zero_exposes_amount_and_wire_equality_difference() {
     for computed in [sum, difference] {
         assert!(computed.same_amount(filed));
         assert_eq!(computed.precision(), MoneyPrecision::MINOR);
-        assert_ne!(computed, filed);
+        assert_eq!(computed, filed);
+    }
+    assert_eq!(HashSet::from([filed, sum, difference]).len(), 1);
+    assert_ne!(filed, Money::new(Ccy::Cad, 150));
+    assert_ne!(filed, Money::new(Ccy::Usd, 151));
+}
+
+#[test]
+fn value_equal_money_retains_distinct_wire_parts_and_bytes() {
+    let filed = Money::with_precision(
+        Ccy::Usd,
+        150,
+        MoneyPrecision {
+            scale: 3,
+            source_scale: 3,
+            reporting_scale: 2,
+        },
+    )
+    .unwrap();
+    let zero = Money::new(Ccy::Usd, 0);
+    let parts = filed.to_parts();
+    assert_eq!(
+        (parts.mantissa, parts.scale, parts.source_scale),
+        (1_500, 3, 3)
+    );
+    for computed in [
+        filed.checked_add(zero).unwrap(),
+        filed.checked_sub(zero).unwrap(),
+    ] {
+        assert_eq!(computed, filed);
+        let computed_parts = computed.to_parts();
+        assert_eq!(
+            (
+                computed_parts.mantissa,
+                computed_parts.scale,
+                computed_parts.source_scale
+            ),
+            (150, 2, 2)
+        );
+        assert_ne!(computed_parts, parts);
         assert_ne!(computed.encode().unwrap(), filed.encode().unwrap());
     }
-    assert_eq!(HashSet::from([filed, sum, difference]).len(), 2);
 }
 
 #[test]

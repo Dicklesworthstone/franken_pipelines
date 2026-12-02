@@ -105,6 +105,9 @@ fn exact_quantity_and_money_preserve_printed_scale_without_rounding() {
     spec.value = FilingValue::money(money); spec.raw_token = "1.500".into();
     let shown = fc::view(&fc::build(spec, &act));
     assert_eq!(shown.value(), &FilingValueView::Money(money));
+    let FilingValueView::Money(projected) = shown.value() else { panic!("expected filed money") };
+    assert_eq!(projected.to_parts(), money.to_parts());
+    assert_eq!(projected.precision(), money.precision());
     assert_eq!(shown.raw_token(), "1.500");
 }
 

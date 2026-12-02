@@ -251,7 +251,11 @@ fn exact_money_retains_currency_source_encoding_and_accuracy_after_restore() {
     ] {
         let original = Money::with_precision(currency, minor,
             MoneyPrecision { scale, source_scale, reporting_scale: 1 }).unwrap();
-        assert_eq!(FilingValueView::Money(original).exact_money().unwrap(), (original, None));
+        let plain_view = FilingValueView::Money(original);
+        let (projected, accuracy) = plain_view.exact_money().unwrap();
+        assert_eq!((projected, accuracy), (original, None));
+        assert_eq!(projected.to_parts(), original.to_parts());
+        assert_eq!(projected.precision(), original.precision());
         for accuracy in [decimals("-3"), precision(" +0005 "), decimals("INF"), precision("INF")] {
             let value = FilingValue::money(original).with_xbrl_accuracy(accuracy.clone()).unwrap();
             let (fact, act) = make(value, raw);

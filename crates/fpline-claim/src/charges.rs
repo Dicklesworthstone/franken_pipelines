@@ -731,7 +731,10 @@ impl SyntheticRefundExposure {
     /// Recompute and compare the bound request, rather than trusting a supplied
     /// total or a proof boolean. The receipt is not a payment authorization.
     pub fn verify(&self, request: &SyntheticRefundRequest) -> Result<(), ChargeError> {
-        if self != &synthetic_refund(request)? { return Err(ChargeError::InputMismatch("refund receipt or its source request differs")); }
+        let expected = synthetic_refund(request)?;
+        if self != &expected || self.rounded_refund.to_parts() != expected.rounded_refund.to_parts() {
+            return Err(ChargeError::InputMismatch("refund receipt or its source request differs"));
+        }
         Ok(())
     }
 }
@@ -892,3 +895,112 @@ macro_rules! exact_outputs {
 }
 exact_outputs!(ComputedCharge, SyntheticRefundExposure, RefundExposureAssessment);
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_money::MoneyPrecision;
+    use fpline_units::{
+        BasisDefinition, BasisId, BasisRow, BtuDef, Registry, RoundingMode, RuleId, Unit, constants,
+    };
+
+    #[test]
+    fn refund_verification_refuses_equal_amount_with_different_wire_scale() {
+        let day = CivilDate::new(2028, 2, 29).unwrap();
+        let start = Instant::from_utc(day, 0, 0, 0).unwrap();
+        let end = Instant::from_utc(day.checked_add_days(1).unwrap(), 0, 0, 0).unwrap();
+        let world = WorldId::parse("shp.refundfixture").unwrap();
+        let cut = QueryCut::new(RuntimeId::parse("anc_refund_fixture").unwrap(), 1, end).unwrap();
+        let digest = Digest::from_bytes([1; 32]);
+        let source = Source::new("fixture:refund-wire-scale", digest).unwrap();
+        let basis_id = BasisId::parse("BTU-IT").unwrap();
+        let basis = BasisRow::new(
+            basis_id.clone(),
+            Unit::Dth,
+            BasisDefinition::Energy {
+                btu: BtuDef::It,
+                joules_per_btu: constants::btu_it_joules(),
+            },
+            source.clone(),
+        )
+        .unwrap();
+        let registry = Registry::new([basis], []).unwrap();
+        let quantity = ExactQty::<EnergyKind>::new(1, 0, 0, 0, basis_id, &registry).unwrap();
+        let per = quantity.kind_and_basis();
+        let measured = AdmittedReceipt::from_admitted(
+            ClaimId::parse("clm_refund_measurement").unwrap(),
+            digest,
+            world.clone(),
+            cut.clone(),
+            TimeInterval::new(start, end).unwrap(),
+            quantity,
+        )
+        .unwrap();
+        let collection = RefundCollection::new(
+            day,
+            measured,
+            Price::new(Ccy::Usd, 200, 2, per.clone()).unwrap(),
+            Price::new(Ccy::Usd, 100, 2, per).unwrap(),
+            RefundRateBasis {
+                collected_fact: LegalFactRef::new(RuntimeId::parse("lf_collected").unwrap())
+                    .unwrap(),
+                collected_source: digest,
+                scenario_claim: ClaimId::parse("clm_refund_scenario").unwrap(),
+                scenario_source: digest,
+                world: world.clone(),
+                cut: cut.clone(),
+            },
+        )
+        .unwrap();
+        let request = SyntheticRefundRequest {
+            world,
+            cut,
+            collection_start: day,
+            collection_end_inclusive: day,
+            scenario_payment_day: day,
+            collections: vec![collection],
+            quarterly_rates: vec![
+                QuarterRate::from_admitted(
+                    2028,
+                    1,
+                    Rational::ZERO,
+                    source.clone(),
+                    AvailabilityTime::at(start),
+                    1,
+                )
+                .unwrap(),
+            ],
+            rounding: RoundingRule::new(
+                RuleId::parse("ROUND-REFUND-FIXTURE").unwrap(),
+                RoundingMode::HalfEven,
+                source,
+            )
+            .unwrap(),
+        };
+
+        let receipt = synthetic_refund(&request).unwrap();
+        receipt.verify(&request).unwrap();
+        assert_eq!(receipt.rounded_refund(), Money::new(Ccy::Usd, 100));
+
+        let mut changed = receipt.clone();
+        changed.rounded_refund = Money::with_precision(
+            Ccy::Usd,
+            100,
+            MoneyPrecision {
+                scale: 3,
+                ..MoneyPrecision::MINOR
+            },
+        )
+        .unwrap();
+        assert_eq!(changed, receipt);
+        assert_ne!(
+            changed.rounded_refund().to_parts(),
+            receipt.rounded_refund().to_parts()
+        );
+        assert_eq!(
+            changed.verify(&request),
+            Err(ChargeError::InputMismatch(
+                "refund receipt or its source request differs"
+            )),
+        );
+    }
+}
