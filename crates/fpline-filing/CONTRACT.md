@@ -1,5 +1,7 @@
 # fpline-filing contract (BD-055 / BD-063, partial implementation)
 
+- **Earliest consuming bead:** `BD-057` (`fpl-bd-057-r63`)
+
 ## Purpose
 
 Turn pinned filing bytes into exact, source-bound schedule observations, with
