@@ -1,19 +1,104 @@
-// Generated mechanically from the independent Fraction oracle, not candidate output.
-pub struct Oracle { pub id: &'static str, pub numerator: i128, pub denominator: u128, pub mantissa: i128, pub scale: u8 }
-pub const ORACLES: &[Oracle] = &[
-    Oracle { id: "KA-SUB-01", numerator: 1841250, denominator: 1837, mantissa: 1002314, scale: 3 },
-    Oracle { id: "KA-SUB-01-INVERSE-ROUNDED", numerator: 920625409, denominator: 920625, mantissa: 1000000, scale: 3 },
-    Oracle { id: "PSI-EXACT", numerator: 8896443230521, denominator: 1290320000, mantissa: 6894757293168361, scale: 12 },
-    Oracle { id: "KA-SUB-02", numerator: 18677382000000, denominator: 1270920461503, mantissa: 14695948775513, scale: 12 },
-    Oracle { id: "KA-SUB-05", numerator: 9936705933, denominator: 62500000000, mantissa: 158987294928, scale: 12 },
-    Oracle { id: "KA-SUB-03", numerator: 52752792631, denominator: 50000000000, mantissa: 105505585262, scale: 11 },
-    Oracle { id: "TEMP-ABS-32F", numerator: 5463, denominator: 20, mantissa: 27315, scale: 2 },
-    Oracle { id: "TEMP-ABS-60F", numerator: 51967, denominator: 180, mantissa: 288705555556, scale: 9 },
-    Oracle { id: "TEMP-DELTA-1F", numerator: 5, denominator: 9, mantissa: 555555556, scale: 9 },
-    Oracle { id: "GAUGE-WITH-ATM", numerator: 64337, denominator: 125, mantissa: 514696, scale: 3 },
-    Oracle { id: "HV-MATCHING-BASE", numerator: 1030, denominator: 1, mantissa: 1030000, scale: 3 },
-    Oracle { id: "GSV-TO-NSV", numerator: 9950, denominator: 1, mantissa: 995000, scale: 2 },
-    Oracle { id: "OIL-CALENDAR-FEB-2027", numerator: 16380000, denominator: 1, mantissa: 1638000000, scale: 2 },
-    Oracle { id: "OIL-CALENDAR-MAR-2027", numerator: 18135000, denominator: 1, mantissa: 1813500000, scale: 2 },
-];
-pub fn oracle(id: &str) -> &'static Oracle { ORACLES.iter().find(|o|o.id==id).expect("independent oracle id") }
+//! Tests read both the expected numbers and their citation from the pinned Fraction oracle.
+use std::{collections::BTreeMap, str::FromStr, sync::LazyLock};
+
+use fpline_core::hash::sha256_bytes;
+use fpline_units::{Digest, ExactQty, Kind, Rational, formats::json};
+
+pub const BYTES: &[u8] = include_bytes!("independent-oracles.json");
+const SHA256: &str = "af44c0130f399668c6ffc5fe9918be20e9cd36aced242efeaaa69f2a5860bcdb";
+
+#[derive(Debug)]
+pub struct Oracle {
+    pub exact: Rational,
+    pub mantissa: i128,
+    pub scale: u8,
+}
+
+impl Oracle {
+    pub fn assert_quantity<K: Kind>(&self, actual: &ExactQty<K>) {
+        assert_eq!(
+            (actual.mantissa(), actual.scale()),
+            (self.mantissa, self.scale),
+        );
+    }
+}
+
+static CASES: LazyLock<BTreeMap<String, Oracle>> = LazyLock::new(|| {
+    check_pin(BYTES).expect("independent oracle pin");
+    parse(BYTES).expect("independent oracle cases")
+});
+
+#[track_caller]
+pub fn oracle(id: &str) -> &'static Oracle {
+    CASES.get(id).expect("independent oracle case")
+}
+
+pub fn source_digest() -> Digest {
+    static DIGEST: LazyLock<Digest> = LazyLock::new(|| {
+        LazyLock::force(&CASES);
+        fpline_core::hash::hash(BYTES)
+    });
+    *DIGEST
+}
+
+pub fn check_pin(bytes: &[u8]) -> Result<(), String> {
+    let digest = Digest::from_bytes(sha256_bytes(bytes)).to_hex();
+    if digest != SHA256 {
+        return Err(format!(
+            "independent oracle SHA-256: expected {SHA256}, got {digest}"
+        ));
+    }
+    Ok(())
+}
+
+pub fn parse(bytes: &[u8]) -> Result<BTreeMap<String, Oracle>, String> {
+    let doc = json::parse(bytes).map_err(|error| error.to_string())?;
+    if doc.get("schema") != Some(&json::Value::unsigned(1))
+        || doc.get("bead").and_then(json::Value::as_str) != Some("BD-014")
+    {
+        return Err("expected BD-014 independent oracle schema 1".into());
+    }
+    let Some(json::Value::Array(rows)) = doc.get("cases") else {
+        return Err("missing independent oracle cases".into());
+    };
+    let mut cases = BTreeMap::new();
+    for row in rows {
+        let id = required_string(row, "id")?;
+        let exact = row
+            .get("exact")
+            .ok_or_else(|| format!("{id}: missing exact result"))?;
+        let rounded = row
+            .get("rounded")
+            .ok_or_else(|| format!("{id}: missing rounded result"))?;
+        let Some(json::Value::Number(scale)) = rounded.get("scale") else {
+            return Err(format!("{id}: missing numeric rounding scale"));
+        };
+        if required_string(rounded, "mode")? != "HalfEven" {
+            return Err(format!("{id}: expected HalfEven rounding"));
+        }
+        let oracle = Oracle {
+            exact: Rational::new(integer(exact, "numerator")?, integer(exact, "denominator")?)
+                .map_err(|error| format!("{id}: {error}"))?,
+            mantissa: integer(rounded, "mantissa")?,
+            scale: scale
+                .parse()
+                .map_err(|_| format!("{id}: invalid rounding scale"))?,
+        };
+        if cases.insert(id.to_owned(), oracle).is_some() {
+            return Err(format!("duplicate independent oracle {id}"));
+        }
+    }
+    Ok(cases)
+}
+
+fn required_string<'a>(row: &'a json::Value, field: &str) -> Result<&'a str, String> {
+    row.get(field)
+        .and_then(json::Value::as_str)
+        .ok_or_else(|| format!("missing oracle string field {field}"))
+}
+
+fn integer<T: FromStr>(row: &json::Value, field: &str) -> Result<T, String> {
+    required_string(row, field)?
+        .parse()
+        .map_err(|_| format!("invalid oracle integer {field}"))
+}

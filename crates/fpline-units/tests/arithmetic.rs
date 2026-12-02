@@ -1,16 +1,9 @@
 use fpline_units::*;
 mod support;
 use support::*;
-mod oracles {
-    include!("fixtures/oracles.rs");
-}
 fn expect_oracle(name: &str, actual: Rational) {
     let oracle = oracles::oracle(name);
-    assert_eq!(
-        actual,
-        Rational::new(oracle.numerator, oracle.denominator).unwrap(),
-        "{name}"
-    );
+    assert_eq!(actual, oracle.exact, "{name}");
     assert_eq!(
         actual
             .round_scaled(oracle.scale, RoundingMode::HalfEven)
@@ -18,6 +11,36 @@ fn expect_oracle(name: &str, actual: Rational) {
             .value,
         oracle.mantissa,
         "{name}"
+    );
+}
+
+#[test]
+fn one_changed_oracle_value_changes_the_expected_result() {
+    let expected = oracles::oracle("KA-SUB-03");
+    let actual = constants::btu_it_joules()
+        .checked_mul(Rational::from_integer(1_000_000))
+        .unwrap()
+        .checked_div(Rational::from_integer(1_000_000_000))
+        .unwrap();
+    expect_oracle("KA-SUB-03", actual);
+
+    let source = std::str::from_utf8(oracles::BYTES).unwrap();
+    let mantissa = format!("\"mantissa\":\"{}\"", expected.mantissa);
+    assert_eq!(source.matches(&mantissa).count(), 1);
+    let wrong = expected.mantissa + 1;
+    let mutated = source.replacen(&mantissa, &format!("\"mantissa\":\"{wrong}\""), 1);
+    assert!(oracles::check_pin(mutated.as_bytes()).is_err());
+    let cases = oracles::parse(mutated.as_bytes()).unwrap();
+    let changed = &cases["KA-SUB-03"];
+    assert_eq!(changed.mantissa, wrong);
+    assert_eq!(changed.exact, expected.exact);
+    assert_ne!(
+        actual
+            .round_scaled(changed.scale, RoundingMode::HalfEven)
+            .unwrap()
+            .value,
+        changed.mantissa,
+        "a changed JSON value must fail the arithmetic comparison even if the digest check is bypassed",
     );
 }
 

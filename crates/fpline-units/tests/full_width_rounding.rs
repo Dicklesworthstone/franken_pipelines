@@ -1,4 +1,5 @@
 //! Candidate arithmetic against an independently generated Python Fraction corpus.
+use fpline_core::{Digest, hash::sha256_bytes};
 use fpline_units::{
     ProductRounding, Rational, RoundingMode, UnitError, round_decimal_product,
     round_integer_product,
@@ -29,8 +30,19 @@ fn limbs(text: &str) -> [u64; 4] {
 
 #[test]
 fn independent_full_width_product_rounding_corpus() {
+    let corpus = include_str!("../fixtures/full_width_rounding.tsv");
+    let recorded = include_str!("../fixtures/full_width_rounding.sha256");
+    let (digest, filename) = recorded
+        .trim_end()
+        .split_once("  ")
+        .expect("sha256sum-format rounding corpus pin");
+    assert_eq!(filename, "full_width_rounding.tsv");
+    assert_eq!(
+        Digest::from_bytes(sha256_bytes(corpus.as_bytes())),
+        Digest::parse_hex(digest).expect("canonical SHA-256 rounding corpus pin"),
+    );
     let mut count = 0;
-    for line in include_str!("../fixtures/full_width_rounding.tsv").lines() {
+    for line in corpus.lines() {
         if line.starts_with('#') || line.starts_with("case\t") || line.is_empty() {
             continue;
         }

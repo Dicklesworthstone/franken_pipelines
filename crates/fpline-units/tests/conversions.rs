@@ -1,9 +1,6 @@
 use fpline_units::*;
 mod support;
 use support::*;
-mod oracles {
-    include!("fixtures/oracles.rs");
-}
 
 #[test]
 fn ideal_rebase_and_inverse_match_independent_oracle() {
@@ -24,10 +21,8 @@ fn ideal_rebase_and_inverse_match_independent_oracle() {
         &registry,
     )
     .unwrap();
-    assert_eq!(
-        converted.quantity.mantissa(),
-        oracles::oracle("KA-SUB-01").mantissa
-    );
+    let oracle = oracles::oracle("KA-SUB-01");
+    oracle.assert_quantity(&converted.quantity);
     assert_eq!(converted.receipt.cap, EvidenceCap::ModelledUncalibrated);
     assert!(converted.receipt.claims.is_empty());
     assert!(!converted.receipt.rounding.is_exact());
@@ -39,11 +34,7 @@ fn ideal_rebase_and_inverse_match_independent_oracle() {
             a.checked_mul(f.value)
         })
         .unwrap();
-    let oracle = oracles::oracle("KA-SUB-01");
-    assert_eq!(
-        exact,
-        Rational::new(oracle.numerator, oracle.denominator).unwrap()
-    );
+    assert_eq!(exact, oracle.exact);
     assert_eq!(
         exact
             .round_scaled(oracle.scale, RoundingMode::HalfEven)
@@ -64,10 +55,7 @@ fn ideal_rebase_and_inverse_match_independent_oracle() {
         &registry,
     )
     .unwrap();
-    assert_eq!(
-        back.quantity.mantissa(),
-        oracles::oracle("KA-SUB-01-INVERSE-ROUNDED").mantissa
-    );
+    oracles::oracle("KA-SUB-01-INVERSE-ROUNDED").assert_quantity(&back.quantity);
     assert_eq!(back.quantity, quantity);
     assert_eq!(
         quantity
@@ -111,6 +99,127 @@ fn pressure_unit_reexpression_preserves_exact_rebase_factor() {
             .unwrap()
     };
     assert_eq!(factor(&a), factor(&b));
+}
+
+fn metric_row_on_same_gas_base(from: &BasisRow) -> BasisRow {
+    BasisRow::new(
+        id("BASE-US-1473-60F-DRY-METRIC"),
+        Unit::ThousandCubicMetres,
+        from.definition().clone(),
+        from.source().clone(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn same_base_gas_unit_change_needs_no_rebase_claim() {
+    let quantity = qty::<GasVolume>(1_000_000, 3, "BASE-US-1473-60F-DRY");
+    let metric = metric_row_on_same_gas_base(quantity.basis_row());
+    let target = metric.id().clone();
+    let orig_registry = registry();
+    let registry = Registry::new(
+        orig_registry.bases().cloned().chain([metric]),
+        [orig_registry.rounding(&exact_rule()).unwrap().clone()],
+    )
+    .unwrap();
+
+    let result = convert_basis(&quantity, &target, 9, &exact_rule(), &registry).unwrap();
+    assert_eq!(result.quantity.basis(), &target);
+    assert_eq!(result.quantity.unit(), Unit::ThousandCubicMetres);
+    // 1,000 Mcf is 1,000,000 international cubic feet.
+    assert_eq!(result.quantity.mantissa(), 28_316_846_592);
+    assert_eq!(result.receipt.cap, EvidenceCap::ExactDefinition);
+    assert!(result.receipt.claims.is_empty());
+    assert!(result.receipt.rounding.is_exact());
+    assert_eq!(result.receipt.factors.len(), 2);
+    assert_eq!(
+        convert_basis(
+            &result.quantity,
+            quantity.basis(),
+            3,
+            &exact_rule(),
+            &registry
+        )
+        .unwrap()
+        .quantity,
+        quantity
+    );
+    assert_eq!(
+        convert_basis(
+            &quantity,
+            &id("BASE-REF-14696-60F-DRY"),
+            3,
+            &exact_rule(),
+            &registry
+        )
+        .unwrap_err()
+        .code(),
+        Some("FPLINE-REF-180")
+    );
+}
+
+#[test]
+fn gas_conversions_refuse_an_absent_or_mismatched_source_row() {
+    let qty = qty::<GasVolume>(1_000_000, 3, "BASE-US-1473-60F-DRY");
+    let source_row = qty.basis_row();
+    let target = metric_row_on_same_gas_base(source_row);
+    let BasisDefinition::Gas(mut base) = source_row.definition().clone() else {
+        panic!("gas source fixture");
+    };
+    base.pressure = PressureAbs::new(Rational::from_integer(15), PressureUnit::Psi).unwrap();
+    let different_row = BasisRow::new(
+        source_row.id().clone(),
+        source_row.unit(),
+        BasisDefinition::Gas(base),
+        source_row.source().clone(),
+    )
+    .unwrap();
+    let valid = registry();
+    let round = valid.rounding(&rule()).unwrap();
+    let energy = valid.basis::<EnergyKind>(&id("BTU-IT")).unwrap();
+    let meter = meter();
+    let context = MeasurementContext {
+        meter: &meter,
+        period: period(),
+    };
+    let heating = hv();
+    for (source, expected) in [
+        (None, "FPLINE-REF-184"),
+        (Some(different_row), "FPLINE-REF-180"),
+    ] {
+        let registry = Registry::new(
+            [target.clone(), energy.clone()].into_iter().chain(source),
+            [round.clone()],
+        )
+        .unwrap();
+        let errors = [
+            convert_basis(&qty, target.id(), 3, &rule(), &registry).unwrap_err(),
+            rebase_gas(
+                &qty,
+                target.id(),
+                context,
+                &Compressibility::Ideal,
+                3,
+                &rule(),
+                &registry,
+            )
+            .unwrap_err(),
+            energy_from_volume(
+                &qty,
+                Some(&heating),
+                &meter,
+                period(),
+                3,
+                &rule(),
+                &registry,
+            )
+            .unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.code(), Some(expected));
+            assert_eq!(error.exit_code(), 3);
+        }
+    }
 }
 
 #[test]
@@ -169,10 +278,7 @@ fn energy_definitions_convert_exactly_but_never_add_implicitly() {
     let registry = registry();
     let q = qty::<EnergyKind>(1000, 3, "BTU-IT");
     let gj = convert_basis(&q, &id("SI"), 11, &exact_rule(), &registry).unwrap();
-    assert_eq!(
-        gj.quantity.mantissa(),
-        oracles::oracle("KA-SUB-03").mantissa
-    );
+    oracles::oracle("KA-SUB-03").assert_quantity(&gj.quantity);
     assert!(gj.receipt.rounding.is_exact());
     assert_eq!(gj.receipt.cap, EvidenceCap::ExactDefinition);
     let btu59 = qty::<EnergyKind>(1000, 3, "BTU-59F");
@@ -204,12 +310,18 @@ fn hv_is_a_matching_claim_and_conventions_remain_explicit() {
     let run =
         |h: Option<&HeatingValueClaim>| energy_from_volume(&v, h, &m, p, 3, &rule(), &registry);
     let energy = run(Some(&heating)).unwrap();
-    assert_eq!(
-        energy.quantity.mantissa(),
-        oracles::oracle("HV-MATCHING-BASE").mantissa
-    );
+    oracles::oracle("HV-MATCHING-BASE").assert_quantity(&energy.quantity);
     assert_eq!(energy.receipt.cap, EvidenceCap::RequiresClaimAdmission);
     assert_eq!(energy.receipt.claims, vec![heating.id.clone()]);
+    assert_eq!(
+        energy.receipt.heating_value.as_ref(),
+        Some(&HeatingValueProvenance {
+            claim: heating.id.clone(),
+            hv_basis: HvBasis::GrossReal,
+            origin: HeatingValueOrigin::Reported,
+            source: heating.source.clone(),
+        })
+    );
     assert_eq!(run(None).unwrap_err().code(), Some("FPLINE-REF-181"));
     heating.water = WaterBasis::Saturated;
     assert_eq!(
@@ -239,6 +351,23 @@ fn hv_is_a_matching_claim_and_conventions_remain_explicit() {
     );
     assert_eq!(v.basis(), &id("BASE-US-1473-60F-DRY"));
 
+    let mut component = hv();
+    component.hv_basis = HvBasis::NetIdeal;
+    component.origin = HeatingValueOrigin::Iso6976;
+    component.source =
+        Source::new("test component-method source", hash(b"HV source fixture")).unwrap();
+    let result = run(Some(&component)).unwrap();
+    assert_eq!(result.quantity, energy.quantity);
+    assert_eq!(
+        result.receipt.heating_value,
+        Some(HeatingValueProvenance {
+            claim: component.id,
+            hv_basis: HvBasis::NetIdeal,
+            origin: HeatingValueOrigin::Iso6976,
+            source: component.source,
+        })
+    );
+
     let ca = qty::<GasVolume>(1000, 3, "BASE-CA-101325-15C");
     for coefficient in [
         Rational::new(3780, 100).unwrap(),
@@ -259,7 +388,55 @@ fn hv_is_a_matching_claim_and_conventions_remain_explicit() {
         let result =
             energy_from_volume(&ca, Some(&convention), &m, p, 3, &rule(), &registry).unwrap();
         assert_eq!(result.receipt.cap, EvidenceCap::RequiresClaimAdmission);
-        assert_eq!(result.receipt.claims, vec![convention.id]);
+        assert_eq!(result.receipt.claims, vec![convention.id.clone()]);
+        assert_eq!(
+            result.receipt.heating_value,
+            Some(HeatingValueProvenance {
+                claim: convention.id,
+                hv_basis: HvBasis::GrossReal,
+                origin: HeatingValueOrigin::ReportingConvention,
+                source: convention.source,
+            })
+        );
+    }
+}
+
+fn fixture_volume_to_energy(
+    heating: &HeatingValueClaim,
+) -> Result<Conversion<EnergyKind>, UnitError> {
+    let volume = qty::<GasVolume>(1_000_000, 3, "BASE-US-1473-60F-DRY");
+    energy_from_volume(
+        &volume,
+        Some(heating),
+        &meter(),
+        period(),
+        3,
+        &rule(),
+        &registry(),
+    )
+}
+
+#[test]
+fn heating_value_wrong_period_refuses_with_matching_basis_and_meter() {
+    let mut heating = hv();
+    fixture_volume_to_energy(&heating).unwrap();
+    heating.period = Period::new(1, 86_401).unwrap();
+    let error = fixture_volume_to_energy(&heating).unwrap_err();
+    assert_eq!(error.code(), Some("FPLINE-REF-181"));
+    assert_eq!(error.exit_code(), 3);
+    assert!(!error.fix().is_empty());
+}
+
+#[test]
+fn nonpositive_heating_value_refuses_with_matching_period() {
+    let mut heating = hv();
+    fixture_volume_to_energy(&heating).unwrap();
+    for coefficient in [Rational::ZERO, Rational::from_integer(-1)] {
+        heating.energy_per_volume = coefficient;
+        let error = fixture_volume_to_energy(&heating).unwrap_err();
+        assert_eq!(error.code(), Some("FPLINE-REF-181"));
+        assert_eq!(error.exit_code(), 3);
+        assert!(!error.fix().is_empty());
     }
 }
 
@@ -282,10 +459,7 @@ fn gsv_to_nsv_needs_fraction_claim_and_keeps_volume_definition() {
         &registry,
     )
     .unwrap();
-    assert_eq!(
-        net.quantity.mantissa(),
-        oracles::oracle("GSV-TO-NSV").mantissa
-    );
+    oracles::oracle("GSV-TO-NSV").assert_quantity(&net.quantity);
     assert_eq!(
         gross.checked_add(&net.quantity).unwrap_err().code(),
         Some("FPLINE-REF-180")
@@ -298,10 +472,7 @@ fn gsv_to_nsv_needs_fraction_claim_and_keeps_volume_definition() {
     );
     let one = qty::<LiquidVolume>(100, 2, "BASE-BBL-60F-GSV");
     let metric = convert_basis(&one, &id("BASE-M3-60F-GSV"), 12, &exact_rule(), &registry).unwrap();
-    assert_eq!(
-        metric.quantity.mantissa(),
-        oracles::oracle("KA-SUB-05").mantissa
-    );
+    oracles::oracle("KA-SUB-05").assert_quantity(&metric.quantity);
     assert_eq!(
         convert_basis(&metric.quantity, one.basis(), 2, &exact_rule(), &registry)
             .unwrap()
@@ -336,7 +507,7 @@ fn daily_quantities_keep_time_basis_and_distinguish_guards() {
     );
     for (days, name) in [(28, "OIL-CALENDAR-FEB-2027"), (31, "OIL-CALENDAR-MAR-2027")] {
         let total = daily.calendar_total(days).unwrap();
-        assert_eq!(total.quantity().mantissa(), oracles::oracle(name).mantissa);
+        oracles::oracle(name).assert_quantity(total.quantity());
         assert_eq!(total.time_basis(), daily.time_basis());
         let bytes = total.quantity().encode().unwrap();
         assert_eq!(

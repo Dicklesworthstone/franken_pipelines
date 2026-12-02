@@ -1,9 +1,13 @@
 #![allow(dead_code)]
 use fpline_units::*;
+
+#[path = "../fixtures/oracles.rs"]
+pub mod oracles;
+
 pub fn source() -> Source {
     Source::new(
         "BD-014 independently computed illustrative Fraction oracle",
-        fpline_core::hash::hash(include_bytes!("../fixtures/independent-oracles.json")),
+        oracles::source_digest(),
     )
     .unwrap()
 }

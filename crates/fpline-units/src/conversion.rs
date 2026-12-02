@@ -19,6 +19,7 @@ pub struct Factor {
 pub struct ConversionReceipt {
     pub factors: Vec<Factor>,
     pub claims: Vec<ClaimId>,
+    pub heating_value: Option<HeatingValueProvenance>,
     pub rounding_rule: RuleId,
     pub rounding_source: Source,
     pub rounding: ProductRounding,
@@ -39,9 +40,22 @@ pub struct Conversion<K: Kind> {
 struct ConversionInputs {
     factors: Vec<Factor>,
     claims: Vec<ClaimId>,
+    heating_value: Option<HeatingValueProvenance>,
     cap: EvidenceCap,
     aggregation: &'static str,
 }
+
+fn registered_source<'a, K: Kind>(
+    quantity: &ExactQty<K>,
+    registry: &'a Registry,
+) -> Result<&'a BasisRow, UnitError> {
+    let registered = registry.basis::<K>(quantity.basis())?;
+    if registered != quantity.basis_row() {
+        return Err(Refusal::BasisMismatch.into());
+    }
+    Ok(registered)
+}
+
 fn finish<K: Kind, S: Kind>(
     quantity: &ExactQty<S>,
     target: BasisRow,
@@ -69,6 +83,7 @@ fn finish<K: Kind, S: Kind>(
         receipt: ConversionReceipt {
             factors: inputs.factors,
             claims: inputs.claims,
+            heating_value: inputs.heating_value,
             rounding_rule: rule.id().clone(),
             rounding_source: rule.source().clone(),
             rounding,
@@ -96,13 +111,14 @@ pub fn convert_basis<K: Kind>(
     rounding: &RuleId,
     registry: &Registry,
 ) -> Result<Conversion<K>, UnitError> {
-    let from = quantity.basis_row();
+    let from = registered_source(quantity, registry)?;
     let target = registry.basis::<K>(to)?;
     let compatible = match (from.definition(), target.definition()) {
         (
             BasisDefinition::Energy { .. } | BasisDefinition::SiEnergy,
             BasisDefinition::Energy { .. } | BasisDefinition::SiEnergy,
         ) => true,
+        (BasisDefinition::Gas(a), BasisDefinition::Gas(b)) => a == b,
         (BasisDefinition::Liquid(a), BasisDefinition::Liquid(b))
         | (BasisDefinition::VolumeDistance(a), BasisDefinition::VolumeDistance(b)) => a == b,
         (BasisDefinition::Duration, BasisDefinition::Duration)
@@ -129,6 +145,7 @@ pub fn convert_basis<K: Kind>(
         ConversionInputs {
             factors,
             claims: vec![],
+            heating_value: None,
             cap: EvidenceCap::ExactDefinition,
             aggregation: "single quantity",
         },
@@ -174,7 +191,7 @@ pub fn rebase_gas(
     rounding: &RuleId,
     registry: &Registry,
 ) -> Result<Conversion<GasVolume>, UnitError> {
-    let from_row = quantity.basis_row();
+    let from_row = registered_source(quantity, registry)?;
     let to_row = registry.basis::<GasVolume>(to)?;
     let (BasisDefinition::Gas(from), BasisDefinition::Gas(target)) =
         (from_row.definition(), to_row.definition())
@@ -246,6 +263,7 @@ pub fn rebase_gas(
         ConversionInputs {
             factors,
             claims,
+            heating_value: None,
             cap,
             aggregation: "fixed gas amount",
         },
@@ -259,6 +277,16 @@ pub enum HeatingValueOrigin {
     Iso6976,
     ReportingConvention,
 }
+
+/// The basis and origin asserted by the Claim that supplied the applied factor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeatingValueProvenance {
+    pub claim: ClaimId,
+    pub hv_basis: HvBasis,
+    pub origin: HeatingValueOrigin,
+    pub source: Source,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeatingValueClaim {
     pub id: ClaimId,
@@ -290,7 +318,7 @@ pub fn energy_from_volume(
     registry: &Registry,
 ) -> Result<Conversion<EnergyKind>, UnitError> {
     let heating = heating.ok_or(Refusal::HeatingValueOrEosMismatch)?;
-    let BasisDefinition::Gas(gas) = volume.basis_row().definition() else {
+    let BasisDefinition::Gas(gas) = registered_source(volume, registry)?.definition() else {
         return Err(Refusal::HeatingValueOrEosMismatch.into());
     };
     if &heating.gas_basis != volume.basis()
@@ -315,6 +343,12 @@ pub fn energy_from_volume(
         ConversionInputs {
             factors,
             claims: vec![heating.id.clone()],
+            heating_value: Some(HeatingValueProvenance {
+                claim: heating.id.clone(),
+                hv_basis: heating.hv_basis,
+                origin: heating.origin,
+                source: heating.source.clone(),
+            }),
             cap: EvidenceCap::RequiresClaimAdmission,
             aggregation: "matching meter and period",
         },
@@ -381,6 +415,7 @@ pub fn net_liquid_volume(
         ConversionInputs {
             factors,
             claims: vec![sediment_water.id.clone()],
+            heating_value: None,
             cap: EvidenceCap::RequiresClaimAdmission,
             aggregation: "gross to net standard volume",
         },
