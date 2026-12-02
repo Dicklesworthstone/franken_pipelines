@@ -21,7 +21,10 @@ use crate::check_deps::{
     parse_cargo_metadata_json, parse_git_source_rev, parse_json, parse_profile_receipt_json,
     parse_toml,
 };
-use crate::check_layers::require_all_profile_roots;
+use crate::check_layers::{
+    inactive_profile_row, live_activation_metadata, load_locked_profile_metadata,
+    profile_rows_verdict, require_all_profile_roots,
+};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 
 pub const REFUSAL_STACK_LOCK_MISMATCH: &str = "FPLINE-REF-500";
@@ -1205,11 +1208,74 @@ pub(crate) fn verify_bd_005_manifest_str(repo: &Path, fdir: &Path, manifest_src:
     Ok(StackFixtureSummary { pinned_files_verified: pinned_ok, cases_passed: passed, cases_failed: failed, failures })
 }
 
+fn run_live_profiles(base: &StackCheckInput<'_>, selected: Option<&str>, json_out: bool) -> ExitCode {
+    let repo_root = Path::new(".");
+    let manifest = match validate_build_profiles_schema(base.profiles_src) {
+        Ok(manifest) => manifest,
+        Err(error) => { eprintln!("check-stack-lock: {error}"); return ExitCode::FAILURE; }
+    };
+    if let Some(id) = selected && !manifest.profiles.contains_key(id) {
+        eprintln!("check-stack-lock: profile '{id}' not declared");
+        return ExitCode::FAILURE;
+    }
+    let catalog = match live_activation_metadata(true, repo_root) {
+        Ok(catalog) => catalog,
+        Err(error) => { eprintln!("check-stack-lock: locked workspace metadata: {error}"); return ExitCode::FAILURE; }
+    };
+    let pins = evaluate_stack_lock(base);
+    let mut code = pins.exit_code();
+    let mut reports = Vec::new();
+    for profile in manifest.profiles.values().filter(|profile| selected.is_none_or(|id| profile.id == id)) {
+        let row = if let Some(inactive) = inactive_profile_row(catalog.as_ref(), profile, "profile_id") {
+            inactive
+        } else {
+            match load_locked_profile_metadata(profile, repo_root) {
+                Ok((metadata, invocation)) => {
+                    let report = evaluate_stack_lock(&StackCheckInput {
+                        profile_id: Some(&profile.id), metadata_src: Some(&metadata),
+                        require_resolved_invocation: true, ..*base
+                    });
+                    code = code.max(report.exit_code());
+                    let JsonValue::Object(mut row) = report.to_json_value() else { unreachable!() };
+                    row.insert("invocation".into(), jstr(invocation));
+                    row.insert("inventory".into(), report.inventory.as_ref().map_or(JsonValue::Null, StackInventory::to_json_value));
+                    JsonValue::Object(row)
+                }
+                Err(error) => {
+                    code = code.max(1);
+                    jobj(vec![("profile_id", jstr(&profile.id)), ("verdict", jstr("FAIL")),
+                        ("reason", jstr(error))])
+                }
+            }
+        };
+        if !json_out { println!("check-stack-lock: {}", row.to_canonical_json()); }
+        reports.push(row);
+    }
+    let verdict = if code == 0 { profile_rows_verdict(&reports) } else { "FAIL" };
+    if json_out {
+        println!("{}", jobj(vec![
+            ("activation_history", jstr("current_workspace_snapshot_only")),
+            ("check", jstr("check-stack-lock")),
+            ("evidence_class", jstr("live")),
+            ("profiles_digest", jstr(&manifest.canonical_digest)),
+            ("pins", pins.to_json_value()),
+            ("profiles", JsonValue::Array(reports)),
+            ("verdict", jstr(verdict)),
+        ]).to_canonical_json());
+    } else {
+        for diagnostic in pins.diagnostics.iter().chain(&pins.warnings) {
+            eprintln!("check-stack-lock: {} [{}] {}", diagnostic.severity, diagnostic.code, diagnostic.detail);
+        }
+    }
+    ExitCode::from(if verdict == "FAIL" { code.max(1) } else { 0 })
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let (mut sl_p, mut tc_p, mut pr_p) = (PathBuf::from("franken-stack.lock"), PathBuf::from("rust-toolchain.toml"), PathBuf::from("registries/build_profiles.toml"));
     let (mut prof_id, mut meta_p, mut lock_p, mut inv_p, mut rec_p, mut fix_root, mut as_of, mut gen_out, mut row_f, mut verify_dir) =
         (None, None, None, None, None, None, None, None, None, None);
-    let (mut req_fresh, mut req_res, mut show, mut json_out, mut i) = (false, false, false, false, 0usize);
+    let (mut req_fresh, mut req_res, mut show, mut json_out, mut live, mut i) =
+        (false, false, false, false, false, 0usize);
 
     while i < args.len() {
         let next = |i: &mut usize, f: &str| -> Result<String, ExitCode> {
@@ -1218,7 +1284,7 @@ pub fn run(args: &[String]) -> ExitCode {
         };
         match args[i].as_str() {
             "-h" | "--help" => {
-                eprintln!("Usage: xtask check-stack-lock [--stack-lock <f>] [--toolchain <f>] [--profiles <f>] [--profile <id>] [--metadata <f>] [--lock <f>] [--inventory <f>] [--receipt <f>] [--fixture-root <dir>] [--as-of YYYY-MM-DD] [--require-fresh] [--require-resolved-invocation] [--generate-inventory <out|->] [--show [--row FD-...]] [--verify] [--verify-fixtures <dir>] [--json]");
+                eprintln!("Usage: xtask check-stack-lock [--stack-lock <f>] [--toolchain <f>] [--profiles <f>] [--profile <id>] [--metadata <f>] [--lock <f>] [--inventory <f>] [--receipt <f>] [--fixture-root <dir>] [--as-of YYYY-MM-DD] [--require-fresh] [--require-resolved-invocation] [--generate-inventory <out|->] [--show [--row FD-...]] [--verify] [--verify-fixtures <dir>] [--live] [--json]");
                 return ExitCode::SUCCESS;
             }
             "--stack-lock" => match next(&mut i, "--stack-lock") { Ok(v) => sl_p = PathBuf::from(v), Err(c) => return c },
@@ -1238,10 +1304,17 @@ pub fn run(args: &[String]) -> ExitCode {
             "--require-resolved-invocation" => req_res = true,
             "--show" => show = true,
             "--verify" => {}
+            "--live" => live = true,
             "--json" => json_out = true,
             other => { eprintln!("check-stack-lock: unknown argument `{other}`"); return ExitCode::from(2); }
         }
         i += 1;
+    }
+    if live && (meta_p.is_some() || lock_p.is_some() || inv_p.is_some() || rec_p.is_some()
+        || fix_root.is_some() || gen_out.is_some() || verify_dir.is_some() || show || row_f.is_some())
+    {
+        eprintln!("check-stack-lock: --live requires the workspace lock and excludes fixture, receipt, inventory, and show inputs");
+        return ExitCode::from(2);
     }
 
     if let Some(fdir) = verify_dir {
@@ -1319,6 +1392,19 @@ pub fn run(args: &[String]) -> ExitCode {
         (Ok(t), Ok(p)) => (t, p),
         (Err(e), _) | (_, Err(e)) => { eprintln!("check-stack-lock: {e}"); return ExitCode::FAILURE; }
     };
+    if live {
+        let lock = match fs::read("Cargo.lock") {
+            Ok(lock) => lock,
+            Err(error) => { eprintln!("check-stack-lock: Cargo.lock: {error}"); return ExitCode::FAILURE; }
+        };
+        return run_live_profiles(&StackCheckInput {
+            stack_lock_src: &sl_src, toolchain_src: &tc_src, profiles_src: &pr_src,
+            profile_id: None, metadata_src: None, lock_bytes: Some(&lock),
+            inventory_src: None, receipt_src: None, fixture_root: None,
+            as_of_date: as_of.as_deref(), require_fresh: req_fresh,
+            require_resolved_invocation: false,
+        }, prof_id.as_deref(), json_out);
+    }
     let read_opt_s = |p: Option<PathBuf>| -> Result<Option<String>, String> { p.map(|x| read_req(&x)).transpose() };
     let (meta_src, inv_src, rec_src) = match (read_opt_s(meta_p), read_opt_s(inv_p), read_opt_s(rec_p)) {
         (Ok(m), Ok(iv), Ok(r)) => (m, iv, r),
