@@ -383,6 +383,30 @@ pub enum FilingValueView {
     ReportedMoney { amount: FilingMoney, accuracy: FilingAccuracy },
 }
 impl FilingValueView {
+    /// Extract exact currency arithmetic while retaining any explicit source
+    /// accuracy alongside it. Callers must retain that declaration or the
+    /// original filing selection; lexical scales do not replace XBRL accuracy.
+    /// Unknown precision supplies no numeric observation and therefore refuses.
+    /// Public reported-value fields are checked before rebuilding the amount.
+    pub fn exact_money(&self) -> Result<(Money, Option<&FilingAccuracy>), RecordError> {
+        match self {
+            Self::Money(amount) => Ok((*amount, None)),
+            Self::ReportedMoney { amount, accuracy } => {
+                if accuracy.declaration() == FilingAccuracyDeclaration::Precision(0) {
+                    return Err(RecordError::from(crate::error::refuse(
+                        crate::RefusalCode::NotObservable, "BD-035/INV-RB-01",
+                        "XBRL precision zero retains the filed token but supplies no numerical accuracy",
+                    )));
+                }
+                let money = Money::with_precision(amount.currency, amount.minor, MoneyPrecision {
+                    scale: amount.scale, source_scale: amount.source_scale,
+                    reporting_scale: amount.source_scale,
+                }).map_err(|_| RecordError::Invalid("reported filing money encoding"))?;
+                Ok((money, Some(accuracy)))
+            }
+            _ => Err(RecordError::Invalid("filing value is not monetary")),
+        }
+    }
     /// The original source declaration, when the source supplied one. Absence
     /// on a legacy/DBF value is not an assertion of infinite accuracy.
     pub fn xbrl_accuracy(&self) -> Option<&FilingAccuracy> {

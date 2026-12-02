@@ -83,6 +83,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-cos"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-money",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-envelope"
 version = "0.0.1"
 dependencies = [
