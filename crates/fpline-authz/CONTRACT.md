@@ -5,6 +5,7 @@
 - Subsystem: Plumb, comprehensive plan section 6
 - First ship: M0
 - Bead: BD-034 (partial; native and full qualification remain open)
+- **Earliest consuming bead:** `BD-046` (`fpl-bd-046-k82`)
 - Direct dependencies: fpline-claim, fpline-core, fpline-registry
 
 ## Purpose
