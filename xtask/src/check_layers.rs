@@ -2165,6 +2165,10 @@ mod tests {
              [dependencies]\ndep-fsql = { path = \"../dep-fsql\", optional = true }\ndep-seg = { path = \"../dep-seg\", optional = true }\n",
         ).unwrap();
         fs::write(tmp.join("app/src/lib.rs"), "pub fn run() {}\n").unwrap();
+        fs::write(
+            tmp.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n+             dependencies = [\"dep-fsql\", \"dep-seg\"]\n\n+             [[package]]\nname = \"dep-fsql\"\nversion = \"0.1.0\"\n\n+             [[package]]\nname = \"dep-seg\"\nversion = \"0.1.0\"\n",
+        ).unwrap();
 
         let mk_prof = |id: &str, feat: &str| {
             let mut procs = BTreeMap::new();
