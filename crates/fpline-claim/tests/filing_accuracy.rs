@@ -243,6 +243,74 @@ fn money_inference_uses_major_units_and_keeps_lexical_scale_four() {
 }
 
 #[test]
+fn exact_money_retains_currency_source_encoding_and_accuracy_after_restore() {
+    for (currency, minor, scale, source_scale, raw) in [
+        (Ccy::Usd, 12345, 4, 6, "123.450000"),
+        (Ccy::Cad, -10050, 3, 3, "-100.500"),
+        (Ccy::Usd, 0, 0, 2, "0.00"),
+    ] {
+        let original = Money::with_precision(currency, minor,
+            MoneyPrecision { scale, source_scale, reporting_scale: 1 }).unwrap();
+        assert_eq!(FilingValueView::Money(original).exact_money().unwrap(), (original, None));
+        for accuracy in [decimals("-3"), precision(" +0005 "), decimals("INF"), precision("INF")] {
+            let value = FilingValue::money(original).with_xbrl_accuracy(accuracy.clone()).unwrap();
+            let (fact, act) = make(value, raw);
+            let restored = restore(&fact, &act, None);
+            let view = fc::view(&restored);
+            let (amount, retained_accuracy) = view.value().exact_money().unwrap();
+            let expected = Money::with_precision(currency, minor,
+                MoneyPrecision { scale, source_scale, reporting_scale: source_scale }).unwrap();
+            assert_eq!(amount, expected);
+            assert_eq!(amount.encode().unwrap(), expected.encode().unwrap());
+            assert_eq!(retained_accuracy, Some(&accuracy));
+            assert!(std::ptr::eq(retained_accuracy.unwrap(), view.value().xbrl_accuracy().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn exact_money_refuses_unknown_precision_even_for_a_filed_zero() {
+    for minor in [0, 12345] {
+        for raw in ["0", "-000", " +0000 "] {
+            let value = FilingValue::money(money(Ccy::Usd, minor))
+                .with_xbrl_accuracy(precision(raw)).unwrap();
+            let (fact, act) = make(value, if minor == 0 { "0.0000" } else { "123.4500" });
+            let restored = restore(&fact, &act, None);
+            let view = fc::view(&restored);
+            assert_eq!(view.value().xbrl_decimal_places().unwrap(), Some(FilingDecimalPlaces::Unknown));
+            assert_eq!(view.value().xbrl_accuracy().unwrap().raw(), raw);
+            assert_eq!(view.value().exact_money().unwrap_err().refusal_code(), Some(202));
+        }
+    }
+}
+
+#[test]
+fn exact_money_rechecks_public_reported_fields_and_never_zero_fills_other_states() {
+    for (minor, scale, source_scale) in [
+        (100, 39, 2),
+        (100, 2, 39),
+        (101, 1, 2), // One decimal place cannot exactly encode these cents.
+        (i128::MAX, 3, 3), // Retaining this wire scale would overflow.
+    ] {
+        let view = FilingValueView::ReportedMoney {
+            amount: FilingMoney { currency: Ccy::Usd, minor, scale, source_scale },
+            accuracy: decimals("-6"),
+        };
+        assert!(matches!(view.exact_money(), Err(RecordError::Invalid(_))));
+    }
+    for (value, raw) in [
+        (quantity(1, 0), "1"),
+        (quantity(1, 0).with_xbrl_accuracy(decimals("-6")).unwrap(), "1"),
+        (FilingValue::nil(scope("source-nil")), ""),
+        (FilingValue::withdrawn(scope("source-withdrawal")), "withdrawn"),
+        (FilingValue::date_support(FilingDateSupport::Single("2024-02-29".parse().unwrap())).unwrap(), "2024-02-29"),
+    ] {
+        let (fact, _) = make(value, raw);
+        assert!(matches!(fc::view(&fact).value().exact_money(), Err(RecordError::Invalid(_))));
+    }
+}
+
+#[test]
 fn attribute_choice_and_spelling_participate_in_record_identity() {
     let mut ids = BTreeSet::new();
     for accuracy in [decimals("2"), decimals("+02"), decimals(" 2 "),

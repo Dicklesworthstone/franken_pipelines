@@ -191,7 +191,8 @@ main_deps = ["claim", "money"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-cos/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-regscreen"
