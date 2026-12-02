@@ -312,6 +312,15 @@ refusal. Authored tests do not assert a completed native test run.
 
 ## Known gaps
 
+### Shared quarterly source handoff (BD-057)
+
+`quarters` reexports the checked `fpline-claim::filing_quarters` owner so source
+extraction and K-layer consumers use one interval-total arithmetic path. Actual
+direct and compatible YTD observations retain their original selections and
+current source restrictions. An annual-minus-Q3 remainder stays explicitly
+dependent on the annual value. This adds no second quarter formula, fabricated
+source observation, complete quarterly roster, or production ingestion route.
+
 Official per-vintage FERC maps and independent BD-285 witnesses are not supplied
 or qualified here. Full XSD/custom datatype validation, full-form census gates,
 governed acquisition, persistent schema-quarantine admission, live weekly harvest,
