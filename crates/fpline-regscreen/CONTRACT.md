@@ -1,10 +1,11 @@
-# fpline-regscreen contract (BD-078/079, partial implementation)
+# fpline-regscreen contract (BD-078/079/081, partial implementation)
 
 ## Purpose
 
 Supply exact, inspectable oil-index and regulatory screening calculations. The
-implementation includes annual notice multiplier reconstruction and the signed
-preliminary percentage-change test (PCT).
+implementation includes annual notice multiplier reconstruction, the signed
+preliminary percentage-change test (PCT), and a source-bound Page 700
+revenue/COS diagnostic with explicit revenue-basis coverage.
 The shared ceiling function belongs to `fpline-tariff::ceiling::next`; this crate
 does not duplicate that function or select a rounding direction at an exact tie.
 
@@ -232,3 +233,83 @@ source substitution, annual and movement scope, selected price roles, numeric
 threshold behavior, missing/nil/withdrawn and zero values, current grants and
 cached revocation, and mixed-family hidden-source suppression. No external
 receipt authentication, production gate or independent oracle pass is claimed.
+
+## Revenue/COS with source-bound basis coverage
+
+`rev_cos::screen` evaluates the exact dimensionless ratio of filed Page 700
+line 10 revenue to filed line 9 COS. `RevenueCosMapping` pins the respondent,
+calendar year, explicit reporting offset, original decision scope, anchor/cut,
+vintage policy, exact cells, parsers, source snapshots and mapping admission.
+Page-line mappings require the stated lines and a common column; XBRL mappings
+retain expanded concepts and a common dimensional scope. Inputs are actual
+operational `FilingSelection`s. The annual pair must share the same issuer
+filing, FilingAct, issuer vintage and raw source bytes. The source owner must
+separately establish the interpretation and authenticate its admission.
+
+The selected dollar amounts retain their printed precision and exact signs.
+Missing, reported nil, withdrawn and unknown XBRL accuracy have distinct typed
+unavailable reasons. A zero COS denominator is undecidable. A genuine zero
+revenue produces a zero ratio, and negative filed values remain signed. There
+is no rounding or implicit currency conversion; incompatible units and
+currencies refuse. The original selections remain available in authorized views.
+
+Each basis row consumes the neutral `RateBasisHandoff`, actual legal interval
+selections, and an explicit binding from its clause identifier to the selected
+clause locator and text hash. Source identity, exact vintage, witness, issuer,
+world, effective interval and cut must agree. Supported kinds require actual
+operative legal sources and matching operative handoff facets. Every selected
+source and every declared clause must be cited. An absent basis join refuses
+272. Explicit unresolved and conflicted dispositions survive as such.
+
+A basis citation alone establishes no revenue coverage. A row may separately
+bind an actual same-filing revenue determinant at exactly its movement interval.
+The mapping cannot reuse the carrier total, COS or another determinant cell.
+Potentially overlapping movement/customer scopes refuse. Different tariff items
+on the same endpoints remain separate, and adjacent mid-year basis intervals
+can carry their respective sourced revenue. Same-scope attribution is a trusted
+source-owner interpretation; source acquisition and independent qualification
+remain prerequisites outside this library.
+
+For positive annual revenue and usable nonnegative determinants, the diagnostic
+reports exact confirmed dollars and shares by basis, conflicted dollars/share,
+and an explicit unknown remainder. Missing or unresolved revenue never enters
+the confirmed numerator; allocated amounts cannot exceed the filed total.
+Nonpositive total revenue, negative determinants or no usable determinants make
+coverage explicitly unavailable while retaining the independent ratio. A
+negative filed COS remains a signed, report-only diagnostic. The
+calculation never allocates carrier COS from throughput. Fully supported
+non-index revenue coverage yields `ExplainedNonIndexed`; an indexed movement
+still requires its own movement screen. Every carrier ratio remains a diagnostic,
+with no index, protest, rate-effectiveness or legal finding implied.
+
+The complete declared raw-source permission set remains required even when a
+cell is missing. Every BLAKE3 citation must match an actual selected LegalFact
+body before domain diagnostics, including unresolved or conflicted citations
+without an authority. The matching selection's complete restrictions remain
+part of the guard; an opaque body digest alone cannot disclose its metadata. Legal, filing and mapping restrictions enter the shared
+`project_regulatory_calculation` guard before values or semantic errors are
+materialized. Every cached `RevenueCosCalculation::project` repeats that guard.
+The opaque cache exposes no unguarded numeric getters, equality or revealing
+Debug implementation. Its canonical fingerprint binds the full mapping,
+source selections, admitted interpretation, original tags and implementation.
+Basis row and legal-source permutation preserve identity.
+
+The authored regression suite exercises real filing and legal histories,
+negotiated controls, partial/mixed/conflicted coverage, mid-year changes,
+double counting, source substitution, independent filing identity, decimal
+re-expression, full-width arithmetic, unavailable inputs and current disclosure
+revocation. Synthetic ratios resembling planning examples are specification
+examples, not a replay of Keystone's official filings or tariff clauses.
+
+### Revenue/COS remaining scope
+
+This is a typed, internal, `screen-only` library increment. It deliberately has
+no prose renderer, CLI recipe, durable `rsc_` record or public/named export path.
+BD-019's unified wording integration, the independently pinned Keystone and
+mixed-basis fixtures, production BD-128 classification, broader revenue
+determinant families, source authentication, full BD-042 execution evidence and
+the real-binary BD-081 acceptance run remain outstanding. Partial amendments
+that combine different issuer filing vintages require an additional explicit
+reconciliation contract and are refused by this same-filing profile. No BD-081
+closure, native Rust execution, independent oracle pass or product qualification
+is claimed by the presence of these sources.
