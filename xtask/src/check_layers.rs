@@ -23,6 +23,7 @@ use crate::check_deps::{
 };
 use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, timed_output};
 use crate::json::Json as JsonValue;
+use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata, profile_activation};
 
 const K_LEAF_ADAPTERS: &[(&str, &[&str])] = &[
     ("fpline-materials", &["fs-matdb"]),
@@ -1489,6 +1490,64 @@ pub fn build_live_cargo_metadata_args(profile: &BuildProfile) -> Vec<String> {
     args
 }
 
+pub(crate) fn load_locked_profile_metadata(
+    profile: &BuildProfile,
+    repo_root: &Path,
+) -> Result<(String, String), String> {
+    let mut cargo_args = build_live_cargo_metadata_args(profile);
+    cargo_args.push("--locked".to_owned());
+    let invocation = format!("cargo {} [profile:{}]", cargo_args.join(" "), profile.id);
+    let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
+    let output = timed_output(
+        Command::new(cargo_bin).args(&cargo_args).current_dir(repo_root),
+        CARGO_METADATA_ONLINE_TIMEOUT,
+        ProcessIo::Capture,
+    )
+    .map_err(|error| format!("failed to execute `{invocation}`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("`{invocation}` failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let raw = String::from_utf8(output.stdout)
+        .map_err(|error| format!("non-UTF-8 output from `{invocation}`: {error}"))?;
+    Ok((raw, invocation))
+}
+
+pub(crate) fn live_activation_metadata(
+    live: bool,
+    repo_root: &Path,
+) -> Result<Option<LockedWorkspaceMetadata>, String> {
+    live.then(|| load_locked_workspace_metadata(repo_root)).transpose()
+}
+
+pub(crate) fn inactive_profile_row(
+    catalog: Option<&LockedWorkspaceMetadata>,
+    profile: &BuildProfile,
+    id_key: &'static str,
+) -> Option<JsonValue> {
+    let proof = profile_activation(profile, catalog?).inactive_proof(&profile.id)?;
+    Some(jobj([
+        (id_key, jstr(&profile.id)),
+        ("milestone", jstr(&profile.milestone)),
+        ("verdict", jstr("NOT-ACTIVE")),
+        ("activation", proof.missing),
+        ("activation_digest", jstr(proof.digest)),
+        ("reason", jstr(proof.reason)),
+        ("reason_code", jstr("profile_not_active")),
+    ]))
+}
+
+pub(crate) fn profile_rows_verdict(rows: &[JsonValue]) -> &'static str {
+    if rows.is_empty() || rows.iter().any(|row| {
+        !matches!(row.get("verdict").and_then(JsonValue::as_str), Some("PASS" | "WARN" | "NOT-ACTIVE"))
+    }) {
+        "FAIL"
+    } else if rows.iter().any(|row| row.get("verdict").and_then(JsonValue::as_str) == Some("NOT-ACTIVE")) {
+        "NOT-ACTIVE"
+    } else {
+        "PASS"
+    }
+}
+
 pub fn load_metadata_for_profile(
     profile: &BuildProfile,
     metadata_map: &BTreeMap<String, PathBuf>,
@@ -1514,19 +1573,7 @@ pub fn load_metadata_for_profile(
         }
     }
     if allow_live_cargo {
-        let cargo_args = build_live_cargo_metadata_args(profile);
-        let inv = format!("cargo {} [profile:{}]", cargo_args.join(" "), profile.id);
-        let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
-        let out = timed_output(
-            Command::new(&cargo_bin).args(&cargo_args).current_dir(repo_root),
-            CARGO_METADATA_ONLINE_TIMEOUT,
-            ProcessIo::Capture,
-        )
-        .map_err(|e| format!("failed to execute `{inv}`: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("`{inv}` failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        let raw = String::from_utf8(out.stdout).map_err(|e| format!("non-UTF-8 output from `{inv}`: {e}"))?;
+        let (raw, inv) = load_locked_profile_metadata(profile, repo_root)?;
         return validate(&raw, None, inv);
     }
     Err(format!("no resolved cargo metadata invocation supplied for profile `{}`", profile.id))
@@ -1584,11 +1631,19 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let activation = match live_activation_metadata(common.allow_live, &common.repo_root) {
+        Ok(catalog) => catalog,
+        Err(error) => { eprintln!("check-layers: locked workspace metadata: {error}"); return ExitCode::FAILURE; }
+    };
     let mut reports = Vec::new();
-    let mut overall_pass = true;
 
     for pid in &target_ids {
         let profile = &manifest.profiles[pid];
+        if let Some(row) = inactive_profile_row(activation.as_ref(), profile, "profile") {
+            if !common.json_mode { println!("[NOT-ACTIVE] check-layers {}", row.to_canonical_json()); }
+            reports.push(row);
+            continue;
+        }
         let report = match load_metadata_for_profile(
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
@@ -1611,29 +1666,30 @@ pub fn run(args: &[String]) -> ExitCode {
                 )],
             },
         };
-        if report.verdict != "PASS" { overall_pass = false; }
-        reports.push(report);
-    }
-
-    if common.json_mode {
-        let root = jobj([
-            ("check", jstr("check-layers")),
-            ("profiles", JsonValue::Array(reports.iter().map(ProfileLayerReport::to_json_value).collect())),
-            ("profiles_digest", jstr(&manifest.canonical_digest)),
-            ("verdict", jstr(if overall_pass { "PASS" } else { "FAIL" })),
-        ]);
-        println!("{}", root.to_canonical_json());
-    } else {
-        for r in &reports {
-            if r.verdict == "PASS" {
+        if !common.json_mode {
+            if report.verdict == "PASS" {
                 println!("[PASS] check-layers profile={} milestone={} packages={} edges={} invocation=\"{}\"",
-                    r.profile_id, r.milestone, r.packages_checked, r.edges_checked, r.invocation);
+                    report.profile_id, report.milestone, report.packages_checked, report.edges_checked, report.invocation);
             } else {
-                for d in &r.diagnostics { eprintln!("{}", d.format_human()); }
+                for diagnostic in &report.diagnostics { eprintln!("{}", diagnostic.format_human()); }
             }
         }
+        reports.push(report.to_json_value());
     }
-    if overall_pass { ExitCode::SUCCESS } else { ExitCode::from(1) }
+
+    let verdict = profile_rows_verdict(&reports);
+    if common.json_mode {
+        let root = jobj([
+            ("activation_history", if common.allow_live { jstr("current_workspace_snapshot_only") } else { JsonValue::Null }),
+            ("check", jstr("check-layers")),
+            ("evidence_class", jstr(if common.allow_live { "live" } else { "fixture" })),
+            ("profiles", JsonValue::Array(reports)),
+            ("profiles_digest", jstr(&manifest.canonical_digest)),
+            ("verdict", jstr(verdict)),
+        ]);
+        println!("{}", root.to_canonical_json());
+    }
+    if verdict == "FAIL" { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 // ============================================================================

@@ -23,7 +23,8 @@ use crate::check_deps::{
 use crate::check_layers::{
     CommonProfileArgs, ParsedBudgetAmendAdr, has_approved_adr_status, is_bead_id,
     is_first_party_pkg, jnum, jobj, jopt, jstr, load_budget_amend_adrs, load_build_profiles,
-    load_metadata_for_profile, reachable_resolved_ids, read_adr_markdown, read_contained_adr,
+    inactive_profile_row, live_activation_metadata, load_metadata_for_profile, profile_rows_verdict,
+    reachable_resolved_ids, read_adr_markdown, read_contained_adr,
     select_profile_root_ids,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
@@ -1298,9 +1299,18 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let extra_refs: Vec<(&str, &CargoMetadata)> = extra_metas.iter().map(|m| ("tool", m)).collect();
 
-    let (mut reports, mut overall_pass) = (Vec::new(), true);
+    let activation = match live_activation_metadata(common.allow_live, &common.repo_root) {
+        Ok(catalog) => catalog,
+        Err(error) => { eprintln!("check-scope: locked workspace metadata: {error}"); return ExitCode::FAILURE; }
+    };
+    let mut reports = Vec::new();
     for pid in &target_ids {
         let profile = &manifest.profiles[pid];
+        if let Some(row) = inactive_profile_row(activation.as_ref(), profile, "profile") {
+            if !common.json_mode { println!("[NOT-ACTIVE] check-scope {}", row.to_canonical_json()); }
+            reports.push(row);
+            continue;
+        }
         let report = match load_metadata_for_profile(
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
@@ -1334,31 +1344,38 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         };
-        if report.verdict != "PASS" { overall_pass = false; }
-        reports.push(report);
-    }
-
-    if common.json_mode {
-        let root = jobj([
-            ("budgets_digest", jstr(&budgets_dig)),
-            ("check", jstr("check-scope")),
-            ("profiles", JsonValue::Array(reports.iter().map(ProfileScopeReport::to_json_value).collect())),
-            ("profiles_digest", jstr(&manifest.canonical_digest)),
-            ("verdict", jstr(if overall_pass { "PASS" } else { "FAIL" })),
-        ]);
-        println!("{}", root.to_canonical_json());
-    } else {
-        for r in &reports {
-            if r.verdict == "PASS" {
+        if !common.json_mode {
+            if report.verdict == "PASS" {
                 println!("[PASS] check-scope profile={} milestone={} crates={} covered_deps={} invocation=\"{}\"",
-                    r.profile_id, r.milestone, r.crates.len(), r.closure_inspection.covered_dependencies.len(), r.invocation);
+                    report.profile_id, report.milestone, report.crates.len(), report.closure_inspection.covered_dependencies.len(), report.invocation);
             }
-            for d in &r.diagnostics {
-                if d.severity == "FAIL" { eprintln!("{}", d.format_human()); } else { println!("{}", d.format_human()); }
+            for diagnostic in &report.diagnostics {
+                if diagnostic.severity == "FAIL" { eprintln!("{}", diagnostic.format_human()); }
+                else { println!("{}", diagnostic.format_human()); }
             }
         }
+        reports.push(report.to_json_value());
     }
-    if overall_pass { ExitCode::SUCCESS } else { ExitCode::from(1) }
+
+    let verdict = profile_rows_verdict(&reports);
+    if common.json_mode {
+        let evidence = match (common.allow_live, extra_metas.is_empty()) {
+            (true, true) => "live",
+            (true, false) => "live_with_tool_metadata",
+            (false, _) => "fixture",
+        };
+        let root = jobj([
+            ("activation_history", if common.allow_live { jstr("current_workspace_snapshot_only") } else { JsonValue::Null }),
+            ("budgets_digest", jstr(&budgets_dig)),
+            ("check", jstr("check-scope")),
+            ("evidence_class", jstr(evidence)),
+            ("profiles", JsonValue::Array(reports)),
+            ("profiles_digest", jstr(&manifest.canonical_digest)),
+            ("verdict", jstr(verdict)),
+        ]);
+        println!("{}", root.to_canonical_json());
+    }
+    if verdict == "FAIL" { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 // ============================================================================
