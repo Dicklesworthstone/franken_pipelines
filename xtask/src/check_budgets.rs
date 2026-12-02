@@ -516,7 +516,7 @@ impl fmt::Display for BudgetError {
 // Validation helpers over shared `crate::toml_lite` for registries/budgets.toml
 // ---------------------------------------------------------------------------
 
-fn is_valid_budget_amend_ref(s: &str) -> bool {
+pub(crate) fn is_valid_budget_amend_ref(s: &str) -> bool {
     s.strip_prefix("BUDGET-AMEND-")
         .is_some_and(|suf| !suf.is_empty() && suf.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
@@ -985,7 +985,7 @@ fn verify_budget_amendment(
     if adr.record_id != reference {
         return Err(format!("ADR `{reference}` Record ID is `{}`", adr.record_id));
     }
-    if !adr.status.trim().trim_matches('`').trim().eq_ignore_ascii_case("approved") {
+    if !adr.status.eq_ignore_ascii_case("approved") {
         return Err(format!("ADR `{reference}` must have Status `approved`, observed `{}`", adr.status));
     }
     if adr.crate_name != row.crate_name {
@@ -2117,6 +2117,8 @@ mod tests {
             ("**Record ID:** `BUDGET-AMEND-001`", "**Record ID:** `BUDGET-AMEND-002`", "Record ID is `BUDGET-AMEND-002`"),
             ("**Status:** `approved`", "**Status:** `proposed`\n- **Status:** `approved`", "ambiguous amendment metadata"),
             ("- **Status:** `approved`", "<!--\n- **Status:** `approved`\n-->", "must have Status `approved`"),
+            ("**Status:** `approved`", "**Status:** approved<!-- note --> pending final approval", "ambiguous amendment metadata"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** 32.0 or 33.0", "ambiguous amendment metadata"),
         ] {
             let edited = adr.replacen(from, to, 1);
             assert_ne!(edited, adr, "mutation must change {from}");

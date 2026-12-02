@@ -1973,21 +1973,42 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
         assert_eq!(r_m0.verdict, "PASS", "unreachable fpline-hydro must not break M0: {:?}", r_m0.diagnostics);
         assert!(!r_m0.crates.iter().any(|c| c.crate_name == "fpline-hydro"));
 
-        // Now attach `--tool-metadata` containing `xtask` over its 115% ceiling (9,200 LOC).
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let live_budgets = fs::read_to_string(repo.join("registries/budgets.toml")).unwrap();
+        let xtask_row = live_budgets.split("\n[[crate]]\n")
+            .find(|row| row.lines().any(|line| line == "crate = \"xtask\""))
+            .expect("live xtask row");
+        let planted_row = xtask_row.lines().filter(|line| !line.starts_with("budget_amend = "))
+            .map(|line| if line.starts_with("kloc_target = ") { "kloc_target = 1.0" } else { line })
+            .collect::<Vec<_>>().join("\n");
+        let planted_budgets = tmp.join("budgets.toml");
+        fs::write(&planted_budgets, live_budgets.replacen(xtask_row, &planted_row, 1)).unwrap();
+        let planted = load_budgets_from_path(&planted_budgets, None).expect("load planted budget registry");
+        let row = planted.by_name("xtask").unwrap();
+        assert_eq!(row.kloc_target, 1.0);
+        assert!(row.budget_amend.is_none());
+
+        // Attach xtask through tool metadata with the same measured LOC for both registries.
         let tool_meta = single_crate_meta("xtask", &xtask_dir);
-        let ov = BTreeMap::from([("xtask".to_string(), 10_000)]);
-        let r_tool = evaluate_profile_scope(&meta, &ScopeEvalOptions {
-            profile: &profile, invocation: "m0-with-tool", registry: &reg, variances: &BTreeMap::new(),
+        let ov = BTreeMap::from([("xtask".to_string(), 28_000)]);
+        let tool_opts = ScopeEvalOptions {
+            profile: &profile, invocation: "m0-with-tool", registry: &planted, variances: &BTreeMap::new(),
             budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
             budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
             loc_overrides: Some(&ov), extra_closures: &[("tool", &tool_meta)],
-        });
+        };
+        let r_tool = evaluate_profile_scope(&meta, &tool_opts);
         assert_eq!(r_tool.verdict, "FAIL", "over-budget xtask in --tool-metadata must fail check-scope");
         assert!(
             r_tool.diagnostics.iter().any(|d| d.check == "check-scope::ceiling_exceeded" && d.crate_name == "xtask"),
             "expected ceiling_exceeded for xtask in --tool-metadata, got: {:?}",
             r_tool.diagnostics
         );
+        let r_live = evaluate_profile_scope(&meta, &ScopeEvalOptions { registry: &reg, ..tool_opts });
+        assert_eq!(r_live.verdict, "PASS", "{:?}", r_live.diagnostics);
+        assert_eq!(r_live.crates.iter().find(|row| row.crate_name == "xtask").unwrap().governing_budget_loc, 32_000);
+        assert!(r_live.diagnostics.iter().any(|d| d.check == "check-scope::warning_threshold_80pct"
+            && d.crate_name == "xtask" && d.severity == "WARN"), "{:?}", r_live.diagnostics);
         let _ = fs::remove_dir_all(&tmp);
     }
 

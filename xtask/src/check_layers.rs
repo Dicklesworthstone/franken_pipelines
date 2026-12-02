@@ -302,8 +302,7 @@ pub struct ParsedBudgetAmendAdr {
 
 impl ParsedBudgetAmendAdr {
     pub fn is_valid_amendment(&self) -> bool {
-        self.record_id.starts_with("BUDGET-AMEND-")
-            && self.record_id.len() > "BUDGET-AMEND-".len()
+        crate::check_budgets::is_valid_budget_amend_ref(&self.record_id)
             && !self.record_id.contains("NNN")
             && !self.crate_name.is_empty()
             && !self.crate_name.contains('<')
@@ -311,7 +310,7 @@ impl ParsedBudgetAmendAdr {
             && self.reason.as_deref().is_some_and(|r| !r.trim().is_empty())
             && !self.consuming_beads.is_empty()
             && self.proposed_kloc.and_then(checked_governing_loc).is_some()
-            && is_approved_status_value(&self.status)
+            && self.status.eq_ignore_ascii_case("approved")
     }
 
     pub fn covers_measured_loc(&self, measured_loc: u64, governing_loc: u64) -> bool {
@@ -404,25 +403,28 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
     let mut consuming_beads = Vec::new();
     let mut seen = BTreeSet::new();
 
-    for line in visible_markdown_lines(markdown).take_while(|line| !line.starts_with("## ")) {
+    for (line, inline_comment) in markdown_content_lines(markdown).take_while(|(line, _)| !line.starts_with("## ")) {
         let Some((label, raw_val)) = extract_bullet_field(line)
             .or_else(|| extract_adr_status_field(line).map(|value| ("status", value))) else { continue };
+        if inline_comment {
+            return None;
+        }
         let label = label.to_ascii_lowercase();
-        if matches!(label.as_str(), "record id" | "status" | "crate" | "current kloc" | "proposed kloc")
+        if matches!(label.as_str(), "record id" | "status" | "crate" | "current kloc" | "proposed kloc"
+            | "raise-or-split" | "consuming beads affected")
             && !seen.insert(label.clone())
         {
             return None;
         }
-        let val = raw_val.split("*(").next().unwrap_or(raw_val).trim().trim_matches('`').trim();
         match label.as_str() {
-            "record id" => record_id = val.to_string(),
-            "status" => status = raw_val.to_string(),
-            "crate" => crate_name = val.to_string(),
-            "current kloc" => current_kloc = parse_leading_f64(val),
-            "proposed kloc" => proposed_kloc = parse_leading_f64(val),
-            "raise-or-split" => raise_or_split = val.split_whitespace().next().map(str::to_ascii_lowercase),
+            "record id" => record_id = budget_field_atom(raw_val)?.to_string(),
+            "status" => status = budget_field_atom(raw_val)?.to_string(),
+            "crate" => crate_name = budget_field_atom(raw_val)?.to_string(),
+            "current kloc" => current_kloc = Some(parse_budget_kloc(raw_val)?),
+            "proposed kloc" => proposed_kloc = Some(parse_budget_kloc(raw_val)?),
+            "raise-or-split" => raise_or_split = Some(budget_field_atom(raw_val)?.to_ascii_lowercase()),
             "consuming beads affected" => {
-                for tok in val.split(|c: char| c == ',' || c.is_whitespace()) {
+                for tok in raw_val.split(|c: char| c == ',' || c.is_whitespace()) {
                     let t = tok.trim_matches(|c: char| matches!(c, '`' | ';' | '.'));
                     if is_bead_id(t) { consuming_beads.push(t.to_string()); }
                 }
@@ -505,6 +507,10 @@ fn hub_adr_allowed_edges(documents: &[(PathBuf, String)]) -> BTreeSet<String> {
 }
 
 pub(crate) fn visible_markdown_lines(text: &str) -> impl Iterator<Item = &str> {
+    markdown_content_lines(text).map(|(line, _)| line)
+}
+
+fn markdown_content_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
     let mut comment = false;
     let mut fence: Option<(u8, usize)> = None;
     text.lines().filter_map(move |raw| {
@@ -530,6 +536,7 @@ pub(crate) fn visible_markdown_lines(text: &str) -> impl Iterator<Item = &str> {
                 return None;
             }
         }
+        let inline_comment = line.contains("<!--");
         if let Some((before, mut rest)) = line.split_once("<!--") {
             line = before.trim_end();
             loop {
@@ -541,7 +548,7 @@ pub(crate) fn visible_markdown_lines(text: &str) -> impl Iterator<Item = &str> {
                 rest = next;
             }
         }
-        Some(line)
+        Some((line, inline_comment))
     })
 }
 
@@ -551,8 +558,18 @@ fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {
     Some((label, val.trim()))
 }
 
-fn parse_leading_f64(s: &str) -> Option<f64> {
-    s.split_whitespace().next()?.trim_matches(|c: char| matches!(c, '`' | ',')).parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+fn budget_field_atom(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let atom = if let Some(quoted) = value.strip_prefix('`') {
+        quoted.strip_suffix('`')?
+    } else {
+        value
+    };
+    (!atom.is_empty() && !atom.contains(|ch: char| ch == '`' || ch.is_whitespace())).then_some(atom)
+}
+
+fn parse_budget_kloc(value: &str) -> Option<f64> {
+    budget_field_atom(value)?.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn extract_section_body(markdown: &str, heading_prefix: &str) -> Option<String> {
@@ -2090,29 +2107,29 @@ mod tests {
     #[test]
     fn neg_unapproved_or_insufficient_budget_amend_adr_rejected() {
         // REVIEW-falsepass-4 3.5: BUDGET-AMEND ADRs require approved status and sufficient proposed_kloc.
-        let mk = |status: &str, prop_line: &str| -> ParsedBudgetAmendAdr {
+        let mk = |status: &str, prop_line: &str| -> Option<ParsedBudgetAmendAdr> {
             let md = format!(
                 "# `BUDGET-AMEND-009`\n- **Record ID:** `BUDGET-AMEND-009`\n- **Status:** `{status}`\n\
                  - **Crate:** `fpline-units`\n- **Current kLOC:** `10.0`\n{prop_line}\
                  - **Raise-or-Split:** `raise`\n- **Consuming beads affected:** `BD-014`\n\n## Reason\nDetails.\n"
             );
-            parse_budget_amend_adr(&md, Path::new("BUDGET-AMEND-009.md")).unwrap()
+            parse_budget_amend_adr(&md, Path::new("BUDGET-AMEND-009.md"))
         };
-        assert!(!mk("proposed", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
-        assert!(!mk("rejected", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
-        assert!(!mk("superseded", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
-        assert!(!mk("implemented candidate", "- **Proposed kLOC:** `11.0`\n").is_valid_amendment());
-        assert!(!mk("approved", "").is_valid_amendment(), "missing Proposed kLOC must be invalid");
-        let oversized = mk("approved", "- **Proposed kLOC:** `100000000000000000.0`\n");
+        for status in ["proposed", "rejected", "superseded"] {
+            assert!(!mk(status, "- **Proposed kLOC:** `11.0`\n").unwrap().is_valid_amendment());
+        }
+        assert!(mk("implemented candidate", "- **Proposed kLOC:** `11.0`\n").is_none());
+        assert!(!mk("approved", "").unwrap().is_valid_amendment(), "missing Proposed kLOC must be invalid");
+        let oversized = mk("approved", "- **Proposed kLOC:** `100000000000000000.0`\n").unwrap();
         assert!(oversized.proposed_kloc.is_some());
         assert!(!oversized.is_valid_amendment());
         assert!(!oversized.covers_measured_loc(10_500, 10_000));
 
-        let tiny = mk("approved", "- **Proposed kLOC:** `0.1`\n");
+        let tiny = mk("approved", "- **Proposed kLOC:** `0.1`\n").unwrap();
         assert!(tiny.is_valid_amendment());
         assert!(!tiny.covers_measured_loc(10_500, 10_000), "Proposed kLOC 0.1 must NOT cover 10,500 LOC");
 
-        let ok = mk("approved", "- **Proposed kLOC:** `11.0`\n");
+        let ok = mk("approved", "- **Proposed kLOC:** `11.0`\n").unwrap();
         assert!(ok.covers_measured_loc(10_500, 10_000));
         assert!(!ok.covers_measured_loc(11_100, 10_000));
     }
