@@ -10,7 +10,7 @@
 ## Purpose
 
 Partial BD-039 delivers the reusable proper-scoring calculation layer: analytic
-Gaussian CRPS, finite-distribution CDF integration, central-interval Winkler,
+Gaussian and Gaussian/atomic-mixture CRPS, finite-distribution CDF integration, central-interval Winkler,
 finite weighted quantile scores, Brier and proper log loss. It validates the
 representation actually scored and retains its elicited object. These
 calculations serve prospective forecasting and gym consumers once their owners
@@ -32,7 +32,9 @@ Gaussian laws require positive scale. Central intervals require ordered endpoint
 and alpha strictly between zero and one. Quantile rules require strictly increasing
 interior levels and positive weights, while their values may tie but not cross.
 Finite laws require strictly increasing support and positive weights. Bernoulli
-reports retain the exact event identity. EvaluatedDensity retains a declared
+reports retain the exact event identity. GaussianMixture combines positive-weight
+Gaussian laws and explicit atoms in one coordinate; repeated atoms add to the
+same probability mass. EvaluatedDensity retains a declared
 sample space, dominating measure and observation identity. Evaluated masses on
 the built-in counting measures cannot exceed one; densities on Lebesgue or
 caller-defined measures may exceed one.
@@ -52,8 +54,14 @@ flag fills that gap.
 
 LossValue is either a finite canonical value or typed PositiveInfinity for
 zero-mass log loss. Log losses can be negative for densities above one. The
-Gaussian log scorer evaluates the logarithm directly, avoiding false zero
-densities caused by tail underflow.
+Gaussian log scorer evaluates the logarithm directly. Mixture log scoring uses
+log-sum-exp, so raw Gaussian density underflow does not create false infinite loss.
+The common mixed dominating measure is Lebesgue plus one unit Dirac measure at
+each explicitly declared, strictly ordered atom. It must dominate every report,
+including atoms away from the observation. At a declared atom only probability
+mass contributes; continuous density contributes only off all declared atoms.
+An absent atom has typed infinite loss even when a Gaussian is centered there.
+Exact atom support and coordinate units are part of measure equality.
 
 CoverageDiagnostic is a separate type with no Score conversion. Structural
 pairing checks return no numerical decision, threshold comparison, skill ratio
@@ -63,7 +71,7 @@ or statistical rank. There is no wire envelope or durable format in this slice.
 
 BD-039 / AM-43 representation boundaries are enforced by private score
 construction: finite quantiles and interval endpoints cannot be labelled CRPS.
-Full-law score prerequisites accept normalized Gaussian/finite CRPS and proper
+Full-law score prerequisites accept normalized Gaussian/mixture/finite CRPS and proper
 log evaluations of known normalized laws; caller-supplied evaluated densities
 cannot pass that guard. Passing the representation guard proves no registration,
 timing, source or calibration eligibility.
@@ -78,7 +86,11 @@ arithmetic refuse; there is no epsilon floor or silent atom removal.
 INV-CORE-24 separates proper losses from coverage diagnostics. INV-SUB-25 uses
 only core::det transcendentals and canonical balanced reductions. Fixed support
 order drives finite-law mass trees; prefix and suffix queries avoid 1-CDF tail
-cancellation. L-3 forbids unsafe code and feature attributes. This pure kernel
+cancellation. Mixture CRPS uses nonnegative component-pair integrals rather than
+subtracting two whole moment sums. Exact atom and repeated-Gaussian cases avoid
+unnecessary subtraction; centered unequal Gaussian scales use a rationalized
+formula. Weighting dimensional kernels before the second probability factor
+retains rare-component losses at large scales. L-3 forbids unsafe code and feature attributes. This pure kernel
 participates in no runtime cancellation, partition, crash or replay protocol;
 repeated identical calculations are covered by deterministic replay regressions.
 
@@ -101,7 +113,7 @@ BitwisePortable is the intended calculation class, using the pinned portable
 libm through core::det, permitted IEEE sqrt, explicit binary64 arithmetic and
 balanced fixed-order sums. Scores normalize computed zero to positive zero.
 
-Analytic Gaussian CRPS and finite-CDF integration name their mathematical
+Analytic Gaussian and mixture CRPS and finite-CDF integration name their mathematical
 formulas; their binary64 evaluations are not exact real arithmetic. No
 cross-platform gate result, certified quadrature bound or independent
 qualification is implied by this implementation. Rust execution and both-lane
@@ -121,20 +133,34 @@ public Claim projection must wait for the source-bound owner integration.
 ## Validity domain
 
 Finite canonical binary64 coordinates with no fast math or flush-to-zero;
-at most 4,096 quantile levels or discrete atoms; visible-ASCII identities bounded
+at most 4,096 quantile levels, discrete atoms or shared mixed-measure atoms;
+at most 128 mixture components; visible-ASCII identities bounded
 to 256 bytes. Coordinates with unequal quantity or unit identities do not mix.
 Positive scale is required for a Gaussian; a zero-variance law is represented
-as a finite point mass.
+as an explicit point mass.
 
 Finite-law CRPS uses O(n log n) mass queries and O(n) space. No throughput claim
-is made. Intermediate overflow or an unrepresentable positive contribution can
+is made. Mixture CRPS uses O(n²) pair evaluations and O(n²) temporary space;
+mixture log scoring uses O(n²) complementary mass sums and O(n) temporary space.
+Intermediate overflow or an unrepresentable positive contribution can
 refuse even when a higher-precision implementation could produce a finite result.
 
-Supported laws are Gaussian, Bernoulli and finite atomic distributions.
+Supported laws are Gaussian, Bernoulli, finite atomic distributions and finite
+mixtures of Gaussians and atoms. These mixtures model zero-inflated and multimodal
+real-valued outcomes; Gaussian components retain their full real-line support,
+so this is not a nonnegative-support or truncated-Gaussian model.
 Finite weighted quantiles and central intervals are partial summaries.
-A continuous-plus-atomic mixture is not inferred from a finite atomic law.
+Mixed laws are explicitly constructed, never inferred from a finite atomic law.
 Generic CDF grids, arbitrary full laws, certified quadrature, and error-bounded
 numerical comparison are not exposed by this API.
+
+Generic mixture cross moments use Gaussian positive-part tails. A positive
+erfc/exponential tail that underflows, a positive relative log-sum-exp contribution
+that underflows, and cancellation within the conservative binary64 support
+margin refuse. The margin is an arithmetic support guard, not a certified error
+bound, a registered scoring tolerance or an epsilon floor. Some mathematically
+finite extreme-scale, separated-tail or nearly coincident cases therefore refuse;
+no lost contribution is relabelled zero mass or a valid zero cross moment.
 
 ## Oracles
 
@@ -151,6 +177,16 @@ pairing, flat interval optima, metamorphic scaling/translation and replay.
 tests/quantiles_discrete.rs covers median blindness, changed grids and weights,
 malformed/ineffective rules, tied quantiles, finite-law integrals, retained small
 atoms, point masses and proper expected loss on an analytic discrete truth.
+fixtures/mixture_oracles.tsv adds independent 100-decimal-digit mpmath evaluations
+of the whole absolute-moment identity and mixed log densities, cross-checked on
+ordinary cases against separate 120/140-digit fixed-point evaluations. Its SHA-256
+is d812ce6629d9893546836fc0a56933726da0c3fb4cc428cc72c6f71b2b86bf12;
+its closed-form tolerance row binds this fixture explicitly.
+tests/mixture.rs covers zero-inflated and multimodal laws, pure-law reductions,
+atomic density semantics, complete shared-measure domination, score compatibility,
+rare-component preservation, scale/range failures, affine transformations and replay.
+Expected-loss regressions evaluate the production scorer against independent
+mixed-law expectations and show higher losses after mass or width distortion.
 tests/controls.rs integrates the production per-outcome scores in test-only
 deterministic quadrature against independent Gaussian expectation references,
 checks the 1.25-width sharpness control and constant-climatology tie.
@@ -163,7 +199,7 @@ of its analytic integration shape is not execution of the Rust implementation.
 This is partial BD-039 and no bead or gate closes. Rust checks, tests, strict
 Clippy and UBS have not run in the available environment. Full BD-039 still
 requires certified numerical CRPS with joint error propagation, general
-continuous/atomic mixed-law cases, source-bound shared-schedule skill,
+mixed-law families beyond Gaussian/atomic mixtures, source-bound shared-schedule skill,
 preregistered infinite-summary handling and the captured golden corpus.
 
 Late registration, leaked-truth and refusal-column controls require their actual

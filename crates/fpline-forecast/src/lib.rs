@@ -14,6 +14,7 @@
 mod discrete;
 mod error;
 mod gaussian;
+mod mixture;
 mod numeric;
 mod point;
 mod quantiles;
@@ -23,6 +24,7 @@ mod values;
 pub use discrete::DiscreteDistribution;
 pub use error::ScoreError;
 pub use gaussian::Gaussian;
+pub use mixture::{GaussianMixture, MixtureComponent};
 pub use point::{Bernoulli, CentralInterval, CoverageDiagnostic, EvaluatedDensity};
 pub use quantiles::{QuantileForecast, QuantileRule};
 pub use score::{

@@ -917,6 +917,31 @@ their owners. This library increment does not close BD-115 or claim any gate.
 
 ## Known gaps
 
+### Checked filing-quarter arithmetic (BD-057)
+
+`filing_quarters` is the shared checked interval-total calculation path, also
+exposed by `fpline-filing::quarters`. It retains actual operational filing
+selections, exact expected cells and parsers, all material raw-source pins, one
+decision/cut/policy/vintage, admitted coordinates and dimensions, and the exact
+quantity basis. Direct Q1-Q3 use quarterly forms; independent Q4 uses the annual
+form with a Q4 duration. Compatible Q2/Q3 cumulative windows may subtract.
+Annual-minus-Q3 retains both selections and is structurally dependent on the
+annual operand; it cannot supply independent annual-reconciliation evidence.
+
+Every declared and actual raw source must have explicit rights, and each
+projection repeats current disclosure before semantic diagnostics. Missing,
+nil, withdrawn and unknown-accuracy values remain unavailable (270); type or
+basis mismatch is 184, source mismatch 247 and lookahead 208. This profile covers
+gas energy/standard-volume and oil liquid-volume totals. Stocks, ratios,
+intensities and annual-only schedules acquire no quarterly interpretation.
+
+Fourteen authored regressions cover exact direct/YTD/remainder arithmetic,
+source substitution, reporting calendars, nonadditive inputs, unavailable cells,
+source rights and hidden diagnostics. Rust execution remains unobserved. The
+full quarterly information-set roster, historical-public backfill, nowcast,
+authenticated source admission and independent qualification remain outstanding;
+this calculation increment does not close BD-057.
+
 BD-032, BD-033, BD-035 and BD-037 remain open. This is a reusable in-memory kernel, not the complete
 persisted Claim/query product or production no-laundering qualification.
 

@@ -47,7 +47,7 @@ impl TargetValue {
 }
 
 /// A positive scale in a declared target coordinate; zero variance is a discrete
-/// point mass and must be represented by DiscreteDistribution instead.
+/// point mass and must be represented by an explicit atomic law instead.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetScale(TargetValue);
 
