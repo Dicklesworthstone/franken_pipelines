@@ -7,6 +7,7 @@
 //! - BD-003 (`xtask check-layers`, `xtask check-scope`, GATE-SCOPE-01)
 //! - BD-006 (`xtask check-names`, GATE-NAME-01)
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -16,6 +17,7 @@ use std::process::ExitCode;
 pub use crate::hash::blake3::hex_digest as blake3_hex;
 use crate::check_layers::{parse_budget_amend_adr, read_contained_adr};
 use crate::json::{self, escape_str as json_escape, Json};
+use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata};
 use crate::toml_lite::{self, Value as TomlValue};
 
 /// BLAKE3 digest of `data/golden/bd-002/crate-map-42.3.md` extracted verbatim from §42.3.
@@ -82,6 +84,7 @@ pub enum ContractError {
     EmptySection { heading: &'static str, line: usize },
     InvalidDeterminismClass { line: usize },
     UnfilledPlaceholder { line: usize, placeholder: String },
+    UnterminatedHtmlComment { line: usize },
     Io { path: String, message: String },
 }
 
@@ -103,6 +106,7 @@ impl fmt::Display for ContractError {
             Self::UnfilledPlaceholder { line, placeholder } => write!(
                 f, "unfilled template placeholder `{placeholder}` at line {line}"
             ),
+            Self::UnterminatedHtmlComment { line } => write!(f, "unterminated HTML comment opened at line {line}"),
             Self::Io { path, message } => write!(f, "failed to read contract `{path}`: {message}"),
         }
     }
@@ -140,13 +144,55 @@ fn normalize_contract_heading(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// Validates that `markdown` contains each of the ten §0.2 `CONTRACT.md` level-2 headings
-/// once and in exact order. Ignores `## ` lines inside fenced code blocks.
+fn visible_contract_line<'a>(mut text: &'a str, line: usize, comment: &mut Option<usize>) -> Cow<'a, str> {
+    if comment.is_none() && (text.starts_with("    ") || text.starts_with('\t')) {
+        return Cow::Borrowed(text);
+    }
+    if comment.is_some() {
+        let Some((_, tail)) = text.split_once("-->") else { return Cow::Borrowed(""); };
+        *comment = None;
+        text = tail;
+    }
+    let mut visible = String::new();
+    let mut rest = text;
+    while let Some(index) = rest.find(['`', '<']) {
+        visible.push_str(&rest[..index]);
+        rest = &rest[index..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else {
+                *comment = Some(line);
+                return Cow::Owned(visible);
+            };
+            rest = tail;
+        } else if rest.starts_with('`') {
+            let count = rest.bytes().take_while(|&byte| byte == b'`').count();
+            let mut cursor = count;
+            let mut end = count;
+            while let Some(next) = rest[cursor..].find('`') {
+                let start = cursor + next;
+                let length = rest[start..].bytes().take_while(|&byte| byte == b'`').count();
+                cursor = start + length;
+                if length == count { end = cursor; break; }
+            }
+            visible.push_str(&rest[..end]);
+            rest = &rest[end..];
+        } else {
+            visible.push('<');
+            rest = &rest[1..];
+        }
+    }
+    if rest.len() == text.len() { return Cow::Borrowed(text); }
+    visible.push_str(rest);
+    Cow::Owned(visible)
+}
+
+/// Validates the ten §0.2 headings once and in order, outside fences and HTML comments.
 pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, Vec<ContractError>> {
     let mut errors = Vec::new();
     let mut first_seen: [Option<usize>; 10] = [None; 10];
     let mut seen_order: Vec<(usize, usize, String)> = Vec::new();
     let mut in_fence: Option<(char, usize)> = None;
+    let mut comment = None;
     let mut current_slot: Option<usize> = None;
 
     for (idx, raw_line) in markdown.lines().enumerate() {
@@ -165,7 +211,7 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
             }
             continue;
         }
-        if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
+        if comment.is_none() && (trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~")) {
             let fc = if trimmed_start.starts_with("```") { '`' } else { '~' };
             let flen = trimmed_start.chars().take_while(|&c| c == fc).count();
             in_fence = Some((fc, flen));
@@ -176,7 +222,9 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
             continue;
         }
 
-        if let Some(rest) = line.strip_prefix("## ") {
+        let heading_visible = comment.is_none() && line.starts_with("## ");
+        let visible = visible_contract_line(line, line_no, &mut comment);
+        if let Some(rest) = visible.strip_prefix("## ").filter(|_| heading_visible) {
             let normalized = normalize_contract_heading(rest);
             if let Some(ci) = REQUIRED_CONTRACT_HEADINGS.iter().position(|&h| h == normalized) {
                 if let Some(first_line) = first_seen[ci] {
@@ -195,11 +243,14 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
                 current_slot = None;
             }
         } else if let Some(slot) = current_slot {
-            seen_order[slot].2.push_str(line);
+            seen_order[slot].2.push_str(&visible);
             seen_order[slot].2.push('\n');
         }
     }
 
+    if let Some(line) = comment {
+        errors.push(ContractError::UnterminatedHtmlComment { line });
+    }
     for (i, &heading) in REQUIRED_CONTRACT_HEADINGS.iter().enumerate() {
         if first_seen[i].is_none() {
             errors.push(ContractError::MissingHeading { heading });
@@ -237,6 +288,7 @@ fn find_unfilled_placeholders(markdown: &str) -> Vec<(usize, String)> {
     ];
     let mut found = Vec::new();
     let mut in_fence: Option<(char, usize)> = None;
+    let mut comment = None;
     for (idx, raw_line) in markdown.lines().enumerate() {
         let line_no = idx + 1;
         let line = raw_line.trim_end_matches('\r');
@@ -246,12 +298,14 @@ fn find_unfilled_placeholders(markdown: &str) -> Vec<(usize, String)> {
             if count >= flen && trimmed[count..].trim().is_empty() { in_fence = None; }
             continue;
         }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if comment.is_none() && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
             let fc = if trimmed.starts_with("```") { '`' } else { '~' };
             let flen = trimmed.chars().take_while(|&c| c == fc).count();
             in_fence = Some((fc, flen));
             continue;
         }
+        let visible = visible_contract_line(line, line_no, &mut comment);
+        let line = visible.as_ref();
         let mut line_hits: Vec<String> = Vec::new();
         let mut rest = line;
         while let Some(open) = rest.find('`') {
@@ -733,93 +787,68 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
     Ok(BudgetRegistry { schema, targets, crates: rows })
 }
 
-/// Verifies on disk that every `status = "active"` row in `registry` points to an existing
-/// relative ten-section `CONTRACT.md` under `repo_root` that passes `validate_contract_filled`.
-pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
+fn workspace_members(repo_root: &Path) -> Result<LockedWorkspaceMetadata, Vec<BudgetError>> {
+    load_locked_workspace_metadata(repo_root)
+        .map_err(|error| vec![BudgetError::new("Cargo.toml", error)])
+}
+
+fn active_contract_path(
+    row: &BudgetRow, repo_root: &Path, workspace: &LockedWorkspaceMetadata,
+) -> Result<PathBuf, BudgetError> {
+    let fail = |message: String| BudgetError::new(&row.crate_name, message);
+    let rel = row.contract.as_deref().filter(|path| is_safe_relative_contract_path(path))
+        .ok_or_else(|| fail("active crate missing a safe relative contract path".into()))?;
+    let package = workspace.package(&row.crate_name).ok_or_else(|| {
+        fail(format!("active crate `{}` absent from Cargo.toml [workspace].members", row.crate_name))
+    })?;
+    let manifest = package.get("manifest_path").and_then(Json::as_str).filter(|path| Path::new(path).is_absolute())
+        .ok_or_else(|| fail("locked Cargo metadata has no absolute member manifest path".into()))?;
+    let root = repo_root.canonicalize().map_err(|error| fail(format!("workspace root: {error}")))?;
+    let manifest = crate::rust_scan::resolve_contained_path(&root, Path::new(manifest)).map_err(fail)?;
+    let member = manifest.parent().ok_or_else(|| fail("member manifest has no directory".into()))?;
+    let expected = member.join("CONTRACT.md");
+    let registered = root.join(rel);
+    if registered != expected {
+        return Err(fail(format!(
+            "active crate contract must be its workspace member CONTRACT.md (expected `{}`, found `{rel}`)",
+            expected.strip_prefix(&root).unwrap_or(&expected).display(),
+        )));
+    }
+    let resolved = crate::rust_scan::resolve_contained_path(member, &registered).map_err(fail)?;
+    if resolved != expected {
+        return Err(fail(format!("active crate contract `{rel}` is a filesystem alias")));
+    }
+    Ok(resolved)
+}
+
+fn active_contract_errors(
+    registry: &BudgetRegistry, repo_root: &Path, workspace: &LockedWorkspaceMetadata,
+) -> Vec<BudgetError> {
     let mut errors = Vec::new();
-    for row in &registry.crates {
-        if row.status != CrateStatus::Active { continue; }
-        let Some(rel_path) = &row.contract else {
-            errors.push(BudgetError::new(&row.crate_name, "active crate missing `contract` path"));
-            continue;
-        };
-        if !is_safe_relative_contract_path(rel_path) {
-            errors.push(BudgetError::new(&row.crate_name, format!("unsafe `contract` path \"{rel_path}\"")));
-            continue;
-        }
-        let full_path = repo_root.join(rel_path);
-        let full_path = match crate::rust_scan::resolve_contained_path(repo_root, &full_path) {
+    for row in registry.active_crates() {
+        let path = match active_contract_path(row, repo_root, workspace) {
             Ok(path) => path,
-            Err(error) => { errors.push(BudgetError::new(&row.crate_name, error)); continue; }
+            Err(error) => { errors.push(error); continue; }
         };
-        if let Err(contract_errs) = validate_contract_file(&full_path, true) {
-            for ce in contract_errs {
-                errors.push(BudgetError::new(format!("{} ({rel_path})", row.crate_name), ce.to_string()));
-            }
+        if let Err(contract_errors) = validate_contract_file(&path, true) {
+            errors.extend(contract_errors.into_iter().map(|error| {
+                BudgetError::new(&row.crate_name, error.to_string())
+            }));
         }
     }
+    errors
+}
+
+/// Checks each active row's filled contract at the directory of its locked Cargo workspace member.
+pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
+    if registry.active_crates().next().is_none() { return Ok(()); }
+    let errors = active_contract_errors(registry, repo_root, &workspace_members(repo_root)?);
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-/// Reads `[workspace].members` from `<repo_root>/Cargo.toml` and returns the set of
-/// member `[package].name` values. Fails closed if `Cargo.toml` or any member manifest
-/// is missing, malformed, or lacks `[package].name`.
-pub fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>, Vec<BudgetError>> {
-    let ws_path = repo_root.join("Cargo.toml");
-    let text = fs::read_to_string(&ws_path)
-        .map_err(|e| vec![BudgetError::new("Cargo.toml", format!("failed to read workspace manifest: {e}"))])?;
-    let doc = toml_lite::parse(&text)
-        .map_err(|e| vec![BudgetError::new("Cargo.toml", format!("failed to parse workspace manifest: {e}"))])?;
-    let members = doc
-        .root
-        .get("workspace")
-        .and_then(TomlValue::as_table)
-        .and_then(|w| w.get("members"))
-        .and_then(TomlValue::as_array)
-        .ok_or_else(|| vec![BudgetError::new("Cargo.toml", "missing `[workspace].members` array")])?;
-
-    let mut errs = Vec::new();
-    let mut names = BTreeSet::new();
-    for item in members {
-        let Some(rel) = item.as_str().filter(|s| !s.trim().is_empty()) else {
-            errs.push(BudgetError::new("Cargo.toml", "workspace member entry must be a non-empty string"));
-            continue;
-        };
-        if !is_safe_relative_contract_path(rel) {
-            errs.push(BudgetError::new("Cargo.toml", format!("unsafe workspace member path `{rel}`")));
-            continue;
-        }
-        let mpath = repo_root.join(rel).join("Cargo.toml");
-        let mpath = match crate::rust_scan::resolve_contained_path(repo_root, &mpath) {
-            Ok(path) => path,
-            Err(error) => { errs.push(BudgetError::new(rel, error)); continue; }
-        };
-        let mtext = match fs::read_to_string(&mpath) {
-            Ok(s) => s,
-            Err(e) => {
-                errs.push(BudgetError::new(rel, format!("failed to read member manifest `{rel}/Cargo.toml`: {e}")));
-                continue;
-            }
-        };
-        let mdoc = match toml_lite::parse(&mtext) {
-            Ok(d) => d,
-            Err(e) => {
-                errs.push(BudgetError::new(rel, format!("failed to parse `{rel}/Cargo.toml`: {e}")));
-                continue;
-            }
-        };
-        match mdoc
-            .root
-            .get("package")
-            .and_then(TomlValue::as_table)
-            .and_then(|p| p.get("name"))
-            .and_then(TomlValue::as_str)
-        {
-            Some(pkg) if !pkg.trim().is_empty() => { names.insert(pkg.to_owned()); }
-            _ => errs.push(BudgetError::new(rel, format!("`{rel}/Cargo.toml` missing `[package].name`"))),
-        }
-    }
-    if errs.is_empty() { Ok(names) } else { Err(errs) }
+#[cfg(test)]
+fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>, Vec<BudgetError>> {
+    Ok(workspace_members(repo_root)?.package_names().cloned().collect())
 }
 
 /// Enforces the three-part BD-002 active-set invariant (§42.3, §42.4, L-5):
@@ -836,26 +865,18 @@ pub fn verify_active_set_invariant(registry: &BudgetRegistry, repo_root: &Path) 
             format!("active ({active_count}) + planned ({planned_count}) = {}, expected 75", active_count + planned_count),
         ));
     }
-    match load_workspace_member_names(repo_root) {
-        Ok(ws_members) => {
-            let active_set: BTreeSet<String> = registry.active_crates().map(|r| r.crate_name.clone()).collect();
-            for extra in active_set.difference(&ws_members) {
-                errors.push(BudgetError::new(
-                    extra,
-                    format!("crate `{extra}` is `status = \"active\"` in budgets.toml but absent from Cargo.toml [workspace].members"),
-                ));
-            }
-            for missing in ws_members.difference(&active_set) {
+    match workspace_members(repo_root) {
+        Ok(workspace) => {
+            let active_set: BTreeSet<String> = registry.active_crates().map(|row| row.crate_name.clone()).collect();
+            for missing in workspace.package_names().filter(|name| !active_set.contains(*name)) {
                 errors.push(BudgetError::new(
                     missing,
                     format!("workspace member `{missing}` in Cargo.toml is not `status = \"active\"` in budgets.toml"),
                 ));
             }
+            errors.extend(active_contract_errors(registry, repo_root, &workspace));
         }
-        Err(ws_errs) => errors.extend(ws_errs),
-    }
-    if let Err(c_errs) = verify_active_contracts(registry, repo_root) {
-        errors.extend(c_errs);
+        Err(workspace_errors) => errors.extend(workspace_errors),
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -1238,10 +1259,14 @@ pub fn resolve_default_contract_targets(
     let reg = load_budgets_from_path(budgets_path, None)
         .map_err(|errs| errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     let mut list = vec![(template_path.to_path_buf(), require_filled)];
-    for row in reg.active_crates() {
-        match &row.contract {
-            Some(c) => list.push((PathBuf::from(c), true)),
-            None => return Err(vec![format!("active crate `{}` is missing required `contract` path", row.crate_name)]),
+    if reg.active_crates().next().is_some() {
+        let root = Path::new(".");
+        let workspace = workspace_members(root)
+            .map_err(|errors| errors.into_iter().map(|error| error.to_string()).collect::<Vec<_>>())?;
+        for row in reg.active_crates() {
+            let contract = active_contract_path(row, root, &workspace)
+                .map_err(|error| vec![error.to_string()])?;
+            list.push((contract, true));
         }
     }
     Ok(list)
@@ -1803,17 +1828,21 @@ mod tests {
             base.join("Cargo.toml"),
             format!("[workspace]\nresolver = \"3\"\nmembers = [{}]\n", mem_list.join(", ")),
         ).expect("write root Cargo.toml");
+        let mut lock = String::from("version = 4\n");
         for (rel, pkg, contract_opt) in members {
             let mdir = base.join(rel);
-            fs::create_dir_all(&mdir).expect("mkdir member");
+            fs::create_dir_all(mdir.join("src")).expect("mkdir member target directory");
             fs::write(
                 mdir.join("Cargo.toml"),
                 format!("[package]\nname = \"{pkg}\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n"),
             ).expect("write member Cargo.toml");
+            fs::write(mdir.join("src/lib.rs"), "//! BD-002 workspace fixture.\n").expect("write library target");
+            lock.push_str(&format!("\n[[package]]\nname = \"{pkg}\"\nversion = \"0.0.1\"\n"));
             if let Some(contract_body) = contract_opt {
                 fs::write(mdir.join("CONTRACT.md"), contract_body).expect("write member CONTRACT.md");
             }
         }
+        fs::write(base.join("Cargo.lock"), &lock).expect("write workspace fixture lock");
     }
 
     #[test]
@@ -2231,13 +2260,28 @@ mod tests {
         let errs = verify_active_contracts(&reg_missing, &root).expect_err("missing on-disk contract must fail");
         assert!(errs.iter().any(|e| e.context.contains("fpline-core")));
 
-        let reg_incomplete = load_budgets_from_str(&format!(
+        let reg_substituted = load_budgets_from_str(&format!(
             "schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
              main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\n\
-             status = \"active\"\ncontract = \"data/fixtures/bd-002/contract-omitted-known-gaps.md\"\n"
+             status = \"active\"\ncontract = \"data/fixtures/bd-002/contract-filled.md\"\n"
         )).expect("parses syntactically");
-        let errs2 = verify_active_contracts(&reg_incomplete, &root).expect_err("9-section on-disk contract must fail");
-        assert!(errs2.iter().any(|e| e.context.contains("fpline-core") && e.message.contains("known gaps")));
+        let errs2 = verify_active_contracts(&reg_substituted, &root).expect_err("a filled fixture cannot stand in for the member contract");
+        assert!(errs2.iter().any(|e| e.context.contains("fpline-core") && e.message.contains("workspace member CONTRACT.md")));
+    }
+
+    #[test]
+    fn hidden_contract_heading_and_unterminated_comment_fail() {
+        let filled = fs::read_to_string(repo_root().join("data/fixtures/bd-002/contract-filled.md")).unwrap();
+        let hidden = filled.replace("## Known gaps", "<!--\n## Known gaps\n-->");
+        assert!(validate_contract_filled(&hidden).unwrap_err().contains(
+            &ContractError::MissingHeading { heading: "known gaps" },
+        ));
+        let unterminated = format!("{filled}\n<!-- open");
+        assert!(validate_contract_filled(&unterminated).unwrap_err().iter().any(|error| {
+            matches!(error, ContractError::UnterminatedHtmlComment { .. })
+        }));
+        let literal = format!("{filled}\nThe literal `<!--` is not a comment.\n");
+        assert!(validate_contract_filled(&literal).is_ok());
     }
 
     #[test]

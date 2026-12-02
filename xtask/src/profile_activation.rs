@@ -20,6 +20,10 @@ impl LockedWorkspaceMetadata {
         self.packages.get(name)
     }
 
+    pub(crate) fn package_names(&self) -> impl Iterator<Item = &String> {
+        self.packages.keys()
+    }
+
     fn from_listing(listing: &Json) -> Result<Self, String> {
         let member_ids = listing
             .get("workspace_members")

@@ -30,11 +30,12 @@ git_label, commit_dig = tl.commit_digest(
 # Independently read workspace member package names from Cargo.toml and live active rows from registries/budgets.toml.
 with open(fpath("Cargo.toml"), "rb") as fh:
     ws_member_dirs = tomllib.load(fh).get("workspace", {}).get("members", [])
-exp_ws_members: list[str] = []
+workspace_contracts: dict[str, str] = {}
 for mdir in ws_member_dirs:
     with open(fpath(os.path.join(mdir, "Cargo.toml")), "rb") as fh:
-        exp_ws_members.append(tomllib.load(fh)["package"]["name"])
-exp_ws_members.sort()
+        name = tomllib.load(fh)["package"]["name"]
+        workspace_contracts[name] = os.path.join(mdir, "CONTRACT.md")
+exp_ws_members = sorted(workspace_contracts)
 
 with open(fpath("registries/budgets.toml"), "rb") as fh:
     live_budget_rows = tomllib.load(fh).get("crate", [])
@@ -212,23 +213,25 @@ writer.emit(
 
 # 2-4. Validate template (headings-only), filled fixture (--filled), and every active crate's CONTRACT.md (--filled)
 contract_checks = [
-    ("contract.validate_template", "docs/templates/CONTRACT.md", False),
-    ("contract.validate_filled", "data/fixtures/bd-002/contract-filled.md", True),
+    ("contract.validate_template", "docs/templates/CONTRACT.md", False, True),
+    ("contract.validate_filled_fixture", "data/fixtures/bd-002/contract-filled.md", True, True),
 ]
 for row in sorted(live_active_rows, key=lambda r: r["crate"]):
     cname = row["crate"].replace("-", "_")
-    cpath = row.get("contract", "")
-    contract_checks.append((f"contract.validate_active_{cname}", cpath, True))
+    expected_path = workspace_contracts.get(row["crate"])
+    cpath = expected_path or "Cargo.toml"
+    contract_checks.append((f"contract.validate_workspace_member_{cname}", cpath, True,
+                            expected_path is not None and row.get("contract") == expected_path))
 
-for step_name, rel_path, use_filled in contract_checks:
+for step_name, rel_path, use_filled, expected_source in contract_checks:
     argv = ["check-contract", "--filled", "--json", rel_path] if use_filled else ["check-contract", "--json", rel_path]
     proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
     parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
     sec_count = parsed.get("files", [{}])[0].get("sections", 0)
-    ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and sec_count == 10
+    ok = expected_source and proc.returncode == 0 and parsed.get("verdict") == "PASS" and sec_count == 10
     writer.emit(
         step=step_name,
-        inputs={"contract": tl.blake3_file(fpath(rel_path))},
+        inputs={"contract": tl.blake3_file(fpath(rel_path))} if os.path.isfile(fpath(rel_path)) else {},
         expected={
             "t": "map",
             "v": {
@@ -247,7 +250,8 @@ for step_name, rel_path, use_filled in contract_checks:
         cmp_op="eq",
         verdict="PASS" if ok else "FAIL",
         decision="accepted" if ok else "refused",
-        reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:500],
+        reason=None if ok else ("active contract path is not the workspace member contract" if not expected_source
+                                else (proc.stderr.strip() or proc.stdout.strip())[:500]),
         refusal=None,
         fault=None,
         exec_rec=exec_rec,
@@ -815,6 +819,41 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-amend-") as tmpdir:
             reason=None if caught else f"missing diagnostic {diagnostic!r}: {errors[:3]}", refusal=None,
             fault={"class": f"budget_amendment_{name}", "library": amend_digest, "trial": trial,
                    "control": "xtask.check-budgets" if caught else "missed"},
+            exec_rec=exec_rec, elapsed_ms=dt,
+        )
+
+with tempfile.TemporaryDirectory(prefix="fpline-bd002-contract-source-") as tmpdir:
+    filled_path = fpath("data/fixtures/bd-002/contract-filled.md")
+    with open(filled_path, encoding="utf-8") as fh:
+        filled = fh.read()
+    assert "## Known gaps" in filled
+    assert 'contract = "crates/fpline-core/CONTRACT.md"' in raw_budgets_text
+    cases = [
+        ("hidden_heading", "hidden.md", filled.replace("## Known gaps", "<!--\n## Known gaps\n-->"),
+         ["check-contract", "--filled"], "known gaps"),
+        ("unterminated_comment", "open.md", filled + "\n<!-- unclosed\n",
+         ["check-contract", "--filled"], "unterminated HTML comment"),
+        ("fixture_substitution", "budgets.toml", raw_budgets_text.replace(
+            'contract = "crates/fpline-core/CONTRACT.md"', 'contract = "data/fixtures/bd-002/contract-filled.md"', 1),
+         ["check-budgets", "--budgets"], "workspace member CONTRACT.md"),
+    ]
+    for trial, (name, filename, content, command, diagnostic) in enumerate(cases, start=19):
+        path = os.path.join(tmpdir, filename)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        proc, exec_rec, dt = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest, [*command, path, "--json"], REPO_ROOT,
+        )
+        parsed = amendment_receipt(proc.stdout)
+        caught = proc.returncode == 1 and parsed.get("verdict") == "FAIL" and diagnostic in proc.stdout
+        writer.emit(
+            step=f"mutation.contract_{name}", inputs={"mutant": tl.blake3_file(path)},
+            expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-002"},
+            observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+            cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
+            reason=None if caught else f"missing diagnostic {diagnostic!r}: {proc.stdout[:400]}",
+            refusal=None, fault={"class": f"contract_{name}", "library": fixtures_digest, "trial": trial,
+                                 "control": f"xtask.{command[0]}" if caught else "missed"},
             exec_rec=exec_rec, elapsed_ms=dt,
         )
 
