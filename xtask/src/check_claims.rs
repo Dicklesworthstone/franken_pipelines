@@ -80,6 +80,7 @@ pub struct ClaimCastSite {
     expression: String,
     cast_index: usize,
     owner_bead: String,
+    helpers: Vec<String>,
 }
 
 impl ClaimExemption {
@@ -99,6 +100,7 @@ impl ClaimExemption {
                 ("expression", jstr(&site.expression)),
                 ("cast_index", jnum(site.cast_index)),
                 ("owner_bead", jstr(&site.owner_bead)),
+                ("helpers", jstr_arr(&site.helpers)),
             ]);
         }
         jobj(fields)
@@ -621,9 +623,29 @@ struct ReviewedCast {
     item_digest: String,
     reason: String,
     owner_bead: String,
+    helpers: Vec<String>,
 }
 
-fn parse_cast_exemptions(text: &str) -> Result<Vec<ReviewedCast>, String> {
+struct ReviewedHelper {
+    crate_name: String,
+    file: String,
+    item: String,
+    item_digest: String,
+}
+
+#[derive(Default)]
+struct CastReviews {
+    casts: Vec<ReviewedCast>,
+    helpers: BTreeMap<String, ReviewedHelper>,
+}
+
+fn is_item_digest(value: &str) -> bool {
+    value.strip_prefix("blake3:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn parse_cast_exemptions(text: &str) -> Result<CastReviews, String> {
     let doc = toml_lite::parse(text)?;
     let root = &doc.root;
     let owner_bead = root.get("owner_bead").and_then(TomlValue::as_str).filter(|id| is_bead_id(id));
@@ -631,13 +653,35 @@ fn parse_cast_exemptions(text: &str) -> Result<Vec<ReviewedCast>, String> {
     let (Some(owner_bead), Some(rows)) = (owner_bead, rows) else {
         return Err("cast exemption registry requires owner_bead and [[cast]] records".into());
     };
-    if root.len() != 3 || root.get("schema").and_then(TomlValue::as_i64) != Some(1) {
+    if root.keys().any(|key| !matches!(key.as_str(), "schema" | "owner_bead" | "cast" | "helper"))
+        || root.get("schema").and_then(TomlValue::as_i64) != Some(2)
+    {
         return Err("invalid cast exemption registry schema".into());
     }
-    rows.iter().enumerate().map(|(index, row)| {
+    let mut helpers = BTreeMap::new();
+    if let Some(entries) = root.get("helper") {
+        for entry in entries.as_array().ok_or("expected [[helper]] records")? {
+            let fields = entry.as_table().filter(|fields| fields.len() == 5).ok_or("invalid helper record")?;
+            let required = |key: &str| fields.get(key).and_then(TomlValue::as_str)
+                .filter(|value| !value.trim().is_empty()).ok_or_else(|| format!("helper requires {key}"));
+            let id = required("id")?;
+            let item_digest = required("item_digest")?;
+            if !is_item_digest(item_digest) {
+                return Err(format!("helper {id}: invalid item_digest"));
+            }
+            let helper = ReviewedHelper {
+                crate_name: required("crate")?.to_owned(), file: required("file")?.to_owned(),
+                item: required("item")?.to_owned(), item_digest: item_digest.to_owned(),
+            };
+            if helpers.insert(id.to_owned(), helper).is_some() {
+                return Err(format!("duplicate reviewed helper {id}"));
+            }
+        }
+    }
+    let casts = rows.iter().enumerate().map(|(index, row)| {
         let error = |message: &str| format!("cast exemption {}: {message}", index + 1);
-        let fields = row.as_table().filter(|fields| fields.len() == 7)
-            .ok_or_else(|| error("expected exactly crate, file, item, expression, cast_index, item_digest, and reason"))?;
+        let fields = row.as_table().filter(|fields| fields.len() == 8)
+            .ok_or_else(|| error("expected crate, file, item, expression, cast_index, item_digest, reason, and helpers"))?;
         let required = |key: &str| fields.get(key).and_then(TomlValue::as_str)
             .filter(|value| !value.trim().is_empty()).ok_or_else(|| error(key));
         let crate_name = required("crate")?;
@@ -652,10 +696,16 @@ fn parse_cast_exemptions(text: &str) -> Result<Vec<ReviewedCast>, String> {
         if !is_meaningful_reason(reason) {
             return Err(error("reason must explain the conversion"));
         }
-        if !item_digest.strip_prefix("blake3:").is_some_and(|hex| {
-            hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) {
+        if !is_item_digest(item_digest) {
             return Err(error("item_digest must be a lowercase BLAKE3 digest"));
+        }
+        let mut reviewed_helpers = BTreeSet::new();
+        for entry in fields.get("helpers").and_then(TomlValue::as_array).ok_or_else(|| error("expected helpers array"))? {
+            let id = entry.as_str().filter(|id| helpers.contains_key(*id))
+                .ok_or_else(|| error("helper must name a registered reviewed item"))?;
+            if !reviewed_helpers.insert(id.to_owned()) {
+                return Err(error("duplicate helper reference"));
+            }
         }
         let expression_tokens: Vec<_> = lex_rust(expression).into_iter().map(|token| token.kind).collect();
         let target_offset = expression_tokens.windows(2).enumerate().filter_map(|(at, pair)| {
@@ -669,15 +719,17 @@ fn parse_cast_exemptions(text: &str) -> Result<Vec<ReviewedCast>, String> {
             crate_name: crate_name.to_owned(), file: file.to_owned(), item: item.to_owned(),
             expression: expression.to_owned(), expression_tokens, cast_index, target_offset,
             item_digest: item_digest.to_owned(), reason: reason.to_owned(), owner_bead: owner_bead.to_owned(),
+            helpers: reviewed_helpers.into_iter().collect(),
         })
-    }).collect()
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok(CastReviews { casts, helpers })
 }
 
-fn load_cast_exemptions(root: &Path) -> Result<Vec<ReviewedCast>, String> {
+fn load_cast_exemptions(root: &Path) -> Result<CastReviews, String> {
     let path = root.join(CAST_EXEMPTION_REGISTRY);
     match fs::symlink_metadata(&path) {
         Ok(_) => {},
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(CastReviews::default()),
         Err(error) => return Err(format!("failed to inspect {}: {error}", path.display())),
     }
     let path = resolve_contained_path(root, &path)?;
@@ -690,53 +742,59 @@ fn token_byte_offset(src: &str, lines: &[usize], token: &Tok) -> usize {
     line_start + src[line_start..].char_indices().nth(token.col - 1).expect("token position in source").0
 }
 
-/// Resolve reviews only in conventional crate modules and only for file-scope free functions.
-/// Matches are token-based within the full expression. The item digest also binds the uses
-/// of its result, so moving a reviewed computation into a raw export cannot inherit the review.
-fn reviewed_cast_sites<'a>(
-    crate_name: &str, file: &str, src: &str, toks: &[Tok], reviews: &'a [ReviewedCast],
-) -> BTreeMap<usize, Option<&'a ReviewedCast>> {
-    let mut sites = BTreeMap::new();
-    let Some(module) = file.strip_prefix(&format!("crates/{crate_name}/src/"))
-        .and_then(|relative| relative.strip_suffix(".rs")).filter(|stem| !stem.contains('/')) else {
-        return sites;
-    };
-    let module_prefix = if module == "lib" { "crate::".to_owned() } else { format!("crate::{module}::") };
-    let reviews: Vec<_> = reviews.iter().filter(|review| review.crate_name == crate_name && review.file == file).collect();
-    if reviews.is_empty() { return sites; }
-    let lines: Vec<_> = std::iter::once(0).chain(src.match_indices('\n').map(|(at, _)| at + 1)).collect();
-    let mut matched_reviews = BTreeMap::new();
-    let (mut i, mut item_start) = (0, 0);
-    while i < toks.len() {
+fn reviewed_module_prefix(crate_name: &str, file: &str) -> Option<String> {
+    let module = file.strip_prefix(&format!("crates/{crate_name}/src/"))?
+        .strip_suffix(".rs").filter(|stem| !stem.contains('/'))?;
+    Some(if module == "lib" { "crate::".to_owned() } else { format!("crate::{module}::") })
+}
+
+struct FunctionSpan<'a> {
+    name: &'a str,
+    inherent_type: Option<&'a str>,
+    start: usize,
+    open: usize,
+    close: usize,
+}
+
+impl FunctionSpan<'_> {
+    fn digest(&self, src: &str, lines: &[usize], toks: &[Tok]) -> String {
+        let start = token_byte_offset(src, lines, &toks[self.start]);
+        let end = token_byte_offset(src, lines, &toks[self.close]) + 1;
+        blake3_digest(&src.as_bytes()[start..end])
+    }
+}
+
+/// Walk file-scope free functions and methods of unqualified inherent impls.
+/// Nested items, trait impls and attributed impl blocks cannot match a review.
+fn visit_reviewable_functions<'a>(
+    toks: &'a [Tok], start: usize, limit: usize, inherent_type: Option<&'a str>,
+    visit: &mut impl FnMut(FunctionSpan<'a>),
+) {
+    let (mut i, mut item_start) = (start, start);
+    while i < limit {
         match &toks[i].kind {
             TokKind::Ident(keyword) if keyword == "fn" => {
-                let open = scan_top_level(toks, i + 1, toks.len(), &['{', ';'], false);
-                if toks.get(open).is_some_and(|token| token.kind == TokKind::Punct('{')) {
+                let open = scan_top_level(toks, i + 1, limit, &['{', ';'], false);
+                if open < limit && toks[open].kind == TokKind::Punct('{') {
                     let close = find_matching(toks, open, '{', '}');
+                    if close >= limit { return; }
                     if let Some(Tok { kind: TokKind::Ident(name), .. }) = toks.get(i + 1)
                         && toks[close].kind == TokKind::Punct('}')
                     {
-                        let item = format!("{module_prefix}{name}");
-                        let digest = || {
-                            let start = token_byte_offset(src, &lines, &toks[item_start]);
-                            let end = token_byte_offset(src, &lines, &toks[close]) + 1;
-                            blake3_digest(&src.as_bytes()[start..end])
-                        };
-                        for (row, review) in reviews.iter().copied().enumerate().filter(|(_, r)| r.item == item) {
-                            if review.item_digest != digest() { continue; }
-                            let mut matches = toks[open + 1..close].windows(review.expression_tokens.len())
-                                .enumerate().filter(|(_, window)| window.iter().map(|token| &token.kind).eq(&review.expression_tokens));
-                            if let Some((start, _)) = matches.next() && matches.next().is_none() {
-                                let target = open + 1 + start + review.target_offset;
-                                if let Some(previous) = matched_reviews.insert(row, target) {
-                                    sites.insert(previous, None);
-                                    sites.insert(target, None);
-                                } else {
-                                    sites.entry(target).and_modify(|site| *site = None).or_insert(Some(review));
-                                }
-                            }
-                        }
+                        visit(FunctionSpan { name, inherent_type, start: item_start, open, close });
                     }
+                    item_start = close + 1;
+                    i = item_start;
+                    continue;
+                }
+            }
+            TokKind::Ident(keyword) if keyword == "impl" && inherent_type.is_none() && item_start == i => {
+                if let Some(Tok { kind: TokKind::Ident(name), .. }) = toks.get(i + 1)
+                    && i + 2 < limit && toks[i + 2].kind == TokKind::Punct('{')
+                {
+                    let close = find_matching(toks, i + 2, '{', '}');
+                    if close >= limit || toks[close].kind != TokKind::Punct('}') { return; }
+                    visit_reviewable_functions(toks, i + 3, close, Some(name), visit);
                     item_start = close + 1;
                     i = item_start;
                     continue;
@@ -752,6 +810,80 @@ fn reviewed_cast_sites<'a>(
         }
         i += 1;
     }
+}
+
+fn helper_matches(helper: &ReviewedHelper, src: &str) -> bool {
+    let Some(prefix) = reviewed_module_prefix(&helper.crate_name, &helper.file) else { return false; };
+    let Some(suffix) = helper.item.strip_prefix(&prefix) else { return false; };
+    let (inherent_type, name) = match suffix.split_once("::") {
+        Some((ty, name)) => (Some(ty), name),
+        None => (None, suffix),
+    };
+    let src = strip_cfg_test_preserving_lines(src);
+    let toks = lex_rust(&src);
+    let lines: Vec<_> = std::iter::once(0).chain(src.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let mut found = None;
+    let mut ambiguous = false;
+    visit_reviewable_functions(&toks, 0, toks.len(), None, &mut |span| {
+        if span.name == name && span.inherent_type == inherent_type {
+            ambiguous |= found.replace(span.digest(&src, &lines, &toks)).is_some();
+        }
+    });
+    !ambiguous && found.as_deref() == Some(helper.item_digest.as_str())
+}
+
+impl CastReviews {
+    fn eligible(&self, verified: &BTreeSet<&str>) -> Vec<&ReviewedCast> {
+        self.casts.iter().filter(|cast| cast.helpers.iter().all(|id| verified.contains(id.as_str()))).collect()
+    }
+
+    fn verified_helpers(&self, root: &Path) -> Result<BTreeSet<&str>, String> {
+        let mut verified = BTreeSet::new();
+        for (id, helper) in &self.helpers {
+            if reviewed_module_prefix(&helper.crate_name, &helper.file).is_none() { continue; }
+            let path = root.join(&helper.file);
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("failed to inspect {}: {error}", path.display())),
+                Ok(_) => {},
+            }
+            let path = resolve_contained_path(root, &path)?;
+            let src = fs::read_to_string(&path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+            if helper_matches(helper, &src) { verified.insert(id.as_str()); }
+        }
+        Ok(verified)
+    }
+}
+
+/// Match a reviewed expression only in its pinned file-scope free function.
+fn reviewed_cast_sites<'a>(
+    crate_name: &str, file: &str, src: &str, toks: &[Tok], reviews: &[&'a ReviewedCast],
+) -> BTreeMap<usize, Option<&'a ReviewedCast>> {
+    let mut sites = BTreeMap::new();
+    let Some(prefix) = reviewed_module_prefix(crate_name, file) else { return sites; };
+    let reviews: Vec<_> = reviews.iter().copied().filter(|review| review.crate_name == crate_name && review.file == file).collect();
+    if reviews.is_empty() { return sites; }
+    let lines: Vec<_> = std::iter::once(0).chain(src.match_indices('\n').map(|(at, _)| at + 1)).collect();
+    let mut matched_reviews = BTreeMap::new();
+    visit_reviewable_functions(toks, 0, toks.len(), None, &mut |span| {
+        if span.inherent_type.is_some() { return; }
+        for (row, review) in reviews.iter().copied().enumerate()
+            .filter(|(_, review)| review.item.strip_prefix(&prefix) == Some(span.name))
+        {
+            if review.item_digest != span.digest(src, &lines, toks) { continue; }
+            let mut matches = toks[span.open + 1..span.close].windows(review.expression_tokens.len())
+                .enumerate().filter(|(_, window)| window.iter().map(|token| &token.kind).eq(&review.expression_tokens));
+            if let Some((start, _)) = matches.next() && matches.next().is_none() {
+                let target = span.open + 1 + start + review.target_offset;
+                if let Some(previous) = matched_reviews.insert(row, target) {
+                    sites.insert(previous, None);
+                    sites.insert(target, None);
+                } else {
+                    sites.entry(target).and_modify(|site| *site = None).or_insert(Some(review));
+                }
+            }
+        }
+    });
     sites
 }
 
@@ -892,6 +1024,7 @@ impl<'a> ScanCtx<'a> {
                                 expression: review.expression.clone(),
                                 cast_index: review.cast_index,
                                 owner_bead: review.owner_bead.clone(),
+                                helpers: review.helpers.clone(),
                             }),
                         });
                     } else {
@@ -1604,7 +1737,7 @@ fn scan_claims_with_reviews(
     crate_name: &str,
     layer: Layer,
     files: &[(String, String)],
-    reviews: &[ReviewedCast],
+    reviews: &[&ReviewedCast],
 ) -> (Vec<ClaimViolation>, Vec<ClaimExemption>) {
     if !matches!(layer, Layer::K | Layer::E) {
         return (Vec::new(), Vec::new());
@@ -1655,6 +1788,8 @@ pub fn check_workspace_claims(
     extra_crates: &[(String, PathBuf)],
 ) -> Result<ClaimsReport, String> {
     let reviews = load_cast_exemptions(root)?;
+    let verified_helpers = reviews.verified_helpers(root)?;
+    let eligible_reviews = reviews.eligible(&verified_helpers);
     let budgets_bytes = fs::read(budgets_path)
         .map_err(|e| format!("failed to read `{}`: {e}", budgets_path.display()))?;
     let budgets_digest = blake3_digest(&budgets_bytes);
@@ -1688,7 +1823,7 @@ pub fn check_workspace_claims(
             scanned_files += 1;
         }
         scanned_ke_crates.push(crate_name.clone());
-        let (v, ex) = scan_claims_with_reviews(crate_name, layer, &file_pairs, &reviews);
+        let (v, ex) = scan_claims_with_reviews(crate_name, layer, &file_pairs, &eligible_reviews);
         violations.extend(v);
         exemptions.extend(ex);
     }
@@ -1782,6 +1917,8 @@ mod tests {
             let site = review.cast.as_ref()?;
             assert_eq!(review.crate_name, "fpline-ratebase");
             assert_eq!(site.owner_bead, "BD-076");
+            assert!(site.helpers.iter().any(|id| id == "canonical-f64-new"));
+            assert_eq!(site.helpers.iter().any(|id| id == "ratebase-finite"), review.item.starts_with("crate::kahn::"));
             Some((review.item.as_str(), site.cast_index, review.line, site.col))
         }).collect();
         assert_eq!(observed, BTreeSet::from([
@@ -1795,11 +1932,64 @@ mod tests {
     }
 
     #[test]
+    fn helper_export_invalidates_dependent_casts_only() {
+        let repo = repo_root();
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("fpline-claims-helpers-{}-{unique}", std::process::id()));
+        for (crate_name, modules) in [("fpline-core", "pub mod numeric;"),
+            ("fpline-ratebase", "pub mod comparison; pub mod kahn;")]
+        {
+            let crate_root = root.join("crates").join(crate_name);
+            fs::create_dir_all(crate_root.join("src")).unwrap();
+            fs::write(crate_root.join("Cargo.toml"), format!("[package]\nname = \"{crate_name}\"\nversion = \"0.0.1\"\nedition = \"2024\"\n")).unwrap();
+            fs::write(crate_root.join("src/lib.rs"), modules).unwrap();
+        }
+        fs::create_dir_all(root.join("registries")).unwrap();
+        const KAHN: &str = "crates/fpline-ratebase/src/kahn.rs";
+        const NUMERIC: &str = "crates/fpline-core/src/numeric.rs";
+        for path in [CAST_EXEMPTION_REGISTRY, KAHN, NUMERIC, "crates/fpline-ratebase/src/comparison.rs"] {
+            fs::copy(repo.join(path), root.join(path)).unwrap();
+        }
+        let check = || check_workspace_claims(&root, &repo.join("registries/budgets.toml"), &[]).unwrap();
+        let assert_cast_denials = |report: &ClaimsReport, violations, exemptions| {
+            assert_eq!(report.exemptions.len(), exemptions, "{:?}", report.exemptions);
+            assert_eq!(report.violations.len(), violations, "{:?}", report.violations);
+            assert!(report.violations.iter().all(|v| v.code == "bare_float_cast"));
+        };
+        let baseline = check();
+        assert!(baseline.passed());
+        assert_cast_denials(&baseline, 0, 6);
+
+        let kahn = fs::read_to_string(root.join(KAHN)).unwrap();
+        fs::write(root.join(KAHN), format!("{kahn}\nfn unrelated() -> u32 {{ 1 }}\n")).unwrap();
+        let unrelated = check();
+        assert!(unrelated.passed());
+        assert_eq!(baseline.exemptions, unrelated.exemptions);
+
+        let finite = "fn finite(value: f64) -> Result<CanonicalF64, KahnError> {";
+        assert_eq!(kahn.matches(finite).count(), 1);
+        fs::write(root.join(KAHN), kahn.replacen(finite, &format!("{finite}\n    println!(\"{{value}}\");"), 1)).unwrap();
+        let finite_changed = check();
+        assert!(!finite_changed.passed());
+        assert_cast_denials(&finite_changed, 5, 1);
+        assert_eq!(finite_changed.exemptions[0].item, "crate::comparison::compare_workpaper");
+
+        fs::write(root.join(KAHN), kahn).unwrap();
+        let numeric = fs::read_to_string(root.join(NUMERIC)).unwrap();
+        let constructor = "pub fn new(value: f64) -> Result<Self, NumericError> {";
+        assert_eq!(numeric.matches(constructor).count(), 1);
+        fs::write(root.join(NUMERIC), numeric.replacen(constructor, &format!("{constructor}\n        println!(\"{{value}}\");"), 1)).unwrap();
+        let constructor_changed = check();
+        assert!(!constructor_changed.passed());
+        assert_cast_denials(&constructor_changed, 6, 0);
+    }
+
+    #[test]
     fn cast_review_is_bound_to_one_operand_in_one_item() {
         let source = "pub fn reviewed(a: u64, b: u64) -> CanonicalF64 {\n    let value = a as f64 / b as f64;\n    CanonicalF64::new(value).unwrap()\n}";
         let file = "crates/fpline-ratebase/src/kahn.rs";
         let registry = format!(r#"
-schema = 1
+schema = 2
 owner_bead = "BD-076"
 
 [[cast]]
@@ -1809,9 +1999,11 @@ item = "crate::kahn::reviewed"
 expression = "let value = a as f64 / b as f64;"
 cast_index = 1
 item_digest = "{}"
+helpers = []
 reason = "Converts one operand only for a locally validated arithmetic ratio."
 "#, blake3_digest(source.as_bytes()));
         let reviews = parse_cast_exemptions(&registry).unwrap();
+        let reviews = reviews.eligible(&BTreeSet::new());
         let scan = |label: &str, text: &str| {
             scan_claims_with_reviews("fpline-ratebase", Layer::K, &[(label.to_owned(), text.to_owned())], &reviews)
         };
