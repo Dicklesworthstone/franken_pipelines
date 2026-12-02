@@ -104,7 +104,7 @@ pub use filing_reported::*;
 pub use guards::*;
 pub use identity::*;
 pub use legal::*;
-pub use legal_calculation::project_legal_calculation;
+pub use legal_calculation::{project_legal_calculation, project_regulatory_calculation};
 pub use meter_correction::*;
 pub use numeric::*;
 pub use record::*;

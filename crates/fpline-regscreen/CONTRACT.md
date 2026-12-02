@@ -10,7 +10,8 @@ does not duplicate that function or select a rounding direction at an exact tie.
 
 ## Signed percentage inputs and outputs
 
-`pct::evaluate` consumes four distinct optional operands: the prior filed rate,
+`pct::evaluate` reexports the shared `fpline-money::pct` implementation and
+consumes four distinct optional operands: the prior filed rate,
 the proposed rate, earlier filed cost of service and later filed cost of service.
 It retains every supplied `Price` and `Money`, including source scale and printed
 precision. Every known operand must be USD and both prices must use the same
@@ -44,7 +45,11 @@ The raw kernel exposes numeric outputs to callers that already possess the
 inputs; it is not a disclosure boundary for confidential records. Domain
 adapters must guard complete source sets before calculation and every cached
 read. The source-bearing notice adapter below provides that boundary for notice
-reconstruction; the PCT kernel still requires a separate source adapter.
+reconstruction. `fpline-tariff::pct::screen_pct` provides the PCT source adapter
+over actual selected legal and filing records, retaining the same carrier,
+annual periods, scope, cut, original-decider availability and current rights.
+Both PCT entry points use the same numeric implementation. Its `function_digest`
+binds the shared money module bytes; no second PCT formula is maintained here.
 
 ## Refusals and determinism
 

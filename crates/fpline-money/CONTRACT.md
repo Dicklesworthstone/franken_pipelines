@@ -9,7 +9,8 @@
 ## Purpose
 
 Provide checked exact USD/CAD boundary amounts, filed prices, explicit FX Claim
-conversion and signed conserving allocations. Accounting balances remain in FA.
+conversion, signed conserving allocations and shared exact percentage comparisons.
+Accounting balances remain in FA.
 Currency comes from a tariff or contract; geography supplies no default.
 
 ## Inputs
@@ -108,6 +109,30 @@ extremes, retained precision, malformed adapters, every scalar tie direction,
 wrong currencies/bases/dates/pairs, full-width products, zero weights, canonical
 tie order and seeded signed conservation. A compile-fail example rejects
 typed USD+CAD.
+
+## Shared percentage-comparison arithmetic
+
+`pct::evaluate` is the single numeric implementation used by the regulatory
+screening API and the source-bound tariff adapter. It retains four distinct
+optional Price/Money operand roles, original scales and reporting precision,
+exact signed percentage changes, the signed gap and a preliminary comparison
+with ten percentage points. Missing operands and zero denominators remain
+explicit, and an exact threshold tie is undecidable. Currency and exact price
+denominator compatibility are checked before arithmetic.
+
+The numeric report does not establish that an operand is filed, applicable,
+same-carrier, Page 700 line 9, or authorized for disclosure. Those checks belong
+to the source adapter. Optional six-place display requires a named nearest-half
+rounding rule and retains exact witnesses. Display failure cannot rewrite the
+kernel's already computed exact disposition. `function_digest` binds the actual
+shared module source; it is an implementation identity, not an oracle or build
+attestation. `fpline-regscreen::pct` reexports this same API so existing callers
+continue using the shared implementation without a new crate dependency edge.
+
+The existing sixteen numeric regressions in `fpline-regscreen/tests/pct.rs`
+continue to exercise the reexported kernel. The tariff adapter separately tests
+actual filing/legal source joins and current disclosure. Neither suite supplies
+an official source oracle or production qualification by its existence.
 
 ## Known gaps
 

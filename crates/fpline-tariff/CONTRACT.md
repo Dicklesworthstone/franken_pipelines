@@ -21,6 +21,16 @@ knowledge cut, operative source status, the separate price roles, notice vintage
 physical basis and annual reset eligibility before producing an internal,
 `screen-only` assessment. It does not create a registered persistent record.
 
+
+`screen_pct` adds the separate signed preliminary percentage comparison test.
+It consumes an opaque validated movement plus actual selected annual Form 6
+Page 700 line 9 amounts. It calls the shared `fpline-money::pct::evaluate` implementation reexported by
+`fpline-regscreen::pct`, then formats six decimals. That shared function computes
+both percentage changes and the signed gap exactly and compares with ten
+percentage points.
+A ceiling-rule result never substitutes for this preliminary screen or a docket
+outcome.
+
 ## 2. Inputs
 
 - `CeilingCents`: a nonnegative exact USD `Price`, a complete cited `BasisRow`,
@@ -64,6 +74,29 @@ underlying published text. Ordinary bounded fractions are not abused to represen
 an index multiplier greater than one. Mapping and extraction admissions must be
 available by the knowledge cut and have valid nonzero admission witnesses.
 
+
+### PCT inputs
+
+`PctRequest` retains a `MovementCeiling`, immutable `PctCostRules`, optional
+earlier and later `FilingSelection` values, and sender taint. The rules pin the
+same CID, filing decision scope, knowledge cut, vintage policy, index year,
+reporting offset, exact earlier/later cell and parser identities, source-owner
+mapping digest and mapping admission. The required cost periods are the two
+calendar years immediately preceding the movement's index year. Each binding
+must identify Form 6 Page 700 line 9 or an explicit admitted XBRL equivalent;
+no local-name heuristic supplies that equivalence.
+
+Two printed bindings are supported, as are two XBRL bindings with exactly the
+same dimensions. Printed/XBRL transitions and differently dimensioned XBRL
+records need an additional admitted comparability mapping and are refused by
+this slice. The two years need not share an actual issuer filing ID or vintage.
+
+The PCT arithmetic reads the selected filed monetary line 9 amounts. It retains
+the source raw token, precision metadata and full selection lineage. Unknown
+source precision refuses through the shared exact-money boundary; missing, nil
+and withdrawn amounts are retained as typed unavailable inputs. There is no
+blank-to-zero interpretation in this path.
+
 ## 3. Outputs
 
 `CeilingOutcome` retains the original ceiling Price and its full basis, both
@@ -93,6 +126,17 @@ consumed legal status with refund conditions. Filed proposals remain identified
 as Filed; they do not establish an operative rate or discharge an effective
 decrease. `require_ceiling_rules` checks only the supported mathematical screen;
 `require_assured` always refuses while this path is unqualified.
+
+
+`PctScreen` is opaque and reprojects through the combined legal/filing guard.
+Its authorized `PctScreenView` retains the movement assessment, rules, both
+original selections, exact rate and cost percentage changes, signed gap,
+six-decimal display with rounding witnesses, state and receipt fingerprint.
+States distinguish below threshold, above threshold, undecidable with reasons,
+and not applicable. An exact gap of ten percentage points is undecidable even
+though its numerical components remain available. Missing rates/costs and zero
+denominators remain explicit. Non-indexed movements and movements with no filed
+increase are not applicable. `require_assured` always returns `ScreenOnly`.
 
 ## 4. Invariants
 
@@ -138,6 +182,19 @@ decrease. `require_ceiling_rules` checks only the supported mathematical screen;
     sender taint. Named TypedValue access and internal disclosure are required
     before semantic inspection. Cached results retain inputs, not access grants.
 
+
+14. PCT uses `100 * (proposed / prior_filed - 1)` minus
+    `100 * (later_filed_L9 / earlier_filed_L9 - 1)`. Signed costs are used as filed
+    when the earlier amount is nonzero. No absolute value, revenue/COS
+    prerequisite or computed-COS substitution enters this formula.
+15. PCT compares the exact signed rational gap with ten before independently
+    rounding each displayed value to six decimals under the explicit display
+    rule. A displayed 10.000000 can correspond to below, above or an exact tie.
+16. PCT checks all supplied filing grains, scopes, cuts, vintage policies,
+    extraction identities and original-decider availability inside one guard
+    covering its movement, filing, mapping and notice evidence. A public winning
+    amendment does not erase a material restricted predecessor.
+
 ## 5. Refusals
 
 | Condition | Result |
@@ -163,6 +220,14 @@ Wrong movement, year, cut, source binding, price role or unsupported reset timin
 is a typed input error. Unauthorized aggregate reads return the common suppressed
 projection without revealing semantic errors or a result fingerprint.
 
+
+PCT returns 103 for incompatible source joins, 182 for non-USD costs, 184 for a
+nonmonetary cost input, 202 for unknown source precision, 208 for unavailable
+mapping evidence and the shared disclosure refusals. Missing/nil/withdrawn facts,
+a zero prior rate or earlier cost, and exact threshold equality have explicit
+undecidable states. Checked arithmetic or display-range overflow refuses; it
+never falls back to floating point or a guessed display.
+
 ## 6. Determinism class
 
 The arithmetic and canonical receipts are exact and deterministic over identical
@@ -186,6 +251,14 @@ and notice extraction admissions, exact notice term, year, offset, evaluation
 time, sender restriction, movement implementation source and arithmetic receipt. Canonically sorted selection
 identities make basis citation ordering irrelevant while retaining duplicates.
 The assessment takes an explicit evaluation time and reads no process clock.
+
+
+PCT receipts bind both adapter and shared numeric-kernel source, complete
+mapping rules, full filing
+coordinates and extraction identities, each selection and fact identity, the
+movement receipt, combined sender restrictions, exact rational components,
+state, display rounding identity and witnesses. Rendering uses half-even only
+for display; threshold comparison never consumes a rendered number.
 
 ## 7. Evidence class of outputs
 
@@ -219,6 +292,13 @@ non-index assessments reject inapplicable notice/floor inputs. Non-index reset
 bases require an operative current rate. A Filed-only indexed proposal may be
 screened arithmetically while its nonoperative status remains visible.
 
+
+PCT is limited to a filed indexed increase with a nonzero prior rate, two
+comparable annual filed USD costs and a nonzero earlier cost. Signed cost amounts
+are permitted. Exact rationals and six-decimal displays must be representable in
+the existing checked arithmetic domain. A successful screen supplies no legal
+finding, protest disposition, dollar exposure or production assurance.
+
 ## 9. Oracles
 
 `tests/ceiling.rs` contains synthetic and bead-specification regressions:
@@ -246,6 +326,14 @@ mismatches, annual resets, initial and non-index cases, required-decrease timing
 grandfathered floors, rounding ties, fingerprint identity and current disclosure
 on both calculation and cached projection. They are not sealed official captures.
 
+
+`tests/pct.rs` uses actual FilingFacts, FilingHistory selections and opaque
+movement assessments. Regressions cover signed changes, exact threshold/display
+ties, rate and cost applicability, missing values and zero denominators,
+source precision, source-grain/cut/policy/admission mismatches, deterministic
+identity, both source families' current rights, influential filing predecessors,
+mapping and notice permissions, hidden-input diagnostics and cached reads.
+
 ## 10. Known gaps
 
 These arithmetic and movement slices do not close BD-079 or BD-089. Their independent
@@ -255,7 +343,7 @@ candidate-cut multiplier and movement witnesses, registered CLI, FMT-TESTLOG-1
 evidence and CAS retention must be completed by their owning paths. No M0
 KA-RB-02 PASS or tariff-effectiveness claim follows from these unit regressions.
 
-Signed PCT, docket exceptions, rollover population reconciliation, same-year
+Docket exceptions, rollover population reconciliation, same-year
 reset comparisons and order-driven ceiling recomputation remain separate work.
 The explicit admissions are trusted in-process handoffs; authenticated mapping,
 notice-term storage and source acquisition remain upstream responsibilities.

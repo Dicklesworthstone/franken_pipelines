@@ -111,7 +111,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
-| `fpline-tariff` | Exact oil-index ceilings and dated movement assessments with distinct price roles, notice/basis evidence, required-decrease checks and guarded internal views |
+| `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices and current source rights; exact signed percentage screening preserving missing inputs and threshold ties |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
@@ -207,6 +207,17 @@ increase above the nominal ceiling. Results retain refund conditions and recheck
 source rights on later reads. These are internal `screen-only` diagnostics; the
 independent official-source replay, complete legal workflow and product CLI are
 still required.
+
+The preliminary percentage comparison screen uses the validated movement's filed
+rate increase and the same carrier's two preceding calendar years of filed
+Page 700 line 9 costs. It compares the signed exact gap with ten percentage
+points before formatting six decimals; exact equality remains undecidable.
+Missing values and zero denominators remain visible. Each filing must match the
+pinned cell, parser, decision scope, vintage policy and cut. Combined legal and
+filing permissions are checked before diagnostics and again on cached reads.
+The PCT state is separate from the ceiling check and any docket disposition.
+Its numeric calculation is shared with `fpline-regscreen::pct` through the
+existing money layer, so the source adapter and numeric API use one formula.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected

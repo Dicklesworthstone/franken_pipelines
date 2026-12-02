@@ -11,6 +11,7 @@ mod amount;
 mod error;
 pub mod fa;
 pub mod fx;
+pub mod pct;
 pub mod price;
 pub mod rounding;
 pub mod split;
@@ -24,7 +25,8 @@ pub use price::{InvoiceLine, Price};
 // Price consumers retain the actual denominator basis and use the existing
 // exact wide product rather than copying decimal arithmetic into each domain.
 pub use fpline_units::{
-    BasisDefinition, BasisRow, LiqBasis, ProductRounding, RoundingMode, Unit,
+    BasisDefinition, BasisRow, LiqBasis, ProductRounding, Rational, RoundedInteger,
+    RoundingMode, Unit,
     UnitError, round_decimal_product,
 };
 pub use rounding::{ExactMajor, FaRoundingLaw, RoundedMoney, RoundingWitness, round_decimal};

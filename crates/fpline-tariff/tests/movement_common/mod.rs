@@ -102,10 +102,12 @@ pub fn admitted(sequence: u64) -> FilingAdmission {
     }
 }
 pub fn legal_selection(
-    name: &str, kind: LegalKind, issuer: Issuer, payload: LegalPayload,
-    effective: TimeInterval, selected: TimeInterval, status: LegalStatus,
+    name: &str, authority: (LegalKind, Issuer), payload: LegalPayload,
+    intervals: (TimeInterval, TimeInterval), status: LegalStatus,
     rights: RightsManifest, reader: &Disclosure,
 ) -> LegalIntervalSelection {
+    let (kind, issuer) = authority;
+    let (effective, selected) = intervals;
     let at = effective.start().checked_add_seconds(-10 * DAY).unwrap();
     let published = at.checked_add_seconds(1).unwrap();
     let act = RecordedIssuerAct::from_admitted(IssuerAct {
@@ -137,9 +139,9 @@ pub fn basis(
     name: &str, kind: RateBasisKind, movement: &RateBasisMovement, status: LegalStatus,
     rights: RightsManifest, reader: &Disclosure,
 ) -> SelectedMovementBasis {
-    let selected = legal_selection(name, LegalKind::Order, Issuer::Ferc,
+    let selected = legal_selection(name, (LegalKind::Order, Issuer::Ferc),
         LegalPayload::clause(format!("synthetic basis for {kind}"), source()).unwrap(),
-        movement_span(movement), movement_span(movement), status, rights, reader);
+        (movement_span(movement), movement_span(movement)), status, rights, reader);
     let citations = selected.segments().iter().enumerate().map(|(index, segment)| {
         let view = segment.view();
         RateBasisEvidence {
@@ -185,16 +187,16 @@ pub fn tariff_price(
     let issuer = if kind == LegalKind::Order { Issuer::Ferc }
         else { Issuer::Transporter(scope(&movement.carrier)) };
     let payload = LegalPayload::rate(schedule.clone(), component.clone(), price(units), None, None).unwrap();
-    let selection = legal_selection(name, kind, issuer, payload, effective, movement_span(movement),
+    let selection = legal_selection(name, (kind, issuer), payload, (effective, movement_span(movement)),
         status, RightsManifest::default(), reader);
     SelectedTariffPrice { movement: movement.clone(), selection, schedule, component, denominator: barrel() }
 }
 pub fn notice(movement: &RateBasisMovement, mantissa: i128, reader: &Disclosure) -> SelectedIndexNotice {
     let accession = scope("synthetic-index-notice");
     let version = scope("v1");
-    let selection = legal_selection(accession.as_str(), LegalKind::Notice, Issuer::Ferc,
+    let selection = legal_selection(accession.as_str(), (LegalKind::Notice, Issuer::Ferc),
         LegalPayload::clause("synthetic published six-decimal notice".into(), source()).unwrap(),
-        period(), movement_span(movement), LegalStatus::Final { judicial_review_pending: false },
+        (period(), movement_span(movement)), LegalStatus::Final { judicial_review_pending: false },
         RightsManifest::default(), reader);
     let multiplier = NoticeMultiplier::from_decimal(mantissa, 6,
         SourceIdentity::new(format!("{accession}/{version}"), selection.fingerprint()).unwrap()).unwrap();
@@ -221,7 +223,9 @@ pub fn fixture_starting_at(start: Instant) -> Fixture {
     let proposed_rate = tariff_price("proposed-rate", LegalKind::RateComponent, &current, 3_200,
         period(), status, &reader);
     let spec = MovementCeilingSpec {
-        basis: current_basis, seed: MovementCeilingSeed::Indexed { previous_basis, prior_ceiling, prior_rate },
+        basis: current_basis, seed: MovementCeilingSeed::Indexed {
+            previous_basis, prior_ceiling: Box::new(prior_ceiling), prior_rate,
+        },
         proposed_rate: Some(proposed_rate), grandfathered_floor: None,
         notice: Some(notice(&current, 1_019_976, &reader)), index_year: YEAR,
         reporting_utc_offset_seconds: 0, evaluated_at: due().checked_add_seconds(30 * DAY).unwrap(),
@@ -247,7 +251,7 @@ pub fn set_index_amounts(fixture: &mut Fixture, prior_ceiling_units: i128, prior
     };
     let previous = previous_basis.handoff.movement().clone();
     let status = LegalStatus::Final { judicial_review_pending: false };
-    *prior_ceiling = tariff_price("prior-ceiling", LegalKind::IndexCeiling, &previous, prior_ceiling_units,
+    **prior_ceiling = tariff_price("prior-ceiling", LegalKind::IndexCeiling, &previous, prior_ceiling_units,
         movement_span(&previous), status, &fixture.reader);
     *prior_rate = tariff_price("prior-rate", LegalKind::RateComponent, &previous, prior_rate_units,
         movement_span(&previous), status, &fixture.reader);

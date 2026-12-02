@@ -7,7 +7,7 @@ use crate::{CeilingCents, CeilingError, CeilingOperand, CeilingOutcome, CeilingR
     NoticeMultiplier, SourceIdentity, ceiling};
 use fpline_claim::{ClaimError, DisclosureVenue, FilingAdmission, Issuer, Label,
     LegalFactId, LegalIntervalSelection, LegalKind, LegalPayloadView, LegalStatus, LegalView,
-    Projected, QueryCut, Recipient, RecordError, Restriction, ScopeId,
+    Projected, QueryCut, Recipient, RecordError, Restriction, ScopeId, SourceRestrictions,
     ViewContext, project_legal_calculation};
 use fpline_claim::filing_calculation::{Digest, WorldId, hash};
 use fpline_claim::rate_basis::{RateBasisError, RateBasisHandoff, RateBasisKind,
@@ -60,7 +60,7 @@ pub struct SelectedIndexNotice {
 pub enum MovementCeilingSeed {
     Indexed {
         previous_basis: SelectedMovementBasis,
-        prior_ceiling: SelectedTariffPrice,
+        prior_ceiling: Box<SelectedTariffPrice>,
         prior_rate: SelectedTariffPrice,
     },
     ResetFromNonIndex {
@@ -197,6 +197,18 @@ impl fmt::Debug for MovementCeiling {
     }
 }
 impl MovementCeiling {
+    // Only inspect this view inside the consuming calculation's aggregate guard.
+    // An earlier movement projection is not a continuing disclosure grant.
+    pub(crate) fn validated_view(&self) -> &MovementCeilingView { &self.view }
+    pub(crate) fn source_selections(&self) -> Vec<&LegalIntervalSelection> { selections(&self.spec) }
+    pub(crate) fn admission_restrictions(&self) -> Vec<&SourceRestrictions> {
+        let mut sources = vec![&self.spec.admission.restrictions];
+        if let Some(notice) = &self.spec.notice { sources.push(&notice.admission.restrictions); }
+        sources
+    }
+    pub(crate) fn sender(&self) -> &Label { &self.spec.sender }
+    pub(crate) fn reporting_utc_offset_seconds(&self) -> i32 { self.spec.reporting_utc_offset_seconds }
+
     pub fn project(&self, context: &ViewContext<'_>)
         -> Result<Projected<Result<MovementCeilingView, MovementError>>, ClaimError> {
         project(&self.spec, context, || Ok(self.view.clone()))

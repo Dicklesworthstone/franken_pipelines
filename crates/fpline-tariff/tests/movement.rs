@@ -85,13 +85,13 @@ fn caller_roles_cannot_turn_a_filed_rate_into_a_ceiling_or_an_order() {
     assert!(view(&fixture()).require_ceiling_rules().is_ok());
     let mut ceiling_from_rate = fixture();
     if let MovementCeilingSeed::Indexed { prior_ceiling, prior_rate, .. } = &mut ceiling_from_rate.spec.seed {
-        *prior_ceiling = prior_rate.clone();
+        *prior_ceiling = Box::new(prior_rate.clone());
     } else { panic!("indexed fixture required"); }
     let _ = error(&ceiling_from_rate);
 
     let mut rate_from_ceiling = fixture();
     if let MovementCeilingSeed::Indexed { prior_ceiling, prior_rate, .. } = &mut rate_from_ceiling.spec.seed {
-        *prior_rate = prior_ceiling.clone();
+        *prior_rate = prior_ceiling.as_ref().clone();
     } else { panic!("indexed fixture required"); }
     let _ = error(&rate_from_ceiling);
 
@@ -379,10 +379,10 @@ fn an_admitted_number_still_requires_an_operative_ferc_notice() {
         let notice = f.spec.notice.as_mut().unwrap();
         let selection = legal_selection(
             notice.accession.as_str(),
-            if field == 0 { LegalKind::Order } else { LegalKind::Notice },
-            if field == 1 { Issuer::Transporter(scope(&movement.carrier)) } else { Issuer::Ferc },
+            (if field == 0 { LegalKind::Order } else { LegalKind::Notice },
+                if field == 1 { Issuer::Transporter(scope(&movement.carrier)) } else { Issuer::Ferc }),
             LegalPayload::clause("synthetic notice authority test".into(), source()).unwrap(),
-            period(), movement_span(&movement),
+            (period(), movement_span(&movement)),
             if field == 2 { LegalStatus::Filed }
                 else { LegalStatus::Final { judicial_review_pending: false } },
             RightsManifest::default(), &f.reader,
@@ -545,7 +545,9 @@ fn indexed_multiplication_requires_a_prior_year_ceiling_source() {
             3_200, movement_span(&previous), status, &f.reader);
         let prior_ceiling = tariff_price("index-prior-ceiling", LegalKind::IndexCeiling, &previous,
             13_906, interval(actual_start, current_start), status, &f.reader);
-        f.spec.seed = MovementCeilingSeed::Indexed { previous_basis, prior_ceiling, prior_rate };
+        f.spec.seed = MovementCeilingSeed::Indexed {
+            previous_basis, prior_ceiling: Box::new(prior_ceiling), prior_rate,
+        };
         if eligible {
             let result = view(&f);
             assert_eq!(result.prior_ceiling.as_ref().unwrap().units(), 13_906);

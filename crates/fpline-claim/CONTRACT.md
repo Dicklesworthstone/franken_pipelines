@@ -549,6 +549,15 @@ grants, additional interpretation rights, lazy semantic errors, foreign worlds,
 combined bounds, missing inputs and disallowed disclosure surfaces. Native
 execution of these regressions remains pending.
 
+`project_regulatory_calculation` extends the same current-disclosure boundary to
+mixed legal and filing calculations. It joins complete retained legal-query
+restrictions, complete filing-selection restrictions, interpretation admissions
+and sender taint before running any semantic check or arithmetic. Foreign worlds
+or aggregate bound exhaustion suppress the complete result. Knowledge cuts,
+reporting scopes, periods, mappings and applicability remain the consuming domain's
+responsibility. Cached mixed results reapply this guard with their original
+selections; an earlier authorized read supplies no continuing grant.
+
 ### Canonical archive and restoration
 
 Claim, LegalFact and FilingFact expose project_archive through the same current world,
