@@ -132,6 +132,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-forecast"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-registry",
+]
+
+[[package]]
 name = "fpline-formats"
 version = "0.0.1"
 dependencies = [

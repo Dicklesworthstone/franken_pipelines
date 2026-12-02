@@ -39,6 +39,27 @@ pub fn ln(value: f64) -> Result<f64, NumericError> {
     output("ln", libm::log(value))
 }
 
+/// Stable logarithm near one, including binary log losses for rare events.
+pub fn ln_1p(value: f64) -> Result<f64, NumericError> {
+    input(value)?;
+    if value <= -1.0 {
+        return Err(NumericError::Domain { function: "ln_1p" });
+    }
+    output("ln_1p", libm::log1p(value))
+}
+
+/// Error function for analytic Gaussian scores; finite inputs only.
+pub fn erf(value: f64) -> Result<f64, NumericError> {
+    input(value)?;
+    output("erf", libm::erf(value))
+}
+
+/// Complementary error function without subtracting a rounded CDF from one.
+pub fn erfc(value: f64) -> Result<f64, NumericError> {
+    input(value)?;
+    output("erfc", libm::erfc(value))
+}
+
 pub fn pow(base: f64, exponent: f64) -> Result<f64, NumericError> {
     input(base)?;
     input(exponent)?;
@@ -119,5 +140,21 @@ mod tests {
                 .unwrap()
                 .is_finite()
         );
+    }
+
+    #[test]
+    fn score_transcendentals_preserve_domains_and_small_values() {
+        assert_eq!(erf(0.0).unwrap().to_bits(), 0);
+        assert_eq!(erf(-0.0).unwrap().to_bits(), 0);
+        assert_eq!(erfc(0.0), Ok(1.0));
+        assert_eq!(ln_1p(0.0).unwrap().to_bits(), 0);
+        assert_eq!(ln_1p(-1.0), Err(NumericError::Domain { function: "ln_1p" }));
+        assert_eq!(erf(f64::INFINITY), Err(NumericError::NonFinite));
+        assert_eq!(erfc(f64::NAN), Err(NumericError::NaN));
+        assert_eq!(ln_1p(f64::INFINITY), Err(NumericError::NonFinite));
+        let tiny = f64::from_bits(1);
+        assert_eq!(ln_1p(tiny).unwrap().to_bits(), tiny.to_bits());
+        assert_eq!(ln_1p(-tiny).unwrap().to_bits(), (-tiny).to_bits());
+        assert!(erfc(10.0).unwrap() > 0.0);
     }
 }

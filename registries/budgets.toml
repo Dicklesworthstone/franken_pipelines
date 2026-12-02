@@ -181,7 +181,8 @@ main_deps = ["claim"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0, with typed forecast registrations and score representations staged per §10.4–§10.5"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-forecast/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-cos"
