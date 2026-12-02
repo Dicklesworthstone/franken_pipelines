@@ -5,7 +5,12 @@
 //! already-selected movement and exact knowledge cut, then binds these references
 //! to its admitted source records. A successful reliance check is only a structural
 //! prerequisite; it is not a legal finding, export grant or classified `rbs_` row.
-use crate::{ClauseId, Digest, RuntimeId, WorldId, hash::Hasher, ids::ReceiptId};
+use crate::{
+    ClauseId, Digest, RuntimeId, WorldId,
+    determinism::{ClassifiedOutput, OutputClass, classify_output_fields},
+    hash::Hasher,
+    ids::ReceiptId,
+};
 use std::{fmt, str::FromStr};
 
 pub const MAX_RATE_BASIS_EVIDENCE: usize = 4096;
@@ -62,6 +67,10 @@ pub struct RateBasisInterval {
     start_unix_seconds: i64,
     end_unix_seconds: i64,
 }
+classify_output_fields!(RateBasisInterval, Exact, {
+    start_unix_seconds: Exact,
+    end_unix_seconds: Exact,
+});
 impl RateBasisInterval {
     pub fn new(start_unix_seconds: i64, end_unix_seconds: i64) -> Result<Self, RateBasisError> {
         if start_unix_seconds >= end_unix_seconds
@@ -101,6 +110,14 @@ pub struct RateBasisMovement {
     pub customer_scope: RateBasisCustomerScope,
     pub effective: RateBasisInterval,
 }
+classify_output_fields!(RateBasisMovement, Exact, {
+    carrier: Exact,
+    origin: Exact,
+    destination: Exact,
+    service_or_tariff_item: Exact,
+    customer_scope: Exact,
+    effective: Exact,
+});
 impl RateBasisMovement {
     fn validate(&self) -> Result<(), RateBasisError> {
         text(&self.carrier)?;
@@ -132,6 +149,11 @@ pub struct RateBasisKnowledgeCut {
     pub sequence: u64,
     pub at_unix_seconds: i64,
 }
+classify_output_fields!(RateBasisKnowledgeCut, Exact, {
+    anchor: Exact,
+    sequence: Exact,
+    at_unix_seconds: Exact,
+});
 
 /// The status owner supplies this facet; core neither advances it nor verifies
 /// the underlying order. Filed and proposed evidence can support a screen's basis
@@ -149,6 +171,11 @@ pub struct RateBasisAuthority {
     pub clause: ClauseId,
     pub status: RateBasisAuthorityStatus,
 }
+classify_output_fields!(RateBasisAuthority, Exact, {
+    fact: Exact,
+    clause: Exact,
+    status: Exact,
+});
 
 /// Keep raw-source SHA-256 distinct from the core BLAKE3 content identity. These
 /// bytes are supplied evidence; this type does not hash or authenticate the source.
@@ -157,6 +184,10 @@ pub enum RateBasisSourceDigest {
     Sha256([u8; 32]),
     Blake3(Digest),
 }
+classify_output_fields!(RateBasisSourceDigest, BitwisePortable, [
+    Sha256(digest: BitwisePortable),
+    Blake3(digest: BitwisePortable),
+]);
 
 /// One cited source, with its exact original tag and vintage. Missing and empty
 /// tags remain distinct. Unresolved or conflicted evidence can lack a locator;
@@ -171,6 +202,15 @@ pub struct RateBasisEvidence {
     pub locator: Option<String>,
     pub authority: Option<RateBasisAuthority>,
 }
+classify_output_fields!(RateBasisEvidence, BitwisePortable, {
+    original_tag: Exact,
+    source_vintage: Exact,
+    receipt: Exact,
+    receipt_digest: BitwisePortable,
+    source_digest: BitwisePortable,
+    locator: Exact,
+    authority: Exact,
+});
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RateBasisUnresolvedReason {
@@ -186,6 +226,11 @@ pub enum RateBasisDisposition {
     Unresolved { reason: RateBasisUnresolvedReason, detail: String },
     Conflicted { reason: String },
 }
+classify_output_fields!(RateBasisDisposition, Exact, [
+    Supported(kind: Exact),
+    Unresolved { reason: Exact, detail: Exact },
+    Conflicted { reason: Exact },
+]);
 
 /// Immutable handoff for one selected movement/cut. Citations are sorted without
 /// deduplication or normalization, so permutation preserves identity and distinct
@@ -198,6 +243,13 @@ pub struct RateBasisHandoff {
     disposition: RateBasisDisposition,
     evidence: Vec<RateBasisEvidence>,
 }
+classify_output_fields!(RateBasisHandoff, BitwisePortable, {
+    world: Exact,
+    movement: Exact,
+    cut: Exact,
+    disposition: Exact,
+    evidence: BitwisePortable,
+});
 impl RateBasisHandoff {
     pub fn new(
         world: WorldId,

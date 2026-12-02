@@ -103,6 +103,34 @@ variant = "Live"
 deployment = "a"
 opid = 4294967295
 
+[[valid]]
+raw = "sim.w234567.ffffffff"
+variant = "Sim"
+scenario = "w234567"
+seal8 = "ffffffff"
+
+[[valid]]
+raw = "shp.234567"
+variant = "ShadowPublic"
+deployment = "234567"
+
+[[valid]]
+raw = "shp.acme"
+variant = "ShadowPublic"
+deployment = "acme"
+
+[[valid]]
+raw = "sho.acme.12345"
+variant = "ShadowOperator"
+deployment = "acme"
+opid = 12345
+
+[[valid]]
+raw = "live.acme.12345"
+variant = "Live"
+deployment = "acme"
+opid = 12345
+
 # --- Malformed cases with exact expected IdError variant (REVIEW-falsepass-3 12.4) ---
 
 [[malformed]]

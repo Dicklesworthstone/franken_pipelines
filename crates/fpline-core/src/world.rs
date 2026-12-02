@@ -4,7 +4,7 @@
 //! and the mapping from opaque episode aliases to sealed truth belong to the
 //! owning services, never to this value-type crate.
 use crate::{
-    determinism::{ClassifiedOutput, OutputClass},
+    determinism::{ClassifiedOutput, OutputClass, classify_output_fields},
     ids::{IdError, segment},
 };
 use std::{fmt, str::FromStr};
@@ -108,9 +108,10 @@ impl EpisodeAlias {
         &self.seal
     }
 }
-impl ClassifiedOutput for EpisodeAlias {
-    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
-}
+classify_output_fields!(EpisodeAlias, Exact, {
+    scenario: Exact,
+    seal: Exact,
+});
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum WorldId {
@@ -203,9 +204,16 @@ impl FromStr for WorldId {
         Self::parse(value)
     }
 }
-impl ClassifiedOutput for WorldId {
-    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
-}
+classify_output_fields!(WorldId, Exact, [
+    Sim { alias: Exact },
+    ShadowPublic { deployment: Exact },
+    ShadowOperator { deployment: Exact, opid: Exact },
+    Live { deployment: Exact, opid: Exact },
+]);
+
+#[cfg(test)]
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
 
 #[cfg(test)]
 mod tests {
@@ -213,27 +221,19 @@ mod tests {
 
     #[test]
     fn world_text_round_trip() {
-        for line in include_str!("../fixtures/worlds.tsv")
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-        {
-            let (verdict, value) = line
-                .split_once('\t')
-                .expect("world corpus has verdict and text");
-            match verdict {
-                "valid" => {
-                    let world =
-                        WorldId::parse(value).unwrap_or_else(|err| panic!("{value}: {err}"));
-                    assert_eq!(world.to_string(), value);
-                    assert!(!world.to_string().contains(':'));
-                    assert_eq!(
-                        WorldId::from_canonical_bytes(&world.to_canonical_bytes()).unwrap(),
-                        world
-                    );
-                }
-                "invalid" => assert!(WorldId::parse(value).is_err(), "accepted {value}"),
-                _ => panic!("unknown corpus verdict"),
-            }
+        let corpus = world_id_cases::load().unwrap();
+        for value in corpus.valid {
+            let world = WorldId::parse(&value).unwrap_or_else(|err| panic!("{value}: {err}"));
+            assert_eq!(world.to_string(), value);
+            assert!(!world.to_string().contains(':'));
+            assert_eq!(
+                WorldId::from_canonical_bytes(&world.to_canonical_bytes()).unwrap(),
+                world
+            );
+        }
+        for (value, expected_error) in corpus.malformed {
+            let error = WorldId::parse(&value).expect_err(&format!("accepted {value:?}"));
+            assert_eq!(format!("{error:?}"), expected_error, "{value:?}");
         }
     }
 

@@ -1,4 +1,6 @@
 mod common;
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
 use common::*;
 use fpline_authz::*;
 use fpline_claim::Restriction;
@@ -183,14 +185,28 @@ fn taint_is_monotone_and_preserved_by_self_views_and_outbound_material() {
 
 #[test]
 fn all_worlds_use_one_core_corpus_and_deployment_identity_ignores_anchors() {
-    for line in include_str!("../../fpline-core/fixtures/worlds.tsv").lines()
-        .filter(|line| !line.starts_with('#')) {
-        let (verdict, token) = line.split_once('\t').unwrap();
-        if verdict == "valid" {
-            let w = WorldId::parse(token).unwrap();
-            assert_eq!(w.to_string(), token);
-            assert_eq!(WorldId::from_canonical_bytes(&w.to_canonical_bytes()).unwrap(), w);
-        } else { assert!(WorldId::parse(token).is_err()); }
+    let corpus = world_id_cases::load().unwrap();
+    let fixture = fixture_text();
+    let load_one_world = |token: &str| {
+        let text = fixture.replacen("world = \"shp.fixture\"", &format!("world = {token:?}"), 1);
+        RoleRegistry::load(&text)
+    };
+    for token in corpus.valid {
+        let registry = load_one_world(&token).unwrap_or_else(|err| panic!("{token:?}: {err}"));
+        let session = registry.bind_session(context(
+            &registry, "ingester", &token, ActorKind::Service, Function::Neither, Surface::Service,
+        )).unwrap();
+        assert_eq!(session.world().to_string(), token);
+        assert_eq!(
+            WorldId::from_canonical_bytes(&session.world().to_canonical_bytes()).unwrap(),
+            *session.world()
+        );
+    }
+    for (token, _) in corpus.malformed {
+        let error = load_one_world(&token).expect_err(&format!("accepted {token:?}"));
+        assert!(matches!(
+            error, AuthzError::InvalidRegistry { field, .. } if field == "world"
+        ), "{token:?} must be refused at the registry's world field");
     }
     for token in [SIM, SHADOW, "sho.fixture.12345", LIVE] {
         let w = world(token);
