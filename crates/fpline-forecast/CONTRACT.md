@@ -5,7 +5,8 @@
 - **Subsystem:** Plumb, Hydrotest
 - **kLOC TARGET:** 9.0
 - **First-ship milestone:** M0, staged score representations and forecast registration
-- **Earliest consuming bead:** BD-039; registered forecast integration remains BD-038
+- **Authoring beads:** `BD-038`, `BD-039`
+- **Earliest consuming bead:** `BD-030` (`fpl-bd-030-mv9`)
 
 ## Purpose
 
