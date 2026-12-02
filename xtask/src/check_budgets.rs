@@ -2132,6 +2132,27 @@ mod tests {
             assert!(errors.iter().any(|e| e.crate_name == "xtask" && e.cell == "kloc_target"
                 && e.message.contains(diagnostic)), "{diagnostic}: {errors:?}");
         }
+        for marker in ["- ", "* ", "+ ", "1. ", "1) ", "123456789)\t"] {
+            let alternative = adr.replacen("- **Status:**", &format!("{marker}**Status:**"), 1);
+            fs::write(&missing, alternative).unwrap();
+            reconcile_against_crate_map(&reg, &map, true, &tmp)
+                .unwrap_or_else(|errors| panic!("approved Status with {marker:?}: {errors:?}"));
+
+            let crate_field = "- **Crate:**";
+            for extra in [
+                format!("{marker}**Sta<!-- note -->tus:** proposed"),
+                format!("{marker}**Status:** proposed"),
+                format!("<!-- {marker}**Status:** proposed -->"),
+            ] {
+                let edited = adr.replacen(crate_field, &format!("{extra}\n{crate_field}"), 1);
+                assert_ne!(edited, adr, "missing Crate field insertion point");
+                fs::write(&missing, edited).unwrap();
+                let errors = reconcile_against_crate_map(&reg, &map, true, &tmp)
+                    .expect_err("duplicate Status must fail regardless of its list marker");
+                assert!(errors.iter().any(|e| e.crate_name == "xtask" && e.cell == "kloc_target"
+                    && e.message.contains("ambiguous amendment metadata")), "{extra}: {errors:?}");
+            }
+        }
         fs::write(&missing, adr).unwrap();
         reconcile_against_crate_map(&reg, &map, true, &tmp).expect("restored ADR must pass");
         reg.crates[row_index].layer = Layer::K;

@@ -389,7 +389,7 @@ fn extract_adr_status_field(line: &str) -> Option<&str> {
     {
         return Some(value);
     }
-    let plain = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line).trim();
+    let plain = markdown_list_item_body(line).unwrap_or(line).trim();
     let (label, value) = plain.split_once(':')?;
     label.trim().trim_matches('*').eq_ignore_ascii_case("status").then(|| value.trim())
 }
@@ -428,7 +428,7 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
         let label = budget_metadata_label(line);
         let field = extract_bullet_field(line)
             .or_else(|| extract_adr_status_field(line).map(|value| ("status", value)));
-        let peer_item = line.starts_with("- ") || line.starts_with("* ");
+        let peer_item = markdown_list_item_body(line).is_some();
         if scalar_indent.is_some_and(|field_indent| {
             indent > field_indent || (!blank_since_field && !peer_item && field.is_none())
         }) {
@@ -625,9 +625,26 @@ fn markdown_content_lines(text: &str) -> impl Iterator<Item = MarkdownContentLin
     })
 }
 
+fn markdown_list_item_body(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let marker_end = match *bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            if digits > 9 || !matches!(bytes.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let rest = &line[marker_end..];
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start())
+}
+
 fn budget_metadata_label(line: &str) -> Option<&'static str> {
     let line = line.trim();
-    let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+    let line = markdown_list_item_body(line).unwrap_or(line);
     let (label, _) = line.split_once(':')?;
     let label = label.trim().trim_matches('*').trim();
     ["record id", "status", "crate", "current kloc", "proposed kloc", "raise-or-split", "consuming beads affected"]
@@ -635,7 +652,7 @@ fn budget_metadata_label(line: &str) -> Option<&'static str> {
 }
 
 fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {
-    let rest = line.strip_prefix("- **").or_else(|| line.strip_prefix("* **"))?;
+    let rest = markdown_list_item_body(line)?.strip_prefix("**")?;
     let (label, val) = rest.split_once(":**")?;
     Some((label, val.trim()))
 }
