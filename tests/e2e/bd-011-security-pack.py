@@ -9,7 +9,7 @@ REPO_ROOT = os.environ["FPLINE_E2E_REPO_ROOT"]
 XTASK_BIN = os.environ["FPLINE_E2E_XTASK_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
-EXPECTED_FUZZ_TARGET_COUNT = 11
+EXPECTED_FUZZ_TARGET_COUNT = 12  # robots_txt registered in 8157dc6
 
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
