@@ -1,5 +1,7 @@
 # fpline-formats contract (BD-013, partial qualification)
 
+- **Earliest consuming bead:** `BD-014` (`fpl-bd-014-gxf`)
+
 ## Purpose
 
 Provide the S0 binary framing kit, lossless neutral FMT-QTY-1 records and the
