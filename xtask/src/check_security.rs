@@ -1490,6 +1490,12 @@ pub struct FuzzRegistry {
     pub targets: Vec<FuzzTargetRow>,
 }
 
+impl FuzzRegistry {
+    fn required_m0_targets(&self) -> impl Iterator<Item = &FuzzTargetRow> {
+        self.targets.iter().filter(|target| target.required_in_m0)
+    }
+}
+
 fn is_safe_rel(s: &str) -> bool {
     let p = Path::new(s);
     !s.is_empty() && !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
@@ -1700,7 +1706,10 @@ pub fn parse_fuzz_registry(src: &str, repo_root: Option<&Path>) -> Result<FuzzRe
         let crashes = parse_u64("crashes");
         let timeouts = parse_u64("timeouts");
         let elapsed_ms = parse_u64("elapsed_ms");
-        let required_in_m0 = get_b("required_in_m0");
+        let Some(required_in_m0) = t.get("required_in_m0").and_then(TomlValue::as_bool) else {
+            diags.push(SecurityDiag::ci("fuzz_target_schema", &target_id, "required_in_m0 must be a boolean"));
+            continue;
+        };
 
         if smoke_inputs_target < 1_000 {
             diags.push(SecurityDiag::ci("fuzz_target_low_target", &target_id, format!("smoke_inputs_target ({smoke_inputs_target}) must be >= 1000")));
@@ -1915,7 +1924,12 @@ pub fn reconcile_deployed_parsers(
     let mut diags = Vec::new();
 
     if require_m0_census {
-        for &(tid, exp_crate) in M0_REQUIRED_TARGETS {
+        let mut required: BTreeMap<_, _> = reg.required_m0_targets()
+            .map(|target| (target.target_id.as_str(), target.crate_name.as_str()))
+            .collect();
+        // Keep the planning floor and its crate bindings even if the registry changes.
+        required.extend(M0_REQUIRED_TARGETS.iter().copied());
+        for (tid, exp_crate) in required {
             match by_id.get(tid) {
                 None => diags.push(SecurityDiag::ci(
                     "unregistered_parser",
@@ -1927,6 +1941,13 @@ pub fn reconcile_deployed_parsers(
                     tid,
                     format!("target `{tid}` is bound to `{}` instead of `{exp_crate}`", row.crate_name),
                 )),
+                Some(row) if row.status == "implemented" && !deployed.iter().any(|(id, _)| id == tid) => {
+                    diags.push(SecurityDiag::ci(
+                        "required_m0_target_not_deployed",
+                        tid,
+                        format!("required M0 target `{tid}` is implemented in the registry but missing from the deployed census for `{exp_crate}`"),
+                    ));
+                }
                 Some(_) => {}
             }
         }
@@ -2070,10 +2091,16 @@ const BD103_REQUIRED_M0_PARSERS: &[&str] = &[
 ];
 const SOAK_24H_MS: u64 = 24 * 3_600 * 1_000;
 
+fn bd103_required_targets(reg: &FuzzRegistry) -> BTreeSet<&str> {
+    BD103_REQUIRED_M0_PARSERS.iter().copied()
+        .chain(reg.required_m0_targets().map(|target| target.target_id.as_str()))
+        .collect()
+}
+
 /// Validates a fuzz run receipt JSON: rejects empty target arrays, nonzero crashes/timeouts,
 /// missing required parsers, insufficient 24 h soak duration, pooled denominators across parsers,
 /// and conflating the 10^3 wiring smoke, BD-013 24 h codec run, and BD-103 10^6 acceptance run (11.2).
-pub fn validate_fuzz_run_receipt_json(src: &str) -> Result<(), Vec<SecurityDiag>> {
+pub fn validate_fuzz_run_receipt_json(src: &str, reg: &FuzzRegistry) -> Result<(), Vec<SecurityDiag>> {
     let doc = json::parse(src).map_err(|e| vec![SecurityDiag::ci("fuzz_receipt_parse", "receipt", e)])?;
     let mut diags = Vec::new();
     let run_class = doc.get("run_class").and_then(Json::as_str).unwrap_or("");
@@ -2200,11 +2227,11 @@ pub fn validate_fuzz_run_receipt_json(src: &str) -> Result<(), Vec<SecurityDiag>
         }
     }
     if run_class == "bd103_acceptance_1e6" {
-        for req in BD103_REQUIRED_M0_PARSERS {
-            if !seen_targets.contains(*req) {
+        for req in bd103_required_targets(reg) {
+            if !seen_targets.contains(req) {
                 diags.push(SecurityDiag::ci(
                     "fuzz_receipt_missing_m0_target",
-                    *req,
+                    req,
                     format!("bd103_acceptance_1e6 receipt omits required M0 parser `{req}`"),
                 ));
             }
@@ -3191,7 +3218,11 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(rc) = receipt_check {
                 match fs::read_to_string(&rc) {
                     Ok(txt) => {
-                        if let Err(e) = validate_fuzz_run_receipt_json(&txt) { diags.extend(e); }
+                        if let Some(reg) = reg_opt.as_ref()
+                            && let Err(e) = validate_fuzz_run_receipt_json(&txt, reg)
+                        {
+                            diags.extend(e);
+                        }
                     }
                     Err(e) => diags.push(SecurityDiag::ci("fuzz_receipt_read", rc.display().to_string(), e.to_string())),
                 }
@@ -4285,75 +4316,154 @@ mod tests {
         assert!(e_cc.iter().any(|d| d.code == "fuzz_target_nonzero_failures" && d.subject == "fpln_codec"), "got: {e_cc:?}");
     }
 
+    fn live_fuzz_registry() -> FuzzRegistry {
+        let root = repo_root();
+        let src = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz targets");
+        parse_fuzz_registry(&src, Some(&root)).expect("parse live fuzz targets")
+    }
+
+    fn bd103_receipt<'a>(
+        targets: impl IntoIterator<Item = &'a str>,
+        inputs: u64,
+        crashes: u64,
+        timeouts: u64,
+    ) -> String {
+        let rows = targets.into_iter().map(|target| jobj(vec![
+            ("target_id", jstr(target)),
+            ("inputs_executed", jnum(inputs)),
+            ("crashes", jnum(crashes)),
+            ("timeouts", jnum(timeouts)),
+        ])).collect();
+        jobj(vec![("run_class", jstr("bd103_acceptance_1e6")), ("targets", Json::Array(rows))])
+            .to_canonical_json()
+    }
+
+    #[test]
+    fn m0_fuzz_census_and_receipt_require_registry_targets_and_planning_floor() {
+        let mut reg = live_fuzz_registry();
+        let deployed = discover_workspace_fuzz_targets(&repo_root()).expect("discover live targets");
+        reconcile_deployed_parsers(&reg, &deployed, true).expect("live census passes");
+        let without_ecfr: Vec<_> = deployed.iter().filter(|(id, _)| id != "ecfr_xml").cloned().collect();
+        let missing_deployed = reconcile_deployed_parsers(&reg, &without_ecfr, true)
+            .expect_err("implemented required ecfr_xml must appear in the census");
+        assert!(missing_deployed.iter().any(|d| d.code == "required_m0_target_not_deployed" && d.subject == "ecfr_xml"),
+            "{missing_deployed:?}");
+
+        let mut ids: BTreeSet<_> = BD103_REQUIRED_M0_PARSERS.iter().copied().collect();
+        let receipt = |ids: &BTreeSet<&str>| bd103_receipt(ids.iter().copied(), 1_000_000, 0, 0);
+        let floor_only = validate_fuzz_run_receipt_json(&receipt(&ids), &reg)
+            .expect_err("the eight planning-floor parsers do not cover the live registry");
+        assert_eq!(floor_only.iter().map(|d| (d.code.as_str(), d.subject.as_str())).collect::<BTreeSet<_>>(),
+            BTreeSet::from([("fuzz_receipt_missing_m0_target", "ecfr_xml"), ("fuzz_receipt_missing_m0_target", "fpln_codec")]),
+            "{floor_only:?}");
+        ids.insert("fpln_codec");
+        let missing_ecfr = validate_fuzz_run_receipt_json(&receipt(&ids), &reg).expect_err("missing ecfr_xml");
+        assert_eq!(missing_ecfr.len(), 1, "{missing_ecfr:?}");
+        assert_eq!((missing_ecfr[0].code.as_str(), missing_ecfr[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ecfr_xml"));
+        ids.insert("ecfr_xml");
+        validate_fuzz_run_receipt_json(&receipt(&ids), &reg).expect("floor and all registry-required IDs pass");
+
+        let mut with_required_ebb = reg.clone();
+        with_required_ebb.targets.iter_mut().find(|target| target.target_id == "ebb_html")
+            .expect("optional EBB row").required_in_m0 = true;
+        let missing_ebb = validate_fuzz_run_receipt_json(&receipt(&ids), &with_required_ebb)
+            .expect_err("a newly required registry row must change receipt requirements");
+        assert_eq!(missing_ebb.len(), 1, "{missing_ebb:?}");
+        assert_eq!((missing_ebb[0].code.as_str(), missing_ebb[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ebb_html"));
+        let count = reg.targets.len();
+        reg.targets.retain(|target| target.target_id != "ferc_rss");
+        assert_eq!(reg.targets.len(), count - 1, "floor row must be deleted from the registry");
+        let missing_census = reconcile_deployed_parsers(&reg, &deployed, true)
+            .expect_err("the census must still demand the deleted planning-floor row");
+        assert_eq!(missing_census.len(), 1, "{missing_census:?}");
+        assert_eq!((missing_census[0].code.as_str(), missing_census[0].subject.as_str()), ("unregistered_parser", "ferc_rss"));
+        assert!(ids.remove("ferc_rss"));
+        let missing_floor = validate_fuzz_run_receipt_json(&receipt(&ids), &reg)
+            .expect_err("the BD-103 receipt must still demand the deleted planning-floor row");
+        assert_eq!(missing_floor.len(), 1, "{missing_floor:?}");
+        assert_eq!((missing_floor[0].code.as_str(), missing_floor[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ferc_rss"));
+    }
+
+    #[test]
+    fn fuzz_registry_rejects_missing_or_non_boolean_required_in_m0() {
+        let root = repo_root();
+        let src = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz targets");
+        let anchor = "optional_outside_m0 = true";
+        let (before, ebb) = src.split_once("target_id = \"ebb_html\"").expect("optional EBB row");
+        assert!(ebb.contains(anchor) && ebb.contains("required_in_m0 = false"));
+        for replacement in ["", "required_in_m0 = \"false\"\n"] {
+            let edited = ebb.replacen("required_in_m0 = false\n", replacement, 1);
+            assert_ne!(edited, ebb);
+            let diag = parse_fuzz_registry(&format!("{before}target_id = \"ebb_html\"{edited}"), Some(&root))
+                .expect_err("missing or ill-typed required_in_m0 must fail");
+            assert!(diag.iter().any(|d| d.code == "fuzz_target_schema" && d.subject == "ebb_html"
+                && d.detail == "required_in_m0 must be a boolean"), "{diag:?}");
+        }
+    }
+
     #[test]
     fn fuzz_receipt_all_guards_isolated() {
-        let all_m0 = |inputs: u64, crashes: u64, timeouts: u64| -> String {
-            let items: Vec<String> = BD103_REQUIRED_M0_PARSERS
-                .iter()
-                .map(|t| format!("{{\"target_id\":\"{t}\",\"inputs_executed\":{inputs},\"crashes\":{crashes},\"timeouts\":{timeouts}}}"))
-                .collect();
-            format!("{{\"run_class\":\"bd103_acceptance_1e6\",\"targets\":[{}]}}", items.join(","))
-        };
+        let reg = live_fuzz_registry();
+        let validate = |src: &str| validate_fuzz_run_receipt_json(src, &reg);
+        let required = bd103_required_targets(&reg);
+        let all_m0 = |inputs, crashes, timeouts| bd103_receipt(required.iter().copied(), inputs, crashes, timeouts);
 
         // Positive controls for all 3 run classes.
-        validate_fuzz_run_receipt_json(&all_m0(1_000_000, 0, 0)).expect("valid bd103 receipt passes");
-        validate_fuzz_run_receipt_json(
+        validate(&all_m0(1_000_000, 0, 0)).expect("valid bd103 receipt passes");
+        validate(
             r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
         ).expect("valid bd013 24h receipt passes");
-        validate_fuzz_run_receipt_json(
+        validate(
             r#"{"run_class":"wiring_smoke_1e3","eligible_for_m0_release":false,"targets":[{"target_id":"fpln_codec","execution_status":"EXECUTED","inputs_executed":1000,"crashes":0,"timeouts":0},{"target_id":"xbrl_form2","execution_status":"NOT-RUN","inputs_executed":0,"crashes":0,"timeouts":0}]}"#,
         ).expect("valid wiring smoke receipt passes");
 
         // 11.2: Isolated negatives (one guard per test case).
-        let e_empty = validate_fuzz_run_receipt_json(r#"{"run_class":"bd103_acceptance_1e6","targets":[]}"#).expect_err("empty targets");
+        let e_empty = validate(r#"{"run_class":"bd103_acceptance_1e6","targets":[]}"#).expect_err("empty targets");
         assert!(e_empty.iter().any(|d| d.code == "fuzz_receipt_empty_targets"));
 
-        let e_crash = validate_fuzz_run_receipt_json(&all_m0(1_000_000, 500, 0)).expect_err("nonzero crashes");
+        let e_crash = validate(&all_m0(1_000_000, 500, 0)).expect_err("nonzero crashes");
         assert!(e_crash.iter().any(|d| d.code == "fuzz_receipt_nonzero_crashes"));
 
-        let e_to = validate_fuzz_run_receipt_json(&all_m0(1_000_000, 0, 500)).expect_err("nonzero timeouts");
+        let e_to = validate(&all_m0(1_000_000, 0, 500)).expect_err("nonzero timeouts");
         assert!(e_to.iter().any(|d| d.code == "fuzz_receipt_nonzero_timeouts"));
 
-        let e_miss_cnt = validate_fuzz_run_receipt_json(
+        let e_miss_cnt = validate(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","inputs_executed":1000}]}"#,
         ).expect_err("missing crashes/timeouts");
         assert!(e_miss_cnt.iter().any(|d| d.code == "fuzz_receipt_missing_counters"));
 
-        let e_dup = validate_fuzz_run_receipt_json(
+        let e_dup = validate(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","inputs_executed":1000,"crashes":0,"timeouts":0},{"target_id":"fpln_codec","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
         ).expect_err("duplicate target");
         assert!(e_dup.iter().any(|d| d.code == "duplicate_fuzz_target"));
 
         // Missing one required M0 parser (`eia_bulk`) in bd103_acceptance_1e6.
-        let seven: Vec<String> = BD103_REQUIRED_M0_PARSERS[..7]
-            .iter()
-            .map(|t| format!("{{\"target_id\":\"{t}\",\"inputs_executed\":1000000,\"crashes\":0,\"timeouts\":0}}"))
-            .collect();
-        let e_miss_m0 = validate_fuzz_run_receipt_json(&format!("{{\"run_class\":\"bd103_acceptance_1e6\",\"targets\":[{}]}}", seven.join(",")))
+        let without_eia = required.iter().copied().filter(|target| *target != "eia_bulk");
+        let e_miss_m0 = validate(&bd103_receipt(without_eia, 1_000_000, 0, 0))
             .expect_err("missing eia_bulk");
         assert!(e_miss_m0.iter().any(|d| d.code == "fuzz_receipt_missing_m0_target" && d.subject == "eia_bulk"));
 
         // bd013_codec_24h < 24h duration and missing fpln_codec.
-        let e_short = validate_fuzz_run_receipt_json(
+        let e_short = validate(
             r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86399999}]}"#,
         ).expect_err("< 24h soak");
         assert!(e_short.iter().any(|d| d.code == "insufficient_soak_duration"));
 
-        let e_no_codec = validate_fuzz_run_receipt_json(
+        let e_no_codec = validate(
             r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"xbrl_form2","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
         ).expect_err("missing fpln_codec");
         assert!(e_no_codec.iter().any(|d| d.code == "fuzz_receipt_missing_codec_target"));
 
         // insufficient_fuzz_inputs on both 1e3 and 1e6.
-        let e_low_1e3 = validate_fuzz_run_receipt_json(
+        let e_low_1e3 = validate(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","execution_status":"EXECUTED","inputs_executed":999,"crashes":0,"timeouts":0}]}"#,
         ).expect_err("999 < 1000");
         assert!(e_low_1e3.iter().any(|d| d.code == "insufficient_fuzz_inputs"));
 
-        let e_low_1e6 = validate_fuzz_run_receipt_json(&all_m0(999_999, 0, 0)).expect_err("999999 < 1000000");
+        let e_low_1e6 = validate(&all_m0(999_999, 0, 0)).expect_err("999999 < 1000000");
         assert!(e_low_1e6.iter().any(|d| d.code == "insufficient_fuzz_inputs"));
 
-        let e_notrun_nz = validate_fuzz_run_receipt_json(
+        let e_notrun_nz = validate(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2","execution_status":"NOT-RUN","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
         ).expect_err("NOT-RUN with nonzero count");
         assert!(e_notrun_nz.iter().any(|d| d.code == "planned_target_nonzero_counts"));
@@ -4364,7 +4474,7 @@ mod tests {
             "\"pooled_denominator\":true,\"targets\":",
             1,
         );
-        let e_pf = validate_fuzz_run_receipt_json(&pool_flag_only).expect_err("pooled_denominator flag alone");
+        let e_pf = validate(&pool_flag_only).expect_err("pooled_denominator flag alone");
         assert!(e_pf.iter().any(|d| d.code == "pooled_parser_denominator"));
 
         let pool_inputs_only = all_m0(1_000_000, 0, 0).replacen(
@@ -4372,32 +4482,32 @@ mod tests {
             "\"pooled_inputs\":8000000,\"targets\":",
             1,
         );
-        let e_pi = validate_fuzz_run_receipt_json(&pool_inputs_only).expect_err("pooled_inputs alone");
+        let e_pi = validate(&pool_inputs_only).expect_err("pooled_inputs alone");
         assert!(e_pi.iter().any(|d| d.code == "pooled_parser_denominator"));
 
         let combined_tid_only = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2+vfp_dbf","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e_ct = validate_fuzz_run_receipt_json(combined_tid_only).expect_err("combined target_id alone");
+        let e_ct = validate(combined_tid_only).expect_err("combined target_id alone");
         assert!(e_ct.iter().any(|d| d.code == "pooled_parser_denominator" && d.subject == "xbrl_form2+vfp_dbf"));
 
         // 11.2 execution_status guards: reject FAIL in every run class and non-PASS/EXECUTED in bd103/bd013.
         let all_m0_with_status = |st: &str| -> String {
-            let items: Vec<String> = BD103_REQUIRED_M0_PARSERS
+            let items: Vec<String> = required
                 .iter()
                 .map(|t| format!("{{\"target_id\":\"{t}\",\"execution_status\":\"{st}\",\"inputs_executed\":1000000,\"crashes\":0,\"timeouts\":0}}"))
                 .collect();
             format!("{{\"run_class\":\"bd103_acceptance_1e6\",\"targets\":[{}]}}", items.join(","))
         };
-        validate_fuzz_run_receipt_json(&all_m0_with_status("PASS")).expect("bd103 PASS status accepted");
-        validate_fuzz_run_receipt_json(&all_m0_with_status("EXECUTED")).expect("bd103 EXECUTED status accepted");
-        validate_fuzz_run_receipt_json(
+        validate(&all_m0_with_status("PASS")).expect("bd103 PASS status accepted");
+        validate(&all_m0_with_status("EXECUTED")).expect("bd103 EXECUTED status accepted");
+        validate(
             r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","execution_status":"PASS","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
         ).expect("bd013 PASS status accepted");
-        validate_fuzz_run_receipt_json(
+        validate(
             r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","execution_status":"EXECUTED","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
         ).expect("bd013 EXECUTED status accepted");
 
         for bad_st in ["FAIL", "NOT-RUN", "SKIPPED"] {
-            let e_bd103 = validate_fuzz_run_receipt_json(&all_m0_with_status(bad_st))
+            let e_bd103 = validate(&all_m0_with_status(bad_st))
                 .expect_err("bd103 must reject non-PASS/EXECUTED execution_status");
             assert!(
                 e_bd103.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status"),
@@ -4408,19 +4518,19 @@ mod tests {
             let rcpt = format!(
                 r#"{{"run_class":"bd013_codec_24h","targets":[{{"target_id":"fpln_codec","execution_status":"{bad_st}","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}}]}}"#
             );
-            let e_bd013 = validate_fuzz_run_receipt_json(&rcpt)
+            let e_bd013 = validate(&rcpt)
                 .expect_err("bd013_codec_24h must reject non-PASS/EXECUTED execution_status");
             assert!(
                 e_bd013.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"),
                 "bd013 {bad_st} expected fuzz_receipt_bad_execution_status, got: {e_bd013:?}"
             );
         }
-        let e_smoke_fail = validate_fuzz_run_receipt_json(
+        let e_smoke_fail = validate(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","execution_status":"FAIL","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
         ).expect_err("wiring_smoke_1e3 must reject FAIL execution_status");
         assert!(e_smoke_fail.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"));
 
-        let e_non_str = validate_fuzz_run_receipt_json(
+        let e_non_str = validate(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","execution_status":false,"inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
         ).expect_err("non-string execution_status must fail");
         assert!(e_non_str.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"));
@@ -4590,7 +4700,8 @@ mod tests {
         let ebb = reg.targets.iter().find(|t| t.target_id == "ebb_html").expect("ebb_html row");
         assert_eq!(ebb.status, "planned");
         assert!(ebb.optional_outside_m0 && !ebb.required_in_m0);
-        reconcile_deployed_parsers(&reg, &[], true).expect("all planned M0 rows + optional EBB HTML accepted");
+        let deployed = discover_workspace_fuzz_targets(&root).expect("discover live targets");
+        reconcile_deployed_parsers(&reg, &deployed, true).expect("all planned M0 rows + optional EBB HTML accepted");
 
         // Negative honesty check: planned row (`ebb_html`) pointing at a nonexistent harness must fail.
         let ebb_anchor = "target_id = \"ebb_html\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-071\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"";
@@ -4615,13 +4726,15 @@ mod tests {
     fn inventory_controls_four_negatives() {
         let root = repo_root();
         let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
+        let reg = parse_fuzz_registry(&txt, Some(&root)).expect("live registry parses");
+        let deployed = discover_workspace_fuzz_targets(&root).expect("discover live targets");
 
         // 1. Omitted deployed RSS target (`ferc_rss`)
         let no_rss = txt.replace("target_id = \"ferc_rss\"", "target_id = \"other_non_rss\"");
         assert_ne!(no_rss, txt, "ferc_rss mutation must not be a no-op");
         let reg_no_rss = parse_fuzz_registry(&no_rss, Some(&root)).expect("parses");
         assert!(!reg_no_rss.targets.iter().any(|t| t.target_id == "ferc_rss"));
-        let e1 = reconcile_deployed_parsers(&reg_no_rss, &[], true).expect_err("omitted ferc_rss must fail");
+        let e1 = reconcile_deployed_parsers(&reg_no_rss, &deployed, true).expect_err("omitted ferc_rss must fail");
         assert!(e1.iter().any(|d| d.code == "unregistered_parser" && d.subject == "ferc_rss"));
 
         // 2a. A planned target with the wrong crate parses but fails the M0 census.
@@ -4635,7 +4748,7 @@ mod tests {
             reg_wrong.targets.iter().find(|t| t.target_id == "cer_csv").expect("cer_csv").crate_name,
             "fpline-xbrl"
         );
-        let e2 = reconcile_deployed_parsers(&reg_wrong, &[], true).expect_err("wrong parser binding must fail");
+        let e2 = reconcile_deployed_parsers(&reg_wrong, &deployed, true).expect_err("wrong parser binding must fail");
         assert!(e2.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "cer_csv"));
 
         // 2b. An implemented target's harness must be inside its declared crate.
@@ -4658,15 +4771,15 @@ mod tests {
 
         // 4. Pooled parser denominator (uncoupled) and run-class conflation
         let pooled_flag = r#"{"run_class":"wiring_smoke_1e3","pooled_denominator":true,"targets":[{"target_id":"xbrl_form2","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e4 = validate_fuzz_run_receipt_json(pooled_flag).expect_err("pooled_denominator flag must fail");
+        let e4 = validate_fuzz_run_receipt_json(pooled_flag, &reg).expect_err("pooled_denominator flag must fail");
         assert!(e4.iter().any(|d| d.code == "pooled_parser_denominator"));
 
         let pooled_tid = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2+vfp_dbf","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e4b = validate_fuzz_run_receipt_json(pooled_tid).expect_err("combined target_id must fail");
+        let e4b = validate_fuzz_run_receipt_json(pooled_tid, &reg).expect_err("combined target_id must fail");
         assert!(e4b.iter().any(|d| d.code == "pooled_parser_denominator"));
 
         let conflated = r#"{"run_class":"wiring_smoke_1e3","eligible_for_m0_release":true,"targets":[{"target_id":"xbrl_form2","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e5 = validate_fuzz_run_receipt_json(conflated).expect_err("10^3 wiring smoke claiming M0 release eligibility must fail");
+        let e5 = validate_fuzz_run_receipt_json(conflated, &reg).expect_err("10^3 wiring smoke claiming M0 release eligibility must fail");
         assert!(e5.iter().any(|d| d.code == "run_class_conflation"));
     }
 
@@ -4732,12 +4845,13 @@ mod tests {
 
     #[test]
     fn fuzz_not_run_requires_an_explicit_integer_zero() {
+        let reg = live_fuzz_registry();
         let valid = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2","execution_status":"NOT-RUN","inputs_executed":0,"crashes":0,"timeouts":0}]}"#;
-        validate_fuzz_run_receipt_json(valid).expect("explicit zero is permitted");
+        validate_fuzz_run_receipt_json(valid, &reg).expect("explicit zero is permitted");
         for replacement in [r#""inputs_executed":0.25,"#, r#""inputs_executed":-1,"#, ""] {
             let raw = valid.replace(r#""inputs_executed":0,"#, replacement);
             assert_ne!(valid, raw);
-            let errors = validate_fuzz_run_receipt_json(&raw).expect_err("invalid or missing count");
+            let errors = validate_fuzz_run_receipt_json(&raw, &reg).expect_err("invalid or missing count");
             assert!(errors.iter().any(|d| d.code == "fuzz_receipt_missing_inputs"), "{errors:?}");
         }
     }
