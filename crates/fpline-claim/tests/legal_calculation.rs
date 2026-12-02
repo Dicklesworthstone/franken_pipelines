@@ -223,10 +223,14 @@ fn typed_legal_calculations_do_not_authorize_artifacts_or_named_publication() {
     let selected = public_selection();
     let mut granted = reader(false, &[]);
     let ran = Cell::new(false);
+    let expected: Vec<_> = selected.segments().iter().map(|segment| segment.view().id()).collect();
+    assert_eq!(evaluate(&[&selected], &[], &Label::public(), &granted, &ran).unwrap(),
+        Projected::Visible(Ok(expected)));
+    assert!(ran.replace(false));
     for form in [DisclosureForm::Artifact, DisclosureForm::FreeText, DisclosureForm::Identifier] {
         granted.usage.form = form;
         assert!(matches!(evaluate(&[&selected], &[], &Label::public(), &granted, &ran).unwrap(),
-            Projected::Visible(Err(RecordError::Invalid(_)))));
+            Projected::Visible(Err(error)) if error.refusal_code() == Some(344)));
         assert!(!ran.get());
     }
     granted.usage.form = DisclosureForm::TypedValue;
