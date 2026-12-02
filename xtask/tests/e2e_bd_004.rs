@@ -101,7 +101,7 @@ fn live_profiles_check_actual_binary_closures_and_block_missing_features() {
     fs::write(root.join("Cargo.toml"), r#"
 [workspace]
 resolver = "3"
-members = ["app", "builder", "noise", "shared", "tokio"]
+members = ["app", "builder", "guarded", "noise", "shared", "tokio"]
 "#).unwrap();
     for (name, extra) in [
         ("app", r#"
@@ -113,6 +113,16 @@ shared = { path = "../shared", default-features = false }
 tokio = { path = "../tokio" }
 "#),
         ("builder", "[build-dependencies]\ntokio = { path = \"../tokio\" }\n"),
+        ("guarded", r#"
+[features]
+default = ["release_gate"]
+release = ["release_gate"]
+release_gate = []
+[[bin]]
+name = "guarded"
+path = "src/main.rs"
+required-features = ["release_gate"]
+"#),
         ("shared", r#"
 [features]
 net = ["dep:tokio"]
@@ -124,7 +134,7 @@ tokio = { path = "../tokio", optional = true }
     ] {
         let dir = root.join(name);
         fs::create_dir_all(dir.join("src")).unwrap();
-        let target = if matches!(name, "app" | "builder") { "main.rs" } else { "lib.rs" };
+        let target = if matches!(name, "app" | "builder" | "guarded") { "main.rs" } else { "lib.rs" };
         fs::write(dir.join("src").join(target), if target == "main.rs" { "fn main() {}\n" } else { "" }).unwrap();
         fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"0.0.1\"\nedition = \"2024\"\nlicense = \"MIT\"\npublish = false\n{extra}")).unwrap();
     }
@@ -134,9 +144,14 @@ tokio = { path = "../tokio", optional = true }
 
     let target = if cfg!(target_os = "macos") { "aarch64-apple-darwin" } else { "x86_64-unknown-linux-gnu" };
     let mut profiles = String::from("schema = 1\n");
-    for (id, package, features) in [("clean", "app", "[]"), ("banned", "app", "[\"net\"]"),
-        ("build", "builder", "[]"), ("missing", "app", "[\"not_present\"]")]
-    {
+    for (id, package, features) in [
+        ("clean", "app", "[]"),
+        ("banned", "app", "[\"net\"]"),
+        ("build", "builder", "[]"),
+        ("missing", "app", "[\"not_present\"]"),
+        ("required_disabled", "guarded", "[]"),
+        ("required_enabled", "guarded", "[\"release\"]"),
+    ] {
         profiles.push_str(&format!(r#"
 [[profile]]
 id = "{id}"
@@ -171,6 +186,23 @@ edge_classes_allowed = ["normal", "build"]
     let missing = invoke("missing", 3);
     assert!(missing.contains("\"verdict\":\"NOT-RUN\"") && missing.contains("missing feature `app/not_present`"), "{missing}");
     assert!(missing.contains("\"evidence\":null") && !missing.contains("\"cargo_deny\":"), "{missing}");
+
+    let disabled = invoke("required_disabled", 3);
+    assert!(
+        disabled.contains("\"profile_id\":\"required_disabled\"")
+            && disabled.matches("\"verdict\":\"NOT-RUN\"").count() == 2
+            && disabled.contains("binary `guarded` in package `guarded` has unmet required features (requires `release_gate`)")
+            && disabled.contains("\"evidence\":null")
+            && !disabled.contains("\"cargo_deny\":"),
+        "{disabled}"
+    );
+    let enabled = invoke("required_enabled", 0);
+    assert!(
+        enabled.contains("\"profile_id\":\"required_enabled\"")
+            && enabled.contains("\"cargo_deny\":{")
+            && enabled.contains("\"unit_graph_digest\":\"blake3:"),
+        "{enabled}"
+    );
 }
 
 #[test]
