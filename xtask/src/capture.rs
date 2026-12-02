@@ -1743,9 +1743,14 @@ fn validate_capture_receipts(
             },
             "fence_requested" | "cursor" => {
                 let prefix = derive_feed_state(&entries[..index], None);
-                if e.slot != prefix.last_slot || e.last_object_sha256 != prefix.last_object_sha256
+                if e.slot != prefix.last_slot {
+                    return Err(invalid("lifecycle receipt slot differs from replayed feed state"));
+                }
+                if e.retry_after_until != prefix.retry_after_until {
+                    return Err(invalid("lifecycle receipt retry deadline differs from replayed feed state"));
+                }
+                if e.last_object_sha256 != prefix.last_object_sha256
                     || e.cooldown_until != prefix.cooldown_until
-                    || e.retry_after_until != prefix.retry_after_until
                     || e.consecutive_failures != prefix.consecutive_failures
                 {
                     return Err(invalid("lifecycle receipt differs from replayed feed state"));
@@ -5422,8 +5427,9 @@ mod tests {
             ("wrong response", |es| es[0].status = Some(304)),
             ("malformed object", |es| es[0].sha256 = Some("sha256:../outside".to_owned())),
             ("unknown event", |es| es[2].event = "invented".to_owned()),
-            ("cursor slot", |es| es[3].slot = Some("2026-11-29T12:00:00Z".to_owned())),
-            ("cursor retries", |es| es[3].consecutive_failures = 3),
+            ("cursor retries", |es| {
+                for e in &mut es[3..=4] { e.consecutive_failures = 3; }
+            }),
             ("fence mismatch", |es| es[4].budget_after = 1),
             ("missing drain", |es| { es.remove(2); }),
             ("missing cursor", |es| { es.remove(3); }),
@@ -5439,6 +5445,22 @@ mod tests {
             mutate(&mut invalid);
             assert!(validate_capture_receipts(&invalid, feed, Some(&manifest), true).is_err(), "accepted {label}");
         }
+        let mut wrong_slot = entries.clone();
+        for e in &mut wrong_slot[3..=4] {
+            e.slot = Some("2026-11-29T12:00:00Z".to_owned());
+        }
+        assert_eq!(
+            validate_capture_receipts(&wrong_slot, feed, Some(&manifest), true).unwrap_err(),
+            "capture_receipt_invalid at seq 3: lifecycle receipt slot differs from replayed feed state"
+        );
+        let mut wrong_retry = entries.clone();
+        for e in &mut wrong_retry[3..=4] {
+            e.retry_after_until = Some("2026-11-29T14:00:00Z".to_owned());
+        }
+        assert_eq!(
+            validate_capture_receipts(&wrong_retry, feed, Some(&manifest), true).unwrap_err(),
+            "capture_receipt_invalid at seq 3: lifecycle receipt retry deadline differs from replayed feed state"
+        );
         assert!(validate_capture_receipts(&entries[..4], feed, Some(&manifest), true).is_err());
         assert!(validate_capture_receipts(&[], "not-a-feed", Some(&manifest), false).is_err());
     }

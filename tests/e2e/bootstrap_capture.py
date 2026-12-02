@@ -1531,11 +1531,25 @@ def foreign_endpoint(rows: list) -> None:
     rows[0]["url"] += "?off-list"
     rows[0]["client_exec"]["argv"][-1] = rows[0]["url"]
 
+def change_frozen_field(rows: list, field: str, value: str) -> None:
+    # Keep the cursor/fenced pair and its subsequent fenced refusals consistent.
+    # Only the prior replayed history should contradict the altered value.
+    cursor, fenced = rows[cursor_index:cursor_index + 2]
+    assert fenced["event"] == "fenced"
+    assert cursor[field] == fenced[field] and cursor[field] != value
+    cursor[field] = fenced[field] = value
+    if field == "retry_after_until":
+        for entry in rows[cursor_index + 2:]:
+            if entry["outcome"] == "refused{fenced}":
+                entry[field] = value
+
 for trial, (name, mutate, expected_error) in enumerate([
     ("foreign_endpoint", foreign_endpoint, "capture_receipt_invalid"),
     ("foreign_manifest", lambda rows: rows[0].update(manifest_sha256="sha256:" + "0" * 64), "capture_receipt_invalid"),
-    ("cursor_slot", lambda rows: rows[cursor_index].update(slot="2026-11-29T11:30:00Z"), "capture_receipt_invalid"),
-    ("cursor_retry", lambda rows: rows[cursor_index].update(retry_after_until="2026-12-01T00:00:00Z"), "capture_receipt_invalid"),
+    ("cursor_slot", lambda rows: change_frozen_field(rows, "slot", "2026-11-29T11:30:00Z"),
+     f"capture_receipt_invalid at seq {cursor_index}: lifecycle receipt slot differs from replayed feed state"),
+    ("cursor_retry", lambda rows: change_frozen_field(rows, "retry_after_until", "2026-12-01T00:00:00Z"),
+     f"capture_receipt_invalid at seq {cursor_index}: lifecycle receipt retry deadline differs from replayed feed state"),
     ("missing_drain", lambda rows: rows.pop(next(i for i, row in enumerate(rows) if row["event"] == "fence_requested")), "capture_receipt_invalid"),
     ("extra_client_url", lambda rows: rows[0]["client_exec"]["argv"].__setitem__(slice(1, 1), ["--url", "https://offlist.invalid/"]), "client_exec_profile_drift"),
     ("extra_client_retry", lambda rows: rows[0]["client_exec"]["argv"].__setitem__(slice(1, 1), ["--retry", "3"]), "client_exec_profile_drift"),
