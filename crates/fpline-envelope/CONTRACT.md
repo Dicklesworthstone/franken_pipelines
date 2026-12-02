@@ -6,6 +6,7 @@
 - First ship: M0
 - Bead: BD-020 (fpl-bd-020-mnt), partial qualification
 - Target budget: 3 kLOC of production Rust
+- **Earliest consuming bead:** `BD-042` (`fpl-bd-042-c2s`)
 
 ## Purpose
 
