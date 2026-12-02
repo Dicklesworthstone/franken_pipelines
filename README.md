@@ -112,7 +112,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
-| `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices and current source rights; exact signed percentage screening preserving missing inputs and threshold ties |
+| `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
@@ -208,6 +208,15 @@ source rights on later reads. These are internal `screen-only` diagnostics; the
 independent official-source replay, complete legal workflow and product CLI are
 still required.
 
+Notice reconstruction uses the explicitly pinned series, two twelve-month release
+snapshots, annual precision and signed adjustment. Published annual figures remain
+the calculation inputs when the notice declares them; monthly means and differences
+are retained separately. The published six-decimal multiplier is an independent
+comparator. The selected-notice adapter binds a match to actual legal-history
+evidence, source publication and clause hashes, and current rights for every input.
+Capture, extraction and legal-status receipts keep their distinct identities.
+
+
 The preliminary percentage comparison screen uses the validated movement's filed
 rate increase and the same carrier's two preceding calendar years of filed
 Page 700 line 9 costs. It compares the signed exact gap with ten percentage
@@ -218,6 +227,17 @@ filing permissions are checked before diagnostics and again on cached reads.
 The PCT state is separate from the ceiling check and any docket disposition.
 Its numeric calculation is shared with `fpline-regscreen::pct` through the
 existing money layer, so the source adapter and numeric API use one formula.
+
+`fpline-regscreen::pct_source::assess_pct` also supports direct screening over the
+actual four rate/filing selections under an explicit movement and source mapping.
+It pins every influential filing source, including amendment evidence and declared
+snapshots with missing cells. The prior source must already have been effective
+before the movement change. Unknown XBRL accuracy remains an unavailable input,
+with no numeric COS or gap, while its original declaration remains inspectable.
+Full physical bases, filing vintages and original values survive in the result.
+This direct diagnostic does not establish indexed applicability; the tariff route
+consumes an already validated movement. Both routes recheck current source rights
+on cached views and use the same shared exact signed PCT kernel.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected

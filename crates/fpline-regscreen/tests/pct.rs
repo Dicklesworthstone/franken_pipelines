@@ -15,7 +15,13 @@ fn per(kind: &'static str, basis: &str) -> KindAndBasis {
 }
 
 fn price(mantissa: i128, scale: u8) -> Price {
-    Price::new(Ccy::Usd, mantissa, scale, per("liq_volume", "BBL-FIXTURE")).unwrap()
+    Price::new(
+        Ccy::Usd,
+        mantissa,
+        scale,
+        per("liq_volume", "BASE-BBL-FIXTURE"),
+    )
+    .unwrap()
 }
 
 fn money(minor: i128) -> Money {
@@ -242,7 +248,8 @@ fn every_operand_must_be_usd_even_if_other_operands_are_missing() {
         PctRole::LaterFiledCos,
     ] {
         let mut supplied = inputs(price(100, 2), price(110, 2), 100, 100);
-        let cad_price = Price::new(Ccy::Cad, 100, 2, per("liq_volume", "BBL-FIXTURE")).unwrap();
+        let cad_price =
+            Price::new(Ccy::Cad, 100, 2, per("liq_volume", "BASE-BBL-FIXTURE")).unwrap();
         match role {
             PctRole::PriorFiledRate => supplied.prior_filed_rate = Some(cad_price),
             PctRole::ProposedRate => supplied.proposed_rate = Some(cad_price),
@@ -266,8 +273,8 @@ fn every_operand_must_be_usd_even_if_other_operands_are_missing() {
 #[test]
 fn price_denominator_kind_and_basis_must_both_match_exactly() {
     for denominator in [
-        per("energy", "BBL-FIXTURE"),
-        per("liq_volume", "OTHER-BBL-BASIS"),
+        per("energy", "BASE-BBL-FIXTURE"),
+        per("liq_volume", "BASE-OTHER-BBL-BASIS"),
     ] {
         let proposed = Price::new(Ccy::Usd, 110, 2, denominator).unwrap();
         let mut supplied = inputs(price(100, 2), proposed, 100, 100);

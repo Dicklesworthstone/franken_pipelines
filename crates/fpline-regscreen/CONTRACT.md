@@ -45,11 +45,13 @@ The raw kernel exposes numeric outputs to callers that already possess the
 inputs; it is not a disclosure boundary for confidential records. Domain
 adapters must guard complete source sets before calculation and every cached
 read. The source-bearing notice adapter below provides that boundary for notice
-reconstruction. `fpline-tariff::pct::screen_pct` provides the PCT source adapter
-over actual selected legal and filing records, retaining the same carrier,
-annual periods, scope, cut, original-decider availability and current rights.
-Both PCT entry points use the same numeric implementation. Its `function_digest`
-binds the shared money module bytes; no second PCT formula is maintained here.
+reconstruction. `pct_source::assess_pct` directly joins actual rate and filing
+selections under an admitted source/movement mapping. The separate
+`fpline-tariff::pct::screen_pct` entry point consumes a validated movement.
+Both routes retain same-carrier annual periods, cuts, original availability and
+current rights, and use the shared `fpline-money::pct` numeric implementation.
+Its `function_digest` binds the actual shared module bytes; there is no second
+PCT formula here.
 
 ## Refusals and determinism
 
@@ -174,3 +176,59 @@ raw and clause source binding, cut and version substitutions, absent grants,
 current rights/entitlement revocation, hidden diagnostics, numeric mismatch and
 canonical admission ordering. Independent source review and Rust syntax parsing
 completed; remote Rust execution and official-source qualification remain pending.
+
+## PCT over selected tariff rates and filed totals
+
+`pct_source::assess_pct` takes an immutable `PctSourceMapping` and four optional
+actual selections. The two price inputs are retained `LegalIntervalSelection`s;
+the two monetary inputs are retained `FilingSelection`s. The adapter reads the
+selected payloads itself. A copied number, cost-of-service component sum, revenue
+estimate or asserted upstream pass cannot substitute for a source selection.
+
+The admitted mapping fixes the world, decision scope and cut, filing vintage
+policy, carrier and full movement grain, explicit index-year offset, both price
+roles and their selection fingerprints, and the exact two annual line 9 mappings.
+It retains parser identities and allowed raw source sets, including influential
+revision, ordering and publication evidence. Exactly the preceding two calendar
+years are supported. Page-line mappings require Form 6 page 700 line 9; XBRL
+mappings retain full expanded concepts and contexts and share a dimensional
+scope. No cross-representation equivalence is inferred.
+
+Tariff selections must match their exact binding, cut, issuer, schedule, component
+and physical interval. The prior source must already have been effective before
+the current movement change; a newly effective proposal cannot serve as its own
+prior rate. A filed proposal may supply a diagnostic proposed rate, while the
+prior rate must actually be operative. A rate change inside a selected interval
+requires a split instead of an arbitrary winner. Prices must be nonnegative USD
+with identical full liquid-barrel basis rows, not merely matching basis names.
+
+Each filing selection must be operational and match the declared scope, cut,
+vintage policy, respondent, exact cell and parser. All influential raw source
+hashes must fall within its declared snapshot set. The adapter uses the original
+filed line 9 amount with its source precision. Signed COS values are retained.
+Absent, reported nil, withdrawn and unknown XBRL accuracy inputs remain distinct
+unavailable reasons; none becomes a zero. In particular, `precision="0"` retains
+its original source selection but supplies no numeric COS or gap and leaves PCT
+undecidable. Known incompatible currencies still refuse. Genuine zero numerators
+with usable source accuracy participate in arithmetic.
+
+Before reading any payload or returning a domain diagnostic, every declared raw
+snapshot needs explicit rights/terms coverage in the mapping admission. This
+remains required when a selected cell is absent. The complete legal and filing
+lineage, mapping restriction and Internal sender taint then enter the single
+`project_regulatory_calculation` boundary. A hidden input in either family
+suppresses the whole result before another family's rights or semantic error.
+The opaque cached result repeats that guard on every projection.
+
+Authorized views retain the original mapping, selections, arithmetic, unavailable
+reasons and a canonical fingerprint binding the actual adapter/kernel source.
+Actual legal statuses and refund conditions remain in the selected records;
+the arithmetic never manufactures a docket disposition. This adapter does not
+classify the movement's rate basis or authorize charging, filing or release.
+Every output remains internal and screen-only.
+
+Twenty-two authored source-adapter regressions exercise real legal and filing histories,
+source substitution, annual and movement scope, selected price roles, numeric
+threshold behavior, missing/nil/withdrawn and zero values, current grants and
+cached revocation, and mixed-family hidden-source suppression. No external
+receipt authentication, production gate or independent oracle pass is claimed.
