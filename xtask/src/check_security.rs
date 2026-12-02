@@ -4131,7 +4131,7 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml"]),
+            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml", "bls_ppi_fg", "robots_txt"]),
             "implemented fuzz targets changed in the live registry",
         );
         assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
@@ -4486,9 +4486,11 @@ mod tests {
         let floor_only = validate_fuzz_run_receipt_json(&receipt(&ids), &reg)
             .expect_err("the eight planning-floor parsers do not cover the live registry");
         assert_eq!(floor_only.iter().map(|d| (d.code.as_str(), d.subject.as_str())).collect::<BTreeSet<_>>(),
-            BTreeSet::from([("fuzz_receipt_missing_m0_target", "ecfr_xml"), ("fuzz_receipt_missing_m0_target", "fpln_codec")]),
+            BTreeSet::from([("fuzz_receipt_missing_m0_target", "ecfr_xml"), ("fuzz_receipt_missing_m0_target", "fpln_codec"),
+                ("fuzz_receipt_missing_m0_target", "robots_txt")]),
             "{floor_only:?}");
         ids.insert("fpln_codec");
+        ids.insert("robots_txt");
         let missing_ecfr = validate_fuzz_run_receipt_json(&receipt(&ids), &reg).expect_err("missing ecfr_xml");
         assert_eq!(missing_ecfr.len(), 1, "{missing_ecfr:?}");
         assert_eq!((missing_ecfr[0].code.as_str(), missing_ecfr[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ecfr_xml"));
@@ -4681,14 +4683,11 @@ mod tests {
         for not_landed in ["cer_csv", "ferc_rss", "ecfr_xml_json", "eia_bulk", "ebb_html"] {
             assert!(!discovered.iter().any(|(target, _)| target == not_landed), "{discovered:?}");
         }
+        // 8157dc6 gave the BLS and robots decoders real harnesses and implemented rows, so the
+        // live census now reconciles. The rogue and crate-presence negatives below still guard it.
         let reg = live_fuzz_registry();
-        let missing = reconcile_deployed_parsers(&reg, &discovered, true)
-            .expect_err("live BLS and robots decoders have no fuzz harness");
-        assert_eq!(
-            missing.iter().map(|d| (d.code.as_str(), d.subject.as_str())).collect::<BTreeSet<_>>(),
-            BTreeSet::from([("unregistered_parser", "bls_ppi_fg"), ("unregistered_parser", "robots_txt")]),
-            "{missing:?}"
-        );
+        reconcile_deployed_parsers(&reg, &discovered, true)
+            .unwrap_or_else(|missing| panic!("live deployed parsers must all be registered: {missing:?}"));
 
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let tmp = std::env::temp_dir().join(format!("fpline-bd011-census-{}-{stamp}", std::process::id()));
