@@ -1,0 +1,102 @@
+use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};
+use fpline_core::hash::hash;
+use fpline_ratebase::census::*;
+use fpline_time::Instant;
+use fpline_units::Rational;
+
+fn at(second: i64) -> Instant { Instant::from_unix_seconds(second) }
+fn pins() -> CensusPins {
+    let digest = |byte: &str| SourceSha256::parse_hex(&byte.repeat(32)).unwrap();
+    CensusPins { snapshot: digest("11"), linkbase: digest("22"), tolerance_row: digest("33") }
+}
+fn line(amount: i128, number: u8) -> FiledDth {
+    FiledDth::Value { dth: Rational::from_integer(amount), fact: hash(&[number]) }
+}
+fn row(member: &str) -> Page520Filing {
+    Page520Filing {
+        key: CensusKey { cid: ScopeId::parse("C000118").unwrap(), year: 2024,
+            system: FilingDimensionValue::Typed(member.into()) },
+        filing_id: ScopeId::parse("a").unwrap(), published: at(20), source: pins().snapshot,
+        total_or_default_member: false, receipts_16: line(1_000, 16),
+        deliveries_30: line(1_010, 30), lauf_32: line(-10, 32), filed_total_34: line(1_000, 34),
+    }
+}
+
+#[test]
+fn signed_lauf_and_missing_lines_keep_separate_denominators() {
+    let complete = row("alpha");
+    let mut missing = row("beta");
+    missing.lauf_32 = FiledDth::Nil { fact: hash(b"filed-nil") };
+    missing.deliveries_30 = line(1001, 30);
+    let mut both = row("gamma");
+    both.lauf_32 = FiledDth::Absent;
+    both.deliveries_30 = FiledDth::Absent;
+    let mut no_total = row("delta");
+    no_total.filed_total_34 = FiledDth::Absent;
+    let mut excluded = row("epsilon");
+    excluded.receipts_16 = line(0, 16);
+    let mut aggregate = row("all");
+    aggregate.total_or_default_member = true;
+    let result = run_page520(&[complete.clone(), missing.clone(), both.clone(), no_total.clone(),
+        excluded.clone(), aggregate.clone()], at(20), pins()).unwrap();
+    assert_eq!(result.rows.len(), 5);
+    assert_eq!(result.filed_arithmetic.denominator, [complete.key.clone()].into());
+    assert_eq!(result.complete_receipts.matched, [complete.key.clone(), no_total.key.clone()].into());
+    assert_eq!(result.zero_fill_receipts.denominator.len(), 4);
+    assert_eq!(result.zero_fill_receipts.matched.len(), 3);
+    assert_eq!(result.missing_line_30, [both.key.clone()].into());
+    assert_eq!(result.missing_line_32, [both.key.clone(), missing.key.clone()].into());
+    assert_eq!(result.rows[&excluded.key].receipts_state, ReceiptsState::Nonpositive);
+    assert_eq!(result.rows[&excluded.key].zero_fill_receipts, None);
+    assert_eq!(result.presence[&(false, false, true)], [both.key].into());
+    assert!(!result.rows.contains_key(&aggregate.key));
+}
+
+#[test]
+fn a_whole_vintage_wins_at_the_cut_and_ties_use_filing_id() {
+    let first = row("system");
+    let mut second = first.clone();
+    second.filing_id = ScopeId::parse("b").unwrap();
+    second.lauf_32 = FiledDth::Absent;
+    let mut future = first.clone();
+    future.filing_id = ScopeId::parse("c").unwrap();
+    future.published = at(21);
+    let a = [first.clone(), second.clone(), future.clone(), first.clone()];
+    let mut b = a.clone();
+    b.reverse();
+    let old = run_page520(&a, at(20), pins()).unwrap();
+    assert_eq!(old, run_page520(&b, at(20), pins()).unwrap());
+    assert_eq!(old.rows[&first.key].filing, second);
+    assert!(old.complete_receipts.denominator.is_empty());
+    assert_eq!(run_page520(&b, at(21), pins()).unwrap().rows[&first.key].filing, future);
+    let mut corrupt = first.clone();
+    corrupt.receipts_16 = line(99, 16);
+    assert_eq!(run_page520(&[second, first, corrupt], at(20), pins()),
+        Err(CensusError::ConflictingVintage));
+}
+
+#[test]
+fn relative_tolerance_is_inclusive_and_a_missing_total_only_affects_filed_arithmetic() {
+    let mut edge = row("edge");
+    edge.receipts_16 = line(2_000_000, 16);
+    edge.deliveries_30 = line(2_000_002, 30);
+    edge.lauf_32 = line(0, 32);
+    edge.filed_total_34 = FiledDth::Absent;
+    let mut outside = edge.clone();
+    outside.key.system = FilingDimensionValue::Typed("outside".into());
+    outside.deliveries_30 = FiledDth::Value {
+        dth: Rational::new(20_000_021, 10).unwrap(), fact: hash(b"slightly-over"),
+    };
+    let r = run_page520(&[edge.clone(), outside.clone()], at(20), pins()).unwrap();
+    assert_eq!(r.rows[&edge.key].tolerance_dth, Some(Rational::from_integer(2)));
+    assert_eq!(r.rows[&edge.key].complete_receipts, Some(true));
+    assert_eq!(r.rows[&outside.key].complete_receipts, Some(false));
+    assert!(r.filed_arithmetic.denominator.is_empty());
+}
+
+#[test]
+fn one_fact_cannot_satisfy_two_schedule_lines() {
+    let mut row = row("system");
+    row.deliveries_30 = row.receipts_16;
+    assert_eq!(run_page520(&[row], at(20), pins()), Err(CensusError::InvalidFactWitness));
+}
