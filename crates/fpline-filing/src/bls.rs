@@ -74,6 +74,7 @@ fn preliminary(row: &Value) -> Result<bool, BlsError> {
 /// series may share the same immutable response. Source locators identify JSON
 /// pointers into those bytes, including their actual row order. BLS period M13
 /// is an annual statistic and never supplies a missing ordinary month.
+#[doc = "fpline-fuzz-entry: bls_ppi_fg"]
 pub fn decode_bls_months(
     bytes: &[u8], sha256: [u8; 32], series_id: &str, year: i32,
 ) -> Result<Vec<BlsObservation>, BlsError> {

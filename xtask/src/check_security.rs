@@ -33,6 +33,7 @@ use crate::check_deps::{
     parse_build_profiles_toml, parse_cargo_lock_checksums, parse_cargo_metadata_json,
     parse_git_source_rev,
 };
+use crate::check_flags::{Tok, TokKind, lex_rust};
 use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, Json};
 use crate::toml_lite::{self, Value as TomlValue};
@@ -1756,13 +1757,9 @@ pub fn parse_fuzz_registry(src: &str, repo_root: Option<&Path>) -> Result<FuzzRe
                             format!("harness `{harness}` is outside declared owning crate `{crate_name}`"),
                         ));
                     } else if let Some(root) = repo_root
-                        && !root.join(&harness).is_file()
+                        && let Err(error) = verify_fuzz_harness(root, &crate_name, &target_id, &harness)
                     {
-                        diags.push(SecurityDiag::ci(
-                            "implemented_target_missing_harness",
-                            &target_id,
-                            format!("harness `{harness}` does not exist on disk"),
-                        ));
+                        diags.push(SecurityDiag::ci("implemented_target_missing_harness", &target_id, error));
                     }
                 }
                 if crashes > 0 || timeouts > 0 {
@@ -1830,10 +1827,139 @@ pub fn parse_fuzz_registry(src: &str, repo_root: Option<&Path>) -> Result<FuzzRe
     Ok(FuzzRegistry { schema, allow_pooled_denominator: allow_pooled, bootstrap_client_status: bootstrap_status, targets })
 }
 
-/// Scans `crates/` on disk to discover deployed fuzz targets (`crates/*/fuzz/Cargo.toml` `[[bin]]`
-/// entries, stray `crates/*/fuzz/fuzz_targets/*.rs` harnesses excluding `*_driver.rs`, and landed
-/// parser crates such as `fpline-xbrl`, `fpline-filing`, `fpline-harvest`) so census checks never
-/// rely solely on manual `--deployed` flags (11.6a).
+const PARSER_ENTRY_PREFIX: &str = "fpline-fuzz-entry: ";
+
+fn verify_fuzz_harness(root: &Path, crate_name: &str, target_id: &str, harness: &str) -> Result<(), String> {
+    let crate_dir = crate::rust_scan::resolve_contained_path(root, &root.join("crates").join(crate_name))?;
+    let fuzz_dir = crate::rust_scan::resolve_contained_path(&crate_dir, &crate_dir.join("fuzz"))?;
+    let manifest_path = crate::rust_scan::resolve_contained_path(&fuzz_dir, &fuzz_dir.join("Cargo.toml"))?;
+    let manifest = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("read {}: {error}", manifest_path.display()))?;
+    let doc = toml_lite::parse(&manifest)?;
+    let harness_path = crate::rust_scan::resolve_contained_path(&fuzz_dir, &root.join(harness))?;
+    let bins = doc.root.get("bin").and_then(TomlValue::as_array).unwrap_or_default();
+    let mut declared_bins = bins.iter().filter_map(TomlValue::as_table).filter(|bin| {
+        bin.get("name").and_then(TomlValue::as_str) == Some(target_id)
+    });
+    let declared_path = declared_bins.next()
+        .and_then(|bin| bin.get("path")).and_then(TomlValue::as_str);
+    if declared_bins.next().is_some() || !declared_path.is_some_and(|path| {
+        is_safe_rel(path)
+            && crate::rust_scan::resolve_contained_path(&fuzz_dir, &fuzz_dir.join(path)).as_ref() == Ok(&harness_path)
+    }) {
+        return Err(format!("fuzz bin `{target_id}` must uniquely name harness `{harness}`"));
+    }
+    let source = fs::read_to_string(&harness_path)
+        .map_err(|error| format!("read {}: {error}", harness_path.display()))?;
+    let code = crate::rust_scan::strip_cfg_test_preserving_lines(&source);
+    let tokens = lex_rust(&code);
+    if !tokens.windows(3).any(|tokens| {
+        matches!(&tokens[0].kind, TokKind::Ident(name) if name == "fuzz_target")
+            && tokens[1].kind == TokKind::Punct('!')
+            && matches!(tokens[2].kind, TokKind::Punct('(' | '[' | '{'))
+    }) {
+        return Err(format!("harness `{harness}` has no production fuzz_target! entry point"));
+    }
+    Ok(())
+}
+
+fn marked_parser_function(mut tokens: &[Tok]) -> Option<&str> {
+    while let [Tok { kind: TokKind::Punct('#'), .. }, Tok { kind: TokKind::Punct('['), .. }, rest @ ..] = tokens {
+        let mut depth = 1;
+        let end = rest.iter().position(|token| {
+            match token.kind {
+                TokKind::Punct('[') => depth += 1,
+                TokKind::Punct(']') => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        tokens = &rest[end + 1..];
+    }
+    if let [Tok { kind: TokKind::Ident(word), .. }, rest @ ..] = tokens
+        && word == "pub"
+    {
+        tokens = rest;
+        if matches!(rest.first().map(|token| &token.kind), Some(TokKind::Punct('('))) {
+            let end = rest.iter().position(|token| token.kind == TokKind::Punct(')'))?;
+            tokens = &rest[end + 1..];
+        }
+    }
+    let [Tok { kind: TokKind::Ident(keyword), .. }, Tok { kind: TokKind::Ident(name), .. }, signature @ ..] = tokens else {
+        return None;
+    };
+    if keyword != "fn" {
+        return None;
+    }
+    let mut depth = 0;
+    for token in signature {
+        match token.kind {
+            TokKind::Punct('(' | '[') => depth += 1,
+            TokKind::Punct(')' | ']') => depth -= 1,
+            TokKind::Punct('{') if depth == 0 => return Some(name),
+            TokKind::Punct(';' | '}') if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn discover_parser_entry_points(
+    crate_dir: &Path,
+    crate_name: &str,
+    source_entries: &mut BTreeMap<String, String>,
+    found: &mut BTreeSet<(String, String)>,
+    diags: &mut Vec<SecurityDiag>,
+) {
+    let sources = match crate::rust_scan::collect_crate_non_test_sources(crate_dir) {
+        Ok(sources) => sources,
+        Err(error) => {
+            diags.push(SecurityDiag::ci("parser_census_read", crate_name, error));
+            return;
+        }
+    };
+    for (path, source) in sources {
+        if !source.contains("fpline-fuzz-entry:") {
+            continue;
+        }
+        let tokens = lex_rust(&source);
+        for (index, window) in tokens.windows(6).enumerate() {
+            let [hash, open, doc, equals, value, close] = window else { continue };
+            if hash.kind != TokKind::Punct('#') || open.kind != TokKind::Punct('[')
+                || !matches!(&doc.kind, TokKind::Ident(name) if name == "doc")
+                || equals.kind != TokKind::Punct('=') || close.kind != TokKind::Punct(']')
+            {
+                continue;
+            }
+            let TokKind::Str(doc_text) = &value.kind else { continue };
+            if !doc_text.starts_with("fpline-fuzz-entry:") {
+                continue;
+            }
+            let location = format!("{}:{}", path.display(), hash.line);
+            let Some(id) = doc_text.strip_prefix(PARSER_ENTRY_PREFIX).filter(|id| {
+                !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            }) else {
+                diags.push(SecurityDiag::ci("parser_census_entry", &location, "expected fpline-fuzz-entry: <target_id>"));
+                continue;
+            };
+            let Some(function) = marked_parser_function(&tokens[index + 6..]) else {
+                diags.push(SecurityDiag::ci("parser_census_entry", id, format!("{location} does not mark a function definition")));
+                continue;
+            };
+            if let Some(previous) = source_entries.get(id) {
+                diags.push(SecurityDiag::ci("parser_census_duplicate_entry", id, format!(
+                    "{location} marks `{function}`, but the same target is already declared at {previous}"
+                )));
+            } else {
+                source_entries.insert(id.to_owned(), location);
+                found.insert((id.to_owned(), crate_name.to_owned()));
+            }
+        }
+    }
+}
+
+/// Discovers code-declared production parsers independently of the registry and
+/// inventories fuzz-bin and harness files, including orphan harnesses.
 pub fn discover_workspace_fuzz_targets(root: &Path) -> Result<Vec<(String, String)>, Vec<SecurityDiag>> {
     let crates_dir = root.join("crates");
     if !crates_dir.is_dir() {
@@ -1841,6 +1967,7 @@ pub fn discover_workspace_fuzz_targets(root: &Path) -> Result<Vec<(String, Strin
     }
     let mut found: BTreeSet<(String, String)> = BTreeSet::new();
     let mut diags = Vec::new();
+    let mut source_entries = BTreeMap::new();
     let entries = fs::read_dir(&crates_dir).map_err(|e| {
         vec![SecurityDiag::ci("parser_census_read", crates_dir.display().to_string(), e.to_string())]
     })?;
@@ -1849,6 +1976,10 @@ pub fn discover_workspace_fuzz_targets(root: &Path) -> Result<Vec<(String, Strin
 
     for cdir in crate_dirs {
         let Some(crate_name) = cdir.file_name().and_then(|n| n.to_str()) else { continue; };
+        if let Err(error) = crate::rust_scan::resolve_contained_path(&crates_dir, &cdir) {
+            diags.push(SecurityDiag::ci("parser_census_read", crate_name, error));
+            continue;
+        }
         let fuzz_toml = cdir.join("fuzz/Cargo.toml");
         if fuzz_toml.is_file() {
             match fs::read_to_string(&fuzz_toml).and_then(|s| toml_lite::parse(&s).map_err(std::io::Error::other)) {
@@ -1881,17 +2012,8 @@ pub fn discover_workspace_fuzz_targets(root: &Path) -> Result<Vec<(String, Strin
                 }
             }
         }
-        // If a known external-parser crate itself lands under crates/, its required targets are deployed.
         if cdir.join("Cargo.toml").is_file() {
-            let implied: &[&str] = match crate_name {
-                "fpline-xbrl" => &["xbrl_form2", "vfp_dbf"],
-                "fpline-filing" => &["etariff_xml"],
-                "fpline-harvest" => &["cer_csv", "ferc_rss", "ecfr_xml_json", "bls_ppi_fg", "eia_bulk"],
-                _ => &[],
-            };
-            for tid in implied {
-                found.insert(((*tid).to_owned(), crate_name.to_owned()));
-            }
+            discover_parser_entry_points(&cdir, crate_name, &mut source_entries, &mut found, &mut diags);
         }
     }
     if !diags.is_empty() {
@@ -1917,7 +2039,7 @@ pub fn reconcile_deployed_parsers(
         ("cer_csv", "fpline-harvest"),
         ("ferc_rss", "fpline-harvest"),
         ("ecfr_xml_json", "fpline-harvest"),
-        ("bls_ppi_fg", "fpline-harvest"),
+        ("bls_ppi_fg", "fpline-filing"),
         ("eia_bulk", "fpline-harvest"),
     ];
     let by_id: BTreeMap<&str, &FuzzTargetRow> = reg.targets.iter().map(|t| (t.target_id.as_str(), t)).collect();
@@ -4324,6 +4446,14 @@ mod tests {
         parse_fuzz_registry(&src, Some(&root)).expect("parse live fuzz targets")
     }
 
+    // Pure reconciliation control with no deployed parser outside these checked-in harnesses.
+    fn registered_harness_census_fixture(registry: &FuzzRegistry) -> Vec<(String, String)> {
+        registry.targets.iter()
+            .filter(|target| target.status == "implemented")
+            .map(|target| (target.target_id.clone(), target.crate_name.clone()))
+            .collect()
+    }
+
     fn bd103_receipt<'a>(
         targets: impl IntoIterator<Item = &'a str>,
         inputs: u64,
@@ -4343,8 +4473,8 @@ mod tests {
     #[test]
     fn m0_fuzz_census_and_receipt_require_registry_targets_and_planning_floor() {
         let mut reg = live_fuzz_registry();
-        let deployed = discover_workspace_fuzz_targets(&repo_root()).expect("discover live targets");
-        reconcile_deployed_parsers(&reg, &deployed, true).expect("live census passes");
+        let deployed = registered_harness_census_fixture(&reg);
+        reconcile_deployed_parsers(&reg, &deployed, true).expect("complete census fixture passes");
         let without_ecfr: Vec<_> = deployed.iter().filter(|(id, _)| id != "ecfr_xml").cloned().collect();
         let missing_deployed = reconcile_deployed_parsers(&reg, &without_ecfr, true)
             .expect_err("implemented required ecfr_xml must appear in the census");
@@ -4542,40 +4672,68 @@ mod tests {
     fn live_workspace_parser_census_discovers_real_and_rogue_targets() {
         let root = repo_root();
         let discovered = discover_workspace_fuzz_targets(&root).expect("discover live workspace targets");
-        assert!(
-            discovered.contains(&("fpln_codec".to_owned(), "fpline-formats".to_owned())),
-            "live discovery must find fpln_codec: {discovered:?}"
+        for (target, name) in [
+            ("fpln_codec", "fpline-formats"), ("ecfr_xml", "fpline-filing"),
+            ("bls_ppi_fg", "fpline-filing"), ("robots_txt", "fpline-harvest"),
+        ] {
+            assert!(discovered.contains(&(target.to_owned(), name.to_owned())), "{discovered:?}");
+        }
+        for not_landed in ["cer_csv", "ferc_rss", "ecfr_xml_json", "eia_bulk", "ebb_html"] {
+            assert!(!discovered.iter().any(|(target, _)| target == not_landed), "{discovered:?}");
+        }
+        let reg = live_fuzz_registry();
+        let missing = reconcile_deployed_parsers(&reg, &discovered, true)
+            .expect_err("live BLS and robots decoders have no fuzz harness");
+        assert_eq!(
+            missing.iter().map(|d| (d.code.as_str(), d.subject.as_str())).collect::<BTreeSet<_>>(),
+            BTreeSet::from([("unregistered_parser", "bls_ppi_fg"), ("unregistered_parser", "robots_txt")]),
+            "{missing:?}"
         );
-        assert!(
-            discovered.contains(&("ecfr_xml".to_owned(), "fpline-filing".to_owned())),
-            "live discovery must find ecfr_xml: {discovered:?}"
-        );
-        let txt = fs::read_to_string(root.join("registries/fuzz_targets.toml")).expect("read fuzz_targets");
-        let reg = parse_fuzz_registry(&txt, Some(&root)).expect("parse");
-        reconcile_deployed_parsers(&reg, &discovered, true).expect("live repo reconciles cleanly");
 
-        // Temp workspace with implemented XBRL/DBF, still-planned harvester parsers and a rogue target.
-        let tmp = std::env::temp_dir().join(format!("fpline-bd011-census-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(tmp.join("crates/fpline-xbrl")).unwrap();
-        fs::write(tmp.join("crates/fpline-xbrl/Cargo.toml"), "[package]\nname=\"fpline-xbrl\"\n").unwrap();
-        fs::create_dir_all(tmp.join("crates/fpline-harvest")).unwrap();
-        fs::write(tmp.join("crates/fpline-harvest/Cargo.toml"), "[package]\nname=\"fpline-harvest\"\n").unwrap();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("fpline-bd011-census-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(tmp.join("crates/fpline-harvest/src")).unwrap();
+        fs::write(tmp.join("crates/fpline-harvest/Cargo.toml"), "[package]\nname=\"fpline-harvest\"\nversion=\"0.1.0\"\n").unwrap();
+        let source = tmp.join("crates/fpline-harvest/src/lib.rs");
+        fs::write(&source, "pub const READY: bool = true;\n").unwrap();
+        assert!(discover_workspace_fuzz_targets(&tmp).unwrap().is_empty(), "crate presence alone proves nothing");
+
+        fs::write(&source, r##"
+// #[doc = "fpline-fuzz-entry: comment_only"] pub fn parse() {}
+const EXAMPLE: &str = r#"#[doc = "fpline-fuzz-entry: string_only"] pub fn parse() {}"#;
+#[cfg(test)]
+#[doc = "fpline-fuzz-entry: test_only"]
+fn test_reader(raw: &[u8]) -> bool { raw == b"test" }
+
+#[doc = "fpline-fuzz-entry: sample_feed"]
+pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
+    std::str::from_utf8(raw).ok()?.strip_prefix("record,")
+}
+"##).unwrap();
         fs::create_dir_all(tmp.join("crates/fpline-formats/fuzz/fuzz_targets")).unwrap();
         fs::write(tmp.join("crates/fpline-formats/fuzz/fuzz_targets/rogue_parser.rs"), "").unwrap();
         fs::write(tmp.join("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec_driver.rs"), "").unwrap();
+        fs::write(tmp.join("crates/fpline-formats/fuzz/Cargo.toml"), "[[bin]]\nname=\"rogue_bin\"\n").unwrap();
 
         let disc = discover_workspace_fuzz_targets(&tmp).expect("discover temp");
-        let _ = fs::remove_dir_all(&tmp);
-        assert!(disc.contains(&("xbrl_form2".to_owned(), "fpline-xbrl".to_owned())));
-        assert!(disc.contains(&("vfp_dbf".to_owned(), "fpline-xbrl".to_owned())));
-        assert!(disc.contains(&("cer_csv".to_owned(), "fpline-harvest".to_owned())));
-        assert!(disc.contains(&("rogue_parser".to_owned(), "fpline-formats".to_owned())));
-        assert!(!disc.iter().any(|(tid, _)| tid == "fpln_codec_driver"), "driver helper must be excluded");
+        assert_eq!(disc, [
+            ("rogue_bin".to_owned(), "fpline-formats".to_owned()),
+            ("rogue_parser".to_owned(), "fpline-formats".to_owned()),
+            ("sample_feed".to_owned(), "fpline-harvest".to_owned()),
+        ]);
 
-        let errs = reconcile_deployed_parsers(&reg, &disc, true).expect_err("landed/rogue parsers must fail census");
-        assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "cer_csv"));
-        assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "rogue_parser"));
+        let errs = reconcile_deployed_parsers(&reg, &disc, false).expect_err("landed/rogue parsers must fail census");
+        assert_eq!(errs.iter().filter(|d| d.code == "unregistered_parser")
+            .map(|d| d.subject.as_str()).collect::<BTreeSet<_>>(),
+            BTreeSet::from(["rogue_bin", "rogue_parser", "sample_feed"]));
+
+        let harness = "crates/fpline-formats/fuzz/fuzz_targets/rogue_parser.rs";
+        fs::write(tmp.join("crates/fpline-formats/fuzz/Cargo.toml"),
+            "[[bin]]\nname=\"sample\"\npath=\"fuzz_targets/rogue_parser.rs\"\n").unwrap();
+        let empty = verify_fuzz_harness(&tmp, "fpline-formats", "sample", harness).unwrap_err();
+        assert!(empty.contains("no production fuzz_target!"), "{empty}");
+        let wrong = verify_fuzz_harness(&tmp, "fpline-formats", "other", harness).unwrap_err();
+        assert!(wrong.contains("must uniquely name harness"), "{wrong}");
     }
 
     #[test]
@@ -4702,8 +4860,8 @@ mod tests {
         let ebb = reg.targets.iter().find(|t| t.target_id == "ebb_html").expect("ebb_html row");
         assert_eq!(ebb.status, "planned");
         assert!(ebb.optional_outside_m0 && !ebb.required_in_m0);
-        let deployed = discover_workspace_fuzz_targets(&root).expect("discover live targets");
-        reconcile_deployed_parsers(&reg, &deployed, true).expect("all planned M0 rows + optional EBB HTML accepted");
+        let deployed = registered_harness_census_fixture(&reg);
+        reconcile_deployed_parsers(&reg, &deployed, true).expect("the census fixture accepts optional EBB HTML");
 
         // Negative honesty check: planned row (`ebb_html`) pointing at a nonexistent harness must fail.
         let ebb_anchor = "target_id = \"ebb_html\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-071\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"";

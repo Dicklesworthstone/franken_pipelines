@@ -240,6 +240,7 @@ pub enum EtariffChange {
     AbsentFromExport { key: EtariffRecordKey, before: EtariffOccurrence },
 }
 
+#[doc = "fpline-fuzz-entry: etariff_xml"]
 pub fn decode_etariff(bytes: &[u8]) -> Result<EtariffDocument<'_>, EtariffError> {
     decode_etariff_with_limits(bytes, EtariffLimits::default())
 }

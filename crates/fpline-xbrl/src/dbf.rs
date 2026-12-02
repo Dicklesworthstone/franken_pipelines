@@ -232,6 +232,7 @@ impl<'bytes> DbfRecord<'_, 'bytes> {
     }
 }
 
+#[doc = "fpline-fuzz-entry: vfp_dbf"]
 pub fn decode_dbf<'a>(dbf_bytes: &'a [u8], fpt_bytes: Option<&'a [u8]>) -> Result<DbfTable<'a>, DecodeError> {
     decode_dbf_with_limits(dbf_bytes, fpt_bytes, DbfLimits::default())
 }
