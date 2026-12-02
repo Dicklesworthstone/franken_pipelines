@@ -8,6 +8,7 @@
 //! - `cargo-fuzz` manifest (`crates/fpline-formats/fuzz/Cargo.toml`), root `exclude`, and
 //!   `registries/fuzz_targets.toml` consistency checks.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,10 @@ use fpline_formats::frame::{self, VersionPolicy};
 use fpline_formats::qty::{self, QtyParts};
 use fpline_formats::testlog::{self, Record};
 use fpline_formats::{CodecError, canonical_set, decode_f64, encode_f64};
+
+#[allow(dead_code)]
+#[path = "../../../xtask/src/toml_lite.rs"]
+mod toml_lite;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -462,6 +467,26 @@ fn corruption_class_delete_guards_every_variant() {
     );
 }
 
+fn check_codec_fuzz_target(target: &BTreeMap<String, toml_lite::Value>) -> Result<(), &'static str> {
+    use toml_lite::Value;
+
+    if target.get("status").and_then(Value::as_str) != Some("implemented") {
+        return Err("fpln_codec status must be implemented");
+    }
+    if target.get("harness").and_then(Value::as_str)
+        != Some("crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs")
+    {
+        return Err("fpln_codec harness mismatch");
+    }
+    if target.get("inputs_executed").and_then(Value::as_int) != Some(0) {
+        return Err("fpln_codec inputs_executed must remain 0 until the external run");
+    }
+    if target.get("separate_24h_receipt").and_then(Value::as_bool) != Some(true) {
+        return Err("fpln_codec separate_24h_receipt must be true");
+    }
+    Ok(())
+}
+
 #[test]
 fn fuzz_manifest_root_exclude_and_registry_consistent() {
     let root = repo_root();
@@ -503,11 +528,24 @@ fn fuzz_manifest_root_exclude_and_registry_consistent() {
 
     let reg = fs::read_to_string(root.join("registries/fuzz_targets.toml"))
         .expect("read registries/fuzz_targets.toml");
-    let (_, rest) = reg
-        .split_once("target_id = \"fpln_codec\"")
+    let registry = toml_lite::parse(&reg).expect("parse registries/fuzz_targets.toml");
+    let target = registry
+        .root
+        .get("target")
+        .and_then(toml_lite::Value::as_array)
+        .expect("fuzz registry target rows")
+        .iter()
+        .filter_map(toml_lite::Value::as_table)
+        .find(|target| {
+            target.get("target_id").and_then(toml_lite::Value::as_str) == Some("fpln_codec")
+        })
         .expect("fpln_codec row");
-    let block = rest.split("[[target]]").next().unwrap();
-    assert!(block.contains("status = \"implemented\""));
-    assert!(block.contains("harness = \"crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs\""));
-    assert!(block.contains("inputs_executed = 0"));
+    assert_eq!(check_codec_fuzz_target(target), Ok(()));
+
+    let mut false_receipt = target.clone();
+    false_receipt.insert("separate_24h_receipt".into(), toml_lite::Value::Bool(false));
+    assert_eq!(
+        check_codec_fuzz_target(&false_receipt),
+        Err("fpln_codec separate_24h_receipt must be true")
+    );
 }

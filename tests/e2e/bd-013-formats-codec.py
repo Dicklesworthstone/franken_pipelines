@@ -18,6 +18,10 @@ def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
 
 
+def requires_separate_24h_receipt(target: dict) -> bool:
+    return target.get("separate_24h_receipt") is True
+
+
 def sha256_file(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -200,6 +204,8 @@ else:
         gov_errors.append(f"fuzz_targets.toml corpus_digest {fpln_tgt.get('corpus_digest')} != {expected_corpus_digest}")
     if fpln_tgt.get("inputs_executed") != 0:
         gov_errors.append("fuzz_targets.toml inputs_executed must remain 0 until external 24h run")
+    if not requires_separate_24h_receipt(fpln_tgt):
+        gov_errors.append("fuzz_targets.toml fpln_codec separate_24h_receipt must be true")
 
 with open(fpath("crates/fpline-formats/CONTRACT.md"), "r", encoding="utf-8") as f:
     ctext = f.read()
@@ -249,6 +255,35 @@ writer.emit(
     elapsed_ms=dt_m,
     gate="GATE-DET-01",
     stage="GATE-DET-01/M0/formats-manifests",
+)
+
+t0 = tl.time.monotonic_ns()
+receipt_flag_caught = (
+    fpln_tgt is not None
+    and requires_separate_24h_receipt(fpln_tgt)
+    and not requires_separate_24h_receipt({**fpln_tgt, "separate_24h_receipt": False})
+)
+receipt_flag_outcome = "caught" if receipt_flag_caught else "missed"
+writer.emit(
+    step="mutation.fpln_codec_separate_24h_receipt_false",
+    inputs={"fuzz_registry": fuzz_reg_digest},
+    expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-013"},
+    observed={"t": "enum", "of": "mutation_outcome", "v": receipt_flag_outcome},
+    cmp_op="eq",
+    verdict="PASS" if receipt_flag_caught else "FAIL",
+    decision=receipt_flag_outcome,
+    reason=None if receipt_flag_caught else "expected the live fpln_codec row to pass and the false flag to fail",
+    refusal=None,
+    fault={
+        "class": "separate_24h_receipt_false",
+        "library": fuzz_reg_digest,
+        "trial": 1,
+        "control": "requires_separate_24h_receipt" if receipt_flag_caught else "missed",
+    },
+    exec_rec=None,
+    elapsed_ms=(tl.time.monotonic_ns() - t0) / 1_000_000.0,
+    gate="GATE-SEC-01",
+    stage="GATE-SEC-01/M0/fpln-codec-receipt-predicate",
 )
 
 # ----------------------------------------------------------------------------
