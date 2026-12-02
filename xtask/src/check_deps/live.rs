@@ -4,6 +4,7 @@
 use super::*;
 use crate::check_cx::{jobj, jstr};
 use crate::check_layers::build_live_cargo_metadata_args;
+use std::{fmt, process::Output};
 
 const NOT_RUN: u8 = 3;
 
@@ -28,23 +29,30 @@ fn has_kind(target: &JsonValue, kind: &str) -> bool {
         .is_some_and(|kinds| kinds.iter().any(|entry| entry.as_str() == Some(kind)))
 }
 
-fn cargo_json(args: &[String]) -> Result<JsonValue, String> {
-    let invocation = format!("cargo {}", args.join(" "));
-    let out = timed_output(
-        Command::new("cargo").args(args),
+fn cargo_output(args: &[String]) -> Result<Output, String> {
+    timed_output(
+        Command::new("cargo").args(args).env("CARGO_TERM_COLOR", "never"),
         CARGO_METADATA_OFFLINE_TIMEOUT,
         ProcessIo::Capture,
     )
-    .map_err(|error| format!("{invocation}: {error}"))?;
+    .map_err(|error| format!("cargo {}: {error}", args.join(" ")))
+}
+
+fn decode_cargo_json(args: &[String], out: Output) -> Result<JsonValue, String> {
     if !out.status.success() {
         return Err(format!(
-            "{invocation}: {}",
+            "cargo {}: {}",
+            args.join(" "),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let stdout =
-        std::str::from_utf8(&out.stdout).map_err(|error| format!("{invocation}: {error}"))?;
-    parse_json(stdout).map_err(|error| format!("{invocation}: {error}"))
+    let context = |error: &dyn fmt::Display| format!("cargo {}: {error}", args.join(" "));
+    let stdout = std::str::from_utf8(&out.stdout).map_err(|error| context(&error))?;
+    parse_json(stdout).map_err(|error| context(&error))
+}
+
+fn cargo_json(args: &[String]) -> Result<JsonValue, String> {
+    decode_cargo_json(args, cargo_output(args)?)
 }
 
 fn workspace_packages(metadata: &JsonValue) -> Result<BTreeMap<&str, &JsonValue>, String> {
@@ -61,6 +69,12 @@ fn workspace_packages(metadata: &JsonValue) -> Result<BTreeMap<&str, &JsonValue>
         }
     }
     Ok(packages)
+}
+
+fn binary_target<'a>(package: &'a JsonValue, binary: &str) -> Option<&'a JsonValue> {
+    array(package, "targets").ok()?.iter().find(|target| {
+        has_kind(target, "bin") && target.get("name").and_then(JsonValue::as_str) == Some(binary)
+    })
 }
 
 fn unavailable(profile: &BuildProfile, packages: &BTreeMap<&str, &JsonValue>) -> Vec<String> {
@@ -86,13 +100,7 @@ fn unavailable(profile: &BuildProfile, packages: &BTreeMap<&str, &JsonValue>) ->
     }
     for (binary, spec) in &profile.process {
         match packages.get(spec.package.as_str()) {
-            Some(package)
-                if array(package, "targets").is_ok_and(|targets| {
-                    targets.iter().any(|target| {
-                        has_kind(target, "bin")
-                            && target.get("name").and_then(JsonValue::as_str) == Some(binary)
-                    })
-                }) => {}
+            Some(package) if binary_target(package, binary).is_some() => {}
             Some(_) => reasons.push(format!("missing binary `{binary}` in `{}`", spec.package)),
             None if !profile.features.contains_key(&spec.package) => {
                 reasons.push(format!(
@@ -104,6 +112,48 @@ fn unavailable(profile: &BuildProfile, packages: &BTreeMap<&str, &JsonValue>) ->
         }
     }
     reasons
+}
+
+enum LiveProfileError {
+    Unavailable(String),
+    Failed(String),
+}
+
+impl From<String> for LiveProfileError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+fn required_features_refusal(package: &JsonValue, binary: &str, out: &Output) -> Option<String> {
+    if out.status.code() != Some(101) {
+        return None;
+    }
+    let name = string(package, "name").ok()?;
+    let target = binary_target(package, binary)?;
+    let required = target.get("required-features")?.as_array()?;
+    if required.is_empty() {
+        return None;
+    }
+    let required = required
+        .iter()
+        .map(|feature| feature.as_str().map(|feature| format!("`{feature}`")))
+        .collect::<Option<Vec<_>>>()?
+        .join(", ");
+    // Cargo evaluates indirect and dependency features for this isolated bin.
+    // Its refusal lists the complete manifest requirement, even if partly enabled.
+    let expected =
+        format!("error: target `{binary}` in package `{name}` requires the features: {required}");
+    let primary_error = std::str::from_utf8(&out.stderr)
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("error:"))?;
+    (primary_error == expected).then(|| {
+        format!(
+            "binary `{binary}` in package `{name}` has unmet required features (requires {required})"
+        )
+    })
 }
 
 fn binary_args(
@@ -432,7 +482,19 @@ struct LiveProfileCheck<'a> {
 }
 
 impl LiveProfileCheck<'_> {
-    fn check(&self, profile: &BuildProfile) -> Result<(u8, JsonValue), String> {
+    fn check(&self, profile: &BuildProfile) -> Result<(u8, JsonValue), LiveProfileError> {
+        let mut binary_units = Vec::new();
+        for (bin, spec) in &profile.process {
+            let package = self.packages[spec.package.as_str()];
+            let args = binary_args(profile, bin, package)?;
+            let output = cargo_output(&args)?;
+            if let Some(reason) = required_features_refusal(package, bin, &output) {
+                return Err(LiveProfileError::Unavailable(reason));
+            }
+            let units = decode_cargo_json(&args, output)?;
+            binary_units.push((bin, package, args, units));
+        }
+
         let mut metadata_args = build_live_cargo_metadata_args(profile);
         // The unit graph distinguishes target and host build units. Preserve all
         // metadata edges for joining those already-selected units.
@@ -451,11 +513,8 @@ impl LiveProfileCheck<'_> {
         let mut processes = Vec::new();
         let mut code = 0;
         let mut used_features = BTreeSet::new();
-        for (bin, spec) in &profile.process {
-            let package = self.packages[spec.package.as_str()];
+        for (bin, package, args, units) in binary_units {
             let root = string(package, "id")?;
-            let args = binary_args(profile, bin, package)?;
-            let units = cargo_json(&args)?;
             let graph = binary_graph(&units, root, bin)?;
             let projected = project_metadata(&raw, &graph, root)?.to_canonical_json();
             let metadata = parse_cargo_metadata_json(&projected, None)?;
@@ -469,7 +528,8 @@ impl LiveProfileCheck<'_> {
                         if !selected.contains(feature.as_str()) {
                             return Err(format!(
                                 "`{bin}` did not activate declared feature `{name}/{feature}`"
-                            ));
+                            )
+                            .into());
                         }
                         used_features.insert((name, feature));
                     }
@@ -558,9 +618,7 @@ impl LiveProfileCheck<'_> {
         for (name, features) in &profile.features {
             for feature in features {
                 if !used_features.contains(&(name, feature)) {
-                    return Err(format!(
-                        "no binary uses declared feature `{name}/{feature}`"
-                    ));
+                    return Err(format!("no binary uses declared feature `{name}/{feature}`").into());
                 }
             }
         }
@@ -665,7 +723,11 @@ pub(super) fn run(
                     failure = failure.max(code);
                     (code, JsonValue::Null, evidence)
                 }
-                Err(error) => {
+                Err(LiveProfileError::Unavailable(reason)) => {
+                    blocked = true;
+                    (NOT_RUN, jstr(&reason), JsonValue::Null)
+                }
+                Err(LiveProfileError::Failed(error)) => {
                     failure = failure.max(1);
                     (1, jstr(&error), JsonValue::Null)
                 }
