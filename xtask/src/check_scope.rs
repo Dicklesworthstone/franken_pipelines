@@ -524,43 +524,7 @@ fn extract_consumer_declaration(text: &str) -> Result<ConsumerDeclaration<'_>, S
     let mut declaration = None;
     let mut authoring_beads = BTreeSet::new();
     let mut preamble = true;
-    let mut comment = false;
-    let mut fence: Option<(u8, usize)> = None;
-    for raw in text.lines() {
-        if let Some((marker, length)) = fence {
-            let line = raw.trim_start_matches(' ');
-            if raw.len() - line.len() > 3 { continue; }
-            let count = line.bytes().take_while(|byte| *byte == marker).count();
-            if count >= length && line[count..].trim().is_empty() { fence = None; }
-            continue;
-        }
-        let mut visible = raw;
-        if comment {
-            let Some((_, rest)) = visible.split_once("-->") else { continue };
-            comment = false;
-            visible = rest;
-        }
-        if visible.starts_with("    ") || visible.starts_with('\t') { continue; }
-        let mut line = visible.trim();
-        if let Some(marker @ (b'`' | b'~')) = line.as_bytes().first().copied() {
-            let count = line.bytes().take_while(|byte| *byte == marker).count();
-            if count >= 3 {
-                fence = Some((marker, count));
-                continue;
-            }
-        }
-        if let Some((before, mut rest)) = line.split_once("<!--") {
-            line = before.trim_end();
-            loop {
-                let Some((_, after)) = rest.split_once("-->") else {
-                    comment = true;
-                    break;
-                };
-                let Some((_, next)) = after.split_once("<!--") else { break };
-                rest = next;
-            }
-        }
-
+    for line in crate::check_layers::visible_markdown_lines(text) {
         if line.starts_with("## ") {
             preamble = false;
         }

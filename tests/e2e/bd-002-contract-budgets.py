@@ -128,7 +128,10 @@ writer.emit(
     elapsed_ms=0.1,
 )
 
-# 1. Load registries/budgets.toml, verify digests.blake3, diff against §42.3 golden, recompute §42.4 totals
+# 1. Reconcile the live registry and its approved amendment against the pinned planning totals.
+amend_rel = "docs/adr/BUDGET-AMEND-001.md"
+amend_digest = tl.blake3_file(fpath(amend_rel))
+expected_amendments = [{"crate": "xtask", "adr": "BUDGET-AMEND-001", "canonical_kloc": 8, "governing_kloc": 32}]
 argv = [
     "check-budgets",
     "--budgets", "registries/budgets.toml",
@@ -155,6 +158,7 @@ ok = (
     and parsed.get("m0_kloc_target") == 290.0
     and parsed.get("cx_crates") == 8
     and parsed.get("cx_kloc_target") == 75.0
+    and parsed.get("amendments") == expected_amendments
 )
 active_contract_inputs = {
     f"contract:{r['crate']}": tl.blake3_file(fpath(r["contract"]))
@@ -164,6 +168,7 @@ active_contract_inputs = {
 writer.emit(
     step="budgets.load_and_reconcile",
     inputs={
+        "budget_amendment": amend_digest,
         "budgets": budgets_digest,
         "golden_map": py_map_digest,
         "golden_totals": totals_digest,
@@ -476,6 +481,9 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
     def build_scratch_ws(sub: str, members: list[tuple[str, str, str | None]]) -> str:
         ws_dir = os.path.join(tmpdir, sub)
         os.makedirs(ws_dir, exist_ok=True)
+        scratch_adr = os.path.join(ws_dir, amend_rel)
+        os.makedirs(os.path.dirname(scratch_adr), exist_ok=True)
+        shutil.copyfile(fpath(amend_rel), scratch_adr)
         mem_toml = ", ".join(f'"{rel}"' for rel, _, _ in members)
         with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as fh:
             fh.write(f'[workspace]\nresolver = "3"\nmembers = [{mem_toml}]\n')
@@ -495,7 +503,10 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
     for row in live_active_rows:
         cpath = row.get("contract", f"crates/{row['crate']}/CONTRACT.md")
         rel_dir = os.path.dirname(cpath) or row["crate"]
-        body = open(fpath(cpath), "r", encoding="utf-8").read() if os.path.isfile(fpath(cpath)) else xtask_contract_text
+        body = xtask_contract_text
+        if os.path.isfile(fpath(cpath)):
+            with open(fpath(cpath), encoding="utf-8") as fh:
+                body = fh.read()
         live_member_specs.append((rel_dir, row["crate"], body))
 
     # 5f: active + planned == 74 != 75 (drop target_planned's [[crate]] block)
@@ -723,6 +734,89 @@ for step_name, fault_class, trial_idx, fixture_rel, required_tokens in budget_mu
         exec_rec=exec_rec,
         elapsed_ms=dt,
     )
+
+def amendment_receipt(stdout: str) -> dict:
+    try:
+        receipt = json.loads(stdout)
+    except json.JSONDecodeError:
+        return {}
+    return receipt if isinstance(receipt, dict) else {}
+
+
+# Exercise amendment reconciliation independently of the live active-contract check above.
+proc, exec_rec, dt = tl.run_binary(
+    "xtask", XTASK_BIN, bin_digest, ["check-budgets", "--no-contract-files", "--json"], REPO_ROOT,
+)
+parsed = amendment_receipt(proc.stdout)
+expected = {"amendments": expected_amendments, "total_kloc_target": 653, "m0_kloc_target": 290}
+observed = {key: parsed.get(key) for key in expected}
+ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and observed == expected
+writer.emit(
+    step="budgets.approved_canonical_amendment",
+    inputs={"budgets": budgets_digest, "adr": amend_digest, "golden_map": py_map_digest, "golden_totals": totals_digest},
+    expected={"t": "obj", "v": expected, "src": "spec:BD-002"},
+    observed={"t": "obj", "v": observed},
+    cmp_op="eq", verdict="PASS" if ok else "FAIL", decision="accepted" if ok else "refused",
+    reason=None if ok else f"approved amendment reconciliation failed: {parsed.get('errors', [])}",
+    refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=dt,
+)
+
+with tempfile.TemporaryDirectory(prefix="fpline-bd002-amend-") as tmpdir:
+    with open(fpath(amend_rel), encoding="utf-8") as fh:
+        adr_text = fh.read()
+
+    def replace_once(text: str, before: str, after: str) -> str:
+        assert text.count(before) == 1, f"expected one mutation anchor {before!r}"
+        return text.replace(before, after, 1)
+
+    xtask_layer = '[[crate]]\ncrate = "xtask"\nlayer = "T"'
+    cases = [
+        ("missing_reference", replace_once(raw_budgets_text, 'budget_amend = "BUDGET-AMEND-001"\n', ""), adr_text,
+         "kloc_target", "valid `budget_amend` reference"),
+        ("missing_file", raw_budgets_text, None, "kloc_target", "failed to resolve"),
+        ("proposed_status", raw_budgets_text, replace_once(adr_text, "**Status:** `approved`", "**Status:** `proposed`"),
+         "kloc_target", "must have Status `approved`"),
+        ("wrong_crate", raw_budgets_text, replace_once(adr_text, "**Crate:** `xtask`", "**Crate:** `fpline-core`"),
+         "kloc_target", "Crate is `fpline-core`"),
+        ("wrong_current", raw_budgets_text, replace_once(adr_text, "**Current kLOC:** `8.0`", "**Current kLOC:** `9.0`"),
+         "kloc_target", "Current kLOC must equal canonical 8"),
+        ("wrong_proposed", raw_budgets_text, replace_once(adr_text, "**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `33.0`"),
+         "kloc_target", "Proposed kLOC must equal registry 32"),
+        ("changed_layer", replace_once(raw_budgets_text, xtask_layer, xtask_layer.replace('"T"', '"K"')), adr_text,
+         "layer", "expected `T`, observed `K`"),
+    ]
+    for trial, (name, budgets_text, case_adr, cell, diagnostic) in enumerate(cases, start=12):
+        case_root = os.path.join(tmpdir, name)
+        case_budget = os.path.join(case_root, "budgets.toml")
+        case_adr_path = os.path.join(case_root, amend_rel)
+        os.makedirs(os.path.dirname(case_adr_path))
+        with open(case_budget, "w", encoding="utf-8") as fh:
+            fh.write(budgets_text)
+        inputs = {"budgets": tl.blake3_file(case_budget), "golden_map": py_map_digest, "golden_totals": totals_digest}
+        if case_adr is not None:
+            with open(case_adr_path, "w", encoding="utf-8") as fh:
+                fh.write(case_adr)
+            inputs["adr"] = tl.blake3_file(case_adr_path)
+        proc, exec_rec, dt = tl.run_binary(
+            "xtask", XTASK_BIN, bin_digest,
+            ["check-budgets", "--budgets", case_budget, "--repo-root", case_root,
+             "--no-contract-files", "--no-pin-check", "--json"], REPO_ROOT,
+        )
+        parsed = amendment_receipt(proc.stdout)
+        errors = parsed.get("errors", [])
+        caught = (proc.returncode == 1 and parsed.get("verdict") == "FAIL" and parsed.get("amendments") == []
+                  and isinstance(errors, list)
+                  and any(isinstance(e, str) and f"row `xtask` cell `{cell}`" in e and diagnostic in e for e in errors))
+        writer.emit(
+            step=f"mutation.budget_amendment_{name}", inputs=inputs,
+            expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-002"},
+            observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+            cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
+            reason=None if caught else f"missing diagnostic {diagnostic!r}: {errors[:3]}", refusal=None,
+            fault={"class": f"budget_amendment_{name}", "library": amend_digest, "trial": trial,
+                   "control": "xtask.check-budgets" if caught else "missed"},
+            exec_rec=exec_rec, elapsed_ms=dt,
+        )
 
 receipt = writer.finish_and_write(LOG_PATH)
 print(tl.canonical_json(receipt))

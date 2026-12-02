@@ -376,23 +376,22 @@ pub(crate) fn parse_adr_status(markdown: &str) -> Option<String> {
         if idx >= 40 {
             break;
         }
-        if let Some((label, raw_val)) = extract_bullet_field(line)
-            && label.eq_ignore_ascii_case("status")
-        {
-            return Some(raw_val.to_string());
-        }
-        let plain = line
-            .strip_prefix("- ")
-            .or_else(|| line.strip_prefix("* "))
-            .unwrap_or(line)
-            .trim();
-        if let Some((label, raw_val)) = plain.split_once(':')
-            && label.trim().trim_matches('*').eq_ignore_ascii_case("status")
-        {
-            return Some(raw_val.trim().to_string());
+        if let Some(status) = extract_adr_status_field(line) {
+            return Some(status.to_string());
         }
     }
     None
+}
+
+fn extract_adr_status_field(line: &str) -> Option<&str> {
+    if let Some((label, value)) = extract_bullet_field(line)
+        && label.eq_ignore_ascii_case("status")
+    {
+        return Some(value);
+    }
+    let plain = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line).trim();
+    let (label, value) = plain.split_once(':')?;
+    label.trim().trim_matches('*').eq_ignore_ascii_case("status").then(|| value.trim())
 }
 
 pub(crate) fn has_approved_adr_status(markdown: &str) -> bool {
@@ -403,11 +402,19 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
     let (mut record_id, mut status, mut crate_name) = (String::new(), String::new(), String::new());
     let (mut current_kloc, mut proposed_kloc, mut raise_or_split) = (None, None, None);
     let mut consuming_beads = Vec::new();
+    let mut seen = BTreeSet::new();
 
-    for line in markdown.lines().map(str::trim) {
-        let Some((label, raw_val)) = extract_bullet_field(line) else { continue };
+    for line in visible_markdown_lines(markdown).take_while(|line| !line.starts_with("## ")) {
+        let Some((label, raw_val)) = extract_bullet_field(line)
+            .or_else(|| extract_adr_status_field(line).map(|value| ("status", value))) else { continue };
+        let label = label.to_ascii_lowercase();
+        if matches!(label.as_str(), "record id" | "status" | "crate" | "current kloc" | "proposed kloc")
+            && !seen.insert(label.clone())
+        {
+            return None;
+        }
         let val = raw_val.split("*(").next().unwrap_or(raw_val).trim().trim_matches('`').trim();
-        match label.to_ascii_lowercase().as_str() {
+        match label.as_str() {
             "record id" => record_id = val.to_string(),
             "status" => status = raw_val.to_string(),
             "crate" => crate_name = val.to_string(),
@@ -422,11 +429,6 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
             }
             _ => {}
         }
-    }
-    if status.is_empty()
-        && let Some(s) = parse_adr_status(markdown)
-    {
-        status = s;
     }
     if record_id.is_empty() { return None; }
     consuming_beads.sort();
@@ -500,6 +502,47 @@ fn hub_adr_allowed_edges(documents: &[(PathBuf, String)]) -> BTreeSet<String> {
         }
     }
     allowed
+}
+
+pub(crate) fn visible_markdown_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut comment = false;
+    let mut fence: Option<(u8, usize)> = None;
+    text.lines().filter_map(move |raw| {
+        if let Some((marker, length)) = fence {
+            let line = raw.trim_start_matches(' ');
+            if raw.len() - line.len() > 3 { return None; }
+            let count = line.bytes().take_while(|byte| *byte == marker).count();
+            if count >= length && line[count..].trim().is_empty() { fence = None; }
+            return None;
+        }
+        let mut visible = raw;
+        if comment {
+            let (_, rest) = visible.split_once("-->")?;
+            comment = false;
+            visible = rest;
+        }
+        if visible.starts_with("    ") || visible.starts_with('\t') { return None; }
+        let mut line = visible.trim();
+        if let Some(marker @ (b'`' | b'~')) = line.as_bytes().first().copied() {
+            let count = line.bytes().take_while(|byte| *byte == marker).count();
+            if count >= 3 {
+                fence = Some((marker, count));
+                return None;
+            }
+        }
+        if let Some((before, mut rest)) = line.split_once("<!--") {
+            line = before.trim_end();
+            loop {
+                let Some((_, after)) = rest.split_once("-->") else {
+                    comment = true;
+                    break;
+                };
+                let Some((_, next)) = after.split_once("<!--") else { break };
+                rest = next;
+            }
+        }
+        Some(line)
+    })
 }
 
 fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {

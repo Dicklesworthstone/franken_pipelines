@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 pub use crate::hash::blake3::hex_digest as blake3_hex;
+use crate::check_layers::{parse_budget_amend_adr, read_contained_adr};
 use crate::json::{self, escape_str as json_escape, Json};
 use crate::toml_lite::{self, Value as TomlValue};
 
@@ -484,6 +485,19 @@ impl BudgetRegistry {
         }
         ComputedTotals { by_layer, u_plus_t, by_milestone, total_crates, total_kloc_target, cx_crates_count, cx_kloc_target }
     }
+
+    fn compute_plan_totals(&self, amendments: &[ApprovedBudgetAmendment]) -> ComputedTotals {
+        if amendments.is_empty() {
+            return self.compute_totals();
+        }
+        let mut plan = self.clone();
+        for amendment in amendments {
+            if let Some(row) = plan.crates.iter_mut().find(|row| row.crate_name == amendment.crate_name) {
+                row.kloc_target = amendment.canonical_kloc;
+            }
+        }
+        plan.compute_totals()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -947,17 +961,63 @@ impl fmt::Display for ReconcileError {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct ApprovedBudgetAmendment {
+    crate_name: String,
+    adr: String,
+    canonical_kloc: f64,
+    governing_kloc: f64,
+}
+
+fn verify_budget_amendment(
+    row: &BudgetRow,
+    canonical_kloc: f64,
+    repo_root: &Path,
+) -> Result<ApprovedBudgetAmendment, String> {
+    let reference = row.budget_amend.as_deref().filter(|reference| is_valid_budget_amend_ref(reference))
+        .ok_or("a changed canonical target requires a valid `budget_amend` reference")?;
+    let adr_dir = crate::rust_scan::resolve_contained_path(repo_root, &repo_root.join("docs/adr"))?;
+    let path = adr_dir.join(format!("{reference}.md"));
+    let markdown = read_contained_adr(&adr_dir, &path)?
+        .ok_or_else(|| format!("ADR {} is not a regular file", path.display()))?;
+    let adr = parse_budget_amend_adr(&markdown, &path)
+        .ok_or_else(|| format!("ADR `{reference}` has missing or ambiguous amendment metadata"))?;
+    if adr.record_id != reference {
+        return Err(format!("ADR `{reference}` Record ID is `{}`", adr.record_id));
+    }
+    if !adr.status.trim().trim_matches('`').trim().eq_ignore_ascii_case("approved") {
+        return Err(format!("ADR `{reference}` must have Status `approved`, observed `{}`", adr.status));
+    }
+    if adr.crate_name != row.crate_name {
+        return Err(format!("ADR `{reference}` Crate is `{}`, expected `{}`", adr.crate_name, row.crate_name));
+    }
+    if adr.current_kloc != Some(canonical_kloc) {
+        return Err(format!("ADR `{reference}` Current kLOC must equal canonical {canonical_kloc}, observed {:?}", adr.current_kloc));
+    }
+    if adr.proposed_kloc != Some(row.kloc_target) {
+        return Err(format!("ADR `{reference}` Proposed kLOC must equal registry {}, observed {:?}", row.kloc_target, adr.proposed_kloc));
+    }
+    Ok(ApprovedBudgetAmendment {
+        crate_name: row.crate_name.clone(),
+        adr: reference.to_string(),
+        canonical_kloc,
+        governing_kloc: row.kloc_target,
+    })
+}
+
 /// Reconciles every row of `registry` cell by cell (`crate`, `layer`, `subsystem`, `main_deps`,
 /// `kloc_target`, `first_ship`, `first_ship_slices`) against the parsed §42.3 Markdown table.
-pub fn reconcile_against_crate_map(
+fn reconcile_against_crate_map(
     registry: &BudgetRegistry,
     crate_map_md: &str,
     require_exact_75: bool,
-) -> Result<(), Vec<ReconcileError>> {
+    repo_root: &Path,
+) -> Result<Vec<ApprovedBudgetAmendment>, Vec<ReconcileError>> {
     let canonical = parse_crate_map_markdown(crate_map_md).map_err(|msg| {
         vec![ReconcileError { crate_name: "<crate-map>".to_string(), cell: "table".to_string(), message: msg }]
     })?;
     let mut errors = Vec::new();
+    let mut amendments = Vec::new();
     let canon_by_name: BTreeMap<&str, &CanonicalMapRow> = canonical.iter().map(|r| (r.crate_name.as_str(), r)).collect();
     let reg_by_name: BTreeMap<&str, &BudgetRow> = registry.crates.iter().map(|r| (r.crate_name.as_str(), r)).collect();
 
@@ -995,8 +1055,12 @@ pub fn reconcile_against_crate_map(
         if act.main_deps != exp.main_deps {
             push_err(&mut errors, &exp.crate_name, "main_deps", format!("expected {:?}, observed {:?}", exp.main_deps, act.main_deps));
         }
-        if (act.kloc_target - exp.kloc_target).abs() > 1e-9 {
-            push_err(&mut errors, &exp.crate_name, "kloc_target", format!("expected {:.1}, observed {:.1}", exp.kloc_target, act.kloc_target));
+        if act.kloc_target != exp.kloc_target {
+            match verify_budget_amendment(act, exp.kloc_target, repo_root) {
+                Ok(amendment) => amendments.push(amendment),
+                Err(error) => push_err(&mut errors, &exp.crate_name, "kloc_target",
+                    format!("expected {}, observed {}: {error}", exp.kloc_target, act.kloc_target)),
+            }
         }
         if act.first_ship != exp.first_ship {
             push_err(&mut errors, &exp.crate_name, "first_ship", format!("expected `{}`, observed `{}`", exp.first_ship, act.first_ship));
@@ -1005,7 +1069,7 @@ pub fn reconcile_against_crate_map(
             push_err(&mut errors, &exp.crate_name, "first_ship_slices", format!("expected {:?}, observed {:?}", exp.first_ship_slices, act.first_ship_slices));
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() { Ok(amendments) } else { Err(errors) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,7 +1375,7 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Ok(reg) => reg,
         Err(errs) => {
             errors.extend(errs.into_iter().map(|e| e.to_string()));
-            return emit_budgets_result(json_out, &budgets_path, None, &errors);
+            return emit_budgets_result(json_out, &budgets_path, None, &[], &errors);
         }
     };
 
@@ -1331,7 +1395,7 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Ok(b) => b,
         Err(e) => {
             errors.push(format!("failed to read golden crate map `{}`: {e}", golden_map_path.display()));
-            return emit_budgets_result(json_out, &budgets_path, None, &errors);
+            return emit_budgets_result(json_out, &budgets_path, None, &[], &errors);
         }
     };
     let map_digest = blake3_hex(&map_bytes);
@@ -1345,15 +1409,19 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Ok(s) => s,
         Err(e) => {
             errors.push(format!("golden crate map is not valid UTF-8: {e}"));
-            return emit_budgets_result(json_out, &budgets_path, None, &errors);
+            return emit_budgets_result(json_out, &budgets_path, None, &[], &errors);
         }
     };
 
-    if let Err(rec_errs) = reconcile_against_crate_map(&registry, &map_md, true) {
-        errors.extend(rec_errs.into_iter().map(|e| e.to_string()));
-    }
+    let amendments = match reconcile_against_crate_map(&registry, &map_md, true, &repo_root) {
+        Ok(amendments) => amendments,
+        Err(rec_errs) => {
+            errors.extend(rec_errs.into_iter().map(|e| e.to_string()));
+            Vec::new()
+        }
+    };
 
-    let totals = registry.compute_totals();
+    let totals = registry.compute_plan_totals(&amendments);
     match fs::read_to_string(&golden_totals_path) {
         Ok(totals_json) => {
             if let Err(tot_errs) = verify_totals_against_golden(
@@ -1365,13 +1433,14 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Err(e) => errors.push(format!("failed to read golden totals `{}`: {e}", golden_totals_path.display())),
     }
 
-    emit_budgets_result(json_out, &budgets_path, Some((&registry, &totals, &map_digest)), &errors)
+    emit_budgets_result(json_out, &budgets_path, Some((&registry, &totals, &map_digest)), &amendments, &errors)
 }
 
 fn emit_budgets_result(
     json_out: bool,
     budgets_path: &Path,
     summary: Option<(&BudgetRegistry, &ComputedTotals, &str)>,
+    amendments: &[ApprovedBudgetAmendment],
     errors: &[String],
 ) -> ExitCode {
     let passed = errors.is_empty();
@@ -1382,8 +1451,13 @@ fn emit_budgets_result(
             let mut active_names: Vec<&str> = reg.active_crates().map(|r| r.crate_name.as_str()).collect();
             active_names.sort();
             let ac_json: Vec<String> = active_names.iter().map(|n| json_escape(n)).collect();
+            let edits = amendments.iter().map(|amendment| format!(
+                "{{\"crate\":{},\"adr\":{},\"canonical_kloc\":{},\"governing_kloc\":{}}}",
+                json_escape(&amendment.crate_name), json_escape(&amendment.adr),
+                amendment.canonical_kloc, amendment.governing_kloc,
+            )).collect::<Vec<_>>().join(",");
             println!(
-                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"{}\",\"crates\":{},\"active\":{},\"planned\":{},\"active_crates\":[{}],\"total_kloc_target\":{:.1},\"m0_crates\":{},\"m0_kloc_target\":{:.1},\"cx_crates\":{},\"cx_kloc_target\":{:.1},\"crate_map_blake3\":\"blake3:{digest}\",\"errors\":[{}]}}",
+                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"{}\",\"crates\":{},\"active\":{},\"planned\":{},\"active_crates\":[{}],\"total_kloc_target\":{:.1},\"m0_crates\":{},\"m0_kloc_target\":{:.1},\"cx_crates\":{},\"cx_kloc_target\":{:.1},\"crate_map_blake3\":\"blake3:{digest}\",\"amendments\":[{edits}],\"errors\":[{}]}}",
                 json_escape(&budgets_path.display().to_string()),
                 if passed { "PASS" } else { "FAIL" },
                 tot.total_crates, reg.active_crates().count(), reg.planned_crates().count(),
@@ -1393,7 +1467,7 @@ fn emit_budgets_result(
             );
         } else {
             println!(
-                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"FAIL\",\"errors\":[{}]}}",
+                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"FAIL\",\"amendments\":[],\"errors\":[{}]}}",
                 json_escape(&budgets_path.display().to_string()), es.join(",")
             );
         }
@@ -1701,7 +1775,9 @@ mod tests {
         assert_eq!(reg.schema, 1);
         assert_eq!(reg.crates.len(), 75);
         assert!(reg.by_name("fpline-authz").is_some(), "fpline-authz must be present");
-        let totals = reg.compute_totals();
+        let map_md = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).expect("read map");
+        let amendments = reconcile_against_crate_map(&reg, &map_md, true, &root).expect("reconcile budgets");
+        let totals = reg.compute_plan_totals(&amendments);
         assert_eq!(totals.total_crates, 75);
         assert_eq!(totals.total_kloc_target, 653.0);
         assert_eq!(totals.by_milestone[&Milestone::M0].crates, 31);
@@ -1885,7 +1961,7 @@ mod tests {
                 perm.crates.swap(i, j);
             }
             assert_eq!(perm.compute_totals(), base_totals, "totals drifted on trial {trial}");
-            reconcile_against_crate_map(&perm, &map_md, true).expect("reordered rows must reconcile");
+            reconcile_against_crate_map(&perm, &map_md, true, &root).expect("reordered rows must reconcile");
         }
     }
 
@@ -1938,7 +2014,7 @@ mod tests {
             let mut mutated = base.clone();
             mutated.crates.insert(pos, extra.clone());
             for exact in [true, false] {
-                let errs = reconcile_against_crate_map(&mutated, &map_md, exact)
+                let errs = reconcile_against_crate_map(&mutated, &map_md, exact, &root)
                     .expect_err("76th row without BUDGET-AMEND must fail everywhere");
                 assert!(errs.iter().any(|e| e.crate_name == "fpline-undeclared-76th" && e.message.contains("BUDGET-AMEND")));
             }
@@ -1985,9 +2061,77 @@ mod tests {
         let map_md = String::from_utf8(map_bytes).expect("UTF-8 crate map");
         let totals_json = fs::read_to_string(root.join("data/golden/bd-002/totals-42.4.json")).expect("read totals");
         let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), Some(&root)).expect("load budgets");
-        reconcile_against_crate_map(&reg, &map_md, true).expect("cell-by-cell reconciliation must pass");
-        verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), Some(&digest), &totals_json)
+        let amendments = reconcile_against_crate_map(&reg, &map_md, true, &root)
+            .expect("cell-by-cell reconciliation must pass");
+        verify_totals_against_golden(&reg.compute_plan_totals(&amendments), reg.targets.as_ref(), Some(&digest), &totals_json)
             .expect("§42.4 totals must match golden");
+    }
+
+    #[test]
+    fn approved_live_canonical_amendment_preserves_plan_totals() {
+        let root = repo_root();
+        let map = fs::read(root.join("data/golden/bd-002/crate-map-42.3.md")).unwrap();
+        let digest = blake3_hex(&map);
+        assert_eq!(digest, PINNED_CRATE_MAP_BLAKE3);
+        let map = String::from_utf8(map).unwrap();
+        let totals = fs::read_to_string(root.join("data/golden/bd-002/totals-42.4.json")).unwrap();
+        // Keep this test focused on the amendment. The live active-set test also validates contracts.
+        let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
+        let amendments = reconcile_against_crate_map(&reg, &map, true, &root).expect("approved amendment");
+        assert_eq!(amendments, [ApprovedBudgetAmendment {
+            crate_name: "xtask".into(), adr: "BUDGET-AMEND-001".into(), canonical_kloc: 8.0, governing_kloc: 32.0,
+        }]);
+        assert_eq!(reg.by_name("xtask").unwrap().kloc_target, 32.0);
+        verify_totals_against_golden(&reg.compute_plan_totals(&amendments), reg.targets.as_ref(), Some(&digest), &totals)
+            .expect("amendment must preserve the §42.4 planning totals");
+    }
+
+    #[test]
+    fn canonical_budget_amendments_reject_missing_or_mismatched_evidence() {
+        let root = repo_root();
+        let map = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).unwrap();
+        let mut reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
+        let adr = fs::read_to_string(root.join("docs/adr/BUDGET-AMEND-001.md")).unwrap();
+        let tmp = std::env::temp_dir().join(format!("fpline-bd002-amend-{}", std::process::id()));
+        let dir = tmp.join("docs/adr");
+        fs::create_dir_all(&dir).unwrap();
+        let row_index = reg.crates.iter().position(|r| r.crate_name == "xtask").unwrap();
+        assert_eq!(reg.crates[row_index].kloc_target, 32.0);
+
+        let reference = reg.crates[row_index].budget_amend.take().expect("amended xtask row");
+        let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("no reference must fail");
+        assert_eq!((errors[0].crate_name.as_str(), errors[0].cell.as_str()), ("xtask", "kloc_target"));
+        assert!(errors[0].message.contains("valid `budget_amend` reference"), "{errors:?}");
+        reg.crates[row_index].budget_amend = Some(reference);
+        let missing = dir.join("BUDGET-AMEND-001.md");
+        assert!(!missing.exists());
+        let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("no ADR file must fail");
+        assert!(errors.iter().any(|e| e.cell == "kloc_target" && e.message.contains("failed to resolve")
+            && e.message.contains("BUDGET-AMEND-001.md")), "{errors:?}");
+
+        for (from, to, diagnostic) in [
+            ("**Status:** `approved`", "**Status:** `proposed`", "must have Status `approved`"),
+            ("**Crate:** `xtask`", "**Crate:** `fpline-core`", "Crate is `fpline-core`"),
+            ("**Current kLOC:** `8.0`", "**Current kLOC:** `8.0000000001`", "Current kLOC must equal canonical 8"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `32.0000000001`", "Proposed kLOC must equal registry 32"),
+            ("**Record ID:** `BUDGET-AMEND-001`", "**Record ID:** `BUDGET-AMEND-002`", "Record ID is `BUDGET-AMEND-002`"),
+            ("**Status:** `approved`", "**Status:** `proposed`\n- **Status:** `approved`", "ambiguous amendment metadata"),
+            ("- **Status:** `approved`", "<!--\n- **Status:** `approved`\n-->", "must have Status `approved`"),
+        ] {
+            let edited = adr.replacen(from, to, 1);
+            assert_ne!(edited, adr, "mutation must change {from}");
+            fs::write(&missing, edited).unwrap();
+            let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("mutated ADR must fail");
+            assert!(errors.iter().any(|e| e.crate_name == "xtask" && e.cell == "kloc_target"
+                && e.message.contains(diagnostic)), "{diagnostic}: {errors:?}");
+        }
+        fs::write(&missing, adr).unwrap();
+        reconcile_against_crate_map(&reg, &map, true, &tmp).expect("restored ADR must pass");
+        reg.crates[row_index].layer = Layer::K;
+        let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("amendment cannot change layer");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!((errors[0].crate_name.as_str(), errors[0].cell.as_str()), ("xtask", "layer"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2009,7 +2153,7 @@ mod tests {
         let map_md = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).expect("read map");
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-76th-crate.toml"), None).expect("parse");
         assert_eq!(reg.crates.len(), 76);
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("76th crate must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("76th crate must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-wording" && e.cell == "crate"));
     }
 
@@ -2021,7 +2165,7 @@ mod tests {
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-swapped-milestone.toml"), None).expect("parse");
         verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), None, &totals_json)
             .expect("swapped milestone intentionally preserves all §42.4 totals");
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("swapped milestone must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("swapped milestone must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-core" && e.cell == "first_ship"));
         assert!(errs.iter().any(|e| e.crate_name == "fpline-crs" && e.cell == "first_ship"));
     }
@@ -2034,7 +2178,7 @@ mod tests {
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-equal-opposite-kloc.toml"), None).expect("parse");
         verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), None, &totals_json)
             .expect("equal-and-opposite kLOC intentionally preserves all §42.4 totals");
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("equal-and-opposite kLOC must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("equal-and-opposite kLOC must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-core" && e.cell == "kloc_target"));
         assert!(errs.iter().any(|e| e.crate_name == "fpline-formats" && e.cell == "kloc_target"));
     }
@@ -2044,7 +2188,7 @@ mod tests {
         let root = repo_root();
         let map_md = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).expect("read map");
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-dropped-dep-clause.toml"), None).expect("parse");
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("dropped dep clause must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("dropped dep clause must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-fa-bridge" && e.cell == "main_deps" && e.message.contains("fpline-books")));
     }
 
