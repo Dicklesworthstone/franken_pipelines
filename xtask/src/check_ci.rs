@@ -1548,12 +1548,7 @@ pub(crate) fn verify_fixtures_dir(fixture_dir: &Path, lanes: &LanesConfig) -> Re
                 let pid = json::parse(&content).ok().and_then(|j| j.get("lane_id").and_then(Json::as_str).map(str::to_owned)).unwrap_or_default();
                 let set: Vec<_> = EXPECTED_LANES.iter().map(|(id, t, m, _)| {
                     if *id == pid { (rel.to_owned(), content.clone()) }
-                    else {
-                        let mut control = synthetic_green_receipt(id, t, m);
-                        // These pinned negatives predate formats evidence.
-                        control.formats_output_digest = None;
-                        (format!("{id}.json"), render_lane_receipt_json(&control))
-                    }
+                    else { (format!("{id}.json"), render_lane_receipt_json(&synthetic_green_receipt(id, t, m))) }
                 }).collect();
                 aggregate_lane_receipts(&set, lanes).qualified
             }

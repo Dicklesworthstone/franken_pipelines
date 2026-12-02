@@ -25,6 +25,7 @@
   "checks": {},
   "exact_digest": "blake3:4444444444444444444444444444444444444444444444444444444444444444",
   "bitwise_portable_digest": "blake3:5555555555555555555555555555555555555555555555555555555555555555",
+  "formats_output_digest": "blake3:c75a28447c52fd4071566ef653a7895b8eb2ec0f8fad83d76accba71fbfb434c",
   "verdict": "PASS",
   "diagnostic": null
 }
