@@ -5,7 +5,8 @@
 - **Subsystem:** Survey (sans-I/O harvesters)
 - **kLOC TARGET:** 16.0
 - **First-ship milestone:** M0, staged source admission
-- **Earliest consuming bead:** BD-049; governed acquisition remains BD-050
+- **Authoring bead:** `BD-049`
+- **Earliest consuming bead:** `BD-050` (`fpl-bd-050-laj`)
 
 ## Purpose
 
