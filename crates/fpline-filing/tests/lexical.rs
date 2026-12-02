@@ -94,7 +94,10 @@ fn exact_major_to_minor_conversion_preserves_money_encoding_precision() {
     assert_eq!(money.source_scale(), 3);
     assert_eq!(money.reporting_scale(), 1);
     assert_eq!(money.to_parts().mantissa, -12300);
-    assert_eq!(Money::decode(&money.encode().unwrap()).unwrap(), money);
+    let decoded = Money::decode(&money.encode().unwrap()).unwrap();
+    assert_eq!(decoded, money);
+    assert_eq!(decoded.to_parts(), money.to_parts());
+    assert_eq!(decoded.source_scale(), money.source_scale());
     assert_eq!(parse_decimal("1.230e2").unwrap().to_money(Ccy::Cad, 0).unwrap().minor(), 12300);
     assert_eq!(parse_decimal("10").unwrap().to_money(Ccy::Usd, 0).unwrap().wire_scale(), 0);
     assert_eq!(parse_decimal("-0.000").unwrap().to_money(Ccy::Usd, 3).unwrap().source_scale(), 3);

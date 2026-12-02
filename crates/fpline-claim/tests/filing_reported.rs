@@ -209,6 +209,9 @@ fn money_uses_exact_major_units_and_keeps_currency_and_source_precision() {
         &request(Meaning::Other, Meaning::Other), TotalScope::Complete).unwrap());
     assert_eq!(total.value(), Rational::new(3, 2).unwrap());
     assert_eq!(selection.fact().value(), &FilingValueView::Money(precise));
+    let FilingValueView::Money(projected) = selection.fact().value() else { panic!("expected filed money") };
+    assert_eq!(projected.to_parts(), precise.to_parts());
+    assert_eq!(projected.precision(), precise.precision());
 }
 
 #[test]

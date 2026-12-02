@@ -3,6 +3,7 @@ use fpline_formats::qty::{self, QtyParts};
 use fpline_units::{ClassifiedOutput, OutputClass};
 use std::{
     fmt,
+    hash::{Hash, Hasher},
     marker::PhantomData,
     ops::{Add, Sub},
     str::FromStr,
@@ -67,7 +68,9 @@ impl MoneyPrecision {
 ///
 /// The private wire mantissa retains source encodings such as 1.500 at scale 3.
 /// The minor amount is always cents. Constructors verify exact agreement.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+/// Equality and hashing use currency and minor units. Compare `to_parts` or
+/// `encode` output when source precision is part of the comparison.
+#[derive(Clone, Copy, Debug)]
 pub struct Money {
     ccy: Ccy,
     minor: i128,
@@ -189,6 +192,17 @@ impl Money {
         self.ccy == other.ccy && self.minor == other.minor
     }
 }
+impl PartialEq for Money {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_amount(*other)
+    }
+}
+impl Eq for Money {}
+impl Hash for Money {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.ccy, self.minor).hash(state);
+    }
+}
 impl ClassifiedOutput for Money {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
 }
@@ -261,9 +275,11 @@ impl Currency for Cad {
 
 /// A static currency boundary. Addition is checked and cannot mix currencies.
 ///
-/// ```compile_fail
-/// use fpline_money::{UsdMoney, CadMoney};
-/// let invalid = UsdMoney::new(100) + CadMoney::new(100);
+/// `usd_plus_cad`: the USD addition operator requires a USD right-hand operand.
+///
+/// ```compile_fail,E0308
+/// use fpline_money::{CadMoney, UsdMoney};
+/// let _ = UsdMoney::new(100) + CadMoney::new(100);
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct TypedMoney<C: Currency> {

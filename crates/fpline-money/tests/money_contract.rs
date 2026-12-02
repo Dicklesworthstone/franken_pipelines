@@ -1,10 +1,15 @@
-use fpline_core::{Digest, hash::hash};
+use fpline_core::{
+    Digest,
+    hash::{hash, sha256_bytes},
+};
 use fpline_formats::QtyParts;
 use fpline_money::{
     CadMoney, Ccy, ExactMajor, FaRoundingLaw, FxClaim, FxClaimSpec, FxDate, FxPair, FxRateType,
     FxSource, LargestRemainderRule, Money, MoneyError, MoneyPrecision, Price, Refusal, Share,
     UsdMoney, convert_fx,
-    fa::{FA_CAD_UNIT, FA_COMPARISON_REVISION, FA_USD_UNIT, FaAmount},
+    fa::{
+        FA_CAD_UNIT, FA_COMPARISON_REVISION, FA_UNIT_VERSION, FA_USD_UNIT, FaAmount, FaMappedAmount,
+    },
     round_decimal, split,
 };
 use fpline_units::{
@@ -12,6 +17,11 @@ use fpline_units::{
     PressureAbs, PressureUnit, Rational, Registry, RoundingMode, RoundingRule, RuleId, Source,
     TempAbs, Unit, WaterBasis, constants,
 };
+use std::{collections::HashSet, fs, path::Path};
+
+#[allow(dead_code)]
+#[path = "../../../xtask/src/toml_lite.rs"]
+mod toml_lite;
 
 fn source() -> Source {
     Source::new("fixture:BD-015-arithmetic", Digest::from_bytes([42; 32])).unwrap()
@@ -175,6 +185,50 @@ fn each_invoice_line_has_one_named_rounding() {
 }
 
 #[test]
+fn quantity_scaling_multiplies_the_exact_pre_rounding_product_by_ten() {
+    let round = rule(RoundingMode::HalfEven);
+    let product = |exact| {
+        let ExactMajor::DecimalProduct {
+            a,
+            a_scale,
+            b,
+            b_scale,
+        } = exact
+        else {
+            panic!("expected exact invoice product, got {exact:?}");
+        };
+        Rational::new(a * b, 10_u128.pow(u32::from(a_scale) + u32::from(b_scale))).unwrap()
+    };
+    for ccy in [Ccy::Usd, Ccy::Cad] {
+        for (rate, rate_scale) in [(125, 3), (-125, 3), (12_345, 5)] {
+            for (amount, scale) in [(0, 0), (1, 0), (237, 3), (50_001, 6)] {
+                let quantity = energy(amount, scale);
+                let price = Price::new(ccy, rate, rate_scale, quantity.kind_and_basis()).unwrap();
+                let original = price.quote(&quantity, &round).unwrap();
+                let scaled = price.quote(&energy(amount * 10, scale), &round).unwrap();
+                let original_product = product(original.exact_major);
+                let expected = Rational::new(
+                    rate * amount,
+                    10_u128.pow(u32::from(rate_scale) + u32::from(scale)),
+                )
+                .unwrap();
+                assert_eq!(original_product, expected);
+                assert_eq!(
+                    product(scaled.exact_major),
+                    original_product
+                        .checked_mul(Rational::from_integer(10))
+                        .unwrap(),
+                    "{ccy} rate {rate} at scale {rate_scale}, quantity {amount} at scale {scale}"
+                );
+                if (rate, rate_scale, amount, scale) == (125, 3, 1, 0) {
+                    assert_eq!((original.amount.minor(), scaled.amount.minor()), (12, 125));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn wide_invoice_products_round_without_false_intermediate_overflow() {
     let round = rule(RoundingMode::HalfEven);
     let quantity = energy(i128::MAX, 21);
@@ -300,16 +354,124 @@ fn amounts_roundtrip_wire_fa_and_signed_extremes() {
                 },
             )
             .unwrap();
-            assert_eq!(Money::decode(&amount.encode().unwrap()).unwrap(), amount);
-            assert_eq!(Money::from_parts(amount.to_parts()).unwrap(), amount);
+            let parts = amount.to_parts();
             assert_eq!(
-                Money::from_fa_mapping(amount.to_fa_mapping()).unwrap(),
-                amount
+                (
+                    parts.mantissa,
+                    parts.scale,
+                    parts.source_scale,
+                    parts.reporting_scale
+                ),
+                (minor, 2, 38, 0),
             );
+            for restored in [
+                Money::decode(&amount.encode().unwrap()).unwrap(),
+                Money::from_parts(parts.clone()).unwrap(),
+                Money::from_fa_mapping(amount.to_fa_mapping()).unwrap(),
+            ] {
+                assert_eq!(restored, amount);
+                assert_eq!(restored.to_parts(), parts);
+            }
             let fa = amount.to_fa_amount();
             assert_eq!(FaAmount::decode(&fa.encode()).unwrap(), fa);
             assert!(Money::from_fa_amount(fa).unwrap().same_amount(amount));
         }
+    }
+}
+
+#[test]
+fn canonical_usd_and_cad_goldens_roundtrip_through_money_and_fa() {
+    // These are the BD-013 wire goldens and the retained FA comparison table.
+    let directory =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/formats/fmt-qty-1/v1");
+    for (file, ccy, unit, minor) in [
+        ("usd.bin", Ccy::Usd, FA_USD_UNIT, -500_i128),
+        ("cad.bin", Ccy::Cad, FA_CAD_UNIT, 12_345),
+    ] {
+        let golden = fs::read(directory.join(file)).unwrap();
+        let money = Money::decode(&golden).unwrap();
+        assert_eq!((money.ccy(), money.minor()), (ccy, minor), "{file}");
+        assert_eq!(money.precision(), MoneyPrecision::MINOR, "{file}");
+        assert_eq!(money.encode().unwrap(), golden, "{file}");
+
+        let mapped = money.to_fa_mapping();
+        assert_eq!(mapped.table_revision, FA_COMPARISON_REVISION, "{file}");
+        assert_eq!(mapped.unit_version, FA_UNIT_VERSION, "{file}");
+        assert_eq!(mapped.precision, money.precision(), "{file}");
+        let fa_bytes = mapped.amount.encode();
+        assert_eq!(fa_bytes[..4], unit.to_le_bytes(), "{file}");
+        assert_eq!(fa_bytes[4..], minor.to_le_bytes(), "{file}");
+
+        let admitted_fa = FaAmount::decode(&fa_bytes).unwrap();
+        let restored = Money::from_fa_mapping(FaMappedAmount {
+            amount: admitted_fa,
+            ..mapped
+        })
+        .unwrap();
+        assert_eq!(restored.to_parts(), money.to_parts(), "{file}");
+        assert_eq!(restored.encode().unwrap(), golden, "{file}");
+    }
+}
+
+#[test]
+fn adding_or_subtracting_zero_preserves_value_equality_and_hash() {
+    let filed = Money::with_precision(
+        Ccy::Usd,
+        150,
+        MoneyPrecision {
+            scale: 3,
+            source_scale: 3,
+            reporting_scale: 2,
+        },
+    )
+    .unwrap();
+    let zero = Money::new(Ccy::Usd, 0);
+    let sum = filed.checked_add(zero).unwrap();
+    let difference = filed.checked_sub(zero).unwrap();
+    for computed in [sum, difference] {
+        assert!(computed.same_amount(filed));
+        assert_eq!(computed.precision(), MoneyPrecision::MINOR);
+        assert_eq!(computed, filed);
+    }
+    assert_eq!(HashSet::from([filed, sum, difference]).len(), 1);
+    assert_ne!(filed, Money::new(Ccy::Cad, 150));
+    assert_ne!(filed, Money::new(Ccy::Usd, 151));
+}
+
+#[test]
+fn value_equal_money_retains_distinct_wire_parts_and_bytes() {
+    let filed = Money::with_precision(
+        Ccy::Usd,
+        150,
+        MoneyPrecision {
+            scale: 3,
+            source_scale: 3,
+            reporting_scale: 2,
+        },
+    )
+    .unwrap();
+    let zero = Money::new(Ccy::Usd, 0);
+    let parts = filed.to_parts();
+    assert_eq!(
+        (parts.mantissa, parts.scale, parts.source_scale),
+        (1_500, 3, 3)
+    );
+    for computed in [
+        filed.checked_add(zero).unwrap(),
+        filed.checked_sub(zero).unwrap(),
+    ] {
+        assert_eq!(computed, filed);
+        let computed_parts = computed.to_parts();
+        assert_eq!(
+            (
+                computed_parts.mantissa,
+                computed_parts.scale,
+                computed_parts.source_scale
+            ),
+            (150, 2, 2)
+        );
+        assert_ne!(computed_parts, parts);
+        assert_ne!(computed.encode().unwrap(), filed.encode().unwrap());
     }
 }
 
@@ -420,9 +582,56 @@ fn typed_money_adapter_refuses_wrong_kind_currency_scales_and_fa_units() {
 }
 
 #[test]
+fn fa_mapping_refuses_wrong_unit_version_with_correct_revision() {
+    let amount = Money::new(Ccy::Usd, 1);
+    let mut mapping = amount.to_fa_mapping();
+    assert_eq!(mapping.table_revision, FA_COMPARISON_REVISION);
+    assert_eq!(mapping.unit_version, FA_UNIT_VERSION);
+    assert_eq!(Money::from_fa_mapping(mapping.clone()).unwrap(), amount);
+    mapping.unit_version ^= 1;
+    assert_eq!(
+        Money::from_fa_mapping(mapping),
+        Err(MoneyError::WrongFaSnapshot)
+    );
+}
+
+#[test]
 fn fa_fixture_pins_and_mapping_ids_are_verified() {
-    let units = include_str!("../fixtures/fa-units.toml");
-    let laws = include_str!("../fixtures/fa-rounding-laws.toml");
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let units = fs::read_to_string(directory.join("fa-units.toml")).unwrap();
+    let laws = fs::read_to_string(directory.join("fa-rounding-laws.toml")).unwrap();
+    let license = fs::read(directory.join("FA-LICENSE.txt")).unwrap();
+    let manifest = fs::read_to_string(directory.join("provenance.toml")).unwrap();
+    let provenance = toml_lite::parse(&manifest).unwrap().root;
+    assert_eq!(provenance["schema"].as_int(), Some(1));
+    assert_eq!(
+        provenance["observed_revision"].as_str(),
+        Some(FA_COMPARISON_REVISION)
+    );
+    assert_eq!(provenance["license"].as_str(), Some("FA-LICENSE.txt"));
+    let pinned = provenance["file"].as_array().unwrap();
+    let fixtures = [
+        ("fa-units.toml", units.as_bytes()),
+        ("fa-rounding-laws.toml", laws.as_bytes()),
+        ("FA-LICENSE.txt", license.as_slice()),
+    ];
+    assert_eq!(
+        pinned.len(),
+        fixtures.len(),
+        "all captured FA files need a pin"
+    );
+    for (name, bytes) in fixtures {
+        let mut pins = pinned
+            .iter()
+            .filter_map(toml_lite::Value::as_table)
+            .filter(|row| row.get("path").and_then(toml_lite::Value::as_str) == Some(name));
+        let pin = pins
+            .next()
+            .unwrap_or_else(|| panic!("missing FA pin for {name}"));
+        assert!(pins.next().is_none(), "duplicate FA pin for {name}");
+        let actual = Digest::from_bytes(sha256_bytes(bytes)).to_hex();
+        assert_eq!(pin["sha256"].as_str(), Some(actual.as_str()), "{name}");
+    }
     assert_eq!(
         hash(units.as_bytes()).to_hex(),
         "07bd4b3490f28427832c56ea255f6038ad983ab788f1959b572e2440a9d97e64"
@@ -442,7 +651,10 @@ fn fa_fixture_pins_and_mapping_ids_are_verified() {
             .unwrap();
         assert!(row.lines().any(|l| l == format!("id = {id}")));
         assert!(row.lines().any(|l| l == "scale = 2"));
-        assert!(row.lines().any(|l| l == "version = 0"));
+        assert!(
+            row.lines()
+                .any(|l| l == format!("version = {FA_UNIT_VERSION}"))
+        );
     }
     assert!(!units.contains("code = \"MXN\""));
     for (id, name) in [
