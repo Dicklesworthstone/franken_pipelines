@@ -1011,8 +1011,68 @@ fn is_struct_lit_or_field_context(
     matches!(prev, Some(TokKind::Punct('{' | ','))) && matches!(next, Some(TokKind::Punct(',' | '}')))
 }
 
-/// Scans config files (`.toml`, `.json`, `.yaml`, `.yml`, `.env`, `.ini`, `.cfg`, `.conf`)
-/// under a crate for ANY occurrence of the ten hard-false flags or retired aliases (F7.1).
+fn is_const_false_schema(value: &Json) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.len() == 1 && fields.get("const") == Some(&Json::Bool(false))
+    })
+}
+
+fn visit_json_flag_text(value: &Json, is_schema: bool, visit: &mut impl FnMut(&str, bool)) {
+    match value {
+        Json::Object(fields) => {
+            for (key, child) in fields {
+                visit(key, false);
+                // Follow schema declarations. Data under `enum` or `default` and
+                // predicates under `if` or `not` cannot pin a flag property.
+                match (is_schema, key.as_str(), child) {
+                    (true, "properties", Json::Object(properties)) => {
+                        for (name, property_schema) in properties {
+                            visit(name, is_const_false_schema(property_schema));
+                            visit_json_flag_text(property_schema, true, visit);
+                        }
+                    }
+                    (true, "required", Json::Array(items)) => {
+                        let properties = fields.get("properties").and_then(Json::as_object);
+                        for item in items {
+                            if let Json::Str(name) = item {
+                                let pinned = properties.and_then(|p| p.get(name))
+                                    .is_some_and(is_const_false_schema);
+                                visit(name, pinned);
+                            } else {
+                                visit_json_flag_text(item, false, visit);
+                            }
+                        }
+                    }
+                    (true, "$defs" | "definitions" | "patternProperties" | "dependentSchemas", Json::Object(schemas)) => {
+                        for (name, schema) in schemas {
+                            visit(name, false);
+                            visit_json_flag_text(schema, true, visit);
+                        }
+                    }
+                    (true, "allOf" | "anyOf" | "oneOf" | "prefixItems" | "items", Json::Array(schemas)) => {
+                        for schema in schemas {
+                            visit_json_flag_text(schema, true, visit);
+                        }
+                    }
+                    (true, "items" | "contains" | "additionalProperties" | "additionalItems"
+                        | "unevaluatedProperties" | "unevaluatedItems" | "contentSchema"
+                        | "then" | "else", _) => visit_json_flag_text(child, true, visit),
+                    _ => visit_json_flag_text(child, false, visit),
+                }
+            }
+        }
+        Json::Array(items) => {
+            for item in items {
+                visit_json_flag_text(item, false, visit);
+            }
+        }
+        Json::Str(text) => visit(text, false),
+        _ => {}
+    }
+}
+
+/// Scans crate config for hard-false flags or retired aliases (F7.1). A JSON
+/// schema may declare a canonical flag property pinned to `false` and require it.
 pub fn scan_config_for_flags(
     crate_name: &str,
     file_label: &str,
@@ -1021,12 +1081,11 @@ pub fn scan_config_for_flags(
     retired_aliases: &BTreeMap<String, String>,
 ) -> Vec<FlagViolation> {
     let mut out = Vec::new();
-    for (idx, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-            continue;
-        }
-        for (is_alias, sym, canon) in match_flags_in_text(trimmed, scan_flags, retired_aliases) {
+    let mut scan = |text: &str, line: usize, pinned: bool| {
+        for (is_alias, sym, canon) in match_flags_in_text(text, scan_flags, retired_aliases) {
+            if pinned && !is_alias && text == canon {
+                continue;
+            }
             let code = if is_alias { "retired_alias" } else { "flag_config_route" };
             let detail = if is_alias {
                 format!("config file uses retired alias `{sym}`; canonical D-02 spelling is `{canon}`")
@@ -1036,13 +1095,25 @@ pub fn scan_config_for_flags(
             out.push(FlagViolation {
                 crate_name: crate_name.to_owned(),
                 file: file_label.to_owned(),
-                line: idx + 1,
+                line,
                 col: 1,
                 code: code.to_owned(),
                 symbol: sym,
                 canonical: canon,
                 detail,
             });
+        }
+    };
+    if file_label.ends_with(".schema.json") && let Ok(schema) = json::parse(text) {
+        // The shared JSON parser does not retain source spans.
+        visit_json_flag_text(&schema, true, &mut |text, pinned| scan(text, 1, pinned));
+    } else {
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+                continue;
+            }
+            scan(trimmed, idx + 1, false);
         }
     }
     out.sort();
@@ -1749,6 +1820,50 @@ mod tests {
         assert_eq!(collect_crate_all_rs_files(&crate_dir, &root).unwrap_err(), expected);
         let error = scan_one_crate_dir("fpline-example", &crate_dir, &root, &flags, &aliases).unwrap_err();
         assert_eq!(error, expected);
+    }
+
+    #[test]
+    fn live_stack_show_schema_pins_hard_false_flags() {
+        let (flags, aliases) = canonical_sets();
+        let path = "catalog/stack-show.schema.json";
+        let text = fs::read_to_string(repo_root().join("crates/fpline-cli").join(path))
+            .expect("read the live stack.show robot schema");
+        let violations = scan_config_for_flags("fpline-cli", path, &text, &flags, &aliases);
+        assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    #[test]
+    fn flag_schema_exception_refuses_every_other_config_occurrence() {
+        let (flags, aliases) = canonical_sets();
+        let expect_violation = |file, source, code, canonical| {
+            let violations = scan_config_for_flags("fpline-cli", file, source, &flags, &aliases);
+            assert!(violations.iter().any(|v| v.code == code && v.canonical == canonical),
+                "{file} {source}: {violations:?}");
+        };
+        for source in [
+            r#"{"properties":{"filing_claim":{"const":true}}}"#,
+            r#"{"properties":{"filing_claim":{"type":"boolean"}}}"#,
+            r#"{"properties":{"filing_claim":{"const":false,"default":true}}}"#,
+            r#"{"properties":{"filing_claim":{"enum":[false,true]}}}"#,
+            r#"{"enum":["filing_claim"]}"#,
+            r#"{"enum":[{"properties":{"filing_claim":{"const":false}}}]}"#,
+            r#"{"not":{"properties":{"filing_claim":{"const":false}}}}"#,
+            r#"{"properties":{"filing_claim":{"const":false}},"description":"mentions filing\u005fclaim"}"#,
+            r#"{"required":["filing_claim"]}"#,
+            r#"{"properties":{"filing_claim":{"const":false},"filing_claim":{"const":true}}}"#,
+        ] {
+            expect_violation("robot.schema.json", source, "flag_config_route", "filing_claim");
+        }
+        expect_violation(
+            "robot.schema.json",
+            r#"{"properties":{"return_to_service_authorized":{"const":false}}}"#,
+            "retired_alias", "return_to_service",
+        );
+        expect_violation(
+            "settings.json",
+            r#"{"properties":{"filing_claim":{"const":false}},"required":["filing_claim"]}"#,
+            "flag_config_route", "filing_claim",
+        );
     }
 
     #[test]
