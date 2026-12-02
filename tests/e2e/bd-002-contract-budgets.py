@@ -491,14 +491,20 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-e2e-") as tmpdir:
         mem_toml = ", ".join(f'"{rel}"' for rel, _, _ in members)
         with open(os.path.join(ws_dir, "Cargo.toml"), "w", encoding="utf-8") as fh:
             fh.write(f'[workspace]\nresolver = "3"\nmembers = [{mem_toml}]\n')
+        lock = ["version = 4\n"]
         for rel, pkg, contract_body in members:
             mdir = os.path.join(ws_dir, rel)
-            os.makedirs(mdir, exist_ok=True)
+            os.makedirs(os.path.join(mdir, "src"), exist_ok=True)
             with open(os.path.join(mdir, "Cargo.toml"), "w", encoding="utf-8") as fh:
                 fh.write(f'[package]\nname = "{pkg}"\nversion = "0.0.1"\nedition = "2024"\npublish = false\n')
+            with open(os.path.join(mdir, "src", "lib.rs"), "w", encoding="utf-8") as fh:
+                fh.write("//! BD-002 workspace fixture.\n")
+            lock.append(f'\n[[package]]\nname = "{pkg}"\nversion = "0.0.1"\n')
             if contract_body is not None:
                 with open(os.path.join(mdir, "CONTRACT.md"), "w", encoding="utf-8") as fh:
                     fh.write(contract_body)
+        with open(os.path.join(ws_dir, "Cargo.lock"), "w", encoding="utf-8") as fh:
+            fh.writelines(lock)
         return ws_dir
 
     # Pick a guaranteed planned crate from live_budget_rows so tests stay valid as M0..M6 activate crates.
