@@ -16,6 +16,9 @@ use crate::{
 use fpline_time::{AccountingPeriod, TimeInterval};
 use fpline_units::{EnergyKind, Registry, RoundingMode, RuleId, UnitError};
 
+mod usage_schedule;
+pub use usage_schedule::*;
+
 /// A source-owner interpretation of the exact named fact. An energy quantity
 /// does not become contractual MDQ merely because its unit is energy; a printed
 /// price does not identify its reservation or usage role by itself.
@@ -152,6 +155,7 @@ pub struct LegalChargeCalculationView {
     interpretations: Vec<LegalChargeInterpretation>,
     exposures: BTreeMap<LegalFactId, LegalChargeExposure>,
     receipt: Option<LegalChargeReceipt>,
+    usage_receipts: Vec<LegalChargeReceipt>,
     calculation_sources: BTreeMap<Digest, SourceRestrictions>,
     fingerprint: Digest,
 }
@@ -161,6 +165,9 @@ impl LegalChargeCalculationView {
     pub fn interpretations(&self) -> &[LegalChargeInterpretation] { &self.interpretations }
     pub fn exposures(&self) -> &BTreeMap<LegalFactId, LegalChargeExposure> { &self.exposures }
     pub fn receipt(&self) -> Option<&LegalChargeReceipt> { self.receipt.as_ref() }
+    /// Complete original receipt admissions for a usage schedule, in interval
+    /// order. Single-span calculations retain their existing `receipt()` form.
+    pub fn usage_receipts(&self) -> &[LegalChargeReceipt] { &self.usage_receipts }
     pub fn calculation_sources(&self) -> &BTreeMap<Digest, SourceRestrictions> { &self.calculation_sources }
     pub const fn fingerprint(&self) -> Digest { self.fingerprint }
 }
@@ -357,7 +364,7 @@ impl ChargePlan<'_> {
         Ok(LegalChargeCalculationView {
             charge, selections: self.selections.iter().map(|s| (*s).clone()).collect(),
             interpretations: self.interpretations.iter().map(|i| (*i).clone()).collect(),
-            exposures: self.exposures.clone(), receipt: self.receipt.cloned(),
+            exposures: self.exposures.clone(), receipt: self.receipt.cloned(), usage_receipts: Vec::new(),
             calculation_sources: self.rules.source_restrictions.clone(),
             fingerprint: primary.fingerprint(),
         })
@@ -444,7 +451,7 @@ fn execute_schedule(rate: &LegalIntervalSelection, request: &ReservationSchedule
     Ok(LegalChargeCalculationView {
         charge, selections: vec![rate.clone(), request.mdq.clone()],
         interpretations: request.rate_interpretations.values().chain(request.mdq_interpretations.values()).cloned().collect(),
-        exposures: request.exposures.clone(), receipt: None,
+        exposures: request.exposures.clone(), receipt: None, usage_receipts: Vec::new(),
         calculation_sources: request.rules.source_restrictions.clone(), fingerprint: rate.fingerprint(),
     })
 }
@@ -595,7 +602,9 @@ fn put_cut(out: &mut Canonical, cut: &QueryCut) {
 }
 fn fingerprint(view: &LegalChargeCalculationView) -> Result<Digest, RecordError> {
     let scheduled = !view.charge.reservation_segments().is_empty();
-    let domain: &[u8] = if scheduled { b"fpline.legal-charge-schedule/1\0" }
+    let usage_scheduled = !view.charge.usage_segments().is_empty();
+    let domain: &[u8] = if usage_scheduled { b"fpline.legal-usage-schedule/1\0" }
+        else if scheduled { b"fpline.legal-charge-schedule/1\0" }
         else { b"fpline.legal-charge-calculation/1\0" };
     let mut out = Canonical::new(domain);
     out.tag(match view.charge.kind() {
@@ -608,6 +617,14 @@ fn fingerprint(view: &LegalChargeCalculationView) -> Result<Digest, RecordError>
             put_interval(&mut out, segment.interval());
             out.text(segment.rate().spec().fact.id().as_str());
             out.text(segment.mdq().spec().fact.id().as_str());
+        }
+    }
+    if usage_scheduled {
+        out.count(view.charge.usage_segments().len());
+        for segment in view.charge.usage_segments() {
+            put_interval(&mut out, segment.interval());
+            out.text(segment.rate().spec().fact.id().as_str());
+            out.text(segment.receipt().claim().as_str());
         }
     }
     out.count(view.selections.len());
@@ -643,13 +660,11 @@ fn fingerprint(view: &LegalChargeCalculationView) -> Result<Digest, RecordError>
     }
     out.boolean(view.receipt.is_some());
     if let Some(receipt) = &view.receipt {
-        out.text(receipt.receipt.claim().as_str()); out.digest(receipt.receipt.source());
-        out.text(&receipt.receipt.world().to_string()); put_cut(&mut out, receipt.receipt.cut());
-        put_interval(&mut out, receipt.receipt.support());
-        out.blob(&receipt.receipt.quantity().encode().map_err(|_| RecordError::Invalid("receipt quantity encoding"))?);
-        put_basis_row(&mut out, receipt.receipt.quantity().basis_row());
-        out.u64(receipt.admitted_sequence); put_availability(&mut out, receipt.available_to_decider);
-        put_restrictions(&mut out, &receipt.restrictions);
+        put_receipt(&mut out, receipt)?;
+    }
+    if usage_scheduled {
+        out.count(view.usage_receipts.len());
+        for receipt in &view.usage_receipts { put_receipt(&mut out, receipt)?; }
     }
     let rounding = view.charge.rounding();
     out.text(rounding.id().as_str()); out.text(rounding.source().reference()); out.digest(rounding.source().digest());
@@ -669,4 +684,15 @@ fn fingerprint(view: &LegalChargeCalculationView) -> Result<Digest, RecordError>
         out.digest(*source); put_restrictions(&mut out, restrictions);
     }
     Ok(hash(&out.finish()?))
+}
+
+fn put_receipt(out: &mut Canonical, receipt: &LegalChargeReceipt) -> Result<(), RecordError> {
+    out.text(receipt.receipt.claim().as_str()); out.digest(receipt.receipt.source());
+    out.text(&receipt.receipt.world().to_string()); put_cut(out, receipt.receipt.cut());
+    put_interval(out, receipt.receipt.support());
+    out.blob(&receipt.receipt.quantity().encode().map_err(|_| RecordError::Invalid("receipt quantity encoding"))?);
+    put_basis_row(out, receipt.receipt.quantity().basis_row());
+    out.u64(receipt.admitted_sequence); put_availability(out, receipt.available_to_decider);
+    put_restrictions(out, &receipt.restrictions);
+    Ok(())
 }

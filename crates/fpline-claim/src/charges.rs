@@ -13,6 +13,9 @@ use fpline_units::{
 };
 use std::{collections::{BTreeMap, BTreeSet}, fmt, sync::Arc};
 
+mod usage_schedule;
+pub use usage_schedule::*;
+
 /// Bounds work and receipts before walking a user-supplied refund timeline.
 pub const MAX_REFUND_DAYS: usize = 36_600;
 
@@ -381,6 +384,7 @@ pub struct ComputedCharge {
     measurement: Option<AdmittedReceipt>,
     accounting_period: Option<AccountingPeriod>,
     reservation_segments: Vec<ReservationChargeSegment>,
+    usage_segments: Vec<UsageChargeSegment>,
     conditions: BTreeSet<RefundCondition>,
     restrictions: BTreeSet<ScopeId>,
     exposures: BTreeSet<ClaimId>,
@@ -398,6 +402,10 @@ impl ComputedCharge {
     /// The chronological operands of a partitioned reservation calculation.
     /// Single-span `reservation_charge` retains its operands in `inputs()`.
     pub fn reservation_segments(&self) -> &[ReservationChargeSegment] { &self.reservation_segments }
+    /// Whole measurement receipts paired with their actual selected usage rates,
+    /// in chronological order. A scheduled charge has no single `measurement()`;
+    /// every measurement vintage and interval remains attached here.
+    pub fn usage_segments(&self) -> &[UsageChargeSegment] { &self.usage_segments }
     pub fn refund_conditions(&self) -> &BTreeSet<RefundCondition> { &self.conditions }
     pub fn restrictions(&self) -> &BTreeSet<ScopeId> { &self.restrictions }
     pub fn exposures(&self) -> &BTreeSet<ClaimId> { &self.exposures }
@@ -427,7 +435,8 @@ fn finish_charge(kind: ComputedChargeKind, context: &ChargeContext, exact: Ratio
     let exposures = conditions.iter().map(|c| c.exposure.clone())
         .chain(inputs.iter().filter_map(|i| i.spec.review_exposure.clone())).collect();
     Ok(ComputedCharge { kind, context: context.clone(), exact, amount, rounding: rule.clone(), rounding_witness,
-        inputs, measurement, accounting_period, reservation_segments: Vec::new(), conditions, restrictions, exposures })
+        inputs, measurement, accounting_period, reservation_segments: Vec::new(), usage_segments: Vec::new(),
+        conditions, restrictions, exposures })
 }
 
 fn price<'a>(input: &'a AdmittedLegalChargeInput, kind: ChargeRateKind) -> Result<&'a Price, ChargeError> {

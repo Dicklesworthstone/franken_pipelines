@@ -364,10 +364,43 @@ It cannot use the first rate for later days, clip an exposure to hide missing
 coverage, fill a legal gap, or borrow a mapping from another fact or cut. All
 original selections and restriction floors remain material, including an input
 that applies to only part of the period. The final amount rounds once after
-the full exact sum. Usage totals remain indivisible and refuse changing rates.
+the full exact sum. Individual usage totals remain indivisible.
 Schedule fingerprints use fpline.legal-charge-schedule/1 and explicitly bind
 each chronological interval to its selected rate and MDQ identities. Existing
 single-span calculation fingerprint bytes retain their original domain.
+
+The guarded usage-schedule projection pairs a complete partition of measured
+receipt totals with the actual usage-rate history. Each whole receipt must fit
+one selected legal span; neither elapsed time nor equal adjacent prices can
+justify splitting it across a change in legal identity or conditions. Different
+receipts may subdivide a legal span, including intraday boundaries. Missing,
+overlapping, duplicate or outside intervals refuse the whole calculation.
+The current one-total receipt handoff requires distinct immutable Claim
+identities; a shared source document is allowed, but a typed series must be
+refined into independently admitted cell Claims upstream. The kernel never
+counts one receipt Claim twice under different support.
+
+Usage schedules retain every receipt's original world, cut, sequence,
+availability, source identity, quantity basis and restrictions, plus all
+influential legal history, role mappings, exposures and calculation-source
+restrictions. Full selected-span exposure and availability checks precede
+arithmetic. Exact products are summed before the invoice line's single rounding;
+currencies and complete physical basis rows cannot mix implicitly. The opaque
+result rechecks current disclosure on every read. Its disclosed chronological
+segments retain their actual rates and measurement vintages, while
+`usage_receipts()` retains the complete original admissions. Fingerprints use
+`fpline.legal-usage-schedule/1`, bind the interval-to-rate-to-receipt associations
+and all receipt fields, and are independent of receipt input order. Existing
+single-span and reservation-schedule fingerprint bytes remain unchanged.
+
+Synthetic `usage_schedule` regressions cover changing rates, four whole receipt
+totals, intraday partitions, single final rounding, input-order independence,
+receipt-identity and admission binding, missing/overlapping/straddling support,
+duplicate measurements, foreign worlds and cuts, unavailable sources,
+currency/basis mismatches, segment-scoped refund and remand exposure, current
+rights revocation, narrow disclosure forms, hidden inputs, naming policy and
+reusing a selected rate outside its admitted span. Native execution requires the
+repository's rch verification path and is not claimed by this source increment.
 
 Bridge-derived legal inputs also retain a private selection-support bound. Their
 original LegalTime remains unchanged, but cloning an input from a calculation
