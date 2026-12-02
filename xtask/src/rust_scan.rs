@@ -255,12 +255,10 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
             continue;
         }
 
-        // Attributes `#![...]` / `#[...]`
+        // Rust attribute openers may contain whitespace and non-doc comments.
         if b == b'#' {
-            let inner = bytes.get(i + 1) == Some(&b'!') && bytes.get(i + 2) == Some(&b'[');
-            let outer = bytes.get(i + 1) == Some(&b'[');
-            if inner || outer {
-                let open = if inner { i + 2 } else { i + 1 };
+            let opener = attribute_opener(src, i);
+            if let Some((open, inner)) = opener {
                 let end = scan_balanced_brackets(bytes, open);
                 let attr = &src[open + 1..end.saturating_sub(1)];
 
@@ -926,6 +924,38 @@ fn skip_rust_comment(bytes: &[u8], mut i: usize) -> Option<usize> {
         _ => return None,
     }
     Some(i)
+}
+
+fn attribute_opener(src: &str, hash: usize) -> Option<(usize, bool)> {
+    let after_hash = skip_attribute_trivia(src, hash + 1);
+    let inner = src.as_bytes().get(after_hash) == Some(&b'!');
+    let open = if inner {
+        skip_attribute_trivia(src, after_hash + 1)
+    } else {
+        after_hash
+    };
+    (src.as_bytes().get(open) == Some(&b'[')).then_some((open, inner))
+}
+
+fn skip_attribute_trivia(src: &str, mut pos: usize) -> usize {
+    loop {
+        let rest = &src[pos..];
+        let token = rest.trim_start_matches(|c| matches!(
+            c, '\u{0009}'..='\u{000d}' | ' ' | '\u{0085}' | '\u{200e}' | '\u{200f}'
+                | '\u{2028}' | '\u{2029}'
+        ));
+        pos += rest.len() - token.len();
+        // Doc comments are attributes themselves. Four slashes, three or more
+        // asterisks, and the empty /**/ are ordinary comments.
+        let doc_comment = token.starts_with("//!") || token.starts_with("/*!")
+            || (token.starts_with("///") && !token.starts_with("////"))
+            || (token.starts_with("/**") && !token.starts_with("/***") && !token.starts_with("/**/"));
+        if doc_comment {
+            return pos;
+        }
+        let Some(end) = skip_rust_comment(src.as_bytes(), pos) else { return pos };
+        pos = end;
+    }
 }
 
 fn scan_balanced_brackets(bytes: &[u8], open: usize) -> usize {
@@ -2038,6 +2068,16 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn spaced_attribute_openers_preserve_live_token_offsets() {
+        let source = "# /* ordinary */\n [cfg(any(test))]\nfn hidden() {}\nfn visible() {}\n";
+        let stripped = strip_cfg_test_preserving_lines(source);
+        assert_eq!(stripped.len(), source.len());
+        assert!(stripped[..source.find("fn visible").unwrap()].bytes().all(|b| b == b' ' || b == b'\n'));
+        assert_eq!(stripped.find("fn visible"), source.find("fn visible"));
+        assert!(stripped.match_indices('\n').eq(source.match_indices('\n')));
     }
 
     #[test]

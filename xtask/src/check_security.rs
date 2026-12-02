@@ -4754,6 +4754,14 @@ fn test_reader(raw: &[u8]) -> bool { raw == b"test" }
 #[doc = "fpline-fuzz-entry: wrapped_test_only"]
 fn wrapped_test_reader(raw: &[u8]) -> bool { raw == b"test" }
 
+#[doc = "fpline-fuzz-entry: compact_after_marker"]
+#[cfg(any(test))]
+fn compact_after_marker(raw: &[u8]) -> bool { raw == b"test" }
+
+#[doc = "fpline-fuzz-entry: spaced_after_marker"]
+# /* attribute trivia */ [cfg(any(test))]
+fn spaced_after_marker(raw: &[u8]) -> bool { raw == b"test" }
+
 #[doc = "fpline-fuzz-entry: documented_test_only"]
 #[cfg(all(feature = "example", not(any(not(test)))))]
 fn documented_test_reader(raw: &[u8]) -> bool { raw == b"test" }
@@ -4788,9 +4796,13 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
         assert!(empty.contains("no production fuzz_target!"), "{empty}");
         for disabled in [
             "macro_rules! unused { () => { fuzz_target!(|_data: &[u8]| {}); }; }",
-            "#[cfg(any())]\nfuzz_target!(|_data: &[u8]| {});",
-            "#![cfg(any())]\nfuzz_target!(|_data: &[u8]| {});",
-            "#[cfg_attr(not(test), allow(dead_code), cfg(any()))]\nfuzz_target!(|_data: &[u8]| {});",
+            "#[cfg(any())]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+            "# [cfg(any())]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+            "#![cfg(any())]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+            "# ! [cfg(any())]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+            "# /* nested /* comment */ */ ! // attribute continues\n [cfg(any())]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+            "#[cfg_attr(not(test), cfg(any()))]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+            "# [cfg_attr(not(test), cfg(any()))]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
             "fn unused() { fuzz_target!(|_data: &[u8]| {}); }",
         ] {
             fs::write(tmp.join(harness), disabled).unwrap();
