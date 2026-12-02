@@ -7,6 +7,7 @@
 //! Std-only; reuses `crate::check_budgets` (BD-002) and `crate::check_deps` (BD-004).
 //! Emits CI diagnostics only (exit 0 pass, 1 fail, 2 CLI usage; never `FPLINE-REF-*`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -402,21 +403,54 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
     let (mut current_kloc, mut proposed_kloc, mut raise_or_split) = (None, None, None);
     let mut consuming_beads = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut scalar_indent = None;
+    let mut blank_since_field = false;
 
-    for (line, inline_comment) in markdown_content_lines(markdown).take_while(|(line, _)| !line.starts_with("## ")) {
-        let Some((label, raw_val)) = extract_bullet_field(line)
-            .or_else(|| extract_adr_status_field(line).map(|value| ("status", value))) else { continue };
-        if inline_comment {
+    for markdown_line in markdown_content_lines(markdown) {
+        let line = markdown_line.visible.trim();
+        let indent = markdown_line.visible.len() - markdown_line.visible.trim_start().len();
+        let heading = line.starts_with("## ") && !markdown_indented_code(&markdown_line.visible);
+        if heading && scalar_indent.is_none_or(|field_indent| indent <= field_indent) {
+            break;
+        }
+
+        for comment in &markdown_line.comments {
+            if let Some(label) = budget_metadata_label(comment)
+                && !seen.insert(label)
+            {
+                return None;
+            }
+        }
+        if line.is_empty() {
+            blank_since_field |= markdown_line.comments.is_empty();
+            continue;
+        }
+        let label = budget_metadata_label(line);
+        let field = extract_bullet_field(line)
+            .or_else(|| extract_adr_status_field(line).map(|value| ("status", value)));
+        let peer_item = line.starts_with("- ") || line.starts_with("* ");
+        if scalar_indent.is_some_and(|field_indent| {
+            indent > field_indent || (!blank_since_field && !peer_item && field.is_none())
+        }) {
             return None;
         }
-        let label = label.to_ascii_lowercase();
-        if matches!(label.as_str(), "record id" | "status" | "crate" | "current kloc" | "proposed kloc"
-            | "raise-or-split" | "consuming beads affected")
-            && !seen.insert(label.clone())
-        {
+        scalar_indent = None;
+        blank_since_field = false;
+        if markdown_indented_code(&markdown_line.visible) {
+            continue;
+        }
+        if !markdown_line.comments.is_empty() && (field.is_some() || label.is_some() || peer_item) {
             return None;
         }
-        match label.as_str() {
+        let Some(label) = label else { continue };
+        if !seen.insert(label) {
+            return None;
+        }
+        let (_, raw_val) = field?;
+        if label != "consuming beads affected" {
+            scalar_indent = Some(indent);
+        }
+        match label {
             "record id" => record_id = budget_field_atom(raw_val)?.to_string(),
             "status" => status = budget_field_atom(raw_val)?.to_string(),
             "crate" => crate_name = budget_field_atom(raw_val)?.to_string(),
@@ -507,10 +541,20 @@ fn hub_adr_allowed_edges(documents: &[(PathBuf, String)]) -> BTreeSet<String> {
 }
 
 pub(crate) fn visible_markdown_lines(text: &str) -> impl Iterator<Item = &str> {
-    markdown_content_lines(text).map(|(line, _)| line)
+    markdown_content_lines(text).filter_map(|line| line.before_comment.map(str::trim))
 }
 
-fn markdown_content_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
+struct MarkdownContentLine<'a> {
+    before_comment: Option<&'a str>,
+    visible: Cow<'a, str>,
+    comments: Vec<&'a str>,
+}
+
+fn markdown_indented_code(line: &str) -> bool {
+    line.starts_with("    ") || line.starts_with('\t')
+}
+
+fn markdown_content_lines(text: &str) -> impl Iterator<Item = MarkdownContentLine<'_>> {
     let mut comment = false;
     let mut fence: Option<(u8, usize)> = None;
     text.lines().filter_map(move |raw| {
@@ -521,35 +565,73 @@ fn markdown_content_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
             if count >= length && line[count..].trim().is_empty() { fence = None; }
             return None;
         }
-        let mut visible = raw;
-        if comment {
-            let (_, rest) = visible.split_once("-->")?;
+        let mut comments = Vec::new();
+        let after_open_comment = if comment {
+            let Some((hidden, rest)) = raw.split_once("-->") else {
+                return Some(MarkdownContentLine {
+                    before_comment: None,
+                    visible: Cow::Borrowed(""),
+                    comments: vec![raw],
+                });
+            };
             comment = false;
-            visible = rest;
+            comments.push(hidden);
+            rest
+        } else {
+            raw
+        };
+        if markdown_indented_code(after_open_comment) {
+            return Some(MarkdownContentLine {
+                before_comment: None,
+                visible: Cow::Borrowed(after_open_comment),
+                comments,
+            });
         }
-        if visible.starts_with("    ") || visible.starts_with('\t') { return None; }
-        let mut line = visible.trim();
+        let line = after_open_comment.trim();
         if let Some(marker @ (b'`' | b'~')) = line.as_bytes().first().copied() {
             let count = line.bytes().take_while(|byte| *byte == marker).count();
             if count >= 3 {
                 fence = Some((marker, count));
-                return None;
+                return Some(MarkdownContentLine {
+                    before_comment: None,
+                    visible: Cow::Borrowed(after_open_comment),
+                    comments,
+                });
             }
         }
-        let inline_comment = line.contains("<!--");
-        if let Some((before, mut rest)) = line.split_once("<!--") {
-            line = before.trim_end();
+        let (before_comment, visible) = if let Some((before, after)) = after_open_comment.split_once("<!--") {
+            let mut visible = before.to_owned();
+            let mut rest = after;
             loop {
-                let Some((_, after)) = rest.split_once("-->") else {
+                let Some((hidden, tail)) = rest.split_once("-->") else {
+                    comments.push(rest);
                     comment = true;
                     break;
                 };
-                let Some((_, next)) = after.split_once("<!--") else { break };
-                rest = next;
+                comments.push(hidden);
+                if let Some((before, after)) = tail.split_once("<!--") {
+                    visible.push_str(before);
+                    rest = after;
+                } else {
+                    visible.push_str(tail);
+                    break;
+                }
             }
-        }
-        Some((line, inline_comment))
+            (before, Cow::Owned(visible))
+        } else {
+            (after_open_comment, Cow::Borrowed(after_open_comment))
+        };
+        Some(MarkdownContentLine { before_comment: Some(before_comment), visible, comments })
     })
+}
+
+fn budget_metadata_label(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+    let (label, _) = line.split_once(':')?;
+    let label = label.trim().trim_matches('*').trim();
+    ["record id", "status", "crate", "current kloc", "proposed kloc", "raise-or-split", "consuming beads affected"]
+        .into_iter().find(|key| label.eq_ignore_ascii_case(key))
 }
 
 fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {

@@ -2119,6 +2119,11 @@ mod tests {
             ("- **Status:** `approved`", "<!--\n- **Status:** `approved`\n-->", "must have Status `approved`"),
             ("**Status:** `approved`", "**Status:** approved<!-- note --> pending final approval", "ambiguous amendment metadata"),
             ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** 32.0 or 33.0", "ambiguous amendment metadata"),
+            ("**Status:** `approved`", "**Status:** `approved`\n- **Status<!-- note -->:** proposed", "ambiguous amendment metadata"),
+            ("**Status:** `approved`", "**Status:** approved\n  pending final approval", "ambiguous amendment metadata"),
+            ("**Current kLOC:** `8.0`", "**Current kLOC:** `8.0`\n<!--\n- **Current kLOC:** `9.0`\n-->", "ambiguous amendment metadata"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `32.0`\n<!-- - **Proposed kLOC:** `33.0` -->", "ambiguous amendment metadata"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `32.0`\n    or `33.0`", "ambiguous amendment metadata"),
         ] {
             let edited = adr.replacen(from, to, 1);
             assert_ne!(edited, adr, "mutation must change {from}");
