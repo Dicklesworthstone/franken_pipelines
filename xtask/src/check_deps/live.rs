@@ -1,0 +1,711 @@
+//! Live BD-004 evidence. Cargo metadata supplies package records and lock identities.
+//! Cargo's unit graph supplies the actual dependencies and features of one binary.
+
+use super::*;
+use crate::check_cx::{jobj, jstr};
+use crate::check_layers::build_live_cargo_metadata_args;
+
+const NOT_RUN: u8 = 3;
+
+fn array<'a>(value: &'a JsonValue, key: &str) -> Result<&'a [JsonValue], String> {
+    value
+        .get(key)
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| format!("Cargo output missing {key} array"))
+}
+
+fn string<'a>(value: &'a JsonValue, key: &str) -> Result<&'a str, String> {
+    value
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| format!("Cargo output missing {key} string"))
+}
+
+fn has_kind(target: &JsonValue, kind: &str) -> bool {
+    target
+        .get("kind")
+        .and_then(JsonValue::as_array)
+        .is_some_and(|kinds| kinds.iter().any(|entry| entry.as_str() == Some(kind)))
+}
+
+fn cargo_json(args: &[String]) -> Result<JsonValue, String> {
+    let invocation = format!("cargo {}", args.join(" "));
+    let out = timed_output(
+        Command::new("cargo").args(args),
+        CARGO_METADATA_OFFLINE_TIMEOUT,
+        ProcessIo::Capture,
+    )
+    .map_err(|error| format!("{invocation}: {error}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{invocation}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let stdout =
+        std::str::from_utf8(&out.stdout).map_err(|error| format!("{invocation}: {error}"))?;
+    parse_json(stdout).map_err(|error| format!("{invocation}: {error}"))
+}
+
+fn workspace_packages(metadata: &JsonValue) -> Result<BTreeMap<&str, &JsonValue>, String> {
+    let ids: BTreeSet<_> = array(metadata, "workspace_members")?
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .collect();
+    let mut packages = BTreeMap::new();
+    for package in array(metadata, "packages")? {
+        if ids.contains(string(package, "id")?)
+            && packages.insert(string(package, "name")?, package).is_some()
+        {
+            return Err("Cargo metadata has ambiguous workspace package names".into());
+        }
+    }
+    Ok(packages)
+}
+
+fn unavailable(profile: &BuildProfile, packages: &BTreeMap<&str, &JsonValue>) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for (name, features) in &profile.features {
+        match packages.get(name.as_str()) {
+            Some(package) => {
+                for feature in features {
+                    if package
+                        .get("features")
+                        .and_then(|map| map.get(feature))
+                        .is_none()
+                    {
+                        reasons.push(format!("missing feature `{name}/{feature}`"));
+                    }
+                }
+            }
+            None => reasons.push(format!(
+                "missing workspace package `{name}` (features: {})",
+                features.join(", ")
+            )),
+        }
+    }
+    for (binary, spec) in &profile.process {
+        match packages.get(spec.package.as_str()) {
+            Some(package)
+                if array(package, "targets").is_ok_and(|targets| {
+                    targets.iter().any(|target| {
+                        has_kind(target, "bin")
+                            && target.get("name").and_then(JsonValue::as_str) == Some(binary)
+                    })
+                }) => {}
+            Some(_) => reasons.push(format!("missing binary `{binary}` in `{}`", spec.package)),
+            None if !profile.features.contains_key(&spec.package) => {
+                reasons.push(format!(
+                    "missing workspace package `{}` for `{binary}`",
+                    spec.package
+                ));
+            }
+            None => {}
+        }
+    }
+    reasons
+}
+
+fn binary_args(
+    profile: &BuildProfile,
+    binary: &str,
+    package: &JsonValue,
+) -> Result<Vec<String>, String> {
+    let name = string(package, "name")?;
+    let mut args = [
+        "check",
+        "-Z",
+        "unstable-options",
+        "--unit-graph",
+        "--locked",
+        "--offline",
+        "--no-default-features",
+        "--package",
+        name,
+        "--bin",
+        binary,
+        "--target",
+        &profile.target_triple,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mut features = BTreeSet::new();
+    if let Some(own) = profile.features.get(name) {
+        features.extend(own.iter().cloned());
+    }
+    for dependency in array(package, "dependencies")? {
+        if dependency.get("kind").and_then(JsonValue::as_str) == Some("dev") {
+            continue;
+        }
+        let dep = string(dependency, "name")?;
+        if let Some(requested) = profile.features.get(dep) {
+            let alias = dependency
+                .get("rename")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(dep);
+            features.extend(requested.iter().map(|feat| format!("{alias}/{feat}")));
+        }
+    }
+    if !features.is_empty() {
+        args.extend([
+            "--features".into(),
+            features.into_iter().collect::<Vec<_>>().join(","),
+        ]);
+    }
+    Ok(args)
+}
+
+struct BinaryGraph<'a> {
+    features: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    edges: BTreeSet<(&'a str, &'a str, bool)>,
+}
+
+fn binary_graph<'a>(
+    json: &'a JsonValue,
+    root: &str,
+    binary: &str,
+) -> Result<BinaryGraph<'a>, String> {
+    if json.get("version").and_then(JsonValue::as_usize) != Some(1) {
+        return Err("unsupported Cargo unit graph version".into());
+    }
+    let units = array(json, "units")?;
+    let get_unit = |index: usize| {
+        units
+            .get(index)
+            .ok_or_else(|| format!("invalid Cargo unit index {index}"))
+    };
+    let [entry] = array(json, "roots")? else {
+        return Err("Cargo unit graph must have one binary root".into());
+    };
+    let index = entry.as_usize().ok_or("invalid Cargo unit root index")?;
+    let unit = get_unit(index)?;
+    let target = unit.get("target").ok_or("Cargo unit missing target")?;
+    if string(unit, "pkg_id")? != root
+        || !has_kind(target, "bin")
+        || string(target, "name")? != binary
+    {
+        return Err(format!(
+            "Cargo unit root does not match binary `{binary}` in `{root}`"
+        ));
+    }
+    let mut graph = BinaryGraph {
+        features: BTreeMap::new(),
+        edges: BTreeSet::new(),
+    };
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![index];
+    while let Some(index) = pending.pop() {
+        if !visited.insert(index) {
+            continue;
+        }
+        let unit = get_unit(index)?;
+        let package = string(unit, "pkg_id")?;
+        let features = graph.features.entry(package).or_default();
+        for feature in array(unit, "features")? {
+            features.insert(feature.as_str().ok_or("invalid Cargo unit feature")?);
+        }
+        let build = has_kind(
+            unit.get("target").ok_or("Cargo unit missing target")?,
+            "custom-build",
+        );
+        for edge in array(unit, "dependencies")? {
+            let next = edge
+                .get("index")
+                .and_then(JsonValue::as_usize)
+                .ok_or("invalid Cargo unit dependency index")?;
+            let dependency = string(get_unit(next)?, "pkg_id")?;
+            if dependency != package {
+                graph.edges.insert((package, dependency, build));
+            }
+            pending.push(next);
+        }
+    }
+    Ok(graph)
+}
+
+/// Keep Cargo's real package records, replacing the resolve graph with the units
+/// reached from the selected binary. Cargo already evaluated target conditions.
+fn project_metadata(
+    raw: &JsonValue,
+    graph: &BinaryGraph<'_>,
+    root: &str,
+) -> Result<JsonValue, String> {
+    let resolve = raw.get("resolve").ok_or("Cargo metadata missing resolve")?;
+    let mut entries = raw
+        .as_object()
+        .ok_or("Cargo metadata is not an object")?
+        .clone();
+    let packages = array(raw, "packages")?
+        .iter()
+        .filter(|pkg| {
+            pkg.get("id")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|id| graph.features.contains_key(id))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if packages.len() != graph.features.len() {
+        return Err("Cargo binary units include packages absent from profile metadata".into());
+    }
+    let mut matched = BTreeSet::new();
+    let mut nodes = Vec::new();
+    for node in array(resolve, "nodes")? {
+        let package = string(node, "id")?;
+        let Some(features) = graph.features.get(package) else {
+            continue;
+        };
+        let mut deps = Vec::new();
+        let mut ids = BTreeSet::new();
+        for edge in array(node, "deps")? {
+            let dep = string(edge, "pkg")?;
+            let mut kinds = BTreeSet::new();
+            for kind in array(edge, "dep_kinds")? {
+                let Some(build) = (match kind.get("kind") {
+                    Some(JsonValue::Null) => Some(false),
+                    Some(JsonValue::Str(value)) if value == "build" => Some(true),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                if graph.edges.contains(&(package, dep, build)) {
+                    matched.insert((package, dep, build));
+                    kinds.insert(build);
+                }
+            }
+            if kinds.is_empty() {
+                continue;
+            }
+            ids.insert(dep);
+            deps.push(jobj(vec![
+                ("pkg", jstr(dep)),
+                ("name", jstr(string(edge, "name")?)),
+                (
+                    "dep_kinds",
+                    JsonValue::Array(
+                        kinds
+                            .into_iter()
+                            .map(|build| {
+                                jobj(vec![
+                                    (
+                                        "kind",
+                                        if build {
+                                            jstr("build")
+                                        } else {
+                                            JsonValue::Null
+                                        },
+                                    ),
+                                    ("target", JsonValue::Null),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]));
+        }
+        nodes.push(jobj(vec![
+            ("id", jstr(package)),
+            ("deps", JsonValue::Array(deps)),
+            ("dependencies", strings(ids)),
+            ("features", strings(features.iter().copied())),
+        ]));
+    }
+    if matched != graph.edges || nodes.len() != graph.features.len() {
+        return Err(format!(
+            "Cargo binary graph diverged from metadata (unmapped edges: {:?})",
+            graph.edges.difference(&matched).collect::<Vec<_>>()
+        ));
+    }
+    let members = array(raw, "workspace_members")?
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .filter(|id| graph.features.contains_key(id));
+    entries.insert("workspace_members".into(), strings(members));
+    entries.insert("workspace_default_members".into(), strings([root]));
+    entries.insert("packages".into(), JsonValue::Array(packages));
+    entries.insert(
+        "resolve".into(),
+        jobj(vec![
+            ("root", jstr(root)),
+            ("nodes", JsonValue::Array(nodes)),
+        ]),
+    );
+    Ok(JsonValue::Object(entries))
+}
+
+fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> JsonValue {
+    JsonValue::Array(values.into_iter().map(jstr).collect())
+}
+
+struct DenyTool {
+    path: PathBuf,
+    global_config: bool,
+    version: String,
+    digest: String,
+}
+
+fn deny_tool() -> Result<DenyTool, String> {
+    let path = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("cargo-deny"))
+                .find(|path| {
+                    #[cfg(unix)]
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::metadata(path).is_ok_and(|meta| {
+                        #[cfg(unix)]
+                        let executable = meta.permissions().mode() & 0o111 != 0;
+                        #[cfg(not(unix))]
+                        let executable = true;
+                        meta.is_file() && executable
+                    })
+                })
+        })
+        .ok_or("cargo-deny not found on PATH")?
+        .canonicalize()
+        .map_err(|error| format!("resolve cargo-deny: {error}"))?;
+    let probe = |flag| {
+        let out = timed_output(
+            Command::new(&path).arg(flag),
+            CARGO_METADATA_OFFLINE_TIMEOUT,
+            ProcessIo::Capture,
+        )
+        .map_err(|error| format!("cargo-deny {flag}: {error}"))?;
+        if !out.status.success() {
+            return Err(format!("cargo-deny {flag}: {}", out.status));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let version = probe("--version")?;
+    let global_config = probe("--help")?.contains("--config");
+    let digest = blake3_digest(
+        &fs::read(&path).map_err(|error| format!("read cargo-deny executable: {error}"))?,
+    );
+    Ok(DenyTool {
+        path,
+        global_config,
+        version,
+        digest,
+    })
+}
+
+fn run_deny(
+    tool: &DenyTool,
+    cfg: &CliArgs,
+    profile: &BuildProfile,
+    manifest: &str,
+    bytes: &[u8],
+) -> Result<std::process::Output, String> {
+    let mut command = Command::new(&tool.path);
+    command.args([
+        "--color",
+        "never",
+        "--locked",
+        "--offline",
+        "--metadata-path",
+        "/dev/stdin",
+        "--manifest-path",
+        manifest,
+        "--target",
+        &profile.target_triple,
+    ]);
+    if tool.global_config {
+        command.arg("--config").arg(&cfg.deny_path);
+    }
+    command.arg("check");
+    if !tool.global_config {
+        command.arg("--config").arg(&cfg.deny_path);
+    }
+    command.args(["bans", "licenses", "sources"]);
+    timed_output(
+        &mut command,
+        CARGO_METADATA_OFFLINE_TIMEOUT,
+        ProcessIo::StdinCapture(bytes),
+    )
+    .map_err(|error| format!("cargo-deny: {error}"))
+}
+
+struct LiveProfileCheck<'a> {
+    cfg: &'a CliArgs,
+    manifest: &'a BuildProfilesManifest,
+    policy: &'a DenyPolicy,
+    packages: &'a BTreeMap<&'a str, &'a JsonValue>,
+}
+
+impl LiveProfileCheck<'_> {
+    fn check(&self, profile: &BuildProfile) -> Result<(u8, JsonValue), String> {
+        let mut metadata_args = build_live_cargo_metadata_args(profile);
+        // The unit graph distinguishes target and host build units. Preserve all
+        // metadata edges for joining those already-selected units.
+        if let Some(at) = metadata_args
+            .iter()
+            .position(|arg| arg == "--filter-platform")
+        {
+            metadata_args.drain(at..=at + 1);
+        }
+        metadata_args.extend(["--locked".into(), "--offline".into()]);
+        let raw = cargo_json(&metadata_args)?;
+        let (checksums, lock_digest) =
+            load_cargo_lock(&Path::new(string(&raw, "workspace_root")?).join("Cargo.lock"))?;
+        let extra_layers = load_budget_layers(Path::new("registries/budgets.toml"));
+        let deny = deny_tool()?;
+        let mut processes = Vec::new();
+        let mut code = 0;
+        let mut used_features = BTreeSet::new();
+        for (bin, spec) in &profile.process {
+            let package = self.packages[spec.package.as_str()];
+            let root = string(package, "id")?;
+            let args = binary_args(profile, bin, package)?;
+            let units = cargo_json(&args)?;
+            let graph = binary_graph(&units, root, bin)?;
+            let projected = project_metadata(&raw, &graph, root)?.to_canonical_json();
+            let metadata = parse_cargo_metadata_json(&projected, None)?;
+            let mut binary_profile = profile.clone();
+            binary_profile.binaries.retain(|binary| binary == bin);
+            binary_profile.process.retain(|binary, _| binary == bin);
+            for (name, features) in &profile.features {
+                let id = string(self.packages[name.as_str()], "id")?;
+                if let Some(selected) = graph.features.get(id) {
+                    for feature in features {
+                        if !selected.contains(feature.as_str()) {
+                            return Err(format!(
+                                "`{bin}` did not activate declared feature `{name}/{feature}`"
+                            ));
+                        }
+                        used_features.insert((name, feature));
+                    }
+                }
+            }
+            let mut report = evaluate_profile_deps(
+                &metadata,
+                &EvalOptions {
+                    profile: Some(&binary_profile),
+                    profiles_manifest: Some(self.manifest),
+                    require_m0_pair: false,
+                    workspace_union_flag: false,
+                    satellite_mode: self.cfg.satellite || profile.is_satellite(),
+                    lock_checksums: &checksums,
+                    lock_digest: Some(lock_digest.clone()),
+                    receipt: None,
+                    deny_policy: self.policy,
+                    extra_layers: &extra_layers,
+                    allow_missing_runtime: false,
+                },
+            );
+            let manifests = metadata
+                .workspace_members
+                .iter()
+                .map(|id| {
+                    let package = &metadata.packages[id];
+                    (package.name.as_str(), Path::new(&package.manifest_path))
+                })
+                .collect::<Vec<_>>();
+            scan_workspace_raw_manifests(
+                Path::new(&metadata.workspace_root),
+                &manifests,
+                Some(&profile.id),
+                &mut report.diagnostics,
+            );
+            let denied = run_deny(
+                &deny,
+                self.cfg,
+                profile,
+                string(package, "manifest_path")?,
+                projected.as_bytes(),
+            )?;
+            let deny_output = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&denied.stdout),
+                String::from_utf8_lossy(&denied.stderr)
+            );
+            let deny_ok = denied.status.success()
+                && !deny_output.contains("[ERROR]")
+                && !deny_output.contains("error[")
+                && deny_output.lines().any(|line| {
+                    ["bans ok", "licenses ok", "sources ok"]
+                        .iter()
+                        .all(|status| line.split(',').any(|entry| entry.trim() == *status))
+                });
+            code = code.max(report.exit_code()).max(u8::from(!deny_ok));
+            processes.push(jobj(vec![
+                ("binary", jstr(bin)),
+                ("invocation", jstr(&format!("cargo {}", args.join(" ")))),
+                (
+                    "unit_graph_digest",
+                    jstr(&blake3_digest(units.to_canonical_json().as_bytes())),
+                ),
+                (
+                    "metadata_digest",
+                    jstr(&blake3_digest(projected.as_bytes())),
+                ),
+                ("check_deps", report.to_json_value()),
+                (
+                    "cargo_deny",
+                    jobj(vec![
+                        ("verdict", jstr(if deny_ok { "PASS" } else { "FAIL" })),
+                        ("version", jstr(&deny.version)),
+                        ("bin_digest", jstr(&deny.digest)),
+                        (
+                            "exit",
+                            denied.status.code().map_or(JsonValue::Null, |value| {
+                                JsonValue::Number(value.to_string())
+                            }),
+                        ),
+                        ("output", jstr(deny_output.trim())),
+                    ]),
+                ),
+            ]));
+        }
+        for (name, features) in &profile.features {
+            for feature in features {
+                if !used_features.contains(&(name, feature)) {
+                    return Err(format!(
+                        "no binary uses declared feature `{name}/{feature}`"
+                    ));
+                }
+            }
+        }
+        Ok((
+            code,
+            jobj(vec![
+                ("lock_digest", jstr(&lock_digest)),
+                (
+                    "metadata_invocation",
+                    jstr(&format!("cargo {}", metadata_args.join(" "))),
+                ),
+                ("processes", JsonValue::Array(processes)),
+            ]),
+        ))
+    }
+}
+
+pub(super) fn run(
+    cfg: &CliArgs,
+    manifest: &BuildProfilesManifest,
+    policy: &DenyPolicy,
+    diagnostics: Vec<CheckDiagnostic>,
+) -> ExitCode {
+    if cfg.metadata_path.is_some()
+        || cfg.fixture_root.is_some()
+        || cfg.receipt_path.is_some()
+        || cfg.lock_path.is_some()
+        || cfg.workspace_union
+        || !cfg.raw_manifests.is_empty()
+        || cfg.source_root.is_some()
+    {
+        eprintln!(
+            "check-deps: live profiles require live Cargo metadata, the workspace lock, and profile-defined inputs"
+        );
+        return ExitCode::from(2);
+    }
+    for diagnostic in &diagnostics {
+        eprintln!("check-deps: [{}] {}", diagnostic.code, diagnostic.detail);
+    }
+    let require_pair = cfg.require_m0_pair
+        && ["m0", "m0-kill-fsql"]
+            .iter()
+            .any(|id| !manifest.profiles.contains_key(*id));
+    if !diagnostics.is_empty() || require_pair || manifest.profiles.is_empty() {
+        eprintln!("check-deps: invalid policy baseline or missing required profile rows");
+        return ExitCode::FAILURE;
+    }
+    let selected = manifest
+        .profiles
+        .values()
+        .filter(|profile| cfg.profile_id.as_ref().is_none_or(|id| profile.id == *id))
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        eprintln!("check-deps: unknown live profile {:?}", cfg.profile_id);
+        return ExitCode::from(2);
+    }
+    let listing = match cargo_json(
+        &[
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--locked",
+            "--offline",
+        ]
+        .map(str::to_owned),
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("check-deps: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let packages = match workspace_packages(&listing) {
+        Ok(packages) => packages,
+        Err(error) => {
+            eprintln!("check-deps: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let check = LiveProfileCheck {
+        cfg,
+        manifest,
+        policy,
+        packages: &packages,
+    };
+    let mut rows = Vec::new();
+    let mut failure = 0;
+    let mut blocked = false;
+    for profile in selected {
+        let mut profile = profile.clone();
+        if let Some(target) = &cfg.target_override {
+            profile.target_triple = target.clone();
+        }
+        let missing = unavailable(&profile, &packages);
+        let (code, reason, evidence) = if !missing.is_empty() {
+            blocked = true;
+            (NOT_RUN, jstr(&missing.join("; ")), JsonValue::Null)
+        } else {
+            match check.check(&profile) {
+                Ok((code, evidence)) => {
+                    failure = failure.max(code);
+                    (code, JsonValue::Null, evidence)
+                }
+                Err(error) => {
+                    failure = failure.max(1);
+                    (1, jstr(&error), JsonValue::Null)
+                }
+            }
+        };
+        rows.push(jobj(vec![
+            ("profile_id", jstr(&profile.id)),
+            ("profile_row_digest", jstr(&profile.row_digest())),
+            ("verdict", jstr(verdict(code))),
+            ("reason", reason),
+            ("evidence", evidence),
+        ]));
+    }
+    let code = if failure != 0 {
+        failure
+    } else if blocked {
+        NOT_RUN
+    } else {
+        0
+    };
+    let receipt = jobj(vec![
+        ("check", jstr("check-deps")),
+        ("mode", jstr("live_profiles")),
+        ("verdict", jstr(verdict(code))),
+        ("manifest_digest", jstr(&manifest.canonical_digest)),
+        ("profiles", JsonValue::Array(rows)),
+    ])
+    .to_canonical_json();
+    if cfg.json_output {
+        println!("{receipt}");
+    } else {
+        eprintln!("{receipt}");
+    }
+    ExitCode::from(code)
+}
+
+fn verdict(code: u8) -> &'static str {
+    match code {
+        0 => "PASS",
+        NOT_RUN => "NOT-RUN",
+        _ => "FAIL",
+    }
+}

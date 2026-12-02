@@ -9,6 +9,7 @@
 //!        licence/rider denial, L-3 `#![feature]`/`unsafe` violation, unadmitted feature,
 //!        or profile/receipt mismatch)
 //! - `2`: CLI usage error
+//! - `3`: a declared live profile could not run because a package, feature or binary is absent
 //! - `8`: product refusal `FPLINE-REF-501` (`SecondAsupersyncId`)
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -17,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::check_security::{CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo, timed_output};
+
+mod live;
 
 // ============================================================================
 // Constants: Canonical policies, digests, layer map, and refusal metadata
@@ -4479,6 +4482,7 @@ struct CliArgs {
     deny_path: PathBuf,
     profiles_path: PathBuf,
     profile_id: Option<String>,
+    live_profiles: bool,
     metadata_path: Option<PathBuf>,
     fixture_root: Option<PathBuf>,
     lock_path: Option<PathBuf>,
@@ -4504,6 +4508,7 @@ fn print_help() {
     eprintln!("  --deny <PATH>              Path to deny.toml (default: deny.toml)");
     eprintln!("  --profiles <PATH>          Path to build_profiles.toml (default: registries/build_profiles.toml)");
     eprintln!("  --profile <ID>             Evaluate a specific declared profile (e.g. m0, m0-kill-fsql)");
+    eprintln!("  --live-profiles            Resolve and check every declared profile (or --profile <ID>)");
     eprintln!("  --metadata <PATH>          Evaluate a pinned cargo metadata JSON instead of live cargo metadata");
     eprintln!("  --fixture-root <PATH>      Base directory for ${{FIXTURE_ROOT}} expansion in metadata fixtures");
     eprintln!("  --lock <PATH>              Path to Cargo.lock for checksum & lock_digest binding");
@@ -4526,6 +4531,7 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         deny_path: PathBuf::from("deny.toml"),
         profiles_path: PathBuf::from("registries/build_profiles.toml"),
         profile_id: None,
+        live_profiles: false,
         metadata_path: None,
         fixture_root: None,
         lock_path: None,
@@ -4559,6 +4565,7 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliArgs>, String> {
             "--deny" => cfg.deny_path = PathBuf::from(next_val(&mut i, "--deny")?),
             "--profiles" => cfg.profiles_path = PathBuf::from(next_val(&mut i, "--profiles")?),
             "--profile" => cfg.profile_id = Some(next_val(&mut i, "--profile")?),
+            "--live-profiles" => cfg.live_profiles = true,
             "--metadata" => cfg.metadata_path = Some(PathBuf::from(next_val(&mut i, "--metadata")?)),
             "--fixture-root" => {
                 cfg.fixture_root = Some(PathBuf::from(next_val(&mut i, "--fixture-root")?))
@@ -4711,6 +4718,10 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    if cfg.live_profiles || (cfg.profile_id.is_some() && cfg.metadata_path.is_none()) {
+        return live::run(&cfg, &profiles_manifest, &deny_policy, pre_diagnostics);
+    }
 
     let selected_profile = if let Some(pid) = &cfg.profile_id {
         match profiles_manifest.profiles.get(pid) {

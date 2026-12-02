@@ -953,7 +953,77 @@ emit(
     elapsed_ms=0.0,
 )
 
-# 2. Live workspace checks (`xtask check-deps` + `cargo deny` requiring advisories, bans, licenses, sources all ok)
+def run_live_profile_checks():
+    argv = ["check-deps", "--live-profiles", "--require-m0-pair", "--json"]
+    seed = {"kind": "none", "value": None}
+    inputs = {"registry": profiles_digest, "deny_policy": deny_digest}
+    expected = {"t": "enum", "of": "cargo_deny_outcome", "v": "clean", "src": "spec:BD-004"}
+    proc, elapsed = run_logged_step(
+        [str(xtask_bin)] + argv, timeout_s=CARGO_DENY_ONLINE_TIMEOUT_SECONDS,
+        step="profile.live.invocation", seed=seed, inputs=inputs, expected=expected, fault_class=None,
+    )
+    if proc is None:
+        return
+    exec_rec = make_xtask_exec(["xtask"] + argv, proc.returncode, bin_xtask_digest)
+    try:
+        result = json.loads(proc.stdout)
+        profiles = result["profiles"]
+        names = [row["profile_id"] for row in profiles]
+        statuses = {row["verdict"] for row in profiles}
+        valid = (
+            result["mode"] == "live_profiles" and len(names) == len(set(names))
+            and {"m0", "m0-kill-fsql"}.issubset(names)
+            and statuses <= {"PASS", "FAIL", "NOT-RUN"}
+            and ((proc.returncode in (1, 8) and "FAIL" in statuses and result["verdict"] == "FAIL")
+                 or (proc.returncode == 3 and "FAIL" not in statuses and "NOT-RUN" in statuses and result["verdict"] == "NOT-RUN")
+                 or (proc.returncode == 0 and statuses == {"PASS"} and result["verdict"] == "PASS"))
+        )
+    except (ValueError, KeyError, TypeError):
+        valid = False
+    if not valid:
+        emit(
+            step="profile.live.invocation", seed=seed, inputs=inputs, expected=expected,
+            observed={"t": "str", "v": "invalid live profile report"}, cmp_op="eq",
+            verdict="FAIL", decision="refused", reason=(proc.stderr.strip() or "invalid live profile report")[:480],
+            refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=elapsed,
+        )
+        return
+
+    inputs["live_report"] = blake3_bytes(proc.stdout.encode())
+    step_names = set()
+    for index, row in enumerate(profiles):
+        name = row["profile_id"]
+        step = "profile.live." + re.sub(r"[^a-z0-9_]", "_", name.lower())
+        if step in step_names:
+            step += f"_{index}"
+        step_names.add(step)
+        verdict = row["verdict"]
+        reason = row.get("reason")
+        evidence = row.get("evidence")
+        if verdict == "PASS":
+            processes = evidence.get("processes", []) if isinstance(evidence, dict) else []
+            if not processes or any(
+                p.get("check_deps", {}).get("verdict") != "PASS"
+                or p.get("cargo_deny", {}).get("verdict") != "PASS"
+                or not p.get("metadata_digest") or not p.get("unit_graph_digest") for p in processes
+            ):
+                verdict, reason = "FAIL", "missing live per-binary dependency or cargo-deny evidence"
+        if verdict == "NOT-RUN" and (not isinstance(reason, str) or not reason.strip() or evidence is not None):
+            verdict, reason = "FAIL", "invalid unresolved profile receipt"
+        if verdict != "PASS":
+            reason = (f"{name}: {reason or 'dependency or cargo-deny check failed'}").encode()[:512].decode(errors="ignore")
+        emit(
+            step=step, seed=seed, inputs=inputs, expected=expected if verdict != "NOT-RUN" else None,
+            observed=None if verdict == "NOT-RUN" else {
+                "t": "enum", "of": "cargo_deny_outcome", "v": "clean" if verdict == "PASS" else "denied",
+            },
+            cmp_op="none" if verdict == "NOT-RUN" else "eq", verdict=verdict,
+            decision={"PASS": "accepted", "FAIL": "refused", "NOT-RUN": "none"}[verdict],
+            reason=None if verdict == "PASS" else reason, refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=elapsed,
+        )
+
+
+# 2. Workspace lint and separately resolved live profile evidence.
 run_xtask_step(
     step="workspace.live_check_deps",
     argv_tail=["--json"],
@@ -967,10 +1037,11 @@ run_cargo_deny_step(
     expected_exit=0,
     live_workspace=True,
 )
+run_live_profile_checks()
 
-# 3. Clean isolated M0 profile (`m0`)
+# 3. Pinned fixture control for M0 (`m0`)
 run_xtask_step(
-    step="profile.m0.check_deps",
+    step="fixture.m0.check_deps",
     argv_tail=[
         "--profile", "m0",
         "--require-m0-pair",
@@ -991,15 +1062,15 @@ run_xtask_step(
     fixture_seed="m0_isolated_clean",
 )
 run_cargo_deny_step(
-    step="profile.m0.cargo_deny",
+    step="fixture.m0.cargo_deny",
     meta_rel="metadata/m0_clean.json",
     expected_exit=0,
     fixture_seed="m0_isolated_clean",
 )
 
-# 4. Clean isolated M0 KILL-FSQL lawful-absence profile (`m0-kill-fsql`)
+# 4. Pinned fixture control for lawful KILL-FSQL absence (`m0-kill-fsql`)
 run_xtask_step(
-    step="profile.m0_kill_fsql.check_deps",
+    step="fixture.m0_kill_fsql.check_deps",
     argv_tail=[
         "--profile", "m0-kill-fsql",
         "--require-m0-pair",
@@ -1020,15 +1091,15 @@ run_xtask_step(
     fixture_seed="m0_kill_fsql_lawful_absence",
 )
 run_cargo_deny_step(
-    step="profile.m0_kill_fsql.cargo_deny",
+    step="fixture.m0_kill_fsql.cargo_deny",
     meta_rel="metadata/m0_kill_fsql_clean.json",
     expected_exit=0,
     fixture_seed="m0_kill_fsql_lawful_absence",
 )
 
-# 5. Isolated satellite (`sat-mcp`)
+# 5. Pinned fixture control for the isolated satellite (`sat-mcp`)
 run_xtask_step(
-    step="profile.satellite_mcp.check_deps",
+    step="fixture.satellite_mcp.check_deps",
     argv_tail=[
         "--profiles", str(fixture_dir / "profiles/satellite_mcp.toml"),
         "--profile", "sat-mcp",
@@ -1046,7 +1117,7 @@ run_xtask_step(
     fixture_seed="satellite_mcp_isolated_clean",
 )
 run_cargo_deny_step(
-    step="profile.satellite_mcp.cargo_deny",
+    step="fixture.satellite_mcp.cargo_deny",
     meta_rel="metadata/satellite_mcp_clean.json",
     expected_exit=0,
     fixture_seed="satellite_mcp_isolated_clean",

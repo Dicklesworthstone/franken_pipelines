@@ -172,8 +172,12 @@ jobs:
           run_chk check-scope "${XTASK_BIN}" check-scope --live --json
 
           run_chk check-deps bash -euo pipefail -c '
+            profile_rc=0
+            "${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json > ci-receipts/${{ matrix.lane_id }}-dependency-profiles.json || profile_rc=$?
+            cat ci-receipts/${{ matrix.lane_id }}-dependency-profiles.json
             "${XTASK_BIN}" check-deps --require-m0-pair --json
             cargo-deny --locked --config deny.toml check advisories licenses bans sources
+            exit "${profile_rc}"
           '
           run_chk check-stack-lock "${XTASK_BIN}" check-stack-lock --verify --json
           run_chk check-cx         "${XTASK_BIN}" check-cx --json

@@ -704,6 +704,8 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
                 } else {
                     body.contains(&r#""${XTASK_BIN}" check-deps --require-m0-pair --json"#)
                         && body.contains(&"cargo-deny --locked --config deny.toml check advisories licenses bans sources")
+                        && body.contains(&r#""${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json > ci-receipts/${{ matrix.lane_id }}-dependency-profiles.json || profile_rc=$?"#)
+                        && body.contains(&r#"exit "${profile_rc}""#)
                 }
             }
             _ => {
