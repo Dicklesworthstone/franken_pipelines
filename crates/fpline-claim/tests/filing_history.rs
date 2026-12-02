@@ -7,7 +7,7 @@ use filing_common as fc;
 use fpline_claim::*;
 use fpline_time::{AvailabilityTime, SupportedTime};
 use fpline_units::WorldId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn decision_scope() -> FilingDecisionScope {
     FilingDecisionScope {
@@ -238,10 +238,15 @@ fn transitive_issuer_order_survives_mixed_parser_versions() {
 #[test]
 fn partial_amendment_changes_only_explicitly_replaced_cells() {
     let mut originals = Vec::new(); let mut amendments = Vec::new(); let mut versions = Vec::new();
+    // Retain the fixture's declared cells independently of the guarded record.
+    // FilingFact metadata is intentionally not a public, unguarded read API.
+    let mut source_cells = BTreeMap::new();
     for (n, page) in ["520", "521", "331"].iter().enumerate() {
         let (mut spec, act) = fc::fixture(10 + n as i128, FilingVintage::OriginallyFiled, 11);
         spec.key.cell = fc::cell(page, "synthetic-receipts");
+        let cell = spec.key.cell.clone();
         let fact = fc::build(spec, &act);
+        source_cells.insert(fact.id().clone(), cell);
         let mut v = admitted(fact.clone(), 1, 11); v.admission.ordinal = n as u32;
         versions.push(v); originals.push(fact);
     }
@@ -249,7 +254,9 @@ fn partial_amendment_changes_only_explicitly_replaced_cells() {
     for (n, page) in ["521", "331"].iter().enumerate() {
         let (mut spec, act) = fc::fixture(21 + n as i128, FilingVintage::Resubmitted(1), 21);
         spec.key.cell = fc::cell(page, "synthetic-receipts");
+        let cell = spec.key.cell.clone();
         let fact = fc::build(spec, &act);
+        source_cells.insert(fact.id().clone(), cell);
         let mut v = admitted(fact.clone(), 2, 21); v.admission.ordinal = n as u32;
         versions.push(v);
         let mut edge = revision(&originals[n + 1], &fact, 3, 21); edge.admission.ordinal = n as u32;
@@ -261,7 +268,7 @@ fn partial_amendment_changes_only_explicitly_replaced_cells() {
         assert_eq!(amount(&panel, &request), expected);
         // Independent one-cell rebuild: unrelated cells and revision evidence
         // must not affect the selected fact, its fingerprint or a conflict.
-        let cell_versions: Vec<_> = versions.iter().filter(|row| row.fact.key().cell == request.cell)
+        let cell_versions: Vec<_> = versions.iter().filter(|row| source_cells.get(row.fact.id()) == Some(&request.cell))
             .cloned().collect();
         let cell_revisions = revisions.iter().filter(|edge|
             cell_versions.iter().any(|row| row.fact.id() == &edge.predecessor)
