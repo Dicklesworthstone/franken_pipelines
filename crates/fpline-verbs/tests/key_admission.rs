@@ -3,6 +3,9 @@ use fpline_registry::{Idempotency, Mode, Registry, Rows, VerbEffect};
 use fpline_verbs::*;
 use std::{cell::Cell, collections::BTreeMap, convert::Infallible};
 
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
+
 fn world() -> WorldId { WorldId::parse("shp.acme").unwrap() }
 
 fn registered_row(id: &str) -> VerbRow {
@@ -81,13 +84,20 @@ fn code<E>(result: &Result<Admission<String>, AdmissionError<E>>) -> Option<u16>
 #[test]
 fn world_and_time_forms_round_trip_through_the_existing_world_owner() {
     let registry = families();
-    for world in ["sim.w7kq2ma.3e81c0d9", "shp.acme", "sho.acme.12345", "live.acme.12345"] {
+    let corpus = world_id_cases::load().unwrap();
+    for world in corpus.valid {
         for time in ["GD2027-03-14.TIM", "NM2027-09", "PM2027-03", "FY2026",
             "Q2027Q1", "W20270301-20270331", "NT"]
         {
             let text = format!("fpline1:{world}:case:CTR-42:MTR-1.correction2:{time}:g0");
-            assert_eq!(registry.parse(&text).unwrap().to_string(), text);
+            let key = registry.parse(&text).unwrap_or_else(|err| panic!("{text:?}: {err}"));
+            assert_eq!(key.world().to_string(), world);
+            assert_eq!(key.to_string(), text);
         }
+    }
+    for (world, _) in corpus.malformed {
+        let text = format!("fpline1:{world}:case:CTR-42:MTR-1.correction2:NT:g0");
+        assert_eq!(registry.parse(&text).unwrap_err(), VerbError::InvalidKey, "{world:?}");
     }
     for bad in ["GD2027-02-30.TIM", "GD1900-02-29.TIM", "GD2027-03-14.",
         "NM2027-00", "PM2027-13", "FY0000", "Q2027Q0", "Q2027Q5",

@@ -2,7 +2,7 @@
 //!
 //! These constructors check the shared syntax, not whether an object exists.
 //! The versioned registry and object stores are responsible for resolution.
-use crate::determinism::{ClassifiedOutput, OutputClass};
+use crate::determinism::{ClassifiedOutput, OutputClass, classify_output_fields};
 use std::{collections::BTreeMap, fmt, marker::PhantomData, str::FromStr};
 
 pub const MAX_ID_BYTES: usize = 256;
@@ -267,6 +267,12 @@ impl<K: IdKind> AsRef<str> for Id<K> {
 }
 impl<K: IdKind> ClassifiedOutput for Id<K> {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+    const FIELD_CLASSES: &'static [(&'static str, OutputClass)] = {
+        let _: fn(&Self) = |value| {
+            let Self { text: _, kind: _ } = value;
+        };
+        &[("text", OutputClass::Exact), ("kind", OutputClass::Exact)]
+    };
 }
 
 macro_rules! id_kind {
@@ -368,9 +374,10 @@ impl FromStr for ParsedId {
         Self::parse(value)
     }
 }
-impl ClassifiedOutput for ParsedId {
-    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
-}
+classify_output_fields!(ParsedId, Exact, {
+    text: Exact,
+    family: Exact,
+});
 
 /// Tombstones loaded by the registry owner. An insert is append-only; it never
 /// rewrites a parsed ID, and an existing retirement cannot be retargeted.

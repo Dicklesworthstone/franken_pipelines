@@ -11,6 +11,9 @@
 #[path = "../../../xtask/tests/common/mod.rs"]
 mod common;
 
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -131,21 +134,6 @@ fn eval_ka_sub_12_opcode(opcode: u8, a: f64, b: f64) -> Result<f64, NumericError
         5 => atan2(a, b),
         6 => cbrt(a),
         _ => panic!("invalid KA-SUB-12 opcode {opcode}"),
-    }
-}
-
-fn parse_expected_id_error(name: &str) -> IdError {
-    match name {
-        "Empty" => IdError::Empty,
-        "TooLong" => IdError::TooLong,
-        "InvalidCharacter" => IdError::InvalidCharacter,
-        "UnknownPrefix" => IdError::UnknownPrefix,
-        "WrongPrefix" => IdError::WrongPrefix,
-        "InvalidSuffix" => IdError::InvalidSuffix,
-        "InvalidUtf8" => IdError::InvalidUtf8,
-        "InvalidWorld" => IdError::InvalidWorld,
-        "InvalidOpid" => IdError::InvalidOpid,
-        other => panic!("unexpected expected_error `{other}`"),
     }
 }
 
@@ -503,66 +491,24 @@ fn bd012_probe_properties() {
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-012-core-determinism.sh"]
 fn bd012_probe_world_and_classification() {
-    let text = fs::read_to_string(repo_root().join("data/fixtures/bd-012/world_id_corpus.toml"))
-        .expect("read world_id_corpus.toml");
-    let mut valid_count = 0usize;
-    let mut malformed_exact_matched = 0usize;
-    let mut section = "";
-    let mut cur_raw: Option<String> = None;
-    let mut cur_err: Option<String> = None;
-
-    let mut check_entry = |sec: &str, raw: &mut Option<String>, err: &mut Option<String>| {
-        if let Some(s) = raw.take() {
-            if sec == "valid" {
-                let w = WorldId::parse(&s).unwrap_or_else(|e| panic!("valid `{s}` failed: {e}"));
-                let printed = w.to_string();
-                assert_eq!(printed, s);
-                assert!(!printed.contains(':'));
-                assert_eq!(WorldId::parse(&printed).unwrap(), w);
-                assert_eq!(
-                    WorldId::from_canonical_bytes(&w.to_canonical_bytes()).unwrap(),
-                    w
-                );
-                valid_count += 1;
-            } else if sec == "malformed" {
-                let exp = parse_expected_id_error(
-                    err.take()
-                        .unwrap_or_else(|| panic!("malformed `{s}` missing expected_error"))
-                        .as_str(),
-                );
-                let got = WorldId::parse(&s)
-                    .expect_err(&format!("malformed `{s}` must fail with {exp:?}"));
-                assert_eq!(got, exp, "malformed `{s}` wrong IdError variant");
-                malformed_exact_matched += 1;
-            }
-        }
-        *err = None;
-    };
-
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line == "[[valid]]" {
-            check_entry(section, &mut cur_raw, &mut cur_err);
-            section = "valid";
-            continue;
-        }
-        if line == "[[malformed]]" {
-            check_entry(section, &mut cur_raw, &mut cur_err);
-            section = "malformed";
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("raw =") {
-            let v = rest.trim();
-            cur_raw = Some(v[1..v.len() - 1].to_owned());
-        } else if let Some(rest) = line.strip_prefix("expected_error =") {
-            let v = rest.trim();
-            cur_err = Some(v[1..v.len() - 1].to_owned());
-        }
+    let corpus = world_id_cases::load().unwrap();
+    let valid_count = corpus.valid.len();
+    let malformed_exact_matched = corpus.malformed.len();
+    for raw in corpus.valid {
+        let world = WorldId::parse(&raw).unwrap_or_else(|err| panic!("{raw:?}: {err}"));
+        let printed = world.to_string();
+        assert_eq!(printed, raw);
+        assert!(!printed.contains(':'));
+        assert_eq!(WorldId::parse(&printed).unwrap(), world);
+        assert_eq!(
+            WorldId::from_canonical_bytes(&world.to_canonical_bytes()).unwrap(),
+            world
+        );
     }
-    check_entry(section, &mut cur_raw, &mut cur_err);
+    for (raw, expected_error) in corpus.malformed {
+        let error = WorldId::parse(&raw).expect_err(&format!("accepted {raw:?}"));
+        assert_eq!(format!("{error:?}"), expected_error, "{raw:?}");
+    }
 
     assert_eq!(
         WorldId::from_canonical_bytes(&[0xff]),

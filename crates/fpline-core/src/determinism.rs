@@ -27,10 +27,48 @@ impl OutputClass {
     }
 }
 
-/// Classification of every field of a homogeneous public value.
+/// Determinism class of a public output and, for composite values, their
+/// individual classes. A class describes reproducibility, not source admission.
+///
+/// `unclassified_field`: adding a field without declaring its class fails the
+/// same exhaustive pattern check used on production outputs.
+///
+/// ```compile_fail,E0027
+/// use fpline_core::determinism::{ClassifiedOutput, OutputClass};
+/// mod classifier {
+///     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/determinism/field_classes.rs"));
+/// }
+/// use classifier::classify_output_fields;
+/// pub struct Output {
+///     pub amount: i128,
+///     pub unclassified: u64,
+/// }
+/// classify_output_fields!(Output, Exact, { amount: Exact });
+/// ```
+///
+/// ```
+/// use fpline_core::determinism::{ClassifiedOutput, OutputClass};
+/// mod classifier {
+///     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/determinism/field_classes.rs"));
+/// }
+/// use classifier::classify_output_fields;
+/// pub struct Output {
+///     pub amount: i128,
+///     pub digest: [u8; 32],
+/// }
+/// classify_output_fields!(Output, BitwisePortable, { amount: Exact, digest: BitwisePortable });
+/// assert_eq!(Output::FIELD_CLASSES, &[
+///     ("amount", OutputClass::Exact),
+///     ("digest", OutputClass::BitwisePortable),
+/// ]);
+/// ```
 pub trait ClassifiedOutput {
     const OUTPUT_CLASS: OutputClass;
+    const FIELD_CLASSES: &'static [(&'static str, OutputClass)] = &[];
 }
+
+mod field_classes;
+pub(crate) use field_classes::classify_output_fields;
 
 mod sealed {
     pub trait Sealed {}

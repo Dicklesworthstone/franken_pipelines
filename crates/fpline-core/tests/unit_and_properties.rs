@@ -22,6 +22,9 @@ use std::thread;
 #[path = "../../../xtask/src/toml_lite.rs"]
 mod toml_lite;
 
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
+
 use fpline_core::det::{atan2, cbrt, cos, exp, ln, pow, sin};
 use fpline_core::determinism::{
     BitwisePortable, Classified, ClassifiedOutput, Exact, OutputClass, ThreadVariant,
@@ -34,6 +37,7 @@ use fpline_core::ids::{
 use fpline_core::numeric::{
     CanonicalF64, NumericError, canonical_sum, checked_sum_i128, pairwise_sum,
 };
+use fpline_core::rate_basis::{RateBasisEvidence, RateBasisHandoff, RateBasisMovement};
 use fpline_core::world::{DeploymentId, EpisodeAlias, Opid, WorldId};
 
 const PINNED_BLAKE3_VECTORS_SHA256: &str =
@@ -833,65 +837,11 @@ fn reduce_duplicate_key_permutation_property() {
 
 #[test]
 fn world_id_shared_corpus_exact_error_variants() {
-    let root = repo_root();
-    let text = fs::read_to_string(root.join("data/fixtures/bd-012/world_id_corpus.toml"))
-        .expect("read data/fixtures/bd-012/world_id_corpus.toml");
+    let corpus = world_id_cases::load().unwrap();
+    assert!(corpus.valid.len() >= 16, "expected >= 16 valid worlds");
+    assert!(corpus.malformed.len() >= 30, "expected >= 30 malformed worlds");
 
-    let mut valid_rows: Vec<String> = Vec::new();
-    let mut malformed_rows: Vec<(String, String)> = Vec::new();
-    let mut section = "";
-    let mut cur_raw: Option<String> = None;
-    let mut cur_err: Option<String> = None;
-
-    let flush = |sec: &str,
-                 raw: &mut Option<String>,
-                 err: &mut Option<String>,
-                 valids: &mut Vec<String>,
-                 mals: &mut Vec<(String, String)>| {
-        if let Some(r) = raw.take() {
-            if sec == "valid" {
-                valids.push(r);
-            } else if sec == "malformed" {
-                let e = err
-                    .take()
-                    .unwrap_or_else(|| panic!("malformed `{r}` missing expected_error"));
-                mals.push((r, e));
-            }
-        }
-        *err = None;
-    };
-
-    for line_raw in text.lines() {
-        let line = line_raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line == "[[valid]]" {
-            flush(section, &mut cur_raw, &mut cur_err, &mut valid_rows, &mut malformed_rows);
-            section = "valid";
-            continue;
-        }
-        if line == "[[malformed]]" {
-            flush(section, &mut cur_raw, &mut cur_err, &mut valid_rows, &mut malformed_rows);
-            section = "malformed";
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("raw =") {
-            let v = rest.trim();
-            assert!(v.starts_with('"') && v.ends_with('"'));
-            cur_raw = Some(v[1..v.len() - 1].to_owned());
-        } else if let Some(rest) = line.strip_prefix("expected_error =") {
-            let v = rest.trim();
-            assert!(v.starts_with('"') && v.ends_with('"'));
-            cur_err = Some(v[1..v.len() - 1].to_owned());
-        }
-    }
-    flush(section, &mut cur_raw, &mut cur_err, &mut valid_rows, &mut malformed_rows);
-
-    assert!(valid_rows.len() >= 16, "expected >= 16 valid worlds");
-    assert!(malformed_rows.len() >= 30, "expected >= 30 malformed worlds");
-
-    for raw in &valid_rows {
+    for raw in &corpus.valid {
         let w = WorldId::parse(raw).unwrap_or_else(|e| panic!("valid `{raw}` failed: {e}"));
         let printed = w.to_string();
         assert_eq!(&printed, raw);
@@ -904,7 +854,7 @@ fn world_id_shared_corpus_exact_error_variants() {
     }
 
     let mut seen_error_variants = BTreeSet::new();
-    for (raw, expected_label) in &malformed_rows {
+    for (raw, expected_label) in &corpus.malformed {
         let expected = parse_expected_id_error(expected_label);
         let actual = WorldId::parse(raw)
             .expect_err(&format!("malformed world `{raw}` must fail with {expected:?}"));
@@ -930,6 +880,19 @@ fn world_id_shared_corpus_exact_error_variants() {
             "corpus must exercise IdError::{req}"
         );
     }
+}
+
+#[test]
+fn world_id_corpus_refuses_declared_row_without_raw() {
+    let source = fs::read_to_string(world_id_cases::PATH).unwrap();
+    let line = "raw = \"gym.w7kq2ma.3e81c0d9\"\n";
+    let (prefix, _) = source.split_once(line).expect("unknown-prefix regression case");
+    let row = prefix.matches("[[malformed]]").count();
+    let mutant = source.replacen(line, "", 1);
+    assert_eq!(
+        world_id_cases::parse(&mutant).unwrap_err(),
+        format!("WorldId malformed row {row} is missing string field raw")
+    );
 }
 
 // ============================================================================
@@ -1010,6 +973,19 @@ fn output_classification_and_ids_smoke() {
     let mut tombstones = Tombstones::default();
     tombstones.insert(retired.clone(), target.clone()).unwrap();
     assert_eq!(tombstones.resolve(&retired), &target);
+}
+
+#[test]
+fn rate_basis_movement_and_evidence_have_their_own_field_classes() {
+    assert_eq!(RateBasisMovement::OUTPUT_CLASS, OutputClass::Exact);
+    assert!(RateBasisMovement::FIELD_CLASSES.iter().all(|(_, class)| *class == OutputClass::Exact));
+    assert_eq!(RateBasisEvidence::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert!(RateBasisEvidence::FIELD_CLASSES.contains(&("original_tag", OutputClass::Exact)));
+    assert!(RateBasisEvidence::FIELD_CLASSES.contains(&("receipt_digest", OutputClass::BitwisePortable)));
+    assert!(RateBasisEvidence::FIELD_CLASSES.contains(&("source_digest", OutputClass::BitwisePortable)));
+    assert_eq!(RateBasisHandoff::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert!(RateBasisHandoff::FIELD_CLASSES.contains(&("movement", OutputClass::Exact)));
+    assert!(RateBasisHandoff::FIELD_CLASSES.contains(&("evidence", OutputClass::BitwisePortable)));
 }
 
 #[test]
