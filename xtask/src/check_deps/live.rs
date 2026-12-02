@@ -5,6 +5,7 @@ use super::*;
 use crate::check_cx::{jobj, jstr};
 use crate::check_layers::build_live_cargo_metadata_args;
 use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata, profile_activation};
+use crate::check_security::CARGO_METADATA_ONLINE_TIMEOUT;
 use std::{fmt, process::Output};
 
 const NOT_RUN: u8 = 3;
@@ -33,9 +34,14 @@ fn has_kind(target: &JsonValue, kind: &str) -> bool {
 }
 
 fn cargo_output(args: &[String]) -> Result<Output, String> {
+    let timeout = if args.iter().any(|arg| arg == "--offline") {
+        CARGO_METADATA_OFFLINE_TIMEOUT
+    } else {
+        CARGO_METADATA_ONLINE_TIMEOUT
+    };
     timed_output(
         Command::new("cargo").args(args).env("CARGO_TERM_COLOR", "never"),
-        CARGO_METADATA_OFFLINE_TIMEOUT,
+        timeout,
         ProcessIo::Capture,
     )
     .map_err(|error| format!("cargo {}: {error}", args.join(" ")))
@@ -335,13 +341,14 @@ fn project_metadata(
     Ok(JsonValue::Object(entries))
 }
 
-fn locked_metadata_args(profile: &BuildProfile) -> Vec<String> {
+fn locked_metadata_args(profile: &BuildProfile, offline: bool) -> Vec<String> {
     let mut args = build_live_cargo_metadata_args(profile);
     // The units select target and host edges. Keep metadata edges for both during the join.
     if let Some(at) = args.iter().position(|arg| arg == "--filter-platform") {
         args.drain(at..=at + 1);
     }
-    args.extend(["--locked".into(), "--offline".into()]);
+    args.push("--locked".into());
+    if offline { args.push("--offline".into()); }
     args
 }
 
@@ -367,14 +374,14 @@ pub(crate) fn load_isolated_profile_graph(
     }
     let include_dev = profile.allows_edge_class("dev");
     let mut unit_args = [
-        "check", "-Z", "unstable-options", "--unit-graph", "--locked", "--offline",
+        "check", "-Z", "unstable-options", "--unit-graph", "--locked",
         "--no-default-features", "--target", &profile.target_triple,
     ].map(str::to_owned).to_vec();
     for name in names {
         unit_args.extend(["--package".into(), name.clone()]);
     }
     if include_dev { unit_args.push("--all-targets".into()); }
-    let metadata_args = locked_metadata_args(profile);
+    let metadata_args = locked_metadata_args(profile, false);
     if let Some(features) = metadata_args.windows(2).find(|pair| pair[0] == "--features") {
         unit_args.extend_from_slice(features);
     }
@@ -517,7 +524,7 @@ impl LiveProfileCheck<'_> {
             binary_units.push((bin, package, args, units));
         }
 
-        let metadata_args = locked_metadata_args(profile);
+        let metadata_args = locked_metadata_args(profile, true);
         let raw = cargo_json(&metadata_args)?;
         let (checksums, lock_digest) =
             load_cargo_lock(&Path::new(string(&raw, "workspace_root")?).join("Cargo.lock"))?;
