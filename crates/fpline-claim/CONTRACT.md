@@ -5,6 +5,7 @@
 - Owners: comprehensive plan §§7–8
 - First ship: M0
 - Beads: BD-032, BD-033, BD-035, BD-037 and BD-115 (partial implementation; qualification remains open)
+- **Earliest consuming bead:** `BD-034` (`fpl-bd-034-iy7`)
 - Direct dependencies: fpline-units, fpline-money and fpline-time
 
 ## Purpose
