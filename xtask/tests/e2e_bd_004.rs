@@ -167,16 +167,54 @@ edge_classes_allowed = ["normal", "build"]
 "#));
     }
     fs::write(root.join("profiles.toml"), profiles).unwrap();
-    let invoke = |id, code| {
-        let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+    let invoke_with_path = |id, code, path: Option<&std::ffi::OsStr>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        command
             .current_dir(&root)
             .args(["check-deps", "--profiles", "profiles.toml", "--profile", id, "--deny"])
             .arg(repo_root().join("deny.toml"))
-            .arg("--json").output().unwrap();
+            .arg("--json");
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let out = command.output().unwrap();
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert_eq!(out.status.code(), Some(code), "{id}: {stdout}\n{}", String::from_utf8_lossy(&out.stderr));
         stdout
     };
+    let invoke = |id, code| invoke_with_path(id, code, None);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tools = root.join("old-deny");
+        fs::create_dir(&tools).unwrap();
+        let fake = tools.join("cargo-deny");
+        fs::write(&fake, r#"#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+    printf '%s\n' 'cargo-deny 0.19.0'
+    exit 0
+fi
+: > "$0.used"
+exit 99
+"#).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&original_path))).unwrap();
+        let refused = invoke_with_path("clean", 3, Some(&path));
+        assert!(
+            refused.matches("\"verdict\":\"NOT-RUN\"").count() == 2
+                && refused.contains("\"code\":\"tool_version_mismatch\"")
+                && refused.contains("\"expected\":\"0.20.2\"")
+                && refused.contains("\"observed\":\"0.19.0\"")
+                && refused.contains("\"tool\":\"cargo-deny\"")
+                && refused.contains("\"evidence\":null"),
+            "{refused}"
+        );
+        assert!(!tools.join("cargo-deny.used").exists(), "old cargo-deny ran beyond --version");
+    }
+
     let clean = invoke("clean", 0);
     assert!(clean.contains("\"cargo_deny\":{") && !clean.contains("\"name\":\"tokio\""), "{clean}");
     for id in ["banned", "build"] {
