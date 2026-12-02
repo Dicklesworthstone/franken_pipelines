@@ -23,6 +23,9 @@ mod accuracy;
 mod codec;
 pub use accuracy::*;
 
+const FILING_V1: &[u8] = b"fpline.filing-fact/1\0";
+const FILING_V2: &[u8] = b"fpline.filing-fact/2\0";
+const FILING_V3: &[u8] = b"fpline.filing-fact/3\0";
 const MAX_FILING_TEXT: usize = 4096;
 const MAX_XBRL_DIMENSIONS: usize = 256;
 /// Maximum explicitly listed observed dates in one filed value. A range keeps
@@ -270,6 +273,7 @@ enum Value {
     Quantity { encoded: Vec<u8>, basis: BasisRow },
     Money(Money), Nil(ScopeId), Withdrawn(ScopeId),
     DateSupport(FilingDateSupport),
+    Text(String),
     ReportedQuantity { encoded: Vec<u8>, basis: BasisRow, accuracy: FilingAccuracy },
     ReportedMoney { money: Money, accuracy: FilingAccuracy },
 }
@@ -294,6 +298,14 @@ impl FilingValue {
     pub const fn money(amount: Money) -> Self { Self(Value::Money(amount)) }
     pub const fn nil(reason: ScopeId) -> Self { Self(Value::Nil(reason)) }
     pub const fn withdrawn(reason: ScopeId) -> Self { Self(Value::Withdrawn(reason)) }
+    /// Preserve decoded source text. XML whitespace alone denotes a blank cell.
+    pub fn text(value: &str) -> Result<Self, RecordError> {
+        checked_text(value, false)?;
+        if value.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+            return Err(RecordError::Invalid("blank filing text"));
+        }
+        Ok(Self(Value::Text(value.to_owned())))
+    }
     pub fn date_support(support: FilingDateSupport) -> Result<Self, RecordError> {
         support.validate()?;
         Ok(Self(Value::DateSupport(support)))
@@ -322,8 +334,12 @@ impl FilingValue {
             _ => return Err(RecordError::Invalid("accuracy requires an unbound numerical filing value")),
         }))
     }
-    fn has_explicit_accuracy(&self) -> bool {
-        matches!(&self.0, Value::ReportedQuantity { .. } | Value::ReportedMoney { .. })
+    fn body_domain(&self) -> &'static [u8] {
+        match self.0 {
+            Value::Text(_) => FILING_V3,
+            Value::ReportedQuantity { .. } | Value::ReportedMoney { .. } => FILING_V2,
+            _ => FILING_V1,
+        }
     }
     fn is_withdrawn(&self) -> bool { matches!(&self.0, Value::Withdrawn(_)) }
     fn permits_empty_token(&self) -> bool { matches!(&self.0, Value::Nil(_)) }
@@ -338,6 +354,7 @@ impl FilingValue {
             Value::Nil(reason) => { out.tag(2); out.text(reason.as_str()); }
             Value::Withdrawn(reason) => { out.tag(3); out.text(reason.as_str()); }
             // Append-only v1 value tag: every existing value keeps its bytes.
+            Value::Text(value) => { out.tag(7); out.text(value); }
             Value::DateSupport(support) => { out.tag(4); support.encode(out); }
             Value::ReportedQuantity { encoded, basis, accuracy } => {
                 out.tag(5); out.blob(encoded); put_basis_row(out, basis); accuracy.encode(out);
@@ -358,6 +375,7 @@ impl FilingValue {
             Value::Money(money) => FilingValueView::Money(*money),
             Value::Nil(reason) => FilingValueView::Nil { reason: reason.clone() },
             Value::Withdrawn(reason) => FilingValueView::Withdrawn { reason: reason.clone() },
+            Value::Text(value) => FilingValueView::Text(value.clone()),
             Value::DateSupport(support) => FilingValueView::DateSupport(support.clone()),
             Value::ReportedQuantity { encoded, basis, accuracy } => {
                 let parts = formats::qty::decode(encoded)
@@ -379,6 +397,7 @@ pub enum FilingValueView {
     Quantity { quantity: formats::QtyParts, unit: String, basis: BasisRow },
     Money(Money), Nil { reason: ScopeId }, Withdrawn { reason: ScopeId },
     DateSupport(FilingDateSupport),
+    Text(String),
     ReportedQuantity { quantity: FilingDecimal, unit: String, basis: BasisRow, accuracy: FilingAccuracy },
     ReportedMoney { amount: FilingMoney, accuracy: FilingAccuracy },
 }
@@ -460,6 +479,9 @@ pub struct FilingFact {
     supersedes_extraction: Option<FilingFactId>,
     reporting_scope: ScopeId,
     body: Vec<u8>,
+    // Derived from the current payload and the content-addressed predecessor.
+    // A parser correction still discloses the original source token.
+    contains_free_text: bool,
 }
 impl fmt::Debug for FilingFact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -527,11 +549,7 @@ impl FilingFact {
         }
 
         let reporting_scope = ScopeId::parse(&format!("filing-cell.{}", spec.key.cell.digest()?))?;
-        // Existing records retain their exact v1 body and content identity.
-        // Explicit source accuracy has a versioned body, never a v1 reinterpretation.
-        let mut out = Canonical::new(if spec.value.has_explicit_accuracy() {
-            b"fpline.filing-fact/2\0"
-        } else { b"fpline.filing-fact/1\0" });
+        let mut out = Canonical::new(spec.value.body_domain());
         spec.key.encode(&mut out); out.text(&spec.world.to_string());
         out.text(spec.filing_id.as_str()); spec.value.encode(&mut out)?;
         put_availability(&mut out, spec.publication_time);
@@ -552,8 +570,10 @@ impl FilingFact {
         let body = out.finish()?;
         let digest = hash(&body);
         let id = FilingFactId::parse(&format!("ff_{}", digest))?;
+        let contains_free_text = matches!(spec.value.0, Value::Text(_))
+            || previous.is_some_and(Self::contains_free_text);
         Ok(Self {
-            id, digest, spec, filing_act: act.id(), filing_status: admission.status,
+            id, digest, contains_free_text, spec, filing_act: act.id(), filing_status: admission.status,
             supersedes_extraction: previous.map(|record| record.id.clone()), reporting_scope, body,
         })
     }
@@ -586,8 +606,11 @@ impl FilingFact {
             raw_token: self.spec.raw_token.clone(), source_sha256: self.spec.source_sha256,
             extraction: self.spec.extraction.clone(), filing_act: self.filing_act,
             filing_status: self.filing_status, supersedes_extraction: self.supersedes_extraction.clone(),
-            reporting_scope: self.reporting_scope.clone(),
+            reporting_scope: self.reporting_scope.clone(), contains_free_text: self.contains_free_text,
         })
+    }
+    pub(crate) fn contains_free_text(&self) -> bool {
+        self.contains_free_text
     }
     pub fn project(
         &self, context: &ViewContext<'_>,
@@ -595,8 +618,28 @@ impl FilingFact {
         guard(Some(GuardedOutput {
             world: self.world(), label: self.label(), existence: self.existence(),
             digest: self.digest, rights: self.rights(),
-        }), context, || { guard_typed_record(context)?; self.view() })
+        }), context, || {
+            guard_filing_payload(context, self.rights(), self.contains_free_text())?;
+            self.view()
+        })
     }
+}
+
+/// A text record contains both typed coordinates and a copy of source text.
+/// Check both uses against the same current source rights and recipient.
+pub(crate) fn guard_filing_payload(
+    context: &ViewContext<'_>, rights: &RightsManifest, contains_text: bool,
+) -> Result<(), RecordError> {
+    guard_typed_record(context)?;
+    if contains_text {
+        let mut usage = context.usage.clone();
+        usage.form = crate::DisclosureForm::FreeText;
+        if !context.policy.rights_allow(rights, context.viewer, &usage) {
+            return Err(crate::error::refuse(crate::RefusalCode::GrantConditionsExceeded,
+                "G-RIGHTS", "filed text requires FreeText permission").into());
+        }
+    }
+    Ok(())
 }
 
 fn checked_text(text: &str, allow_empty: bool) -> Result<(), RecordError> {
@@ -631,8 +674,10 @@ pub struct FilingFactView {
     filing_status: LegalStatus,
     supersedes_extraction: Option<FilingFactId>,
     reporting_scope: ScopeId,
+    contains_free_text: bool,
 }
 impl FilingFactView {
+    pub(crate) fn contains_free_text(&self) -> bool { self.contains_free_text }
     pub fn id(&self) -> &FilingFactId { &self.id }
     pub const fn digest(&self) -> Digest { self.digest }
     pub fn world(&self) -> &WorldId { &self.world }

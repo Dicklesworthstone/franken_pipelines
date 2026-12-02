@@ -437,7 +437,7 @@ impl DisclosurePolicy {
             && (grant.access == EntitlementAccess::Content || access == EntitlementAccess::Existence)
             && grant.compartments.restrictions.contains(restriction)))
     }
-    fn rights_allow(
+    pub(crate) fn rights_allow(
         &self, manifest: &RightsManifest, viewer: &ViewerContext, usage: &DisclosureUse,
     ) -> bool {
         let recipient = usage.actual_recipient(viewer);

@@ -22,7 +22,8 @@ impl RecordArchiveKind {
         match self {
             Self::LegalFact => body.starts_with(b"fpline.legal-record/1\0"),
             Self::FilingFact => body.starts_with(b"fpline.filing-fact/1\0")
-                || body.starts_with(b"fpline.filing-fact/2\0"),
+                || body.starts_with(b"fpline.filing-fact/2\0")
+                || body.starts_with(b"fpline.filing-fact/3\0"),
             Self::Claim => body.starts_with(b"fpline.claim-record/1\0")
                 || body.starts_with(b"fpline.claim-record/2\0"),
         }

@@ -18,7 +18,7 @@ use crate::{
     guard,
 };
 use crate::error::refuse;
-use crate::record::{guard_typed_record, nonzero};
+use crate::record::nonzero;
 use crate::filing_history::later_availability;
 use fpline_time::{Instant, QuadTemporalStamp, SupportedTime, TimeEvidence, TimeInterval};
 use fpline_units::{BasisDefinition, BasisRow, KindId, Rational, Registry, WorldId};
@@ -110,7 +110,7 @@ impl FilingSelection {
             digest: self.selection_digest(),
             rights: &rights,
         }), context, || {
-            guard_typed_record(context)?;
+            crate::filing::guard_filing_payload(context, &rights, self.fact().contains_free_text())?;
             // A later public reconstruction is not an operational information
             // set. Its availability cannot be relabelled by a new Claim clock.
             self.require_operational()?;
@@ -179,6 +179,8 @@ impl FilingSelection {
                 }
                 reported_quantity(quantity.mantissa, quantity.scale, basis, registry)?
             }
+            FilingValueView::Text(_) => return Err(refusal(RefusalCode::NonAdditiveAggregate,
+                "reported text is not a numerical interval total")),
             FilingValueView::DateSupport(_) => return Err(refusal(RefusalCode::NonAdditiveAggregate,
                 "reported civil dates are not a numerical interval total")),
             FilingValueView::Nil { .. } => return Err(refusal(RefusalCode::NotObservable,

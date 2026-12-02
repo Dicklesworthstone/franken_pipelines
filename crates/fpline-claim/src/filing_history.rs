@@ -10,7 +10,7 @@ use crate::{
     LegalKind, Projected, QueryCut, RecordError, RightsManifest, ScopeId,
     SourceRestrictions, SourceSha256, ViewContext, guard,
 };
-use crate::record::{Canonical, guard_typed_record, nonzero, put_availability, put_supported};
+use crate::record::{Canonical, nonzero, put_availability, put_supported};
 use fpline_time::{AvailabilityTime, Instant, SupportedTime};
 use fpline_units::{Digest, WorldId, hash};
 use std::collections::{BTreeMap, BTreeSet};
@@ -451,7 +451,8 @@ impl FilingHistory {
             world: &self.scope.world, label: &label, existence: &Existence::ContentOnly,
             digest: fingerprint, rights: &rights,
         }), context, || {
-            guard_typed_record(context)?;
+            crate::filing::guard_filing_payload(context, &rights,
+                versions.iter().any(|version| version.fact.contains_free_text()))?;
             self.select(query, &versions, &revision_rows, order, fingerprint,
                 SourceRestrictions { label: label.clone(), rights: rights.clone() })
         })

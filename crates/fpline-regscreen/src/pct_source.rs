@@ -624,7 +624,7 @@ fn read_total(
         }
         FilingValueView::Quantity { .. }
         | FilingValueView::ReportedQuantity { .. }
-        | FilingValueView::DateSupport(_) => Err(PctSourceError::UndeclaredUnit),
+        | FilingValueView::Text(_) | FilingValueView::DateSupport(_) => Err(PctSourceError::UndeclaredUnit),
         value => {
             let (amount, _) = value.exact_money()?;
             if amount.ccy() != Ccy::Usd {

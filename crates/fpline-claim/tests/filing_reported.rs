@@ -106,6 +106,9 @@ fn source_restrictions(source: SourceRights) -> SourceRestrictions {
     SourceRestrictions { label: Label::public(), rights: RightsManifest::new([source]).unwrap() }
 }
 fn grant(reader: &mut Disclosure, sources: &[SourceRights], internal: bool) {
+    grant_forms(reader, sources, internal, BTreeSet::from([DisclosureForm::TypedValue]));
+}
+fn grant_forms(reader: &mut Disclosure, sources: &[SourceRights], internal: bool, forms: BTreeSet<DisclosureForm>) {
     let grants = if internal { vec![EntitlementGrant {
         id: scope("internal-reporting"), principal: scope("reviewer"), world: fc::world(),
         compartments: Label::new([Restriction::Internal]).unwrap(),
@@ -119,7 +122,7 @@ fn grant(reader: &mut Disclosure, sources: &[SourceRights], internal: bool) {
             recipients: BTreeSet::from([reader.viewer.recipient().clone()]),
             purposes: BTreeSet::from([reader.viewer.purpose().clone()]),
             venues: BTreeSet::from([reader.usage.venue.clone()]),
-            forms: BTreeSet::from([DisclosureForm::TypedValue]), fields: BTreeSet::new(),
+            forms: forms.clone(), fields: BTreeSet::new(),
             byte_objects: BTreeSet::new(), reconstruction_inputs: BTreeSet::new(),
             required_conditions: BTreeSet::new(), validity: interval(0, 2000),
         }
@@ -352,6 +355,7 @@ fn nil_withdrawal_instant_and_intensive_values_never_invent_a_total() {
         BasisId::parse("BASE-PRESSURE").unwrap(), &pressure_registry).unwrap();
     for (value, period, expected, registry) in [
         (FilingValue::nil(scope("not-reported")), FilingPeriod::Duration(interval(0,100)), 202, units()),
+        (FilingValue::text("123").unwrap(), FilingPeriod::Duration(interval(0,100)), 105, units()),
         (FilingValue::withdrawn(scope("issuer-withdrawal")), FilingPeriod::Duration(interval(0,100)), 201, units()),
         (FilingValue::quantity(&energy(1)).unwrap(), FilingPeriod::Instant(time(100)), 103, units()),
         (FilingValue::quantity(&pressure).unwrap(), FilingPeriod::Duration(interval(0,100)), 105, pressure_registry),
@@ -741,4 +745,36 @@ fn complete_selection_and_interpretation_clocks_bound_every_later_claim() {
     let built = visible(selection.project_reported_claim(&timing(), &proof,
         &units(), &reader.context()).unwrap()).unwrap();
     assert!(matches!(series(&built, &reader, Meaning::Energy), Rendered::Value { .. }));
+}
+
+#[test]
+fn text_source_rights_follow_raw_reads_history_and_retained_calculations() {
+    let source = SourceRights { source: digest("licensed text"), terms: digest("text terms") };
+    let (mut spec, act) = fc::fixture(0, FilingVintage::OriginallyFiled, 11);
+    spec.value = FilingValue::text("station caption").unwrap();
+    spec.raw_token = "station caption".into();
+    let cell = spec.key.cell.clone();
+    spec.rights = RightsManifest::new([source]).unwrap();
+    let fact = fc::build(spec.clone(), &act);
+    spec.extraction = fc::parser("v2");
+    spec.value = FilingValue::quantity(&energy(4)).unwrap();
+    let corrected = FilingFact::reextract(&fact, spec, &act, &fc::restrictions(), &Label::public()).unwrap();
+    let h = history(vec![admitted(fact.clone(), 1, 11)], vec![]);
+    let q = FilingQuery { cell, policy: Some(FilingVintagePolicy::AsOriginallyFiled),
+        cut: known(1, 150), parser: fc::parser("v1"), mode: FilingReadMode::Operational, require_fact: None };
+    let mut reader = disclosure(&fc::world(), false);
+    grant_forms(&mut reader, &[source], false,
+        BTreeSet::from([DisclosureForm::TypedValue, DisclosureForm::FreeText]));
+    let selected = select(&h, &q, &reader);
+    assert!(matches!(selected.fact().value(), FilingValueView::Text(t) if t == "station caption"));
+    assert!(matches!(fact.project(&reader.context()).unwrap(), Projected::Visible(Ok(_))));
+    grant(&mut reader, &[source], false);
+    assert_eq!(records_common::visible(fact.project(&reader.context()).unwrap()).unwrap_err().refusal_code(), Some(344));
+    assert_eq!(visible(h.project(&q, &reader.context()).unwrap()).unwrap_err().refusal_code(), Some(344));
+    assert_eq!(records_common::visible(corrected.project(&reader.context()).unwrap()).unwrap_err().refusal_code(), Some(344));
+    let called = std::cell::Cell::new(false);
+    let projection = project_filing_calculation(&fc::world(), &[&selected], &[], &Label::public(),
+        &reader.context(), || { called.set(true); Ok::<_, RecordError>(()) }).unwrap();
+    assert_eq!(records_common::visible(projection).unwrap_err().refusal_code(), Some(344));
+    assert!(!called.get());
 }

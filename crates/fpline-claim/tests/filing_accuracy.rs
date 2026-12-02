@@ -460,3 +460,23 @@ fn accuracy_reextraction_preserves_the_original_vintage_source_and_ancestor() {
     assert_eq!(FilingFact::reextract(&old, corrected, &act, &fc::restrictions(), &Label::public())
         .unwrap_err().refusal_code(), Some(108));
 }
+
+#[test]
+fn decoded_filed_text_round_trips_without_normalizing_its_source() {
+    let (fact, act) = make(FilingValue::text("  Pétrole & gaz\n").unwrap(), "  Pétrole &amp; gaz\n");
+    let body = archive(&fact);
+    assert!(body.body().starts_with(b"fpline.filing-fact/3\0"));
+    let shown = fc::view(&restore(&fact, &act, None));
+    assert_eq!(shown.value(), &FilingValueView::Text("  Pétrole & gaz\n".into()));
+    assert_eq!(shown.raw_token(), "  Pétrole &amp; gaz\n");
+    assert!(shown.value().exact_money().is_err());
+    assert!(FilingValue::text("123").unwrap().with_xbrl_accuracy(decimals("0")).is_err());
+    assert!(FilingValue::text(" \n\t").is_err());
+    assert!(FilingValue::text("").is_err());
+    assert!(FilingValue::text(&"é".repeat(2049)).is_err());
+    for prefix in [V1, V2] {
+        let mut forged = body.body().to_vec();
+        forged[..prefix.len()].copy_from_slice(prefix);
+        assert!(malformed(&forged, &act).is_err());
+    }
+}
