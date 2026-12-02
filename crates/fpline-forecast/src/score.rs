@@ -1,5 +1,6 @@
 use crate::{
-    EventSpace, PositiveWeight, Probability, QuantitySpace, ScoreError, TargetValue, values::label,
+    EventSpace, PositiveWeight, Probability, QuantitySpace, ScoreError, TargetValue,
+    numeric::MAX_POINTS, values::label,
 };
 use fpline_core::CanonicalF64;
 
@@ -16,12 +17,14 @@ pub enum ElicitedObject {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Representation { Gaussian, FiniteDiscrete, Interval, Quantiles, Probability, Density }
+pub enum Representation {
+    Gaussian, GaussianMixture, FiniteDiscrete, Interval, Quantiles, Probability, Density,
+}
 
 impl Representation {
     pub const fn schema_name(self) -> &'static str {
         match self {
-            Self::Gaussian | Self::FiniteDiscrete => "cdf_closed_form",
+            Self::Gaussian | Self::GaussianMixture | Self::FiniteDiscrete => "cdf_closed_form",
             Self::Interval => "interval",
             Self::Quantiles => "quantiles",
             Self::Probability => "probability",
@@ -35,6 +38,7 @@ impl Representation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Evaluation {
     AnalyticGaussianCrps,
+    AnalyticMixtureCrps,
     FiniteCdfIntegral,
     WinklerFormula,
     WeightedPinball,
@@ -45,7 +49,7 @@ pub enum Evaluation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LawSupport {
-    /// The input type defines a normalized Gaussian, finite or Bernoulli law.
+    /// The input type defines a normalized Gaussian, mixture, finite or Bernoulli law.
     NormalizedLaw,
     /// Interval endpoints or a finite quantile set do not specify the full law.
     PartialSummary,
@@ -67,6 +71,7 @@ impl LossValue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum MeasureKind {
     Lebesgue(QuantitySpace),
+    LebesgueWithAtoms { space: QuantitySpace, atoms: Vec<TargetValue> },
     QuantityCounting(QuantitySpace),
     BinaryCounting(EventSpace),
     Named { sample_space: String, measure: String },
@@ -79,6 +84,26 @@ pub struct DominatingMeasure(MeasureKind);
 
 impl DominatingMeasure {
     pub fn lebesgue(space: QuantitySpace) -> Self { Self(MeasureKind::Lebesgue(space)) }
+    /// Lebesgue measure plus one unit Dirac measure at each declared coordinate.
+    ///
+    /// Declare the same union of possible atoms for every report in a comparison.
+    /// At an atom the density is its probability mass, never a sum of mass and
+    /// continuous density. Empty support is exactly the Lebesgue measure.
+    pub fn lebesgue_with_atoms(
+        space: QuantitySpace, atoms: Vec<TargetValue>,
+    ) -> Result<Self, ScoreError> {
+        if atoms.len() > MAX_POINTS {
+            return Err(ScoreError::Invalid("mixed measure has too many atoms"));
+        }
+        if atoms.iter().any(|atom| atom.space() != &space) {
+            return Err(ScoreError::Incompatible("mixed measure atoms use different coordinates"));
+        }
+        if atoms.windows(2).any(|pair| pair[0].raw() >= pair[1].raw()) {
+            return Err(ScoreError::Invalid("mixed measure atoms must be strictly increasing"));
+        }
+        if atoms.is_empty() { Ok(Self::lebesgue(space)) }
+        else { Ok(Self(MeasureKind::LebesgueWithAtoms { space, atoms })) }
+    }
     pub fn quantity_counting(space: QuantitySpace) -> Self {
         Self(MeasureKind::QuantityCounting(space))
     }
@@ -92,7 +117,8 @@ impl DominatingMeasure {
     }
     pub fn sample_space(&self) -> &str {
         match &self.0 {
-            MeasureKind::Lebesgue(space) | MeasureKind::QuantityCounting(space) => space.quantity(),
+            MeasureKind::Lebesgue(space) | MeasureKind::QuantityCounting(space)
+                | MeasureKind::LebesgueWithAtoms { space, .. } => space.quantity(),
             MeasureKind::BinaryCounting(event) => event.id(),
             MeasureKind::Named { sample_space, .. } => sample_space,
         }
@@ -100,6 +126,7 @@ impl DominatingMeasure {
     pub fn measure_name(&self) -> &str {
         match &self.0 {
             MeasureKind::Lebesgue(_) => "lebesgue",
+            MeasureKind::LebesgueWithAtoms { .. } => "lebesgue-plus-unit-atoms",
             MeasureKind::QuantityCounting(_) | MeasureKind::BinaryCounting(_) => "counting",
             MeasureKind::Named { measure, .. } => measure,
         }
@@ -109,8 +136,25 @@ impl DominatingMeasure {
     }
     pub fn quantity_space(&self) -> Option<&QuantitySpace> {
         match &self.0 {
-            MeasureKind::Lebesgue(space) | MeasureKind::QuantityCounting(space) => Some(space),
+            MeasureKind::Lebesgue(space) | MeasureKind::QuantityCounting(space)
+                | MeasureKind::LebesgueWithAtoms { space, .. } => Some(space),
             _ => None,
+        }
+    }
+    /// Exact atom coordinates are part of equality, not just the display name.
+    pub fn atom_support(&self) -> Option<&[TargetValue]> {
+        match &self.0 {
+            MeasureKind::LebesgueWithAtoms { atoms, .. } => Some(atoms),
+            _ => None,
+        }
+    }
+    pub(crate) fn continuous_atom_support(
+        &self, expected: &QuantitySpace,
+    ) -> Result<&[TargetValue], ScoreError> {
+        match &self.0 {
+            MeasureKind::Lebesgue(space) if space == expected => Ok(&[]),
+            MeasureKind::LebesgueWithAtoms { space, atoms } if space == expected => Ok(atoms),
+            _ => Err(ScoreError::Incompatible("mixture log scoring needs its declared continuous coordinate and atoms")),
         }
     }
 }
