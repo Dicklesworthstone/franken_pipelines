@@ -5,6 +5,7 @@
 - Owner: §38, Ledger
 - First ship: M0
 - Bead: BD-015 (fpl-bd-015-xhz), partial qualification
+- **Earliest consuming bead:** `BD-021` (`fpl-bd-021-uvv`)
 
 ## Purpose
 
