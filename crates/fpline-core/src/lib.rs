@@ -11,6 +11,7 @@ pub mod determinism;
 pub mod hash;
 pub mod ids;
 pub mod numeric;
+pub mod rate_basis;
 pub mod world;
 
 pub use determinism::{Classified, ClassifiedOutput, OutputClass};

@@ -21,6 +21,8 @@ pub use fpline_core::{
     OutputClass, RuleId, TariffId, WorldId, ids::RuntimeId,
 };
 pub use fpline_core::hash::hash;
+// The shared movement contract follows the existing neutral core boundary.
+pub use fpline_core::rate_basis;
 // Neutral canonical codecs shared through the permitted quantity boundary.
 pub use fpline_formats as formats;
 pub use kind::*;
