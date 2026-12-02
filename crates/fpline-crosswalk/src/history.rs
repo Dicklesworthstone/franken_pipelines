@@ -13,7 +13,8 @@ use crate::identity::{
 use crate::matching::FsScore;
 use fpline_claim::{
     ClaimError, FilingAdmission, FilingDecisionScope, FilingForm, FilingSelection, Label,
-    Projected, QueryCut, SourceRestrictions, ViewContext, project_filing_calculation,
+    MAX_RECORD_ITEMS, Projected, QueryCut, RecordError, SourceRestrictions, ViewContext,
+    project_filing_calculation,
 };
 use fpline_core::{CanonicalF64, Digest, WorldId, hash::hash};
 use fpline_time::{Instant, TimeInterval};
@@ -771,23 +772,13 @@ struct Material {
     missing: bool,
 }
 impl Material {
-    fn guard<T>(
-        &self,
-        world: &WorldId,
-        sender: &Label,
-        context: &ViewContext<'_>,
-        materialize: impl FnOnce() -> Result<T, CrosswalkError>,
-    ) -> Result<Projected<Result<T, CrosswalkError>>, ClaimError> {
-        let selections: Vec<&FilingSelection> = self
-            .evidence
-            .values()
-            .filter_map(Evidence::selection)
-            .collect();
-        let mut sources: Vec<&SourceRestrictions> = self
-            .evidence
-            .values()
-            .flat_map(Evidence::restrictions)
-            .collect();
+    fn append_guard_inputs<'a>(
+        &'a self,
+        selections: &mut Vec<&'a FilingSelection>,
+        sources: &mut Vec<&'a SourceRestrictions>,
+    ) {
+        selections.extend(self.evidence.values().filter_map(Evidence::selection));
+        sources.extend(self.evidence.values().flat_map(Evidence::restrictions));
         sources.extend(self.links.iter().map(|r| &r.spec.admission.restrictions));
         sources.extend(self.events.iter().map(|r| &r.spec.admission.restrictions));
         sources.extend(
@@ -801,6 +792,17 @@ impl Material {
                 .iter()
                 .map(|r| &r.spec.admission.restrictions),
         );
+    }
+    fn guard<T>(
+        &self,
+        world: &WorldId,
+        sender: &Label,
+        context: &ViewContext<'_>,
+        materialize: impl FnOnce() -> Result<T, CrosswalkError>,
+    ) -> Result<Projected<Result<T, CrosswalkError>>, ClaimError> {
+        let mut selections = Vec::new();
+        let mut sources = Vec::new();
+        self.append_guard_inputs(&mut selections, &mut sources);
         project_filing_calculation(world, &selections, &sources, sender, context, materialize)
     }
     fn resolve(
@@ -1066,6 +1068,9 @@ impl Material {
             out.references(&ids);
         }
         Ok(CrosswalkView {
+            scope: scope.clone(),
+            cut: query.cut.clone(),
+            valid_at: query.valid_at,
             identifier: query.identifier.clone(),
             required_link: query.require_link,
             candidates,
@@ -1138,6 +1143,9 @@ impl fmt::Debug for LinkView {
 }
 #[derive(Clone)]
 pub struct CrosswalkView {
+    scope: FilingDecisionScope,
+    cut: QueryCut,
+    valid_at: Instant,
     identifier: Identifier,
     required_link: Option<Digest>,
     candidates: Vec<LinkView>,
@@ -1149,6 +1157,20 @@ pub struct CrosswalkView {
     events: Vec<LinkEventSpec>,
 }
 impl CrosswalkView {
+    /// Original authority context retained from the history owner. A later
+    /// reader's current disclosure purpose never substitutes for this scope.
+    pub fn scope(&self) -> &FilingDecisionScope {
+        &self.scope
+    }
+    pub fn cut(&self) -> &QueryCut {
+        &self.cut
+    }
+    pub const fn valid_at(&self) -> Instant {
+        self.valid_at
+    }
+    pub fn identifier(&self) -> &Identifier {
+        &self.identifier
+    }
     pub fn candidates(&self) -> &[LinkView] {
         &self.candidates
     }
@@ -1223,6 +1245,9 @@ impl CrosswalkView {
         out.entity(entity);
         out.references(&links);
         Ok(DecisionJoin {
+            scope: self.scope.clone(),
+            cut: self.cut.clone(),
+            valid_at: self.valid_at,
             identifier: self.identifier.clone(),
             entity: entity.clone(),
             confidence: CanonicalF64::new(1.0).expect("issuer-exact confidence"),
@@ -1241,6 +1266,9 @@ impl fmt::Debug for CrosswalkView {
 /// grant. Retain CrosswalkRead to re-project under a later recipient/policy.
 #[derive(Clone)]
 pub struct DecisionJoin {
+    scope: FilingDecisionScope,
+    cut: QueryCut,
+    valid_at: Instant,
     identifier: Identifier,
     entity: EntityRef,
     confidence: CanonicalF64,
@@ -1249,6 +1277,15 @@ pub struct DecisionJoin {
     evidence: Vec<EvidenceView>,
 }
 impl DecisionJoin {
+    pub fn scope(&self) -> &FilingDecisionScope {
+        &self.scope
+    }
+    pub fn cut(&self) -> &QueryCut {
+        &self.cut
+    }
+    pub const fn valid_at(&self) -> Instant {
+        self.valid_at
+    }
     pub fn identifier(&self) -> &Identifier {
         &self.identifier
     }
@@ -1301,4 +1338,111 @@ impl fmt::Debug for CrosswalkRead {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CrosswalkRead").finish_non_exhaustive()
     }
+}
+
+/// One previously resolved crosswalk after the complete calculation input set
+/// has passed its current disclosure guard. Instances can only be obtained in
+/// `project_crosswalk_calculation`'s callback; this is not an admission or a
+/// continuing disclosure grant.
+pub struct AuthorizedCrosswalk<'a> {
+    view: &'a CrosswalkView,
+}
+impl AuthorizedCrosswalk<'_> {
+    pub fn view(&self) -> &CrosswalkView {
+        self.view
+    }
+    /// Preserve the original required-link selection, conflict refusal and
+    /// qualification floor. Statistical proposed states are not promoted.
+    pub fn join(&self, floor: f64) -> Result<DecisionJoin, CrosswalkError> {
+        self.view.join(floor)
+    }
+}
+impl fmt::Debug for AuthorizedCrosswalk<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthorizedCrosswalk")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Project one named, typed calculation across retained crosswalks, official
+/// filing selections, and every additional source used to interpret them.
+///
+/// Every candidate, losing match, lifecycle event and original source that
+/// influenced any retained read remains material. The reads' original sender
+/// labels are joined with `sender`. The shared filing guard checks that whole
+/// set once, so a hidden input suppresses the operation before any identity,
+/// chronology, missing-row or downstream-domain diagnostic runs. Wrong worlds
+/// and exhausted aggregate bounds likewise return ContentOnly NotFound without
+/// invoking `materialize`. Identifier/Log rights do not permit typed payloads.
+///
+/// Callback arguments preserve `reads` order. Inside the callback, the domain
+/// owner validates each view's original scope, cut, valid-at time and identity,
+/// and calls `join` at its registered floor. An identity refusal may be retained
+/// as an incomplete row; it must never be silently omitted or replaced with a
+/// name match. Empty reads are supported for a protected incomplete-input
+/// report, and supply no identity qualification.
+///
+/// This helper neither authenticates the source-owner handoff nor creates a
+/// calculation receipt. Retain all opaque reads, selections and admissions and
+/// call this boundary again for every subsequent output projection.
+/// It does not itself reconstruct filing inputs or compare Kahn workpapers;
+/// a permitted downstream composition owner supplies that domain calculation.
+#[allow(clippy::too_many_arguments)]
+pub fn project_crosswalk_calculation<T, E>(
+    world: &WorldId,
+    reads: &[&CrosswalkRead],
+    selections: &[&FilingSelection],
+    additional_sources: &[&SourceRestrictions],
+    sender: &Label,
+    context: &ViewContext<'_>,
+    materialize: impl FnOnce(&[AuthorizedCrosswalk<'_>]) -> Result<T, E>,
+) -> Result<Projected<Result<T, E>>, ClaimError>
+where
+    E: From<RecordError>,
+{
+    if reads
+        .len()
+        .checked_add(selections.len())
+        .and_then(|count| count.checked_add(additional_sources.len()))
+        .is_none_or(|count| count > MAX_RECORD_ITEMS)
+        || reads.iter().any(|read| &read.world != world)
+    {
+        return Ok(Projected::NotFound);
+    }
+    let mut all_selections = selections.to_vec();
+    let mut all_sources = additional_sources.to_vec();
+    for read in reads {
+        read.material
+            .append_guard_inputs(&mut all_selections, &mut all_sources);
+        if all_selections
+            .len()
+            .checked_add(all_sources.len())
+            .is_none_or(|count| count > MAX_RECORD_ITEMS)
+        {
+            return Ok(Projected::NotFound);
+        }
+    }
+    let Ok(sender) = Label::new(
+        sender.restrictions().iter().cloned().chain(
+            reads
+                .iter()
+                .flat_map(|read| read.sender.restrictions().iter().cloned()),
+        ),
+    ) else {
+        return Ok(Projected::NotFound);
+    };
+    project_filing_calculation(
+        world,
+        &all_selections,
+        &all_sources,
+        &sender,
+        context,
+        || {
+            let authorized: Vec<_> = reads
+                .iter()
+                .map(|read| AuthorizedCrosswalk { view: &read.view })
+                .collect();
+            materialize(&authorized)
+        },
+    )
 }

@@ -117,6 +117,16 @@ schema, provenance, temporal, conflict or score diagnostics. The cached
 `CrosswalkRead` repeats that guard and retains its original sender taint on each
 projection or join. An already released view is not a continuing grant.
 
+`history::project_crosswalk_calculation` combines several retained reads with
+actual filing selections, additional source restrictions and all original and
+current sender labels before invoking a domain callback. The callback can join
+each authorized view at its required floor; a hidden losing candidate suppresses
+the whole combined calculation before another row's conflict or missing-input
+diagnostic. Views and decision joins retain their original scope, cut and valid-at
+time so the composition owner can check them against its selected filing period.
+This crosswalk-side helper does not create a forbidden dependency from a
+Ratebase kernel to Survey, or itself qualify the downstream calculation.
+
 Broken evidence chains refuse 246, missing source-rights coverage 344, unknown
 original availability 221 and future original availability 208. These are
 existing refusal codes. A derived receipt is neither durable CELL-FIL admission
