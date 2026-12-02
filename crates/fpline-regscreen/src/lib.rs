@@ -7,4 +7,5 @@
 #![forbid(unsafe_code)]
 
 pub mod multiplier;
+pub mod notice_source;
 pub mod pct;

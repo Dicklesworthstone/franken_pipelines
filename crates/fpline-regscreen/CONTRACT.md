@@ -43,7 +43,8 @@ oil-index certificate, production gate receipt or authorization to charge.
 The raw kernel exposes numeric outputs to callers that already possess the
 inputs; it is not a disclosure boundary for confidential records. Domain
 adapters must guard complete source sets before calculation and every cached
-read. The source-bearing adapters are not part of this increment.
+read. The source-bearing notice adapter below provides that boundary for notice
+reconstruction; the PCT kernel still requires a separate source adapter.
 
 ## Refusals and determinism
 
@@ -122,3 +123,49 @@ material source enumeration, malformed tokens, bounds and checked overflow.
 The arithmetic example uses the published 2026 notice's annual figures but its
 monthly test inputs are synthetic. These tests do not establish the sealed
 fourteen-notice oracle, authenticated authority or production gate qualification.
+
+## Selected notice and current disclosure
+
+`notice_source::assess_notice` binds a completed reconstruction to an actual
+`LegalHistory` interval selection and a separately supplied extraction admission.
+The extraction pins both the reconstruction and selected interval fingerprints,
+the selected legal-status receipt and the published clause's text-span SHA-256.
+Capture receipts, status receipts, raw source SHA-256 and text-span SHA-256 keep
+their distinct meanings.
+
+Every material reconstruction source needs its exact source admission and at
+least one explicit rights/terms binding for its raw source SHA-256. Missing
+coverage suppresses the entire result as `NotFound`. All capture restrictions,
+the extraction restriction, the complete legal selection lineage and the sender's
+Internal taint enter one current disclosure decision before values or semantic
+errors are materialized. Rights are never inferred from public source labels or
+an arithmetic match.
+
+Inside that boundary, the adapter checks the exact world and knowledge cut,
+requested effective interval, selected LegalFact identity, actual operative FERC
+Notice status, accession, version and instrument locator. It checks the real
+status receipt, raw source membership, supported publication time, source vintage,
+published-clause locator and text-span hash. An effective movement slice may be
+shorter than the source notice's legal interval; both remain visible separately.
+A slice spanning different notice facts refuses. No precedence is guessed.
+
+Only a matched published six-decimal multiplier reaches the authorized neutral
+view. Its accession/version source reference, selected interval fingerprint,
+index year and extraction admission can compose the existing tariff notice
+input without creating a dependency from regscreen to tariff. A numerical
+mismatch cannot produce this handoff.
+
+The opaque `AdmittedNoticeReconstruction` retains all inputs and repeats the full
+current guard for every cached projection. Its Debug output exposes neither
+values nor private identities. Every view remains internal and screen-only.
+Constructors do not authenticate external capture or issuer acts, parse the
+notice's numeric token, or prove docket/attachment meaning absent from the legal
+record schema. Those remain explicit source-owner admission responsibilities.
+
+Sixteen authored integration tests use real `LegalFact` and `LegalHistory`
+construction with synthetic source admissions. They cover the neutral handoff,
+effective slices, actual versus claimed status, capture/status receipt separation,
+raw and clause source binding, cut and version substitutions, absent grants,
+current rights/entitlement revocation, hidden diagnostics, numeric mismatch and
+canonical admission ordering. Independent source review and Rust syntax parsing
+completed; remote Rust execution and official-source qualification remain pending.
