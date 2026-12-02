@@ -231,6 +231,106 @@ fn nil_stays_nil_and_is_not_a_numerical_zero() {
     assert_eq!(view(&a).raw_token(),"");
 }
 
+fn observed(batch: &ExtractionBatch<'_>) -> Result<AdmittedExtraction, AdmissionError> {
+    let (context, act, restrictions) = handoff(batch.document().source().as_bytes());
+    admit_xbrl_observation(batch, "value", 0, &identity(), &context, convention(),
+        &registry(), &act, &restrictions, &Label::public())
+}
+
+#[test]
+fn observed_xbrl_blanks_keep_exact_source_bytes_without_satisfying_numeric_completeness() {
+    for token in ["", " \t\r\n", "&#32;"] {
+        let xml = source(&energy(token)); let extracted = batch(&xml, false, "");
+        let admitted = observed(&extracted).unwrap(); let shown = view(&admitted);
+        assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(XBRL_BLANK_REASON) });
+        assert_eq!(shown.raw_token(), token);
+        assert_eq!(shown.source_sha256(), sha(xml.as_bytes()));
+        assert!(admitted.fact().verify_identity());
+        assert_eq!(admitted.fact().id(), observed(&batch(&xml, false, "")).unwrap().fact().id());
+        assert_eq!(extracted.require_complete().unwrap_err().refusal_code, 270);
+        assert_eq!(extracted.cell("value").unwrap().facts()[0].require_usable().unwrap_err().refusal_code, 270);
+        let (ctx, act, restrictions) = handoff(xml.as_bytes());
+        assert_eq!(admit_xbrl(&extracted, "value", 0, &identity(), &ctx, convention(),
+            &registry(), &act, &restrictions, &Label::public()).unwrap_err().refusal_code(), Some(270));
+        let ExtractionCoordinate::Xbrl { locator, .. } = &admitted.provenance_for_storage().coordinate else { panic!("XBRL locator") };
+        assert!(extracted.document().resolve_locator(locator).unwrap().contains(token));
+        let reader = records_common::disclosure(admitted.fact().world(), false);
+        let archive = records_common::visible(admitted.fact().project_archive(&reader.context()).unwrap()).unwrap();
+        let restored = FilingFact::restore(admitted.fact().id(), admitted.fact().world(), archive.body(), &registry(), &act, None).unwrap();
+        let restored_view = records_common::visible(restored.project(&reader.context()).unwrap()).unwrap();
+        assert_eq!(restored_view.value(), shown.value());
+        assert_eq!(restored_view.raw_token(), token);
+    }
+}
+
+#[test]
+fn observation_admission_preserves_xsi_nil_and_reported_zero_as_distinct_states() {
+    let blank_xml = source(&energy(""));
+    let blank = observed(&batch(&blank_xml, false, "")).unwrap();
+    let nil_xml = source(r#"<t:Energy contextRef="c" unitRef="u" xsi:nil="true"/>"#);
+    let nil = observed(&batch(&nil_xml, false, "")).unwrap();
+    assert_eq!(view(&nil).value(), &FilingValueView::Nil { reason: scope("xsi-nil") });
+    assert_ne!(view(&blank).value(), view(&nil).value());
+    let zero_xml = source(&energy("0.00")); let zero_batch = batch(&zero_xml, false, "");
+    let zero = observed(&zero_batch).unwrap(); let shown = view(&zero);
+    let FilingValueView::ReportedQuantity { quantity, .. } = shown.value() else { panic!("reported numeric zero") };
+    assert_eq!(quantity.mantissa, 0); assert_eq!(quantity.source_scale, 2);
+    assert_eq!(zero.fact().id(), admitted(&zero_batch).fact().id());
+    let absent = source("");
+    assert_eq!(observed(&batch(&absent, false, "")).unwrap_err().refusal_code(), Some(270));
+}
+
+#[test]
+fn observation_admission_cannot_turn_invalid_or_duplicate_xbrl_cells_into_blanks() {
+    for facts in [energy("") + &energy(""), energy("") + &energy("7")] {
+        let xml = source(&facts); let extracted = batch(&xml, false, "");
+        let (ctx, act, restrictions) = handoff(xml.as_bytes());
+        for occurrence in 0..2 {
+            assert_eq!(admit_xbrl_observation(&extracted, "value", occurrence, &identity(), &ctx,
+                convention(), &registry(), &act, &restrictions, &Label::public()).unwrap_err().refusal_code(), Some(207));
+        }
+    }
+    let wrong_unit = source(&energy("").replace("unitRef=\"u\"", "unitRef=\"usd\""));
+    assert_eq!(observed(&batch(&wrong_unit, false, "")).unwrap_err().refusal_code(), Some(184));
+    let invalid = source(&energy("not-a-number"));
+    assert_eq!(observed(&batch(&invalid, false, "")).unwrap_err().refusal_code(), Some(270));
+}
+
+#[test]
+fn observed_xbrl_blank_requires_the_original_source_and_keeps_current_disclosure() {
+    let xml = source(&energy("")); let extracted = batch(&xml, false, "");
+    let (ctx, act, mut restrictions) = handoff(xml.as_bytes());
+    let other_act = handoff(b"other source").1;
+    assert!(admit_xbrl_observation(&extracted, "value", 0, &identity(), &ctx, convention(),
+        &registry(), &other_act, &restrictions, &Label::public()).is_err());
+    restrictions.label = Label::new([Restriction::Internal]).unwrap();
+    let admitted = admit_xbrl_observation(&extracted, "value", 0, &identity(), &ctx, convention(),
+        &registry(), &act, &restrictions, &Label::public()).unwrap();
+    let public_reader = records_common::disclosure(admitted.fact().world(), false);
+    assert!(!matches!(admitted.fact().project(&public_reader.context()).unwrap(), Projected::Visible(_)));
+    let internal_reader = records_common::disclosure(admitted.fact().world(), true);
+    let shown = records_common::visible(admitted.fact().project(&internal_reader.context()).unwrap()).unwrap();
+    assert_eq!(shown.value(), &FilingValueView::Nil { reason: scope(XBRL_BLANK_REASON) });
+}
+
+#[test]
+fn xbrl_blank_reextraction_preserves_observation_lineage_and_rejects_source_replacement() {
+    let xml = source(&energy(" \t"));
+    let first = observed(&batch(&xml, false, "")).unwrap();
+    let changed = batch(&xml, false, "attributes = { interpretation = \"reviewed\" }");
+    let (ctx, act, restrictions) = handoff(xml.as_bytes());
+    let next = reextract_xbrl_observation(first.fact(), &changed, "value", 0, &identity(), &ctx,
+        convention(), &registry(), &act, &restrictions, &Label::public()).unwrap();
+    let shown = view(&next);
+    assert_ne!(first.fact().id(), next.fact().id());
+    assert_eq!(shown.supersedes_extraction(), Some(first.fact().id()));
+    assert_eq!(shown.value(), view(&first).value()); assert_eq!(shown.raw_token(), " \t");
+    let replacement = source(&energy("")); let changed = batch(&replacement, false, "");
+    let (ctx, act, restrictions) = handoff(replacement.as_bytes());
+    assert_eq!(reextract_xbrl_observation(first.fact(), &changed, "value", 0, &identity(), &ctx,
+        convention(), &registry(), &act, &restrictions, &Label::public()).unwrap_err().refusal_code(), Some(108));
+}
+
 #[test]
 fn undeclared_registry_basis_and_reported_total_as_station_refuse() {
     let xml=source(&energy("7")); let b=batch(&xml,false,""); let (ctx,act,r)=handoff(xml.as_bytes());

@@ -129,13 +129,19 @@ impl ExtractedFact {
     pub const fn context_index(&self) -> usize { self.context_index }
     pub fn value(&self) -> Option<&MappedValue> { self.value.as_ref() }
     pub fn issues(&self) -> &[ExtractionIssue] { &self.issues }
-    pub fn require_usable(&self) -> Result<&MappedValue, ExtractionUseError> {
+    /// Admission may retain an observed blank without making it usable in a
+    /// calculation. All source, duplicate, unit and mapping diagnostics still
+    /// apply before that observation can cross the admission boundary.
+    pub(crate) fn require_observed(&self) -> Result<&MappedValue, ExtractionUseError> {
         if let Some(issue) = self.issues.first() {
             return Err(ExtractionUseError { refusal_code: issue.refusal_code(), detail: issue.detail });
         }
-        match self.value.as_ref() {
-            Some(MappedValue::Blank) | None => Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: blank or unavailable cell is not a numerical zero" }),
-            Some(value) => Ok(value),
+        self.value.as_ref().ok_or(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: unavailable observation" })
+    }
+    pub fn require_usable(&self) -> Result<&MappedValue, ExtractionUseError> {
+        match self.require_observed()? {
+            MappedValue::Blank => Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: blank or unavailable cell is not a numerical zero" }),
+            value => Ok(value),
         }
     }
 }
