@@ -9,7 +9,7 @@
 //! Counts every crate honestly (including `xtask` itself, zero exemptions).
 //! Emits CI diagnostics only (exit 0 pass, 1 fail, 2 CLI usage; never `FPLINE-REF-*`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,15 +21,15 @@ use crate::check_deps::{
     verify_rider_license_text,
 };
 use crate::check_layers::{
-    CommonProfileArgs, ParsedBudgetAmendAdr, has_approved_adr_status, is_bead_id,
+    CommonProfileArgs, ParsedBudgetAmendAdr, extract_bullet_field, is_approved_status_value, is_bead_id,
     is_first_party_pkg, jnum, jobj, jopt, jstr, load_budget_amend_adrs, load_build_profiles,
     inactive_profile_row, live_activation_metadata, load_metadata_for_profile, profile_rows_verdict,
     reachable_resolved_ids, read_adr_markdown, read_contained_adr,
-    select_profile_root_ids,
+    select_profile_root_ids, visible_markdown_lines,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::Json as JsonValue;
-use crate::rust_scan::collect_rs_files_sorted;
+use crate::rust_scan::{collect_rs_files_sorted, data_include_targets};
 #[cfg(test)]
 use crate::rust_scan::count_non_test_rust_loc_str;
 pub use crate::rust_scan::count_crate_non_test_loc;
@@ -272,6 +272,8 @@ pub struct ClosureInspectionReport {
     pub milestone: String,
     pub certifies_rider_free: bool,
     pub rider_note: String,
+    pub dev_only_edges: &'static str,
+    pub excluded_edge_kinds: &'static [&'static str],
     pub covered_dependencies: Vec<CoveredDependency>,
     pub lifts_inspected: usize,
     pub source_files_inspected: usize,
@@ -283,6 +285,8 @@ impl ClosureInspectionReport {
         jobj([
             ("certifies_rider_free", JsonValue::Bool(self.certifies_rider_free)),
             ("covered_dependencies", JsonValue::Array(self.covered_dependencies.iter().map(CoveredDependency::to_json_value).collect())),
+            ("dev_only_edges", jstr(self.dev_only_edges)),
+            ("excluded_edge_kinds", JsonValue::Array(self.excluded_edge_kinds.iter().copied().map(jstr).collect())),
             ("frankensim_violations", jnum(self.frankensim_violations)),
             ("lifts_inspected", jnum(self.lifts_inspected)),
             ("milestone", jstr(&self.milestone)),
@@ -580,16 +584,17 @@ struct ConsumerCatalog {
 }
 
 impl ConsumerCatalog {
-    fn depends_on_author(&self, consumer: &str, authors: &BTreeSet<&str>) -> bool {
-        let mut visited = BTreeSet::from([consumer]);
+    fn ancestors<'a>(&'a self, consumer: &'a str) -> BTreeSet<&'a str> {
+        let mut visited = BTreeSet::new();
         let mut pending = vec![consumer];
         while let Some(id) = pending.pop() {
             for next in self.dependencies.get(id).into_iter().flatten().map(String::as_str) {
-                if authors.contains(next) { return true; }
-                if visited.insert(next) { pending.push(next); }
+                if next != consumer && visited.insert(next) {
+                    pending.push(next);
+                }
             }
         }
-        false
+        visited
     }
 }
 
@@ -674,14 +679,26 @@ fn eligible_consumer(
         catalog.beads.get(*author).map(|bead| bead.tracker_id.as_str())
             .ok_or_else(|| format!("authoring bead {author} is absent from the checked-in bead export"))
     }).collect::<Result<BTreeSet<_>, _>>()?;
-    if !catalog.depends_on_author(&bead.tracker_id, &author_trackers) {
+    let ancestors = catalog.ancestors(&bead.tracker_id);
+    if ancestors.is_disjoint(&author_trackers) {
         return Err(format!("consumer {id} has no dependency path to an authoring bead of {crate_name}"));
     }
     let short = crate_name.strip_prefix("fpline-").unwrap_or(crate_name);
-    if !contains_ident_token(&bead.text, crate_name)
-        && !bead.text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word| word == short)
-    {
+    let mentions_crate = |bead: &ConsumerBead| {
+        contains_ident_token(&bead.text, crate_name)
+            || bead.text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word| word == short)
+    };
+    if !mentions_crate(bead) {
         return Err(format!("consumer {id} does not mention {crate_name} in the checked-in bead export"));
+    }
+    if let Some((earlier_id, _)) = catalog.beads.iter().find(|(plan_id, candidate)| {
+        ancestors.contains(candidate.tracker_id.as_str())
+            && candidate.milestone == first_ship
+            && !authors.contains(plan_id.as_str())
+            && mentions_crate(candidate)
+            && !catalog.ancestors(&candidate.tracker_id).is_disjoint(&author_trackers)
+    }) {
+        return Err(format!("consumer {id} depends on earlier eligible consumer {earlier_id} of {crate_name}"));
     }
     Ok(id.to_owned())
 }
@@ -698,8 +715,7 @@ fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
         return true;
     }
     // Check explicit top heading or Record ID field in preamble (never arbitrary prose substring).
-    for raw in body.lines().take(25) {
-        let line = raw.trim();
+    for line in visible_markdown_lines(body).take(25) {
         if line.starts_with("## ") {
             break;
         }
@@ -722,9 +738,25 @@ fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
     false
 }
 
-/// Requires an actual ADR file matching `adr_ref` by filename/heading/Record-ID AND carrying
-/// an approved/accepted `Status:` header (REVIEW-falsepass-4 3.5).
-fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> Result<bool, String> {
+fn approves_scope_removal(body: &str, crate_name: &str) -> bool {
+    let mut fields = BTreeMap::new();
+    for line in visible_markdown_lines(body).take_while(|line| !line.starts_with("## ")) {
+        let field = extract_bullet_field(line)
+            .or_else(|| line.strip_prefix("- ").unwrap_or(line).split_once(':'));
+        let Some((label, value)) = field else { continue };
+        let label = label.trim().to_ascii_lowercase();
+        if matches!(label.as_str(), "status" | "crate" | "decision")
+            && fields.insert(label, value.trim().trim_matches('`')).is_some()
+        {
+            return false;
+        }
+    }
+    fields.get("status").is_some_and(|value| is_approved_status_value(value))
+        && fields.get("crate") == Some(&crate_name)
+        && fields.get("decision").is_some_and(|value| value.eq_ignore_ascii_case("remove scope"))
+}
+
+fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str, crate_name: &str) -> Result<bool, String> {
     let c = adr_ref.trim();
     if Path::new(c).file_name().and_then(|name| name.to_str()) != Some(c)
         || c.contains('<') || c.contains("..")
@@ -739,7 +771,7 @@ fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> Result<boo
         match fs::symlink_metadata(&p) {
             Ok(_) => {
                 if let Some(body) = read_contained_adr(adr_dir, &p)? {
-                    return Ok(has_approved_adr_status(&body));
+                    return Ok(approves_scope_removal(&body, crate_name));
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -747,7 +779,7 @@ fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> Result<boo
         }
     }
     Ok(read_adr_markdown(adr_dir)?.iter().any(|(path, body)| {
-        adr_file_identifies_ref(path, body, c) && has_approved_adr_status(body)
+        adr_file_identifies_ref(path, body, c) && approves_scope_removal(body, crate_name)
     }))
 }
 
@@ -916,7 +948,7 @@ fn evaluate_profile_scope_with_catalog(
             }
         } else { (0, Vec::new()) };
 
-        // §45.7 copied-frankensim source scan (counted sources, Cargo.toml, tests/)
+        // §45.7 copied-frankensim scan covers Rust sources, manifests and static data includes.
         if cdir_exists {
             let mut to_scan = scanned;
             let scan_error = |detail| ScopeDiagnostic::new(
@@ -941,10 +973,26 @@ fn evaluate_profile_scope_with_catalog(
                 Err(error) => diags.push(scan_error(format!("failed to inspect {}: {error}", tests.display()))),
             }
             to_scan.sort();
-            to_scan.dedup();
-            for fp in &to_scan {
-                let content = crate::rust_scan::resolve_contained_path(opts.repo_root, fp)
-                    .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+            let mut pending: VecDeque<_> = to_scan.into_iter().map(|path| (path, false)).collect();
+            let mut visited = BTreeSet::new();
+            while let Some((fp, is_data)) = pending.pop_front() {
+                let checked = match crate::rust_scan::resolve_contained_path(opts.repo_root, &fp) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        diags.push(scan_error(error));
+                        continue;
+                    }
+                };
+                if !visited.insert(checked.clone()) {
+                    continue;
+                }
+                let content = if is_data {
+                    // Binary assets can contain readable provenance. Invalid UTF-8 in the
+                    // rest of the asset must neither hide that marker nor fail the read.
+                    fs::read(&checked).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                } else {
+                    fs::read_to_string(&checked)
+                };
                 let text = match content {
                     Ok(text) => text,
                     Err(error) => {
@@ -953,6 +1001,9 @@ fn evaluate_profile_scope_with_catalog(
                     }
                 };
                 files_inspected += 1;
+                if !is_data && fp.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    pending.extend(data_include_targets(&text, &fp, &cdir).into_iter().map(|path| (path, true)));
+                }
                 if !is_m0_m2 { continue; }
                 let is_toml = fp.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"));
                 for (ln, reason) in scan_text_for_copied_frankensim(&text, is_toml) {
@@ -984,7 +1035,7 @@ fn evaluate_profile_scope_with_catalog(
         let covering_adr = opts
             .budget_adrs
             .iter()
-            .find(|a| a.crate_name == *cn && a.covers_measured_loc(measured_loc, gov_loc));
+            .find(|a| a.crate_name == *cn && a.covers_measured_loc(measured_loc, row.kloc_target));
         let thr = evaluate_threshold(measured_loc, gov_loc, covering_adr.is_some());
         let ratio = if gov_loc > 0 { (measured_loc as f64 / gov_loc as f64) * 100.0 } else { 100.0 };
 
@@ -1017,7 +1068,7 @@ fn evaluate_profile_scope_with_catalog(
             ThresholdVerdict::PassAmended | ThresholdVerdict::Pass => {}
         }
 
-        let variance = (thr == ThresholdVerdict::Pass).then(|| {
+        let variance = (measured_loc < gov_loc || opts.variances.contains_key(cn)).then(|| {
             let rec = opts.variances.get(cn).cloned().unwrap_or_else(|| VarianceRecord::unexplained(cn));
             match rec.class {
                 VarianceClass::Fulfilled | VarianceClass::ChangedEstimate if rec.evidence.trim().is_empty() => {
@@ -1027,10 +1078,10 @@ fn evaluate_profile_scope_with_catalog(
                     diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::variance_missing_deferred_slice", cn, "§42.4 class 3", "class 3 (deferred_integration) requires non-empty `deferred_slice` and `evidence`"));
                 }
                 VarianceClass::RemovedScope => match rec.scope_change_adr.as_deref()
-                    .map(|reference| approved_scope_change_adr_exists(opts.adr_dir, reference)).transpose()
+                    .map(|reference| approved_scope_change_adr_exists(opts.adr_dir, reference, cn)).transpose()
                 {
                     Ok(Some(true)) => {}
-                    Ok(_) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::removed_scope_requires_adr", cn, "§42.4 class 4 (only low-LOC class requiring approved scope-change ADR)", format!("crate `{cn}` class 4 (removed_scope) lacks an approved scope-change ADR in {}", opts.adr_dir.display()))),
+                    Ok(_) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::removed_scope_requires_adr", cn, "§42.4 class 4 (only low-LOC class requiring approved scope-change ADR)", format!("crate `{cn}` class 4 (removed_scope) requires an approved ADR naming that Crate and Decision: remove scope in {}", opts.adr_dir.display()))),
                     Err(error) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::scope_change_adr_scan_failed", cn, "§42.4 class 4", error)),
                 },
                 _ => {}
@@ -1109,11 +1160,18 @@ fn evaluate_profile_scope_with_catalog(
     let warns = diags.iter().filter(|d| d.severity == "WARN").count();
     let verdict = if fails == 0 { "PASS" } else { "FAIL" }.to_string();
 
+    let includes_dev = profile.allows_edge_class("dev") || profile.is_lab_only();
     let closure = ClosureInspectionReport {
         profile_id: profile.id.clone(),
         milestone: profile.milestone.clone(),
         certifies_rider_free: false,
         rider_note: "Does not certify closure free of the sibling rider: asupersync and fsqlite carry the same rider text (OPEN-001 (b) gates covered work).".into(),
+        dev_only_edges: if includes_dev {
+            "inspected in the supplied resolved profile metadata"
+        } else {
+            "out of scope for this normal/build profile; no separate test closure resolved"
+        },
+        excluded_edge_kinds: if includes_dev { &[] } else { &["dev"] },
         covered_dependencies: covered_set.into_iter().collect(),
         lifts_inspected: lifts.len(),
         source_files_inspected: files_inspected,
@@ -1144,6 +1202,8 @@ fn build_gate_record_json(
         ("claim_kind", jstr("ci_diagnostic")),
         ("date", jstr(current_utc_date())),
         ("determinism_class", jstr("Exact")),
+        ("dev_only_edges", jstr(closure.dev_only_edges)),
+        ("excluded_edge_kinds", JsonValue::Array(closure.excluded_edge_kinds.iter().copied().map(jstr).collect())),
         ("gate_id", jstr("GATE-SCOPE-01")),
         ("lifts_digest", lifts_dig.map_or(JsonValue::Null, jstr)),
         ("measured", jobj([
@@ -1326,6 +1386,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 let empty_ci = ClosureInspectionReport {
                     profile_id: profile.id.clone(), milestone: profile.milestone.clone(),
                     certifies_rider_free: false, rider_note: "unresolved invocation".into(),
+                    dev_only_edges: "unresolved; no closure inspected",
+                    excluded_edge_kinds: &[],
                     covered_dependencies: vec![], lifts_inspected: 0, source_files_inspected: 0, frankensim_violations: 0,
                 };
                 let gr = build_gate_record_json(
@@ -1498,7 +1560,15 @@ mod tests {
             &catalog, "fpline-core", Milestone::M0,
         );
         assert_eq!(check("BD-013").unwrap(), "BD-013");
-        assert_eq!(check("BD-014").unwrap(), "BD-014", "transitive dependency and short word");
+        assert!(check("BD-014").unwrap_err().contains("earlier eligible consumer BD-013"));
+        // An intermediate bead with no crate mention is still a dependency,
+        // but it does not outrank a real consumer later on that path.
+        let without_mention = SAMPLE_CONSUMERS.replace(
+            "fpline-core fpline-units fpline-service", "fpline-units fpline-service",
+        );
+        let transitive_catalog = parse_consumer_catalog(&without_mention).unwrap();
+        let contract = "- Authoring bead: BD-012\n- Earliest consuming bead: BD-014";
+        assert_eq!(eligible_consumer(contract, &transitive_catalog, "fpline-core", Milestone::M0).unwrap(), "BD-014");
         assert!(check("BD-015").unwrap_err().contains("has no dependency path"));
         assert!(check("BD-016").unwrap_err().contains("does not mention fpline-core"));
         let missing_dep = SAMPLE_CONSUMERS.replace(
@@ -1529,6 +1599,34 @@ mod tests {
         assert_eq!(check(&core)?, "BD-013");
         let unrelated = core.replace("`BD-013`", "`BD-232` (`fpl-bd-232-ze8`)");
         assert!(check(&unrelated).unwrap_err().contains("has no dependency path"));
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_consumers_cannot_be_replaced_by_a_later_eligible_bead() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let catalog = load_consumer_catalog(root)?;
+        let registry = load_repo_budgets();
+        for row in registry.crates.iter().filter(|row| row.status == crate::check_budgets::CrateStatus::Active) {
+            let path = root.join(row.contract.as_ref().expect("active budget contract path"));
+            let body = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            eligible_consumer(&body, &catalog, &row.crate_name, row.first_ship)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        for (name, first, later) in [
+            ("fpline-core", "BD-013", "BD-014"),
+            ("fpline-formats", "BD-014", "BD-015"),
+        ] {
+            let path = root.join("crates").join(name).join("CONTRACT.md");
+            let original = fs::read_to_string(path).map_err(|error| error.to_string())?;
+            assert_eq!(eligible_consumer(&original, &catalog, name, Milestone::M0)?, first);
+            let declared = format!("`{first}` (`{}`)", catalog.beads[first].tracker_id);
+            let replacement = format!("`{later}` (`{}`)", catalog.beads[later].tracker_id);
+            let mutated = original.replacen(&declared, &replacement, 1);
+            assert_ne!(mutated, original);
+            let refusal = eligible_consumer(&mutated, &catalog, name, Milestone::M0).unwrap_err();
+            assert!(refusal.contains(&format!("earlier eligible consumer {first}")), "{refusal}");
+        }
         Ok(())
     }
 
@@ -1686,6 +1784,13 @@ mod tests {
         let r100_adr = run_case(10_000, std::slice::from_ref(&adr));
         assert_eq!(r100_adr.verdict, "PASS", "unexpected: {:?}", r100_adr.diagnostics);
         assert_eq!(r100_adr.crates[0].threshold, ThresholdVerdict::PassAmended);
+        for current_kloc in [None, Some(1.0), Some(10.0004)] {
+            let mutant = ParsedBudgetAmendAdr { current_kloc, ..adr.clone() };
+            let report = run_case(10_000, &[mutant]);
+            assert_eq!(report.verdict, "FAIL", "amendment starting at {current_kloc:?}");
+            assert_eq!(report.crates[0].threshold, ThresholdVerdict::FailNoAdr);
+            assert!(report.diagnostics.iter().any(|d| d.check == "check-scope::over_budget_no_adr"));
+        }
         // PR2: exact 115% and 116% BLOCK even with a valid covering BUDGET-AMEND ADR.
         let r115 = run_case(11_500, std::slice::from_ref(&adr));
         assert_eq!(r115.verdict, "FAIL");
@@ -1731,9 +1836,9 @@ mod tests {
         let adr_dir = tmp.join("docs/adr");
         fs::create_dir_all(&adr_dir).unwrap();
         let meta = single_crate_meta("fpline-units", &cdir);
-        let ov = BTreeMap::from([("fpline-units".to_string(), 3_500)]);
-        let eval_var = |toml_s: &str| {
+        let eval_at = |toml_s: &str, loc| {
             let v = parse_variances_toml(toml_s).unwrap();
+            let ov = BTreeMap::from([("fpline-units".to_string(), loc)]);
             evaluate_profile_scope(&meta, &ScopeEvalOptions {
                 profile: &profile, invocation: "var", registry: &reg, variances: &v, budget_adrs: &[],
                 adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
@@ -1741,6 +1846,7 @@ mod tests {
                 loc_overrides: Some(&ov), extra_closures: &[],
             })
         };
+        let eval_var = |toml_s| eval_at(toml_s, 3_500);
 
         assert_eq!(eval_var("[[variance]]\ncrate = \"fpline-units\"\nclass = 1\nevidence = \"reused leaf\"\n").verdict, "PASS");
         assert_eq!(eval_var("[[variance]]\ncrate = \"fpline-units\"\nclass = 3\nevidence = \"deferred\"\n").verdict, "FAIL");
@@ -1748,18 +1854,40 @@ mod tests {
 
         let v4 = "[[variance]]\ncrate = \"fpline-units\"\nclass = 4\nevidence = \"removed\"\nscope_change_adr = \"ADR-SCOPE-001\"\n";
         assert_eq!(eval_var(v4).verdict, "FAIL");
+        for measured in [8_000, 9_000, 10_000, 11_500] {
+            let report = eval_at(v4, measured);
+            assert!(report.diagnostics.iter().any(|d| d.check == "check-scope::removed_scope_requires_adr"));
+        }
+        let warn = eval_at("", 8_000);
+        assert_eq!(warn.verdict, "PASS");
+        assert_eq!(warn.crates[0].threshold, ThresholdVerdict::Warn);
+        assert_eq!(warn.crates[0].variance.as_ref().unwrap().class, VarianceClass::Unexplained);
+
         // Missing Status, proposed, rejected, or prose-only substring MUST fail (REVIEW-falsepass-4 3.5).
-        fs::write(adr_dir.join("ADR-SCOPE-001.md"), "# ADR-SCOPE-001\n").unwrap();
-        assert_eq!(eval_var(v4).verdict, "FAIL", "statusless scope ADR must fail");
-        fs::write(adr_dir.join("ADR-SCOPE-001.md"), "# ADR-SCOPE-001\n- **Status:** rejected\n").unwrap();
-        assert_eq!(eval_var(v4).verdict, "FAIL", "rejected scope ADR must fail");
-        fs::write(adr_dir.join("ADR-SCOPE-001.md"), "# ADR-SCOPE-001\n- **Status:** proposed\n").unwrap();
-        assert_eq!(eval_var(v4).verdict, "FAIL", "proposed scope ADR must fail");
-        fs::write(adr_dir.join("ADR-SCOPE-001.md"), "# ADR-SCOPE-001\n- **Status:** approved\n").unwrap();
+        let matches_units = "- **Crate:** `fpline-units`\n- **Decision:** `remove scope`\n";
+        let adr = adr_dir.join("ADR-SCOPE-001.md");
+        for status in ["", "- **Status:** rejected\n", "- **Status:** proposed\n"] {
+            fs::write(&adr, format!("# ADR-SCOPE-001\n{status}{matches_units}")).unwrap();
+            assert_eq!(eval_var(v4).verdict, "FAIL", "{status:?}");
+        }
+        for fields in [
+            "- **Crate:** `xtask`\n- **Decision:** `remove scope`\n",
+            "- **Crate:** `fpline-units`\n- **Decision:** `raise budget`\n",
+            "- **Crate:** `fpline-units`\n<!--\n- **Decision:** `remove scope`\n-->\n",
+        ] {
+            fs::write(&adr, format!("# ADR-SCOPE-001\n- **Status:** approved\n{fields}")).unwrap();
+            assert_eq!(eval_var(v4).verdict, "FAIL", "{fields:?}");
+        }
+        let budget_amend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/adr/BUDGET-AMEND-001.md");
+        fs::copy(budget_amend, adr_dir.join("BUDGET-AMEND-001.md")).unwrap();
+        let wrong_ref = v4.replace("ADR-SCOPE-001", "BUDGET-AMEND-001");
+        assert!(eval_var(&wrong_ref).diagnostics.iter().any(|d| d.check == "check-scope::removed_scope_requires_adr"));
+        fs::write(&adr, format!("# ADR-SCOPE-001\n- **Status:** approved\n{matches_units}")).unwrap();
         assert_eq!(eval_var(v4).verdict, "PASS", "approved scope ADR must pass");
+        assert_eq!(eval_at(v4, 8_000).verdict, "PASS", "approved scope ADR at the warning threshold");
 
         let fallback_ref = v4.replace("ADR-SCOPE-001", "ADR-SCOPE-002");
-        fs::write(adr_dir.join("scope-change-record.md"), "# ADR-SCOPE-002\n- **Status:** approved\n").unwrap();
+        fs::write(adr_dir.join("scope-change-record.md"), format!("# ADR-SCOPE-002\n- **Status:** approved\n{matches_units}")).unwrap();
         assert_eq!(eval_var(&fallback_ref).verdict, "PASS");
         fs::write(adr_dir.join("000-unreadable.md"), [0xff]).unwrap();
         let scan_error = eval_var(&fallback_ref);
@@ -2167,6 +2295,57 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
     }
 
     #[test]
+    fn closure_scan_reads_static_text_and_binary_includes() {
+        let reg = load_repo_budgets();
+        let tmp = temp_test_dir("included-fixture-fsim");
+        let cdir = make_valid_test_crate(&tmp, "fpline-core");
+        let lifts = write_empty_lifts(&tmp);
+        let meta = single_crate_meta("fpline-core", &cdir);
+        let profile = sample_m0_profile();
+        let fixtures = cdir.join("fixtures");
+        fs::create_dir_all(&fixtures).unwrap();
+        fs::write(
+            cdir.join("src/lib.rs"),
+            r#"pub const TEXT: &str = include_str!(/* path */ "../fixtures/example.txt");
+pub const BYTES: &[u8] = include_bytes! /* trivia */ (concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/record.bin"));
+"#,
+        ).unwrap();
+        let text = fixtures.join("example.txt");
+        let binary = fixtures.join("record.bin");
+        fs::write(&text, "ordinary fixture\n").unwrap();
+        fs::write(&binary, [0xff, 0x00, 0xfe]).unwrap();
+        let opts = ScopeEvalOptions {
+            profile: &profile, invocation: "included-fixture-fsim", registry: &reg,
+            variances: &BTreeMap::new(), budget_adrs: &[], adr_dir: &tmp,
+            repo_root: &tmp, lifts_path: &lifts, budgets_digest: "blake3:test",
+            profiles_digest: "blake3:test", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        };
+        let clean = evaluate_profile_scope(&meta, &opts);
+        assert_eq!(clean.verdict, "PASS", "{:?}", clean.diagnostics);
+        assert_eq!(clean.crates[0].non_test_loc, 2, "embedded data must not count as Rust LOC");
+        assert_eq!(clean.closure_inspection.source_files_inspected, 4);
+        let closure = clean.closure_inspection.to_json_value();
+        assert_eq!(closure.get("excluded_edge_kinds"), Some(&JsonValue::Array(vec![jstr("dev")])));
+        assert_eq!(
+            closure.get("dev_only_edges").and_then(JsonValue::as_str),
+            Some("out of scope for this normal/build profile; no separate test closure resolved"),
+        );
+
+        let marker = b"//! Provenance: frankensim illustrative copied-source marker\n";
+        fs::write(&text, marker).unwrap();
+        fs::write(&binary, [&[0xff, b'\n'][..], marker.as_slice()].concat()).unwrap();
+        let rejected = evaluate_profile_scope(&meta, &opts);
+        assert_eq!(rejected.verdict, "FAIL");
+        assert_eq!(rejected.closure_inspection.frankensim_violations, 2, "{:?}", rejected.diagnostics);
+        for file in ["example.txt", "record.bin"] {
+            assert!(rejected.diagnostics.iter().any(|d| {
+                d.check == "check-scope::frankensim_copied_in_m0_m2" && d.message.contains(file)
+            }), "{:?}", rejected.diagnostics);
+        }
+    }
+
+    #[test]
     fn closure_inspection_records_d12_and_blocks_linked_frankensim() {
         let reg = load_repo_budgets();
         let tmp = temp_test_dir("d12");
@@ -2275,7 +2454,8 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
                 break;
             }
         }
-        let expected_gov_loc = (expected_kloc.expect("xtask kloc_target in budgets.toml") * 1000.0).round() as u64;
+        let expected_kloc = expected_kloc.expect("xtask kloc_target in budgets.toml");
+        let expected_gov_loc = (expected_kloc * 1000.0).round() as u64;
 
         // Independently scan `docs/adr/BUDGET-AMEND*.md` for any approved/accepted covering ADR.
         let mut has_accepted_covering_amend = false;
@@ -2293,6 +2473,7 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
                 let Ok(body) = fs::read_to_string(&p) else { continue };
                 let mut adr_crate = String::new();
                 let mut adr_status = String::new();
+                let mut adr_current: Option<f64> = None;
                 let mut adr_proposed: Option<f64> = None;
                 for raw in body.lines() {
                     let t = raw.trim().trim_start_matches('-').trim();
@@ -2305,6 +2486,10 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
                         && let Some((_, v)) = t.split_once(':')
                     {
                         adr_status = v.replace(['`', '*'], "").trim().to_ascii_lowercase();
+                    } else if (lower.starts_with("**current kloc:**") || lower.starts_with("current kloc:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        adr_current = v.replace(['`', '*'], "").trim().parse().ok();
                     } else if (lower.starts_with("**proposed kloc:**") || lower.starts_with("proposed kloc:"))
                         && let Some((_, v)) = t.split_once(':')
                     {
@@ -2320,7 +2505,7 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
                     let p_loc = (pk * 1000.0).round() as u64;
                     pk > 0.0 && p_loc >= xtask_loc && p_loc > expected_gov_loc
                 });
-                if adr_crate == "xtask" && status_approved && covers {
+                if adr_crate == "xtask" && status_approved && covers && adr_current == Some(expected_kloc) {
                     has_accepted_covering_amend = true;
                 }
             }

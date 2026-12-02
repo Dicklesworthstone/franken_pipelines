@@ -1731,12 +1731,14 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
     # check-scope step remains the hard compliance gate).
     # Independently parse xtask's kloc_target from registries/budgets.toml.
     py_xtask_gov = -1
+    py_xtask_kloc = None
     with open(fpath("registries/budgets.toml"), "r", encoding="utf-8") as btf:
         for block in btf.read().split("[[crate]]")[1:]:
             if 'crate = "xtask"' in block:
                 m_kloc = re.search(r"kloc_target\s*=\s*([0-9]+(?:\.[0-9]+)?)", block)
                 if m_kloc:
-                    py_xtask_gov = int(round(float(m_kloc.group(1)) * 1000.0))
+                    py_xtask_kloc = float(m_kloc.group(1))
+                    py_xtask_gov = int(round(py_xtask_kloc * 1000.0))
                 break
 
     py_xtask_loc = py_counts["xtask"]
@@ -1754,6 +1756,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
                 body = af.read()
             adr_crate = ""
             adr_status = ""
+            adr_current = None
             adr_proposed = None
             for raw_line in body.splitlines():
                 t = raw_line.strip().lstrip("-").strip()
@@ -1762,6 +1765,12 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
                     adr_crate = t.split(":", 1)[1].replace("`", "").replace("*", "").strip()
                 elif lo.startswith("**status:**") or lo.startswith("status:"):
                     adr_status = t.split(":", 1)[1].replace("`", "").replace("*", "").strip().lower()
+                elif lo.startswith("**current kloc:**") or lo.startswith("current kloc:"):
+                    val_s = t.split(":", 1)[1].replace("`", "").replace("*", "").strip()
+                    try:
+                        adr_current = float(val_s)
+                    except ValueError:
+                        adr_current = None
                 elif lo.startswith("**proposed kloc:**") or lo.startswith("proposed kloc:"):
                     val_s = t.split(":", 1)[1].replace("`", "").replace("*", "").strip().split()
                     if val_s:
@@ -1779,7 +1788,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
                 and int(round(adr_proposed * 1000.0)) >= py_xtask_loc
                 and int(round(adr_proposed * 1000.0)) > py_xtask_gov
             )
-            if adr_crate == "xtask" and status_ok and covers:
+            if adr_crate == "xtask" and status_ok and covers and adr_current == py_xtask_kloc:
                 py_has_accepted_amend = True
 
     if py_xtask_gov <= 0 or py_xtask_loc * 100 >= py_xtask_gov * 115:
@@ -1828,7 +1837,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         and not other_fails
     )
     writer.emit(
-        step="live.gate_scope_01_live_workspace_and_xtask",
+        step="live.scope_checker_workspace_budget_oracle",
         inputs={
             "budgets": budgets_digest,
             "lifts": lifts_digest,

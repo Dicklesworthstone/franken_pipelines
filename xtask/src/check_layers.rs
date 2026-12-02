@@ -315,10 +315,13 @@ impl ParsedBudgetAmendAdr {
             && self.status.eq_ignore_ascii_case("approved")
     }
 
-    pub fn covers_measured_loc(&self, measured_loc: u64, governing_loc: u64) -> bool {
-        if !self.is_valid_amendment() {
+    pub fn covers_measured_loc(&self, measured_loc: u64, governing_kloc: f64) -> bool {
+        if !self.is_valid_amendment() || self.current_kloc != Some(governing_kloc) {
             return false;
         }
+        let Some(governing_loc) = checked_governing_loc(governing_kloc) else {
+            return false;
+        };
         let Some(proposed_loc) = self.proposed_kloc.and_then(checked_governing_loc) else {
             return false;
         };
@@ -652,7 +655,7 @@ fn budget_metadata_label(line: &str) -> Option<&'static str> {
         .into_iter().find(|key| label.eq_ignore_ascii_case(key))
 }
 
-fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {
+pub(crate) fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {
     let rest = markdown_list_item_body(line)?.strip_prefix("**")?;
     let (label, val) = rest.split_once(":**")?;
     Some((label, val.trim()))
@@ -2296,14 +2299,14 @@ version = "0.1.0"
         let oversized = mk("approved", "- **Proposed kLOC:** `100000000000000000.0`\n").unwrap();
         assert!(oversized.proposed_kloc.is_some());
         assert!(!oversized.is_valid_amendment());
-        assert!(!oversized.covers_measured_loc(10_500, 10_000));
+        assert!(!oversized.covers_measured_loc(10_500, 10.0));
 
         let tiny = mk("approved", "- **Proposed kLOC:** `0.1`\n").unwrap();
         assert!(tiny.is_valid_amendment());
-        assert!(!tiny.covers_measured_loc(10_500, 10_000), "Proposed kLOC 0.1 must NOT cover 10,500 LOC");
+        assert!(!tiny.covers_measured_loc(10_500, 10.0), "Proposed kLOC 0.1 must NOT cover 10,500 LOC");
 
         let ok = mk("approved", "- **Proposed kLOC:** `11.0`\n").unwrap();
-        assert!(ok.covers_measured_loc(10_500, 10_000));
-        assert!(!ok.covers_measured_loc(11_100, 10_000));
+        assert!(ok.covers_measured_loc(10_500, 10.0));
+        assert!(!ok.covers_measured_loc(11_100, 10.0));
     }
 }
