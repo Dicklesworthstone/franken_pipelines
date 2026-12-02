@@ -110,7 +110,7 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-verbs` | World-first key admission and registry-derived CLI parsing, help, robot-docs, MCP tool definitions and TUI discovery, joined to installed handler handles |
 | `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
-| `fpline-cos` | Exact Page 700 cost-of-service components and filed-total residuals from retained filing selections, with pinned rules, explicit incompleteness and guarded internal views |
+| `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
@@ -173,6 +173,16 @@ results require internal disclosure and remain `screen-only`; independent row-or
 and production qualification, source acquisition, durable persistence and the product
 CLI are still separate work. The calculator's synthetic regressions can be run with
 `rch exec --require-remote -- cargo test -p fpline-cos`.
+
+A cohort declaration binds the candidate revision, registry snapshot, complete
+respondent/year population, per-row rules and every allowed source snapshot.
+Evaluation retains omitted and unusable rows and reports total, complete,
+incomplete, within-$1 and exception counts separately. The exact 95% diagnostic
+uses complete rows as its denominator and never treats an empty denominator as
+success. Source pins cover influential revision and ordering evidence as well
+as the winning facts. Counts and exceptions remain guarded on later reads;
+meeting the diagnostic target leaves the result `screen-only`. The declaration
+is an immutable supplied handoff, not proof of durable preregistration.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected

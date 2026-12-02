@@ -137,8 +137,9 @@ fn revision_evidence_rights_survive_selection_of_a_different_final_fact() {
     let a = fc::make_fact(10, FilingVintage::OriginallyFiled, 11);
     let b = fc::make_fact(12, FilingVintage::Amended(1), 21);
     let revision_source = source("revision-order-source");
+    let revision_bytes = SourceSha256::parse_hex(&"1a".repeat(32)).unwrap();
     let revision = FilingRevision {
-        predecessor: a.id().clone(), successor: b.id().clone(), source_sha256: fc::source(),
+        predecessor: a.id().clone(), successor: b.id().clone(), source_sha256: revision_bytes,
         admission: admission(3, restrictions(revision_source)), public_proof: None,
     };
     let history = FilingHistory::from_admitted(decision_scope(), vec![
@@ -156,6 +157,7 @@ fn revision_evidence_rights_survive_selection_of_a_different_final_fact() {
         other => panic!("expected a selected revision: {other:?}"),
     };
     assert_eq!(selected.fact().id(), b.id());
+    assert_eq!(selected.material_source_sha256s(), &BTreeSet::from([fc::source(), revision_bytes]));
     let ran = Cell::new(false);
     assert_eq!(evaluate(&[&selected], &[], &Label::public(), &granted, &ran).unwrap(), Projected::Visible(Ok(12)));
     assert!(ran.replace(false));

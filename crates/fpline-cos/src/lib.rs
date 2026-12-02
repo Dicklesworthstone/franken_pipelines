@@ -12,9 +12,11 @@
 #![forbid(unsafe_code)]
 
 mod canonical;
+mod cohort;
 mod error;
 mod model;
 
+pub use cohort::*;
 pub use error::*;
 pub use model::*;
 

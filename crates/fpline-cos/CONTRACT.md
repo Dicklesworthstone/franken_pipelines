@@ -33,6 +33,13 @@ cos consumes the actual FilingSelections, current disclosure policy and sender
 taint. A selection's source value, scope, cut or vintage cannot be replaced by
 a caller-supplied numeric copy.
 
+CohortDeclaration::from_admitted additionally binds a candidate revision, cohort
+registry SHA-256, admission, sender and complete respondent/year population.
+Each declared row pins its rules and allowed source SHA-256 set. Rows share one
+decision scope, cut and vintage policy. Duplicate row IDs or respondent/years
+refuse. This supplied declaration is immutable; durable preregistration and
+authentication of its registry remain the authority owner's responsibility.
+
 ## Outputs
 
 A successful opaque CostOfService retains all seven source selections, their
@@ -49,6 +56,14 @@ rule both remain visible in the authorized receipt.
 The only qualification state is ScreenOnly. Its production gate and independent
 row-oracle states are NotEvaluated. require_assured always refuses; there is no
 caller-controlled assured flag or passing-gate constructor.
+
+CohortDeclaration::evaluate applies the same calculator to every declared row.
+Its opaque CohortReport retains all inputs and each complete or incomplete
+outcome. The guarded view reports total, complete, incomplete, within-one-dollar
+and exception counts separately. An omitted row stays incomplete. The inclusive
+one-dollar comparison uses exact cents. The target is met when at least 95 percent
+of complete rows match; no complete rows yields a distinct NoCompleteRows result.
+This threshold is a diagnostic and does not alter ScreenOnly qualification.
 
 ## Invariants
 
@@ -76,6 +91,14 @@ caller-controlled assured flag or passing-gate constructor.
   every supplied coordinate, admission restriction, source selection and amount.
 - No mutable setters, value-bearing Debug or unguarded result getters expose
   a cached internal calculation. Authorized views are explicit materializations.
+- Cohort input cannot add an undeclared row, duplicate a submitted row or exclude
+  a declared failure from either denominator. A changed population requires a
+  new declaration fingerprint.
+- Every influential source SHA-256 is pinned, including issuer revision, order
+  and publication evidence. Pinning only the winning FilingFact's source fails
+  when additional selection evidence influenced that value.
+- The complete cohort is guarded before any row error, count or exception is
+  inspected. Cached reports repeat this guard even when all rows are missing.
 
 ## Refusals
 
@@ -94,6 +117,11 @@ Invalid handoff structure and unsupported rules versions are typed usage
 errors. Exact arithmetic overflow and fractional-minor-unit inputs refuse.
 ScreenOnly is a typed unqualified disposition, not an invented registry number.
 
+A cohort source outside its declared snapshot set is 247 ReparseMismatch.
+Duplicate submitted rows are 207 Conflicted; undeclared rows are a typed usage
+failure. A future or unsupported cohort admission is 208 AvailabilityLookahead.
+These run-level errors do not become an apparently successful partial report.
+
 ## Determinism class
 
 Exact. All inputs, the annual offset, decision time and mapping evidence are
@@ -104,6 +132,12 @@ intermediate overflow. A genuinely unrepresentable total or residual refuses.
 Canonical line order and sorted mapping rows make fingerprints independent of
 input iteration order. No host locale, platform float or system timezone enters
 the calculation.
+
+Cohort declarations sort row IDs and source sets; reports sort their retained
+selection identities. Declaration and report fingerprints bind the supplied
+candidate, registry, admissions, rules and inputs using versioned canonical
+bytes. The threshold comparison uses bounded integer multiplication, and the
+absolute residual uses unsigned magnitude without an i128 minimum-value trap.
 
 ## Evidence class of outputs
 
@@ -131,6 +165,11 @@ The arithmetic consumes exact cents and retains the original source precision.
 A source accuracy declaration is not a scale factor or a reason to round a
 filed amount.
 
+Cohorts contain 1 through 4096 distinct respondent/year rows, at most 65536
+declared source pins in total, and at most 100000 supplied selections. The
+shared disclosure boundary also enforces its aggregate record and rights bounds.
+Every row's source set is nonempty, including rows with no usable supplied facts.
+
 ## Oracles
 
 The authored synthetic regression suite exercises actual FilingFact construction,
@@ -141,6 +180,14 @@ wrong currencies/value kinds/forms/years, changed cuts and policies, future
 interpretation evidence, partial-amendment lineage, exact XBRL mapping, source accuracy, i128 cancellation
 and true overflow, leap years and offsets, revoked entitlement, mapping/sender
 restrictions, external/public release refusal and canonical identity changes.
+
+Nine cohort regressions cover retained omitted rows, exact positive and negative
+one-dollar boundaries, a 19-of-20 complete-row target with a separate missing
+filer, empty completeness, ordering invariance, duplicate and injected rows,
+snapshot mismatch, future admissions, revocation and protected diagnostics.
+A real FilingHistory amendment gives revision evidence its own source SHA-256:
+pinning only the winning facts refuses, while pinning the full material source
+set permits the same calculation.
 
 These synthetic admitted handoffs are not official BD-285 or KA-RB-05 fixtures.
 No native Rust test, rch run, official cohort result or qualification is asserted
