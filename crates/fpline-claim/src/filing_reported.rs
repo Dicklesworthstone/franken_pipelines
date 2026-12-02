@@ -21,7 +21,7 @@ use crate::error::refuse;
 use crate::record::{guard_named_record, nonzero};
 use crate::filing_history::later_availability;
 use fpline_time::{Instant, QuadTemporalStamp, SupportedTime, TimeEvidence, TimeInterval};
-use fpline_units::{BasisDefinition, KindId, Rational, Registry, WorldId};
+use fpline_units::{BasisDefinition, BasisRow, KindId, Rational, Registry, WorldId};
 use std::collections::BTreeMap;
 
 /// Explicitly admitted clocks and knowledge-time validity for the derived
@@ -158,39 +158,26 @@ impl FilingSelection {
                     .map_err(ClaimError::from).map_err(RecordError::from)?,
                 Dimension::money(amount.ccy()), Meaning::Other,
             ),
+            FilingValueView::ReportedMoney { amount, accuracy } => {
+                require_known_accuracy(accuracy)?;
+                (
+                    Rational::from_decimal(amount.minor, amount.currency.minor_scale())
+                        .map_err(ClaimError::from).map_err(RecordError::from)?,
+                    Dimension::money(amount.currency), Meaning::Other,
+                )
+            }
+            FilingValueView::ReportedQuantity { quantity, basis, accuracy, .. } => {
+                require_known_accuracy(accuracy)?;
+                reported_quantity(quantity.mantissa, quantity.scale, basis, registry)?
+            }
             FilingValueView::Quantity { quantity, basis, .. } => {
                 let kind = basis.unit().kind();
-                let allowed = matches!(kind,
-                    KindId::Energy | KindId::GasVolume | KindId::LiquidVolume | KindId::VolumeDistance);
-                if !allowed {
-                    return Err(refusal(RefusalCode::NonAdditiveAggregate,
-                        "this filing quantity has no admitted interval-total interpretation"));
-                }
-                // Equal basis names alone cannot make different unit/base/source
-                // rows interchangeable. The exact stored row must match the
-                // pinned registry supplied for this execution.
-                let row = registry.basis_for(kind, basis.id()).map_err(|_|
-                    refusal(RefusalCode::BasisMismatch, "filing basis is absent from the pinned registry"))?;
-                if row != basis || quantity.kind != kind.name()
+                if quantity.kind != kind.name()
                     || quantity.basis != basis.id().as_str() || quantity.currency.is_some() {
                     return Err(refusal(RefusalCode::BasisMismatch,
                         "filing quantity disagrees with its pinned basis row"));
                 }
-                let dimension = match basis.definition() {
-                    BasisDefinition::Gas(base) => Dimension::gas_volume(basis.id().clone(), base.water),
-                    _ => Dimension::quantity(kind, basis.id().clone()),
-                };
-                let meaning = match kind {
-                    KindId::Energy => Meaning::Energy,
-                    KindId::GasVolume => Meaning::GasVolume,
-                    _ => Meaning::Other,
-                };
-                // Numeric scalars use the declared basis unit. Multiplying by
-                // its SI factor here while retaining that basis would change
-                // the reported value and count the unit conversion twice.
-                let value = Rational::from_decimal(quantity.mantissa, quantity.scale)
-                    .map_err(ClaimError::from).map_err(RecordError::from)?;
-                (value, dimension, meaning)
+                reported_quantity(quantity.mantissa, quantity.scale, basis, registry)?
             }
             FilingValueView::DateSupport(_) => return Err(refusal(RefusalCode::NonAdditiveAggregate,
                 "reported civil dates are not a numerical interval total")),
@@ -236,10 +223,14 @@ impl FilingSelection {
             FilingVintage::Amended(n) => format!("amended {n}"),
             FilingVintage::Resubmitted(n) => format!("resubmitted {n}"),
         };
+        let mut uncertainty = "Reported as filed; no measurement validation or physical-error model is supplied".to_owned();
+        if let Some(accuracy) = fact.value().xbrl_accuracy() {
+            uncertainty.push_str(&format!("; source XBRL {}={}", accuracy.attribute(), accuracy.raw()));
+        }
         let metadata = RenderMetadata::new(
             format!("{}; {vintage}; parser {}/{}", fact.id().as_str(),
                 fact.extraction().parser.as_str(), fact.extraction().parser_version.as_str()),
-            "Reported as filed; no measurement validation or physical-error model is supplied",
+            uncertainty,
         ).map_err(RecordError::from)?;
         let numeric = NumericClaim::from_selected_filing_proposition(
             input, ScalarSemantics::IntervalTotal, vec![(cell, value)], self, metadata,
@@ -247,6 +238,43 @@ impl FilingSelection {
         ).map_err(RecordError::from)?;
         Ok((numeric, subject, physical))
     }
+}
+
+fn require_known_accuracy(accuracy: &crate::FilingAccuracy) -> Result<(), FilingQueryError> {
+    if accuracy.declaration() == crate::FilingAccuracyDeclaration::Precision(0) {
+        return Err(refusal(RefusalCode::NotObservable,
+            "XBRL precision zero retains the filed token but supplies no numerical accuracy"));
+    }
+    Ok(())
+}
+
+fn reported_quantity(
+    mantissa: i128, scale: u8, basis: &BasisRow, registry: &Registry,
+) -> Result<(Rational, Dimension, Meaning), FilingQueryError> {
+    let kind = basis.unit().kind();
+    if !matches!(kind, KindId::Energy | KindId::GasVolume | KindId::LiquidVolume | KindId::VolumeDistance) {
+        return Err(refusal(RefusalCode::NonAdditiveAggregate,
+            "this filing quantity has no admitted interval-total interpretation"));
+    }
+    // Equal basis names alone cannot make different definitions/citations equal.
+    let row = registry.basis_for(kind, basis.id()).map_err(|_|
+        refusal(RefusalCode::BasisMismatch, "filing basis is absent from the pinned registry"))?;
+    if row != basis {
+        return Err(refusal(RefusalCode::BasisMismatch, "filing quantity disagrees with its pinned basis row"));
+    }
+    let dimension = match basis.definition() {
+        BasisDefinition::Gas(base) => Dimension::gas_volume(basis.id().clone(), base.water),
+        _ => Dimension::quantity(kind, basis.id().clone()),
+    };
+    let meaning = match kind {
+        KindId::Energy => Meaning::Energy, KindId::GasVolume => Meaning::GasVolume,
+        _ => Meaning::Other,
+    };
+    // Preserve the exact as-filed value in its declared basis. Neither source
+    // accuracy nor the basis's SI factor is a multiplier on this number.
+    let value = Rational::from_decimal(mantissa, scale)
+        .map_err(ClaimError::from).map_err(RecordError::from)?;
+    Ok((value, dimension, meaning))
 }
 
 fn refusal(code: RefusalCode, reason: &str) -> FilingQueryError {

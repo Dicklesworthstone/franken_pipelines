@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub const FILING_PARSER_ID: &str = "fpline-filing.xbrl";
-pub const FILING_PARSER_VERSION: &str = "1";
+pub const FILING_PARSER_VERSION: &str = "2";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtractionRequest {

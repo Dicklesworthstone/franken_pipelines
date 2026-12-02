@@ -107,6 +107,9 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
 | `fpline-claim` | Evidence/support algebra and exact calculations; immutable Claim, LegalFact and FilingFact records; explicit filing-vintage policies at pinned cuts; guarded confidentiality projections and conservative affine calibration transport |
 | `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
+| `fpline-verbs` | World-first key admission and registry-derived CLI parsing, help, robot-docs, MCP tool definitions and TUI discovery, joined to installed handler handles |
+| `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
+| `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
 
 The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
@@ -146,6 +149,14 @@ sequence; partial amendments affect only their stated cells, and a parser correc
 an issuer resubmission. The selector orders issuer vintages before choosing the requested parser,
 so missing parser output cannot bring back a replaced or withdrawn value. Historical public
 reconstruction needs exact-byte publication evidence and remains marked as hindcast.
+
+XBRL numeric admission now preserves source `decimals` and `precision` independently
+of printed scale, including negative decimal places, significant digits and `INF`.
+The amount is never rounded or rescaled by an accuracy declaration. Typed source
+accuracy uses a versioned FilingFact v2 body; existing v1 archives retain their
+bytes and restore normally. Unknown `precision="0"` remains inspectable as filed
+but refuses numeric Claim conversion. Supported declarations survive in the
+Reported Claim's source uncertainty metadata.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected
@@ -189,6 +200,14 @@ an exact task, and an MCP request cannot count as an interactive human authority
 only grows. The supplied catalog assigns no principals; role matching alone is not a release capability.
 BD-046 still owns credential authentication and durable session admission, and BD-149 owns token minting,
 effect automata and full information walls. Native tests and authority-independence qualification remain open.
+
+The shared verb catalog derives discovery and CLI/JSON argument validation from
+one input contract. It preserves exact numeric tokens, requires explicit write
+keys and excludes reserved administrative/service commands from MCP. It resolves
+installed handler handles without executing or authorizing them; the standalone
+CLI and authenticated service dispatch remain open. The eCFR reader similarly
+preserves exact pinned sections, paragraph order and byte locators without
+asserting legal authority or independently authenticating an edition.
 
 The time library includes independently produced date and timezone regression fixtures. The registry loader
 includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require

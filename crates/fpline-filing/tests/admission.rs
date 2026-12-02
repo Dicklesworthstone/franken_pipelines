@@ -121,8 +121,9 @@ fn exact_decoded_value_enters_a_real_content_addressed_filing_fact() {
     assert!(a.fact().verify_identity()); assert_eq!(shown.raw_token(), "-00123.4500");
     assert_eq!(shown.source_sha256(), sha(xml.as_bytes()));
     assert_eq!(shown.key().cell.respondent, FilingRespondent::Cid(scope("C001060")));
-    let FilingValueView::Quantity { quantity, unit, .. } = shown.value() else { panic!("quantity required") };
-    assert_eq!(quantity.mantissa, -1_234_500); assert_eq!((quantity.scale, quantity.source_scale, quantity.reporting_scale), (4,4,4));
+    let FilingValueView::ReportedQuantity { quantity, unit, accuracy, .. } = shown.value() else { panic!("quantity required") };
+    assert_eq!(quantity.mantissa, -1_234_500); assert_eq!((quantity.scale, quantity.source_scale), (4,4));
+    assert_eq!(accuracy.declaration(), FilingAccuracyDeclaration::InfiniteDecimals);
     assert_eq!(unit, "Dth");
     let p = a.provenance_for_storage(); assert_eq!(p.mapping_sha256, extracted.mapping().sha256());
     let ExtractionCoordinate::Xbrl { locator, .. } = &p.coordinate else { panic!("XBRL locator required") };
@@ -182,8 +183,10 @@ fn filing_act_must_bind_source_instrument_and_publication() {
 fn monetary_source_preserves_scale_and_rejects_fractional_cents() {
     let xml = source(r#"<t:Money contextRef="c" unitRef="usd" decimals="INF">-12.3400</t:Money>"#);
     let a = admitted(&batch(&xml, true, ""));
-    let FilingValueView::Money(money) = *view(&a).value() else { panic!("money required") };
-    assert_eq!(money.minor(), -1234); assert_eq!(money.wire_scale(), 4);
+    let shown = view(&a);
+    let FilingValueView::ReportedMoney { amount: money, accuracy } = shown.value() else { panic!("money required") };
+    assert_eq!(money.minor, -1234); assert_eq!(money.scale, 4);
+    assert_eq!(accuracy.declaration(), FilingAccuracyDeclaration::InfiniteDecimals);
     let xml = source(r#"<t:Money contextRef="c" unitRef="usd" decimals="INF">12.345</t:Money>"#);
     let b = batch(&xml,true,""); let (ctx,act,r)=handoff(xml.as_bytes());
     assert!(matches!(admit_xbrl(&b,"value",0,&identity(),&ctx,convention(),&registry(),&act,&r,&Label::public()),Err(AdmissionError::Lexical(_))));
@@ -191,23 +194,30 @@ fn monetary_source_preserves_scale_and_rejects_fractional_cents() {
 
 #[test]
 fn declared_reporting_accuracy_is_not_replaced_by_lexical_decimal_places() {
-    let xml = source(&energy("123.45").replace("decimals=\"INF\"", "decimals=\"0\""));
-    let shown = view(&admitted(&batch(&xml,false,"")));
-    let FilingValueView::Quantity {quantity,..}=shown.value() else { panic!("quantity") };
-    assert_eq!((quantity.scale,quantity.source_scale,quantity.reporting_scale),(2,2,0));
-    for accuracy in ["decimals=\"-3\"", "precision=\"3\""] {
-        let xml=source(&energy("123.45").replace("decimals=\"INF\"",accuracy)); let b=batch(&xml,false,""); let (ctx,act,r)=handoff(xml.as_bytes());
-        assert!(matches!(admit_xbrl(&b,"value",0,&identity(),&ctx,convention(),&registry(),&act,&r,&Label::public()),Err(AdmissionError::UnsupportedAccuracy)));
+    for (attribute, expected, places) in [
+        ("decimals=\"0\"", FilingAccuracyDeclaration::Decimals(0), FilingDecimalPlaces::Finite(0)),
+        ("decimals=\"-3\"", FilingAccuracyDeclaration::Decimals(-3), FilingDecimalPlaces::Finite(-3)),
+        ("precision=\"3\"", FilingAccuracyDeclaration::Precision(3), FilingDecimalPlaces::Finite(0)),
+        ("precision=\"0\"", FilingAccuracyDeclaration::Precision(0), FilingDecimalPlaces::Unknown),
+    ] {
+        let xml = source(&energy("123.45").replace("decimals=\"INF\"", attribute));
+        let shown = view(&admitted(&batch(&xml,false,"")));
+        let FilingValueView::ReportedQuantity {quantity, accuracy, ..}=shown.value() else { panic!("quantity") };
+        assert_eq!((quantity.mantissa,quantity.scale,quantity.source_scale),(12345,2,2));
+        assert_eq!(accuracy.declaration(), expected);
+        assert_eq!(shown.value().xbrl_decimal_places().unwrap(), Some(places));
+        assert_eq!(shown.raw_token(), "123.45");
     }
 }
 
 #[test]
 fn accuracy_whitespace_is_interpreted_but_the_original_token_survives() {
-    for (token, expected) in [(" 0 ", 0), (" INF ", 2)] {
+    for (token, expected) in [(" 0 ", FilingAccuracyDeclaration::Decimals(0)), (" INF ", FilingAccuracyDeclaration::InfiniteDecimals)] {
         let xml = source(&energy("123.45").replace("decimals=\"INF\"", &format!("decimals=\"{token}\"")));
         let a = admitted(&batch(&xml,false,"")); let shown = view(&a);
-        let FilingValueView::Quantity {quantity,..}=shown.value() else { panic!("quantity") };
-        assert_eq!(quantity.reporting_scale, expected);
+        let FilingValueView::ReportedQuantity {accuracy,..}=shown.value() else { panic!("quantity") };
+        assert_eq!(accuracy.declaration(), expected);
+        assert_eq!(accuracy.raw(), token);
         let ExtractionCoordinate::Xbrl {decimals,..}=&a.provenance_for_storage().coordinate else {panic!("XBRL")};
         assert_eq!(decimals.as_deref(),Some(token));
     }
@@ -316,8 +326,9 @@ fn corrected_xbrl_map_creates_a_linked_immutable_interpretation_of_the_same_toke
     assert_eq!(shown.publication_time(), old_view.publication_time());
     assert_eq!(shown.source_sha256(), sha(xml.as_bytes())); assert_eq!(shown.raw_token(), "-00123.4500");
     assert_eq!(shown.key().vintage, FilingVintage::OriginallyFiled);
-    let FilingValueView::Quantity { quantity, unit, basis } = shown.value() else { panic!("corrected quantity required") };
-    assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale, quantity.reporting_scale), (-1_234_500, 4, 4, 4));
+    let FilingValueView::ReportedQuantity { quantity, unit, basis, accuracy } = shown.value() else { panic!("corrected quantity required") };
+    assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale), (-1_234_500, 4, 4));
+    assert_eq!(accuracy.declaration(), FilingAccuracyDeclaration::InfiniteDecimals);
     assert_eq!(unit, "GJ"); assert_eq!(basis.definition(), &BasisDefinition::SiEnergy);
     assert_ne!(shown.value(), old_view.value()); assert_ne!(shown.extraction(), old_view.extraction());
     assert_eq!(next.provenance_for_storage().mapping_sha256, corrected.mapping().sha256());
