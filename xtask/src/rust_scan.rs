@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::check_flags::{Tok, TokKind, lex_rust};
 use crate::toml_lite::{self, Value as TomlValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,9 +89,8 @@ enum SkipState {
     AfterBraceTrailer,
 }
 
-/// Counts non-test Rust LOC in `src` (excluding blanks, comments, file-level `#![cfg(test)]`,
-/// nested `#![cfg(test)]` blocks, and `#[cfg(test)]` / `#[test]` items while keeping
-/// `#[cfg(not(test))]` and `#[cfg(any(test, ...))]`). Returns `(non_test_loc, out_of_line_test_mod_names)`.
+/// Counts Rust LOC excluding blanks, comments, test items and cfgs known to
+/// be inactive in production. Returns `(non_test_loc, out_of_line_test_mod_names)`.
 #[cfg(test)]
 pub fn count_non_test_rust_loc_str(src: &str) -> (u64, Vec<String>) {
     let scan = analyze_rust_source_impl(src, false);
@@ -100,9 +100,8 @@ pub fn count_non_test_rust_loc_str(src: &str) -> (u64, Vec<String>) {
     (scan.loc, names)
 }
 
-/// Strips test-only code (`#![cfg(test)]`, nested `#![cfg(test)]` blocks, `#[cfg(test)]`,
-/// `#[cfg(all(test, ...))]`, `#[test]`, `#[*::test]`) while replacing skipped bytes with ASCII
-/// spaces and preserving every `\n` so line numbers stay exact (F7.4).
+/// Strips test items and cfgs known to be inactive in production, replacing
+/// skipped bytes with ASCII spaces and preserving every `\n` (F7.4).
 pub fn strip_cfg_test_preserving_lines(src: &str) -> String {
     analyze_rust_source_impl(src, true)
         .non_test_source
@@ -143,6 +142,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
     let mut mod_header_loc_before = 0u64;
     let mut mod_header_byte_start = 0usize;
     let mut vis_byte_start: Option<usize> = None;
+    let mut outer_attr_start = None;
 
     let current_inline_stack = |stack: &[(usize, String, ModulePaths)]| -> Vec<(String, ModulePaths)> {
         stack.iter().map(|(_, n, p)| (n.clone(), p.clone())).collect()
@@ -216,6 +216,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
 
         // Raw strings `r#"..."#`, `br#"..."#`, `cr#"..."#`
         if let Some(end) = try_skip_raw_string(bytes, i) {
+            outer_attr_start = None;
             if skip == SkipState::None {
                 mark_block_not_fresh(&mut block_snapshots, brace_depth);
                 vis_byte_start = None;
@@ -228,6 +229,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
         }
         // Quoted strings `"..."`, `b"..."`, `c"..."`
         if b == b'"' || (matches!(b, b'b' | b'c') && bytes.get(i + 1) == Some(&b'"')) {
+            outer_attr_start = None;
             let start = i;
             i = skip_quoted_string(bytes, i);
             if skip == SkipState::None {
@@ -241,6 +243,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
         }
         // Single-scalar / escaped char literal (never mistakes `<'a, 'b>` lifetimes)
         if let Some(end) = try_skip_char_literal(bytes, i) {
+            outer_attr_start = None;
             if skip == SkipState::None {
                 mark_block_not_fresh(&mut block_snapshots, brace_depth);
                 vis_byte_start = None;
@@ -262,6 +265,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 let attr = &src[open + 1..end.saturating_sub(1)];
 
                 if inner {
+                    outer_attr_start = None;
                     if is_test_cfg_attr(attr) {
                         if brace_depth == 0 {
                             scan.whole_file_cfg_test = true;
@@ -310,13 +314,16 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 }
 
                 // Outer attribute `#[...]`
+                if skip == SkipState::None {
+                    outer_attr_start.get_or_insert(i);
+                }
                 match extract_path_attr(attr) {
                     Ok(Some(path)) => pending_paths.explicit = Some(path),
                     Ok(None) => collect_cfg_attr_paths(attr, &mut pending_paths),
                     Err(()) => pending_paths.unresolved = true,
                 }
                 if is_test_cfg_attr(attr) {
-                    blank_range(&mut stripped, i, end);
+                    blank_range(&mut stripped, outer_attr_start.take().unwrap_or(i), end);
                     if skip == SkipState::None {
                         skip = SkipState::AwaitingItem {
                             rb: 0,
@@ -345,6 +352,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
             }
         }
 
+        outer_attr_start = None;
         let tok_start = i;
         match skip {
             SkipState::AwaitingItem {
@@ -976,8 +984,7 @@ fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths) {
             if depth == 0 && matches!(bytes[i], b',' | b')') {
                 let arg = &args[start..i];
                 if predicate {
-                    let cfg: String = trim_attr_start(arg).chars().filter(|ch| !ch.is_whitespace()).collect();
-                    test_only |= cfg_requires_test(&cfg);
+                    test_only |= cfg_inactive_in_production(arg);
                 } else {
                     match extract_path_attr(arg) {
                         Ok(Some(path)) => paths.conditional.push((path, test_only)),
@@ -1112,33 +1119,123 @@ fn parse_include_macro(src: &str, bytes: &[u8], after_bang: usize) -> Option<(In
 }
 
 fn is_test_cfg_attr(raw: &str) -> bool {
-    let c: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
-    if c == "test" || c.ends_with("::test") { return true; }
-    c.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')).is_some_and(cfg_requires_test)
+    let raw = trim_attr_start(raw).trim_end();
+    if raw == "test" || raw.rsplit_once("::").is_some_and(|(_, suffix)| suffix.trim() == "test") {
+        return true;
+    }
+    raw.starts_with("cfg") && cfg_attr_inactive(&lex_rust(raw), 0)
 }
 
-fn cfg_requires_test(expr: &str) -> bool {
-    if expr == "test" { return true; }
-    if expr.starts_with("not(") { return false; }
-    let Some(inner) = expr.strip_prefix("all(").and_then(|s| s.strip_suffix(')')) else { return false };
-    // Comments and strings can contain commas or parentheses. Keep their paths in the
-    // production count unless the simple predicate scan can prove they require test.
-    if !inner.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b',' | b'(' | b')')) {
+fn cfg_inactive_in_production(expr: &str) -> bool {
+    let tokens = lex_rust(expr);
+    inactive_cfg_predicate(&tokens)
+}
+
+fn inactive_cfg_predicate(mut rest: &[Tok]) -> bool {
+    matches!(production_cfg(&mut rest, 0), Some(CfgTruth::False))
+        && matches!(rest, [] | [Tok { kind: TokKind::Punct(','), .. }])
+}
+
+fn cfg_attr_inactive(tokens: &[Tok], depth: usize) -> bool {
+    use TokKind::{Ident, Punct};
+
+    let [
+        Tok { kind: Ident(name), .. },
+        Tok { kind: Punct('('), .. },
+        args @ ..,
+        Tok { kind: Punct(')'), .. },
+    ] = tokens else { return false };
+    match name.as_str() {
+        "cfg" => return inactive_cfg_predicate(args),
+        "cfg_attr" if depth < 64 => {}
+        _ => return false,
+    }
+    let mut args = args;
+    if production_cfg(&mut args, 0) != Some(CfgTruth::True) {
         return false;
     }
-    let (mut depth, mut start) = (0usize, 0usize);
-    for (idx, ch) in inner.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                if cfg_requires_test(&inner[start..idx]) { return true; }
-                start = idx + 1;
+    let [Tok { kind: Punct(','), .. }, attrs @ ..] = args else { return false };
+    let (mut start, mut nesting) = (0, 0usize);
+    for (index, token) in attrs.iter().enumerate() {
+        match token.kind {
+            Punct('(' | '[' | '{') => nesting += 1,
+            Punct(')' | ']' | '}') => nesting = nesting.saturating_sub(1),
+            Punct(',') if nesting == 0 => {
+                if cfg_attr_inactive(&attrs[start..index], depth + 1) {
+                    return true;
+                }
+                start = index + 1;
             }
             _ => {}
         }
     }
-    cfg_requires_test(&inner[start..])
+    cfg_attr_inactive(&attrs[start..], depth + 1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CfgTruth {
+    True,
+    False,
+    Unknown,
+}
+
+// Only the non-test build is known here. Keep any predicate that might hold for
+// a production target or feature selection.
+fn production_cfg(tokens: &mut &[Tok], depth: usize) -> Option<CfgTruth> {
+    use CfgTruth::{False, True, Unknown};
+    use TokKind::{Ident, Punct, Str};
+
+    if depth == 64 {
+        return None;
+    }
+    let [Tok { kind: Ident(name), .. }, rest @ ..] = *tokens else { return None };
+    *tokens = rest;
+    match rest {
+        [Tok { kind: Punct('='), .. }, Tok { kind: Str(_), .. }, rest @ ..] => {
+            *tokens = rest;
+            return Some(Unknown);
+        }
+        [Tok { kind: Punct('('), .. }, rest @ ..] => *tokens = rest,
+        _ => return Some(match name.as_str() {
+            "test" | "false" => False,
+            "true" => True,
+            _ => Unknown,
+        }),
+    }
+
+    let (mut value, decisive) = match name.as_str() {
+        "all" => (True, False),
+        "any" => (False, True),
+        "not" => (Unknown, Unknown),
+        _ => return None,
+    };
+    let mut count = 0;
+    loop {
+        if let [Tok { kind: Punct(')'), .. }, rest @ ..] = *tokens {
+            *tokens = rest;
+            return if name == "not" {
+                (count == 1).then_some(match value {
+                    True => False,
+                    False => True,
+                    Unknown => Unknown,
+                })
+            } else {
+                Some(value)
+            };
+        }
+        let next = production_cfg(tokens, depth + 1)?;
+        count += 1;
+        if name == "not" || next == decisive {
+            value = next;
+        } else if value != decisive && next == Unknown {
+            value = Unknown;
+        }
+        match *tokens {
+            [Tok { kind: Punct(','), .. }, rest @ ..] => *tokens = rest,
+            [Tok { kind: Punct(')'), .. }, ..] => {}
+            _ => return None,
+        }
+    }
 }
 
 pub(crate) fn resolve_contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {

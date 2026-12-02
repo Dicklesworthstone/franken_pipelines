@@ -1852,15 +1852,60 @@ fn verify_fuzz_harness(root: &Path, crate_name: &str, target_id: &str, harness: 
     let source = fs::read_to_string(&harness_path)
         .map_err(|error| format!("read {}: {error}", harness_path.display()))?;
     let code = crate::rust_scan::strip_cfg_test_preserving_lines(&source);
-    let tokens = lex_rust(&code);
-    if !tokens.windows(3).any(|tokens| {
-        matches!(&tokens[0].kind, TokKind::Ident(name) if name == "fuzz_target")
-            && tokens[1].kind == TokKind::Punct('!')
-            && matches!(tokens[2].kind, TokKind::Punct('(' | '[' | '{'))
-    }) {
+    if !has_top_level_fuzz_target(&lex_rust(&code)) {
         return Err(format!("harness `{harness}` has no production fuzz_target! entry point"));
     }
     Ok(())
+}
+
+fn has_top_level_fuzz_target(tokens: &[Tok]) -> bool {
+    use TokKind::{Ident, PathSep, Punct};
+
+    let mut groups = Vec::new();
+    let mut at_item_start = true;
+    let mut attribute = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if groups.is_empty() && at_item_start {
+            let mut invocation = &tokens[index..];
+            if let [Tok { kind: PathSep, .. }, rest @ ..] = invocation {
+                invocation = rest;
+            }
+            if let [Tok { kind: Ident(name), .. }, Tok { kind: PathSep, .. }, rest @ ..] = invocation
+                && name == "libfuzzer_sys"
+            {
+                invocation = rest;
+            }
+            if matches!(invocation, [
+                Tok { kind: Ident(name), .. },
+                Tok { kind: Punct('!'), .. },
+                Tok { kind: Punct('(' | '[' | '{'), .. },
+                ..
+            ] if name == "fuzz_target") {
+                return true;
+            }
+            attribute = token.kind == Punct('#');
+        }
+        match token.kind {
+            Punct('(') => groups.push(')'),
+            Punct('[') => groups.push(']'),
+            Punct('{') => groups.push('}'),
+            Punct(close @ (')' | ']' | '}')) => {
+                if groups.pop() != Some(close) {
+                    return false;
+                }
+                if groups.is_empty() {
+                    at_item_start = close == '}' || (close == ']' && attribute);
+                    attribute = false;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if groups.is_empty() {
+            at_item_start = token.kind == Punct(';');
+        }
+    }
+    false
 }
 
 fn marked_parser_function(mut tokens: &[Tok]) -> Option<&str> {
@@ -4705,6 +4750,15 @@ const EXAMPLE: &str = r#"#[doc = "fpline-fuzz-entry: string_only"] pub fn parse(
 #[doc = "fpline-fuzz-entry: test_only"]
 fn test_reader(raw: &[u8]) -> bool { raw == b"test" }
 
+#[cfg(any(test))]
+#[doc = "fpline-fuzz-entry: wrapped_test_only"]
+fn wrapped_test_reader(raw: &[u8]) -> bool { raw == b"test" }
+
+#[doc = "fpline-fuzz-entry: documented_test_only"]
+#[cfg(all(feature = "example", not(any(not(test)))))]
+fn documented_test_reader(raw: &[u8]) -> bool { raw == b"test" }
+
+#[cfg(any(test, unix))]
 #[doc = "fpline-fuzz-entry: sample_feed"]
 pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
     std::str::from_utf8(raw).ok()?.strip_prefix("record,")
@@ -4732,6 +4786,24 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
             "[[bin]]\nname=\"sample\"\npath=\"fuzz_targets/rogue_parser.rs\"\n").unwrap();
         let empty = verify_fuzz_harness(&tmp, "fpline-formats", "sample", harness).unwrap_err();
         assert!(empty.contains("no production fuzz_target!"), "{empty}");
+        for disabled in [
+            "macro_rules! unused { () => { fuzz_target!(|_data: &[u8]| {}); }; }",
+            "#[cfg(any())]\nfuzz_target!(|_data: &[u8]| {});",
+            "#![cfg(any())]\nfuzz_target!(|_data: &[u8]| {});",
+            "#[cfg_attr(not(test), allow(dead_code), cfg(any()))]\nfuzz_target!(|_data: &[u8]| {});",
+            "fn unused() { fuzz_target!(|_data: &[u8]| {}); }",
+        ] {
+            fs::write(tmp.join(harness), disabled).unwrap();
+            let error = verify_fuzz_harness(&tmp, "fpline-formats", "sample", harness).unwrap_err();
+            assert!(error.contains("no production fuzz_target!"), "{disabled}: {error}");
+        }
+        for active in [
+            "#![no_main]\nuse libfuzzer_sys::fuzz_target;\nfuzz_target!(|_data: &[u8]| {});",
+            "#![no_main]\n#[cfg(all(not(test), all()))]\nlibfuzzer_sys::fuzz_target!(|_data: &[u8]| {});",
+        ] {
+            fs::write(tmp.join(harness), active).unwrap();
+            verify_fuzz_harness(&tmp, "fpline-formats", "sample", harness).unwrap();
+        }
         let wrong = verify_fuzz_harness(&tmp, "fpline-formats", "other", harness).unwrap_err();
         assert!(wrong.contains("must uniquely name harness"), "{wrong}");
     }
