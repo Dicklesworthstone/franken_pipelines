@@ -100,3 +100,46 @@ fn one_fact_cannot_satisfy_two_schedule_lines() {
     row.deliveries_30 = row.receipts_16;
     assert_eq!(run_page520(&[row], at(20), pins()), Err(CensusError::InvalidFactWitness));
 }
+
+#[test]
+fn frozen_targets_catch_compensating_key_and_vintage_changes() {
+    use fpline_ratebase::census::comparison::*;
+    use std::collections::BTreeMap;
+    let mut filings = Vec::new();
+    let mut expected = BTreeMap::new();
+    // Independently specified membership: 508 complete, 29 missing line 32
+    // (three of those also lack 30); only the first 491 complete rows match.
+    for i in 0..537 {
+        let mut filing = row(&format!("member-{i}"));
+        filing.key.year = 2021 + i % 5;
+        filing.receipts_16 = line(1000, 16);
+        let complete = i < 508;
+        let matches = i < 491 || (508..529).contains(&i);
+        let has_deliveries = i < 534;
+        filing.deliveries_30 = if has_deliveries { line(if matches { 1000 } else { 900 }, 30) }
+            else { FiledDth::Absent };
+        filing.lauf_32 = if complete { line(0, 32) } else { FiledDth::Absent };
+        filing.filed_total_34 = line(if matches { 1000 } else { 900 }, 34);
+        expected.insert(filing.key.clone(), ExpectedCensusRow {
+            filing_id: filing.filing_id.clone(), published: filing.published, source: filing.source,
+            receipts_state: ReceiptsState::Positive, present_30_32_34: (has_deliveries, complete, true),
+            filed_arithmetic: complete.then_some(true), complete_receipts: complete.then_some(matches),
+            zero_fill_receipts: Some(matches),
+        });
+        filings.push(filing);
+    }
+    let panel = FrozenCensusPanel { manifest: pins().snapshot, pins: pins(), cut: at(20), rows: expected };
+    assert!(compare_frozen_census(&filings, at(20), pins(), &panel).unwrap().agrees());
+    filings[0].filing_id = ScopeId::parse("changed-vintage").unwrap();
+    let old = filings[1].key.clone();
+    filings[1].key.system = FilingDimensionValue::Typed("substitution".into());
+    let report = compare_frozen_census(&filings, at(20), pins(), &panel).unwrap();
+    assert_eq!(report.measured, FROZEN_2021_2025);
+    assert_eq!(report.missing, [old].into());
+    assert_eq!(report.unexpected, [filings[1].key.clone()].into());
+    assert_eq!(report.changed, [filings[0].key.clone()].into());
+    assert!(!report.agrees());
+    let mut replacement = pins();
+    replacement.linkbase = replacement.snapshot;
+    assert!(!compare_frozen_census(&filings, at(20), replacement, &panel).unwrap().same_inputs);
+}

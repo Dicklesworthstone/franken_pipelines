@@ -4,6 +4,7 @@
 //! in a newer filing never inherits an older filing's value. An observation
 //! of negative filed LAUF is retained. This calculation does not estimate a
 //! physical loss or declare a known-answer gate passed.
+pub mod comparison;
 pub mod source;
 
 use crate::kahn::compare_rational;
