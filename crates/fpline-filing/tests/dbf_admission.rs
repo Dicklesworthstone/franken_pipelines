@@ -34,7 +34,11 @@ fn identity() -> LegacyRespondentBinding {
 }
 
 fn table(rows: &[(u32, i32, u32, &str, &str, bool)]) -> Vec<u8> {
-    let fields = [("RESP_ID", 5u8, 0u8), ("YEAR", 4, 0), ("ROW", 4, 0), ("CURRENT", 14, 2), ("PRIOR", 14, 2)];
+    // Microsoft's VFP field structure declares decimal places at byte 17:
+    // https://www.vfphelp.com/help/html/465e7a94-51b7-4e0c-98f9-432864fe5bcc.htm
+    // Four-place tokens require a four-place field, even when their suffix is
+    // zero. Fewer lexical places are retained separately by the bridge.
+    let fields = [("RESP_ID", 5u8, 0u8), ("YEAR", 4, 0), ("ROW", 4, 0), ("CURRENT", 14, 4), ("PRIOR", 14, 4)];
     let header = 33 + fields.len() * 32;
     let width = 1 + fields.iter().map(|f| usize::from(f.1)).sum::<usize>();
     let mut bytes = vec![0; header];
@@ -148,8 +152,8 @@ fn money_current_and_prior_columns_admit_exact_keys_values_and_original_coordina
     let FilingValueView::Money(prior_money) = prior_view.value() else { panic!("money required") };
     assert_eq!(current_money.ccy(), Ccy::Usd); assert_eq!(current_money.minor(), -12_345);
     assert_eq!(prior_money.minor(), 9_812);
-    assert_eq!((current_money.wire_scale(), current_money.source_scale(), current_money.reporting_scale()), (4, 4, 2));
-    assert_eq!((prior_money.wire_scale(), prior_money.source_scale(), prior_money.reporting_scale()), (4, 4, 2));
+    assert_eq!((current_money.wire_scale(), current_money.source_scale(), current_money.reporting_scale()), (4, 4, 4));
+    assert_eq!((prior_money.wire_scale(), prior_money.source_scale(), prior_money.reporting_scale()), (4, 4, 4));
     let provenance = current.provenance_for_storage();
     assert_eq!(provenance.source_sha256, sha(&bytes));
     assert_eq!(provenance.mapping_sha256, extracted.mapping().sha256());
@@ -163,7 +167,7 @@ fn money_current_and_prior_columns_admit_exact_keys_values_and_original_coordina
         else { panic!("DBF coordinates required") };
     assert_eq!(table, TABLE); assert_eq!(*record_index, 0); assert_eq!(record_byte_range, &(193..235));
     assert_eq!(*field_index, 3); assert_eq!(field_name, "CURRENT"); assert_eq!(byte_range, &(207..221));
-    assert_eq!(*declared_decimal_count, 2); assert_eq!(*memo_sha256, None);
+    assert_eq!(*declared_decimal_count, 4); assert_eq!(*memo_sha256, None);
     assert_eq!(&bytes[byte_range.clone()], current_view.raw_token().as_bytes());
     let ExtractionCoordinate::Dbf { field_index, byte_range, .. } = &prior.provenance_for_storage().coordinate
         else { panic!("prior DBF coordinate required") };
@@ -174,7 +178,7 @@ fn money_current_and_prior_columns_admit_exact_keys_values_and_original_coordina
 
 #[test]
 fn quantity_bridge_uses_the_registered_unit_and_separate_source_and_reporting_scales() {
-    let bytes = table(&[(286, 2020, 110, "-00123.4500", "98.1200", false)]);
+    let bytes = table(&[(286, 2020, 110, "-00123.45", "98.12", false)]);
     let mut spec = money_spec(&bytes);
     for rule in &mut spec.rules {
         rule.address.form = FilingForm::Form2; rule.address.page = "520".into();
@@ -183,13 +187,32 @@ fn quantity_bridge_uses_the_registered_unit_and_separate_source_and_reporting_sc
     let extracted = extracted(&bytes, &pinned(spec));
     let admitted = admit(&extracted, "current").unwrap(); let shown = view(&admitted);
     let FilingValueView::Quantity { quantity, unit, .. } = shown.value() else { panic!("quantity required") };
-    assert_eq!(quantity.mantissa, -1_234_500);
-    assert_eq!((quantity.scale, quantity.source_scale, quantity.reporting_scale), (4, 4, 2));
+    assert_eq!(quantity.mantissa, -12_345);
+    assert_eq!((quantity.scale, quantity.source_scale, quantity.reporting_scale), (2, 2, 4));
     assert_eq!(unit, "Dth"); assert_eq!(shown.key().cell.form, FilingForm::Form2);
     let (context, act, source) = handoff(&bytes);
     let empty = Registry::new([], []).unwrap();
     assert_eq!(admit_dbf(&extracted, "current", &identity(), &context, convention(), &empty, &act, &source, &Label::public())
         .unwrap_err().refusal_code(), Some(184));
+}
+
+#[test]
+fn money_preserves_shorter_lexical_precision_with_each_valid_descriptor() {
+    for declared in [2, 4] {
+        let mut bytes = table(&[(286, 2020, 110, "-00123.45", "98.12", false)]);
+        bytes[32 + 3 * 32 + 17] = declared;
+        let extracted = batch(&bytes);
+        let admitted = admit(&extracted, "current").unwrap();
+        let shown = view(&admitted);
+        let FilingValueView::Money(money) = shown.value() else { panic!("money required") };
+        assert_eq!(money.minor(), -12_345);
+        assert_eq!((money.wire_scale(), money.source_scale(), money.reporting_scale()), (2, 2, declared));
+        assert_eq!(shown.raw_token(), "     -00123.45");
+        let ExtractionCoordinate::Dbf { declared_decimal_count, byte_range, .. } = &admitted.provenance_for_storage().coordinate
+            else { panic!("DBF coordinate required") };
+        assert_eq!(*declared_decimal_count, declared);
+        assert_eq!(&bytes[byte_range.clone()], shown.raw_token().as_bytes());
+    }
 }
 
 #[test]
@@ -348,7 +371,7 @@ fn corrected_dbf_map_links_a_new_typed_interpretation_without_changing_source_by
     assert_eq!(original.minor(), -12_345);
     let FilingValueView::Quantity { quantity, unit, .. } = shown.value() else { panic!("corrected quantity required") };
     assert_eq!(unit, "Dth"); assert_eq!(quantity.basis, "BTU-IT");
-    assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale, quantity.reporting_scale), (-1_234_500, 4, 4, 2));
+    assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale, quantity.reporting_scale), (-1_234_500, 4, 4, 4));
     assert_eq!(next.provenance_for_storage().coordinate, previous.provenance_for_storage().coordinate);
     assert_eq!(next.provenance_for_storage().mapping_sha256, corrected.mapping().sha256());
     assert_ne!(shown.extraction(), before.extraction());

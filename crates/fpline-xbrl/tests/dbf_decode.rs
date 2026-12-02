@@ -326,6 +326,23 @@ fn invalid_numeric_values_are_never_zero_or_silently_rounded() {
 }
 
 #[test]
+fn excess_decimal_places_are_invalid_even_when_the_extra_digits_are_zero() {
+    // Microsoft fixes the Numeric field's decimal portion at creation:
+    // https://www.vfphelp.com/help/html/f0945c58-08e4-46fc-a15b-e1714a064d91.htm
+    // Keeping lexical bytes lossless does not admit a token wider than that
+    // declaration or authorize silently trimming its zero suffix.
+    for version in [0x03, 0x30] {
+        for token in [b" 1.234".as_slice(), b" 1.230", b"-00123.4500", b" 0.000"] {
+            let raw = table(version, &[field("VALUE", b'N', token.len() as u8, 2)], &[row(false, &[token])]);
+            let error = decode_dbf(&raw, None).unwrap_err();
+            assert_eq!(error.file, InputFile::Dbf);
+            assert_eq!(error.offset, if version == 0x30 { 329 } else { 66 });
+            assert!(matches!(error.kind, E::InvalidValue(_)), "accepted {token:?}");
+        }
+    }
+}
+
+#[test]
 fn invalid_deleted_row_value_and_invalid_deletion_flag_are_rejected() {
     let mut raw = one_numeric(b" 1", 0);
     raw[65] = b'?';

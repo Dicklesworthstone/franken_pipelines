@@ -50,17 +50,49 @@ fn extract(bytes: &[u8]) -> DbfExtractionBatch<'_> {
 
 #[test]
 fn current_and_prior_bind_their_own_columns_periods_and_raw_offsets() {
-    let bytes = table(&[(286, 2020, 110, "-00123.4500", "98.12", false)]);
+    let mut bytes = table(&[(286, 2020, 110, "-00123.4500", "98.12", false)]);
+    // VFP descriptor byte 17 declares the field's decimal places. This token
+    // needs four; a two-place descriptor would make the fixture malformed.
+    bytes[32 + 3 * 32 + 17] = 4;
     let batch = extract(&bytes); batch.require_complete().unwrap();
     let current = batch.cell("current").unwrap(); let prior = batch.cell("prior").unwrap();
     assert_eq!(current.reporting_year(), 2020); assert_eq!(prior.reporting_year(), 2019);
     let a = current.require_usable().unwrap(); let b = prior.require_usable().unwrap();
     assert_eq!(a.value().unwrap().mantissa, -1_234_500); assert_eq!(a.value().unwrap().scale, 4);
-    assert_eq!(a.declared_decimal_count(), 2);
+    assert_eq!(a.declared_decimal_count(), 4);
+    assert_eq!(b.declared_decimal_count(), 2);
     assert_eq!(b.value().unwrap().mantissa, 9812);
     assert_ne!(a.field_index(), b.field_index()); assert_ne!(a.byte_range(), b.byte_range());
     assert_eq!(&bytes[a.byte_range().clone()], a.raw_token());
     assert_eq!(std::str::from_utf8(a.raw_token()).unwrap(), "   -00123.4500");
+}
+
+#[test]
+fn lexical_scale_does_not_replace_the_field_decimal_count() {
+    let mut bytes = table(&[(286, 2020, 110, "-00123.45", "98.12", false)]);
+    bytes[32 + 3 * 32 + 17] = 4;
+    let batch = extract(&bytes);
+    let current = batch.cell("current").unwrap().require_usable().unwrap();
+    assert_eq!(current.value().unwrap().mantissa, -12_345);
+    assert_eq!(current.value().unwrap().scale, 2);
+    assert_eq!(current.value().unwrap().source_scale, 2);
+    assert_eq!(current.declared_decimal_count(), 4);
+    assert_eq!(&bytes[current.byte_range().clone()], current.raw_token());
+    assert_eq!(std::str::from_utf8(current.raw_token()).unwrap(), "     -00123.45");
+}
+
+#[test]
+fn an_excess_decimal_token_refuses_before_schedule_extraction() {
+    let valid = table(&[(286, 2020, 110, "-00123.45", "98.12", false)]);
+    let map = mapping(&valid);
+    for token in ["-00123.4500", "-00123.4567"] {
+        let bytes = table(&[(286, 2020, 110, token, "98.12", false)]);
+        let error = extract_dbf(&bytes, None, &map, &request(&bytes), DbfExtractionLimits::default()).unwrap_err();
+        let DbfExtractionError::Decode(error) = error else { panic!("physical DBF refusal required") };
+        assert_eq!(error.file, fpline_xbrl::InputFile::Dbf);
+        assert_eq!(error.offset, 207);
+        assert!(matches!(error.kind, fpline_xbrl::DecodeErrorKind::InvalidValue(_)));
+    }
 }
 
 #[test]
