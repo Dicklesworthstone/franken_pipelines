@@ -6,7 +6,7 @@
 - Target budget: 8 kLOC of production Rust
 - First ship: M0
 - Bead: BD-044 (fpl-bd-044-osi), partial
-- Earliest consumers: BD-045 and BD-046
+- **Earliest consuming bead:** `BD-045` (`fpl-bd-045-q8j`)
 
 ## Purpose
 
