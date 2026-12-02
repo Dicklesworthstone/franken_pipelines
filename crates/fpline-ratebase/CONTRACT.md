@@ -165,9 +165,40 @@ expected input identity. The comparison does not extract an XLSX or issue a
 gate receipt. Synthetic panels exercise both population shapes and each
 mismatch, including adjacent binary64 values on both sides of the tolerance.
 
+## Reading an admitted RM26-6 workbook
+
+The offline capture-side extractor reads original XLSX bytes and a separately
+reviewed cell map. Run it once for each accession. The command writes its JSON
+result only after resolving every cell and checking the cohorts.
+
+```sh
+python3 crates/fpline-ratebase/tools/read_rm26_workpaper.py \
+  workbook.xlsx receipt.json cell-map.json --map-sha256 "$REVIEWED_MAP_SHA256"
+```
+
+The receipt requires `docket` (`RM26-6-000`), `accession`, `availability`
+(`P`), original `file_name`, integer `byte_size`, and lowercase `sha256`.
+Obtain the receipt, exact original and map pin through the admitted capture
+route. File listing metadata alone cannot supply the workbook SHA-256.
+
+The map has schema `fpline.rm26-cell-map/1`, the same `accession` and
+`source_sha256`, and absolute worksheet coordinates written as
+`["worksheet name","A1"]`. Each row of `eligible` maps `cid`, `base_cost`,
+`base_barrel_miles`, `end_cost` and `end_barrel_miles`. The `retained` list
+locates the independently selected CID cells. `ppi_base`, `ppi_end`,
+`quantile_lower` and `quantile_upper` each locate one numeric cell. The
+two percentile cells must contain a local formula. The answer coordinate is
+fixed by accession. The output carries original numeric spellings including
+exponents, decoded string values, formula text and cached values as stored
+in the workbook. Excel percentage formatting is not applied to raw values.
+Reviewers retain units, basis, endpoint years, terms, custody and independent
+approval in the capture record. Feeding these extracted cells into the
+rights-bound calculation still requires the corresponding `WorkpaperSpec`
+and source admissions.
+
 ## Known gaps
 
-The actual official workbook extraction/admission, independently frozen BD-060
+The two official captures and their reviewed cell maps, independently frozen BD-060
 oracle manifests, both official residuals at 1e-9 pp, KA-RB-01R filing lineage,
 Coupon gate records, durable storage and the registered product CLI remain
 incomplete. Existing publication defaults and production qualification

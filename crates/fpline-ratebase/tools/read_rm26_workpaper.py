@@ -1,0 +1,276 @@
+"""Read the reviewed RM26-6 cell map from one already-admitted local XLSX.
+
+Offline capture-side tooling. The supplied receipt and mapping SHA-256 must
+come from independent custody. This extracts evidence; it grants no source
+rights, evaluates no workbook formulas, and issues no known-answer verdict.
+"""
+import argparse
+import hashlib
+import io
+import json
+import posixpath
+import re
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from pathlib import Path
+
+SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MAX_XML = 32 * 1024 * 1024
+MAX_TOTAL = 128 * 1024 * 1024
+MAX_MAP = 4 * 1024 * 1024
+PROFILES = {
+    "20251120-3018": ("2025 Five Year Index Review Workpapers (File)_1.0 (1).xlsx",
+                      1_108_256, ("Exhibit 1", "C11"), 196, 156),
+    "20260424-4000": ("Attachment A.xlsx", 3_434_276, ("Exh1", "D12"), 195, 155),
+}
+ENDPOINTS = ("base_cost", "base_barrel_miles", "end_cost", "end_barrel_miles")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def json_object(data):
+    value = json.loads(data, object_pairs_hook=unique_fields)
+    require(isinstance(value, dict), "expected JSON object")
+    return value
+
+
+def read_bounded(path, size):
+    with Path(path).open("rb") as source:
+        data = source.read(size + 1)
+    require(len(data) <= size, "input exceeds size bound")
+    return data
+
+
+def coordinate(value):
+    require(isinstance(value, list) and len(value) == 2, "expected [sheet, A1]")
+    sheet, a1 = value
+    require(isinstance(sheet, str) and 0 < len(sheet) <= 255 and isinstance(a1, str),
+            "invalid sheet or coordinate")
+    match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", a1)
+    require(match and int(match[2]) <= 1_048_576, "invalid A1 coordinate")
+    column = 0
+    for c in match[1]:
+        column = column * 26 + ord(c) - ord("A") + 1
+    require(column <= 16_384, "invalid A1 column")
+    return sheet, a1
+
+
+def part_xml(archive, path, expected):
+    data = archive.read(path)
+    # The two-workpaper profile accepts UTF-8 SpreadsheetML only.
+    text = data.decode("utf-8-sig")
+    require("\x00" not in text and "<!DOCTYPE" not in text, "unsupported XML declaration")
+    root = ET.fromstring(text)
+    require(root.tag == expected, "unexpected XML part " + path)
+    return root
+
+
+def relationships(archive, source, kinds):
+    folder, filename = posixpath.split(source)
+    path = posixpath.join(folder, "_rels", filename + ".rels")
+    root = part_xml(archive, path, PKG + "Relationships")
+    rows = {}
+    ids = set()
+    for node in root.findall(PKG + "Relationship"):
+        rid = node.attrib["Id"]
+        require(rid and rid not in ids, "duplicate relationship id")
+        ids.add(rid)
+        kind = node.attrib["Type"]
+        if kind not in {REL + "/" + k for k in kinds}:
+            continue
+        target = node.attrib["Target"]
+        require(node.get("TargetMode", "Internal") == "Internal" and target and
+                not any(c in target for c in ("\\", ":", "?", "#", "%")) and
+                not target.startswith("//"), "unsupported relationship target")
+        absolute = target.startswith("/")
+        part = posixpath.normpath(target[1:] if absolute else posixpath.join(folder, target))
+        require(part not in (".", "..") and not part.startswith("../"), "invalid package target")
+        rows[rid] = (kind.rsplit("/", 1)[-1], part)
+    return rows
+
+
+def string_value(node):
+    # Only direct text/rich-text runs participate. Phonetic annotations do not.
+    plain = node.findall(SHEET + "t")
+    runs = node.findall(SHEET + "r")
+    require(len(plain) <= 1 and not (plain and runs), "ambiguous string cell")
+    tokens = plain if plain else [r.find(SHEET + "t") for r in runs]
+    require(all(t is not None for t in tokens), "string run lacks text")
+    return "".join(t.text or "" for t in tokens)
+
+
+def cell_data(node, strings):
+    values = node.findall(SHEET + "v")
+    formulas = node.findall(SHEET + "f")
+    require(len(values) <= 1 and len(formulas) <= 1, "duplicate cell value/formula")
+    token = values[0].text if values else None
+    kind = node.get("t", "n")
+    result = {}
+    if kind == "s":
+        require(token and re.fullmatch(r"[0-9]{1,9}", token) and int(token) < len(strings),
+                "invalid shared string index")
+        result.update(kind="text", value=strings[int(token)], shared_index=token)
+    elif kind == "inlineStr":
+        inline = node.findall(SHEET + "is")
+        require(len(inline) == 1 and token is None, "invalid inline string")
+        result.update(kind="text", value=string_value(inline[0]))
+    elif kind == "str":
+        require(isinstance(token, str), "empty string cache")
+        result.update(kind="text", value=token)
+    elif kind == "n":
+        require(isinstance(token, str) and len(token) <= 128 and
+                re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?", token),
+                "missing or invalid numeric cache")
+        result.update(kind="number", value=token)
+    else:
+        raise ValueError("unsupported mapped cell type " + kind)
+    if formulas:
+        formula = formulas[0]
+        # Shared-formula followers have no local expression. Their cached
+        # numeric values may be observed, but cannot supply a quantile formula.
+        result["formula_type"] = formula.get("t", "normal")
+        result["formula"] = formula.text
+    return result
+
+
+def read_cells(blob, requested):
+    wanted = {}
+    for sheet, a1 in requested:
+        wanted.setdefault(sheet, set()).add(a1)
+    result = {}
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        members = archive.infolist()
+        require(len(members) <= 4096 and len({p.filename for p in members}) == len(members),
+                "too many or duplicate package parts")
+        require(sum(p.file_size for p in members) <= MAX_TOTAL and all(
+            p.file_size <= MAX_XML and not p.flag_bits & 1 for p in members),
+            "encrypted or oversized workbook")
+        book_parts = relationships(archive, "", {"officeDocument"})
+        require(len(book_parts) == 1, "expected one workbook")
+        _, book_path = next(iter(book_parts.values()))
+        book = part_xml(archive, book_path, SHEET + "workbook")
+        parts = relationships(archive, book_path, {"worksheet", "sharedStrings"})
+        sst = [path for kind, path in parts.values() if kind == "sharedStrings"]
+        require(len(sst) <= 1, "ambiguous shared string table")
+        strings = ([string_value(s) for s in part_xml(archive, sst[0], SHEET + "sst").findall(SHEET + "si")]
+                   if sst else [])
+        sheets = {}
+        for entry in book.findall(SHEET + "sheets/" + SHEET + "sheet"):
+            name = entry.attrib["name"]
+            require(name not in sheets, "duplicate sheet name")
+            sheets[name] = entry.attrib["{" + REL + "}id"]
+        selected_parts = set()
+        for sheet, addresses in wanted.items():
+            require(sheet in sheets and sheets[sheet] in parts, "missing mapped worksheet " + sheet)
+            kind, path = parts[sheets[sheet]]
+            require(kind == "worksheet" and path not in selected_parts, "ambiguous worksheet part")
+            selected_parts.add(path)
+            table = part_xml(archive, path, SHEET + "worksheet")
+            for row in table.findall(SHEET + "sheetData/" + SHEET + "row"):
+                for cell in row.findall(SHEET + "c"):
+                    a1 = cell.get("r")
+                    if a1 in addresses:
+                        key = (sheet, a1)
+                        require(key not in result, "duplicate worksheet cell")
+                        if "r" in row.attrib:
+                            require(row.attrib["r"] == re.search(r"[0-9]+$", a1)[0],
+                                    "cell address disagrees with row")
+                        result[key] = cell_data(cell, strings)
+            require(all((sheet, a1) in result for a1 in addresses), "missing required worksheet cell")
+    return result
+
+
+def extract(blob, receipt, mapping_bytes, mapping_sha256):
+    accession = receipt["accession"]
+    require(accession in PROFILES, "unsupported accession")
+    name, size, answer, eligible_n, retained_n = PROFILES[accession]
+    require(receipt["docket"] == "RM26-6-000" and receipt["availability"] == "P",
+            "workbook must be admitted public RM26-6-000 material")
+    require(receipt["file_name"] == name and receipt["byte_size"] == size and len(blob) == size,
+            "attachment does not match accession name or size")
+    digest = hashlib.sha256(blob).hexdigest()
+    require(receipt["sha256"] == digest, "workbook SHA-256 mismatch")
+    require(hashlib.sha256(mapping_bytes).hexdigest() == mapping_sha256, "cell map SHA-256 mismatch")
+    mapping = json_object(mapping_bytes)
+    require(mapping["schema"] == "fpline.rm26-cell-map/1" and mapping["accession"] == accession
+            and mapping["source_sha256"] == digest, "cell map does not cover this exact capture")
+    rows, retained = mapping["eligible"], mapping["retained"]
+    require(isinstance(rows, list) and len(rows) == eligible_n and
+            isinstance(retained, list) and len(retained) == retained_n, "invalid reviewed cohort counts")
+    require(all(isinstance(row, dict) and set(row) == {"cid", *ENDPOINTS} for row in rows),
+            "missing or unexpected eligible row operand")
+    uses = {answer}
+    for row in rows:
+        uses.update(coordinate(v) for v in row.values())
+    uses.update(coordinate(v) for v in retained)
+    for role in ("ppi_base", "ppi_end", "quantile_lower", "quantile_upper"):
+        uses.add(coordinate(mapping[role]))
+    cells = read_cells(blob, uses)
+
+    def resolve(locator, kind):
+        sheet, a1 = locator
+        observed = cells[sheet, a1]
+        require(observed["kind"] == kind, f"wrong cell type at {sheet}!{a1}")
+        return {"sheet": sheet, "cell": a1, **observed}
+
+    def cid(locator):
+        result = resolve(locator, "text")
+        require(re.fullmatch(r"C[0-9]{6}", result["value"]), "unrecognized CID token")
+        return result
+
+    eligible_rows = [{"cid": cid(coordinate(row["cid"])), **{
+        key: resolve(coordinate(row[key]), "number") for key in ENDPOINTS}} for row in rows]
+    retained_rows = [cid(coordinate(v)) for v in retained]
+    eligible_set = {r["cid"]["value"] for r in eligible_rows}
+    retained_set = {r["value"] for r in retained_rows}
+    require(len(eligible_set) == eligible_n and len(retained_set) == retained_n and
+            retained_set <= eligible_set, "duplicate, missing or foreign cohort CID")
+    result = {"schema": "fpline.rm26-extracted-cells/1", "accession": accession,
+              "file_name": name, "byte_size": len(blob), "source_sha256": digest,
+              "mapping_sha256": mapping_sha256, "answer": resolve(answer, "number"),
+              "eligible": sorted(eligible_rows, key=lambda r: r["cid"]["value"]),
+              "retained": sorted(retained_rows, key=lambda r: r["value"])}
+    for role in ("ppi_base", "ppi_end", "quantile_lower", "quantile_upper"):
+        cell = resolve(coordinate(mapping[role]), "number")
+        if role.startswith("quantile"):
+            require(cell.get("formula") and cell["formula_type"] in ("normal", "shared"),
+                    "missing local percentile expression")
+        result[role] = cell
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workbook", type=Path)
+    parser.add_argument("receipt", type=Path)
+    parser.add_argument("cell_map", type=Path)
+    parser.add_argument("--map-sha256", required=True)
+    args = parser.parse_args()
+    try:
+        receipt = json_object(read_bounded(args.receipt, 64 * 1024))
+        result = extract(read_bounded(args.workbook, max(p[1] for p in PROFILES.values())), receipt,
+                         read_bounded(args.cell_map, MAX_MAP), args.map_sha256)
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError, zipfile.BadZipFile,
+            ET.ParseError, zlib.error) as error:
+        parser.exit(2, f"workpaper extraction refused: {error}\n")
+    json.dump(result, sys.stdout, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    print()
+
+
+if __name__ == "__main__":
+    main()
