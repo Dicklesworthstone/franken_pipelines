@@ -141,7 +141,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --locked --no-fail-fast --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz -p fpline-forecast -p fpline-verbs -p fpline-cli -p fpline-xbrl -p fpline-filing -p fpline-cos -p fpline-tariff -p fpline-regscreen -p fpline-ratebase -p fpline-crosswalk -p fpline-coupon --features fpline-coupon/m0-ratebase
+          cargo test --locked --no-fail-fast --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz -p fpline-forecast -p fpline-verbs -p fpline-cli -p fpline-xbrl -p fpline-harvest -p fpline-filing -p fpline-cos -p fpline-tariff -p fpline-regscreen -p fpline-ratebase -p fpline-crosswalk -p fpline-coupon --features fpline-coupon/m0-ratebase
 
       - name: Run M0 workspace checks (live metadata only; never fixtures into live_ci)
         id: workspace_checks

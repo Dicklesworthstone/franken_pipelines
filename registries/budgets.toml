@@ -526,7 +526,8 @@ main_deps = ["claim", "formats"]
 kloc_target = 16.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-harvest/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-filing"
