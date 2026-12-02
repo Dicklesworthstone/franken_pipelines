@@ -6,6 +6,7 @@
 - First ship: M0
 - Bead: BD-017 (fpl-bd-017-1c4), partial qualification
 - Target budget: 6 kLOC
+- **Earliest consuming bead:** `BD-018` (`fpl-bd-018-5jv`)
 
 ## Purpose
 
