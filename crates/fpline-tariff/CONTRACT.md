@@ -1,5 +1,8 @@
 # fpline-tariff contract
 
+- **Authoring bead:** `BD-089`
+- **Earliest consuming bead:** `BD-092` (`fpl-bd-092-ypt`)
+
 ## 1. Purpose
 
 Implement the shared, pure oil-index ceiling arithmetic in BD-089, consumed by
