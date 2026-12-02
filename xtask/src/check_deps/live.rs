@@ -7,6 +7,8 @@ use crate::check_layers::build_live_cargo_metadata_args;
 use std::{fmt, process::Output};
 
 const NOT_RUN: u8 = 3;
+// Keep in sync with CARGO_DENY_VERSION in .github/workflows/ci.yml.
+const CARGO_DENY_VERSION: &str = "0.20.2";
 
 fn array<'a>(value: &'a JsonValue, key: &str) -> Result<&'a [JsonValue], String> {
     value
@@ -116,6 +118,7 @@ fn unavailable(profile: &BuildProfile, packages: &BTreeMap<&str, &JsonValue>) ->
 
 enum LiveProfileError {
     Unavailable(String),
+    ToolVersionMismatch { observed: String },
     Failed(String),
 }
 
@@ -388,12 +391,11 @@ fn strings<'a>(values: impl IntoIterator<Item = &'a str>) -> JsonValue {
 
 struct DenyTool {
     path: PathBuf,
-    global_config: bool,
     version: String,
     digest: String,
 }
 
-fn deny_tool() -> Result<DenyTool, String> {
+fn deny_tool() -> Result<DenyTool, LiveProfileError> {
     let path = std::env::var_os("PATH")
         .and_then(|path| {
             std::env::split_paths(&path)
@@ -410,30 +412,32 @@ fn deny_tool() -> Result<DenyTool, String> {
                     })
                 })
         })
-        .ok_or("cargo-deny not found on PATH")?
+        .ok_or_else(|| "cargo-deny not found on PATH".to_owned())?
         .canonicalize()
         .map_err(|error| format!("resolve cargo-deny: {error}"))?;
-    let probe = |flag| {
-        let out = timed_output(
-            Command::new(&path).arg(flag),
-            CARGO_METADATA_OFFLINE_TIMEOUT,
-            ProcessIo::Capture,
-        )
-        .map_err(|error| format!("cargo-deny {flag}: {error}"))?;
-        if !out.status.success() {
-            return Err(format!("cargo-deny {flag}: {}", out.status));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    };
-    let version = probe("--version")?;
-    let global_config = probe("--help")?.contains("--config");
+    let out = timed_output(
+        Command::new(&path).arg("--version"),
+        CARGO_METADATA_OFFLINE_TIMEOUT,
+        ProcessIo::Capture,
+    )
+    .map_err(|error| format!("cargo-deny --version: {error}"))?;
+    if !out.status.success() {
+        return Err(format!("cargo-deny --version: {}", out.status).into());
+    }
+    let version = String::from_utf8_lossy(&out.stdout);
+    let version = version.trim();
+    let observed = version.strip_prefix("cargo-deny ").unwrap_or(version);
+    if version.strip_prefix("cargo-deny ") != Some(CARGO_DENY_VERSION) {
+        return Err(LiveProfileError::ToolVersionMismatch {
+            observed: if observed.is_empty() { "<empty>" } else { observed }.to_owned(),
+        });
+    }
     let digest = blake3_digest(
         &fs::read(&path).map_err(|error| format!("read cargo-deny executable: {error}"))?,
     );
     Ok(DenyTool {
         path,
-        global_config,
-        version,
+        version: version.to_owned(),
         digest,
     })
 }
@@ -458,13 +462,7 @@ fn run_deny(
         "--target",
         &profile.target_triple,
     ]);
-    if tool.global_config {
-        command.arg("--config").arg(&cfg.deny_path);
-    }
-    command.arg("check");
-    if !tool.global_config {
-        command.arg("--config").arg(&cfg.deny_path);
-    }
+    command.arg("--config").arg(&cfg.deny_path).arg("check");
     command.args(["bans", "licenses", "sources"]);
     timed_output(
         &mut command,
@@ -714,22 +712,36 @@ pub(super) fn run(
             profile.target_triple = target.clone();
         }
         let missing = unavailable(&profile, &packages);
-        let (code, reason, evidence) = if !missing.is_empty() {
+        let (code, reason, evidence, tool_version_refusal) = if !missing.is_empty() {
             blocked = true;
-            (NOT_RUN, jstr(&missing.join("; ")), JsonValue::Null)
+            (NOT_RUN, jstr(&missing.join("; ")), JsonValue::Null, JsonValue::Null)
         } else {
             match check.check(&profile) {
                 Ok((code, evidence)) => {
                     failure = failure.max(code);
-                    (code, JsonValue::Null, evidence)
+                    (code, JsonValue::Null, evidence, JsonValue::Null)
                 }
                 Err(LiveProfileError::Unavailable(reason)) => {
                     blocked = true;
-                    (NOT_RUN, jstr(&reason), JsonValue::Null)
+                    (NOT_RUN, jstr(&reason), JsonValue::Null, JsonValue::Null)
+                }
+                Err(LiveProfileError::ToolVersionMismatch { observed }) => {
+                    blocked = true;
+                    (
+                        NOT_RUN,
+                        jstr(&format!("cargo-deny version {observed}; required {CARGO_DENY_VERSION}")),
+                        JsonValue::Null,
+                        jobj(vec![
+                            ("code", jstr("tool_version_mismatch")),
+                            ("tool", jstr("cargo-deny")),
+                            ("expected", jstr(CARGO_DENY_VERSION)),
+                            ("observed", jstr(&observed)),
+                        ]),
+                    )
                 }
                 Err(LiveProfileError::Failed(error)) => {
                     failure = failure.max(1);
-                    (1, jstr(&error), JsonValue::Null)
+                    (1, jstr(&error), JsonValue::Null, JsonValue::Null)
                 }
             }
         };
@@ -738,6 +750,7 @@ pub(super) fn run(
             ("profile_row_digest", jstr(&profile.row_digest())),
             ("verdict", jstr(verdict(code))),
             ("reason", reason),
+            ("tool_version_refusal", tool_version_refusal),
             ("evidence", evidence),
         ]));
     }

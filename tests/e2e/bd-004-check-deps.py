@@ -1000,6 +1000,20 @@ def run_live_profile_checks():
         verdict = row["verdict"]
         reason = row.get("reason")
         evidence = row.get("evidence")
+        tool_refusal = row.get("tool_version_refusal")
+        if tool_refusal is not None:
+            if (
+                verdict == "NOT-RUN" and isinstance(tool_refusal, dict)
+                and tool_refusal.get("code") == "tool_version_mismatch"
+                and tool_refusal.get("tool") == "cargo-deny"
+                and all(isinstance(tool_refusal.get(k), str) and tool_refusal[k]
+                        for k in ("observed", "expected"))
+                and tool_refusal["observed"] != tool_refusal["expected"]
+            ):
+                reason = (f"tool_version_mismatch: cargo-deny observed {tool_refusal['observed']}, "
+                          f"expected {tool_refusal['expected']}")
+            else:
+                verdict, reason = "FAIL", "invalid cargo-deny tool version refusal"
         if verdict == "PASS":
             processes = evidence.get("processes", []) if isinstance(evidence, dict) else []
             if not processes or any(
