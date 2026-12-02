@@ -131,9 +131,10 @@ Tables, source credits, footnotes and appendices remain in the original tree.
   Its extraction identity must change. Core `FilingFact::reextract` joins the
   predecessor's confidentiality, rights and existence restrictions directly;
   a weaker new handoff cannot remove them.
-- Reporting precision remains separate from lexical scale. Fractional currency
-  minor units refuse instead of rounding. Unsupported XBRL accuracy remains in
-  extraction rather than becoming an overstated FilingFact.
+- Reporting accuracy remains separate from lexical scale. Fractional currency
+  minor units refuse instead of rounding. An admitted XBRL decimal retains its
+  exact `decimals` or `precision` attribute in the FilingFact; no declaration
+  rescales or rounds the source value. Unknown precision remains explicit.
 
 ## Refusals
 
@@ -226,11 +227,22 @@ by limits of 100,000 divisions, 50,000 sections, 250,000 paragraphs, 512 bytes p
 identity, 2 MiB per decoded text and 64 MiB of cumulative retained metadata/text.
 Section and paragraph selection require exact source coordinates.
 
-XBRL `decimals` from zero through 38 and `INF` are representable; negative decimals
-and finite significant-digit precision refuse at this bridge. Date-only XBRL
-end/instant values use the following midnight, while dateTime values retain their
-stated instant. Fractional seconds that the integer-second core cannot represent
-refuse; explicit timezones and source-owner offsets are range checked.
+XBRL numeric admission accepts signed `decimals` in the `i32` range, nonnegative
+significant-digit `precision` in the `u32` range, and `INF` for either attribute.
+Exactly one declaration is required, bounded to 256 bytes. The original decoded
+attribute spelling, including XML whitespace, survives in a typed FilingFact v2
+body independently of the exact amount and its source encoding. Decimal places
+inferred from significant digits use exact integer digit counting, including
+negative amounts and zero; `precision="0"` means unknown and cannot become a
+numeric Reported Claim. Positive precision on zero has infinite inferred
+decimals. These are source declarations, not measurement uncertainty estimates.
+Parser version 2 distinguishes this interpretation from earlier extractions;
+existing v1 FilingFact archives and the DBF precision contract remain supported.
+
+Date-only XBRL end/instant values use the following midnight, while dateTime values
+retain their stated instant. Fractional seconds that the integer-second core
+cannot represent refuse; explicit timezones and source-owner offsets are range
+checked.
 
 ## Oracles
 
@@ -262,6 +274,11 @@ Correction regressions use separately pinned synthetic mapping interpretations
 over identical raw XBRL/DBF bytes. They cover immutable predecessor links and
 issuer vintages, unchanged-identity and changed-source/key refusals, and inherited
 restrictions through the core constructor.
+XBRL accuracy regressions cover signed decimal places, significant digits,
+unknown precision, source spelling, exact quantity/money values and the new
+guarded views. Core tests additionally exercise v1 compatibility, v2 archive
+round trips, malformed bodies and the numeric projection's unknown-precision
+refusal. Authored tests do not assert a completed native test run.
 
 ### Primary format references
 

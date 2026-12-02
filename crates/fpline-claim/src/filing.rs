@@ -13,13 +13,15 @@ use crate::{
 };
 use crate::legal::put_basis_row;
 use crate::record::{Canonical, guard_named_record, put_availability, put_existence, put_interval};
-use fpline_money::Money;
+use fpline_money::{Money, MoneyPrecision};
 use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::{BasisRow, Digest, ExactQty, Kind, WorldId, formats, hash};
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod accuracy;
 mod codec;
+pub use accuracy::*;
 
 const MAX_FILING_TEXT: usize = 4096;
 const MAX_XBRL_DIMENSIONS: usize = 256;
@@ -268,6 +270,8 @@ enum Value {
     Quantity { encoded: Vec<u8>, basis: BasisRow },
     Money(Money), Nil(ScopeId), Withdrawn(ScopeId),
     DateSupport(FilingDateSupport),
+    ReportedQuantity { encoded: Vec<u8>, basis: BasisRow, accuracy: FilingAccuracy },
+    ReportedMoney { money: Money, accuracy: FilingAccuracy },
 }
 
 /// A value is made from checked units, money or bounded civil-date support,
@@ -294,6 +298,33 @@ impl FilingValue {
         support.validate()?;
         Ok(Self(Value::DateSupport(support)))
     }
+    /// Bind the original XBRL accuracy declaration to an exact numerical value.
+    /// The internal quantity/money encoding uses lexical precision only; its
+    /// unsigned reporting-scale slot is not exposed as the source's accuracy.
+    /// Date, nil, withdrawal and already-bound values refuse this operation.
+    pub fn with_xbrl_accuracy(self, accuracy: FilingAccuracy) -> Result<Self, RecordError> {
+        Ok(Self(match self.0 {
+            Value::Quantity { encoded, basis } => {
+                let mut parts = formats::qty::decode(&encoded)
+                    .map_err(|_| RecordError::Invalid("filing quantity accuracy binding"))?;
+                parts.reporting_scale = parts.source_scale;
+                let encoded = formats::qty::encode(&parts)
+                    .map_err(|_| RecordError::Invalid("filing quantity accuracy encoding"))?;
+                Value::ReportedQuantity { encoded, basis, accuracy }
+            }
+            Value::Money(money) => {
+                let money = Money::with_precision(money.ccy(), money.minor(), MoneyPrecision {
+                    scale: money.wire_scale(), source_scale: money.source_scale(),
+                    reporting_scale: money.source_scale(),
+                }).map_err(|_| RecordError::Invalid("filing money accuracy binding"))?;
+                Value::ReportedMoney { money, accuracy }
+            }
+            _ => return Err(RecordError::Invalid("accuracy requires an unbound numerical filing value")),
+        }))
+    }
+    fn has_explicit_accuracy(&self) -> bool {
+        matches!(&self.0, Value::ReportedQuantity { .. } | Value::ReportedMoney { .. })
+    }
     fn is_withdrawn(&self) -> bool { matches!(&self.0, Value::Withdrawn(_)) }
     fn permits_empty_token(&self) -> bool { matches!(&self.0, Value::Nil(_)) }
     fn encode(&self, out: &mut Canonical) -> Result<(), RecordError> {
@@ -308,6 +339,13 @@ impl FilingValue {
             Value::Withdrawn(reason) => { out.tag(3); out.text(reason.as_str()); }
             // Append-only v1 value tag: every existing value keeps its bytes.
             Value::DateSupport(support) => { out.tag(4); support.encode(out); }
+            Value::ReportedQuantity { encoded, basis, accuracy } => {
+                out.tag(5); out.blob(encoded); put_basis_row(out, basis); accuracy.encode(out);
+            }
+            Value::ReportedMoney { money, accuracy } => {
+                out.tag(6); out.blob(&money.encode().map_err(|_| RecordError::Invalid("filing money encoding"))?);
+                accuracy.encode(out);
+            }
         }
         Ok(())
     }
@@ -321,6 +359,17 @@ impl FilingValue {
             Value::Nil(reason) => FilingValueView::Nil { reason: reason.clone() },
             Value::Withdrawn(reason) => FilingValueView::Withdrawn { reason: reason.clone() },
             Value::DateSupport(support) => FilingValueView::DateSupport(support.clone()),
+            Value::ReportedQuantity { encoded, basis, accuracy } => {
+                let parts = formats::qty::decode(encoded)
+                    .map_err(|_| RecordError::Invalid("stored reported filing quantity"))?;
+                FilingValueView::ReportedQuantity {
+                    quantity: FilingDecimal { mantissa: parts.mantissa, scale: parts.scale, source_scale: parts.source_scale },
+                    unit: basis.unit().symbol().to_owned(), basis: basis.clone(), accuracy: accuracy.clone(),
+                }
+            }
+            Value::ReportedMoney { money, accuracy } => FilingValueView::ReportedMoney {
+                amount: (*money).into(), accuracy: accuracy.clone(),
+            },
         })
     }
 }
@@ -330,6 +379,29 @@ pub enum FilingValueView {
     Quantity { quantity: formats::QtyParts, unit: String, basis: BasisRow },
     Money(Money), Nil { reason: ScopeId }, Withdrawn { reason: ScopeId },
     DateSupport(FilingDateSupport),
+    ReportedQuantity { quantity: FilingDecimal, unit: String, basis: BasisRow, accuracy: FilingAccuracy },
+    ReportedMoney { amount: FilingMoney, accuracy: FilingAccuracy },
+}
+impl FilingValueView {
+    /// The original source declaration, when the source supplied one. Absence
+    /// on a legacy/DBF value is not an assertion of infinite accuracy.
+    pub fn xbrl_accuracy(&self) -> Option<&FilingAccuracy> {
+        match self {
+            Self::ReportedQuantity { accuracy, .. } | Self::ReportedMoney { accuracy, .. } => Some(accuracy),
+            _ => None,
+        }
+    }
+    /// Infer the declaration's decimal places in the filed unit. Money uses
+    /// major currency units, independently of its lexical encoding scale.
+    pub fn xbrl_decimal_places(&self) -> Result<Option<FilingDecimalPlaces>, RecordError> {
+        match self {
+            Self::ReportedQuantity { quantity, accuracy, .. } =>
+                accuracy.decimal_places(quantity.mantissa, quantity.scale).map(Some),
+            Self::ReportedMoney { amount, accuracy } =>
+                accuracy.decimal_places(amount.minor, amount.currency.minor_scale()).map(Some),
+            _ => Ok(None),
+        }
+    }
 }
 
 /// Source-owner handoff. The constructor binds this to an actual FilingAct and
@@ -431,7 +503,11 @@ impl FilingFact {
         }
 
         let reporting_scope = ScopeId::parse(&format!("filing-cell.{}", spec.key.cell.digest()?))?;
-        let mut out = Canonical::new(b"fpline.filing-fact/1\0");
+        // Existing records retain their exact v1 body and content identity.
+        // Explicit source accuracy has a versioned body, never a v1 reinterpretation.
+        let mut out = Canonical::new(if spec.value.has_explicit_accuracy() {
+            b"fpline.filing-fact/2\0"
+        } else { b"fpline.filing-fact/1\0" });
         spec.key.encode(&mut out); out.text(&spec.world.to_string());
         out.text(spec.filing_id.as_str()); spec.value.encode(&mut out)?;
         put_availability(&mut out, spec.publication_time);
@@ -570,4 +646,5 @@ exact_filing_outputs!(
     FilingRespondent, FilingForm, FilingPeriod, FilingQName, FilingDimensionValue,
     FilingLocator, FilingCell, FilingVintage, FilingKey, FilingExtraction,
     FilingDateSupport, FilingValue, FilingValueView, FilingFactSpec, FilingFact, FilingFactView,
+    FilingAccuracy, FilingAccuracyDeclaration, FilingDecimalPlaces, FilingDecimal, FilingMoney,
 );

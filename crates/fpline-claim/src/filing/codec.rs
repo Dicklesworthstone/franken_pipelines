@@ -16,7 +16,10 @@ impl FilingFact {
         expected_id: &FilingFactId, expected_world: &WorldId, body: &[u8],
         registry: &Registry, act: &LegalFact, previous: Option<&FilingFact>,
     ) -> Result<Self, RecordError> {
-        let mut input = Reader::new(body, b"fpline.filing-fact/1\0")?;
+        let has_accuracy = body.starts_with(b"fpline.filing-fact/2\0");
+        let mut input = Reader::new(body, if has_accuracy {
+            b"fpline.filing-fact/2\0"
+        } else { b"fpline.filing-fact/1\0" })?;
         if expected_id.as_str() != format!("ff_{}", hash(body)) {
             return Err(RecordError::Invalid("filing archive identity mismatch"));
         }
@@ -33,8 +36,17 @@ impl FilingFact {
             2 => FilingValue::nil(input.scope()?),
             3 => FilingValue::withdrawn(input.scope()?),
             4 => FilingValue::date_support(read_date_support(&mut input)?)?,
+            5 if has_accuracy => {
+                let (encoded, basis) = decode_quantity(&mut input, registry)?;
+                FilingValue(Value::Quantity { encoded, basis }).with_xbrl_accuracy(read_accuracy(&mut input)?)?
+            }
+            6 if has_accuracy => FilingValue::money(decode_money(&mut input)?)
+                .with_xbrl_accuracy(read_accuracy(&mut input)?)?,
             _ => return Err(RecordError::Invalid("filing archive value tag")),
         };
+        if value.has_explicit_accuracy() != has_accuracy {
+            return Err(RecordError::Invalid("filing archive accuracy version"));
+        }
         let publication_time = input.availability()?;
         let raw_bytes = input.blob()?;
         if raw_bytes.len() > MAX_FILING_TEXT {
@@ -104,6 +116,16 @@ impl FilingFact {
             world: self.world(), label: self.label(), existence: self.existence(),
             digest: self.digest, rights: self.rights(),
         }, RecordArchiveKind::FilingFact, self.id.as_str(), &self.body, context)
+    }
+}
+
+fn read_accuracy(input: &mut Reader<'_>) -> Result<FilingAccuracy, RecordError> {
+    let attribute = input.tag()?;
+    let value = input.text()?;
+    match attribute {
+        0 => FilingAccuracy::from_xbrl(Some(value), None),
+        1 => FilingAccuracy::from_xbrl(None, Some(value)),
+        _ => Err(RecordError::Invalid("filing archive accuracy attribute")),
     }
 }
 

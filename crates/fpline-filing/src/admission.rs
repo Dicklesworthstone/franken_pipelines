@@ -11,7 +11,7 @@ use crate::{
     mapping::{MemberRole, ScheduleAddress},
 };
 use fpline_claim::{
-    Existence, FilingCell, FilingDateSupport, FilingDimensionValue, FilingExtraction, FilingFact,
+    Existence, FilingAccuracy, FilingCell, FilingDateSupport, FilingDimensionValue, FilingExtraction, FilingFact,
     FilingFactSpec, FilingKey, FilingLocator, FilingPeriod, FilingQName,
     FilingRespondent, FilingValue, FilingVintage, Label, LegalFact, RecordError,
     RightsManifest, ScopeId, SourceRestrictions, SourceSha256,
@@ -202,7 +202,10 @@ fn build_xbrl(
         MappedValue::Nil => FilingValue::nil(scope("xsi-nil")?),
         MappedValue::Decimal(decimal) => {
             let unit = unit.ok_or(AdmissionError::UndeclaredUnit)?;
-            exact_value(*decimal, &unit.unit, unit.basis.as_deref(), unit.currency.as_deref(), reporting_scale(decoded, *decimal)?, registry)?
+            let accuracy = FilingAccuracy::from_xbrl(decoded.decimals.as_deref(), decoded.precision.as_deref())
+                .map_err(|_| AdmissionError::UnsupportedAccuracy)?;
+            exact_value(*decimal, &unit.unit, unit.basis.as_deref(), unit.currency.as_deref(), decimal.source_scale, registry)?
+                .with_xbrl_accuracy(accuracy)?
         }
         MappedValue::DurationHours(decimal) => {
             let unit = unit.ok_or(AdmissionError::UndeclaredUnit)?;
@@ -350,20 +353,6 @@ fn exact_value(
             }
         }
         _ => Err(AdmissionError::UndeclaredUnit),
-    }
-}
-fn reporting_scale(fact: &fpline_xbrl::xbrl::XbrlFact<'_>, decimal: Decimal) -> Result<u8, AdmissionError> {
-    fn trim(s: &str) -> &str { s.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) }
-    match (fact.decimals.as_deref().map(trim), fact.precision.as_deref().map(trim)) {
-        (Some("INF"), None) | (None, Some("INF")) => Ok(decimal.source_scale),
-        (Some(text), None) => {
-            let value: i32 = text.parse().map_err(|_| AdmissionError::UnsupportedAccuracy)?;
-            if (0..=38).contains(&value) { Ok(value as u8) } else { Err(AdmissionError::UnsupportedAccuracy) }
-        }
-        // The current core represents fractional reporting scales only. A
-        // negative decimals value or significant-digit declaration remains in
-        // the extraction, rather than being overstated by a decimal-place guess.
-        _ => Err(AdmissionError::UnsupportedAccuracy),
     }
 }
 fn quantity<K: Kind>(decimal: Decimal, unit: Unit, basis: BasisId, reporting_scale: u8, registry: &Registry) -> Result<FilingValue, AdmissionError> {

@@ -209,6 +209,117 @@ fn money_uses_exact_major_units_and_keeps_currency_and_source_precision() {
 }
 
 #[test]
+fn xbrl_accuracy_keeps_the_exact_filed_quantity_and_source_declaration_in_numeric_claims() {
+    let registry = units();
+    let reader = disclosure(&fc::world(), false);
+    for accuracy in [
+        FilingAccuracy::from_xbrl(Some("-3"), None).unwrap(),
+        FilingAccuracy::from_xbrl(None, Some(" +0002 ")).unwrap(),
+        FilingAccuracy::from_xbrl(Some("INF"), None).unwrap(),
+        FilingAccuracy::from_xbrl(None, Some("INF")).unwrap(),
+    ] {
+        let amount = ExactQty::<EnergyKind>::new(-1234567, 4, 4, 4,
+            BasisId::parse("BTU-IT").unwrap(), &registry).unwrap();
+        let (mut spec, act) = fc::fixture(0, FilingVintage::OriginallyFiled, 11);
+        spec.value = FilingValue::quantity(&amount).unwrap()
+            .with_xbrl_accuracy(accuracy.clone()).unwrap();
+        spec.raw_token = "-00123.4567".into();
+        let fact = fc::build(spec, &act);
+        let selection = select(&history(vec![admitted(fact.clone(), 1, 11)], vec![]),
+            &query(&fact, 1, 150), &reader);
+        assert_eq!(selection.fact().raw_token(), "-00123.4567");
+        assert_eq!(selection.fact().value().xbrl_accuracy(), Some(&accuracy));
+        let claim = reported_claim(&selection, &reader, &registry);
+        let rendered = series(&claim, &reader, Meaning::Energy);
+        assert!(matches!(&rendered, Rendered::Value { ceiling: Ceiling::Reported, .. }));
+        let view = shown(rendered);
+        assert_eq!(view.values().values().next(),
+            Some(&Rational::new(-1234567, 10000).unwrap()));
+        let metadata = view.metadata().sources().values().next().unwrap();
+        assert_eq!(metadata.filing().unwrap().id(), fact.id());
+        assert!(metadata.uncertainty().contains(&format!("source XBRL {}={}",
+            accuracy.attribute(), accuracy.raw())));
+        assert!(metadata.uncertainty().contains("no measurement validation"));
+        let numeric = numeric(&selection, &reader, &registry);
+        let total = shown(render_numeric_total(Some(&numeric), &request(Meaning::Energy, Meaning::Energy),
+            TotalScope::Complete).unwrap());
+        assert_eq!(total.value(), Rational::new(-1234567, 10000).unwrap());
+    }
+}
+
+#[test]
+fn xbrl_monetary_accuracy_never_rescales_cents_or_rounds_the_source_amount() {
+    let reader = disclosure(&fc::world(), false);
+    for currency in [Ccy::Usd, Ccy::Cad] {
+        for accuracy in [
+            FilingAccuracy::from_xbrl(Some("-3"), None).unwrap(),
+            FilingAccuracy::from_xbrl(None, Some(" +0005 ")).unwrap(),
+            FilingAccuracy::from_xbrl(Some("INF"), None).unwrap(),
+        ] {
+            let amount = Money::with_precision(currency, -12345,
+                MoneyPrecision { scale: 4, source_scale: 4, reporting_scale: 4 }).unwrap();
+            let (mut spec, act) = fc::fixture(0, FilingVintage::OriginallyFiled, 11);
+            spec.value = FilingValue::money(amount).with_xbrl_accuracy(accuracy.clone()).unwrap();
+            spec.raw_token = "-00123.4500".into();
+            let fact = fc::build(spec, &act);
+            let selection = select(&history(vec![admitted(fact.clone(), 1, 11)], vec![]),
+                &query(&fact, 1, 150), &reader);
+            let numeric = numeric(&selection, &reader, &empty_registry());
+            let total = shown(render_numeric_total(Some(&numeric), &request(Meaning::Other, Meaning::Other),
+                TotalScope::Complete).unwrap());
+            assert_eq!(total.value(), Rational::new(-12345, 100).unwrap());
+            assert_eq!(total.exact_money().unwrap().minor(), -12345);
+            assert_eq!(total.exact_money().unwrap().ccy(), currency);
+            assert_eq!(total.metadata().dimension().money_currency(), Some(currency));
+            let metadata = total.metadata().sources().values().next().unwrap();
+            assert_eq!(metadata.filing().unwrap().id(), fact.id());
+            assert!(metadata.uncertainty().contains(&format!("source XBRL {}={}",
+                accuracy.attribute(), accuracy.raw())));
+            assert_eq!(selection.fact().raw_token(), "-00123.4500");
+            assert_eq!(selection.fact().value().xbrl_accuracy(), Some(&accuracy));
+            if accuracy.declaration() == FilingAccuracyDeclaration::Precision(5) {
+                assert_eq!(selection.fact().value().xbrl_decimal_places().unwrap(),
+                    Some(FilingDecimalPlaces::Finite(2)));
+            }
+            assert!(reported_claim(&selection, &reader, &empty_registry()).verify_identity());
+        }
+    }
+}
+
+#[test]
+fn xbrl_precision_zero_retains_inspectable_source_but_refuses_numeric_projection() {
+    let reader = disclosure(&fc::world(), false);
+    for raw_precision in ["0", " -0000 "] {
+        let accuracy = FilingAccuracy::from_xbrl(None, Some(raw_precision)).unwrap();
+        for (value, raw, registry) in [
+            (FilingValue::quantity(&energy(0)).unwrap(), "0", units()),
+            (FilingValue::quantity(&energy(7)).unwrap(), "7", units()),
+            (FilingValue::money(Money::new(Ccy::Usd, 0)), "0.00", empty_registry()),
+            (FilingValue::money(Money::new(Ccy::Cad, -12345)), "-123.45", empty_registry()),
+        ] {
+            let (mut spec, act) = fc::fixture(0, FilingVintage::OriginallyFiled, 11);
+            spec.value = value.with_xbrl_accuracy(accuracy.clone()).unwrap();
+            spec.raw_token = raw.into();
+            let fact = fc::build(spec, &act);
+            let selection = select(&history(vec![admitted(fact.clone(), 1, 11)], vec![]),
+                &query(&fact, 1, 150), &reader);
+            assert_eq!(selection.fact().raw_token(), raw);
+            assert_eq!(selection.fact().value().xbrl_accuracy(), Some(&accuracy));
+            assert_eq!(selection.fact().value().xbrl_decimal_places().unwrap(),
+                Some(FilingDecimalPlaces::Unknown));
+            for result in [
+                visible(selection.project_reported_numeric(&timing(), &total(&selection),
+                    &registry, &reader.context()).unwrap()).map(|_| ()),
+                visible(selection.project_reported_claim(&timing(), &total(&selection),
+                    &registry, &reader.context()).unwrap()).map(|_| ()),
+            ] {
+                assert_eq!(result.unwrap_err().refusal_code(), Some(202));
+            }
+        }
+    }
+}
+
+#[test]
 fn complete_pinned_basis_row_must_match_even_when_kind_and_name_match() {
     let fact = fc::make_fact(7, FilingVintage::OriginallyFiled, 11);
     let reader = disclosure(&fc::world(), false);

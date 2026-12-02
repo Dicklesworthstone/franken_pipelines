@@ -145,9 +145,10 @@ fn decimal_hours_horsepower_and_mileage_remain_distinct_exact_quantities() {
     ] {
         let xml = source(shape, token); let batch = batch(&xml, shape, shape.unit(), shape.basis());
         let admitted = admit(&batch, &registry()).unwrap(); let shown = view(&admitted);
-        let FilingValueView::Quantity { quantity, unit, .. } = shown.value() else { panic!("physical quantity required") };
-        assert_eq!(quantity.kind, kind); assert_eq!(unit, shape.unit()); assert_eq!(quantity.basis, shape.basis());
-        assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale, quantity.reporting_scale), (amount, scale, scale, 2));
+        let FilingValueView::ReportedQuantity { quantity, unit, basis, accuracy } = shown.value() else { panic!("physical quantity required") };
+        assert_eq!(basis.unit().kind().name(), kind); assert_eq!(unit, shape.unit()); assert_eq!(basis.id().as_str(), shape.basis());
+        assert_eq!((quantity.mantissa, quantity.scale, quantity.source_scale), (amount, scale, scale));
+        assert_eq!(accuracy.declaration(), FilingAccuracyDeclaration::Decimals(2));
         assert_eq!(shown.raw_token(), token); assert_eq!(shown.filing_status(), LegalStatus::Filed);
         assert_eq!(admitted.provenance_for_storage().attributes["reported_scope"], "as-filed");
     }

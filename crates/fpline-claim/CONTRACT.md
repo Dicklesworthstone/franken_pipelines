@@ -407,6 +407,22 @@ the same issuer vintage, source bytes, raw token and FilingAct and appends a new
 identity. It cannot manufacture a withdrawal or remove inherited source rights.
 Values and identifying locators are available only through current guarded views.
 
+Source-declared XBRL accuracy is a separate typed value: signed `decimals`,
+nonnegative significant-digit `precision`, `INF`, and unknown precision zero
+remain distinct from lexical scale. `FilingAccuracy` retains the original
+decoded attribute spelling, with a 256-byte bound and checked `i32`/`u32` ranges.
+It neither rounds nor rescales the exact quantity or currency amount. Inferred
+decimal places use integer digit counting; positive precision on zero is
+infinite and precision zero remains unknown. Money inference uses currency
+minor units, independently of the source's printed scale.
+
+`FilingValue::with_xbrl_accuracy` binds a declaration to an exact quantity or
+money value. Guarded `ReportedQuantity` and `ReportedMoney` views expose the
+source declaration alongside the exact amount without an unsigned reporting
+scale that could misrepresent negative decimals. These values use a versioned
+`fpline.filing-fact/2` body. Existing constructors retain byte-identical v1
+encoding; restoration accepts both versions with constructor revalidation.
+
 ### Pinned filing selection
 
 A query must choose AsOriginallyFiled, LatestAsKnownAt(t) or AsUsedBy(order);
@@ -466,6 +482,11 @@ selections refuse operational conversion with 208. Full stored BasisRow equality
 with the pinned registry is required, including its physical definition and
 source citation. Money uses exact currency minor units independently of source
 wire precision; quantities remain in the declared basis unit.
+An explicit XBRL precision of zero refuses numeric projection with
+`NotObservable`; it remains available as a source observation. Supported source
+accuracy is carried in the Reported Claim's uncertainty metadata and bound by
+the exact FilingFact identity. A source declaration does not establish a
+measurement uncertainty distribution or qualify calculation-linkbase rounding.
 
 NumericSourceId distinguishes Claim from FilingFact. FilingSourceRef retains the
 selection digest, original decision scope and cut, vintage policy, admissions,
@@ -664,6 +685,13 @@ immutable parser correction, explicit nil/withdrawal, monotone restrictions and
 current disclosure. The source fixture is explicitly synthetic and SHA-256 pinned;
 these tests do not qualify real filing extraction or a production gate.
 
+Accuracy regressions cover source spelling, signed bounds, significant digits,
+zero and unknown precision, exact quantity/money views, v2 archive round trips,
+malformed or noncanonical bodies, unchanged legacy v1 bytes and parser-correction
+ancestry. Reported projection regressions retain exact amounts and source
+accuracy metadata while refusing unknown precision. Native execution remains
+pending.
+
 Filing-history regressions cover explicit policy selection, uncertain availability,
 late admission, immutable old-anchor replay, issuer ordering before parser choice,
 transitive revision evidence, partial amendment, nil/withdrawal and exact recorded
@@ -726,7 +754,8 @@ domain cards, all calculated-charge/refund-to-Claim adapters and the complete
 show/explain/exposure product models remain open. Public named record views are
 withheld under the existing naming default. Per-kind registered automata and
 the durable authority log are not supplied by an in-memory LegalHistory.
-LegalFact and FilingFact restore their existing v1 bodies with exact identity
-and constructor revalidation. Numerical Claims restore only against a supplied
+LegalFact restores its existing v1 body; FilingFact restores legacy v1 and
+source-accuracy v2 bodies with exact identity and constructor revalidation.
+Numerical Claims restore only against a supplied
 matching replay; standalone computation reconstruction and an N-1 migration
 guarantee remain open. Published identities bind their explicit body version.
