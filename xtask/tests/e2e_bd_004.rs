@@ -5,11 +5,12 @@
 //! Runs the BD-004 end-to-end script on the remote rch worker with `XTASK_BIN`
 //! pointed at Cargo's freshly built `xtask` executable (`CARGO_BIN_EXE_xtask`),
 //! avoiding any local compilation on macOS and strictly enforcing FMT-TESTLOG-1
-//! via `common::assert_testlog_pass` (rejecting any `NOT-RUN`, `FAIL`, or count drift).
+//! via the shared validator. Only independently proven inactive profile steps may be skipped.
 
 #[path = "common/mod.rs"]
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +19,17 @@ fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask crate must reside directly under repository root")
+}
+
+fn locked_activation_proof(root: &Path, profiles: Option<&Path>) -> common::json::Json {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command.current_dir(root).arg("profile-activation");
+    if let Some(path) = profiles {
+        command.arg("--profiles").arg(path);
+    }
+    let out = command.output().expect("run the locked activation proof");
+    assert!(out.status.success(), "activation proof: {}", String::from_utf8_lossy(&out.stderr));
+    common::json::parse(&String::from_utf8(out.stdout).unwrap()).expect("parse activation proof")
 }
 
 #[test]
@@ -52,7 +64,43 @@ fn e2e_bd_004_check_deps() {
         common::format_non_pass_steps(&log_out)
     );
 
-    let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
+    let proof = locked_activation_proof(root, None);
+    let mut inactive_steps = BTreeMap::new();
+    let mut step_names = BTreeSet::new();
+    for (index, profile) in proof.get("profiles").and_then(common::json::Json::as_array).unwrap().iter().enumerate() {
+        let name = profile.get("profile_id").and_then(common::json::Json::as_str).unwrap();
+        let label: String = name.chars().map(|ch| {
+            if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '_' }
+        }).collect();
+        let mut step = format!("profile.live.{label}");
+        if !step_names.insert(step.clone()) {
+            step.push_str(&format!("_{index}"));
+            assert!(step_names.insert(step.clone()), "duplicate profile testlog step");
+        }
+        match profile.get("verdict").and_then(common::json::Json::as_str) {
+            Some("NOT-ACTIVE") => {
+                let reason = profile.get("reason").and_then(common::json::Json::as_str).unwrap();
+                let digest = profile.get("activation_digest").and_then(common::json::Json::as_str).unwrap();
+                inactive_steps.insert(step, (reason, digest));
+            }
+            Some("ACTIVE") => {}
+            verdict => panic!("invalid locked activation verdict {verdict:?}"),
+        }
+    }
+    let mut verified = BTreeSet::new();
+    let (pass_count, total_lines) = common::validate_testlog_allowing_not_run(&log_out, |row| {
+        let Some(step) = row.get("step").and_then(common::json::Json::as_str) else { return false };
+        let Some((reason, digest)) = inactive_steps.get(step) else { return false };
+        row.get("reason").and_then(common::json::Json::as_str) == Some(reason)
+            && row.get("inputs").and_then(|inputs| inputs.get("profile_activation"))
+                .and_then(common::json::Json::as_str) == Some(digest)
+            && row.get("decision").and_then(common::json::Json::as_str) == Some("none")
+            && row.get("observed") == Some(&common::json::Json::Null)
+            && row.get("exec").and_then(|exec| exec.get("exit"))
+                .and_then(common::json::Json::as_i64) == Some(0)
+            && verified.insert(step.to_owned())
+    }).unwrap_or_else(|error| panic!("FMT-TESTLOG-1 verification failed: {error}"));
+    assert_eq!(verified.len(), inactive_steps.len(), "missing NOT-ACTIVE testlog records");
     assert!(
         total_lines >= 35 && pass_count >= 33,
         "expected >= 33 passing steps (>= 35 NDJSON lines), got pass={pass_count}, lines={total_lines}"
@@ -151,7 +199,9 @@ tokio = { path = "../tokio", optional = true }
         ("missing", "app", "[\"not_present\"]"),
         ("required_disabled", "guarded", "[]"),
         ("required_enabled", "guarded", "[\"release\"]"),
+        ("unresolvable", "app", "[]"),
     ] {
+        let target = if id == "unresolvable" { "x86_64-unknown-fpline-test" } else { target };
         profiles.push_str(&format!(r#"
 [[profile]]
 id = "{id}"
@@ -221,14 +271,35 @@ exit 99
         let report = invoke(id, 1);
         assert!(report.contains("\"code\":\"l4_banned_crate\"") && report.contains("error[banned]"), "{report}");
     }
-    let missing = invoke("missing", 3);
-    assert!(missing.contains("\"verdict\":\"NOT-RUN\"") && missing.contains("missing feature `app/not_present`"), "{missing}");
+    let missing = invoke("missing", 0);
+    assert!(missing.matches("\"verdict\":\"NOT-ACTIVE\"").count() == 2 && missing.contains("missing feature `app/not_present`"), "{missing}");
     assert!(missing.contains("\"evidence\":null") && !missing.contains("\"cargo_deny\":"), "{missing}");
 
-    let disabled = invoke("required_disabled", 3);
+    let proof = locked_activation_proof(&root, Some(Path::new("profiles.toml")));
+    let manifest_digest = proof.get("manifest_digest").unwrap().clone();
+    let rows = proof.get("profiles").and_then(common::json::Json::as_array).unwrap();
+    let proof_missing = rows.iter().find(|row| {
+        row.get("profile_id").and_then(common::json::Json::as_str) == Some("missing")
+    }).unwrap().clone();
+    let proof = common::json::Json::Object(BTreeMap::from([
+        ("manifest_digest".into(), manifest_digest),
+        ("profiles".into(), common::json::Json::Array(vec![proof_missing])),
+    ]));
+    let report_path = root.join("live-missing.json");
+    let proof_path = root.join("locked-proof.json");
+    fs::write(&report_path, &missing).unwrap();
+    fs::write(&proof_path, proof.to_canonical_json()).unwrap();
+    let verified = Command::new("python3")
+        .arg(repo_root().join("tests/e2e/bd-004-check-deps.py"))
+        .arg("--test-live-activation").arg(&report_path).arg(&proof_path)
+        .output().unwrap();
+    assert!(verified.status.success(), "lying NOT-ACTIVE control: {}", String::from_utf8_lossy(&verified.stderr));
+
+    let disabled = invoke("required_disabled", 1);
     assert!(
         disabled.contains("\"profile_id\":\"required_disabled\"")
-            && disabled.matches("\"verdict\":\"NOT-RUN\"").count() == 2
+            && disabled.matches("\"verdict\":\"FAIL\"").count() == 2
+            && disabled.contains("\"reason_code\":\"required_features_unmet\"")
             && disabled.contains("binary `guarded` in package `guarded` has unmet required features (requires `release_gate`)")
             && disabled.contains("\"evidence\":null")
             && !disabled.contains("\"cargo_deny\":"),
@@ -240,6 +311,14 @@ exit 99
             && enabled.contains("\"cargo_deny\":{")
             && enabled.contains("\"unit_graph_digest\":\"blake3:"),
         "{enabled}"
+    );
+    let unresolvable = invoke("unresolvable", 1);
+    assert!(
+        unresolvable.matches("\"verdict\":\"FAIL\"").count() == 2
+            && unresolvable.contains("\"activation\":null")
+            && unresolvable.contains("x86_64-unknown-fpline-test")
+            && unresolvable.contains("\"evidence\":null"),
+        "{unresolvable}"
     );
 }
 
@@ -342,7 +421,8 @@ fn missing_cargo_deny_fails_honestly_without_not_run() {
     );
     assert!(
         log_text.lines().filter(|line| line.contains("\"verdict\":\"NOT-RUN\"")).all(|line|
-            line.contains("\"step\":\"profile.live.") && line.contains("missing ") && !line.contains("cargo-deny not found")),
+            line.contains("\"step\":\"profile.live.") && line.contains("\"reason\":\"NOT-ACTIVE ")
+                && line.contains("\"profile_activation\":\"blake3:")),
         "only unavailable profile inputs may record NOT-RUN"
     );
     assert!(

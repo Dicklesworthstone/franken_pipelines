@@ -4,6 +4,7 @@
 use super::*;
 use crate::check_cx::{jobj, jstr};
 use crate::check_layers::build_live_cargo_metadata_args;
+use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata, profile_activation};
 use std::{fmt, process::Output};
 
 const NOT_RUN: u8 = 3;
@@ -57,67 +58,14 @@ fn cargo_json(args: &[String]) -> Result<JsonValue, String> {
     decode_cargo_json(args, cargo_output(args)?)
 }
 
-fn workspace_packages(metadata: &JsonValue) -> Result<BTreeMap<&str, &JsonValue>, String> {
-    let ids: BTreeSet<_> = array(metadata, "workspace_members")?
-        .iter()
-        .filter_map(JsonValue::as_str)
-        .collect();
-    let mut packages = BTreeMap::new();
-    for package in array(metadata, "packages")? {
-        if ids.contains(string(package, "id")?)
-            && packages.insert(string(package, "name")?, package).is_some()
-        {
-            return Err("Cargo metadata has ambiguous workspace package names".into());
-        }
-    }
-    Ok(packages)
-}
-
 fn binary_target<'a>(package: &'a JsonValue, binary: &str) -> Option<&'a JsonValue> {
     array(package, "targets").ok()?.iter().find(|target| {
         has_kind(target, "bin") && target.get("name").and_then(JsonValue::as_str) == Some(binary)
     })
 }
 
-fn unavailable(profile: &BuildProfile, packages: &BTreeMap<&str, &JsonValue>) -> Vec<String> {
-    let mut reasons = Vec::new();
-    for (name, features) in &profile.features {
-        match packages.get(name.as_str()) {
-            Some(package) => {
-                for feature in features {
-                    if package
-                        .get("features")
-                        .and_then(|map| map.get(feature))
-                        .is_none()
-                    {
-                        reasons.push(format!("missing feature `{name}/{feature}`"));
-                    }
-                }
-            }
-            None => reasons.push(format!(
-                "missing workspace package `{name}` (features: {})",
-                features.join(", ")
-            )),
-        }
-    }
-    for (binary, spec) in &profile.process {
-        match packages.get(spec.package.as_str()) {
-            Some(package) if binary_target(package, binary).is_some() => {}
-            Some(_) => reasons.push(format!("missing binary `{binary}` in `{}`", spec.package)),
-            None if !profile.features.contains_key(&spec.package) => {
-                reasons.push(format!(
-                    "missing workspace package `{}` for `{binary}`",
-                    spec.package
-                ));
-            }
-            None => {}
-        }
-    }
-    reasons
-}
-
 enum LiveProfileError {
-    Unavailable(String),
+    RequiredFeatures(String),
     ToolVersionMismatch { observed: String },
     Failed(String),
 }
@@ -476,18 +424,22 @@ struct LiveProfileCheck<'a> {
     cfg: &'a CliArgs,
     manifest: &'a BuildProfilesManifest,
     policy: &'a DenyPolicy,
-    packages: &'a BTreeMap<&'a str, &'a JsonValue>,
+    workspace: &'a LockedWorkspaceMetadata,
 }
 
 impl LiveProfileCheck<'_> {
     fn check(&self, profile: &BuildProfile) -> Result<(u8, JsonValue), LiveProfileError> {
         let mut binary_units = Vec::new();
         for (bin, spec) in &profile.process {
-            let package = self.packages[spec.package.as_str()];
+            let package = self.workspace.package(&spec.package)
+                .ok_or_else(|| format!("missing workspace package `{}` for `{bin}`", spec.package))?;
+            if binary_target(package, bin).is_none() {
+                return Err(format!("missing binary `{bin}` in `{}`", spec.package).into());
+            }
             let args = binary_args(profile, bin, package)?;
             let output = cargo_output(&args)?;
             if let Some(reason) = required_features_refusal(package, bin, &output) {
-                return Err(LiveProfileError::Unavailable(reason));
+                return Err(LiveProfileError::RequiredFeatures(reason));
             }
             let units = decode_cargo_json(&args, output)?;
             binary_units.push((bin, package, args, units));
@@ -520,7 +472,9 @@ impl LiveProfileCheck<'_> {
             binary_profile.binaries.retain(|binary| binary == bin);
             binary_profile.process.retain(|binary, _| binary == bin);
             for (name, features) in &profile.features {
-                let id = string(self.packages[name.as_str()], "id")?;
+                let package = self.workspace.package(name)
+                    .ok_or_else(|| format!("missing workspace package `{name}`"))?;
+                let id = string(package, "id")?;
                 if let Some(selected) = graph.features.get(id) {
                     for feature in features {
                         if !selected.contains(feature.as_str()) {
@@ -673,25 +627,8 @@ pub(super) fn run(
         eprintln!("check-deps: unknown live profile {:?}", cfg.profile_id);
         return ExitCode::from(2);
     }
-    let listing = match cargo_json(
-        &[
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--locked",
-            "--offline",
-        ]
-        .map(str::to_owned),
-    ) {
+    let workspace = match load_locked_workspace_metadata(Path::new(".")) {
         Ok(value) => value,
-        Err(error) => {
-            eprintln!("check-deps: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let packages = match workspace_packages(&listing) {
-        Ok(packages) => packages,
         Err(error) => {
             eprintln!("check-deps: {error}");
             return ExitCode::FAILURE;
@@ -701,35 +638,48 @@ pub(super) fn run(
         cfg,
         manifest,
         policy,
-        packages: &packages,
+        workspace: &workspace,
     };
     let mut rows = Vec::new();
     let mut failure = 0;
     let mut blocked = false;
+    let mut inactive = false;
     for profile in selected {
         let mut profile = profile.clone();
         if let Some(target) = &cfg.target_override {
             profile.target_triple = target.clone();
         }
-        let missing = unavailable(&profile, &packages);
-        let (code, reason, evidence, tool_version_refusal) = if !missing.is_empty() {
-            blocked = true;
-            (NOT_RUN, jstr(&missing.join("; ")), JsonValue::Null, JsonValue::Null)
+        let mut fields = vec![
+            ("profile_id", jstr(&profile.id)),
+            ("profile_row_digest", jstr(&profile.row_digest())),
+        ];
+        if let Some(proof) = profile_activation(&profile, &workspace).inactive_proof(&profile.id) {
+            inactive = true;
+            fields.extend([
+                ("verdict", jstr("NOT-ACTIVE")),
+                ("reason", jstr(&proof.reason)),
+                ("reason_code", jstr("profile_not_active")),
+                ("activation", proof.missing),
+                ("activation_digest", jstr(&proof.digest)),
+                ("evidence", JsonValue::Null),
+                ("tool_version_refusal", JsonValue::Null),
+            ]);
         } else {
-            match check.check(&profile) {
+            let (code, reason, reason_code, evidence, tool_version_refusal) = match check.check(&profile) {
                 Ok((code, evidence)) => {
                     failure = failure.max(code);
-                    (code, JsonValue::Null, evidence, JsonValue::Null)
+                    (code, JsonValue::Null, JsonValue::Null, evidence, JsonValue::Null)
                 }
-                Err(LiveProfileError::Unavailable(reason)) => {
-                    blocked = true;
-                    (NOT_RUN, jstr(&reason), JsonValue::Null, JsonValue::Null)
+                Err(LiveProfileError::RequiredFeatures(reason)) => {
+                    failure = failure.max(1);
+                    (1, jstr(&reason), jstr("required_features_unmet"), JsonValue::Null, JsonValue::Null)
                 }
                 Err(LiveProfileError::ToolVersionMismatch { observed }) => {
                     blocked = true;
                     (
                         NOT_RUN,
                         jstr(&format!("cargo-deny version {observed}; required {CARGO_DENY_VERSION}")),
+                        jstr("tool_version_mismatch"),
                         JsonValue::Null,
                         jobj(vec![
                             ("code", jstr("tool_version_mismatch")),
@@ -741,18 +691,20 @@ pub(super) fn run(
                 }
                 Err(LiveProfileError::Failed(error)) => {
                     failure = failure.max(1);
-                    (1, jstr(&error), JsonValue::Null, JsonValue::Null)
+                    (1, jstr(&error), JsonValue::Null, JsonValue::Null, JsonValue::Null)
                 }
-            }
-        };
-        rows.push(jobj(vec![
-            ("profile_id", jstr(&profile.id)),
-            ("profile_row_digest", jstr(&profile.row_digest())),
-            ("verdict", jstr(verdict(code))),
-            ("reason", reason),
-            ("tool_version_refusal", tool_version_refusal),
-            ("evidence", evidence),
-        ]));
+            };
+            fields.extend([
+                ("verdict", jstr(verdict(code))),
+                ("reason", reason),
+                ("reason_code", reason_code),
+                ("activation", JsonValue::Null),
+                ("activation_digest", JsonValue::Null),
+                ("evidence", evidence),
+                ("tool_version_refusal", tool_version_refusal),
+            ]);
+        }
+        rows.push(jobj(fields));
     }
     let code = if failure != 0 {
         failure
@@ -764,7 +716,8 @@ pub(super) fn run(
     let receipt = jobj(vec![
         ("check", jstr("check-deps")),
         ("mode", jstr("live_profiles")),
-        ("verdict", jstr(verdict(code))),
+        ("verdict", jstr(if code == 0 && inactive { "NOT-ACTIVE" } else { verdict(code) })),
+        ("activation_history", jstr("current_workspace_snapshot_only")),
         ("manifest_digest", jstr(&manifest.canonical_digest)),
         ("profiles", JsonValue::Array(rows)),
     ])

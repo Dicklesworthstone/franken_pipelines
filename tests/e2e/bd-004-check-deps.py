@@ -36,12 +36,71 @@ def make_xtask_exec(argv: list, returncode: int, bin_digest: str) -> dict:
     }
 
 
+def verify_live_profile_report(report, proof, returncode):
+    profiles = report["profiles"]
+    expected = {row["profile_id"]: row for row in proof["profiles"]}
+    names = [row["profile_id"] for row in profiles]
+    if (
+        report["mode"] != "live_profiles" or report["manifest_digest"] != proof["manifest_digest"]
+        or len(expected) != len(proof["profiles"]) or len(set(names)) != len(names)
+        or set(names) != set(expected)
+    ):
+        raise ValueError("live profiles do not match the locked activation proof")
+    statuses = {row["verdict"] for row in profiles}
+    if not statuses or statuses - {"PASS", "FAIL", "NOT-RUN", "NOT-ACTIVE"}:
+        raise ValueError("invalid live profile verdict")
+    aggregate, exits = (
+        ("FAIL", (1, 8)) if "FAIL" in statuses
+        else ("NOT-RUN", (3,)) if "NOT-RUN" in statuses
+        else ("NOT-ACTIVE", (0,)) if "NOT-ACTIVE" in statuses
+        else ("PASS", (0,))
+    )
+    if report["verdict"] != aggregate or returncode not in exits:
+        raise ValueError("live profile verdict disagrees with exit status")
+    for row in profiles:
+        name = row["profile_id"]
+        activation = expected[name]
+        if row["verdict"] == "NOT-ACTIVE" or activation["verdict"] == "NOT-ACTIVE":
+            if (
+                row["verdict"] != "NOT-ACTIVE" or activation["verdict"] != "NOT-ACTIVE"
+                or row.get("reason_code") != "profile_not_active"
+                or row.get("evidence") is not None or row.get("tool_version_refusal") is not None
+                or any(row.get(key) != activation[key] for key in ("activation", "activation_digest", "reason"))
+            ):
+                raise ValueError(f"{name}: NOT-ACTIVE does not match locked Cargo metadata")
+        elif (
+            activation["verdict"] != "ACTIVE"
+            or row.get("activation") is not None or row.get("activation_digest") is not None
+        ):
+            raise ValueError(f"{name}: invalid activation evidence for active profile")
+    return profiles
+
+
 if sys.argv[1:] == ["--test-xtask-exec"]:
     pin = tl.blake3_bytes(b"test binary pin")
     for returncode, expected in ((0, (0, None, "exit_no_envelope")), (-15, (None, 15, "signal"))):
         record = make_xtask_exec(["xtask", "check-deps"], returncode, pin)
         tl.validate_exec(record, {"xtask": pin}, 1)
         assert (record["exit"], record["signal"], record["outcome"]) == expected, record
+    sys.exit(0)
+
+if sys.argv[1:2] == ["--test-live-activation"]:
+    report, proof = [json.loads(pathlib.Path(name).read_text()) for name in sys.argv[2:4]]
+    [row] = verify_live_profile_report(report, proof, 0)
+    assert row["activation"]["missing_packages"] == []
+    assert row["activation"]["missing_features"] == [{"package": "app", "feature": "not_present"}]
+    # The independently proven missing feature is on app, a real workspace member.
+    row["activation"]["missing_packages"].append("app")
+    row["activation_digest"] = tl.blake3_bytes(
+        json.dumps(row["activation"], sort_keys=True, separators=(",", ":")).encode()
+    )
+    row["reason"] = "NOT-ACTIVE missing: missing package `app`, missing feature `app/not_present`"
+    try:
+        verify_live_profile_report(report, proof, 0)
+    except ValueError as error:
+        assert str(error) == "missing: NOT-ACTIVE does not match locked Cargo metadata", error
+    else:
+        raise AssertionError("a false missing-package claim was accepted")
     sys.exit(0)
 
 (
@@ -168,6 +227,7 @@ seq = 0
 pass_count = 0
 fail_count = 0
 not_run_count = 0
+inactive_count = 0
 
 
 def emit(
@@ -185,8 +245,9 @@ def emit(
     exec_rec,
     elapsed_ms: float,
     crash_pack=None,
+    verified_inactive=False,
 ):
-    global seq, pass_count, fail_count, not_run_count
+    global seq, pass_count, fail_count, not_run_count, inactive_count
     sorted_inputs = {k: inputs[k] for k in sorted(inputs.keys())}
     inp_digest = blake3_bytes(canon_json(sorted_inputs).encode())
     rec = {
@@ -222,6 +283,8 @@ def emit(
             fail_count += 1
         else:
             not_run_count += 1
+            if verified_inactive:
+                inactive_count += 1
     records.append(rec)
     seq += 1
 
@@ -967,24 +1030,23 @@ def run_live_profile_checks():
     exec_rec = make_xtask_exec(["xtask"] + argv, proc.returncode, bin_xtask_digest)
     try:
         result = json.loads(proc.stdout)
-        profiles = result["profiles"]
-        names = [row["profile_id"] for row in profiles]
-        statuses = {row["verdict"] for row in profiles}
-        valid = (
-            result["mode"] == "live_profiles" and len(names) == len(set(names))
-            and {"m0", "m0-kill-fsql"}.issubset(names)
-            and statuses <= {"PASS", "FAIL", "NOT-RUN"}
-            and ((proc.returncode in (1, 8) and "FAIL" in statuses and result["verdict"] == "FAIL")
-                 or (proc.returncode == 3 and "FAIL" not in statuses and "NOT-RUN" in statuses and result["verdict"] == "NOT-RUN")
-                 or (proc.returncode == 0 and statuses == {"PASS"} and result["verdict"] == "PASS"))
+        proof_proc, _ = run_logged_step(
+            [str(xtask_bin), "profile-activation", "--profiles", str(profiles_toml)],
+            timeout_s=XTASK_TIMEOUT_SECONDS, step="profile.live.activation_proof",
+            seed=seed, inputs=inputs, expected=expected, fault_class=None,
         )
-    except (ValueError, KeyError, TypeError):
-        valid = False
-    if not valid:
+        if proof_proc is None:
+            return
+        if proof_proc.returncode != 0:
+            raise ValueError(f"locked activation proof failed: {proof_proc.stderr.strip()}")
+        profiles = verify_live_profile_report(result, json.loads(proof_proc.stdout), proc.returncode)
+        if not {"m0", "m0-kill-fsql"}.issubset(row["profile_id"] for row in profiles):
+            raise ValueError("live profile report missing the M0 pair")
+    except (ValueError, KeyError, TypeError) as error:
         emit(
             step="profile.live.invocation", seed=seed, inputs=inputs, expected=expected,
             observed={"t": "str", "v": "invalid live profile report"}, cmp_op="eq",
-            verdict="FAIL", decision="refused", reason=(proc.stderr.strip() or "invalid live profile report")[:480],
+            verdict="FAIL", decision="refused", reason=(proc.stderr.strip() or str(error))[:480],
             refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=elapsed,
         )
         return
@@ -993,11 +1055,21 @@ def run_live_profile_checks():
     step_names = set()
     for index, row in enumerate(profiles):
         name = row["profile_id"]
-        step = "profile.live." + re.sub(r"[^a-z0-9_]", "_", name.lower())
+        step = "profile.live." + re.sub(r"[^a-zA-Z0-9_]", "_", name).lower()
         if step in step_names:
             step += f"_{index}"
         step_names.add(step)
         verdict = row["verdict"]
+        if verdict == "NOT-ACTIVE":
+            # The FMT schema uses NOT-RUN for a check that did not execute.
+            # The reason and digest preserve the independently verified outcome.
+            emit(
+                step=step, seed=seed, inputs={**inputs, "profile_activation": row["activation_digest"]},
+                expected=None, observed=None, cmp_op="none", verdict="NOT-RUN", decision="none",
+                reason=row["reason"], refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=elapsed,
+                verified_inactive=True,
+            )
+            continue
         reason = row.get("reason")
         evidence = row.get("evidence")
         tool_refusal = row.get("tool_version_refusal")
@@ -1640,17 +1712,20 @@ run_xtask_step(
 
 # 8. Bracket: run.end
 total_steps = pass_count + fail_count + not_run_count
-overall_verdict = "FAIL" if (fail_count > 0 or not_run_count > 0) else "PASS"
+blocking_not_run = not_run_count - inactive_count
+overall_verdict = "FAIL" if fail_count else "NOT-RUN" if not_run_count else "PASS"
 crash_pack_digest = None
 end_reason = None
 if overall_verdict == "FAIL":
-    end_reason = f"{fail_count} step(s) failed, {not_run_count} not-run"
+    end_reason = f"{fail_count} step(s) failed, {blocking_not_run} blocking not-run"
     crash_pack_digest = tl.persist_crash_pack(
         log_out, "BD-004", run_id, [r["step"] for r in records if r["verdict"] != "PASS"],
         "tests/e2e/bd-004-check-deps.sh", xtask_bin=xtask_bin,
     )
     if crash_pack_digest is None:
         end_reason += f"; {tl.CRASH_PACK_UNAVAILABLE}"
+elif overall_verdict == "NOT-RUN":
+    end_reason = f"{inactive_count} verified NOT-ACTIVE, {blocking_not_run} blocking not-run"
 
 emit(
     step="run.end",
@@ -1785,11 +1860,11 @@ assert int(end_obs["not_run"]) == not_run_count
 
 print(
     f"bd-004-check-deps.sh: {overall_verdict} "
-    f"(steps={total_steps}, pass={pass_count}, fail={fail_count}, not_run={not_run_count}, "
+    f"(steps={total_steps}, pass={pass_count}, fail={fail_count}, not_run={not_run_count}, not_active={inactive_count}, "
     f"cargo_deny={'present' if has_cargo_deny else 'missing-fail'}, "
     f"log={log_out}, log_digest={log_digest}, trace_digest={trace_digest})"
 )
 
-if fail_count > 0 or not_run_count > 0:
+if fail_count or blocking_not_run:
     sys.exit(1)
 sys.exit(0)
