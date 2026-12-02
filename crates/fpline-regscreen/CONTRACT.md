@@ -313,3 +313,44 @@ that combine different issuer filing vintages require an additional explicit
 reconciliation contract and are refused by this same-filing profile. No BD-081
 closure, native Rust execution, independent oracle pass or product qualification
 is claimed by the presence of these sources.
+
+## Gas cross-schedule fuel and annual-quarter comparisons
+
+`cross_schedule_fuel` evaluates an explicitly declared Form 2/2A CID, year and
+system roster at one operational decision cut. It reads actual selected filing
+values and the shared Claim-layer BD-057 quarter owner. Every declared source,
+absent slot, ignored nonfuel row and selected revision lineage contributes to
+the disclosure guard before diagnostic errors are materialized. The guard
+rechecks current rights on each projection; all outputs are internal screens.
+
+Comparison A retains the complete declared Page 508 roster and compares its
+fuel with the same filing's Page 520 fuel. It reports raw and adjusted residuals.
+Numeric equality can identify a possible subtotal but cannot authorize removing
+a station: exclusion requires a cited, admitted subtotal interpretation.
+Ambiguous or inconsistent subtotals and negative fuel remain unsupported.
+Missing, nil, withdrawn and unknown-accuracy observations remain missing (270).
+
+Comparison B checks annual Page 520 lines against actual source-bearing quarters
+with exact calendar, coordinate, vintage, basis and knowledge-cut compatibility.
+Direct quarters and compatible YTD differences use the single quarter owner.
+An annual-minus-Q3 remainder must use the exact compared annual operand and is
+reported as `Unsupported(ConstructionIdentity)`, never independent consistency
+evidence. Signed LAUF remains signed. No second fuel subtraction is introduced.
+
+The Page 518 diagnostic compares annual deliveries including fuel divided by
+the specified fixed 365 with the reported peak day. It always marks physical
+capacity inference unsupported. Meter bias, LAUF behavior and physical-capacity
+requests refuse 104. Comparison tolerances are fixed at
+`max(1 Dth, abs(reference) / 1,000,000)`, with a pinned source identity; callers
+cannot widen them. XBRL requires exact system and station dimensions. Legacy
+system membership is an admitted exact-cell interpretation, and cross-case
+reuse is refused.
+
+This strict Dth library profile does not qualify raw extraction, full external
+census coverage or heterogeneous taxonomy and unit aliases. CER comparison C is
+explicitly unavailable until the single BD-059 boundary/window owner exists.
+BD-300's independent exception roster, KA-MEAS-05 execution, reader verbs,
+rendered packets and stage gates remain outstanding. The regression sources
+exercise real filing/quarter owners using labelled synthetic admissions; they
+are not independent official fixtures or evidence of native test execution.
+BD-084 remains open.
