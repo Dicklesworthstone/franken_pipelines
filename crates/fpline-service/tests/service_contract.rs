@@ -10,20 +10,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fpline_core::hash::hash;
 use fpline_core::{DeploymentId, Opid, WorldId};
 use fpline_envelope::{ExitCode, JsonValue, json};
-use fpline_ledger::{ContextId, DeltaRecord};
+use fpline_ledger::{ContextId, DeltaRecord, LedgerStore};
 use fpline_runtime::storage::DurabilityClass;
 use fpline_service::{
     CallerSurface, CertificateRecord, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap,
-    serve_unix_socket,
+    serve_unix_socket, serve_unix_socket_with_timeout,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -889,6 +890,7 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
         assert_eq!(kahn.envelope.data()["retained_count"], JsonValue::unsigned(2));
 
         // 5c. forecast.register (BD-038 blinded commit) -> RESTART -> verify monotonic anchor & vault reload -> resolve!
+        let target_start = 1_767_225_600_u64; // 2026-01-01T00:00:00Z
         let freg = node.dispatch(ServiceRequest {
             credential: op.clone(),
             peer_uid: 501,
@@ -896,6 +898,8 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
             verb: "forecast.register".into(),
             args: BTreeMap::from([
                 ("question_id".into(), JsonValue::string("Q-T1-C000118-COS")),
+                ("respondent_id".into(), JsonValue::string("C000118")),
+                ("target_start_unix_secs".into(), JsonValue::unsigned(target_start)),
                 ("law_kind".into(), JsonValue::string("gaussian")),
                 ("mean".into(), JsonValue::string("100.0")),
                 ("std_dev".into(), JsonValue::string("5.0")),
@@ -906,6 +910,10 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
         let reg_id = freg.envelope.data()["registration_id"]
             .as_str()
             .expect("fc_ id")
+            .to_owned();
+        let reg_commit_hex = freg.envelope.data()["commitment_digest"]
+            .as_str()
+            .expect("commitment_digest")
             .to_owned();
         assert!(reg_id.starts_with("fc_"));
         let anchor_before_restart = freg
@@ -922,6 +930,8 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
             verb: "forecast.register".into(),
             args: BTreeMap::from([
                 ("question_id".into(), JsonValue::string("Q-T1-C000118-IV")),
+                ("respondent_id".into(), JsonValue::string("C000118")),
+                ("target_start_unix_secs".into(), JsonValue::unsigned(target_start)),
                 ("law_kind".into(), JsonValue::string("interval")),
                 ("lower".into(), JsonValue::string("90.0")),
                 ("upper".into(), JsonValue::string("110.0")),
@@ -933,6 +943,10 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
         let iv_reg_id = ireg.envelope.data()["registration_id"]
             .as_str()
             .expect("interval fc_ id")
+            .to_owned();
+        let iv_commit_hex = ireg.envelope.data()["commitment_digest"]
+            .as_str()
+            .expect("interval commitment_digest")
             .to_owned();
 
         // Drop and reopen ServiceNode to prove private forecast vault reloads & anchors stay monotonic!
@@ -953,8 +967,23 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
             ServiceRoleCap::RepairAdmin,
         ]);
         let op = node.sessions_mut().issue("operator", roles2, CallerSurface::InteractiveHuman, "fplined", 501);
-        let tsa_hex = hash(b"tsa-token-service-test").to_hex();
+        let trust_hex = hash(b"rfc3161-trust-anchor-service-test").to_hex();
         let obs_hex = hash(b"ferc-form6-obs-service-test").to_hex();
+        let encode_hex = |bytes: &[u8]| -> String {
+            let mut s = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(&mut s, "{b:02x}");
+            }
+            s
+        };
+        let reg_proof_bytes = format!("RFC3161-TSTINFO:{reg_commit_hex}").into_bytes();
+        let reg_proof_hex = encode_hex(&reg_proof_bytes);
+        let reg_token_hex = hash(&reg_proof_bytes).to_hex();
+
+        let iv_proof_bytes = format!("TLOG-CP99:{iv_commit_hex}").into_bytes();
+        let iv_proof_hex = encode_hex(&iv_proof_bytes);
+        let iv_token_hex = hash(&iv_proof_bytes).to_hex();
 
         // Late registration (disclosure <= receipt) MUST refuse FPLINE-REF-608 (exit 7)!
         let late = node.dispatch(ServiceRequest {
@@ -966,7 +995,9 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
                 ("registration_id".into(), JsonValue::string(&reg_id)),
                 ("receipt_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
                 ("disclosure_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
-                ("receipt_token_digest".into(), JsonValue::string(&tsa_hex)),
+                ("trust_anchor_digest".into(), JsonValue::string(&trust_hex)),
+                ("proof_hex".into(), JsonValue::string(&reg_proof_hex)),
+                ("receipt_token_digest".into(), JsonValue::string(&reg_token_hex)),
                 ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
                 ("outcome_value".into(), JsonValue::string("102.0")),
             ]),
@@ -984,8 +1015,10 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
             args: BTreeMap::from([
                 ("registration_id".into(), JsonValue::string(&reg_id)),
                 ("receipt_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
-                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_760_086_400)),
-                ("receipt_token_digest".into(), JsonValue::string(&tsa_hex)),
+                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_776_470_400)),
+                ("trust_anchor_digest".into(), JsonValue::string(&trust_hex)),
+                ("proof_hex".into(), JsonValue::string(&reg_proof_hex)),
+                ("receipt_token_digest".into(), JsonValue::string(&reg_token_hex)),
                 ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
                 ("outcome_value".into(), JsonValue::string("102.0")),
             ]),
@@ -1015,8 +1048,10 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
                 ("log_id".into(), JsonValue::string("tlog.m0.v1")),
                 ("checkpoint_index".into(), JsonValue::unsigned(99)),
                 ("receipt_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
-                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_760_086_400)),
-                ("receipt_token_digest".into(), JsonValue::string(&tsa_hex)),
+                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_776_470_400)),
+                ("trust_anchor_digest".into(), JsonValue::string(&trust_hex)),
+                ("proof_hex".into(), JsonValue::string(&iv_proof_hex)),
+                ("receipt_token_digest".into(), JsonValue::string(&iv_token_hex)),
                 ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
                 ("outcome_value".into(), JsonValue::string("105.0")),
             ]),
@@ -1049,4 +1084,507 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
         );
         assert_eq!(xw.envelope.data()["identifier_valid"], JsonValue::Bool(true));
     }
+}
+
+#[test]
+fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy_upgrade() {
+    let dir = scratch_dir("hardening");
+    let secret = *hash(b"service-hardening-secret").as_bytes();
+    let full_roles = BTreeSet::from([
+        ServiceRoleCap::PublicRead,
+        ServiceRoleCap::OperatorRead,
+        ServiceRoleCap::FilingWrite,
+        ServiceRoleCap::CertRead,
+        ServiceRoleCap::RepairAdmin,
+    ]);
+    let analyst_roles = BTreeSet::from([
+        ServiceRoleCap::PublicRead,
+        ServiceRoleCap::OperatorRead,
+        ServiceRoleCap::FilingWrite,
+    ]);
+
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        shadow_world(),
+        secret,
+        Some(&wording_toml()),
+    )
+    .expect("open primary node");
+
+    // 1. Exclusive OS lock fences a second ServiceNode::open on the SAME data_dir!
+    assert!(
+        ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).is_err(),
+        "second concurrent ServiceNode on same data_dir must fail closed"
+    );
+
+    let alice = node.sessions_mut().issue(
+        "alice",
+        analyst_roles.clone(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        501,
+    );
+    let bob = node.sessions_mut().issue(
+        "bob",
+        analyst_roles,
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        502,
+    );
+    let admin = node.sessions_mut().issue(
+        "admin",
+        full_roles.clone(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        503,
+    );
+
+    // 2. Socket hardening: (a) stalled peer times out cleanly without wedging peer 2,
+    //    (b) unterminated NDJSON frame (EOF without '\n') refuses 201 and NEVER mutates state!
+    let sock_dir = SocketTestDir::new();
+    let sock_path = sock_dir.socket_path();
+    let sock_c = sock_path.clone();
+    let alice_c = alice.clone();
+    let client_thread = thread::spawn(move || {
+        // Peer 1: connects and stalls without sending any bytes.
+        let mut stalled = None;
+        for _ in 0..100 {
+            if let Ok(s) = UnixStream::connect(&sock_c) {
+                stalled = Some(s);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _stalled_guard = stalled.expect("connect stalled peer");
+
+        // Peer 2: sends unterminated NDJSON filing.ingest (NO trailing '\n') + shuts down write side.
+        let mut s2 = UnixStream::connect(&sock_c).expect("connect unterminated peer");
+        let bad_req = JsonValue::Object(BTreeMap::from([
+            ("credential_id".into(), JsonValue::string(&alice_c.credential_id)),
+            ("token".into(), JsonValue::string(&alice_c.token)),
+            ("peer_uid".into(), JsonValue::unsigned(501)),
+            ("audience".into(), JsonValue::string("fplined")),
+            ("verb".into(), JsonValue::string("filing.ingest")),
+            (
+                "args".into(),
+                JsonValue::Object(BTreeMap::from([
+                    ("fact_id".into(), JsonValue::string("ff_must_not_commit")),
+                    ("amount_mantissa".into(), JsonValue::string("12345")),
+                ])),
+            ),
+        ]));
+        let raw_no_lf = json::encode(&bad_req).unwrap();
+        s2.write_all(&raw_no_lf).unwrap();
+        s2.flush().unwrap();
+        s2.shutdown(Shutdown::Write).unwrap();
+        let mut reply2 = String::new();
+        BufReader::new(s2).read_line(&mut reply2).unwrap();
+
+        // Peer 3: valid LF-terminated doctor.run succeeds cleanly right after stalled peer & bad frame!
+        let mut s3 = UnixStream::connect(&sock_c).expect("connect valid peer");
+        let ok_req = JsonValue::Object(BTreeMap::from([
+            ("credential_id".into(), JsonValue::string(&alice_c.credential_id)),
+            ("token".into(), JsonValue::string(&alice_c.token)),
+            ("peer_uid".into(), JsonValue::unsigned(501)),
+            ("audience".into(), JsonValue::string("fplined")),
+            ("verb".into(), JsonValue::string("doctor.run")),
+            ("args".into(), JsonValue::Object(BTreeMap::new())),
+        ]));
+        let mut ok_line = json::encode(&ok_req).unwrap();
+        ok_line.push(b'\n');
+        s3.write_all(&ok_line).unwrap();
+        s3.flush().unwrap();
+        let mut reply3 = String::new();
+        BufReader::new(s3).read_line(&mut reply3).unwrap();
+        (reply2, reply3)
+    });
+
+    assert_eq!(
+        serve_unix_socket_with_timeout(&mut node, &sock_path, Some(3), Duration::from_millis(150))
+            .expect("serve 3 requests with timeout"),
+        3
+    );
+    let (reply2, reply3) = client_thread.join().unwrap();
+    let v2 = json::parse(reply2.as_bytes()).expect("parse reply2");
+    assert_eq!(v2.get("exit"), Some(&JsonValue::unsigned(2)));
+    assert_eq!(
+        v2.get("envelope")
+            .and_then(|e| e.get("refusal"))
+            .and_then(|r| r.get("code")),
+        Some(&JsonValue::string("FPLINE-REF-201"))
+    );
+    let v3 = json::parse(reply3.as_bytes()).expect("parse reply3");
+    assert_eq!(v3.get("exit"), Some(&JsonValue::unsigned(0)));
+    assert_eq!(
+        node.ledger_mut().head(ContextId::CellFil).seq,
+        0,
+        "unterminated NDJSON frame must never mutate CELL-FIL"
+    );
+
+    // 3. Empty packet.prepare refuses 201 NoAdmittedFacts!
+    let empty_pkt = node.dispatch(ServiceRequest {
+        credential: alice.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "packet.prepare".into(),
+        args: BTreeMap::from([
+            ("kind".into(), JsonValue::string("ratebase")),
+            ("company_id".into(), JsonValue::string("C999999")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(empty_pkt.exit, ExitCode::DomainLaw);
+    assert_eq!(empty_pkt.envelope.refusal().unwrap().code(), 201);
+
+    // 4. explain.id refuses nonexistent pkt_* and anc_* instead of returning Ok!
+    for missing_id in ["pkt_deadbeefdeadbeef", "anc_9999999999999999"] {
+        let ex = node.dispatch(ServiceRequest {
+            credential: alice.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "explain.id".into(),
+            args: BTreeMap::from([("id".into(), JsonValue::string(missing_id))]),
+            idempotency_key: None,
+        });
+        assert_eq!(ex.exit, ExitCode::DomainLaw, "missing {missing_id} must refuse");
+        assert_eq!(ex.envelope.refusal().unwrap().code(), 201);
+    }
+
+    // 5. Ingest USD fact + BBL fact with durable idempotency key + prepare packet with idempotency key.
+    let usd_args = BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_usd")),
+        ("company_id".into(), JsonValue::string("C000118")),
+        ("amount_mantissa".into(), JsonValue::string("100000000")),
+        ("amount_unit".into(), JsonValue::string("USD")),
+    ]);
+    let r_usd = node.dispatch(ServiceRequest {
+        credential: alice.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: usd_args.clone(),
+        idempotency_key: Some("fpline1:fil:reconcile:usd".into()),
+    });
+    assert_eq!(r_usd.exit, ExitCode::Ok);
+
+    let r_bbl = node.dispatch(ServiceRequest {
+        credential: alice.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_bbl")),
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("amount_mantissa".into(), JsonValue::string("250000000")),
+            ("amount_unit".into(), JsonValue::string("BBL")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(r_bbl.exit, ExitCode::Ok);
+
+    // Mixed-unit aggregate (100 USD + 250 BBL) MUST refuse 101!
+    let mix_agg = node.dispatch(ServiceRequest {
+        credential: alice.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.query".into(),
+        args: BTreeMap::from([
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("aggregate".into(), JsonValue::Bool(true)),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(mix_agg.exit, ExitCode::DomainLaw);
+    assert_eq!(mix_agg.envelope.refusal().unwrap().code(), 101);
+
+    let pkt_args = BTreeMap::from([
+        ("kind".into(), JsonValue::string("ratebase")),
+        ("company_id".into(), JsonValue::string("C000118")),
+    ]);
+    let pkt1 = node.dispatch(ServiceRequest {
+        credential: alice.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "packet.prepare".into(),
+        args: pkt_args.clone(),
+        idempotency_key: Some("fpline1:pkt:reconcile:1".into()),
+    });
+    assert_eq!(pkt1.exit, ExitCode::Ok);
+    let scr_seq_after_pkt1 = node.ledger_mut().head(ContextId::CellScr).seq;
+    let pkt_replay = node.dispatch(ServiceRequest {
+        credential: alice.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "packet.prepare".into(),
+        args: pkt_args.clone(),
+        idempotency_key: Some("fpline1:pkt:reconcile:1".into()),
+    });
+    assert_eq!(pkt_replay.exit, ExitCode::Ok);
+    assert_eq!(pkt_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, scr_seq_after_pkt1);
+
+    // 6. Forecast ownership wall (INV-SUB-32), idempotency, and derived Nowcast!
+    #[cfg(feature = "m0")]
+    {
+        let target_start = 1_767_225_600_u64; // 2026-01-01
+        let f_args = BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-WALL-1")),
+            ("respondent_id".into(), JsonValue::string("C000118")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(target_start)),
+            ("law_kind".into(), JsonValue::string("gaussian")),
+            ("mean".into(), JsonValue::string("100.0")),
+            ("std_dev".into(), JsonValue::string("5.0")),
+        ]);
+        let reg1 = node.dispatch(ServiceRequest {
+            credential: alice.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.register".into(),
+            args: f_args.clone(),
+            idempotency_key: Some("fpline1:fc:reg:1".into()),
+        });
+        assert_eq!(reg1.exit, ExitCode::Ok);
+        let fc_id = reg1.envelope.data()["registration_id"].as_str().unwrap().to_owned();
+        let fc_commit = reg1.envelope.data()["commitment_digest"].as_str().unwrap().to_owned();
+        let fc_seq_before = node.ledger_mut().head(ContextId::CellFcst).seq;
+        // Same idempotency key replays without advancing CELL-FCST; modified args -> 560!
+        let reg_replay = node.dispatch(ServiceRequest {
+            credential: alice.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.register".into(),
+            args: f_args,
+            idempotency_key: Some("fpline1:fc:reg:1".into()),
+        });
+        assert_eq!(reg_replay.exit, ExitCode::Ok);
+        assert_eq!(reg_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+        assert_eq!(node.ledger_mut().head(ContextId::CellFcst).seq, fc_seq_before);
+
+        // Bob (not author, not RepairAdmin) cannot explain or resolve Alice's forecast (uniform 201)!
+        let bob_explain = node.dispatch(ServiceRequest {
+            credential: bob.clone(),
+            peer_uid: 502,
+            audience: "fplined".into(),
+            verb: "explain.id".into(),
+            args: BTreeMap::from([("id".into(), JsonValue::string(&fc_id))]),
+            idempotency_key: None,
+        });
+        assert_eq!(bob_explain.exit, ExitCode::DomainLaw);
+        assert_eq!(bob_explain.envelope.refusal().unwrap().code(), 201);
+
+        // RepairAdmin CAN explain Alice's forecast, whereas Bob got uniform 201!
+        let admin_explain = node.dispatch(ServiceRequest {
+            credential: admin.clone(),
+            peer_uid: 503,
+            audience: "fplined".into(),
+            verb: "explain.id".into(),
+            args: BTreeMap::from([("id".into(), JsonValue::string(&fc_id))]),
+            idempotency_key: None,
+        });
+        assert_eq!(admin_explain.exit, ExitCode::Ok);
+        assert_eq!(admin_explain.envelope.data()["kind"], JsonValue::string("forecast_registration"));
+
+        let proof_bytes = format!("TSA:{fc_commit}").into_bytes();
+        let mut proof_hex = String::new();
+        for b in &proof_bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut proof_hex, "{b:02x}");
+        }
+        let tok_hex = hash(&proof_bytes).to_hex();
+        let trust_hex = hash(b"tsa-root-ca").to_hex();
+        let obs_hex = hash(b"form6-obs").to_hex();
+        let res_args = BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&fc_id)),
+            // Receipt on 2026-01-02 (after target_start 2026-01-01) -> derived Nowcast!
+            ("receipt_unix_secs".into(), JsonValue::unsigned(target_start + 86_400)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(target_start + 10_000_000)),
+            ("trust_anchor_digest".into(), JsonValue::string(&trust_hex)),
+            ("proof_hex".into(), JsonValue::string(&proof_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(&tok_hex)),
+            ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+            ("outcome_value".into(), JsonValue::string("101.0")),
+        ]);
+        let bob_resolve = node.dispatch(ServiceRequest {
+            credential: bob.clone(),
+            peer_uid: 502,
+            audience: "fplined".into(),
+            verb: "forecast.resolve".into(),
+            args: res_args.clone(),
+            idempotency_key: None,
+        });
+        assert_eq!(bob_resolve.exit, ExitCode::DomainLaw);
+        assert_eq!(bob_resolve.envelope.refusal().unwrap().code(), 201);
+
+        // Alice resolves cleanly -> derived Nowcast + idempotent replay!
+        let alice_res = node.dispatch(ServiceRequest {
+            credential: alice.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.resolve".into(),
+            args: res_args.clone(),
+            idempotency_key: Some("fpline1:fc:res:1".into()),
+        });
+        assert_eq!(alice_res.exit, ExitCode::Ok, "alice resolve failed: {}", alice_res.human);
+        assert_eq!(alice_res.envelope.data()["disposition"], JsonValue::string("nowcast"));
+        let alice_res_replay = node.dispatch(ServiceRequest {
+            credential: alice.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.resolve".into(),
+            args: res_args,
+            idempotency_key: Some("fpline1:fc:res:1".into()),
+        });
+        assert_eq!(alice_res_replay.exit, ExitCode::Ok);
+        assert_eq!(alice_res_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    }
+
+    // 7. Crash-window reconciliation: wipe idempotency.json on disk, restart ServiceNode,
+    //    verify ledger-reconciled idempotency STILL replays & detects 560 conflict!
+    let fil_seq_before = node.ledger_mut().head(ContextId::CellFil).seq;
+    drop(node);
+    fs::write(
+        dir.join("idempotency/idempotency.json"),
+        br#"{"schema":"fpline.idempotency/1","records":[]}"#,
+    )
+    .expect("simulate crash-window empty idempotency table");
+
+    let mut restarted = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        shadow_world(),
+        secret,
+        Some(&wording_toml()),
+    )
+    .expect("reopen node with ledger idempotency reconciliation");
+    let alice2 = restarted.sessions_mut().issue(
+        "alice",
+        full_roles.clone(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        501,
+    );
+    let rec_replay = restarted.dispatch(ServiceRequest {
+        credential: alice2.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: usd_args,
+        idempotency_key: Some("fpline1:fil:reconcile:usd".into()),
+    });
+    assert_eq!(rec_replay.exit, ExitCode::Ok);
+    assert_eq!(rec_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(
+        restarted.ledger_mut().head(ContextId::CellFil).seq,
+        fil_seq_before,
+        "ledger-reconciled idempotency replay must not duplicate CELL-FIL commit"
+    );
+    let rec_conflict = restarted.dispatch(ServiceRequest {
+        credential: alice2.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_usd")),
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("amount_mantissa".into(), JsonValue::string("999999999")),
+            ("amount_unit".into(), JsonValue::string("USD")),
+        ]),
+        idempotency_key: Some("fpline1:fil:reconcile:usd".into()),
+    });
+    assert_eq!(rec_conflict.exit, ExitCode::Conflict);
+    assert_eq!(rec_conflict.envelope.refusal().unwrap().code(), 560);
+
+    // 8. Corrupt committed "filing.fact" delta fails closed on restart (never silently drops facts!).
+    let fil_writer = restarted
+        .ledger_mut()
+        .writer_owner(ContextId::CellFil)
+        .unwrap_or("fplined-CELL-FIL")
+        .to_owned();
+    let ts = Instant::from_unix_seconds(1_751_328_500);
+    let ev = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).unwrap();
+    restarted
+        .ledger_mut()
+        .append_batch(
+            ContextId::CellFil,
+            "batch-corrupt-fact",
+            &fil_writer,
+            "m0-dev",
+            hash(b"stack"),
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "ff_corrupt".into(),
+                kind: "filing.fact".into(),
+                lane: "public".into(),
+                cas_root: None,
+                refs: vec![],
+                payload: b"NOT-VALID-JSON".to_vec(),
+            }],
+            vec![],
+            Some(ev),
+        )
+        .expect("append corrupt filing.fact delta");
+    let _ = (&bob, &admin);
+    drop(restarted);
+    assert!(
+        ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).is_err(),
+        "undecodable committed filing.fact delta must fail closed on startup"
+    );
+
+    // 9. Legacy CELL-FIL producer upgrade compatibility: existing segment written by `"alice"`
+    //    still allows subsequent filing.ingest through ServiceNode without DuplicateWriter!
+    let legacy_dir = scratch_dir("legacy-upgrade");
+    {
+        let mut raw_ledger = LedgerStore::open(legacy_dir.join("ledger"), "local_testfs").expect("open raw ledger");
+        let legacy_ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).unwrap();
+        let valid_payload = br#"{"fact_id":"ff_legacy","company_id":"C000118","form_kind":"FORM-6","report_year":2024,"schedule":"P700","line_code":"L09","account":"300","amount_mantissa":"100000000","amount_scale":6,"amount_unit":"USD","effective_utc_ns":"1704067200000000000","decision_utc_ns":"1711929600000000000"}"#;
+        raw_ledger
+            .append_batch(
+                ContextId::CellFil,
+                "batch-legacy-1",
+                "alice",
+                "m0-dev",
+                hash(b"stack"),
+                DurabilityClass::Durable,
+                vec![DeltaRecord {
+                    subject: "ff_legacy".into(),
+                    kind: "filing.fact".into(),
+                    lane: "public".into(),
+                    cas_root: None,
+                    refs: vec![],
+                    payload: valid_payload.to_vec(),
+                }],
+                vec![],
+                Some(legacy_ev),
+            )
+            .expect("append legacy alice batch");
+    }
+    let mut upgraded = ServiceNode::open(
+        ProcessRole::Daemon,
+        &legacy_dir,
+        shadow_world(),
+        secret,
+        None,
+    )
+    .expect("open upgraded service node over legacy CELL-FIL");
+    let bob_upg = upgraded.sessions_mut().issue(
+        "bob-new",
+        full_roles,
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        502,
+    );
+    let r_upg = upgraded.dispatch(ServiceRequest {
+        credential: bob_upg,
+        peer_uid: 502,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_after_upgrade")),
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("amount_mantissa".into(), JsonValue::string("50000000")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(r_upg.exit, ExitCode::Ok, "upgraded CELL-FIL ingest failed: {}", r_upg.human);
 }

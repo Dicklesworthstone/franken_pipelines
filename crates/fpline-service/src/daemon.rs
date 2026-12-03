@@ -158,8 +158,12 @@ impl ServiceNode {
             ContextId::CellAud,
         ] {
             let seq = ledger.head(ctx).seq;
+            let writer_id = ledger
+                .writer_owner(ctx)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("fplined-{}", ctx.as_str()));
             supervisor
-                .register_writer(ctx.as_str(), format!("fplined-{}", ctx.as_str()), seq)
+                .register_writer(ctx.as_str(), writer_id, seq)
                 .map_err(|e| format!("register supervisor writer {}: {e}", ctx.as_str()))?;
             if let Some(refusal) = ledger.is_degraded(ctx) {
                 let _ = supervisor.report_writer_failure(
@@ -238,6 +242,7 @@ impl ServiceNode {
             stack_lock_digest,
             tz_snapshot_digest,
         };
+        node.reconcile_idempotency_from_ledger();
         #[cfg(feature = "m0")]
         node.reload_forecast_vault()?;
         node.publish_current_anchor()?;
@@ -245,17 +250,67 @@ impl ServiceNode {
         Ok(node)
     }
 
+    /// Recover committed idempotency keys embedded in authoritative ledger deltas across
+    /// `CELL-FIL`, `CELL-SCR`, and `CELL-FCST`, closing the crash window between durable
+    /// ledger append and `idempotency.json` persistence.
+    fn reconcile_idempotency_from_ledger(&mut self) {
+        for (ctx, prefix) in [
+            (ContextId::CellFil, "fil"),
+            (ContextId::CellScr, "scr"),
+            (ContextId::CellFcst, "fcst"),
+        ] {
+            for b in self.ledger.batches_for(ctx) {
+                for d in &b.deltas {
+                    if let Ok(JsonValue::Object(map)) = json::parse(&d.payload)
+                        && let (Some(key), Some(req_digest)) = (
+                            map.get("_idem_key").and_then(JsonValue::as_str),
+                            map.get("_idem_req_digest").and_then(JsonValue::as_str),
+                        )
+                    {
+                        let origin_principal = map
+                            .get("_idem_principal")
+                            .and_then(JsonValue::as_str)
+                            .unwrap_or("recovered")
+                            .to_owned();
+                        let status_ref = map
+                            .get("_idem_status_ref")
+                            .and_then(JsonValue::as_str)
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| format!("{prefix}_{:08}", b.seq));
+                        let outcome_json = String::from_utf8_lossy(&d.payload).into_owned();
+                        self.idempotency.insert_recovered(StoredIdempotencyRecord {
+                            key: key.to_owned(),
+                            request_digest: req_digest.to_owned(),
+                            origin_principal,
+                            status_ref,
+                            outcome_json,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
     /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
+    /// Fails closed if any committed `filing.fact` delta cannot be decoded.
     fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let mut batches = Vec::new();
         let mut hwm: BTreeMap<String, u64> = BTreeMap::new();
         for b in self.ledger.batches_for(ContextId::CellFil) {
             let mut events = Vec::new();
             for d in &b.deltas {
-                if d.kind == "filing.fact"
-                    && let Some(row) = decode_filing_delta(b.seq, d)
-                {
+                if d.kind == "filing.fact" {
+                    let Some(row) = decode_filing_delta(b.seq, d) else {
+                        self.projection.begin_rebuild(format!(
+                            "undecodable filing.fact delta at CELL-FIL seq {}",
+                            b.seq
+                        ));
+                        return Err(format!(
+                            "cannot rebuild projection: undecodable filing.fact delta at CELL-FIL seq {} subject '{}'",
+                            b.seq, d.subject
+                        ));
+                    };
                     events.push(ProjectionEvent::UpsertFilingFact(row));
                 }
             }
@@ -355,12 +410,18 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
             #[cfg(feature = "m0")]
-            "forecast.register" => self.handle_forecast_register(&session, &req.args),
+            "forecast.register" => {
+                self.handle_forecast_register(&session, &req.args, req.idempotency_key.as_deref())
+            }
             #[cfg(feature = "m0")]
-            "forecast.resolve" => self.handle_forecast_resolve(&session, &req.args),
+            "forecast.resolve" => {
+                self.handle_forecast_resolve(&session, &req.args, req.idempotency_key.as_deref())
+            }
             #[cfg(feature = "m0")]
             "crosswalk.normalize" => self.handle_crosswalk_normalize(&session, &req.args),
-            "packet.prepare" => self.handle_packet_prepare(&session, &req.args),
+            "packet.prepare" => {
+                self.handle_packet_prepare(&session, &req.args, req.idempotency_key.as_deref())
+            }
             "explain.id" => self.handle_explain_id(&session, &req.args),
             "cert.show" => self.handle_cert_show(&session, &req.args),
             "snapshot.export_public" => self.handle_export_public_snapshot(&session),
@@ -921,7 +982,19 @@ impl ServiceNode {
         };
         let subject_filter = args.get("subject").and_then(JsonValue::as_str);
         let kind_filter = args.get("kind").and_then(JsonValue::as_str);
-        let diff = anchor_diff(&self.ledger, from_anc, to_anc, subject_filter, kind_filter, None);
+        let visible_lane = if session.roles.contains(&ServiceRoleCap::OperatorRead) {
+            "operator"
+        } else {
+            "public"
+        };
+        let diff = anchor_diff(
+            &self.ledger,
+            from_anc,
+            to_anc,
+            subject_filter,
+            kind_filter,
+            Some(visible_lane),
+        );
         let deltas: Vec<JsonValue> = diff
             .entries
             .iter()
@@ -1446,8 +1519,9 @@ impl ServiceNode {
             );
         }
 
-        // 1. Store canonical immutable source record in CAS (`FMT-CAS-1`).
-        let source_obj = JsonValue::Object(BTreeMap::from([
+        // 1. Store canonical immutable source record in CAS (`FMT-CAS-1`), embedding any
+        //    idempotency key so a crash before `idempotency.json` write recovers cleanly on restart.
+        let mut source_map = BTreeMap::from([
             ("fact_id".into(), JsonValue::string(&fact_id)),
             ("company_id".into(), JsonValue::string(&company_id)),
             ("form_kind".into(), JsonValue::string(&form_kind)),
@@ -1459,7 +1533,16 @@ impl ServiceNode {
             ("amount_scale".into(), JsonValue::unsigned(u64::from(amount_scale))),
             ("amount_unit".into(), JsonValue::string(&amount_unit)),
             ("submitted_by".into(), JsonValue::string(&session.principal_id)),
-        ]));
+        ]);
+        if let Some(ref key) = scoped_key {
+            source_map.insert("_idem_key".into(), JsonValue::string(key));
+            source_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            source_map.insert(
+                "_idem_principal".into(),
+                JsonValue::string(&session.principal_id),
+            );
+        }
+        let source_obj = JsonValue::Object(source_map);
         let source_bytes = match json::encode(&source_obj) {
             Ok(b) => b,
             Err(e) => {
@@ -1505,10 +1588,15 @@ impl ServiceNode {
             expected_seq: head.seq,
             expected_digest: head.digest,
         };
+        let fil_writer = self
+            .ledger
+            .writer_owner(ContextId::CellFil)
+            .unwrap_or("fplined-CELL-FIL")
+            .to_owned();
         let receipt = match self.ledger.append_batch(
             ContextId::CellFil,
             format!("batch-fil-{}", head.seq + 1),
-            "fplined-CELL-FIL",
+            &fil_writer,
             "m0-dev",
             self.stack_lock_digest,
             DurabilityClass::Durable,
@@ -1630,12 +1718,13 @@ impl ServiceNode {
                 status_ref: format!("fil_{:08}", receipt.seq),
                 outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
             }) {
+                // Ledger already committed durably; report 505 Indeterminate (exit 9), never exit 5.
                 return self.reply_refusal(
                     "filing.ingest",
-                    542,
-                    "IdempotencyCommitFailed",
-                    &e,
-                    ExitCode::FoundationIo,
+                    505,
+                    "Indeterminate",
+                    &format!("ledger committed seq {} but idempotency table persist failed (replay with same key): {e}", receipt.seq),
+                    ExitCode::Indeterminate,
                     vec![],
                 );
             }
@@ -2351,7 +2440,7 @@ fn sanitize_envelope_token(input: &str, fallback: &str) -> String {
     }
 }
 
-fn scoped_idem_key(world: &WorldId, principal: &str, key: &str) -> String {
+pub(crate) fn scoped_idem_key(world: &WorldId, principal: &str, key: &str) -> String {
     let world_s = world.to_string();
     format!(
         "{}:{}:{}:{}:{}",
@@ -2363,7 +2452,7 @@ fn scoped_idem_key(world: &WorldId, principal: &str, key: &str) -> String {
     )
 }
 
-fn request_fingerprint(
+pub(crate) fn request_fingerprint(
     principal: &str,
     verb: &str,
     args: &BTreeMap<String, JsonValue>,

@@ -26,7 +26,9 @@ use fpline_time::{Instant, TimeEvidence, TimeSource};
 use crate::daemon::{json_u64, optional_bool_arg};
 use crate::daemon::{
     ServiceNode, ServiceReply, hex_bytes, optional_opt_str_arg, optional_str_arg,
+    request_fingerprint, scoped_idem_key,
 };
+use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 #[cfg(feature = "m0")]
@@ -121,65 +123,119 @@ impl ServiceNode {
             return self.reply_ok("explain.id", anchor, data, format!("explain {id}"));
         }
 
-        // 2. Runtime prefixes (`anc_`, `fc_`, `cert_`, `ff_`, `gtr_`, `odr_`, `bcv_`, `pev_`)
-        let prefix_info: Option<(&str, &str, &str)> = if id.starts_with("anc_") {
-            Some(("anchor", "CELL-ALL (FMT-ANCHOR-1)", "§39.8 causal cut anchor"))
-        } else if id.starts_with("fc_") {
-            Some(("forecast_registration", "CELL-FCST (BD-038)", "§10.4 blinded forecast registration"))
-        } else if id.starts_with("cert_") {
-            Some(("certificate", "CELL-GATE", "§51 signed/verified evidence certificate"))
-        } else if id.starts_with("ff_") {
-            Some(("filing_fact", "CELL-FIL (BD-035)", "§47.6 vintage-keyed FilingFact"))
-        } else if id.starts_with("gtr_") {
-            Some(("gate_record", "CELL-GATE (BD-097)", "§51.10 authority gate record"))
-        } else if id.starts_with("odr_") {
-            Some(("owner_decision_record", "CELL-DEC (BD-047)", "§54.5 append-only owner decision"))
-        } else if id.starts_with("bcv_") {
-            Some(("boundary_coverage", "CELL-SRC (BD-059)", "D-14 rule 1 boundary coverage record"))
-        } else if id.starts_with("pev_") {
-            Some(("position_event", "CELL-REG (BD-088)", "regulatory ceiling/moratorium calendar event"))
-        } else if id.starts_with("pkt_") {
-            Some(("evidence_packet", "CELL-SCR (BD-092)", "anchor-pinned screen-only Ratebase evidence packet"))
-        } else {
-            None
-        };
+        // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) MUST resolve against real committed state
+        //    under role + record-level ownership walls (INV-SUB-32: uniform RecordNotFound for absent/walled IDs).
+        if id.starts_with("anc_") {
+            let Some(anc) = self.anchors.get(id) else {
+                return self.reply_refusal(
+                    "explain.id",
+                    201,
+                    "RecordNotFound",
+                    "Requested record was not found or is not visible at the caller's authority level.",
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            };
+            data.insert("kind".into(), JsonValue::string("anchor"));
+            data.insert("owning_context".into(), JsonValue::string("CELL-ALL (FMT-ANCHOR-1)"));
+            data.insert("anchor_digest".into(), JsonValue::string(anc.digest().to_hex()));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (anchor)"));
+        }
 
-        let Some((kind, context, summary)) = prefix_info else {
+        if id.starts_with("pkt_") {
+            if session.roles.contains(&ServiceRoleCap::OperatorRead) {
+                for b in self.ledger.batches_for(ContextId::CellScr) {
+                    for d in &b.deltas {
+                        if d.kind == "packet.ratebase" && d.subject == id {
+                            data.insert("kind".into(), JsonValue::string("evidence_packet"));
+                            data.insert("owning_context".into(), JsonValue::string("CELL-SCR (BD-092)"));
+                            data.insert("cell_scr_seq".into(), JsonValue::unsigned(b.seq));
+                            if let Some(root) = d.cas_root {
+                                data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
+                            }
+                            data.insert("found_live".into(), JsonValue::Bool(true));
+                            let anchor = self.latest_anchor_id.clone();
+                            return self.reply_ok(
+                                "explain.id",
+                                anchor,
+                                data,
+                                format!("explain {id} (evidence_packet)"),
+                            );
+                        }
+                    }
+                }
+            }
             return self.reply_refusal(
                 "explain.id",
                 201,
-                "UnknownIdPrefix",
-                "Unrecognized identifier prefix; expected FPLINE-REF-nnn or registered runtime prefix.",
+                "RecordNotFound",
+                "Requested record was not found or is not visible at the caller's authority level.",
                 ExitCode::DomainLaw,
                 vec![],
             );
-        };
+        }
 
-        data.insert("kind".into(), JsonValue::string(kind));
-        data.insert("owning_context".into(), JsonValue::string(context));
-        data.insert("summary".into(), JsonValue::string(summary));
-
-        // Attach live existence metadata ONLY when authorized by caller's role.
-        if id.starts_with("anc_") && self.anchors.contains_key(id) {
-            data.insert("found_live".into(), JsonValue::Bool(true));
-        } else if id.starts_with("cert_")
-            && session.roles.contains(&ServiceRoleCap::CertRead)
-            && let Some(cert) = self.certificates.get(id)
-        {
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            data.insert("gate_id".into(), JsonValue::string(&cert.gate_id));
-            data.insert("subject".into(), JsonValue::string(&cert.subject));
-        } else {
-            #[cfg(feature = "m0")]
-            if id.starts_with("fc_")
-                && session.roles.contains(&ServiceRoleCap::OperatorRead)
-                && let Some(fc) = self.forecasts.get(id)
+        if id.starts_with("cert_") {
+            if session.roles.contains(&ServiceRoleCap::CertRead)
+                && let Some(cert) = self.certificates.get(id)
             {
+                data.insert("kind".into(), JsonValue::string("certificate"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-GATE"));
                 data.insert("found_live".into(), JsonValue::Bool(true));
-                data.insert(
-                    "question_id".into(),
-                    JsonValue::string(&fc.registration.question_id),
-                );
+                data.insert("gate_id".into(), JsonValue::string(&cert.gate_id));
+                data.insert("subject".into(), JsonValue::string(&cert.subject));
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (certificate)"));
+            }
+            return self.reply_refusal(
+                "explain.id",
+                201,
+                "RecordNotFound",
+                "Requested record was not found or is not visible at the caller's authority level.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+
+        if id.starts_with("ff_") {
+            if session.roles.contains(&ServiceRoleCap::OperatorRead)
+                && let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default())
+                && let Some(row) = ans.value.iter().find(|r| r.fact_id == id)
+            {
+                data.insert("kind".into(), JsonValue::string("filing_fact"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-FIL (BD-035)"));
+                data.insert("found_live".into(), JsonValue::Bool(true));
+                data.insert("company_id".into(), JsonValue::string(&row.company_id));
+                data.insert("form_kind".into(), JsonValue::string(&row.form_kind));
+                data.insert("report_year".into(), JsonValue::unsigned(u64::from(row.report_year)));
+                data.insert("amount_unit".into(), JsonValue::string(&row.amount_unit));
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (filing_fact)"));
+            }
+            return self.reply_refusal(
+                "explain.id",
+                201,
+                "RecordNotFound",
+                "Requested record was not found or is not visible at the caller's authority level.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+
+        if id.starts_with("fc_") {
+            #[cfg(feature = "m0")]
+            if session.roles.contains(&ServiceRoleCap::OperatorRead)
+                && let Some(fc) = self.forecasts.get(id)
+                && (fc.registration.author_principal == session.principal_id
+                    || session.roles.contains(&ServiceRoleCap::RepairAdmin))
+            {
+                data.insert("kind".into(), JsonValue::string("forecast_registration"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-FCST (BD-038)"));
+                data.insert("found_live".into(), JsonValue::Bool(true));
+                data.insert("question_id".into(), JsonValue::string(&fc.registration.question_id));
+                data.insert("respondent_id".into(), JsonValue::string(&fc.registration.respondent_id));
                 data.insert(
                     "commitment_digest".into(),
                     JsonValue::string(fc.commitment.commitment_digest.to_hex()),
@@ -188,23 +244,89 @@ impl ServiceNode {
                 if let Some(rd) = fc.resolution_digest {
                     data.insert("resolution_digest".into(), JsonValue::string(rd.to_hex()));
                 }
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok(
+                    "explain.id",
+                    anchor,
+                    data,
+                    format!("explain {id} (forecast_registration)"),
+                );
             }
+            return self.reply_refusal(
+                "explain.id",
+                201,
+                "RecordNotFound",
+                "Requested record was not found or is not visible at the caller's authority level.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
         }
 
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("explain.id", anchor, data, format!("explain {id} ({kind})"))
+        self.reply_refusal(
+            "explain.id",
+            201,
+            "UnknownIdPrefix",
+            "Unrecognized identifier prefix; expected FPLINE-REF-nnn or registered runtime prefix (anc_, pkt_, fc_, cert_, ff_).",
+            ExitCode::DomainLaw,
+            vec![],
+        )
     }
 
     /// `fpline packet prepare --kind ratebase` (`BD-092`): assembles an anchor-pinned,
     /// wording-lint-checked Ratebase evidence packet over live `ProjectionStore` facts,
-    /// stores it durably in CAS (`FMT-CAS-1`), and commits a `CELL-SCR` delta.
+    /// stores it durably in CAS (`FMT-CAS-1`), and commits a `CELL-SCR` delta with
+    /// authorize-before-dedup idempotency.
     pub(crate) fn handle_packet_prepare(
         &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
     ) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("packet.prepare", &e);
+        }
+        let scoped_key =
+            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "packet.prepare", args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal(
+                    "packet.prepare",
+                    201,
+                    "InvalidRequestPayload",
+                    &e,
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok(
+                        "packet.prepare",
+                        anchor,
+                        data,
+                        format!("packet prepare replay (already_prepared) for key {key}"),
+                    );
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal(
+                        "packet.prepare",
+                        560,
+                        "KeyConflict",
+                        "Idempotency key already committed with a different packet.prepare payload.",
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                IdempotencyDecision::Fresh => {}
+            }
         }
         let kind = match optional_str_arg(args, "kind", "ratebase") {
             Ok(s) => s,
@@ -282,6 +404,17 @@ impl ServiceNode {
             }
         };
 
+        if ans.value.is_empty() {
+            return self.reply_refusal(
+                "packet.prepare",
+                201,
+                "NoAdmittedFacts",
+                "Cannot prepare a ratebase evidence packet with zero admitted filing facts.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+
         let fact_refs: Vec<JsonValue> = ans
             .value
             .iter()
@@ -297,7 +430,7 @@ impl ServiceNode {
                 ]))
             })
             .collect();
-        let packet_obj = JsonValue::Object(BTreeMap::from([
+        let mut packet_map = BTreeMap::from([
             ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")),
             ("status".into(), JsonValue::string("screen-only-internal-draft")),
             ("anchor".into(), JsonValue::string(&ans.anchor.anchor_id)),
@@ -306,7 +439,16 @@ impl ServiceNode {
             ("summary_note".into(), JsonValue::string(summary_note)),
             ("fact_count".into(), JsonValue::unsigned(fact_refs.len() as u64)),
             ("facts".into(), JsonValue::Array(fact_refs)),
-        ]));
+        ]);
+        if let Some(ref key) = scoped_key {
+            packet_map.insert("_idem_key".into(), JsonValue::string(key));
+            packet_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            packet_map.insert(
+                "_idem_principal".into(),
+                JsonValue::string(&session.principal_id),
+            );
+        }
+        let packet_obj = JsonValue::Object(packet_map);
         let packet_bytes = match json::encode(&packet_obj) {
             Ok(b) => b,
             Err(e) => {
@@ -352,10 +494,15 @@ impl ServiceNode {
             expected_seq: head.seq,
             expected_digest: head.digest,
         };
+        let scr_writer = self
+            .ledger
+            .writer_owner(ContextId::CellScr)
+            .unwrap_or("fplined-CELL-SCR")
+            .to_owned();
         let receipt = match self.ledger.append_batch(
             ContextId::CellScr,
             format!("batch-scr-{}", head.seq + 1),
-            "fplined-CELL-SCR",
+            &scr_writer,
             "m0-dev",
             self.stack_lock_digest,
             DurabilityClass::Durable,
@@ -393,12 +540,32 @@ impl ServiceNode {
         };
 
         let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("packet_id".into(), JsonValue::string(&packet_id));
         data.insert("kind".into(), JsonValue::string(kind));
         data.insert("status".into(), JsonValue::string("screen-only-internal-draft"));
         data.insert("fact_count".into(), JsonValue::unsigned(ans.value.len() as u64));
         data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
         data.insert("cell_scr_seq".into(), JsonValue::unsigned(receipt.seq));
+        if let Some(key) = scoped_key {
+            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+                key,
+                request_digest: req_digest,
+                origin_principal: session.principal_id.clone(),
+                status_ref: packet_id.clone(),
+                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+            }) {
+                return self.reply_refusal(
+                    "packet.prepare",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-SCR committed seq {} but idempotency table persist failed (replay with same key): {e}", receipt.seq),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
+            }
+        }
         self.reply_ok(
             "packet.prepare",
             Some(anchor_id),
@@ -718,14 +885,16 @@ impl ServiceNode {
         )
     }
 
-    /// `fpline forecast register` (`BD-038`): freezes a `ForecastRegistration` (`fc_...`),
-    /// blinds it with 256-bit OS entropy from `OperationsRegion`, stores the commitment in CAS,
-    /// and appends to `CELL-FCST` via `"fplined-CELL-FCST"`.
+    /// `fpline forecast register` (`BD-038`): freezes a `ForecastRegistration`,
+    /// blinds it with 256-bit OS entropy (`BLAKE3("fpline.fc.v1" || nonce || canonical_record_bytes)`),
+    /// persists the private `0o600` reveal vault BEFORE appending to `CELL-FCST`, and enforces
+    /// authorize-before-dedup idempotency.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_forecast_register(
         &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
     ) -> ServiceReply {
         use std::fs::File;
         use std::io::Read;
@@ -733,8 +902,55 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("forecast.register", &e);
         }
+        let scoped_key =
+            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "forecast.register", args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal("forecast.register", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok(
+                        "forecast.register",
+                        anchor,
+                        data,
+                        format!("forecast register replay (already_prepared) for key {key}"),
+                    );
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal(
+                        "forecast.register",
+                        560,
+                        "KeyConflict",
+                        "Idempotency key already committed with a different forecast.register payload.",
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+
         let Some(question_id) = args.get("question_id").and_then(JsonValue::as_str) else {
             return self.reply_refusal("forecast.register", 201, "MissingQuestionId", "forecast register requires question_id.", ExitCode::Usage, vec![]);
+        };
+        let Some(respondent_id) = args.get("respondent_id").and_then(JsonValue::as_str) else {
+            return self.reply_refusal("forecast.register", 201, "MissingRespondentId", "forecast register requires respondent_id.", ExitCode::Usage, vec![]);
+        };
+        let Some(target_start_unix_secs) = args
+            .get("target_start_unix_secs")
+            .and_then(json_u64)
+            .and_then(|v| i64::try_from(v).ok())
+        else {
+            return self.reply_refusal("forecast.register", 201, "MissingTargetStart", "forecast register requires positive target_start_unix_secs.", ExitCode::Usage, vec![]);
         };
         let disclosure_rule = match optional_str_arg(
             args,
@@ -847,9 +1063,11 @@ impl ServiceNode {
         let reg = match fpline_forecast::ForecastRegistration::freeze(
             self.sessions.active_world().clone(),
             question_id,
+            respondent_id,
             &anchor_id,
             &session.principal_id,
             estimand,
+            target_start_unix_secs,
             disclosure_rule,
             law,
             vec![],
@@ -883,23 +1101,63 @@ impl ServiceNode {
             return self.reply_refusal("forecast.register", 542, "WeakNonce", "entropy check failed.", ExitCode::FoundationIo, vec![]);
         };
         let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
+        let reg_id = commitment.registration_id.clone();
+        let commit_hex = commitment.commitment_digest.to_hex();
+
+        // VAULT-BEFORE-LEDGER: persist the private 0o600 reveal vault BEFORE committing to CELL-FCST
+        // so an interruption after ledger commit NEVER strands an unopenable blinded commitment!
+        self.forecasts.insert(
+            reg_id.clone(),
+            StoredForecast {
+                registration: reg,
+                nonce,
+                commitment: commitment.clone(),
+                resolved: false,
+                resolution_digest: None,
+            },
+        );
+        if let Err(e) = self.persist_forecast_vault() {
+            self.forecasts.remove(&reg_id);
+            return self.reply_refusal(
+                "forecast.register",
+                542,
+                "VaultPersistFailed",
+                &e,
+                ExitCode::FoundationIo,
+                vec![],
+            );
+        }
 
         // Publish ONLY the blinded commitment to CAS + CELL-FCST (never exposing raw nonce publicly).
-        let commit_doc = JsonValue::Object(BTreeMap::from([
-            ("registration_id".into(), JsonValue::string(&commitment.registration_id)),
-            ("commitment_digest".into(), JsonValue::string(commitment.commitment_digest.to_hex())),
+        let mut commit_map = BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("commitment_digest".into(), JsonValue::string(&commit_hex)),
             ("anchor_id".into(), JsonValue::string(&anchor_id)),
             ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
-        ]));
+        ]);
+        if let Some(ref key) = scoped_key {
+            commit_map.insert("_idem_key".into(), JsonValue::string(key));
+            commit_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            commit_map.insert(
+                "_idem_principal".into(),
+                JsonValue::string(&session.principal_id),
+            );
+            commit_map.insert("_idem_status_ref".into(), JsonValue::string(&reg_id));
+        }
+        let commit_doc = JsonValue::Object(commit_map);
         let commit_bytes = match json::encode(&commit_doc) {
             Ok(b) => b,
             Err(e) => {
+                self.forecasts.remove(&reg_id);
+                let _ = self.persist_forecast_vault();
                 return self.reply_refusal("forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
             }
         };
         let (cas_manifest, _) = match self.cas.put_bytes(&commit_bytes) {
             Ok(m) => m,
             Err(e) => {
+                self.forecasts.remove(&reg_id);
+                let _ = self.persist_forecast_vault();
                 return self.reply_refusal("forecast.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
             }
         };
@@ -907,7 +1165,7 @@ impl ServiceNode {
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
-            subject: commitment.registration_id.clone(),
+            subject: reg_id.clone(),
             kind: "forecast.commit".into(),
             lane: "operator".into(),
             cas_root: Some(cas_manifest.root),
@@ -920,10 +1178,15 @@ impl ServiceNode {
             expected_seq: head.seq,
             expected_digest: head.digest,
         };
+        let fcst_writer = self
+            .ledger
+            .writer_owner(ContextId::CellFcst)
+            .unwrap_or("fplined-CELL-FCST")
+            .to_owned();
         let receipt = match self.ledger.append_batch(
             ContextId::CellFcst,
             format!("batch-fcst-{}", head.seq + 1),
-            "fplined-CELL-FCST",
+            &fcst_writer,
             "m0-dev",
             self.stack_lock_digest,
             DurabilityClass::Durable,
@@ -933,6 +1196,8 @@ impl ServiceNode {
         ) {
             Ok(r) => r,
             Err(e) => {
+                self.forecasts.remove(&reg_id);
+                let _ = self.persist_forecast_vault();
                 return self.reply_refusal("forecast.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
             }
         };
@@ -946,35 +1211,32 @@ impl ServiceNode {
             }
         };
 
-        let reg_id = reg.registration_id.clone();
-        let commit_hex = commitment.commitment_digest.to_hex();
-        self.forecasts.insert(
-            reg_id.clone(),
-            StoredForecast {
-                registration: reg,
-                nonce,
-                commitment,
-                resolved: false,
-                resolution_digest: None,
-            },
-        );
-        if let Err(e) = self.persist_forecast_vault() {
-            return self.reply_refusal(
-                "forecast.register",
-                542,
-                "VaultPersistFailed",
-                &e,
-                ExitCode::FoundationIo,
-                vec![],
-            );
-        }
-
         let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("registration_id".into(), JsonValue::string(&reg_id));
         data.insert("commitment_digest".into(), JsonValue::string(&commit_hex));
         data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
         data.insert("cell_fcst_seq".into(), JsonValue::unsigned(receipt.seq));
         data.insert("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast));
+        if let Some(key) = scoped_key {
+            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+                key,
+                request_digest: req_digest,
+                origin_principal: session.principal_id.clone(),
+                status_ref: reg_id.clone(),
+                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+            }) {
+                return self.reply_refusal(
+                    "forecast.register",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-FCST committed seq {} but idempotency persist failed (replay with same key): {e}", receipt.seq),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
+            }
+        }
         self.reply_ok(
             "forecast.register",
             Some(new_anchor),
@@ -983,24 +1245,68 @@ impl ServiceNode {
         )
     }
 
-    /// `fpline forecast resolve` (`BD-038`/`BD-039`): opens blinded commitment, enforces
-    /// `FPLINE-REF-608` (`LateRegistration`, exit 7) against independent time receipt &
-    /// earliest public disclosure, evaluates exact BD-039 proper scores, and appends to `CELL-FCST`.
+    /// `fpline forecast resolve` (`BD-038`/`BD-039`): enforces principal wall & idempotency,
+    /// verifies blinded commitment opening + pinned pre-resolution proof bytes + `FPLINE-REF-608`,
+    /// derives `Nowcast` automatically from `target_start_unix_secs`, evaluates exact BD-039
+    /// proper scores, and appends a replayable resolution record to `CELL-FCST`.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_forecast_resolve(
         &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
     ) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("forecast.resolve", &e);
+        }
+        let scoped_key =
+            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "forecast.resolve", args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal("forecast.resolve", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok(
+                        "forecast.resolve",
+                        anchor,
+                        data,
+                        format!("forecast resolve replay (already_prepared) for key {key}"),
+                    );
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal(
+                        "forecast.resolve",
+                        560,
+                        "KeyConflict",
+                        "Idempotency key already committed with a different forecast.resolve payload.",
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                IdempotencyDecision::Fresh => {}
+            }
         }
         let Some(reg_id) = args.get("registration_id").and_then(JsonValue::as_str) else {
             return self.reply_refusal("forecast.resolve", 201, "MissingRegistrationId", "forecast resolve requires registration_id.", ExitCode::Usage, vec![]);
         };
         let Some(stored) = self.forecasts.get(reg_id) else {
-            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown forecast registration_id.", ExitCode::DomainLaw, vec![]);
+            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
         };
+        // Record-level ownership wall (INV-SUB-32): another non-admin principal cannot resolve this forecast!
+        if stored.registration.author_principal != session.principal_id
+            && !session.roles.contains(&ServiceRoleCap::RepairAdmin)
+        {
+            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
+        }
         if stored.resolved {
             return self.reply_refusal("forecast.resolve", 560, "AlreadyResolved", "Forecast registration is already resolved.", ExitCode::Conflict, vec![]);
         }
@@ -1015,23 +1321,63 @@ impl ServiceNode {
             Ok(s) => s,
             Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
+        let Some(trust_hex) = args.get("trust_anchor_digest").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(
+                "forecast.resolve",
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: forecast resolve requires 64-hex pinned trust_anchor_digest.",
+                ExitCode::Authorization,
+                vec![],
+            );
+        };
+        let Ok(trust_anchor_digest) = fpline_core::Digest::parse_hex(trust_hex.trim()) else {
+            return self.reply_refusal(
+                "forecast.resolve",
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: trust_anchor_digest must be a 64-character hex digest.",
+                ExitCode::Authorization,
+                vec![],
+            );
+        };
+        let Some(proof_hex) = args.get("proof_hex").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(
+                "forecast.resolve",
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: forecast resolve requires hex-encoded pinned proof_hex bytes.",
+                ExitCode::Authorization,
+                vec![],
+            );
+        };
+        let Ok(proof_bytes) = decode_hex_bytes(proof_hex.trim()) else {
+            return self.reply_refusal(
+                "forecast.resolve",
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: proof_hex is not valid hex.",
+                ExitCode::Authorization,
+                vec![],
+            );
+        };
         let Some(token_hex) = args.get("receipt_token_digest").and_then(JsonValue::as_str) else {
             return self.reply_refusal(
                 "forecast.resolve",
-                201,
-                "MissingReceiptDigest",
-                "forecast resolve requires 64-hex receipt_token_digest from an independent TSA or transparency log.",
-                ExitCode::Usage,
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: forecast resolve requires 64-hex receipt_token_digest matching BLAKE3(proof_bytes).",
+                ExitCode::Authorization,
                 vec![],
             );
         };
         let Ok(token_digest) = fpline_core::Digest::parse_hex(token_hex.trim()) else {
             return self.reply_refusal(
                 "forecast.resolve",
-                201,
-                "InvalidReceiptDigest",
-                "receipt_token_digest must be a 64-character hex digest.",
-                ExitCode::Usage,
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: receipt_token_digest must be a 64-character hex digest.",
+                ExitCode::Authorization,
                 vec![],
             );
         };
@@ -1054,10 +1400,10 @@ impl ServiceNode {
                 let Some(checkpoint_index) = args.get("checkpoint_index").and_then(json_u64) else {
                     return self.reply_refusal(
                         "forecast.resolve",
-                        201,
-                        "MissingCheckpointIndex",
-                        "transparency_log receipt requires checkpoint_index.",
-                        ExitCode::Usage,
+                        608,
+                        "LateRegistration",
+                        "FPLINE-REF-608: transparency_log receipt requires checkpoint_index.",
+                        ExitCode::Authorization,
                         vec![],
                     );
                 };
@@ -1082,23 +1428,31 @@ impl ServiceNode {
             Ok(s) => s,
             Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
+        let disc_question = match optional_str_arg(args, "question_id", &stored.registration.question_id) {
+            Ok(s) => s.to_owned(),
+            Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+        };
+        let disc_respondent = match optional_str_arg(args, "respondent_id", &stored.registration.respondent_id) {
+            Ok(s) => s.to_owned(),
+            Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+        };
         let Some(obs_hex) = args.get("observation_source_digest").and_then(JsonValue::as_str) else {
             return self.reply_refusal(
                 "forecast.resolve",
-                201,
-                "MissingObservationDigest",
-                "forecast resolve requires 64-hex observation_source_digest.",
-                ExitCode::Usage,
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: forecast resolve requires 64-hex observation_source_digest.",
+                ExitCode::Authorization,
                 vec![],
             );
         };
         let Ok(observation_source_digest) = fpline_core::Digest::parse_hex(obs_hex.trim()) else {
             return self.reply_refusal(
                 "forecast.resolve",
-                201,
-                "InvalidObservationDigest",
-                "observation_source_digest must be a 64-character hex digest.",
-                ExitCode::Usage,
+                608,
+                "LateRegistration",
+                "FPLINE-REF-608: observation_source_digest must be a 64-character hex digest.",
+                ExitCode::Authorization,
                 vec![],
             );
         };
@@ -1110,9 +1464,13 @@ impl ServiceNode {
         let receipt = fpline_forecast::IndependentTimeReceipt {
             commitment_digest: stored.commitment.commitment_digest,
             receipt_unix_secs: receipt_ts,
+            trust_anchor_digest,
+            proof_bytes,
             kind: receipt_kind,
         };
         let disclosure = fpline_forecast::DisclosureEvidence {
+            question_id: disc_question.clone(),
+            respondent_id: disc_respondent.clone(),
             earliest_public_disclosure_unix_secs: disclosure_ts,
             disclosure_locator: locator.to_owned(),
             observation_source_digest,
@@ -1214,7 +1572,36 @@ impl ServiceNode {
             data.insert("interval_covered".into(), JsonValue::Bool(cov.covered()));
         }
 
-        let res_bytes = match json::encode(&JsonValue::Object(data.clone())) {
+        // Persist all inputs needed to independently replay `resolution_digest` in CAS + CELL-FCST.
+        let mut cas_map = data.clone();
+        cas_map.insert("question_id".into(), JsonValue::string(&disc_question));
+        cas_map.insert("respondent_id".into(), JsonValue::string(&disc_respondent));
+        cas_map.insert(
+            "receipt_unix_secs".into(),
+            JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0)),
+        );
+        cas_map.insert(
+            "disclosure_unix_secs".into(),
+            JsonValue::unsigned(u64::try_from(disclosure_ts).unwrap_or(0)),
+        );
+        cas_map.insert("trust_anchor_digest".into(), JsonValue::string(trust_anchor_digest.to_hex()));
+        cas_map.insert("receipt_token_digest".into(), JsonValue::string(token_digest.to_hex()));
+        cas_map.insert("proof_hex".into(), JsonValue::string(proof_hex.trim()));
+        cas_map.insert("disclosure_locator".into(), JsonValue::string(locator));
+        cas_map.insert(
+            "observation_source_digest".into(),
+            JsonValue::string(observation_source_digest.to_hex()),
+        );
+        if let Some(ref key) = scoped_key {
+            cas_map.insert("_idem_key".into(), JsonValue::string(key));
+            cas_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            cas_map.insert(
+                "_idem_principal".into(),
+                JsonValue::string(&session.principal_id),
+            );
+            cas_map.insert("_idem_status_ref".into(), JsonValue::string(reg_id));
+        }
+        let res_bytes = match json::encode(&JsonValue::Object(cas_map)) {
             Ok(b) => b,
             Err(e) => {
                 return self.reply_refusal("forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
@@ -1243,10 +1630,15 @@ impl ServiceNode {
             expected_seq: head.seq,
             expected_digest: head.digest,
         };
+        let fcst_writer = self
+            .ledger
+            .writer_owner(ContextId::CellFcst)
+            .unwrap_or("fplined-CELL-FCST")
+            .to_owned();
         let ledger_rec = match self.ledger.append_batch(
             ContextId::CellFcst,
             format!("batch-fcst-{}", head.seq + 1),
-            "fplined-CELL-FCST",
+            &fcst_writer,
             "m0-dev",
             self.stack_lock_digest,
             DurabilityClass::Durable,
@@ -1273,8 +1665,28 @@ impl ServiceNode {
                 return self.reply_refusal("forecast.resolve", 542, "AnchorPublishFailed", &e, ExitCode::FoundationIo, vec![]);
             }
         };
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("cell_fcst_seq".into(), JsonValue::unsigned(ledger_rec.seq));
         data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
+        if let Some(key) = scoped_key {
+            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+                key,
+                request_digest: req_digest,
+                origin_principal: session.principal_id.clone(),
+                status_ref: reg_id.to_owned(),
+                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+            }) {
+                return self.reply_refusal(
+                    "forecast.resolve",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-FCST committed seq {} but idempotency persist failed (replay with same key): {e}", ledger_rec.seq),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
+            }
+        }
         self.reply_ok(
             "forecast.resolve",
             Some(anchor_id),
@@ -1469,11 +1881,16 @@ impl ServiceNode {
                 .map(|d| JsonValue::string(d.to_hex()))
                 .collect();
             let mut obj = BTreeMap::from([
-                ("registration_id".into(), JsonValue::string(&reg.registration_id)),
+                ("registration_id".into(), JsonValue::string(&stored.commitment.registration_id)),
                 ("question_id".into(), JsonValue::string(&reg.question_id)),
+                ("respondent_id".into(), JsonValue::string(&reg.respondent_id)),
                 ("anchor_id".into(), JsonValue::string(&reg.anchor_id)),
                 ("author_principal".into(), JsonValue::string(&reg.author_principal)),
                 ("estimand".into(), JsonValue::string(reg.estimand.as_str())),
+                (
+                    "target_start_unix_secs".into(),
+                    JsonValue::unsigned(u64::try_from(reg.target_start_unix_secs).unwrap_or(0)),
+                ),
                 (
                     "disclosure_search_rule".into(),
                     JsonValue::string(&reg.disclosure_search_rule),
@@ -1519,9 +1936,9 @@ impl ServiceNode {
             .map_err(|e| format!("write forecast vault staging: {e}"))?;
         drop(f);
         std::fs::rename(&staging, &final_path).map_err(|e| format!("rename forecast vault: {e}"))?;
-        if let Ok(dir) = File::open(&ops_dir) {
-            let _ = dir.sync_all();
-        }
+        let dir = File::open(&ops_dir).map_err(|e| format!("open ops dir for sync: {e}"))?;
+        dir.sync_all()
+            .map_err(|e| format!("sync ops dir after vault rename: {e}"))?;
         Ok(())
     }
 
@@ -1538,10 +1955,13 @@ impl ServiceNode {
         let Some(JsonValue::Array(entries)) = val.get("entries") else {
             return Err("forecast vault missing entries array".into());
         };
+        let mut committed_in_ledger = std::collections::BTreeSet::new();
         let mut resolved_in_ledger: BTreeMap<String, Option<fpline_core::Digest>> = BTreeMap::new();
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
-                if d.kind == "forecast.resolve" {
+                if d.kind == "forecast.commit" {
+                    committed_in_ledger.insert(d.subject.clone());
+                } else if d.kind == "forecast.resolve" {
                     let rd = json::parse(&d.payload)
                         .ok()
                         .and_then(|v| {
@@ -1568,6 +1988,10 @@ impl ServiceNode {
                 .get("question_id")
                 .and_then(JsonValue::as_str)
                 .ok_or("vault entry missing question_id")?;
+            let respondent_id = item
+                .get("respondent_id")
+                .and_then(JsonValue::as_str)
+                .ok_or("vault entry missing respondent_id")?;
             let anchor_id = item
                 .get("anchor_id")
                 .and_then(JsonValue::as_str)
@@ -1582,6 +2006,11 @@ impl ServiceNode {
                 .ok_or("vault entry missing estimand")?;
             let estimand = fpline_forecast::ForecastEstimand::parse(estimand_str)
                 .ok_or("vault entry invalid estimand")?;
+            let target_start_unix_secs = item
+                .get("target_start_unix_secs")
+                .and_then(json_u64)
+                .and_then(|v| i64::try_from(v).ok())
+                .ok_or("vault entry missing target_start_unix_secs")?;
             let disclosure_rule = item
                 .get("disclosure_search_rule")
                 .and_then(JsonValue::as_str)
@@ -1656,9 +2085,11 @@ impl ServiceNode {
             let reg = fpline_forecast::ForecastRegistration::freeze(
                 self.sessions.active_world().clone(),
                 question_id,
+                respondent_id,
                 anchor_id,
                 author_principal,
                 estimand,
+                target_start_unix_secs,
                 disclosure_rule,
                 law,
                 source_digests,
@@ -1674,27 +2105,39 @@ impl ServiceNode {
             let nonce = fpline_forecast::BlindingNonce::from_bytes(*nonce_digest.as_bytes())
                 .map_err(|e| format!("vault nonce: {e}"))?;
             let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
+            let reg_id = commitment.registration_id.clone();
+            if let Some(expected_id) = item.get("registration_id").and_then(JsonValue::as_str)
+                && expected_id != reg_id
+            {
+                return Err(format!(
+                    "forecast vault integrity failure: stored registration_id '{expected_id}' disagrees with blinded ID '{reg_id}'"
+                ));
+            }
             if let Some(expected_commit) = item.get("commitment_digest").and_then(JsonValue::as_str)
                 && commitment.commitment_digest.to_hex() != expected_commit
             {
                 return Err(format!(
-                    "forecast vault integrity failure for {}: recomputed commitment does not match stored commitment",
-                    reg.registration_id
+                    "forecast vault integrity failure for {reg_id}: recomputed commitment does not match stored commitment"
                 ));
+            }
+            // Ignore uncommitted vault drafts from a crash before CELL-FCST append;
+            // committed forecasts are always present in both vault and CELL-FCST.
+            if !committed_in_ledger.contains(&reg_id) {
+                continue;
             }
             let mut resolved = matches!(item.get("resolved"), Some(JsonValue::Bool(true)));
             let mut resolution_digest = item
                 .get("resolution_digest")
                 .and_then(JsonValue::as_str)
                 .and_then(|s| fpline_core::Digest::parse_hex(s).ok());
-            if let Some(ledger_rd) = resolved_in_ledger.get(&reg.registration_id) {
+            if let Some(ledger_rd) = resolved_in_ledger.get(&reg_id) {
                 resolved = true;
                 if resolution_digest.is_none() {
                     resolution_digest = *ledger_rd;
                 }
             }
             self.forecasts.insert(
-                reg.registration_id.clone(),
+                reg_id,
                 StoredForecast {
                     registration: reg,
                     nonce,
@@ -1705,5 +2148,30 @@ impl ServiceNode {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "m0")]
+fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
+    let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
+    if pairs.is_empty() || !rem.is_empty() {
+        return Err("hex string must be non-empty and even-length");
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[h, l] in pairs {
+        let hi = hex_nibble(h).ok_or("invalid hex nibble")?;
+        let lo = hex_nibble(l).ok_or("invalid hex nibble")?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "m0")]
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }

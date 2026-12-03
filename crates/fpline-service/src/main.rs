@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
 
@@ -135,12 +135,13 @@ fn main() -> process::ExitCode {
     ]
     .into_iter()
     .collect();
+    let effective_uid = std::fs::metadata(&data_dir).map(|m| m.uid()).unwrap_or(0);
     let bootstrap_cred = node.sessions_mut().issue(
         "operator-local",
         all_roles,
         CallerSurface::InteractiveHuman,
         "fplined",
-        0,
+        effective_uid,
     );
     let cred_path = credential_out.unwrap_or_else(|| data_dir.join("operator.cred.json"));
     if let Some(parent) = cred_path.parent()
@@ -156,7 +157,7 @@ fn main() -> process::ExitCode {
             JsonValue::string(&bootstrap_cred.credential_id),
         ),
         ("token".into(), JsonValue::string(&bootstrap_cred.token)),
-        ("peer_uid".into(), JsonValue::unsigned(0)),
+        ("peer_uid".into(), JsonValue::unsigned(u64::from(effective_uid))),
         (
             "socket".into(),
             JsonValue::string(socket_path.display().to_string()),

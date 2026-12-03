@@ -109,6 +109,12 @@ impl IdempotencyTable {
         }
     }
 
+    /// Insert an idempotency record recovered from the authoritative ledger on startup
+    /// (closes crash window between ledger commit and idempotency-file persistence).
+    pub fn insert_recovered(&mut self, record: StoredIdempotencyRecord) {
+        self.records.entry(record.key.clone()).or_insert(record);
+    }
+
     /// Record a committed outcome durably via `fpline-runtime::publish_durable_with_fs`.
     /// Mutates the in-memory map ONLY after the durable publish succeeds.
     pub fn commit(&mut self, record: StoredIdempotencyRecord) -> Result<(), String> {

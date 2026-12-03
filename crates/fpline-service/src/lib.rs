@@ -14,4 +14,7 @@ pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRe
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,
 };
-pub use socket::{handle_connection, serve_unix_socket};
+pub use socket::{
+    DEFAULT_PEER_IO_TIMEOUT, handle_connection, handle_connection_with_timeout, serve_unix_socket,
+    serve_unix_socket_with_timeout,
+};

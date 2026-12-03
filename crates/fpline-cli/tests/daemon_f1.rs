@@ -1,7 +1,12 @@
 //! Tests for `fpline` daemon transport, §39.11 F1 stopped-daemon exit 4, and Public snapshot fallback (BD-045).
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
 use std::process::Command;
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_verbs::wire::{JsonValue, validate_ndjson};
@@ -48,6 +53,15 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
             "110",
             "--alpha",
             "0.2",
+        ],
+        vec![
+            "tariff",
+            "ceiling",
+            "run",
+            "--prior-units",
+            "13906",
+            "--multiplier-millionths",
+            "1019976",
         ],
         vec![
             "crosswalk",
@@ -103,4 +117,99 @@ fn stopped_daemon_serves_pre_exported_f1_public_snapshot_marked_stale() {
     assert_eq!(env.anchor(), Some("anc_0000000000000007"));
     assert_eq!(env.data()["stale"], JsonValue::Bool(true));
     assert_eq!(env.data()["served_offline_f1"], JsonValue::Bool(true));
+}
+
+#[test]
+fn f1_public_snapshot_rejects_non_regular_files_and_invalid_fields() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("fpline-f1-dir-{nanos}"));
+    fs::create_dir_all(&dir).expect("create dir");
+
+    // Directory path (non-regular file) MUST be rejected with exit 4!
+    let out_dir = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["anchor", "show", "--public-snapshot"])
+        .arg(&dir)
+        .env_remove("FPLINE_SOCKET")
+        .output()
+        .expect("spawn fpline with dir snapshot");
+    assert_eq!(out_dir.status.code(), Some(4));
+
+    // Missing projection_backend or operator lane or bad anchor prefix MUST be rejected with exit 4!
+    for (label, body) in [
+        (
+            "op_lane",
+            br#"{"anchor":"anc_0000000000000007","lane":"operator","stale":true,"projection_backend":"segments-only"}"#.as_slice(),
+        ),
+        (
+            "bad_anchor",
+            br#"{"anchor":"not_an_anchor","lane":"public","stale":true,"projection_backend":"segments-only"}"#.as_slice(),
+        ),
+        (
+            "missing_backend",
+            br#"{"anchor":"anc_0000000000000007","lane":"public","stale":true}"#.as_slice(),
+        ),
+    ] {
+        let p = dir.join(format!("{label}.json"));
+        fs::write(&p, body).expect("write bad snapshot");
+        let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+            .args(["anchor", "show", "--public-snapshot"])
+            .arg(&p)
+            .env_remove("FPLINE_SOCKET")
+            .output()
+            .expect("spawn fpline bad snapshot");
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "bad snapshot `{label}` must refuse exit 4: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
+    for (label, wire_reply) in [
+        ("unterminated_eof", br#"{"exit":0,"envelope":{"not_complete":true}"#.as_slice()),
+        ("invalid_schema_envelope", b"{\"exit\":0,\"envelope\":{\"bad\":\"schema\"}}\n".as_slice()),
+    ] {
+        let mut random = [0u8; 8];
+        fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut random))
+            .expect("random suffix");
+        let sock_dir = PathBuf::from(format!("/tmp/fpl-cli-{:016x}", u64::from_ne_bytes(random)));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&sock_dir)
+            .expect("create socket dir");
+        let sock_path = sock_dir.join("mock.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
+        let payload = wire_reply.to_vec();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut req_line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let _ = reader.read_line(&mut req_line);
+            let _ = stream.write_all(&payload);
+            let _ = stream.flush();
+        });
+
+        let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+            .args(["doctor"])
+            .env("FPLINE_SOCKET", &sock_path)
+            .output()
+            .expect("spawn fpline against mock socket");
+        let _ = server.join();
+        let _ = fs::remove_file(&sock_path);
+        let _ = fs::remove_dir(&sock_dir);
+
+        assert_eq!(
+            out.status.code(),
+            Some(9),
+            "case `{label}` must return exit 9 (505 Indeterminate), got: {out:?}"
+        );
+        let env = validate_ndjson(&out.stdout).expect("schema-valid FMT-ENV-1 505 envelope");
+        assert_eq!(env.refusal().expect("refusal").code(), 505);
+    }
 }

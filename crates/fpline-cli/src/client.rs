@@ -4,13 +4,17 @@
 //! requests cross the local Unix domain socket with one NDJSON line per call.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 
 use fpline_verbs::Refusal;
-use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json};
+use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json, validate_ndjson};
+
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Parsed daemon-backed CLI invocation ready for Unix-socket dispatch.
 #[derive(Clone, Debug)]
@@ -46,6 +50,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["filing", "ingest", rest @ ..] => ("filing.ingest", rest),
         ["filing", "query", rest @ ..] => ("filing.query", rest),
         ["tariff", "search", rest @ ..] => ("tariff.search", rest),
+        ["tariff", "ceiling", "run", rest @ ..] => ("tariff.ceiling", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
         ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
@@ -285,7 +290,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--rows-file" if i + 1 < rest.len() => {
-                let bytes = fs::read(rest[i + 1]).map_err(|_| "cannot read --rows-file")?;
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --rows-file")?;
                 let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --rows-file")?;
                 if !matches!(parsed, JsonValue::Array(_)) {
                     return Err("--rows-file must contain a JSON array");
@@ -295,6 +301,23 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             }
             "--question-id" if i + 1 < rest.len() => {
                 args.insert("question_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--respondent-id" if i + 1 < rest.len() => {
+                args.insert("respondent_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--target-start-unix-secs" if i + 1 < rest.len() => {
+                let ts: u64 = rest[i + 1].parse().map_err(|_| "invalid --target-start-unix-secs")?;
+                args.insert("target_start_unix_secs".into(), JsonValue::unsigned(ts));
+                i += 2;
+            }
+            "--trust-anchor-digest" if i + 1 < rest.len() => {
+                args.insert("trust_anchor_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--proof-hex" if i + 1 < rest.len() => {
+                args.insert("proof_hex".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
             "--registration-id" if i + 1 < rest.len() => {
@@ -430,7 +453,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     }
 
     if let Some(ref cred_path) = credential_file {
-        let bytes = fs::read(cred_path).map_err(|_| "cannot read --credential-file")?;
+        let bytes = read_bounded_regular_file(Path::new(cred_path), 64 * 1024)
+            .map_err(|_| "cannot safely read regular bounded --credential-file")?;
         let val = json::parse(&bytes).map_err(|_| "invalid JSON in --credential-file")?;
         if credential_id.is_empty()
             && let Some(cid) = val.get("credential_id").and_then(JsonValue::as_str)
@@ -472,6 +496,8 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
     if let Some(ref sock) = inv.socket_path
         && let Ok(mut stream) = UnixStream::connect(Path::new(sock))
     {
+        let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
         let wire_req = JsonValue::Object(BTreeMap::from([
             ("credential_id".into(), JsonValue::string(&inv.credential_id)),
             ("token".into(), JsonValue::string(&inv.token)),
@@ -493,44 +519,60 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
                 if BufReader::new(stream.take((json::MAX_BYTES as u64) + 1))
                     .read_line(&mut line)
                     .is_ok()
+                    && line.ends_with('\n')
                     && line.len() <= json::MAX_BYTES
                     && let Ok(val) = json::parse(line.as_bytes())
                 {
-                    let exit_u8 = match val.get("exit") {
-                        Some(JsonValue::Number(s)) => s.parse::<u8>().unwrap_or(5),
-                        _ => 5,
+                    let exit_opt = match val.get("exit") {
+                        Some(JsonValue::Number(s)) => {
+                            s.parse::<u8>().ok().and_then(|u| ExitCode::try_from(u).ok())
+                        }
+                        _ => None,
                     };
-                    let exit = ExitCode::try_from(exit_u8).unwrap_or(ExitCode::FoundationIo);
                     let human = val
                         .get("human")
                         .and_then(JsonValue::as_str)
                         .unwrap_or("")
                         .to_owned();
-                    if let Some(env_val) = val.get("envelope")
+                    if let (Some(exit), Some(env_val)) = (exit_opt, val.get("envelope"))
                         && let Ok(mut env_bytes) = json::encode(env_val)
                     {
                         env_bytes.push(b'\n');
-                        return DaemonOutcome {
-                            envelope_line: env_bytes,
-                            exit,
-                            human,
-                        };
+                        if validate_ndjson(&env_bytes).is_ok() {
+                            return DaemonOutcome {
+                                envelope_line: env_bytes,
+                                exit,
+                                human,
+                            };
+                        }
                     }
                 }
             }
         }
-        return daemon_io_refusal(inv.verb, "fplined connection dropped before terminal envelope (status indeterminate; replay or query status before retrying).", ExitCode::Indeterminate, 505, "Indeterminate");
+        return daemon_io_refusal(
+            inv.verb,
+            "fplined connection timed out, closed without trailing newline, or returned an invalid FMT-ENV-1 envelope (status indeterminate; query status before retrying).",
+            ExitCode::Indeterminate,
+            505,
+            "Indeterminate",
+        );
     }
 
-    // §39.11 F1: When fplined is down, ONLY a pre-exported stale Public-lane snapshot may be served
-    // for public read-only metadata (`anchor.show`); every other read and every write MUST exit 4!
+    // §39.11 F1: When fplined is down, ONLY a pre-exported stale Public-lane regular-file snapshot
+    // may be served for public read-only metadata (`anchor.show`); every other read and every write MUST exit 4!
     if inv.verb == "anchor.show"
         && let Some(ref snap_path) = inv.public_snapshot_path
-        && let Ok(meta) = fs::metadata(snap_path)
-        && meta.len() <= json::MAX_BYTES as u64
-        && let Ok(bytes) = fs::read(snap_path)
+        && let Ok(bytes) = read_bounded_regular_file(Path::new(snap_path), json::MAX_BYTES)
         && let Ok(JsonValue::Object(mut snap_map)) = json::parse(&bytes)
         && snap_map.get("lane").and_then(JsonValue::as_str) == Some("public")
+        && snap_map
+            .get("anchor")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|a| a.starts_with("anc_"))
+        && snap_map
+            .get("projection_backend")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|b| !b.is_empty())
     {
         let anchor = snap_map
             .get("anchor")
@@ -556,6 +598,22 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
         542,
         "WriterDegraded",
     )
+}
+
+fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ()> {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    if !meta.file_type().is_file() {
+        return Err(());
+    }
+    let file = File::open(path).map_err(|_| ())?;
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64) + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| ())?;
+    if buf.len() > max_bytes {
+        return Err(());
+    }
+    Ok(buf)
 }
 
 fn daemon_io_refusal(
