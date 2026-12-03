@@ -120,6 +120,7 @@ dependencies = [
  "fpline-registry",
  "fpline-time",
  "fpline-units",
+ "fpline-xbrl",
 ]
 
 [[package]]

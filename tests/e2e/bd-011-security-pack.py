@@ -824,7 +824,10 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-", dir=external_temp_r
 
     # 12-17. Inventory controls, uncoupled receipt guards (11.2), BD-053 taxonomy swap, threat-model comment spoof (11.6d)
     fuzz_src = open(fpath("registries/fuzz_targets.toml"), encoding="utf-8").read()
-    fuzz_no_rss = wtmp("fuzz-no-rss.toml", fuzz_src.replace('target_id = "ferc_rss"', 'target_id = "other_parser"', 1))
+    fuzz_sections = fuzz_src.split("[[target]]")
+    without_rss = [part for part in fuzz_sections if not part.lstrip().startswith('target_id = "ferc_rss"')]
+    assert len(without_rss) + 1 == len(fuzz_sections), "missing deployed RSS fixture anchor"
+    fuzz_no_rss = wtmp("fuzz-no-rss.toml", "[[target]]".join(without_rss))
     fuzz_wrong_bind = wtmp("fuzz-wrong-bind.toml", fuzz_src.replace('target_id = "etariff_xml"\ncrate = "fpline-filing"', 'target_id = "etariff_xml"\ncrate = "fpline-xbrl"', 1))
     pooled_flag_rcpt = wtmp("pooled-flag.json", json.dumps({"run_class": "wiring_smoke_1e3", "pooled_denominator": True, "targets": [{"target_id": "xbrl_form2", "inputs_executed": 1000, "crashes": 0, "timeouts": 0}]}))
     pooled_tid_rcpt = wtmp("pooled-tid.json", json.dumps({"run_class": "wiring_smoke_1e3", "targets": [{"target_id": "xbrl_form2+vfp_dbf", "inputs_executed": 1000, "crashes": 0, "timeouts": 0}]}))

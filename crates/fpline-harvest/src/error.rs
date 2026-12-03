@@ -47,6 +47,7 @@ pub enum HarvestError {
     Invalid { field: &'static str, reason: &'static str },
     Registry(fpline_registry::RegistryError),
     Claim(fpline_claim::ClaimError),
+    Governor(crate::governor::GovernorError),
     Refused(SourceRefusal),
 }
 impl HarvestError {
@@ -57,6 +58,7 @@ impl HarvestError {
         match self {
             Self::Refused(code) => Some(code.number()),
             Self::Claim(fpline_claim::ClaimError::Refused(refusal)) => Some(refusal.code.number()),
+            Self::Governor(error) => error.refusal_code(),
             _ => None,
         }
     }
@@ -76,6 +78,7 @@ impl fmt::Display for HarvestError {
             Self::Invalid { field, reason } => write!(formatter, "source admission {field}: {reason}"),
             Self::Registry(error) => write!(formatter, "{error}"),
             Self::Claim(error) => write!(formatter, "{error}"),
+            Self::Governor(error) => write!(formatter, "{error}"),
             Self::Refused(code) => write!(formatter, "FPLINE-REF-{} {}", code.number(), code.title()),
         }
     }

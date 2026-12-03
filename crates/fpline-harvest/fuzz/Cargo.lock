@@ -97,6 +97,7 @@ dependencies = [
  "fpline-registry",
  "fpline-time",
  "fpline-units",
+ "fpline-xbrl",
 ]
 
 [[package]]
@@ -139,6 +140,13 @@ version = "0.0.1"
 dependencies = [
  "fpline-core",
  "fpline-formats",
+]
+
+[[package]]
+name = "fpline-xbrl"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
 ]
 
 [[package]]
