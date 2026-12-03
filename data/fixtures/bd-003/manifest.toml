@@ -929,7 +929,7 @@ bytes = 406
 
 [[file]]
 path = "workspace_clean/crates/fpline-authz/CONTRACT.md"
-blake3 = "blake3:8bb976154a369175a5d5a1f16edef7384381de0bcfd217e8db647c618b4d3e27"
+blake3 = "blake3:5ff8218135e91a5e2c2418b9d290068c4e986fe3a46f0458052258296700827a"
 bytes = 1335
 
 [[file]]
@@ -1064,7 +1064,7 @@ bytes = 106
 
 [[file]]
 path = "workspace_clean/crates/fpline-runtime/CONTRACT.md"
-blake3 = "blake3:74ae8320e95878dfff047ba42317b4311ff56b225e6cb2cad8bad35c2dcd4a4f"
+blake3 = "blake3:d74394c4c9548f4d36788d640b4dec1511f62dce177498606dd7811675782f1c"
 bytes = 1344
 
 [[file]]

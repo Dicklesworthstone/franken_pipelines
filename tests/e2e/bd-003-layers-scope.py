@@ -1240,6 +1240,14 @@ def run_case(case: dict, step_prefix: str, trial_idx: int | None) -> None:
 
     is_mutation = expected_verdict == "FAIL"
     step_name = f"{step_prefix}.{case['id']}"
+    scope_failures = []
+    if check == "check-scope" and not verdict_ok:
+        for row in parsed.get("profiles", []):
+            for diag in row.get("diagnostics", []):
+                if diag.get("severity") == "FAIL":
+                    detail = f"{diag['check']} [{diag['crate']}]: {diag['message']}"
+                    scope_failures.append(detail)
+                    print(f"{step_name}: {detail}", file=sys.stderr)
     inputs_map = {
         "budgets": tl.blake3_file(fpath(budgets_rel)),
         "expected_verdicts": py_expected_digest,
@@ -1295,7 +1303,9 @@ def run_case(case: dict, step_prefix: str, trial_idx: int | None) -> None:
             cmp_op="eq",
             verdict="PASS" if verdict_ok else "FAIL",
             decision="accepted" if verdict_ok else "refused",
-            reason=None if verdict_ok else f"{extra_note} {combined}"[:500],
+            reason=None if verdict_ok else (
+                f"{extra_note} {' | '.join(scope_failures) or combined}"
+            ).strip()[:500],
             refusal=None,
             fault=None,
             exec_rec=exec_rec,
