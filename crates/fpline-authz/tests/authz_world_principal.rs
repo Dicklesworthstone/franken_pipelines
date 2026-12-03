@@ -16,9 +16,14 @@ fn object(pairs: Vec<(&str, Value)>) -> Value {
 fn digest(bytes: &[u8]) -> String { format!("blake3:{}", hash(bytes)) }
 /// The checked-out commit id, or the literal label `snapshot` when the source tree has no `.git`
 /// (remote clean-overlay workers), matching `commit_digest` in `tests/e2e/testlog_v1.py`. The
-/// label never imitates a commit id, and a tree that has `.git` but cannot resolve HEAD still fails.
+/// label never imitates a commit id. Only a `.git` entry that is genuinely absent selects the label;
+/// any present entry (including a dangling symlink) must resolve HEAD, and other errors fail.
 fn source_commit_or_snapshot(root: &Path) -> String {
-    if !root.join(".git").exists() { return "snapshot".to_owned(); }
+    match std::fs::symlink_metadata(root.join(".git")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return "snapshot".to_owned(),
+        Err(error) => panic!("cannot inspect the source tree's .git entry: {error}"),
+        Ok(_) => {}
+    }
     let out = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(root).output().unwrap();
     assert!(out.status.success(), "testlog needs the actual source commit");
     let head = String::from_utf8(out.stdout).unwrap().trim().to_owned();
