@@ -8,47 +8,53 @@ struct Fixture {
     invalid: &'static str,
     rows: usize,
 }
-const fn fixture(name: &'static str, rows: usize, input: &'static str, canonical: &'static str, invalid: &'static str) -> Fixture {
+const fn fixture_row(
+    name: &'static str,
+    rows: usize,
+    input: &'static str,
+    canonical: &'static str,
+    invalid: &'static str,
+) -> Fixture {
     Fixture { name, input, canonical, invalid, rows }
 }
 const FIXTURES: &[Fixture] = &[
-    fixture(
+    fixture_row(
         "units", 13,
         include_str!("../../../fixtures/golden/registry/units/input.toml"),
         include_str!("../../../fixtures/golden/registry/units/canonical.toml"),
         include_str!("../../../fixtures/golden/registry/units/invalid.toml"),
     ),
-    fixture(
+    fixture_row(
         "bases", 4,
         include_str!("../../../fixtures/golden/registry/bases/input.toml"),
         include_str!("../../../fixtures/golden/registry/bases/canonical.toml"),
         include_str!("../../../fixtures/golden/registry/bases/invalid.toml"),
     ),
-    fixture(
+    fixture_row(
         "gas_day_calendars", 3,
         include_str!("../../../fixtures/golden/registry/gas_day_calendars/input.toml"),
         include_str!("../../../fixtures/golden/registry/gas_day_calendars/canonical.toml"),
         include_str!("../../../fixtures/golden/registry/gas_day_calendars/invalid.toml"),
     ),
-    fixture(
+    fixture_row(
         "tolerances", 6,
         include_str!("../../../fixtures/golden/registry/tolerances/input.toml"),
         include_str!("../../../fixtures/golden/registry/tolerances/canonical.toml"),
         include_str!("../../../fixtures/golden/registry/tolerances/invalid.toml"),
     ),
-    fixture(
+    fixture_row(
         "source_schema", 2,
         include_str!("../../../fixtures/golden/registry/source_schema/input.toml"),
         include_str!("../../../fixtures/golden/registry/source_schema/canonical.toml"),
         include_str!("../../../fixtures/golden/registry/source_schema/invalid.toml"),
     ),
-    fixture(
+    fixture_row(
         "refusals", 0,
         include_str!("../../../fixtures/golden/registry/refusals/input.toml"),
         include_str!("../../../fixtures/golden/registry/refusals/canonical.toml"),
         include_str!("../../../fixtures/golden/registry/refusals/invalid.toml"),
     ),
-    fixture(
+    fixture_row(
         "verbs", 0,
         include_str!("../../../fixtures/golden/registry/verbs/input.toml"),
         include_str!("../../../fixtures/golden/registry/verbs/canonical.toml"),

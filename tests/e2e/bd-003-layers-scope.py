@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import tempfile
+from pathlib import Path
 
 import testlog_v1 as tl
 
@@ -1614,20 +1615,23 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
 
     # AC1: Check provenance through an include with trailing trivia, then refuse an
     # include whose path requires macro expansion.
-    mini_lib = os.path.join(mini_crate_src, "lib.rs")
-    mini_asset = os.path.join(mini_crate_src, "record.bin")
-    with open(mini_asset, "wb") as asset:
-        asset.write(b"\xff\n//! Provenance: frankensim illustrative copied-source marker\n")
+    mini_lib = Path(mini_crate_src) / "lib.rs"
+    mini_asset = Path(mini_crate_src) / "record.bin"
+    mini_asset.write_bytes(
+        b"\xff\n//! Provenance: frankensim illustrative copied-source marker\n",
+    )
     include_argv = [*mini_scope_args, "--consumer-catalog-root", REPO_ROOT]
     include_inputs = {
         **mini_scope_inputs,
         "consumer_catalog": tl.blake3_file(fpath(".beads/issues.jsonl")),
+        "asset": tl.blake3_file(str(mini_asset)),
     }
-    with open(mini_lib, "w", encoding="utf-8") as source:
-        source.write(
-            'pub const BYTES: &[u8] = include_bytes!('
-            'concat!(env!("CARGO_MANIFEST_DIR"), "/src/record.bin") /* fixture origin */);\n'
-        )
+    mini_lib.write_text(
+        "pub const BYTES: &[u8] = include_bytes!("
+        'concat!(env!("CARGO_MANIFEST_DIR"), "/src/record.bin")'
+        " /* fixture origin */);\n",
+        encoding="utf-8",
+    )
     emit_inline_mutation(
         step_name="mutation.check_scope_included_fixture_provenance",
         fault_class="included_fixture_provenance",
@@ -1635,13 +1639,13 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         argv=include_argv,
         req_checks=["check-scope::frankensim_copied_in_m0_m2"],
         req_subs=["record.bin:2:"],
-        inputs_map={**include_inputs, "source": tl.blake3_file(mini_lib), "asset": tl.blake3_file(mini_asset)},
+        inputs_map={**include_inputs, "source": tl.blake3_file(str(mini_lib))},
     )
-    with open(mini_lib, "w", encoding="utf-8") as source:
-        source.write(
-            'macro_rules! fixture_path { () => { "record.bin" }; }\n'
-            'pub const BYTES: &[u8] = include_bytes!(fixture_path!());\n'
-        )
+    mini_lib.write_text(
+        'macro_rules! fixture_path { () => { "record.bin" }; }\n'
+        "pub const BYTES: &[u8] = include_bytes!(fixture_path!());\n",
+        encoding="utf-8",
+    )
     emit_inline_mutation(
         step_name="mutation.check_scope_unresolved_data_include",
         fault_class="unresolved_data_include",
@@ -1649,7 +1653,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         argv=include_argv,
         req_checks=["check-scope::unresolved_data_include"],
         req_subs=["lib.rs:2:", "include_bytes!"],
-        inputs_map={**include_inputs, "source": tl.blake3_file(mini_lib), "asset": tl.blake3_file(mini_asset)},
+        inputs_map={**include_inputs, "source": tl.blake3_file(str(mini_lib))},
     )
 
     # Phase 3: Restore clean M0 profiles and confirm both check-layers and check-scope pass again.
@@ -1727,11 +1731,16 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
     source_scan_errors = [
         d.get("message", d["check"])
         for d in live_pr0.get("diagnostics", [])
-        if d.get("check") in {"check-scope::unresolved_data_include", "check-scope::source_scan_error"}
+        if d.get("check") in {
+            "check-scope::unresolved_data_include",
+            "check-scope::source_scan_error",
+        }
     ]
     crosscheck_ok = (
-        bool(live_parsed) and len(live_rows) >= len(py_counts)
-        and not loc_mismatches and not source_scan_errors
+        bool(live_parsed)
+        and len(live_rows) >= len(py_counts)
+        and not loc_mismatches
+        and not source_scan_errors
     )
     writer.emit(
         step="live.loc_counter_independent_crosscheck",
