@@ -212,12 +212,12 @@ pub enum ProjectionError {
         required_anchor: String,
         served_anchor: String,
         lagging_contexts: Vec<(String, u64, u64)>,
-        refusal: RuntimeRefusal,
+        refusal: Box<RuntimeRefusal>,
     },
     /// `FPLINE-REF-541` (exit 4): projection is currently rebuilding after drift or reset.
     ProjectionRebuilding {
         reason: String,
-        refusal: RuntimeRefusal,
+        refusal: Box<RuntimeRefusal>,
     },
     /// Attempted to serve a partial/mixed cut or non-contiguous batch sequence.
     CutIntegrityViolation { detail: String },
@@ -247,7 +247,7 @@ impl ProjectionError {
             required_anchor: required_anchor.to_owned(),
             served_anchor: served_anchor.to_owned(),
             lagging_contexts,
-            refusal: RuntimeRefusal::projection_behind(ctx, obs, req),
+            refusal: Box::new(RuntimeRefusal::projection_behind(ctx, obs, req)),
         }
     }
 
@@ -255,7 +255,7 @@ impl ProjectionError {
     pub fn rebuilding(reason: impl Into<String>) -> Self {
         let reason = reason.into();
         Self::ProjectionRebuilding {
-            refusal: RuntimeRefusal::projection_rebuilding(reason.clone(), 0),
+            refusal: Box::new(RuntimeRefusal::projection_rebuilding(reason.clone(), 0)),
             reason,
         }
     }

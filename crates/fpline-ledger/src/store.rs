@@ -180,8 +180,8 @@ pub enum LedgerError {
     /// Persistence fault -> context degraded (542, exit 4) and in-flight batch 505 (exit 9).
     PersistenceFault {
         context: ContextId,
-        degraded_refusal: RuntimeRefusal,
-        indeterminate_refusal: RuntimeRefusal,
+        degraded_refusal: Box<RuntimeRefusal>,
+        indeterminate_refusal: Box<RuntimeRefusal>,
         cause: PersistFault,
     },
     /// Context is read-only degraded (542, exit 4).
@@ -268,6 +268,8 @@ impl fmt::Display for LedgerError {
 }
 
 impl std::error::Error for LedgerError {}
+
+type CrossContextEntry = (ContextId, String, String, Vec<DeltaRecord>, Vec<HeadWitness>);
 
 /// Single-writer Trench authority log across M0 contexts.
 pub struct LedgerStore {
@@ -517,8 +519,8 @@ impl LedgerStore {
             self.degraded.insert(context, degraded_refusal.clone());
             return Err(LedgerError::PersistenceFault {
                 context,
-                degraded_refusal,
-                indeterminate_refusal,
+                degraded_refusal: Box::new(degraded_refusal),
+                indeterminate_refusal: Box::new(indeterminate_refusal),
                 cause: fault,
             });
         }
@@ -560,7 +562,7 @@ impl LedgerStore {
     pub fn stage_cross_context(
         &mut self,
         tx_id: impl Into<String>,
-        entries: Vec<(ContextId, String, String, Vec<DeltaRecord>, Vec<HeadWitness>)>,
+        entries: Vec<CrossContextEntry>,
         code_rev: impl Into<String>,
         stack_lock_digest: Digest,
         record_time: TimeEvidence,

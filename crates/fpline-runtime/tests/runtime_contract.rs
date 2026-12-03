@@ -551,11 +551,13 @@ fn publish_durable_order_and_darwin_full_fsync() {
 
 #[test]
 fn publish_durable_never_yields_durable_name_on_any_injected_fault() {
+    type FaultInjector = Box<dyn Fn(&mut RecordingFs)>;
+
     let payload = b"canonical-durable-bytes";
     let check = IntegrityCheck::Blake3(hash::hash(payload));
     let dir = Path::new("/virtual/faults");
 
-    let cases: [(&str, Box<dyn Fn(&mut RecordingFs)>); 7] = [
+    let cases: [(&str, FaultInjector); 7] = [
         ("short_write", Box::new(|f| f.inject_short_write = true)),
         ("write_error", Box::new(|f| f.inject_write_error = true)),
         ("out_of_space", Box::new(|f| f.inject_out_of_space = true)),
