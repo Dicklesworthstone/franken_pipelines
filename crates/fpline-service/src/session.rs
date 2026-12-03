@@ -190,7 +190,6 @@ impl SessionAuthority {
             &credential_id,
             &principal_id,
             &roles,
-            self.policy_epoch,
             &audience,
             surface,
             bound_uid,
@@ -285,7 +284,6 @@ impl SessionAuthority {
         credential_id: &str,
         principal_id: &str,
         roles: &BTreeSet<ServiceRoleCap>,
-        policy_epoch: u64,
         audience: &str,
         surface: CallerSurface,
         bound_uid: u32,
@@ -302,7 +300,7 @@ impl SessionAuthority {
         for role in roles {
             push_lp(&mut framed, role.as_str());
         }
-        framed.extend_from_slice(&policy_epoch.to_le_bytes());
+        framed.extend_from_slice(&self.policy_epoch.to_le_bytes());
         push_lp(&mut framed, audience);
         push_lp(&mut framed, surface.as_str());
         framed.extend_from_slice(&bound_uid.to_le_bytes());
