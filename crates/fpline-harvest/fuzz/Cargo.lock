@@ -96,12 +96,14 @@ dependencies = [
  "fpline-core",
  "fpline-registry",
  "fpline-time",
+ "fpline-units",
 ]
 
 [[package]]
 name = "fpline-harvest-fuzz"
 version = "0.0.0"
 dependencies = [
+ "fpline-claim",
  "fpline-core",
  "fpline-harvest",
  "fpline-time",

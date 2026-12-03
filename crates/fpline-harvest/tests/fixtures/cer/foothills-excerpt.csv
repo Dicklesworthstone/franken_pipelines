@@ -1,0 +1,5 @@
+﻿Date,Day,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Throughput (GJ/d)
+2006-01-01,1,1,2006,Foothills Pipe Lines Ltd.,Foothills system,Kingsgate,49.0015,-116.187,south,export,85000.0,37257.0,1408314.5999999999
+2006-01-01,1,1,2006,Foothills Pipe Lines Ltd.,Foothills system,Monchy,49.0004,-107.544,southeast,export,66100.0,55670.0,2104326.0
+2006-01-02,2,1,2006,Foothills Pipe Lines Ltd.,Foothills system,Kingsgate,49.0015,-116.187,south,export,85000.0,36804.0,1391191.2
+2006-01-02,2,1,2006,Foothills Pipe Lines Ltd.,Foothills system,Monchy,49.0004,-107.544,southeast,export,66100.0,56386.0,2131390.8

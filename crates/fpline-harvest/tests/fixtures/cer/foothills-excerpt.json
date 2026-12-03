@@ -1,0 +1,53 @@
+{
+  "url": "https://cer-rec.gc.ca/open/energy/throughput-capacity/foothills-throughput-and-capacity.csv",
+  "retrieved_utc": "2026-12-03T01:17:47.640531+00:00",
+  "sha256": "492a69b2c2729184c1a9958d27fc6df17754058956d8884d7daf8ce6a79e1dff",
+  "bytes": 2092670,
+  "kind": "actual-byte excerpt; not a complete official snapshot",
+  "publisher": "Canada Energy Regulator",
+  "licence_reference": "https://open.canada.ca/en/open-government-licence-canada",
+  "publication_vintage": "unproven; retrieval and HTTP metadata are not independent publication evidence",
+  "header_span": [
+    0,
+    161
+  ],
+  "excerpt_sha256": "252b2ca1ef38accd77e5d1d42a404792f988ca1c13dc1659780a2737365051c3",
+  "records": [
+    {
+      "original_data_record": 1,
+      "span": [
+        161,
+        300
+      ],
+      "date": "2006-01-01",
+      "point": "Kingsgate"
+    },
+    {
+      "original_data_record": 2,
+      "span": [
+        300,
+        431
+      ],
+      "date": "2006-01-01",
+      "point": "Monchy"
+    },
+    {
+      "original_data_record": 3,
+      "span": [
+        431,
+        561
+      ],
+      "date": "2006-01-02",
+      "point": "Kingsgate"
+    },
+    {
+      "original_data_record": 4,
+      "span": [
+        561,
+        692
+      ],
+      "date": "2006-01-02",
+      "point": "Monchy"
+    }
+  ]
+}

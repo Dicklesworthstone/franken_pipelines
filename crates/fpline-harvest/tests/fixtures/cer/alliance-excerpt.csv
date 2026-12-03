@@ -1,0 +1,4 @@
+﻿Date,Day,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Throughput (GJ/d)
+2006-01-01,1,1,2006,Alliance Pipeline Ltd.,Alliance pipeline,Border,49.0,-101.588,southeast,export,51717.21232404102,48884.19921875,1973513.8109496236
+2006-01-02,2,1,2006,Alliance Pipeline Ltd.,Alliance pipeline,Border,49.0,-101.588,southeast,export,51733.31091345693,48708.1015625,1968322.0619009733
+2006-01-03,3,1,2006,Alliance Pipeline Ltd.,Alliance pipeline,Border,49.0,-101.588,southeast,export,51748.75089026959,48355.30078125,1964453.4626258165

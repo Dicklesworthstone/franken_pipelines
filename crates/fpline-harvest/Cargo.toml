@@ -12,6 +12,7 @@ fpline-claim = { path = "../fpline-claim" }
 fpline-core = { path = "../fpline-core" }
 fpline-registry = { path = "../fpline-registry" }
 fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
 
 [lints]
 workspace = true
