@@ -213,12 +213,16 @@ jobs:
       - name: Run fpline-core determinism tests and capture real KA-SUB-12 output digest
         id: core_tests
         shell: bash
+        env:
+          FPLINE_BD012_EVIDENCE_DIR: ${{ github.workspace }}/ci-receipts/${{ matrix.lane_id }}-bd012
         run: |
           set -euo pipefail
           cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core
-          ka_out="$(cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture)"
-          printf '%s\n' "${ka_out}"
-          ka_digest="$(printf '%s\n' "${ka_out}" | python3 -c 'import json,sys; lines=[l.split("BD012_JSON:",1)[1] for l in sys.stdin if "BD012_JSON:" in l]; print(json.loads(lines[-1])["output_blake3"])')"
+          test -s "${FPLINE_BD012_EVIDENCE_DIR}/summary.json"
+          test -s "${FPLINE_BD012_EVIDENCE_DIR}/testlog.ndjson"
+          ka_trace="${RUNNER_TEMP}/ka-sub-12-${{ matrix.lane_id }}.txt"
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture | tee "${ka_trace}"
+          ka_digest="$(python3 -c 'import json,sys; lines=[l.split("BD012_JSON:",1)[1] for l in sys.stdin if "BD012_JSON:" in l]; print(json.loads(lines[-1])["output_blake3"])' < "${ka_trace}")"
           echo "KA_SUB_12_DIGEST=${ka_digest}" >> "${GITHUB_ENV}"
 
       - name: Run BD-013 codec probes and retain measured encoder outputs
@@ -315,6 +319,7 @@ jobs:
           path: |
             ci-receipts/${{ matrix.lane_id }}.json
             ci-receipts/${{ matrix.lane_id }}-profile-gates/
+            ci-receipts/${{ matrix.lane_id }}-bd012/
             ci-receipts/${{ matrix.lane_id }}-formats/
           if-no-files-found: warn
 

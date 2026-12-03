@@ -15,9 +15,46 @@ import testlog_v1 as tl
 
 REPO_ROOT = os.environ.get("FPLINE_E2E_REPO_ROOT", str(Path(__file__).resolve().parents[2]))
 PINNED_BLAKE3_VECTORS_SHA256 = "dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624"
+BLAKE3_VECTORS_PATH = "crates/fpline-core/fixtures/blake3/test_vectors.json"
 PINNED_TOOLCHAIN = "nightly-2026-08-31"
 LANE_SCHEMA = "fpline.bd012_lane_receipt/1"
 LANE_HOSTS = {"x86_64-unknown-linux-gnu": "x86_64-linux", "aarch64-apple-darwin": "aarch64-darwin"}
+
+
+def read_blake3_oracle(root, registry):
+    rows = [row for row in registry.get("packages", []) if row.get("name") == "blake3"]
+    if len(rows) != 1 or rows[0].get("oracle") != BLAKE3_VECTORS_PATH:
+        raise ValueError("FD-CORE-00 must identify the BLAKE3 oracle embedded by the Rust probe")
+    raw = (root / rows[0]["oracle"]).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != rows[0].get("oracle_sha256"):
+        raise ValueError("BLAKE3 oracle SHA-256 differs from the FD-CORE-00 registry pin")
+    if digest != PINNED_BLAKE3_VECTORS_SHA256:
+        raise ValueError("BLAKE3 oracle SHA-256 differs from the pinned upstream fixture")
+    return raw, digest
+
+
+def test_registered_blake3_oracle():
+    root = Path(REPO_ROOT)
+    registry = tomllib.loads((root / "registries/fd-core-00.toml").read_text(encoding="utf-8"))
+    _, baseline = read_blake3_oracle(root, registry)
+    for field, changed, diagnostic in [
+        ("oracle_sha256", "0" * 64, "oracle SHA-256 differs from the FD-CORE-00 registry pin"),
+        ("oracle", "Cargo.lock", "must identify the BLAKE3 oracle embedded by the Rust probe"),
+    ]:
+        mutated = {
+            "packages": [
+                {**row, field: changed} if row.get("name") == "blake3" else row
+                for row in registry["packages"]
+            ]
+        }
+        assert changed != baseline
+        try:
+            read_blake3_oracle(root, mutated)
+        except ValueError as exc:
+            assert diagnostic in str(exc), exc
+        else:
+            raise AssertionError(f"substituted BLAKE3 registry field was accepted: {field}")
 
 
 def lane_contract():
@@ -29,9 +66,8 @@ def lane_contract():
     }
     if len(identities) != 4 or {lane for lane, _ in identities.values()} != {"L1", "L2", "L3", "L4"} or lanes["toolchain"] != PINNED_TOOLCHAIN:
         raise ValueError("invalid named determinism lane matrix or toolchain")
-    vectors_raw = (root / "crates/fpline-core/fixtures/blake3/test_vectors.json").read_bytes()
-    if hashlib.sha256(vectors_raw).hexdigest() != PINNED_BLAKE3_VECTORS_SHA256:
-        raise ValueError("official BLAKE3 vectors file differs from its SHA-256 pin")
+    registry = tomllib.loads((root / "registries/fd-core-00.toml").read_text(encoding="utf-8"))
+    vectors_raw, _ = read_blake3_oracle(root, registry)
     vectors = json.loads(vectors_raw)["cases"]
     vectors_material = b"".join(
         bytes.fromhex(case[key][:64]) for case in vectors for key in ("hash", "keyed_hash", "derive_key")
@@ -157,13 +193,17 @@ def test_lane_crash_replay():
         assert os.path.samefile(binary, "/usr/bin/false")
         assert not os.path.samefile(os.path.abspath(binary), binary)
         a, b = (str(root / name) for name in ("absent lane a.json", "absent lane b.json"))
-        result = subprocess.run(
-            ["bash", str(script), "--log-out", str(out), "--compare-lanes", a, b],
-            cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": binary,
-                               "FPLINE_CARGO_BIN": binary, "XTASK_BIN": "",
-                               "FPLINE_LANE_RECEIPT_OUT": "", "PYTHONDONTWRITEBYTECODE": "1"},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
-        )
+        def run_comparison(log_path):
+            return subprocess.run(
+                ["bash", str(script), "--log-out", str(log_path), "--compare-lanes", a, b],
+                cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": binary,
+                                   "FPLINE_CARGO_BIN": binary, "XTASK_BIN": "",
+                                   "FPLINE_LANE_RECEIPT_OUT": "", "FPLINE_BD012_EVIDENCE_DIR": "",
+                                   "PYTHONDONTWRITEBYTECODE": "1"},
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+            )
+
+        result = run_comparison(out)
         assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
         rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
         expected_digest = tl.blake3_file("/usr/bin/false")
@@ -182,6 +222,26 @@ def test_lane_crash_replay():
             key, path = assignment.split("=", 1)
             assert key == name and os.path.isabs(path) and os.path.samefile(path, binary), pack
 
+        # Exact fixture receipts can agree structurally. Even self-declared provenance
+        # in these files cannot turn the comparison into a gate witness.
+        identities, pins = lane_contract()
+        for path, ((machine, profile), (lane, target)) in zip((a, b), sorted(identities.items())[:2]):
+            Path(path).write_text(tl.canonical_json({
+                **pins, "schema": LANE_SCHEMA, "verdict": "PASS",
+                "candidate_rev": "a" * 40, "workflow_run_id": "12345",
+                "lane_id": lane, "lane_machine": machine, "lane_profile": profile,
+                "target_triple": target, "toolchain": PINNED_TOOLCHAIN,
+            }), encoding="utf-8")
+        structural = root / "structural.ndjson"
+        result = run_comparison(structural)
+        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+        comparison, = (
+            rec for rec in map(json.loads, tl.ndjson_lines(structural.read_bytes()))
+            if rec["step"] == "lane.compare_distinct_lanes"
+        )
+        assert comparison["verdict"] == "PASS", comparison
+        assert comparison["gate"] is None and comparison["stage"] is None, comparison
+
 
 def test_lane_crash_replay_uses_executed_cargo():
     source = Path(REPO_ROOT)
@@ -190,7 +250,7 @@ def test_lane_crash_replay_uses_executed_cargo():
         checkout = root / "checkout"
         scripts = checkout / "tests" / "e2e"
         scripts.mkdir(parents=True)
-        for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "crates", "data", "docs",
+        for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "crates", "data", "deny.toml", "docs",
                      "fixtures", "franken-stack.lock", "registries", "rust-toolchain.toml"):
             (checkout / name).symlink_to(source / name)
         for name in ("bd-012-core-determinism.sh", "bd-012-core-determinism.py", "testlog_v1.py"):
@@ -207,6 +267,7 @@ def test_lane_crash_replay_uses_executed_cargo():
         probe.symlink_to("/usr/bin/false")
         env = {**os.environ, "PATH": str(path_bin) + os.pathsep + os.environ.get("PATH", os.defpath),
                "FPLINE_CORE_TEST_BIN": str(probe), "XTASK_BIN": "", "FPLINE_LANE_RECEIPT_OUT": "",
+               "FPLINE_BD012_EVIDENCE_DIR": "",
                "PYTHONDONTWRITEBYTECODE": "1"}
         script = scripts / "bd-012-core-determinism.sh"
         for index, (command, expected_cargo, expected_exit) in enumerate((
@@ -221,7 +282,7 @@ def test_lane_crash_replay_uses_executed_cargo():
             assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
             rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
             cargo_execs = [row["exec"] for row in rows if row["exec"] is not None and row["exec"]["bin"] == "cargo"]
-            assert len(cargo_execs) == 5 and all(rec["exit"] == expected_exit for rec in cargo_execs), cargo_execs
+            assert len(cargo_execs) == 6 and all(rec["exit"] == expected_exit for rec in cargo_execs), cargo_execs
             end = rows[-1]
             pack = json.loads(tl.crash_pack_path(out, end["run_id"]).read_bytes())
             cargo_env, = (arg for arg in shlex.split(pack["reproduce"]) if arg.startswith("FPLINE_CARGO_BIN="))
@@ -259,6 +320,7 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
         errors.append("same_lane_comparison_forbidden")
     return {
         "verdict": "FAIL" if errors else "PASS",
+        "evidence_class": "structural",
         "comparison": None if errors else (
             "same_host_profile" if lanes["lane_a"][0] == lanes["lane_b"][0] else "cross_machine"
         ),
@@ -270,6 +332,7 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
 
 
 if sys.argv[1:] == ["--test-lane-identity"]:
+    test_registered_blake3_oracle()
     test_lane_identity()
     test_lane_crash_replay()
     test_lane_crash_replay_uses_executed_cargo()
@@ -303,14 +366,23 @@ def sha256_file(path: str) -> str:
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def parse_probe_json(stdout: str) -> dict:
+def probe_json_rows(stdout: str, prefix: str) -> list[dict]:
+    rows = []
     for line in stdout.splitlines():
-        if line.startswith("BD012_JSON:"):
+        if line.startswith(prefix):
             try:
-                return json.loads(line[len("BD012_JSON:"):])
-            except Exception:
-                return {}
-    return {}
+                row = json.loads(line[len(prefix):])
+            except ValueError:
+                return []
+            if not isinstance(row, dict):
+                return []
+            rows.append(row)
+    return rows
+
+
+def parse_probe_json(stdout: str) -> dict:
+    rows = probe_json_rows(stdout, "BD012_JSON:")
+    return rows[0] if len(rows) == 1 else {}
 
 
 def diagnostic_excerpt(stderr: str, stdout: str, limit: int = 700) -> str:
@@ -617,6 +689,9 @@ adr_digest = tl.blake3_file(fpath("docs/adr/ADR-SUB-001.md"))
 vectors_digest = tl.blake3_file(fpath("crates/fpline-core/fixtures/blake3/test_vectors.json"))
 ka_manifest_digest = tl.blake3_file(fpath("fixtures/golden/det/ka-sub-12/manifest.toml"))
 ka_inputs_digest = tl.blake3_file(fpath("fixtures/golden/det/ka-sub-12/inputs.bin"))
+mpfr_manifest_path = fpath("fixtures/golden/det/ka-sub-12/mpfr-oracle.toml")
+mpfr_manifest_digest = tl.blake3_file(mpfr_manifest_path)
+mpfr_answers_digest = tl.blake3_file(fpath("fixtures/golden/det/ka-sub-12/mpfr-answers.bin"))
 world_corpus_digest = tl.blake3_file(fpath("data/fixtures/bd-012/world_id_corpus.toml"))
 
 fixtures_bundle_digest = tl.blake3_bytes(
@@ -624,6 +699,8 @@ fixtures_bundle_digest = tl.blake3_bytes(
         "blake3_vectors": vectors_digest,
         "ka_sub_12_inputs": ka_inputs_digest,
         "ka_sub_12_manifest": ka_manifest_digest,
+        "ka_sub_12_mpfr_answers": mpfr_answers_digest,
+        "ka_sub_12_mpfr_manifest": mpfr_manifest_digest,
         "world_corpus": world_corpus_digest,
     }).encode("utf-8")
 )
@@ -710,9 +787,12 @@ for pkg in fdc_doc.get("packages", []):
     if cl_pkgs.get((pname, pver)) != pcs:
         pin_errors.append(f"fd-core-00.toml {pname}@{pver} checksum != Cargo.lock")
 
-vec_sha = sha256_file(fpath("crates/fpline-core/fixtures/blake3/test_vectors.json"))
-if vec_sha != PINNED_BLAKE3_VECTORS_SHA256:
-    pin_errors.append(f"blake3 test_vectors.json sha256 mismatch: {vec_sha}")
+try:
+    _, vec_sha = read_blake3_oracle(Path(REPO_ROOT), fdc_doc)
+except (OSError, ValueError) as exc:
+    pin_errors.append(str(exc))
+    vec_sha = "invalid"
+deny_digest = tl.blake3_file(fpath("deny.toml"))
 
 with open(fpath("docs/adr/ADR-SUB-001.md"), "r", encoding="utf-8") as f:
     adr_text = f.read()
@@ -729,6 +809,7 @@ writer.emit(
         "adr_sub_001": adr_digest,
         "blake3_vectors": vectors_digest,
         "cargo_lock": cargo_lock_digest,
+        "deny_toml": deny_digest,
         "fd_core_00_toml": fd_core_toml_digest,
         "stack_lock": stack_lock_digest,
         "toolchain": toolchain_digest,
@@ -746,6 +827,7 @@ writer.emit(
         "t": "map",
         "v": {
             "lane": {"t": "str", "v": lane_machine},
+            "deny_toml_digest": {"t": "str", "v": deny_digest},
             "pin_errors": {"t": "int", "v": str(len(pin_errors))},
             "toolchain": {"t": "str", "v": tc_channel},
             "vectors_sha256": {"t": "str", "v": vec_sha},
@@ -823,6 +905,17 @@ proc_ka, exec_ka, dt_ka = run_probe_binary(
     ["--exact", "bd012_probe_ka_sub_12", "--ignored", "--nocapture"],
 )
 ka_parsed = parse_probe_json(proc_ka.stdout)
+mpfr_rows = probe_json_rows(proc_ka.stdout, "KA_SUB_12_ULP:")
+with open(mpfr_manifest_path, "rb") as f:
+    mpfr_manifest = tomllib.load(f)
+mpfr_ok = (
+    mpfr_answers_digest == mpfr_manifest["answers_blake3"] == ka_parsed.get("mpfr_answers_blake3")
+    and ka_parsed.get("mpfr_within_bound") is True
+    and [row.get("opcode") for row in mpfr_rows] == ["exp", "ln", "pow", "sin", "cos", "atan2", "cbrt"]
+    and all(type(row.get("count")) is int and row["count"] > 0
+            and row.get("max_ulp") in (0, 1) and row.get("violations") == 0 for row in mpfr_rows)
+    and sum(row["count"] for row in mpfr_rows) == 10_000
+)
 exp_ka_in_b3 = str(ka_manifest.get("inputs_blake3", ""))
 exp_ka_in_sha = str(ka_manifest.get("inputs_sha256", ""))
 exp_ka_out_b3 = str(ka_manifest.get("expected_output_blake3", ""))
@@ -865,6 +958,7 @@ ka_ok = (
     and exp_det_cs == lock_libm_cs
     and ka_parsed.get("exp_max_finite_bits") == exp_exp_max
     and ka_parsed.get("ln_min_subnormal_bits") == exp_ln_sub
+    and mpfr_ok
 )
 writer.emit(
     step="det.ka_sub_12_golden",
@@ -872,6 +966,8 @@ writer.emit(
         "cargo_lock": cargo_lock_digest,
         "ka_sub_12_inputs": ka_inputs_digest,
         "ka_sub_12_manifest": ka_manifest_digest,
+        "ka_sub_12_mpfr_answers": mpfr_answers_digest,
+        "ka_sub_12_mpfr_manifest": mpfr_manifest_digest,
     },
     expected={
         "t": "map",
@@ -881,6 +977,7 @@ writer.emit(
             "det_crate_checksum": {"t": "str", "v": exp_det_cs},
             "exp_max_finite_bits": {"t": "str", "v": exp_exp_max},
             "ln_min_subnormal_bits": {"t": "str", "v": exp_ln_sub},
+            "mpfr_within_bound": {"t": "str", "v": "true"},
             "output_blake3": {"t": "digest", "v": exp_ka_out_b3} if tl.BLAKE3_RE.match(exp_ka_out_b3) else {"t": "str", "v": exp_ka_out_b3},
             "output_sha256": {"t": "str", "v": exp_ka_out_sha},
             "prior_output_blake3": {"t": "digest", "v": exp_prior_b3} if tl.BLAKE3_RE.match(exp_prior_b3) else {"t": "str", "v": exp_prior_b3},
@@ -896,6 +993,8 @@ writer.emit(
             "det_crate_checksum": {"t": "str", "v": lock_libm_cs or "missing"},
             "exp_max_finite_bits": {"t": "str", "v": str(ka_parsed.get("exp_max_finite_bits", "missing"))},
             "ln_min_subnormal_bits": {"t": "str", "v": str(ka_parsed.get("ln_min_subnormal_bits", "missing"))},
+            "mpfr_by_opcode": {"t": "str", "v": tl.canonical_json(mpfr_rows)},
+            "mpfr_within_bound": {"t": "str", "v": "true" if mpfr_ok else "false"},
             "output_blake3": {"t": "digest", "v": obs_ka_out_b3} if tl.BLAKE3_RE.match(obs_ka_out_b3) else {"t": "str", "v": obs_ka_out_b3},
             "output_sha256": {"t": "str", "v": obs_ka_out_sha},
             "prior_output_blake3": {"t": "digest", "v": obs_prior_b3} if tl.BLAKE3_RE.match(obs_prior_b3) else {"t": "str", "v": obs_prior_b3},
@@ -907,7 +1006,7 @@ writer.emit(
     decision="accepted" if ka_ok else "refused",
     reason=None if ka_ok else (
         f"rc={proc_ka.returncode} obs_b3={obs_ka_out_b3} exp_b3={exp_ka_out_b3} "
-        f"obs_sha={obs_ka_out_sha} exp_sha={exp_ka_out_sha} lock_libm={lock_libm_cs} "
+        f"obs_sha={obs_ka_out_sha} exp_sha={exp_ka_out_sha} lock_libm={lock_libm_cs} mpfr_ok={mpfr_ok} "
         f"diag={diagnostic_excerpt(proc_ka.stderr, proc_ka.stdout)}"
     ),
     refusal=None,
@@ -1140,6 +1239,15 @@ compile_fail_cases = [
         False,
         False,
         ["disallowed_methods", "BD-012 / §43.4:", "mul_add is permitted only inside fpline_core::det"],
+    ),
+    (
+        "mutation.clippy_k_crate_direct_libm_erf",
+        "k_crate_direct_libm_erf",
+        4,
+        "data/fixtures/bd-012/compile_fail/k_crate_direct_libm_erf.rs",
+        False,
+        True,
+        ["disallowed_methods", "call fpline_core::det::erf,", "call fpline_core::det::erfc,"],
     ),
 ]
 
@@ -1392,7 +1500,8 @@ if RECEIPT_OUT:
     with open(RECEIPT_OUT, "w", encoding="utf-8") as rf:
         rf.write(tl.canonical_json(lane_receipt) + "\n")
 
-if COMPARE_A and COMPARE_B:
+comparing = bool(COMPARE_A and COMPARE_B)
+if comparing:
     step_13_name = "lane.compare_distinct_lanes"
     comparison = compare_lane_receipts(COMPARE_A, COMPARE_B, identities, pins)
     lane_inputs = comparison["inputs"]
@@ -1402,6 +1511,7 @@ if COMPARE_A and COMPARE_B:
         for label in ("a", "b")
     }
     observed_lanes["comparison"] = {"t": "str", "v": comparison["comparison"] or "refused"}
+    observed_lanes["evidence_class"] = {"t": "str", "v": comparison["evidence_class"]}
 else:
     step_13_name = "lane.emit_and_validate_receipt"
     lane_inputs = {"lane_receipt": tl.blake3_bytes((tl.canonical_json(lane_receipt) + "\n").encode("utf-8"))}
@@ -1425,7 +1535,7 @@ writer.emit(
             "errors": {"t": "int", "v": "0"},
             "verdict": {"t": "str", "v": "PASS"},
         },
-        "src": "spec:GATE-DET-01",
+        "src": "spec:BD-012" if comparing else "spec:GATE-DET-01",
     },
     observed={
         "t": "map",
@@ -1443,12 +1553,42 @@ writer.emit(
     fault=None,
     exec_rec=None,
     elapsed_ms=dt_lane,
-    gate="GATE-DET-01",
-    stage="GATE-DET-01/M0/lane-receipt",
+    gate=None if comparing else "GATE-DET-01",
+    stage=None if comparing else "GATE-DET-01/M0/lane-receipt",
 )
 
 receipt = writer.finish_and_write(LOG_PATH)
 print(tl.canonical_json(receipt))
+evidence_dir = os.environ.get("FPLINE_BD012_EVIDENCE_DIR")
+if evidence_dir:
+    revision = os.environ.get("GITHUB_SHA", "")
+    workflow_run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if comparing or not re.fullmatch(r"[0-9a-f]{40}", revision) or revision != git_label \
+            or not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (workflow_run, attempt)):
+        sys.exit("BD-012 evidence requires the checked-out candidate and hosted workflow run/attempt")
+    output_dir = Path(evidence_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    log_bytes = Path(LOG_PATH).read_bytes()
+    if tl.blake3_bytes(log_bytes) != receipt["log_digest"]:
+        sys.exit("BD-012 evidence log changed after digest verification")
+    artifact = {
+        **receipt, "log_path": "testlog.ndjson", "candidate_rev": revision,
+        "workflow_run_id": workflow_run, "workflow_run_attempt": attempt,
+        "lane_id": lane_receipt["lane_id"],
+    }
+    with (output_dir / artifact["log_path"]).open("xb") as f:
+        f.write(log_bytes)
+    crash_digest = writer.records[-1]["crash_pack"]
+    if crash_digest is not None:
+        crash_path = tl.crash_pack_path(LOG_PATH, receipt["run_id"])
+        crash_bytes = crash_path.read_bytes()
+        if tl.blake3_bytes(crash_bytes) != crash_digest:
+            sys.exit("BD-012 crash pack changed after digest verification")
+        with tl.crash_pack_path(output_dir / artifact["log_path"], receipt["run_id"]).open("xb") as f:
+            f.write(crash_bytes)
+    with (output_dir / "summary.json").open("x", encoding="utf-8") as f:
+        f.write(tl.canonical_json(artifact) + "\n")
 if (
     receipt["verdict"] != "PASS"
     or receipt.get("steps_not_run", 1) != 0
