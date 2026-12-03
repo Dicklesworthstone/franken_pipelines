@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import unicodedata
 from hmac import compare_digest
 from pathlib import Path
 
@@ -75,7 +76,8 @@ def digest_file(path):
 
 
 def canonical(value):
-    return tl.canonical_json(value).encode("utf-8")
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return unicodedata.normalize("NFC", encoded).encode("utf-8")
 
 
 def write(path, text):
@@ -666,6 +668,7 @@ def assert_admission_controls(pack, raw_log, log_path, rows, binding, declared):
 
 def self_test():
     rows = load_matrix()
+    assert canonical({"revision": "abc", "profiles": []}) == canonical({"profiles": [], "revision": "abc"})
     for row in rows:
         observed = row_oracle(row, True)
         findings = [row.get("match", {})] * row.get("count", 1)
