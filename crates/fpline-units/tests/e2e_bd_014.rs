@@ -71,7 +71,7 @@ fn registered_comparison(
             return Err(Refusal::ToleranceUnregistered.into());
         }
     };
-    assert_eq!((&*row.qoi, row.kind), (qoi, ToleranceKind::Absolute));
+    assert_eq!((row.qoi.as_str(), row.kind), (qoi, ToleranceKind::Absolute));
     let delta = actual.checked_sub(expected)?;
     let magnitude = if delta.numerator() < 0 {
         Rational::ZERO.checked_sub(delta)?
@@ -293,7 +293,7 @@ fn gb_sub_1() -> Result<(), UnitError> {
         &registry(),
     )?;
     conversion(&energy);
-    emit("hv_claim", &claim.id.as_str());
+    emit("hv_claim", claim.id.as_str());
     emit("support_seconds", claim.period.end() - claim.period.start());
     emit("receipt_mcf_mantissa", receipts.mantissa());
     emit("receipt_gas_basis", receipts.basis().as_str());

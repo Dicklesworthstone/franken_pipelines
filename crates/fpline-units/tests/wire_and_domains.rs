@@ -145,7 +145,7 @@ fn checked_engine_crossing_uses_binary_value_and_cites_single_rounding() {
         let input = Qty::<EnergyKind>::new(value, id("BTU-IT"), &registry).unwrap();
         assert_eq!(input.to_exact(1, 1, &rule(), &registry).unwrap_err(), UnitError::Overflow);
     }
-    let bound = -(2f64.powi(127));
+    let bound = i128::MIN as f64; // Exactly -2^127 in binary64.
     let signed = Qty::<EnergyKind>::new(bound, id("BTU-IT"), &registry).unwrap();
     assert_eq!(signed.to_exact(0, 0, &exact_rule(), &registry).unwrap().quantity.mantissa(), i128::MIN);
     let unknown = RuleId::parse("ROUND-UNKNOWN").unwrap();
