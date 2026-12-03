@@ -945,7 +945,8 @@ def reconstruction_controls(rows):
             if security_runs == 1:
                 raise subprocess.TimeoutExpired(command_argv(check, args), 180, output=b"partial output",
                                                 stderr=b"partial stderr")
-        stdout = canonical(activation if check == "profile-activation" else {"verdict": "PASS", "diagnostics": []})
+        report = activation if check == "profile-activation" else {"verdict": "PASS", "diagnostics": []}
+        stdout = canonical(report).decode("utf-8")
         return subprocess.CompletedProcess(command_argv(check, args), 0, stdout, ""), execution(check, args, 0), 0
 
     with patch.dict(LIVE, timeout_checks, clear=True), patch.object(timeout_producer, "run", side_effect=run_control):
@@ -1018,7 +1019,7 @@ def profile_report_adapter_controls():
     def outcome(check, rows):
         stdout = canonical({"check": check, "evidence_class": "live", "verdict": "PASS", "profiles": rows})
         return {"exit": 0, "verdict": "PASS", "diagnostics": [], "refusals": [],
-                "stdout_digest": digest(stdout.encode()), "resolved_profile": resolved_profile_report(check, stdout, "m0")}
+                "stdout_digest": digest(stdout), "resolved_profile": resolved_profile_report(check, stdout, "m0")}
 
     for check, fields in (
         ("check-layers", {"packages_checked": 10, "edges_checked": 15}),
