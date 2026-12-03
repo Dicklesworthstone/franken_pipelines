@@ -1,7 +1,7 @@
 # fpline-coupon
 
 - **Authoring beads:** `BD-041` (`fpl-bd-041-4ep`), `BD-078` (`fpl-bd-078-6j2`)
-- **Earliest consuming bead:** `BD-042` (`fpl-bd-042-c2s`)
+- **Earliest consuming bead:** `BD-016` (`fpl-bd-016-0fw`)
 
 ## Purpose
 

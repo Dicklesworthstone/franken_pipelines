@@ -6,7 +6,7 @@
 - **kLOC TARGET:** `12.0`
 - **First-ship milestone:** `M0`
 - **Authoring bead:** `BD-023`
-- **Earliest consuming bead:** `BD-025` (`fpl-bd-025-qce`)
+- **Earliest consuming bead:** `BD-026` (`fpl-bd-026-r6j`)
 
 ## Purpose
 
