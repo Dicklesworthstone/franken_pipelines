@@ -17,9 +17,14 @@ representation actually scored and retains its elicited object. These
 calculations serve prospective forecasting and gym consumers once their owners
 supply admitted registrations and observations.
 
-The ledger, blinded commitments, independent time receipts, source admission and
-prospective eligibility belong to BD-038. This crate currently implements none
-of those facilities. It exposes no command, service, storage or ranking policy.
+The `ledger` module delivers the pure sans-I/O BD-038 kernel: frozen
+`ForecastRegistration` (`fc_...`) records, high-entropy 256-bit `BlindingNonce`
+validation, `BlindedCommitment` commit and reveal verification, independent
+pre-resolution `IndependentTimeReceipt` validation (RFC 3161 TSA and
+transparency-log checkpoints), append-only `ForecastResolution` (`Counted`,
+`Nowcast`, `Void`), and `FPLINE-REF-608` (`LateRegistration`, exit 7) paired
+with BD-039 proper scores. Service transport, `0o600` reveal-vault storage, and
+TSA/network fetching belong to `fpline-service` and `fplined-harvester`.
 
 ## Inputs
 
@@ -101,6 +106,9 @@ ScoreError maps to FPLINE-REF-617 ImproperScoringRule, exit 7. Conditions includ
 invalid shapes, probability domains, crossed reports, incompatible coordinates or
 contracts, ineffective weights, arithmetic range failures, and unsupported
 full-law promotion. Diagnostics contain static reasons, not report values.
+LedgerForecastError maps late registrations (receipt timestamp at or after
+earliest public disclosure) to FPLINE-REF-608 LateRegistration, exit 7, and
+invalid scoring/outcome representations to FPLINE-REF-617, exit 7.
 
 CanonicalF64 rejects invalid binary64 inputs at the shared numeric boundary;
 ScoreError::from maps those NumericErrors to 617 for an eventual decoding adapter.
@@ -192,19 +200,19 @@ tests/controls.rs integrates the production per-outcome scores in test-only
 deterministic quadrature against independent Gaussian expectation references,
 checks the 1.25-width sharpness control and constant-climatology tie.
 
+tests/forecast_ledger.rs covers BD-038 frozen registration digests, weak-nonce
+rejection, blinded commitment reveal and tamper failure, RFC 3161 TSA and
+transparency-log receipt validation, FPLINE-REF-608 late-registration refusal
+(exit 7), Counted / Nowcast / Void dispositions, and outcome/void digest binding.
+
 The test quadrature is not a public numerical CRPS certificate. Python rehearsal
 of its analytic integration shape is not execution of the Rust implementation.
 
 ## Known gaps
 
-This is partial BD-039 and no bead or gate closes. Rust checks, tests, strict
-Clippy and UBS have not run in the available environment. Full BD-039 still
+No bead or gate closes from crate-local tests alone. Full BD-039 still
 requires certified numerical CRPS with joint error propagation, general
 mixed-law families beyond Gaussian/atomic mixtures, source-bound shared-schedule skill,
 preregistered infinite-summary handling and the captured golden corpus.
-
-Late registration, leaked-truth and refusal-column controls require their actual
-BD-038 / gym owners. No mock of those systems substitutes here. FMT-TESTLOG-1
-kernel evidence, the dedicated executable, both determinism lanes and BD-276's
-separate shipped CLI/gate replay remain outstanding. OPEN-GYM-STAT-1 and the
-rank-review gate remain unchanged; analytic score tests establish no convergence.
+Full BD-038 network TSA/transparency-log fetch verification and gym rank-review
+qualification (OPEN-GYM-STAT-1) remain outside this pure Layer-K crate.
