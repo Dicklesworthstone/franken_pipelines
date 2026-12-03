@@ -535,7 +535,7 @@ class Producer:
             if proc.returncode != 0:
                 raise ValueError(proc.stderr or "profile-activation failed")
             activation = json.loads(proc.stdout)
-            evidence = validate_activation(declared, activation)
+            evidence = validate_activation(declared, activation, inputs["profiles"])
         except (AttributeError, ValueError, KeyError, TypeError) as error:
             self.emit("profiles.activation", {"verdict": "UNVERIFIED"}, False, inputs,
                       exec_rec=exec_rec, elapsed=elapsed, reason=str(error))
@@ -608,9 +608,39 @@ def live_report_passed(check, profile, outcome):
             and closure.get("frankensim_violations") == 0 and isinstance(closure.get("covered_dependencies"), list))
 
 
-def validate_activation(declared, activation):
+def profile_manifest_digest(raw):
+    """Mirror the manifest representation from xtask/src/check_deps.rs."""
+    manifest = tomllib.loads(raw.decode("utf-8"))
+    profiles = []
+    for row in sorted(manifest["profile"], key=lambda profile: profile["id"]):
+        profile = {key: row[key] for key in ("id", "milestone", "target_triple")}
+        for key in ("binaries", "edge_classes_allowed", "fallbacks"):
+            profile[key] = sorted(row[key])
+        profile["features"] = {package: sorted(set(features)) for package, features in row["features"].items()}
+        process = {}
+        for binary, spec in row["process"].items():
+            defaults = {"role": "service", "package": binary, "uses_runtime": True, "satellite": False}
+            fields = {"os_user": spec["os_user"]}
+            for key, default in defaults.items():
+                value = spec.get(key)
+                fields[key] = value if type(value) is type(default) else default
+            process[binary] = fields
+        profile["process"] = process
+        profiles.append(profile)
+    # xtask sorts JSON keys and preserves the input Unicode code points.
+    encoded = json.dumps({"schema": manifest["schema"], "profiles": profiles},
+                         sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return digest(encoded.encode("utf-8"))
+
+
+def validate_activation(declared, activation, pinned_profiles):
+    raw = PROFILES.read_bytes()
+    reported = activation.get("manifest_digest")
+    if (not is_digest(reported) or not compare_digest(digest(raw), pinned_profiles)
+            or not compare_digest(reported, profile_manifest_digest(raw))):
+        raise ValueError("profile-activation report disagrees with the pinned manifest digest")
     profiles = activation["profiles"]
-    if not is_digest(activation.get("manifest_digest")) or sorted(p["profile_id"] for p in profiles) != sorted(declared):
+    if sorted(p["profile_id"] for p in profiles) != sorted(declared):
         raise ValueError("profile-activation report disagrees with the declared roster")
     for row in profiles:
         if row["verdict"] == "NOT-ACTIVE":
@@ -647,7 +677,7 @@ def reconstruct_live(by_step, declared, inputs):
         return [], [], (0, 0, 0), False
     report = outcome.get("report")
     try:
-        profiles = validate_activation(declared, report)
+        profiles = validate_activation(declared, report, inputs["profiles"])
     except (AttributeError, KeyError, TypeError, ValueError):
         return [], [], (0, 0, 0), False
 
@@ -796,6 +826,7 @@ def reconstruction_controls(rows):
     inputs = gate_inputs(binding)
     pins = {name: binding[f"{name}_digest"] for name in ("xtask", "plan_lint")}
     base = Producer(work / "fixtures.ndjson", Path(__file__), binding)
+    manifest_digest = profile_manifest_digest(PROFILES.read_bytes())
 
     def execution(check, args, code):
         argv = command_argv(check, args)
@@ -817,7 +848,7 @@ def reconstruction_controls(rows):
                       row=row, seeded=seeded, profile=row.get("profile"),
                       exec_rec=execution(row["check"], fixture_args(row, location), outcome["exit"]))
 
-    def profile_control(name, active, *, missing_execs=False):
+    def profile_control(name, active, *, missing_execs=False, manifest_claim=manifest_digest):
         producer = copy.deepcopy(base)
         missing = {"missing_packages": ["fixture-package"], "missing_features": []}
         profiles = [{"profile_id": profile, "verdict": "ACTIVE" if profile in active else "NOT-ACTIVE",
@@ -825,7 +856,7 @@ def reconstruction_controls(rows):
                      "activation_digest": None if profile in active else digest(canonical(missing)),
                      "reason": None if profile in active else f"NOT-ACTIVE {profile}: fixture package missing"}
                     for profile in declared]
-        report = {"manifest_digest": binding["profiles_digest"], "profiles": profiles}
+        report = {"manifest_digest": manifest_claim, "profiles": profiles}
         if not missing_execs:
             producer.emit("profiles.activation", {"exit": 0, "report": report}, True, inputs,
                           exec_rec=execution("profile-activation", [], 0))
@@ -862,6 +893,20 @@ def reconstruction_controls(rows):
     missing = profile_control("unreadable-without-executions", declared[:1], missing_execs=True)[1]
     assert missing["verdict"] == "FAIL" and missing["denominators"]["live_controls_passed"] == 0
 
+    def reject_claimed_pass(raw, raw_digest, trace, path):
+        claimed_pass = pack | {"log_digest": raw_digest, "trace_digest": trace}
+        try:
+            verify_pack(claimed_pass, raw, path, rows, binding, declared)
+        except ValueError as error:
+            assert str(error) == "GATE-SCOPE-01 pack disagrees with the bound run"
+        else:
+            raise AssertionError("BD-010 replay accepted a tampered PASS claim")
+
+    # Rebuild the dependent profile bindings and valid FMT log around the wrong claim.
+    wrong_log, wrong_pack, _ = profile_control("zero-manifest-digest", declared, manifest_claim="blake3:" + "0" * 64)
+    assert wrong_pack["verdict"] == "FAIL" and wrong_pack["denominators"]["live_controls_passed"] == 0
+    reject_claimed_pass(wrong_log.read_bytes(), wrong_pack["log_digest"], wrong_pack["trace_digest"], wrong_log)
+
     def reject_tamper(step, field, value):
         altered = copy.deepcopy(records)
         record = next(r for r in altered if r["step"] == step)
@@ -878,13 +923,7 @@ def reconstruction_controls(rows):
             record["observed"] = typed(event)
         raw = ("\n".join(tl.canonical_json(record) for record in altered) + "\n").encode()
         raw_digest, trace = tl.validate_log_bytes(raw, expected_bead="BD-010", expected_bin_digests=pins)
-        claimed_pass = pack | {"log_digest": raw_digest, "trace_digest": trace}
-        try:
-            verify_pack(claimed_pass, raw, log, rows, binding, declared)
-        except ValueError as error:
-            assert str(error) == "GATE-SCOPE-01 pack disagrees with the bound run"
-        else:
-            raise AssertionError(f"BD-010 replay accepted altered {step} {field}")
+        reject_claimed_pass(raw, raw_digest, trace, log)
 
     reject_tamper("fixture.06.seeded", "argv", ["xtask", "check-deps", "--wrong-profile-and-root"])
     reject_tamper("fixture.06.seeded", "findings", [])
