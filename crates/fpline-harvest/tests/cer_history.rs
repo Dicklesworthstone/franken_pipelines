@@ -138,7 +138,7 @@ fn omitted_series_is_withdrawn_and_duplicate_latest_day_is_explicit_conflict() {
     assert!(empty.withdrawn_dates().contains(&date(1)));
     let dup = snapshot(&csv(&[row(1, "1", "37.5"), row(1, "1", "37.5")]), 1, 0);
     let key = dup.rows()[0].key.clone();
-    let disclosure = Disclosure::new(&[dup.clone()]);
+    let disclosure = Disclosure::new(std::slice::from_ref(&dup));
     let selected = visible(
         CerGasHistory::new(vec![dup])
             .unwrap()
@@ -153,7 +153,7 @@ fn omitted_series_is_withdrawn_and_duplicate_latest_day_is_explicit_conflict() {
 fn current_rights_field_form_and_free_text_gate_every_projection() {
     let a = snapshot(&csv(&[row(1, "1", "37.5")]), 1, 0);
     let key = a.rows()[0].key.clone();
-    let mut disclosure = Disclosure::new(&[a.clone()]);
+    let mut disclosure = Disclosure::new(std::slice::from_ref(&a));
     let history = CerGasHistory::new(vec![a]).unwrap();
     let selected = visible(
         history
@@ -257,7 +257,7 @@ fn zero_terms_metadata_cannot_authorize_a_source_even_with_a_matching_grant() {
     .unwrap();
     let parsed = CerGasSnapshot::parse(&bytes, schema(), meta).unwrap();
     let key = parsed.rows()[0].key.clone();
-    let disclosure = Disclosure::new(&[parsed.clone()]);
+    let disclosure = Disclosure::new(std::slice::from_ref(&parsed));
     let history = CerGasHistory::new(vec![parsed]).unwrap();
     assert!(matches!(
         history

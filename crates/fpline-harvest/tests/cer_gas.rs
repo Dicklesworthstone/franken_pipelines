@@ -201,7 +201,7 @@ fn exceptions_require_exact_snapshot_series_day_and_record() {
     };
     assert!(matches!(
         parsed
-            .check_heat(&row.key, fixed.clone(), &[exact.clone()])
+            .check_heat(&row.key, fixed.clone(), std::slice::from_ref(&exact))
             .unwrap()
             .rows[0]
             .2,
