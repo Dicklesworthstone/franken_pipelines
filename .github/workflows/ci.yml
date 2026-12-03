@@ -186,7 +186,7 @@ jobs:
           run_chk check-cx         "${XTASK_BIN}" check-cx --json
           run_chk check-names      "${XTASK_BIN}" check-names --json
           run_chk check-lifts      "${XTASK_BIN}" check-lifts --json
-          run_chk check-flags      "${XTASK_BIN}" check-flags --json
+          run_chk check-flags      "${XTASK_BIN}" check-flags --live --json
           run_chk check-claims     "${XTASK_BIN}" check-claims --json
           run_chk check-ci         "${XTASK_BIN}" check-ci --verify-all --json
           run_chk check-security   "${XTASK_BIN}" check-security --scaffold-receipt --root . --json

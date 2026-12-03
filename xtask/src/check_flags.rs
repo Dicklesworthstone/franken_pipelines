@@ -22,11 +22,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
-use crate::check_deps::{BuildProfilesManifest, CargoMetadata, MetaPackage, parse_build_profiles_toml, parse_cargo_metadata_json};
-use crate::check_layers::{is_first_party_pkg, reachable_resolved_ids, require_all_profile_roots, select_profile_root_ids};
+use crate::check_deps::{BuildProfilesManifest, MetaPackage, parse_build_profiles_toml, parse_cargo_metadata_json};
+use crate::check_layers::{inactive_profile_row, is_first_party_pkg, reachable_resolved_ids, require_all_profile_roots, select_profile_root_ids};
+use crate::check_stack_lock::verify_live_profile_invocation;
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::{self, Json};
-use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files, resolve_contained_path, sort_directory_entries};
+use crate::profile_activation::load_locked_workspace_metadata;
+use crate::rust_scan::{collect_crate_all_rs_files, collect_crate_config_files, parse_rust_string_literal, resolve_contained_path, sort_directory_entries};
 use crate::toml_lite::{self, Value as TomlValue};
 
 /// Pinned BLAKE3 digest of `data/golden/bd-007/flags-6.5.toml`.
@@ -140,21 +142,21 @@ pub(crate) fn lex_rust(src: &str) -> Vec<Tok> {
         if ch == '"' || (matches!(ch, 'b' | 'c') && cs.get(i + 1) == Some(&'"')) {
             let (tl, tc) = (line, col);
             if ch != '"' { step(&mut i, &mut line, &mut col); }
+            let start = i;
             step(&mut i, &mut line, &mut col);
-            let mut s = String::new();
             while i < n {
                 if cs[i] == '\\' {
                     step(&mut i, &mut line, &mut col);
-                    if let Some(esc) = step(&mut i, &mut line, &mut col) {
-                        s.push(match esc { 'n' => '\n', 'r' => '\r', 't' => '\t', o => o });
-                    }
+                    step(&mut i, &mut line, &mut col);
                 } else if cs[i] == '"' {
                     step(&mut i, &mut line, &mut col);
                     break;
-                } else if let Some(c) = step(&mut i, &mut line, &mut col) {
-                    s.push(c);
+                } else {
+                    step(&mut i, &mut line, &mut col);
                 }
             }
+            let literal: String = cs[start..i].iter().collect();
+            let s = parse_rust_string_literal(&literal).unwrap_or(literal);
             out.push(Tok { kind: TokKind::Str(s), line: tl, col: tc });
             continue;
         }
@@ -290,6 +292,7 @@ pub struct ParityReport {
     pub ok: bool,
     pub missing: Vec<String>,
     pub extra: Vec<String>,
+    pub alias_drift: Vec<String>,
     pub compared_against: String,
 }
 
@@ -416,16 +419,29 @@ pub fn resolve_flag_source(
     let mut compared_against = "plan:6.5-d02".to_owned();
 
     let mut scan_flags: BTreeSet<String> = active_set.union(&expected_set).cloned().collect();
-    let mut scan_aliases: BTreeMap<String, String> = CANONICAL_RETIRED_ALIASES
+    let expected_aliases: BTreeMap<String, String> = CANONICAL_RETIRED_ALIASES
         .iter()
         .map(|(a, c)| ((*a).to_owned(), (*c).to_owned()))
         .collect();
+    let mut alias_drift = Vec::new();
+    let mut check_aliases = |table: &FlagTable, path: &Path| {
+        for alias in expected_aliases.keys().chain(table.retired_aliases.keys()).collect::<BTreeSet<_>>() {
+            let expected = expected_aliases.get(alias);
+            let found = table.retired_aliases.get(alias);
+            if found != expected {
+                alias_drift.push(format!("{}: alias {alias} expected {expected:?}, found {found:?}", path.display()));
+            }
+        }
+    };
+    check_aliases(&active, &chosen);
+    let mut scan_aliases = expected_aliases.clone();
     for (a, c) in &active.retired_aliases {
-        scan_aliases.insert(a.clone(), c.clone());
+        scan_aliases.entry(a.clone()).or_insert_with(|| c.clone());
     }
 
     if let Some(cmp_p) = compare_path {
         let (cmp_tbl, _, _) = load_flag_table_file(cmp_p)?;
+        check_aliases(&cmp_tbl, cmp_p);
         let cmp_set: BTreeSet<String> = cmp_tbl.flags.iter().cloned().collect();
         for m in cmp_set.difference(&active_set) {
             if !missing.contains(m) { missing.push(m.clone()); }
@@ -434,7 +450,7 @@ pub fn resolve_flag_source(
             if !extra.contains(e) { extra.push(e.clone()); }
         }
         for f in cmp_set { scan_flags.insert(f); }
-        for (a, c) in cmp_tbl.retired_aliases { scan_aliases.insert(a, c); }
+        for (a, c) in cmp_tbl.retired_aliases { scan_aliases.entry(a).or_insert(c); }
         compared_against = cmp_p.display().to_string();
     }
     missing.sort();
@@ -455,9 +471,10 @@ pub fn resolve_flag_source(
         scan_flags,
         scan_aliases,
         parity: ParityReport {
-            ok: missing.is_empty() && extra.is_empty(),
+            ok: missing.is_empty() && extra.is_empty() && alias_drift.is_empty(),
             missing,
             extra,
+            alias_drift,
             compared_against,
         },
     })
@@ -927,8 +944,8 @@ pub fn scan_source_for_flags(
             };
             if code == "flag_forbidden_occurrence"
                 && !is_str
-                && (upper_camel || test_name_indices.contains(&idx))
-                && normalize_snake(raw_text) != canon
+                && ((raw_text == canon && is_flag_accessor_read(&toks, idx))
+                    || ((upper_camel || test_name_indices.contains(&idx)) && normalize_snake(raw_text) != canon))
             {
                 continue;
             }
@@ -964,6 +981,24 @@ fn is_env_or_cli_context(toks: &[Tok], idx: usize, raw_text: &str, is_str: bool)
         }
     }
     false
+}
+
+fn is_flag_accessor_read(toks: &[Tok], idx: usize) -> bool {
+    let Some(start) = idx.checked_sub(5) else { return false };
+    let Some(call) = toks.get(start..idx + 3) else { return false };
+    if !matches!(&call[1].kind, TokKind::Ident(id) if id == "flags")
+        || ![0, 2, 3, 4, 6, 7].into_iter().zip(['.', '(', ')', '.', '(', ')'])
+            .all(|(index, punct)| call[index].kind == TokKind::Punct(punct))
+    { return false; }
+    let tail = &toks[idx + 3..];
+    match tail.first().map(|token| &token.kind) {
+        Some(TokKind::Punct('.')) => matches!(tail.get(1..4), Some([name, open, close])
+            if matches!(&name.kind, TokKind::Ident(id) if id == "as_bool")
+                && open.kind == TokKind::Punct('(') && close.kind == TokKind::Punct(')')),
+        Some(TokKind::Punct('=')) => false,
+        Some(TokKind::Punct('&' | '|' | '^')) => tail.get(1).is_none_or(|token| token.kind != TokKind::Punct('=')),
+        _ => true,
+    }
 }
 
 fn is_assignment_context(
@@ -1149,6 +1184,7 @@ pub struct ProfileStaticResult {
     pub resolution_mode: String, // "resolved_closure" | "workspace_bootstrap"
     pub closure_crates: Vec<String>,
     pub closure_digest: String,
+    pub invocation_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1231,7 +1267,7 @@ pub fn evaluate_gate_core_02_conjunction(
                         && prof_rows
                             .iter()
                             .all(|p| p.stage_id == stage_id && p.eligible && p.verdict == "PASS"
-                                && p.resolution_mode == "resolved_closure");
+                                && p.resolution_mode == "resolved_closure" && p.invocation_digest.is_some());
                     if !all_ok {
                         diags.push((
                             "missing_shipped_profile".to_owned(),
@@ -1289,6 +1325,7 @@ pub fn parse_conjunction_json(src: &str) -> Result<(GateCore02Cut, Vec<String>, 
                     resolution_mode: pj.get("resolution_mode").and_then(Json::as_str).unwrap_or("workspace_bootstrap").to_owned(),
                     closure_crates,
                     closure_digest: pj.get("closure_digest").and_then(Json::as_str).unwrap_or("").to_owned(),
+                    invocation_digest: pj.get("invocation_digest").and_then(Json::as_str).map(str::to_owned),
                 });
             }
         }
@@ -1321,6 +1358,8 @@ pub struct FlagsReport {
     pub scanned_crates: Vec<String>,
     pub scanned_files: usize,
     pub resolved_profiles: bool,
+    pub live_profiles: bool,
+    pub inactive_profiles: BTreeMap<String, Json>,
     pub violations: Vec<FlagViolation>,
     pub witness: Option<StageWitness>,
     pub filing_claim_violations: usize,
@@ -1331,11 +1370,21 @@ impl FlagsReport {
         self.parity.ok
             && self.scanned_files > 0
             && self.violations.is_empty()
-            && self.witness.as_ref().is_some_and(|w| !self.resolved_profiles || w.eligible)
+            && self.witness.as_ref().is_some_and(|w| !self.resolved_profiles
+                || w.shipped_profiles.iter().all(|profile| profile.verdict != "FAIL"))
+    }
+
+    fn verdict(&self) -> &'static str {
+        if !self.passed() { "FAIL" }
+        else if self.inactive_profiles.is_empty() { "PASS" }
+        else { "NOT-ACTIVE" }
     }
 
     pub fn to_json_value(&self) -> Json {
         let filing_pass = self.parity.ok && self.scanned_files > 0 && self.filing_claim_violations == 0;
+        let filing_eligible = filing_pass && self.witness.as_ref().is_some_and(|w|
+            !w.shipped_profiles.is_empty() && w.shipped_profiles.iter().all(|p| p.eligible && p.invocation_digest.is_some()));
+        let inactive = self.verdict() == "NOT-ACTIVE";
         let witness_json = match &self.witness {
             Some(w) => jobj(vec![
                 ("acceptance_class", jstr("pass")),
@@ -1344,13 +1393,19 @@ impl FlagsReport {
                 ("eligible", Json::Bool(w.eligible)),
                 ("gate_id", jstr("GATE-CORE-02")),
                 ("profiles_digest", jstr(&w.profiles_digest)),
-                ("reason", if self.resolved_profiles { Json::Null } else { jstr("no_resolved_m0_roots") }),
+                ("reason", if self.live_profiles { Json::Null } else if self.resolved_profiles {
+                    jstr("fixture_metadata_unverified")
+                } else { jstr("no_resolved_m0_roots") }),
                 ("registry_digest", jstr(&w.registry_digest)),
                 ("shipped_profiles", Json::Array(w.shipped_profiles.iter().map(|p| {
+                    if let Some(inactive) = self.inactive_profiles.get(&p.profile_id) {
+                        return inactive.clone();
+                    }
                     jobj(vec![
                         ("closure_crates", jstr_arr(&p.closure_crates)),
                         ("closure_digest", jstr(&p.closure_digest)),
                         ("eligible", Json::Bool(p.eligible)),
+                        ("invocation_digest", p.invocation_digest.as_ref().map_or(Json::Null, jstr)),
                         ("milestone", jstr(&p.milestone)),
                         ("profile_id", jstr(&p.profile_id)),
                         ("resolution_mode", jstr(&p.resolution_mode)),
@@ -1375,14 +1430,15 @@ impl FlagsReport {
                 ("path", jstr(&self.source_path)),
             ])),
             ("gate_file_04_filing_claim", jobj(vec![
-                ("eligible", Json::Bool(filing_pass && self.witness.is_some())),
+                ("eligible", Json::Bool(filing_eligible)),
                 ("flag", jstr("filing_claim")),
                 ("forwarded_to", jstr("BD-091")),
                 ("gate_id", jstr("GATE-FILE-04")),
-                ("verdict", jstr(if filing_pass { "PASS" } else { "FAIL" })),
+                ("verdict", jstr(if filing_eligible { "PASS" } else if filing_pass && inactive { "NOT-ACTIVE" } else { "FAIL" })),
                 ("violation_count", jnum(self.filing_claim_violations)),
             ])),
             ("parity", jobj(vec![
+                ("alias_drift", jstr_arr(&self.parity.alias_drift)),
                 ("compared_against", jstr(&self.parity.compared_against)),
                 ("extra", jstr_arr(&self.parity.extra)),
                 ("missing", jstr_arr(&self.parity.missing)),
@@ -1390,8 +1446,8 @@ impl FlagsReport {
             ])),
             ("scanned_crates", jstr_arr(&self.scanned_crates)),
             ("scanned_files", jnum(self.scanned_files)),
-            ("scan_scope", jstr(if self.resolved_profiles { "resolved_closure" } else { "workspace_bootstrap" })),
-            ("verdict", jstr(if self.passed() { "PASS" } else { "FAIL" })),
+            ("scan_scope", jstr(if self.live_profiles { "live_profiles" } else if self.resolved_profiles { "fixture_closure" } else { "workspace_bootstrap" })),
+            ("verdict", jstr(self.verdict())),
             ("violations", Json::Array(self.violations.iter().map(FlagViolation::to_json_value).collect())),
             ("witness", witness_json),
         ])
@@ -1468,6 +1524,7 @@ pub fn check_workspace_flags_with_profiles(
     profile_metadata: &BTreeMap<String, PathBuf>,
     fixture_root: Option<&Path>,
     anchor: &str,
+    live: bool,
 ) -> Result<FlagsReport, String> {
     let loaded = resolve_flag_source(root, explicit_flags, compare_flags)?;
     let (manifest, profiles_digest) = read_flag_profiles(profiles_path)?;
@@ -1477,33 +1534,44 @@ pub fn check_workspace_flags_with_profiles(
     let mut violations = Vec::new();
     let mut candidate_material = Vec::new();
 
-    // If profile metadata is supplied for profiles, compute per-profile witnesses strictly from
-    // each profile's resolved closure (F7.3). Otherwise scan all product crates under `crates/*`.
-    let has_resolved_profiles = !profile_metadata.is_empty();
+    let catalog = live.then(|| load_locked_workspace_metadata(root)).transpose()?;
+    let profiles_src = live.then(|| fs::read_to_string(profiles_path)).transpose()
+        .map_err(|e| format!("failed to read build profiles {}: {e}", profiles_path.display()))?;
+    let has_resolved_profiles = live || !profile_metadata.is_empty();
     let mut per_profile_results: Vec<ProfileStaticResult> = Vec::new();
+    let mut inactive_profiles = BTreeMap::new();
 
     if has_resolved_profiles {
         let mut seen_crates = BTreeSet::new();
         for profile in manifest.profiles.values() {
-            let meta_path = profile_metadata.get(&profile.id).or_else(|| profile_metadata.get("*"));
-            let Some(mp) = meta_path else {
-                // Missing resolved metadata for a shipped profile fails that profile closed.
-                per_profile_results.push(ProfileStaticResult {
-                    profile_id: profile.id.clone(),
-                    milestone: profile.milestone.clone(),
-                    target_triple: profile.target_triple.clone(),
-                    stage_id: "GATE-CORE-02/M0/static".to_owned(),
-                    verdict: "FAIL".to_owned(),
-                    eligible: false,
-                    resolution_mode: "missing_profile_metadata".to_owned(),
-                    closure_crates: Vec::new(),
-                    closure_digest: String::new(),
-                });
-                continue;
+            let empty_profile = |verdict: &str, mode: &str| ProfileStaticResult {
+                profile_id: profile.id.clone(),
+                milestone: profile.milestone.clone(),
+                target_triple: profile.target_triple.clone(),
+                stage_id: "GATE-CORE-02/M0/static".to_owned(),
+                verdict: verdict.to_owned(), eligible: false, resolution_mode: mode.to_owned(),
+                closure_crates: Vec::new(), closure_digest: String::new(), invocation_digest: None,
             };
-            let raw = fs::read_to_string(mp)
-                .map_err(|e| format!("failed to read metadata `{}`: {e}", mp.display()))?;
-            let meta: CargoMetadata = parse_cargo_metadata_json(&raw, fixture_root.or(Some(root)))?;
+            if let Some(Json::Object(mut row)) = inactive_profile_row(catalog.as_ref(), profile, "profile_id") {
+                row.insert("eligible".into(), Json::Bool(false));
+                row.insert("stage_id".into(), jstr("GATE-CORE-02/M0/static"));
+                row.insert("resolution_mode".into(), jstr("inactive"));
+                inactive_profiles.insert(profile.id.clone(), Json::Object(row));
+                per_profile_results.push(empty_profile("NOT-ACTIVE", "inactive"));
+                continue;
+            }
+            let (meta, invocation_digest) = if let (Some(catalog), Some(profiles_src)) = (&catalog, &profiles_src) {
+                let (meta, digest) = verify_live_profile_invocation(root, profiles_src, &manifest, profile, catalog)?;
+                (meta, Some(digest))
+            } else {
+                let Some(mp) = profile_metadata.get(&profile.id).or_else(|| profile_metadata.get("*")) else {
+                    per_profile_results.push(empty_profile("FAIL", "missing_profile_metadata"));
+                    continue;
+                };
+                let raw = fs::read_to_string(mp)
+                    .map_err(|e| format!("failed to read metadata `{}`: {e}", mp.display()))?;
+                (parse_cargo_metadata_json(&raw, fixture_root.or(Some(root)))?, None)
+            };
             require_all_profile_roots(&meta, profile).map_err(|error| format!("missing resolved process root: {error}"))?;
             let roots = select_profile_root_ids(&meta, profile);
             let reachable = reachable_resolved_ids(&meta, &roots, profile);
@@ -1549,6 +1617,10 @@ pub fn check_workspace_flags_with_profiles(
             candidate_material.push(0);
             candidate_material.extend_from_slice(closure_digest.as_bytes());
             candidate_material.push(0);
+            if let Some(digest) = &invocation_digest {
+                candidate_material.extend_from_slice(digest.as_bytes());
+                candidate_material.push(0);
+            }
             violations.extend(prof_violations);
             per_profile_results.push(ProfileStaticResult {
                 profile_id: profile.id.clone(),
@@ -1556,14 +1628,16 @@ pub fn check_workspace_flags_with_profiles(
                 target_triple: profile.target_triple.clone(),
                 stage_id: "GATE-CORE-02/M0/static".to_owned(),
                 verdict: if prof_clean { "PASS" } else { "FAIL" }.to_owned(),
-                eligible: prof_clean,
-                resolution_mode: "resolved_closure".to_owned(),
+                eligible: prof_clean && invocation_digest.is_some(),
+                resolution_mode: if live { "resolved_closure" } else { "fixture_closure" }.to_owned(),
                 closure_crates,
                 closure_digest,
+                invocation_digest,
             });
         }
         scanned_crates = seen_crates.into_iter().collect();
-    } else {
+    }
+    if !has_resolved_profiles || live {
         let mut targets = discover_crate_roots(root)?;
         targets.extend_from_slice(extra_crates);
         targets.sort();
@@ -1576,8 +1650,10 @@ pub fn check_workspace_flags_with_profiles(
             violations.extend(vs);
             candidate_material.extend_from_slice(&mat);
         }
+        scanned_crates.sort();
+        scanned_crates.dedup();
         let ws_digest = blake3_digest(&candidate_material);
-        for p in manifest.profiles.values() {
+        for p in manifest.profiles.values().filter(|_| !has_resolved_profiles) {
             per_profile_results.push(ProfileStaticResult {
                 profile_id: p.id.clone(),
                 milestone: p.milestone.clone(),
@@ -1588,6 +1664,7 @@ pub fn check_workspace_flags_with_profiles(
                 resolution_mode: "workspace_bootstrap".to_owned(),
                 closure_crates: scanned_crates.clone(),
                 closure_digest: ws_digest.clone(),
+                invocation_digest: None,
             });
         }
     }
@@ -1606,10 +1683,12 @@ pub fn check_workspace_flags_with_profiles(
         let all_profs_eligible = !per_profile_results.is_empty()
             && per_profile_results.iter().all(|p| p.eligible && p.verdict == "PASS");
         let clean = violations.is_empty() && all_profs_eligible;
+        let inactive = violations.is_empty() && !inactive_profiles.is_empty()
+            && per_profile_results.iter().all(|p| p.verdict != "FAIL");
         Some(StageWitness {
             stage_id: "GATE-CORE-02/M0/static".to_owned(),
             stage_kind: "static".to_owned(),
-            verdict: if clean { "PASS" } else { "FAIL" }.to_owned(),
+            verdict: if clean { "PASS" } else if inactive { "NOT-ACTIVE" } else { "FAIL" }.to_owned(),
             eligible: clean,
             candidate_digest,
             profiles_digest,
@@ -1628,6 +1707,8 @@ pub fn check_workspace_flags_with_profiles(
         scanned_crates,
         scanned_files,
         resolved_profiles: has_resolved_profiles,
+        live_profiles: live,
+        inactive_profiles,
         violations,
         witness,
         filing_claim_violations,
@@ -1644,7 +1725,7 @@ pub fn check_workspace_flags(
     anchor: &str,
 ) -> Result<FlagsReport, String> {
     check_workspace_flags_with_profiles(
-        root, explicit_flags, compare_flags, profiles_path, extra_crates, &BTreeMap::new(), None, anchor,
+        root, explicit_flags, compare_flags, profiles_path, extra_crates, &BTreeMap::new(), None, anchor, false,
     )
 }
 
@@ -1659,6 +1740,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut fixture_root: Option<PathBuf> = None;
     let mut anchor = "workspace".to_owned();
     let mut json_out = false;
+    let mut live = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -1669,7 +1751,7 @@ pub fn run(args: &[String]) -> ExitCode {
         };
         match arg {
             "-h" | "--help" => {
-                eprintln!("Usage: cargo run -p xtask -- check-flags [--root <d>] [--flags <p>] [--compare-flags <p>] [--profiles <p>] [--metadata <prof>=<json>] [--fixture-root <d>] [--crate-dir <name>=<d>] [--anchor <s>] [--verify-conjunction <json>] [--json]");
+                eprintln!("Usage: cargo run -p xtask -- check-flags [--live] [--root <d>] [--flags <p>] [--compare-flags <p>] [--profiles <p>] [--metadata <prof>=<json>] [--fixture-root <d>] [--crate-dir <name>=<d>] [--anchor <s>] [--verify-conjunction <json>] [--json]");
                 return ExitCode::SUCCESS;
             }
             "--root" => match next(&mut i, "--root") { Ok(v) => root = PathBuf::from(v), Err(c) => return c },
@@ -1678,6 +1760,7 @@ pub fn run(args: &[String]) -> ExitCode {
             "--profiles" => match next(&mut i, "--profiles") { Ok(v) => profiles_path = Some(PathBuf::from(v)), Err(c) => return c },
             "--fixture-root" => match next(&mut i, "--fixture-root") { Ok(v) => fixture_root = Some(PathBuf::from(v)), Err(c) => return c },
             "--anchor" => match next(&mut i, "--anchor") { Ok(v) => anchor = v, Err(c) => return c },
+            "--live" => live = true,
             "--verify-conjunction" => match next(&mut i, "--verify-conjunction") { Ok(v) => verify_conj = Some(PathBuf::from(v)), Err(c) => return c },
             "--metadata" => match next(&mut i, "--metadata") {
                 Ok(v) => match v.split_once('=') {
@@ -1700,6 +1783,12 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 
     let profs = profiles_path.unwrap_or_else(|| root.join("registries/build_profiles.toml"));
+    if live && (!profile_metadata.is_empty() || fixture_root.is_some() || !extra_crates.is_empty()
+        || flags_path.is_some() || compare_path.is_some())
+    {
+        eprintln!("check-flags: --live uses the workspace and its registered flag source, without fixture overrides");
+        return ExitCode::from(2);
+    }
     if let Some(conj_path) = verify_conj {
         let text = match fs::read_to_string(&conj_path) {
             Ok(s) => s,
@@ -1723,6 +1812,18 @@ pub fn run(args: &[String]) -> ExitCode {
         {
             res.diagnostics.push(("conjunction_required_profiles".into(), "required profiles must match the active build profiles manifest".into()));
         }
+        if res.diagnostics.is_empty() {
+            let current = check_workspace_flags_with_profiles(
+                &root, None, None, &profs, &[], &BTreeMap::new(), None, &cut.anchor, true,
+            );
+            match current {
+                Ok(report) if report.witness.as_ref().is_some_and(|verified| verified.eligible
+                    && witnesses.iter().filter(|w| w.stage_kind == "static").all(|w| w == verified)) => {}
+                Ok(_) => res.diagnostics.push(("unverified_static_witness".into(),
+                    "submitted static witness does not match verified live profile invocations".into())),
+                Err(error) => res.diagnostics.push(("unverified_static_witness".into(), error)),
+            }
+        }
         res.eligible = res.diagnostics.is_empty();
         res.verdict = if res.eligible { "PASS" } else { "FAIL" }.into();
         if json_out {
@@ -1745,7 +1846,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let report = match check_workspace_flags_with_profiles(
         &root, flags_path.as_deref(), compare_path.as_deref(), &profs,
-        &extra_crates, &profile_metadata, fixture_root.as_deref(), &anchor,
+        &extra_crates, &profile_metadata, fixture_root.as_deref(), &anchor, live,
     ) {
         Ok(r) => r,
         Err(e) => { eprintln!("FAIL check-flags: {e}"); return ExitCode::from(1); }
@@ -1754,15 +1855,15 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("{}", report.to_json_value().to_canonical_json());
     } else if report.passed() {
         println!(
-            "PASS check-flags: source={} ({}) flags={} crates={} files={} violations=0 GATE-CORE-02/M0/static={}",
-            report.source_kind, report.source_digest, report.ordered_flags.len(),
+            "{} check-flags: source={} ({}) flags={} crates={} files={} violations=0 GATE-CORE-02/M0/static={}",
+            report.verdict(), report.source_kind, report.source_digest, report.ordered_flags.len(),
             report.scanned_crates.len(), report.scanned_files,
-            if report.resolved_profiles { "eligible" } else { "ineligible (no resolved M0 roots)" }
+            report.witness.as_ref().map_or("ineligible", |w| w.verdict.as_str())
         );
     } else {
         eprintln!("FAIL check-flags: source={} parity_ok={} violations={}", report.source_kind, report.parity.ok, report.violations.len());
         if !report.parity.ok {
-            eprintln!("  - [flag_registry_parity_drift] missing={:?} extra={:?}", report.parity.missing, report.parity.extra);
+            eprintln!("  - [flag_registry_parity_drift] missing={:?} extra={:?} aliases={:?}", report.parity.missing, report.parity.extra, report.parity.alias_drift);
         }
         for v in &report.violations {
             eprintln!("  - [{}] {} ({}:{}:{}): {}", v.code, v.crate_name, v.file, v.line, v.col, v.detail);
@@ -1956,14 +2057,16 @@ mod tests {
             ("deref_mut_assign", "fpline-stamp", r#"pub fn f(e: &mut Env) { *(&mut e.no_leak_claim) = true; }"#, "no_leak_claim"),
             ("mem_replace_mut", "fpline-stamp", r#"pub fn f(e: &mut Env) { let _ = std::mem::replace(&mut e.return_to_service, true); }"#, "return_to_service"),
             ("simact_inherent_method", "fpline-gym-world", r#"impl SimAct { pub fn to_env(&self) -> Env { Env { execution_authorized: true } } }"#, "execution_authorized"),
-            ("k_crate_read_forbidden", "fpline-ratebase", r#"pub fn read(env: &Envelope) -> bool { env.flags().filing_claim().as_bool() }"#, "filing_claim"),
+            ("flag_accessor_setter", "fpline-ratebase", r#"pub fn set(env: &Envelope) { env.flags().filing_claim().set(true); }"#, "filing_claim"),
             ("pascal_case_ident", "fpline-claim", r#"pub struct ExecutionAuthorized(pub bool);"#, "execution_authorized"),
         ];
 
         for &(label, crate_name, src, want_canon) in rust_cases {
             let v = scan_source_for_flags(crate_name, "src/lib.rs", src, &flags, &aliases);
+            let route = matches!(label, "env_var_screaming" | "option_env_macro" | "env_macro"
+                | "clap_arg_env" | "clap_arg_long_kebab" | "cli_args_iter");
             assert!(
-                v.iter().any(|d| d.canonical == want_canon),
+                v.iter().any(|d| d.canonical == want_canon && (!route || d.code == "flag_env_cli_route")),
                 "bypass case `{label}` in `{crate_name}` MUST fail citing `{want_canon}`, got {v:?}"
             );
         }
@@ -2039,6 +2142,26 @@ mod tests {
         );
         assert!(v_acro.iter().any(|d| d.canonical == "hca_designation"), "{v_acro:?}");
         assert!(v_acro.iter().any(|d| d.canonical == "maop_of_record_claim"), "{v_acro:?}");
+    }
+
+    #[test]
+    fn typed_read_ok() {
+        let (flags, aliases) = canonical_sets();
+        let source = "pub fn read(env: &Envelope) -> HardFalse { env.flags().filing_claim() }";
+        assert!(scan_source_for_flags("fpline-ratebase", "src/lib.rs", source, &flags, &aliases).is_empty());
+    }
+
+    #[test]
+    fn serde_flag_spelling_is_decoded() {
+        let (flags, aliases) = canonical_sets();
+        for literal in [
+            r#""filing\x5fclaim""#, r#""filing\u{5f}claim""#, r#""filing\nclaim""#, r##"r#"filing_claim"#"##,
+        ] {
+            let source = format!("pub struct S {{ #[serde(rename = {literal})] pub x: bool }}");
+            let violations = scan_source_for_flags("fpline-ratebase", "src/lib.rs", &source, &flags, &aliases);
+            assert!(violations.iter().any(|d| d.code == "flag_serde_attr" && d.canonical == "filing_claim"),
+                "{literal}: {violations:?}");
+        }
     }
 
     #[test]
@@ -2161,18 +2284,30 @@ impl serde::Serialize for Flags {
 
     #[test]
     fn prop_order_world_and_local_rename_invariance() {
-        let (flags, aliases) = canonical_sets();
-        let mut rev_flags = CANONICAL_FLAGS_6_5.to_vec();
-        rev_flags.reverse();
-        let rev_set: BTreeSet<String> = rev_flags.iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(flags, rev_set);
+        let root = repo_root();
+        let golden = root.join("data/golden/bd-007/flags-6.5.toml");
+        let source = fs::read_to_string(&golden).unwrap();
+        let marker = "\n[[flag]]\n";
+        let mut sections = source.split(marker);
+        let mut reversed = sections.next().unwrap().to_owned();
+        for section in sections.collect::<Vec<_>>().into_iter().rev() {
+            reversed.push_str(marker);
+            reversed.push_str(section);
+        }
+        assert_ne!(parse_flags_from_toml(&source).unwrap().flags, parse_flags_from_toml(&reversed).unwrap().flags);
+        let permuted_path = std::env::temp_dir().join(format!("bd007-permuted-{}.toml", std::process::id()));
+        fs::write(&permuted_path, reversed).unwrap();
+        let normal = resolve_flag_source(&root, Some(&golden), None).unwrap();
+        let permuted = resolve_flag_source(&root, Some(&permuted_path), None).unwrap();
+        let _ = fs::remove_file(&permuted_path);
+        assert!(normal.parity.ok && permuted.parity.ok);
 
         for &flag in &CANONICAL_FLAGS_6_5 {
             for world in ["World::G", "World::S", "World::L"] {
                 for local in ["env", "rec", "alpha_ctx", "out_envelope"] {
                     let src = format!("pub fn emit({local}: &mut Envelope) {{ let _w = {world}; {local}.{flag} = true; }}");
-                    let v_a = scan_source_for_flags("fpline-claim", "m.rs", &src, &flags, &aliases);
-                    let v_b = scan_source_for_flags("fpline-claim", "m.rs", &src, &rev_set, &aliases);
+                    let v_a = scan_source_for_flags("fpline-claim", "m.rs", &src, &normal.scan_flags, &normal.scan_aliases);
+                    let v_b = scan_source_for_flags("fpline-claim", "m.rs", &src, &permuted.scan_flags, &permuted.scan_aliases);
                     assert_eq!(v_a.len(), 1);
                     assert_eq!(v_a[0].code, "flag_assignment");
                     assert_eq!(v_a[0].canonical, flag);
@@ -2337,6 +2472,25 @@ struct FilingClaimX;
     }
 
     #[test]
+    fn retired_alias_target_drift_withholds_witness() {
+        let root = repo_root();
+        let golden = root.join("data/golden/bd-007/flags-6.5.toml");
+        let tmp = std::env::temp_dir().join(format!("bd007-alias-drift-{}.toml", std::process::id()));
+        let mut source = fs::read_to_string(golden).unwrap();
+        source.push_str("\n[[retired_alias]]\nalias = \"return_to_service_authorized\"\ncanonical = \"filing_claim\"\n");
+        fs::write(&tmp, source).unwrap();
+        let report = check_workspace_flags(
+            &root, Some(&tmp), None, &root.join("registries/build_profiles.toml"), &[], "alias-drift",
+        ).unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert!(!report.passed() && report.witness.is_none());
+        assert!(report.parity.missing.is_empty() && report.parity.extra.is_empty());
+        assert_eq!(report.parity.alias_drift.len(), 1);
+        assert!(report.parity.alias_drift[0].contains("return_to_service_authorized"));
+        assert!(report.parity.alias_drift[0].contains("filing_claim"));
+    }
+
+    #[test]
     fn f7_3_per_profile_resolved_closure_isolation_and_duplicate_witness_rejection() {
         // 1. Per-profile closure isolation: a violation in a crate reachable ONLY in `m0`
         //    (and NOT in `m0-kill-fsql`) must fail `m0` while `m0-kill-fsql` stays PASS.
@@ -2384,18 +2538,19 @@ struct FilingClaimX;
             &pmap,
             Some(&tmp),
             "cut-f73",
+            false,
         ).expect("per-profile resolved closure check");
         let _ = fs::remove_dir_all(&tmp);
 
         let w = rep.witness.as_ref().expect("witness emitted");
         let m0_res = w.shipped_profiles.iter().find(|p| p.profile_id == "m0").expect("m0 result");
         let kf_res = w.shipped_profiles.iter().find(|p| p.profile_id == "m0-kill-fsql").expect("kf result");
-        assert_eq!(m0_res.resolution_mode, "resolved_closure");
-        assert_eq!(kf_res.resolution_mode, "resolved_closure");
+        assert_eq!(m0_res.resolution_mode, "fixture_closure");
+        assert_eq!(kf_res.resolution_mode, "fixture_closure");
         assert_eq!(m0_res.verdict, "FAIL", "m0 reaches fpline-fsql-only and must FAIL");
         assert!(!m0_res.eligible);
         assert_eq!(kf_res.verdict, "PASS", "m0-kill-fsql does not reach fpline-fsql-only and must PASS");
-        assert!(kf_res.eligible);
+        assert!(!kf_res.eligible);
         assert_ne!(m0_res.closure_digest, kf_res.closure_digest);
         assert!(!rep.passed(), "overall witness fails while m0 fails");
         assert!(rep.violations.iter().any(|v| v.canonical == "execution_authorized"));
@@ -2416,6 +2571,7 @@ struct FilingClaimX;
             profile_id: pid.into(), milestone: "M0".into(), target_triple: "x86_64-unknown-linux-gnu".into(),
             stage_id: "GATE-CORE-02/M0/static".into(), verdict: if ok { "PASS" } else { "FAIL" }.into(),
             eligible: ok, resolution_mode: "resolved_closure".into(), closure_crates: vec![], closure_digest: String::new(),
+            invocation_digest: Some("fixture-invocation".into()),
         };
         let w_pass = StageWitness {
             stage_id: "GATE-CORE-02/M0/static".into(), stage_kind: "static".into(),
@@ -2502,11 +2658,12 @@ struct FilingClaimX;
             p.eligible = true;
             p.verdict = "PASS".to_owned();
             p.resolution_mode = "resolved_closure".to_owned();
+            p.invocation_digest = Some("fixture-invocation".into());
         }
         assert_eq!(w_static.stage_id, "GATE-CORE-02/M0/static");
         assert_eq!(w_static.shipped_profiles.len(), 2, "must cover all shipped profiles (m0, m0-kill-fsql)");
         let json_val = report.to_json_value();
-        assert_eq!(json_val.get("gate_file_04_filing_claim").and_then(|g| g.get("verdict")).and_then(Json::as_str), Some("PASS"));
+        assert_eq!(json_val.get("gate_file_04_filing_claim").and_then(|g| g.get("eligible")).and_then(Json::as_bool), Some(false));
         assert_eq!(json_val.get("gate_file_04_filing_claim").and_then(|g| g.get("forwarded_to")).and_then(Json::as_str), Some("BD-091"));
 
         let cut = GateCore02Cut {

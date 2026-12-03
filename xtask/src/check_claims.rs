@@ -26,6 +26,7 @@ use crate::check_flags::{Tok, TokKind, discover_crate_roots, find_matching, lex_
 use crate::check_layers::{crate_layer_map, crates_in_layers, is_bead_id};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::Json;
+use crate::profile_activation::load_locked_workspace_metadata;
 use crate::rust_scan::{collect_crate_non_test_sources, resolve_contained_path, strip_cfg_test_preserving_lines};
 use crate::toml_lite::{self, Value as TomlValue};
 
@@ -496,7 +497,8 @@ fn skip_leading_attrs(toks: &[Tok], mut k: usize, limit: usize) -> usize {
 
 /// Collects both `type Alias = ...;` (depth-aware across `[u8; 4]`) and `use ... as Alias;`
 /// relationships crate-wide so float taint propagates through every alias chain (F7.5).
-fn collect_type_aliases(toks: &[Tok], aliases: &mut BTreeMap<String, BTreeSet<String>>) {
+fn collect_type_aliases(toks: &[Tok], aliases: &mut BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+    let mut public = BTreeSet::new();
     let mut i = 0usize;
     while i < toks.len() {
         if matches!(&toks[i].kind, TokKind::Ident(id) if id == "type")
@@ -504,6 +506,9 @@ fn collect_type_aliases(toks: &[Tok], aliases: &mut BTreeMap<String, BTreeSet<St
         {
             let eq_or_semi = scan_top_level(toks, i + 2, toks.len(), &['=', ';'], true);
             if eq_or_semi < toks.len() && toks[eq_or_semi].kind == TokKind::Punct('=') {
+                if i > 0 && is_bare_pub(toks, i - 1) {
+                    public.insert(name.clone());
+                }
                 let rhs_end = scan_top_level(toks, eq_or_semi + 1, toks.len(), &[';'], false);
                 let entry = aliases.entry(name.clone()).or_default();
                 for t in &toks[eq_or_semi + 1..rhs_end] {
@@ -538,10 +543,14 @@ fn collect_type_aliases(toks: &[Tok], aliases: &mut BTreeMap<String, BTreeSet<St
         }
         i += 1;
     }
+    public
 }
 
-fn compute_tainted_types(aliases: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
-    let mut tainted: BTreeSet<String> = ["f64", "f32"].into_iter().map(str::to_owned).collect();
+fn compute_tainted_types(
+    aliases: &BTreeMap<String, BTreeSet<String>>, inherited: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut tainted = inherited.clone();
+    tainted.extend(["f64", "f32"].into_iter().map(str::to_owned));
     loop {
         let before = tainted.len();
         for (alias, refs) in aliases {
@@ -1730,7 +1739,7 @@ fn scan_crate_sources_for_claims(
     layer: Layer,
     files: &[(String, String)],
 ) -> (Vec<ClaimViolation>, Vec<ClaimExemption>) {
-    scan_claims_with_reviews(crate_name, layer, files, &[])
+    scan_claims_with_reviews(crate_name, layer, files, &[], &BTreeSet::new())
 }
 
 fn scan_claims_with_reviews(
@@ -1738,6 +1747,7 @@ fn scan_claims_with_reviews(
     layer: Layer,
     files: &[(String, String)],
     reviews: &[&ReviewedCast],
+    inherited: &BTreeSet<String>,
 ) -> (Vec<ClaimViolation>, Vec<ClaimExemption>) {
     if !matches!(layer, Layer::K | Layer::E) {
         return (Vec::new(), Vec::new());
@@ -1757,7 +1767,7 @@ fn scan_claims_with_reviews(
     for (_, toks, _, _) in &tokenized {
         collect_type_aliases(toks, &mut aliases);
     }
-    let tainted = compute_tainted_types(&aliases);
+    let tainted = compute_tainted_types(&aliases, inherited);
 
     let (mut violations, mut exemptions) = (Vec::new(), Vec::new());
     for (file_label, toks, ex_src, sites) in tokenized {
@@ -1782,6 +1792,56 @@ fn scan_claims_with_reviews(
     (violations, exemptions)
 }
 
+/// Cargo's local-package dependencies bound the alias search. Keep private
+/// aliases while resolving each package, then propagate only public aliases.
+fn workspace_float_aliases(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    if !root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())? {
+        return Ok(BTreeMap::new());
+    }
+    let catalog = load_locked_workspace_metadata(root)?;
+    let mut dependencies = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
+    for name in catalog.package_names() {
+        let pkg = catalog.package(name).expect("workspace member");
+        let deps: BTreeSet<_> = pkg.get("dependencies").and_then(Json::as_array).into_iter()
+            .flatten().filter(|dep| matches!(dep.get("kind"), None | Some(Json::Null)))
+            .filter(|dep| dep.get("path").and_then(Json::as_str).is_some())
+            .filter_map(|dep| dep.get("name").and_then(Json::as_str))
+            .filter(|dep| catalog.package(dep).is_some()).map(str::to_owned).collect();
+        dependencies.insert(name.clone(), deps);
+        let manifest = pkg.get("manifest_path").and_then(Json::as_str)
+            .ok_or_else(|| format!("workspace package {name} lacks its manifest path"))?;
+        let manifest = resolve_contained_path(root, Path::new(manifest))?;
+        let dir = manifest.parent().ok_or_else(|| format!("invalid manifest path for {name}"))?;
+        let mut definitions = BTreeMap::new();
+        let mut public = BTreeSet::new();
+        for (_, source) in collect_crate_non_test_sources(dir)? {
+            public.extend(collect_type_aliases(&lex_rust(&source), &mut definitions));
+        }
+        aliases.insert(name.clone(), (definitions, public));
+    }
+    let mut exports = BTreeMap::<String, BTreeSet<String>>::new();
+    loop {
+        let mut changed = false;
+        for (name, deps) in &dependencies {
+            let mut inherited: BTreeSet<_> = deps.iter().filter_map(|dep| exports.get(dep))
+                .flatten().cloned().collect();
+            let (definitions, public) = &aliases[name];
+            let tainted = compute_tainted_types(definitions, &inherited);
+            inherited.extend(public.intersection(&tainted).cloned());
+            if exports.get(name) != Some(&inherited) {
+                exports.insert(name.clone(), inherited);
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+    Ok(dependencies.into_iter().map(|(name, deps)| {
+        let inherited = deps.iter().filter_map(|dep| exports.get(dep)).flatten().cloned().collect();
+        (name, inherited)
+    }).collect())
+}
+
 pub fn check_workspace_claims(
     root: &Path,
     budgets_path: &Path,
@@ -1799,6 +1859,8 @@ pub fn check_workspace_claims(
     let layer_map = crate_layer_map(&registry);
     let registered_ke_crates = crates_in_layers(&registry, &[Layer::K, Layer::E]);
     let ke_set: BTreeSet<String> = registered_ke_crates.iter().cloned().collect();
+    let inherited_aliases = workspace_float_aliases(root)?;
+    let no_aliases = BTreeSet::new();
 
     let mut targets = discover_crate_roots(root)?;
     for (name, dir) in extra_crates {
@@ -1823,7 +1885,8 @@ pub fn check_workspace_claims(
             scanned_files += 1;
         }
         scanned_ke_crates.push(crate_name.clone());
-        let (v, ex) = scan_claims_with_reviews(crate_name, layer, &file_pairs, &eligible_reviews);
+        let inherited = inherited_aliases.get(crate_name).unwrap_or(&no_aliases);
+        let (v, ex) = scan_claims_with_reviews(crate_name, layer, &file_pairs, &eligible_reviews, inherited);
         violations.extend(v);
         exemptions.extend(ex);
     }
@@ -2005,7 +2068,7 @@ reason = "Converts one operand only for a locally validated arithmetic ratio."
         let reviews = parse_cast_exemptions(&registry).unwrap();
         let reviews = reviews.eligible(&BTreeSet::new());
         let scan = |label: &str, text: &str| {
-            scan_claims_with_reviews("fpline-ratebase", Layer::K, &[(label.to_owned(), text.to_owned())], &reviews)
+            scan_claims_with_reviews("fpline-ratebase", Layer::K, &[(label.to_owned(), text.to_owned())], &reviews, &BTreeSet::new())
         };
         let (violations, admitted) = scan(file, source);
         assert_eq!(admitted.len(), 1, "{admitted:?}");

@@ -33,14 +33,14 @@ fn has_kind(target: &JsonValue, kind: &str) -> bool {
         .is_some_and(|kinds| kinds.iter().any(|entry| entry.as_str() == Some(kind)))
 }
 
-fn cargo_output(args: &[String]) -> Result<Output, String> {
+fn cargo_output(args: &[String], root: &Path) -> Result<Output, String> {
     let timeout = if args.iter().any(|arg| arg == "--offline") {
         CARGO_METADATA_OFFLINE_TIMEOUT
     } else {
         CARGO_METADATA_ONLINE_TIMEOUT
     };
     timed_output(
-        Command::new("cargo").args(args).env("CARGO_TERM_COLOR", "never"),
+        Command::new("cargo").args(args).current_dir(root).env("CARGO_TERM_COLOR", "never"),
         timeout,
         ProcessIo::Capture,
     )
@@ -60,8 +60,8 @@ fn decode_cargo_json(args: &[String], out: Output) -> Result<JsonValue, String> 
     parse_json(stdout).map_err(|error| context(&error))
 }
 
-fn cargo_json(args: &[String]) -> Result<JsonValue, String> {
-    decode_cargo_json(args, cargo_output(args)?)
+fn cargo_json(args: &[String], root: &Path) -> Result<JsonValue, String> {
+    decode_cargo_json(args, cargo_output(args, root)?)
 }
 
 fn binary_target<'a>(package: &'a JsonValue, binary: &str) -> Option<&'a JsonValue> {
@@ -356,6 +356,7 @@ pub(crate) struct IsolatedProfileGraph {
     pub(crate) metadata: String,
     pub(crate) metadata_invocation: String,
     pub(crate) unit_graph_invocation: String,
+    pub(crate) unit_graph_argv: Vec<String>,
     pub(crate) unit_graph_digest: String,
 }
 
@@ -378,7 +379,7 @@ pub(crate) fn build_isolated_unit_graph_args(profile: &BuildProfile) -> Vec<Stri
 
 /// Resolve only the profile packages, then join the selected Cargo units to package metadata.
 pub(crate) fn load_isolated_profile_graph(
-    profile: &BuildProfile, workspace: &LockedWorkspaceMetadata,
+    profile: &BuildProfile, workspace: &LockedWorkspaceMetadata, repo_root: &Path,
 ) -> Result<IsolatedProfileGraph, String> {
     let ids = profile.package_roots().into_iter().map(|name| {
         let package = workspace.package(name).ok_or_else(|| format!("missing workspace package `{name}`"))?;
@@ -390,7 +391,7 @@ pub(crate) fn load_isolated_profile_graph(
     let include_dev = profile.allows_edge_class("dev");
     let unit_args = build_isolated_unit_graph_args(profile);
     let metadata_args = locked_metadata_args(profile, false);
-    let units = cargo_json(&unit_args)?;
+    let units = cargo_json(&unit_args, repo_root)?;
     if units.get("version").and_then(JsonValue::as_usize) != Some(1) {
         return Err("unsupported Cargo unit graph version".into());
     }
@@ -407,12 +408,13 @@ pub(crate) fn load_isolated_profile_graph(
         return Err(format!("Cargo unit roots disagree with profile packages for `{}`", profile.id));
     }
     let graph = collect_units(unit_list, roots)?;
-    let raw = cargo_json(&metadata_args)?;
+    let raw = cargo_json(&metadata_args, repo_root)?;
     let metadata = project_metadata(&raw, &graph, &ids, include_dev)?.to_canonical_json();
     Ok(IsolatedProfileGraph {
         metadata,
         metadata_invocation: format!("cargo {}", metadata_args.join(" ")),
         unit_graph_invocation: format!("cargo {}", unit_args.join(" ")),
+        unit_graph_argv: std::iter::once("cargo".to_owned()).chain(unit_args).collect(),
         unit_graph_digest: blake3_digest(units.to_canonical_json().as_bytes()),
     })
 }
@@ -521,7 +523,7 @@ impl LiveProfileCheck<'_> {
                 return Err(format!("missing binary `{bin}` in `{}`", spec.package).into());
             }
             let args = binary_args(profile, bin, package)?;
-            let output = cargo_output(&args)?;
+            let output = cargo_output(&args, Path::new("."))?;
             if let Some(reason) = required_features_refusal(package, bin, &output) {
                 return Err(LiveProfileError::RequiredFeatures(reason));
             }
@@ -530,7 +532,7 @@ impl LiveProfileCheck<'_> {
         }
 
         let metadata_args = locked_metadata_args(profile, true);
-        let raw = cargo_json(&metadata_args)?;
+        let raw = cargo_json(&metadata_args, Path::new("."))?;
         let (checksums, lock_digest) =
             load_cargo_lock(&Path::new(string(&raw, "workspace_root")?).join("Cargo.lock"))?;
         let extra_layers = load_budget_layers(Path::new("registries/budgets.toml"));

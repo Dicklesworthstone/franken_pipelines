@@ -25,7 +25,7 @@ use crate::check_layers::{
     inactive_profile_row, profile_rows_verdict, reachable_resolved_ids, require_all_profile_roots,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
-use crate::profile_activation::load_locked_workspace_metadata;
+use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata};
 
 pub const REFUSAL_STACK_LOCK_MISMATCH: &str = "FPLINE-REF-500";
 pub const REFUSAL_STACK_LOCK_MISMATCH_TITLE: &str = "StackLockMismatch";
@@ -1126,6 +1126,15 @@ fn verify_inventory(rep: &mut StackCheckReport, rec: &StackInventory, fresh: &St
     }
 }
 
+fn receipt_features(prof: &BuildProfile) -> BTreeMap<String, Vec<String>> {
+    prof.features.iter().map(|(package, features)| {
+        let mut features = features.clone();
+        features.sort();
+        features.dedup();
+        (package.clone(), features)
+    }).collect()
+}
+
 fn verify_receipt(rep: &mut StackCheckReport, rec: &ProfileReceipt, mf: &BuildProfilesManifest, prof: &BuildProfile, fresh: &StackInventory) {
     let expected: Vec<_> = std::iter::once("cargo".to_owned())
         .chain(build_isolated_unit_graph_args(prof)).collect();
@@ -1137,8 +1146,60 @@ fn verify_receipt(rep: &mut StackCheckReport, rec: &ProfileReceipt, mf: &BuildPr
     if rec.profile_row_digest != prof.row_digest() { add_diag(rep, "receipt_row_mismatch", None, None, None, "receipt profile_row_digest mismatch".into()); }
     if rec.lock_digest != fresh.lock_digest { add_diag(rep, "receipt_lock_mismatch", None, None, None, "receipt lock_digest mismatch".into()); }
     if rec.resolved_graph_digest != fresh.resolved_graph_digest { add_diag(rep, "receipt_graph_mismatch", None, None, None, "receipt resolved_graph_digest mismatch".into()); }
-    let exp_f: BTreeMap<String, Vec<String>> = prof.features.iter().map(|(k, v)| { let mut s = v.clone(); s.sort(); s.dedup(); (k.clone(), s) }).collect();
-    if rec.declared_features != exp_f { add_diag(rep, "receipt_features_mismatch", None, None, None, "receipt declared_features mismatch".into()); }
+    if rec.declared_features != receipt_features(prof) { add_diag(rep, "receipt_features_mismatch", None, None, None, "receipt declared_features mismatch".into()); }
+}
+
+/// Run the isolated invocation, apply the stack-lock checks, and bind the
+/// observed argv and resolved graph before a consumer can use the metadata.
+pub(crate) fn verify_live_profile_invocation(
+    root: &Path, profiles_src: &str, manifest: &BuildProfilesManifest,
+    profile: &BuildProfile, catalog: &LockedWorkspaceMetadata,
+) -> Result<(CargoMetadata, String), String> {
+    let lock_path = root.join("Cargo.lock");
+    let lock = fs::read(&lock_path).map_err(|e| format!("Cargo.lock: {e}"))?;
+    let graph = load_isolated_profile_graph(profile, catalog, root)?;
+    if fs::read(&lock_path).map_err(|e| format!("Cargo.lock: {e}"))? != lock {
+        return Err("Cargo.lock changed during isolated profile resolution".into());
+    }
+    let meta = parse_projected_cargo_metadata_json(&graph.metadata, None)?;
+    require_all_profile_roots(&meta, profile)?;
+    require_receipt_profile_graph(&meta, profile)?;
+    for (binary, spec) in &profile.process {
+        let id = meta.profile_package_id(&spec.package)?;
+        if !meta.packages[id].bin_targets.contains(binary) {
+            return Err(format!("isolated profile {} lacks binary {binary} in {}", profile.id, spec.package));
+        }
+    }
+    let stack_lock = fs::read_to_string(root.join("franken-stack.lock")).map_err(|e| format!("franken-stack.lock: {e}"))?;
+    let toolchain = fs::read_to_string(root.join("rust-toolchain.toml")).map_err(|e| format!("rust-toolchain.toml: {e}"))?;
+    let mut report = evaluate_stack_lock_with_graph(&StackCheckInput {
+        stack_lock_src: &stack_lock, toolchain_src: &toolchain, profiles_src,
+        profile_id: Some(&profile.id), metadata_src: Some(&graph.metadata), lock_bytes: Some(&lock),
+        inventory_src: None, receipt_src: None, fixture_root: None, as_of_date: None,
+        require_fresh: false, require_resolved_invocation: true,
+    }, true);
+    let refusal = |report: &StackCheckReport| report.diagnostics.iter()
+        .map(|d| format!("{}: {}", d.code, d.detail)).collect::<Vec<_>>().join("; ");
+    if !report.passed() {
+        return Err(refusal(&report));
+    }
+    let fresh = report.inventory.take().ok_or("isolated invocation has no inventory")?;
+    let receipt = ProfileReceipt {
+        invocation_mode: "isolated".into(), cargo_argv: graph.unit_graph_argv,
+        profile_id: fresh.profile_id.clone(), manifest_digest: fresh.manifest_digest.clone(),
+        profile_row_digest: fresh.profile_row_digest.clone(), lock_digest: fresh.lock_digest.clone(),
+        resolved_graph_digest: fresh.resolved_graph_digest.clone(), declared_features: receipt_features(profile),
+    };
+    verify_receipt(&mut report, &receipt, manifest, profile, &fresh);
+    if !report.passed() {
+        return Err(refusal(&report));
+    }
+    let proof = jobj(vec![
+        ("argv", jstr_arr(&receipt.cargo_argv)), ("graph", jstr(receipt.resolved_graph_digest)),
+        ("lock", jstr(receipt.lock_digest)), ("manifest", jstr(receipt.manifest_digest)),
+        ("row", jstr(receipt.profile_row_digest)), ("units", jstr(graph.unit_graph_digest)),
+    ]);
+    Ok((meta, blake3_digest(proof.to_canonical_json().as_bytes())))
 }
 
 // ============================================================================
@@ -1315,7 +1376,7 @@ fn run_live_profiles(base: &StackCheckInput<'_>, selected: Option<&str>, json_ou
         let row = if let Some(inactive) = inactive_profile_row(Some(&catalog), profile, "profile_id") {
             inactive
         } else {
-            match load_isolated_profile_graph(profile, &catalog) {
+            match load_isolated_profile_graph(profile, &catalog, repo_root) {
                 Ok(graph) => {
                     let report = evaluate_stack_lock_with_graph(&StackCheckInput {
                         profile_id: Some(&profile.id), metadata_src: Some(&graph.metadata),

@@ -1083,7 +1083,7 @@ fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths) {
     }
 }
 
-fn parse_rust_string_literal(s: &str) -> Option<String> {
+pub(crate) fn parse_rust_string_literal(s: &str) -> Option<String> {
     let t = s.trim();
     let normalized;
     let t = if t.contains("\r\n") {

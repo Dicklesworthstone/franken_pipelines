@@ -11,6 +11,7 @@
 mod common;
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::Command;
 
@@ -52,6 +53,7 @@ fn e2e_bd_007_flags_claims() {
         stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
         "BD-007 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
+    io::stdout().write_all(&output.stdout).expect("print BD-007 receipt summary to the central test log");
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     // run.start + 5 clean/pin/positive + 10 manifest mutations + 2 ten-flag/drift
