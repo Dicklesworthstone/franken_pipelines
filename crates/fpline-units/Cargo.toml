@@ -10,5 +10,9 @@ repository.workspace = true
 fpline-core = { path = "../fpline-core" }
 fpline-formats = { path = "../fpline-formats" }
 
+[dev-dependencies]
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+
 [lints]
 workspace = true

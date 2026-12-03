@@ -27,7 +27,7 @@ pub use fpline_core::rate_basis;
 pub use fpline_formats as formats;
 pub use kind::*;
 pub use physical::*;
-pub use quantity::{DailyQty, ExactQty, KindAndBasis, Qty, Repr};
+pub use quantity::{DailyQty, EngineCrossing, ExactQty, KindAndBasis, Qty, Repr};
 pub use rational::{
     ProductRounding, Rational, RoundedInteger, RoundingMode, round_decimal_product,
     round_integer_product,

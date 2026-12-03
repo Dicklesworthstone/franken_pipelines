@@ -42,6 +42,28 @@ pub enum TimeBasis {
     ContractDay(ClauseId),
     BillingPeriod(RuleId),
 }
+impl TimeBasis {
+    pub(crate) fn wire_parts(&self) -> (u8, &str) {
+        match self {
+            Self::PhysicalDuration => (0, ""),
+            Self::GasDay(id) => (1, id.as_str()),
+            Self::CalendarDay(id) => (2, id.as_str()),
+            Self::ContractDay(id) => (3, id.as_str()),
+            Self::BillingPeriod(id) => (4, id.as_str()),
+        }
+    }
+    pub(crate) fn from_wire_parts(tag: u8, id: &str) -> Result<Self, UnitError> {
+        let invalid = |_| UnitError::Invalid("daily time basis reference");
+        match tag {
+            0 if id.is_empty() => Ok(Self::PhysicalDuration),
+            1 => CalendarId::parse(id).map(Self::GasDay).map_err(invalid),
+            2 => CalendarId::parse(id).map(Self::CalendarDay).map_err(invalid),
+            3 => ClauseId::parse(id).map(Self::ContractDay).map_err(invalid),
+            4 => RuleId::parse(id).map(Self::BillingPeriod).map_err(invalid),
+            _ => Err(UnitError::Invalid("daily time basis tag")),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PressureUnit {
     Pascal,

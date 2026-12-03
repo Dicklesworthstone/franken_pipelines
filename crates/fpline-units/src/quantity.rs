@@ -1,8 +1,8 @@
 use crate::{
-    AdditiveKind, BasisRow, Kind, KindId, Rational, Refusal, Registry, RoundedInteger,
-    RoundingRule, TimeBasis, Unit, UnitError,
+    AdditiveKind, BasisRow, Kind, KindId, Period, ProductRounding, Rational, Refusal, Registry,
+    RoundedInteger, RoundingRule, TimeBasis, Unit, UnitError,
 };
-use fpline_core::{BasisId, CanonicalF64, ClassifiedOutput, OutputClass};
+use fpline_core::{BasisId, CanonicalF64, ClassifiedOutput, OutputClass, RuleId};
 use fpline_formats::QtyParts;
 use std::marker::PhantomData;
 
@@ -276,6 +276,35 @@ pub struct Qty<K: Kind, R: Repr = f64> {
     row: BasisRow,
     marker: PhantomData<K>,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EngineCrossing<K: Kind> {
+    pub quantity: ExactQty<K>,
+    pub rule: RoundingRule,
+    pub rounding: ProductRounding,
+}
+
+impl<K: Kind> Qty<K, f64> {
+    /// Cross from the exact IEEE 754 value under an explicitly cited rule.
+    /// The caller declares source precision independently from the binary value.
+    pub fn to_exact(
+        &self, source_scale: u8, target_scale: u8, rounding: &RuleId, registry: &Registry,
+    ) -> Result<EngineCrossing<K>, UnitError> {
+        let row = registry.basis::<K>(self.basis())?;
+        if row != &self.row {
+            return Err(Refusal::BasisMismatch.into());
+        }
+        crate::rational::decimal_factor(source_scale)?;
+        let rule = registry.rounding(rounding)?;
+        let rounded = crate::rational::round_engine_f64(self.value, target_scale, rule.mode())?;
+        Ok(EngineCrossing {
+            quantity: ExactQty::from_row(rounded.value, target_scale, source_scale, target_scale, row.clone())?,
+            rule: rule.clone(),
+            rounding: rounded,
+        })
+    }
+}
+
 impl<K: Kind, R: Repr> Qty<K, R> {
     pub fn new(value: R, basis: BasisId, registry: &Registry) -> Result<Self, UnitError> {
         value.validate(K::ID)?;
@@ -322,6 +351,47 @@ impl<K: Kind> DailyQty<K> {
             return Err(Refusal::GasDayBoundaryMismatch.into());
         }
         Ok(())
+    }
+
+    /// Validate resolved support against the governing daily boundary.
+    pub fn require_boundary(&self, expected: &TimeBasis, actual: Period, governing: Period) -> Result<(), UnitError> {
+        self.require_support(expected)?;
+        if actual != governing {
+            return Err(Refusal::GasDayBoundaryMismatch.into());
+        }
+        Ok(())
+    }
+
+    pub fn compare_support(&self, other: &Self, actual: Period, other_period: Period) -> Result<(), UnitError> {
+        if self.time_basis != other.time_basis || actual != other_period {
+            return Err(Refusal::SupportMismatch.into());
+        }
+        Ok(())
+    }
+
+    /// Daily framing preserves the time basis alongside canonical FMT-QTY-1.
+    pub fn encode(&self) -> Result<Vec<u8>, UnitError> {
+        let (tag, id) = self.time_basis.wire_parts();
+        let len = u16::try_from(id.len()).map_err(|_| UnitError::Invalid("daily time basis length"))?;
+        let mut bytes = b"DAY\x01".to_vec();
+        bytes.push(tag);
+        bytes.extend(len.to_le_bytes());
+        bytes.extend(id.as_bytes());
+        bytes.extend(self.quantity.encode()?);
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8], registry: &Registry) -> Result<Self, UnitError> {
+        let invalid = UnitError::Invalid("daily quantity framing");
+        let Some([b'D', b'A', b'Y', 1, tag, lo, hi]) = bytes.get(..7) else {
+            return Err(invalid);
+        };
+        let end = 7 + usize::from(u16::from_le_bytes([*lo, *hi]));
+        let raw_id = bytes.get(7..end).ok_or(invalid.clone())?;
+        let id = std::str::from_utf8(raw_id).map_err(|_| invalid)?;
+        let time_basis = TimeBasis::from_wire_parts(*tag, id)?;
+        let quantity = ExactQty::decode(&bytes[end..], registry)?;
+        Ok(Self::new(quantity, time_basis))
     }
 }
 impl<K: AdditiveKind> DailyQty<K> {

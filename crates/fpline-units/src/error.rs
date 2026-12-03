@@ -2,6 +2,7 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
+    SupportMismatch,
     BasisMismatch,
     HeatingValueOrEosMismatch,
     GaugeAbsoluteAmbiguity,
@@ -12,6 +13,7 @@ pub enum Refusal {
 impl Refusal {
     pub const fn code(self) -> &'static str {
         match self {
+            Self::SupportMismatch => "FPLINE-REF-103",
             Self::BasisMismatch => "FPLINE-REF-180",
             Self::HeatingValueOrEosMismatch => "FPLINE-REF-181",
             Self::GaugeAbsoluteAmbiguity => "FPLINE-REF-183",
@@ -22,6 +24,7 @@ impl Refusal {
     }
     pub const fn fix(self) -> &'static str {
         match self {
+            Self::SupportMismatch => "Use quantities on the same temporal support or supply a supported conversion.",
             Self::BasisMismatch => {
                 "Use the same registered basis or perform an explicit cited conversion."
             }
@@ -47,6 +50,7 @@ pub enum UnitError {
     Refused(Refusal),
     Overflow,
     PrecisionLoss,
+    LossyReportingScale,
     Invalid(&'static str),
     Codec(fpline_formats::CodecError),
 }
@@ -67,6 +71,7 @@ impl UnitError {
             Self::PrecisionLoss => {
                 "Supply a registered rounding rule for the declared target scale."
             }
+            Self::LossyReportingScale => "Increase the target scale to preserve the declared source precision.",
             Self::Invalid(_) => "Correct the invalid quantity or cited registry record.",
             Self::Codec(_) => "Provide a canonical FMT-QTY-1 record.",
         }
@@ -78,6 +83,7 @@ impl fmt::Display for UnitError {
             Self::Refused(reason) => write!(f, "{}: {}", reason.code(), reason.fix()),
             Self::Overflow => f.write_str("exact quantity arithmetic overflow"),
             Self::PrecisionLoss => f.write_str("exact conversion requires rounding"),
+            Self::LossyReportingScale => f.write_str("lossy_reporting_scale: conversion cannot round-trip within one source quantum"),
             Self::Invalid(field) => write!(f, "invalid units field: {field}"),
             Self::Codec(error) => error.fmt(f),
         }

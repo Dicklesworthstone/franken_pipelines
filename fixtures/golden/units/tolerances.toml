@@ -1,0 +1,13 @@
+# Acceptance-only comparison in integer reporting quanta.
+registry = "tolerances"
+schema_version = 1
+epoch = 1
+
+[[tolerances]]
+id = "TOL-BD014-ROUNDTRIP"
+qoi = "roundtrip-mantissa-error"
+kind = "abs"
+value = { numerator = "1", denominator = "1" }
+class = "WithinTol"
+source = { reference = "BD-014 AC4; GATE-UNITS-01", locator = "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md", digest = { algorithm = "sha256", hex = "7715deb20e27dadfd3ecdd4be1200593492c0f30ed90cd30a4a460d8d3fd0385" }, origin = "specification" }
+owner = "38"

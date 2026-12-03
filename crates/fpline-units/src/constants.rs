@@ -55,6 +55,12 @@ pub fn btu_it_joules() -> Rational {
 pub fn dth_it_gigajoules() -> Rational {
     ratio(52752792631, 50000000000)
 }
+pub const fn therm_btus() -> Rational {
+    Rational::from_integer(100_000)
+}
+pub const fn dth_btus() -> Rational {
+    Rational::from_integer(1_000_000)
+}
 pub fn rankine_kelvin() -> Rational {
     ratio(5, 9)
 }
@@ -126,6 +132,21 @@ pub fn all() -> Vec<Constant> {
             "CONST-BTU-IT-J",
             btu_it_joules(),
             "IT Btu exact definition; NIST SP 811 Appendix B.9 rounded table, plan §38.2",
+        ),
+        (
+            "CONST-THERM-BTU",
+            therm_btus(),
+            "Therm = 100,000 Btu; NIST SP 811 Appendix B.9, plan §38.2",
+        ),
+        (
+            "CONST-DTH-BTU",
+            dth_btus(),
+            "Dth = 10 therms = 1 MMBtu; plan §38.2",
+        ),
+        (
+            "CONST-DTH-IT-GJ",
+            dth_it_gigajoules(),
+            "One million IT Btu expressed in GJ; plan §38.2 and KA-SUB-03",
         ),
         (
             "CONST-RANKINE-K",

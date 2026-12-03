@@ -26,13 +26,16 @@ Fraction and fraction-delta, liquid volume and barrel-mile remain separate.
 Both engine and exact quantities enforce finite canonical values and kind domains.
 Gas/HV conversions check base, water, meter and period as applicable. Peng–Robinson
 Z is refused. Unknown or incompatible registry and wire rows fail explicitly.
+The hourly route requires a matching HV Claim for each contiguous 3,600-second
+volume observation across the given support. It retains the individual source,
+factor and exact term, then rounds the sum once under the named rule.
 
 ## Refusals
-Typed domain refusals use 180 (basis), 181 (HV/EOS), 183 (gauge/absolute),
-184 (undeclared input) and 186 (daily boundary), with exit 3 and a fix.
-187 is defined for the future registered tolerance integration. Numeric overflow,
-precision loss and malformed wire data remain distinct typed errors; this crate
-does not invent an unregistered numeric refusal code.
+Typed domain refusals use 103 (temporal comparison), 180 (basis), 181 (HV/EOS),
+183 (gauge/absolute), 184 (undeclared input) and 186 (daily boundary), with
+exit 3 and a fix. The acceptance harness uses the BD-017 tolerance loader and
+exercises 187 on a missing round-trip tolerance. Numeric overflow, unapproved
+rounding, lossy reporting scale and malformed wire data have distinct errors.
 
 ## Determinism class
 Exact for rational arithmetic, filed decimals and conversion receipts. Rational
@@ -47,6 +50,27 @@ arbitrary-precision representation could ultimately produce a fitting result.
 Conversion receipts retain the complete ProductRounding witness. HalfUp ties toward positive infinity; HalfDown toward
 negative infinity; HalfAwayFromZero and HalfTowardZero are separate laws.
 
+For reversible gas, energy and liquids conversions, the reporting-scale guarantee
+is one quantum of the declared source precision. Let `s` be the smaller of the
+incoming amount scale and source scale, and `f` the positive exact factor for
+the ordered pair, including the given Z factors for an EOS rebase. For a nearest
+rule, the supported minimum target scale is the smallest `t` in 0–38 satisfying
+`2 × f × 10^t ≥ 10^s`. For a directed rule, use `f × 10^t ≥ 10^s`. Exact
+rules require a zero remainder on the particular value. The fixtures cover
+Mcf to thousand cubic metres at scale 5 from scale 3, barrel to cubic metre at
+scale 3 from scale 2, and equal-scale Btu, GJ and same-unit gas rebases. An
+individual amount that fits below the minimum may still pass. Inexact
+conversions must demonstrate the bound by reversing the physical factors
+under the same rule. The inverse check monitors the one rounding in the
+published result and returns `LossyReportingScale` when it cannot preserve
+the declared precision. A caller requesting deliberately quantized energy
+can use `convert_basis_for_reporting` and receives the original rounding witness.
+
+`Qty<K, f64>::to_exact` decomposes the IEEE 754 value into its exact binary
+significand and exponent. It requires declared source and target scales and a
+registered rule. The crossing uses the same 256-bit witness limits and refuses
+an out-of-range mantissa or unrepresentable exact binary witness.
+
 ## Evidence class of outputs
 Arithmetic receipts do not certify admitted authority Claims. Exact-definition
 receipts retain provenance. Ideal gas output is capped at ModelledUncalibrated.
@@ -57,9 +81,13 @@ content constant.
 ## Validity domain
 Cited, validated in-memory registry rows; supported physical kinds and scales
 0–38. Registry construction is BD-017's trust boundary, not tariff qualification.
-Calendar-day totals retain their declared TimeBasis; calendar resolution and
-hourly entitlements remain with their owning modules. Checked rational operations
-refuse when the normalized result cannot fit their representation.
+Daily wire values use `DAY\x01`, a time-basis tag, a little-endian u16 byte
+length, the typed reference bytes and a canonical FMT-QTY-1 quantity. The
+quantity codec remains intact. A boundary check compares resolved periods with
+the governing TimeBasis and refuses 186. A direct temporal comparison uses 103.
+Calendar resolution and hourly entitlements remain with their owning modules.
+Checked rational operations refuse when the normalized result cannot fit their
+representation.
 
 Physical filing quantities include elapsed duration (`h`, `s`), power
 (`hp_mechanical`, `W`) and length (`mi`, `m`). An hour is exactly 3600 seconds;
@@ -84,8 +112,13 @@ and calendar totals to these illustrative inputs. They are not measured tariff
 or site qualification. Signed rounding tests use the observed FA law semantics;
 the historical BD-015 qualification pin has not been reproduced.
 
-## Known gaps
-Registered file loading, tolerance lookup, Claim admission, float-to-exact engine
-conversion, hourly HV aggregation, CTL/CPL adapters, full temporal support
-integration, CLI and cited FMT-TESTLOG-1/CAS end-to-end evidence remain unqualified.
-These local tests do not close BD-014, GATE-UNITS-01 or KA-SUB-08.
+The constants roster is pinned in `fixtures/golden/units/constants.toml` and
+`constants.sha256`. The BD-014 Cargo integration test runs the same compiled
+library probes in isolated subprocesses and emits FMT-TESTLOG-1 log and trace
+digests. Its GB-SUB-1 case computes 2,060,000 Dth from the illustrative 1,030
+Btu/scf Claim and refuses the mixed-base subtraction with 180.
+
+## Qualification boundary
+Source-backed registry admission, authority Claim admission, CTL/CPL adapters,
+full temporal-support integration, CLI dispatch and CAS import have their own
+acceptance owners. The arithmetic and refusal probes use illustrative inputs.

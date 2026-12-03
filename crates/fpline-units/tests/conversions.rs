@@ -281,6 +281,10 @@ fn real_gas_requires_matching_qualified_eos_reference() {
         )
     };
     let result = run(claim.clone()).unwrap();
+    assert_eq!((result.quantity.mantissa(), result.quantity.scale()), (1_001_310, 3));
+    // Independent result: 1000 × (14.73 / 14.696) × (0.998 / 0.999).
+    assert!(result.receipt.factors.iter().any(|f| f.name == "target compressibility" && f.value == Rational::new(998, 1000).unwrap()));
+    assert!(result.receipt.factors.iter().any(|f| f.name == "inverse source compressibility" && f.value == Rational::new(1000, 999).unwrap()));
     assert_eq!(result.receipt.cap, EvidenceCap::RequiresClaimAdmission);
     assert_eq!(result.receipt.claims, vec![claim.id.clone()]);
     claim.model = EosModel::PengRobinson;
@@ -308,6 +312,10 @@ fn energy_definitions_convert_exactly_but_never_add_implicitly() {
     assert!(gj.receipt.rounding.is_exact());
     assert_eq!(gj.receipt.cap, EvidenceCap::ExactDefinition);
     let btu59 = qty::<EnergyKind>(1000, 3, "BTU-59F");
+    // 10^6 Btu × 1054.80 J/Btu / 10^9 J/GJ = 1.0548 GJ.
+    let si59 = convert_basis(&btu59, &id("SI"), 4, &exact_rule(), &registry).unwrap();
+    assert_eq!((si59.quantity.mantissa(), si59.quantity.scale()), (10_548, 4));
+    assert!(si59.receipt.rounding.is_exact());
     let refusal = q.checked_add(&btu59).unwrap_err();
     assert_eq!(refusal.code(), Some("FPLINE-REF-180"));
     assert_eq!(refusal.exit_code(), 3);
@@ -395,9 +403,9 @@ fn hv_is_a_matching_claim_and_conventions_remain_explicit() {
     );
 
     let ca = qty::<GasVolume>(1000, 3, "BASE-CA-101325-15C");
-    for coefficient in [
-        Rational::new(3780, 100).unwrap(),
-        Rational::new(37500, 1000).unwrap(),
+    for (coefficient, expected) in [
+        (Rational::new(3780, 100).unwrap(), 37_800),
+        (Rational::new(37500, 1000).unwrap(), 37_500),
     ] {
         let convention = HeatingValueClaim {
             id: ClaimId::parse("clm_reporting-convention").unwrap(),
@@ -413,6 +421,10 @@ fn hv_is_a_matching_claim_and_conventions_remain_explicit() {
         };
         let result =
             energy_from_volume(&ca, Some(&convention), &m, p, 3, &rule(), &registry).unwrap();
+        assert_eq!((result.quantity.mantissa(), result.quantity.scale()), (expected, 3));
+        assert_eq!(result.receipt.factors, vec![Factor {
+            name: "heating value Claim", value: coefficient, source: convention.source.clone(),
+        }]);
         assert_eq!(result.receipt.cap, EvidenceCap::RequiresClaimAdmission);
         assert_eq!(result.receipt.claims, vec![convention.id.clone()]);
         assert_eq!(
@@ -579,10 +591,10 @@ fn daily_quantities_keep_time_basis_and_distinguish_guards() {
         let total = daily.calendar_total(days).unwrap();
         oracles::oracle(name).assert_quantity(total.quantity());
         assert_eq!(total.time_basis(), daily.time_basis());
-        let bytes = total.quantity().encode().unwrap();
+        let bytes = total.encode().unwrap();
         assert_eq!(
-            ExactQty::<LiquidVolume>::decode(&bytes, &registry()).unwrap(),
-            *total.quantity()
+            DailyQty::<LiquidVolume>::decode(&bytes, &registry()).unwrap(),
+            total
         );
     }
     assert!(physical.calendar_total(28).is_err());
@@ -592,8 +604,94 @@ fn daily_quantities_keep_time_basis_and_distinguish_guards() {
 fn illustrative_lauf_case_refuses_mixed_bases() {
     let receipts = qty::<GasVolume>(2_000_000_000, 3, "BASE-US-1473-60F-DRY");
     let deliveries = qty::<GasVolume>(2_000_000_000, 3, "BASE-REF-14696-60F-DRY");
+    let energy = energy_from_volume(&receipts, Some(&hv()), &meter(), period(), 3, &rule(), &registry()).unwrap();
+    assert_eq!((energy.quantity.mantissa(), energy.quantity.scale()), (2_060_000_000, 3));
+    assert_eq!(energy.receipt.factors[0].value, Rational::new(103, 100).unwrap());
     assert_eq!(
         receipts.checked_sub(&deliveries).unwrap_err().code(),
         Some("FPLINE-REF-180")
     );
+}
+
+#[test]
+fn sanctioned_pairs_round_trip_at_fixed_seed() {
+    let sample = round_trip_sample(&reversible_registry()).unwrap();
+    assert_eq!((sample.pairs, sample.cases), (44, 44 * ROUND_TRIP_SAMPLES));
+    assert!(sample.max_error <= 1, "{sample:?}");
+}
+
+#[test]
+fn lossy_gas_reporting_scale_refuses() {
+    let registry = reversible_registry();
+    let m = meter();
+    let from = qty::<GasVolume>(1000, 3, "BASE-US-1473-60F-DRY");
+    let to = id("BASE-US-1473-60F-DRY-METRIC");
+    let error = convert_basis(&from, &to, 3, &rule(), &registry).unwrap_err();
+    assert_eq!(error, UnitError::LossyReportingScale);
+    let wrongly_rounded = Rational::new(28, 1000).unwrap();
+    let inverse = wrongly_rounded.checked_div(Rational::new(28_316_846_592, 1_000_000_000_000).unwrap()).unwrap();
+    assert_eq!(inverse.round_scaled(3, RoundingMode::HalfEven).unwrap().value, 989);
+    for scale in [5, 9] {
+        let good = convert_basis(&from, &to, scale, &rule(), &registry).unwrap();
+        let back = convert_basis(&good.quantity, from.basis(), 3, &rule(), &registry).unwrap();
+        assert_eq!(back.quantity, from);
+    }
+    assert_eq!(rebase_gas(&from, &to, MeasurementContext { meter: &m, period: period() },
+        &Compressibility::Ideal, 3, &rule(), &registry).unwrap_err(), UnitError::LossyReportingScale);
+}
+
+#[test]
+fn rebase_two_legs_compose_the_same_exact_factor_as_direct() {
+    let registry = registry();
+    let m = meter();
+    let context = MeasurementContext { meter: &m, period: period() };
+    let a = qty::<GasVolume>(1_000_000, 3, "BASE-US-1473-60F-DRY");
+    let b = qty::<GasVolume>(1_000_000, 3, "BASE-REF-14696-60F-DRY");
+    let c = id("BASE-CA-101325-15C");
+    let factor = |q: &ExactQty<GasVolume>, to: &BasisId| {
+        rebase_gas(q, to, context, &Compressibility::Ideal, 9, &rule(), &registry)
+            .unwrap().receipt.factors.iter().try_fold(Rational::ONE, |product, f| product.checked_mul(f.value))
+            .unwrap()
+    };
+    let ab = factor(&a, b.basis());
+    assert_eq!(ab, Rational::new(7365, 7348).unwrap());
+    assert_eq!(ab.checked_mul(factor(&b, &c)).unwrap(), factor(&a, &c));
+}
+
+#[test]
+fn hourly_energy_multiplies_each_claim_and_rounds_only_the_sum() {
+    let registry = registry();
+    let meter = meter();
+    let first_period = Period::new(0, 3600).unwrap();
+    let second_period = Period::new(3600, 7200).unwrap();
+    let whole = Period::new(0, 7200).unwrap();
+    let first_volume = qty::<GasVolume>(1, 0, "BASE-US-1473-60F-DRY");
+    let second_volume = qty::<GasVolume>(2, 0, "BASE-US-1473-60F-DRY");
+    let mut first = hv();
+    first.period = first_period;
+    first.energy_per_volume = Rational::new(1004, 1000).unwrap();
+    let mut second = hv();
+    second.id = ClaimId::parse("clm_hv-second-hour").unwrap();
+    second.period = second_period;
+    second.energy_per_volume = Rational::new(1002, 1000).unwrap();
+    let hour = |volume, period, heating| HourlyHeating { volume, period, heating };
+    let one = hour(&first_volume, first_period, &first);
+    let two = hour(&second_volume, second_period, &second);
+    let run = |hours: &[HourlyHeating<'_>]| energy_from_hourly_volumes(hours,
+        MeasurementContext { meter: &meter, period: whole }, 2, &rule(), &registry);
+    let total = run(&[one, two]).unwrap();
+    // 1 × 1.004 + 2 × 1.002 = 3.008 Dth. Separately rounded terms sum to 3.00.
+    assert_eq!((total.quantity.mantissa(), total.quantity.scale()), (301, 2));
+    assert_eq!(total.terms[0].exact_energy, Rational::new(1004, 1000).unwrap());
+    assert_eq!(total.terms[1].exact_energy, Rational::new(2004, 1000).unwrap());
+    assert_eq!(total.terms[0].heating_value.claim, first.id);
+    assert_eq!(total.terms[1].heating_value.claim, second.id);
+    assert_eq!(total.cap, EvidenceCap::RequiresClaimAdmission);
+    assert_eq!(total.rule.id(), &rule());
+    assert!(!total.rounding.is_exact());
+    assert_eq!(run(&[two, one]).unwrap_err().code(), Some("FPLINE-REF-103"));
+    assert_eq!(run(&[one]).unwrap_err().code(), Some("FPLINE-REF-103"));
+    let wrong = HeatingValueClaim { meter: MeterId::parse("MTR-unrelated").unwrap(), ..second.clone() };
+    assert_eq!(run(&[one, hour(&second_volume, second_period, &wrong)]).unwrap_err().code(),
+        Some("FPLINE-REF-181"));
 }

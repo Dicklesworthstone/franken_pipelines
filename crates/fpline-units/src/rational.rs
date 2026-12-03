@@ -411,6 +411,49 @@ fn round_product_wide(
         negative,
     })
 }
+
+/// Round the exact binary significand and exponent, after cancelling powers of
+/// two in the declared decimal scale against the denominator.
+pub(crate) fn round_engine_f64(
+    value: f64, scale: u8, mode: RoundingMode,
+) -> Result<ProductRounding, UnitError> {
+    let decimal = decimal_factor(scale)?;
+    let bits = value.to_bits();
+    let exponent_bits = ((bits >> 52) & 0x7ff) as i32;
+    let stored_fraction = bits & ((1 << 52) - 1);
+    let (mut significand, mut exponent) = if exponent_bits == 0 {
+        (stored_fraction, -1074)
+    } else {
+        (stored_fraction | (1 << 52), exponent_bits - 1075)
+    };
+    if significand == 0 {
+        return round_product_wide(Wide::from(0), Wide::from(1), false, mode);
+    }
+    let binary_zeros = significand.trailing_zeros();
+    significand >>= binary_zeros;
+    exponent += binary_zeros as i32;
+    let negative = bits >> 63 != 0;
+    if exponent >= 0 {
+        let scaled = Wide::multiply(u128::from(significand), decimal);
+        let mut shifted = scaled;
+        let mut remaining = exponent as u32;
+        while remaining >= 127 {
+            shifted = shifted.checked_mul_u128(1 << 127)?;
+            remaining -= 127;
+        }
+        return round_product_wide(shifted.checked_mul_u128(1 << remaining)?, Wide::from(1), negative, mode);
+    }
+    let power = exponent.unsigned_abs();
+    let cancelled = power.min(decimal.trailing_zeros());
+    let scaled = Wide::multiply(u128::from(significand), decimal >> cancelled);
+    let denominator = match power - cancelled {
+        shift @ 0..=127 => Wide::from(1 << shift),
+        shift @ 128..=255 => Wide { hi: 1 << (shift - 128), lo: 0 },
+        _ => return Err(UnitError::Overflow),
+    };
+    round_product_wide(scaled, denominator, negative, mode)
+}
+
 impl Wide {
     fn limbs(self) -> [u64; 4] {
         [
@@ -474,6 +517,27 @@ pub(crate) fn round_factor_product(
     target_scale: u8,
     mode: RoundingMode,
 ) -> Result<ProductRounding, UnitError> {
+    round_factor_ratio(amount, amount_scale, factors, target_scale, mode, false)
+}
+
+pub(crate) fn round_inverse_factor_product(
+    amount: i128,
+    amount_scale: u8,
+    factors: &[Rational],
+    target_scale: u8,
+    mode: RoundingMode,
+) -> Result<ProductRounding, UnitError> {
+    round_factor_ratio(amount, amount_scale, factors, target_scale, mode, true)
+}
+
+fn round_factor_ratio(
+    amount: i128,
+    amount_scale: u8,
+    factors: &[Rational],
+    target_scale: u8,
+    mode: RoundingMode,
+    inverse: bool,
+) -> Result<ProductRounding, UnitError> {
     decimal_factor(amount_scale)?;
     decimal_factor(target_scale)?;
     let mut numerators = Vec::with_capacity(factors.len() + 2);
@@ -481,8 +545,17 @@ pub(crate) fn round_factor_product(
     numerators.push(amount.unsigned_abs());
     let mut negative = amount < 0;
     for factor in factors {
-        numerators.push(factor.numerator.unsigned_abs());
-        denominators.push(factor.denominator);
+        let magnitude = factor.numerator.unsigned_abs();
+        if inverse {
+            if magnitude == 0 {
+                return Err(UnitError::Invalid("inverse zero conversion factor"));
+            }
+            numerators.push(factor.denominator);
+            denominators.push(magnitude);
+        } else {
+            numerators.push(magnitude);
+            denominators.push(factor.denominator);
+        }
         negative ^= factor.numerator < 0;
     }
     if target_scale >= amount_scale {

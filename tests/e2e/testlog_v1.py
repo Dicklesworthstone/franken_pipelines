@@ -359,7 +359,7 @@ def allowlisted_env() -> dict[str, str]:
     return out
 
 
-ALLOWED_BINARIES = frozenset({"xtask", "fpline", "fplined", "fpline-scored"})
+ALLOWED_BINARIES = frozenset({"xtask", "fpline", "fplined", "fpline-scored", "fpline-units-test"})
 
 
 def commit_digest(repo_root: str, fallback_digests: list[str]) -> tuple[str, str]:

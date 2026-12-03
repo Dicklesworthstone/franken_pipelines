@@ -43,6 +43,7 @@ struct ConversionInputs {
     heating_value: Option<HeatingValueProvenance>,
     cap: EvidenceCap,
     aggregation: &'static str,
+    check_round_trip: bool,
 }
 
 fn registered_source<'a, K: Kind>(
@@ -72,6 +73,20 @@ fn finish<K: Kind, S: Kind>(
         rule.mode(),
     )?;
     let source_scale = quantity.source_scale();
+    if inputs.check_round_trip && !rounding.is_exact() {
+        let restored = rational::round_inverse_factor_product(
+            rounding.value, target_scale, &factors, quantity.scale(), rule.mode(),
+        ).map_err(|error| match error {
+            UnitError::Overflow => UnitError::LossyReportingScale,
+            other => other,
+        })?;
+        let source_quantum = rational::decimal_factor(
+            quantity.scale() - quantity.scale().min(source_scale),
+        )?;
+        if restored.value.abs_diff(quantity.mantissa()) > source_quantum {
+            return Err(UnitError::LossyReportingScale);
+        }
+    }
     Ok(Conversion {
         quantity: ExactQty::from_row(
             rounding.value,
@@ -110,6 +125,29 @@ pub fn convert_basis<K: Kind>(
     target_scale: u8,
     rounding: &RuleId,
     registry: &Registry,
+) -> Result<Conversion<K>, UnitError> {
+    convert_basis_inner(quantity, to, target_scale, rounding, registry, true)
+}
+
+/// Convert energy directly into an explicitly quantized report. The receipt
+/// records the single rounding and original source scale.
+pub fn convert_basis_for_reporting(
+    quantity: &ExactQty<EnergyKind>,
+    to: &BasisId,
+    target_scale: u8,
+    rounding: &RuleId,
+    registry: &Registry,
+) -> Result<Conversion<EnergyKind>, UnitError> {
+    convert_basis_inner(quantity, to, target_scale, rounding, registry, false)
+}
+
+fn convert_basis_inner<K: Kind>(
+    quantity: &ExactQty<K>,
+    to: &BasisId,
+    target_scale: u8,
+    rounding: &RuleId,
+    registry: &Registry,
+    reversible: bool,
 ) -> Result<Conversion<K>, UnitError> {
     let from = registered_source(quantity, registry)?;
     let target = registry.basis::<K>(to)?;
@@ -150,6 +188,8 @@ pub fn convert_basis<K: Kind>(
             heating_value: None,
             cap: EvidenceCap::ExactDefinition,
             aggregation: "single quantity",
+            check_round_trip: reversible && matches!(K::ID,
+                KindId::Energy | KindId::GasVolume | KindId::LiquidVolume | KindId::VolumeDistance),
         },
     )
 }
@@ -268,6 +308,7 @@ pub fn rebase_gas(
             heating_value: None,
             cap,
             aggregation: "fixed gas amount",
+            check_round_trip: true,
         },
     )
 }
@@ -304,6 +345,38 @@ pub struct HeatingValueClaim {
     pub source: Source,
 }
 
+fn validate_heating_value(
+    volume: &ExactQty<GasVolume>,
+    heating: &HeatingValueClaim,
+    meter: &MeterId,
+    period: Period,
+    registry: &Registry,
+) -> Result<(), UnitError> {
+    let BasisDefinition::Gas(gas) = registered_source(volume, registry)?.definition() else {
+        return Err(Refusal::HeatingValueOrEosMismatch.into());
+    };
+    if &heating.gas_basis != volume.basis()
+        || &heating.meter != meter
+        || heating.period != period
+        || heating.water != gas.water
+        || !heating.energy_per_volume.is_positive()
+    {
+        return Err(Refusal::HeatingValueOrEosMismatch.into());
+    }
+    Ok(())
+}
+
+impl From<&HeatingValueClaim> for HeatingValueProvenance {
+    fn from(heating: &HeatingValueClaim) -> Self {
+        Self {
+            claim: heating.id.clone(),
+            hv_basis: heating.hv_basis,
+            origin: heating.origin,
+            source: heating.source.clone(),
+        }
+    }
+}
+
 /// There is no constant-only gas-volume-to-energy API.
 ///
 /// ```compile_fail
@@ -320,17 +393,7 @@ pub fn energy_from_volume(
     registry: &Registry,
 ) -> Result<Conversion<EnergyKind>, UnitError> {
     let heating = heating.ok_or(Refusal::HeatingValueOrEosMismatch)?;
-    let BasisDefinition::Gas(gas) = registered_source(volume, registry)?.definition() else {
-        return Err(Refusal::HeatingValueOrEosMismatch.into());
-    };
-    if &heating.gas_basis != volume.basis()
-        || &heating.meter != meter
-        || heating.period != period
-        || heating.water != gas.water
-        || !heating.energy_per_volume.is_positive()
-    {
-        return Err(Refusal::HeatingValueOrEosMismatch.into());
-    }
+    validate_heating_value(volume, heating, meter, period, registry)?;
     let target = registry.basis::<EnergyKind>(&heating.energy_basis)?;
     let factors = vec![factor(
         "heating value Claim",
@@ -345,16 +408,95 @@ pub fn energy_from_volume(
         ConversionInputs {
             factors,
             claims: vec![heating.id.clone()],
-            heating_value: Some(HeatingValueProvenance {
-                claim: heating.id.clone(),
-                hv_basis: heating.hv_basis,
-                origin: heating.origin,
-                source: heating.source.clone(),
-            }),
+            heating_value: Some(heating.into()),
             cap: EvidenceCap::RequiresClaimAdmission,
             aggregation: "matching meter and period",
+            check_round_trip: false,
         },
     )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HourlyHeating<'a> {
+    pub volume: &'a ExactQty<GasVolume>,
+    pub period: Period,
+    pub heating: &'a HeatingValueClaim,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HourlyEnergyTerm {
+    pub period: Period,
+    pub volume: ExactQty<GasVolume>,
+    pub heating_value: HeatingValueProvenance,
+    pub energy_per_volume: Rational,
+    pub exact_energy: Rational,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HourlyEnergyConversion {
+    pub quantity: ExactQty<EnergyKind>,
+    pub meter: MeterId,
+    pub period: Period,
+    pub terms: Vec<HourlyEnergyTerm>,
+    pub rule: RoundingRule,
+    pub rounding: ProductRounding,
+    pub cap: EvidenceCap,
+}
+
+/// Apply each matched hourly Claim to its corresponding measured volume.
+/// Require contiguous physical hours over the supplied support and round the
+/// total once. The result carries all hourly Claim evidence for admission.
+pub fn energy_from_hourly_volumes(
+    hours: &[HourlyHeating<'_>],
+    context: MeasurementContext<'_>,
+    target_scale: u8,
+    rounding: &RuleId,
+    registry: &Registry,
+) -> Result<HourlyEnergyConversion, UnitError> {
+    let first = hours.first().ok_or(Refusal::SupportMismatch)?;
+    let target = registry.basis::<EnergyKind>(&first.heating.energy_basis)?;
+    let rule = registry.rounding(rounding)?;
+    let mut next_start = context.period.start();
+    let mut total = Rational::ZERO;
+    let mut source_scale = 0;
+    let mut terms = Vec::new();
+    for hour in hours {
+        if hour.period.start() != next_start
+            || hour.period.end().checked_sub(hour.period.start()) != Some(3600)
+            || hour.period.end() > context.period.end()
+        {
+            return Err(Refusal::SupportMismatch.into());
+        }
+        let heating = hour.heating;
+        validate_heating_value(hour.volume, heating, context.meter, hour.period, registry)?;
+        if heating.energy_basis != *target.id() || heating.hv_basis != first.heating.hv_basis {
+            return Err(Refusal::HeatingValueOrEosMismatch.into());
+        }
+        let exact_energy = hour.volume.as_rational()?.checked_mul(heating.energy_per_volume)?;
+        total = total.checked_add(exact_energy)?;
+        source_scale = source_scale.max(hour.volume.source_scale());
+        terms.push(HourlyEnergyTerm {
+            period: hour.period,
+            volume: hour.volume.clone(),
+            heating_value: heating.into(),
+            energy_per_volume: heating.energy_per_volume,
+            exact_energy,
+        });
+        next_start = hour.period.end();
+    }
+    if next_start != context.period.end() {
+        return Err(Refusal::SupportMismatch.into());
+    }
+    let rounding = rational::round_factor_product(1, 0, &[total], target_scale, rule.mode())?;
+    Ok(HourlyEnergyConversion {
+        quantity: ExactQty::from_row(rounding.value, target_scale, source_scale, target_scale, target.clone())?,
+        meter: context.meter.clone(),
+        period: context.period,
+        terms,
+        rule: rule.clone(),
+        rounding,
+        cap: EvidenceCap::RequiresClaimAdmission,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -417,6 +559,7 @@ pub fn net_liquid_volume(
             heating_value: None,
             cap: EvidenceCap::RequiresClaimAdmission,
             aggregation: "gross to net standard volume",
+            check_round_trip: false,
         },
     )
 }

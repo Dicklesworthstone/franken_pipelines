@@ -116,7 +116,11 @@ fn fitting_cross_basis_conversions_round_the_full_product() {
 fn conversion_uses_amount_scale_and_retains_distinct_source_precision() {
     let registry = registry();
     let source = ExactQty::<EnergyKind>::new(i128::MAX, 38, 17, 9, id("SI"), &registry).unwrap();
-    let result = convert_basis(&source, &id("BTU-IT"), 3, &rule(), &registry).unwrap();
+    assert_eq!(
+        convert_basis(&source, &id("BTU-IT"), 3, &rule(), &registry).unwrap_err(),
+        UnitError::LossyReportingScale,
+    );
+    let result = convert_basis_for_reporting(&source, &id("BTU-IT"), 3, &rule(), &registry).unwrap();
     assert_eq!(result.quantity.mantissa(), 1613);
     assert_eq!(result.quantity.source_scale(), 17);
     assert_eq!(result.quantity.scale(), 3);
