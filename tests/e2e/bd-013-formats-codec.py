@@ -572,7 +572,9 @@ lane_receipt = {
     "crc32c_check": str(crc_obs.get("check", "missing")),
     "crc32c_iscsi_read10": str(crc_obs.get("iscsi_read10", "missing")),
     "encoded_outputs": encoded_outputs,
-    "formats_output_digest": tl.blake3_bytes(tl.canonical_json(encoded_outputs).encode("utf-8")) if lane_ok else None,
+    "formats_output_digest": tl.blake3_bytes(
+        tl.canonical_json(dict(sorted(encoded_outputs.items()))).encode("utf-8")
+    ) if lane_ok else None,
     "lane_id": os.environ.get("FPLINE_FORMATS_LANE_ID"),
     "lane_machine": tl.detect_lane(),
     "mode": os.environ.get("FPLINE_FORMATS_MODE"),

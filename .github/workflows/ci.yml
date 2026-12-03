@@ -298,6 +298,12 @@ jobs:
             exit 1
           fi
 
+      - name: Validate the lane receipt with its BD-013 formats artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${XTASK_BIN}" check-ci --validate-receipt "ci-receipts/${{ matrix.lane_id }}.json" --json
+
       - name: Upload lane receipt
         if: always()
         uses: actions/upload-artifact@v4
