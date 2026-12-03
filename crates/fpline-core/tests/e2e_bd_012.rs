@@ -296,12 +296,14 @@ fn ka_mpfr_agreement(dir: &Path, inputs: &[u8], observed: &[u8]) -> (bool, Strin
     assert_eq!(manifest_string(&manifest, "answers_blake3"), oracle_digest);
     assert_eq!(observed.len(), 90_000);
     assert_eq!(oracle.len(), observed.len());
+    let (input_rows, input_tail) = inputs[16..].as_chunks::<24>();
+    let (oracle_rows, oracle_tail) = oracle.as_chunks::<9>();
+    let (observed_rows, observed_tail) = observed.as_chunks::<9>();
+    assert!(input_tail.is_empty(), "partial KA-SUB-12 input record");
+    assert!(oracle_tail.is_empty(), "partial KA-SUB-12 oracle record");
+    assert!(observed_tail.is_empty(), "partial KA-SUB-12 observed record");
     let mut stats = [UlpStats::default(); 7];
-    for (index, ((input, want), got)) in inputs[16..].chunks_exact(24)
-        .zip(oracle.chunks_exact(9))
-        .zip(observed.chunks_exact(9))
-        .enumerate()
-    {
+    for (index, ((input, want), got)) in input_rows.iter().zip(oracle_rows).zip(observed_rows).enumerate() {
         assert_eq!((want[0], got[0]), (0, 0), "output tag at index {index}");
         let expected = u64::from_le_bytes(want[1..].try_into().unwrap());
         let actual = u64::from_le_bytes(got[1..].try_into().unwrap());
