@@ -155,8 +155,8 @@ target_id = "ferc_rss"
 crate = "fpline-harvest"
 owner_bead = "BD-052"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-harvest/fuzz/fuzz_targets/ferc_rss.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -169,7 +169,7 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust FERC eCollection RSS feed parser (650-item rolling window; PR2 deployed M0 parser census)."
+note = "Bounded production FERC eCollection RSS decoder over the official namespace and structured file descriptors. The real cargo-fuzz driver reaches parsing with exact input hashes and synthetic admitted metadata and checks determinism and original byte spans. Synthetic seeds and ordinary smoke tests are not governed fuzz qualification; all execution counters remain zero."
 
 [[target]]
 target_id = "ecfr_xml_json"

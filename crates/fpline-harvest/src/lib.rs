@@ -10,6 +10,7 @@
 mod admission;
 mod catalog;
 pub mod cer;
+pub mod ecollection;
 mod error;
 mod identity;
 mod link_plan;

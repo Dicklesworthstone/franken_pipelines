@@ -13,6 +13,7 @@ fpline-core = { path = "../fpline-core" }
 fpline-registry = { path = "../fpline-registry" }
 fpline-time = { path = "../fpline-time" }
 fpline-units = { path = "../fpline-units" }
+fpline-xbrl = { path = "../fpline-xbrl" }
 
 [lints]
 workspace = true

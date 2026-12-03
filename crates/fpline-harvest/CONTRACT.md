@@ -332,3 +332,30 @@ and GATE-02 receipts remain with their owning work. This increment neither
 performs acquisition nor authenticates supplied admissions. BoundaryCoverage
 uses a separately admitted mapping and calendar; this parser does not qualify a
 physical receipt, a calculation Claim, or an operational inflow.
+
+
+### BD-052 eCollection inventory parser increment
+
+The eCollection decoder consumes exact caller-owned RSS bytes and explicit capture,
+decision and admission metadata. It verifies the source SHA-256 and rights binding
+before using the bounded XML substrate. The official FERC namespace and structured
+filing/file elements supply identity; HTML descriptions and the generic item link
+supply no download authority. Original item text, byte spans, file descriptors,
+publisher timestamps and local retrieval coordinates remain distinct.
+
+Gas and electric Form 3-Q are separate types. Only pipeline forms yield eligible
+instance/rendition descriptors, and each eventual request still requires fresh
+exact-endpoint source admission. Accepted status is preserved without inventing
+original, amended or migrated classification. Unknown or malformed item fields
+become explicit source-bearing gaps; malformed whole XML or changed outer schema
+refuses the snapshot. Repeated pages and item permutations do not change the
+semantic inventory digest. The exact capture fingerprint retains source order via
+the source hash, capture/admission coordinates and parser implementation identity.
+
+The checked-in real first-item excerpt documents its source and extraction. The
+surrounding permission fixtures and malformed fuzz seeds are synthetic. The live
+RSS decoder and its real fuzz driver have ordinary regression coverage; governed
+fuzz counts remain zero. The original 2026-11-27 full-snapshot oracle, complete
+cohort reconciliation, network dispatch, authenticated publication evidence, CAS
+admission and operational CLI integration remain separate unfinished work. This
+is partial BD-052 functionality and claims no KA-DATA-03 or bead closure.
