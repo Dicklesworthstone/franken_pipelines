@@ -1161,44 +1161,120 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
 }
 
 const RCH_PROCESS_TEMP_DIR: &str = ".rch-tmp";
+const CARGO_TARGET_TOOL_STATE: &str = "target";
 
 struct SecretScan {
     scanned_files: usize,
     findings: Vec<SecretFinding>,
     process_temp_tool_state: Option<&'static str>,
+    target_dir_tool_state: Option<&'static str>,
+    tool_state_candidate_tree: Option<String>,
+}
+
+fn scan_has_ancestor(paths: &[PathBuf], directory: &Path) -> Result<bool, String> {
+    for path in paths {
+        let target = path.canonicalize()
+            .map_err(|e| format!("scan target `{}`: {e}", path.display()))?;
+        if directory != target && directory.starts_with(target) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn archived_tool_state_tree(root: &Path) -> Option<String> {
+    // An exact RCH archive has no index. Use only the dispatcher's preflight
+    // bound at compile time to the same source revision and checkout path.
+    let build_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.canonicalize().ok()?;
+    if root != build_root || root.join(".git").symlink_metadata().is_ok() {
+        return None;
+    }
+    let proof = json::parse(option_env!("FPLINE_TOOL_STATE_TREE_PROOF")?).ok()?;
+    let candidate = proof.get("candidate")?.as_str()?;
+    let tree = proof.get("tree")?.as_str()?;
+    let exact_git_id = |id: &str| id.len() == 40 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+    if proof.get("schema")?.as_str()? != "fpline.secret_scan_tool_state/1"
+        || candidate != option_env!("RCH_BUILD_SOURCE")?
+        || !exact_git_id(candidate)
+        || !exact_git_id(tree)
+        || proof.get("untracked")?.as_array()? != [jstr(RCH_PROCESS_TEMP_DIR), jstr(CARGO_TARGET_TOOL_STATE)]
+    {
+        return None;
+    }
+    Some(tree.to_owned())
+}
+
+fn verify_untracked_tool_state(root: &Path, relative: &str) -> Result<Option<String>, String> {
+    let unavailable = || format!("secret_scan_tool_state_index_unavailable: cannot verify tracked paths in {relative}");
+    let mut git = Command::new("git");
+    git.current_dir(root)
+        .env_clear()
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .args(["--literal-pathspecs", "ls-files", "--cached", "-z", "--", relative]);
+    let output = match timed_output(&mut git, Duration::from_secs(15), ProcessIo::Capture) {
+        Ok(output) if output.status.success() => output,
+        _ => return archived_tool_state_tree(root).map(Some).ok_or_else(unavailable),
+    };
+    if !output.stdout.is_empty() {
+        return Err(format!("secret_scan_tracked_tool_state: {relative} contains git-tracked paths"));
+    }
+    Ok(None)
 }
 
 fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path>) -> Result<SecretScan, String> {
     let mut tool_state = Vec::new();
     let mut process_temp_tool_state = None;
+    let mut target_dir_tool_state = None;
+    let mut tool_state_candidate_tree = None;
     if let Some(workspace) = workspace {
         let root = workspace.canonicalize().map_err(|e| format!("scan workspace {}: {e}", workspace.display()))?;
-        tool_state.extend([".git", "target", ".beads", "node_modules"].map(|dir| root.join(dir)));
-        if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
-            tool_state.push(crate::rust_scan::clean_path(&root.join(target)));
+        tool_state.extend([".git", ".beads", "node_modules"].map(|dir| root.join(dir)));
+        let standard_target = root.join(CARGO_TARGET_TOOL_STATE);
+        if let Some(value) = std::env::var_os("CARGO_TARGET_DIR") {
+            let configured = PathBuf::from(value);
+            match configured.canonicalize() {
+                Ok(dir) if dir.starts_with(&root) && dir != standard_target => {
+                    if dir == root || scan_has_ancestor(paths, &dir)? {
+                        return Err(format!(
+                            "secret_scan_target_dir_identity: {} is not the workspace Cargo target directory",
+                            dir.display(),
+                        ));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("secret_scan_target_dir_identity: {}: {e}", configured.display())),
+            }
+        }
+        if standard_target.is_dir() {
+            let target = standard_target.canonicalize()
+                .map_err(|e| format!("secret_scan_target_dir_identity: {}: {e}", standard_target.display()))?;
+            if scan_has_ancestor(paths, &standard_target)? {
+                if target != standard_target {
+                    return Err(format!("secret_scan_target_dir_identity: {} is not canonical tool state", standard_target.display()));
+                }
+                tool_state_candidate_tree = verify_untracked_tool_state(&root, CARGO_TARGET_TOOL_STATE)?;
+                tool_state.push(target);
+                target_dir_tool_state = Some(CARGO_TARGET_TOOL_STATE);
+            }
         }
         let temp = std::env::temp_dir();
         let temp = temp.canonicalize()
             .map_err(|e| format!("secret_scan_temp_root: {}: {e}", temp.display()))?;
-        if temp.starts_with(&root) {
-            let mut scanned_as_descendant = false;
-            for path in paths {
-                let target = path.canonicalize()
-                    .map_err(|e| format!("scan target `{}`: {e}", path.display()))?;
-                scanned_as_descendant |= temp != target && temp.starts_with(&target);
+        if temp.starts_with(&root) && (temp == root || scan_has_ancestor(paths, &temp)?) {
+            if temp != root.join(RCH_PROCESS_TEMP_DIR) || !temp.is_dir() {
+                return Err(format!(
+                    "secret_scan_internal_temp_root: {} is inside the scanned workspace; use an external process temp directory",
+                    temp.display(),
+                ));
             }
-            if temp == root || scanned_as_descendant {
-                if temp != root.join(RCH_PROCESS_TEMP_DIR) || !temp.is_dir() {
-                    return Err(format!(
-                        "secret_scan_internal_temp_root: {} is inside the scanned workspace; use an external process temp directory",
-                        temp.display(),
-                    ));
-                }
-                // Only the active, canonical RCH scratch directory is tool state.
-                // An explicitly supplied scan root is still traversed.
-                tool_state.push(temp);
-                process_temp_tool_state = Some(RCH_PROCESS_TEMP_DIR);
-            }
+            // Only the active, canonical RCH scratch directory is tool state.
+            // An explicitly supplied scan root is still traversed.
+            tool_state_candidate_tree = verify_untracked_tool_state(&root, RCH_PROCESS_TEMP_DIR)?
+                .or(tool_state_candidate_tree);
+            tool_state.push(temp);
+            process_temp_tool_state = Some(RCH_PROCESS_TEMP_DIR);
         }
     }
     let mut files = Vec::new();
@@ -1216,7 +1292,7 @@ fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path
     }
     findings.sort();
     findings.dedup();
-    Ok(SecretScan { scanned_files: files.len(), findings, process_temp_tool_state })
+    Ok(SecretScan { scanned_files: files.len(), findings, process_temp_tool_state, target_dir_tool_state, tool_state_candidate_tree })
 }
 
 fn collect_scannable_files(path: &Path, tool_state: &[PathBuf], out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -3649,7 +3725,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "scan-secrets" => {
             let targets = if scan_targets.is_empty() { std::slice::from_ref(&root) } else { &scan_targets };
-            let SecretScan { scanned_files, findings, process_temp_tool_state } = match scan_paths_for_secrets(targets, &salt, Some(&root)) {
+            let SecretScan { scanned_files, findings, process_temp_tool_state, target_dir_tool_state, tool_state_candidate_tree } = match scan_paths_for_secrets(targets, &salt, Some(&root)) {
                 Ok(v) => v,
                 Err(e) => { eprintln!("FAIL check-security --scan-secrets: {e}"); return ExitCode::from(1); }
             };
@@ -3667,12 +3743,20 @@ pub fn run(args: &[String]) -> ExitCode {
                     ("process_temp_tool_state", process_temp_tool_state.map_or(Json::Null, jstr)),
                     ("refusal", refusal),
                     ("scanned_files", jnum(scanned_files)),
+                    ("target_dir_tool_state", target_dir_tool_state.map_or(Json::Null, jstr)),
+                    ("tool_state_candidate_tree", tool_state_candidate_tree.as_deref().map_or(Json::Null, jstr)),
                     ("verdict", jstr(if passed { "PASS" } else { "FAIL" })),
                 ]);
                 println!("{}", out.to_canonical_json());
             } else {
                 if let Some(dir) = process_temp_tool_state {
                     println!("check-security --scan-secrets: recursive scan excluded declared process temp tool state {dir}");
+                }
+                if let Some(dir) = target_dir_tool_state {
+                    println!("check-security --scan-secrets: recursive scan excluded declared Cargo target tool state {dir}");
+                }
+                if let Some(tree) = &tool_state_candidate_tree {
+                    println!("check-security --scan-secrets: tool-state preflight tree {tree}");
                 }
                 if passed {
                     println!("PASS check-security --scan-secrets: scanned={scanned_files} findings=0");
@@ -3902,16 +3986,16 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let mut clean_scan_roots = vec![root.clone()];
             clean_scan_roots.extend(scan_targets);
-            let process_temp_tool_state = match scan_paths_for_secrets(&clean_scan_roots, &salt, Some(&root)) {
-                Ok(SecretScan { findings, process_temp_tool_state, .. }) => {
+            let (process_temp_tool_state, target_dir_tool_state, tool_state_candidate_tree) = match scan_paths_for_secrets(&clean_scan_roots, &salt, Some(&root)) {
+                Ok(SecretScan { findings, process_temp_tool_state, target_dir_tool_state, tool_state_candidate_tree, .. }) => {
                     for f in findings {
                         diags.push(SecurityDiag::ci("secret_in_scaffold", f.file, format!("{} at line {} ({})", f.finding_class, f.line, f.salted_digest)));
                     }
-                    process_temp_tool_state
+                    (process_temp_tool_state, target_dir_tool_state, tool_state_candidate_tree)
                 }
                 Err(e) => {
                     diags.push(SecurityDiag::ci("secret_scan_error", "scaffold", e));
-                    None
+                    (None, None, None)
                 }
             };
             let smoke = reg_opt.as_ref().map(|r| {
@@ -3957,6 +4041,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 ("registered_implemented_targets", Json::Array(target_roster)),
                 ("scaffold_bead", jstr("BD-011")),
                 ("stage", jstr("scaffold_v0")),
+                ("target_dir_tool_state", target_dir_tool_state.map_or(Json::Null, jstr)),
+                ("tool_state_candidate_tree", tool_state_candidate_tree.as_deref().map_or(Json::Null, jstr)),
                 ("verdict", jstr(if passed { "PASS" } else { "FAIL" })),
                 ("wiring_smoke_1e3", smoke),
             ]);
@@ -3965,6 +4051,12 @@ pub fn run(args: &[String]) -> ExitCode {
             } else {
                 if let Some(dir) = process_temp_tool_state {
                     println!("check-security --scaffold-receipt: recursive scan excluded declared process temp tool state {dir}");
+                }
+                if let Some(dir) = target_dir_tool_state {
+                    println!("check-security --scaffold-receipt: recursive scan excluded declared Cargo target tool state {dir}");
+                }
+                if let Some(tree) = &tool_state_candidate_tree {
+                    println!("check-security --scaffold-receipt: tool-state preflight tree {tree}");
                 }
                 if passed {
                     println!("PASS check-security --scaffold-receipt: GATE-SEC-01 scaffold v0 ready for BD-103 handoff");

@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -340,6 +341,7 @@ process_temp_tool_state = (
     if os.path.realpath(tempfile.gettempdir()) == os.path.join(os.path.realpath(REPO_ROOT), ".rch-tmp")
     else None
 )
+target_dir_tool_state = "target" if os.path.isdir(fpath("target")) else None
 proc, exec_rec, dt = run_redacted(
     "xtask", XTASK_BIN, bin_digest,
     ["check-security", "--scan-secrets", "--root", ".", "--json"],
@@ -347,16 +349,30 @@ proc, exec_rec, dt = run_redacted(
 )
 parsed = parse_json_out(proc)
 findings = parsed.get("findings", [])
-temp_evidence_ok = "process_temp_tool_state" in parsed and parsed["process_temp_tool_state"] == process_temp_tool_state
-ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and not findings and parsed.get("scanned_files", 0) >= 20 and temp_evidence_ok
+tool_state_evidence = {"process_temp_tool_state": process_temp_tool_state, "target_dir_tool_state": target_dir_tool_state}
+temp_evidence_ok = all(key in parsed and parsed[key] == value for key, value in tool_state_evidence.items())
+preflight_tree = parsed.get("tool_state_candidate_tree")
+if not os.path.lexists(fpath(".git")) and any(tool_state_evidence.values()):
+    tree_evidence_ok = (
+        isinstance(preflight_tree, str) and len(preflight_tree) == 40
+        and all(digit in "0123456789abcdef" for digit in preflight_tree)
+    )
+else:
+    tree_evidence_ok = "tool_state_candidate_tree" in parsed and preflight_tree is None
+ok = (
+    proc.returncode == 0 and parsed.get("verdict") == "PASS"
+    and not findings and parsed.get("scanned_files", 0) >= 20
+    and temp_evidence_ok and tree_evidence_ok
+)
 writer.emit(
     step="secrets.clean_repo_expanded_scan",
     gate="GATE-SEC-01",
     inputs={"fixtures": fixtures_digest, "fuzz_registry": fuzz_digest, "injection_patterns": patterns_digest, "threat_model": threat_digest},
-    expected={**tl.capture_typed_value({"findings": 0, "process_temp_tool_state": process_temp_tool_state}), "src": "spec:BD-011"},
+    expected={**tl.capture_typed_value({"findings": 0, **tool_state_evidence}), "src": "spec:BD-011"},
     observed=tl.capture_typed_value({
         "findings": len(findings) if parsed else -1,
-        "process_temp_tool_state": parsed.get("process_temp_tool_state", "missing evidence"),
+        **{key: parsed.get(key, "missing evidence") for key in tool_state_evidence},
+        "tool_state_candidate_tree": preflight_tree,
     }),
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
@@ -392,8 +408,9 @@ ok = (
     and parsed.get("stage") == "scaffold_v0"
     and parsed.get("owner_closure_bead") == "BD-103"
     and parsed.get("eligible_for_m0_release") is False
-    and "process_temp_tool_state" in parsed
-    and parsed["process_temp_tool_state"] == process_temp_tool_state
+    and all(key in parsed and parsed[key] == value for key, value in tool_state_evidence.items())
+    and "tool_state_candidate_tree" in parsed
+    and parsed["tool_state_candidate_tree"] == preflight_tree
     and live_sbom_ok
     and sc_honest
     and registered_implemented == expected_implemented
@@ -429,60 +446,84 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-", dir=external_temp_r
         os.chmod(p, 0o755)
         return p
 
-    # A workspace scan must disclose its RCH temp exclusion, and an explicit
-    # scan of that directory must still find the planted value. Other internal
-    # temp roots must refuse the workspace scan rather than hiding project files.
+    # Audit recursive exclusions and explicit scans using a real Git index.
     control_root = os.path.join(tmpdir, "process-temp-control")
     key = "FPLINE_TEST_KEY"
     marker = "synthetic_process_temp_09231"
     runtime_secret_markers.append(marker)
     declared = wtmp("process-temp-control/.rch-tmp/probe.env", f"{key}={marker}\n")
+    target_file = wtmp("process-temp-control/target/probe.env", f"{key}={marker}\n")
+    subprocess.run(["git", "init", "-q", control_root], check=True)
     main_scan = ["check-security", "--scan-secrets", "--root", control_root, "--json"]
-    saved_tmp = os.environ.get("TMPDIR")
+    saved_environment = {key: os.environ.get(key) for key in ("TMPDIR", "CARGO_TARGET_DIR")}
     try:
         os.environ["TMPDIR"] = os.path.dirname(declared)
+        os.environ["CARGO_TARGET_DIR"] = os.path.dirname(target_file)
         tool_proc, _, tool_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
         explicit_proc, _, explicit_elapsed = run_redacted(
-            "xtask", XTASK_BIN, bin_digest, [*main_scan, os.path.dirname(declared)], REPO_ROOT,
+            "xtask", XTASK_BIN, bin_digest,
+            [*main_scan, os.path.dirname(declared), os.path.dirname(target_file)], REPO_ROOT,
         )
         undeclared = wtmp("process-temp-control/project-scratch/probe.env", f"{key}={marker}\n")
         os.environ["TMPDIR"] = os.path.dirname(undeclared)
-        refusal_proc, control_exec, refusal_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
+        refusal_proc, _, refusal_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
+        os.environ["TMPDIR"] = os.path.dirname(declared)
+        os.environ["CARGO_TARGET_DIR"] = os.path.dirname(undeclared)
+        identity_proc, _, identity_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
+        os.environ["CARGO_TARGET_DIR"] = os.path.dirname(target_file)
+        subprocess.run(["git", "-C", control_root, "add", "-f", "--", ".rch-tmp/probe.env"], check=True)
+        tracked_temp, _, tracked_temp_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
+        os.environ["TMPDIR"] = tmpdir
+        subprocess.run(["git", "-C", control_root, "add", "-f", "--", "target/probe.env"], check=True)
+        tracked_target, control_exec, tracked_target_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
     finally:
-        if saved_tmp is None:
-            os.environ.pop("TMPDIR")
-        else:
-            os.environ["TMPDIR"] = saved_tmp
+        for key, value in saved_environment.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     tool_scan = parse_json_out(tool_proc)
     explicit_findings = parse_json_out(explicit_proc).get("findings", [])
-    refusal_code = "secret_scan_internal_temp_root"
-    refused = refusal_proc.returncode == 1 and refusal_code in refusal_proc.stderr
+    refusals = {
+        "internal_temp": (refusal_proc, "secret_scan_internal_temp_root:"),
+        "target_identity": (identity_proc, "secret_scan_target_dir_identity:"),
+        "tracked_temp": (tracked_temp, "secret_scan_tracked_tool_state: .rch-tmp "),
+        "tracked_target": (tracked_target, "secret_scan_tracked_tool_state: target "),
+    }
+    refused = {name: proc.returncode == 1 and diag in proc.stderr for name, (proc, diag) in refusals.items()}
     caught = (
         tool_proc.returncode == 0 and tool_scan.get("verdict") == "PASS"
         and tool_scan.get("process_temp_tool_state") == ".rch-tmp" and tool_scan.get("findings") == []
-        and explicit_proc.returncode == 1 and len(explicit_findings) == 1
-        and explicit_findings[0].get("file") == declared
-        and explicit_findings[0].get("finding_class") == "synthetic_or_env_credential"
-        and refused and not any(proc.secret_leaked for proc in (tool_proc, explicit_proc, refusal_proc))
+        and tool_scan.get("target_dir_tool_state") == "target"
+        and explicit_proc.returncode == 1 and len(explicit_findings) == 2
+        and {finding.get("file") for finding in explicit_findings} == {declared, target_file}
+        and all(finding.get("finding_class") == "synthetic_or_env_credential" for finding in explicit_findings)
+        and all(refused.values())
+        and not any(proc.secret_leaked for proc in (tool_proc, explicit_proc, *(proc for proc, _ in refusals.values())))
     )
     writer.emit(
         step="mutation.secret_process_temp_disposition", gate="GATE-SEC-01",
         inputs={"declared": tl.blake3_file(declared), "undeclared": tl.blake3_file(undeclared)},
         expected={
-            **tl.capture_typed_value({"tool_state": ".rch-tmp", "explicit_findings": 1, "refused": True}),
+            **tl.capture_typed_value({
+                "tool_state": ".rch-tmp", "target": "target", "explicit_findings": 2,
+                "refusals": dict.fromkeys(refusals, True),
+            }),
             "src": "spec:BD-011",
         },
         observed=tl.capture_typed_value({
             "tool_state": tool_scan.get("process_temp_tool_state"),
-            "explicit_findings": len(explicit_findings), "refused": refused,
+            "target": tool_scan.get("target_dir_tool_state"),
+            "explicit_findings": len(explicit_findings), "refusals": refused,
         }),
         cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
-        reason=None if caught else f"process-temp control exits {tool_proc.returncode}/{explicit_proc.returncode}/{refusal_proc.returncode}",
+        reason=None if caught else f"tool state or explicit scan failed (exits {tool_proc.returncode}/{explicit_proc.returncode}, refusals {refused})",
         refusal=None,
         fault={"class": "workspace_internal_process_temp", "library": fixtures_digest, "trial": 0,
                "control": "xtask.check-security" if caught else "missed"},
-        exec_rec=control_exec, elapsed_ms=tool_elapsed + explicit_elapsed + refusal_elapsed,
+        exec_rec=control_exec,
+        elapsed_ms=tool_elapsed + explicit_elapsed + refusal_elapsed + identity_elapsed + tracked_temp_elapsed + tracked_target_elapsed,
     )
 
     # Scan each workspace-root artefact independently through the normal discovery path.
