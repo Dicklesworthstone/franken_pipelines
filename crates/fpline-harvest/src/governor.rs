@@ -359,15 +359,15 @@ impl Governor {
         project: impl FnOnce(&A) -> Result<Projected<Result<AdmissionView, HarvestError>>, ClaimError>,
         dispatch: impl FnOnce(&mut Self, A, AdmissionView) -> Result<GovernedDispatch, HarvestError>,
     ) -> Result<Projected<Result<GovernedDispatch, HarvestError>>, ClaimError> {
+        // A redacted result supplies no dispatch authority (owner ruling, 5fca8d1): refuse it
+        // as NotFound before any projection, dispatch or budget reservation.
         let admitted = match admission {
-            Projected::NotFound => return Ok(Projected::NotFound),
-            Projected::Redacted { digest, lane } => return Ok(Projected::Redacted { digest, lane }),
+            Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(value)) => value,
         };
         let view = match project(&admitted)? {
-            Projected::NotFound => return Ok(Projected::NotFound),
-            Projected::Redacted { digest, lane } => return Ok(Projected::Redacted { digest, lane }),
+            Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(value)) => value,
         };
@@ -440,7 +440,7 @@ mod tests {
     use fpline_time::Instant;
 
     #[test]
-    fn dispatch_redactions_keep_their_identity_and_do_not_spend_budget() {
+    fn dispatch_refuses_redactions_as_not_found_without_spending_budget() {
         let config = GovernorConfig::new(
             vec![HostConfig {
                 host: "example.invalid".into(),
@@ -454,7 +454,8 @@ mod tests {
         let before = governor.checkpoint().unwrap();
 
         // Source admission currently uses ContentOnly, which suppresses hidden
-        // records as NotFound. Exercise both redacted outcomes at the dispatch boundary.
+        // records as NotFound. Exercise both redacted outcomes at the dispatch boundary: a
+        // redaction supplies no dispatch authority, so each is refused as NotFound.
         let digest = hash(b"redacted admission");
         let lane = hash(b"admission lane");
         let result = governor.dispatch_visible::<()>(
@@ -462,8 +463,7 @@ mod tests {
             |_| panic!("redacted admission must not be projected"),
             |_, _, _| panic!("redacted admission must not dispatch"),
         ).unwrap();
-        assert!(matches!(result, Projected::Redacted { digest: found, lane: scope }
-            if found == digest && scope == lane));
+        assert!(matches!(result, Projected::NotFound));
         assert_eq!(governor.checkpoint().unwrap(), before);
 
         let digest = hash(b"redacted projection");
@@ -473,8 +473,7 @@ mod tests {
             |_| Ok(Projected::Redacted { digest, lane }),
             |_, _, _| panic!("redacted projection must not dispatch"),
         ).unwrap();
-        assert!(matches!(result, Projected::Redacted { digest: found, lane: scope }
-            if found == digest && scope == lane));
+        assert!(matches!(result, Projected::NotFound));
         assert_eq!(governor.checkpoint().unwrap(), before);
     }
 }
