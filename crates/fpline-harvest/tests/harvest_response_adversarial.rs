@@ -15,6 +15,10 @@ use fpline_harvest::{AcquisitionAction, SourceOperation, SourceRequest};
 use fpline_time::TimeInterval;
 use source_common::{Fixture, ROBOTS, at, digest, id, registry, visible};
 
+/// One invalid-content case: HTTP status, response headers, body bytes, whether the
+/// transfer completed, and the rejection the validator must report.
+type InvalidContentCase = (u16, &'static [(&'static str, &'static str)], &'static [u8], bool, ContentRejection);
+
 const ENDPOINT: &str = "https://example.invalid/fixture.one/data/2026.csv";
 const OTHER_YEAR: &str = "https://example.invalid/fixture.one/data/2027.csv";
 const BODY: &[u8] = b"day,value\r\n1,1.2500\r\n";
@@ -208,7 +212,7 @@ fn accepted_bytes_keep_exact_hash_representation_and_request_provenance() {
 
 #[test]
 fn invalid_content_is_accounted_once_without_a_candidate_or_validator_poisoning() {
-    let cases: &[(u16, &[(&str, &str)], &[u8], bool, ContentRejection)] = &[
+    let cases: &[InvalidContentCase] = &[
         (
             200,
             CSV_HEADERS,
