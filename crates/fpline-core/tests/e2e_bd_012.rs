@@ -15,6 +15,7 @@ mod common;
 mod world_id_cases;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -240,6 +241,13 @@ fn strip_toml_comment(raw: &str) -> &str {
     raw
 }
 
+fn manifest_string(manifest: &str, wanted: &str) -> String {
+    manifest.lines().find_map(|line| {
+        let (key, value) = strip_toml_comment(line).split_once('=')?;
+        (key.trim() == wanted).then(|| extract_json_str(value))
+    }).unwrap_or_else(|| panic!("missing manifest pin {wanted}"))
+}
+
 fn opcode_name(opcode: u8) -> &'static str {
     match opcode {
         0 => "exp",
@@ -253,6 +261,113 @@ fn opcode_name(opcode: u8) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct UlpStats {
+    count: usize,
+    differing: usize,
+    max_ulp: u64,
+    first_difference: Option<(usize, u64, u64)>,
+    violations: usize,
+    first_violation: Option<(usize, u64, u64)>,
+}
+
+fn ulp_distance(expected: u64, observed: u64) -> u64 {
+    let sign = 1u64 << 63;
+    let rank = |bits| if bits & sign == 0 { sign + bits } else { sign - (bits & !sign) };
+    rank(expected).abs_diff(rank(observed))
+}
+
+fn exact_ka_result(opcode: u8, a: f64, b: f64, expected_bits: u64) -> bool {
+    expected_bits == 0 || match opcode {
+        0 | 3 | 4 | 6 => a == 0.0,
+        1 => a == 1.0,
+        2 => a == 0.0 || a == 1.0 || b == 0.0,
+        5 => a == 0.0 || b == 0.0,
+        _ => unreachable!(),
+    }
+}
+
+fn ka_mpfr_agreement(dir: &Path, inputs: &[u8], observed: &[u8]) -> (bool, String) {
+    let manifest = fs::read_to_string(dir.join("mpfr-oracle.toml")).expect("read MPFR oracle pins");
+    let oracle = fs::read(dir.join("mpfr-answers.bin")).expect("read independent MPFR answers");
+    assert_eq!(manifest_string(&manifest, "inputs_sha256"), sha256_hex(inputs));
+    assert_eq!(manifest_string(&manifest, "answers_sha256"), sha256_hex(&oracle));
+    let oracle_digest = format!("blake3:{}", hash(&oracle).to_hex());
+    assert_eq!(manifest_string(&manifest, "answers_blake3"), oracle_digest);
+    assert_eq!(observed.len(), 90_000);
+    assert_eq!(oracle.len(), observed.len());
+    let mut stats = [UlpStats::default(); 7];
+    for (index, ((input, want), got)) in inputs[16..].chunks_exact(24)
+        .zip(oracle.chunks_exact(9))
+        .zip(observed.chunks_exact(9))
+        .enumerate()
+    {
+        assert_eq!((want[0], got[0]), (0, 0), "output tag at index {index}");
+        let expected = u64::from_le_bytes(want[1..].try_into().unwrap());
+        let actual = u64::from_le_bytes(got[1..].try_into().unwrap());
+        assert!(CanonicalF64::new(f64::from_bits(expected)).is_ok(), "oracle bits at index {index}");
+        let opcode = input[0];
+        let row = &mut stats[usize::from(opcode)];
+        row.count += 1;
+        if expected == actual {
+            continue;
+        }
+        let distance = ulp_distance(expected, actual);
+        let a = f64::from_le_bytes(input[8..16].try_into().unwrap());
+        let b = f64::from_le_bytes(input[16..24].try_into().unwrap());
+        let difference = (index, expected, actual);
+        row.differing += 1;
+        row.max_ulp = row.max_ulp.max(distance);
+        row.first_difference.get_or_insert(difference);
+        if distance > 1 || exact_ka_result(opcode, a, b, expected) {
+            row.violations += 1;
+            row.first_violation.get_or_insert(difference);
+        }
+    }
+    let format_difference = |difference: Option<(usize, u64, u64)>| {
+        difference.map_or_else(|| "null".to_owned(), |(index, expected, observed)| format!(
+            "{{\"index\":{index},\"expected_bits\":\"0x{expected:016x}\",\"observed_bits\":\"0x{observed:016x}\"}}"
+        ))
+    };
+    for (index, row) in (0u8..7).zip(stats) {
+        let opcode = opcode_name(index);
+        println!(
+            "KA_SUB_12_ULP:{{\"opcode\":\"{opcode}\",\"count\":{},\"differing\":{},\"max_ulp\":{},\"violations\":{},\"first_difference\":{},\"first_violation\":{}}}",
+            row.count, row.differing, row.max_ulp, row.violations,
+            format_difference(row.first_difference), format_difference(row.first_violation)
+        );
+    }
+    assert_eq!(stats.iter().map(|row| row.count).sum::<usize>(), 10_000);
+    (stats.iter().all(|row| row.violations == 0), oracle_digest)
+}
+
+#[test]
+fn bd012_exact_float_classes_and_ulp_distance() {
+    assert_eq!(ulp_distance((-f64::from_bits(1)).to_bits(), 0), 1);
+    assert_eq!(ulp_distance((-1.0_f64).to_bits(), (-1.0_f64).to_bits() + 2), 2);
+    assert_eq!(ulp_distance(1.0_f64.to_bits(), 1.0_f64.to_bits() + 1), 1);
+    for opcode in 0..7 {
+        for value in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(eval_ka_sub_12_opcode(opcode, value, 1.0), Err(NumericError::NonFinite));
+        }
+        for nan in [f64::NAN, f64::from_bits(0xfff8_0000_0000_0001)] {
+            assert_eq!(eval_ka_sub_12_opcode(opcode, nan, 1.0), Err(NumericError::NaN));
+        }
+    }
+    for (opcode, argument, other, exact) in [
+        (0, -0.0, 1.0, 1.0_f64), (1, 1.0, 0.0, 0.0), (2, -0.0, 3.0, 0.0),
+        (3, -0.0, 0.0, 0.0), (4, -0.0, 0.0, 1.0), (5, -0.0, 1.0, 0.0),
+        (6, -0.0, 0.0, 0.0), (6, -8.0, 0.0, -2.0),
+    ] {
+        assert_eq!(eval_ka_sub_12_opcode(opcode, argument, other).unwrap().to_bits(), exact.to_bits());
+    }
+    for (argument, exact) in [(0.0_f64, 0.0_f64), (-0.0, -0.0), (4.0, 2.0), (f64::INFINITY, f64::INFINITY)] {
+        assert_eq!(argument.sqrt().to_bits(), exact.to_bits());
+    }
+    assert!(f64::NAN.sqrt().is_nan());
+    assert!(f64::NEG_INFINITY.sqrt().is_nan());
+}
+
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-012-core-determinism.sh and .github/workflows/ci.yml:200"]
 fn bd012_probe_ka_sub_12() {
@@ -260,6 +375,7 @@ fn bd012_probe_ka_sub_12() {
     let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read inputs.bin");
     let manifest_text = fs::read_to_string(dir.join("manifest.toml")).expect("read manifest.toml");
     assert_eq!(&inputs_bytes[0..8], b"FPLNKA12");
+    assert_eq!(u32::from_le_bytes(inputs_bytes[8..12].try_into().unwrap()), 1);
     let count = u32::from_le_bytes(inputs_bytes[12..16].try_into().unwrap()) as usize;
     assert_eq!(count, 10_000);
     assert_eq!(inputs_bytes.len(), 16 + count * 24);
@@ -278,6 +394,11 @@ fn bd012_probe_ka_sub_12() {
         out_bytes.push(0u8);
         out_bytes.extend_from_slice(&out.to_bits().to_le_bytes());
     }
+    if let Some(path) = std::env::var_os("FPLINE_KA_SUB_12_OUTPUT") {
+        fs::File::create_new(path).and_then(|mut file| file.write_all(&out_bytes))
+            .expect("write ordered KA-SUB-12 output to a new file");
+    }
+    let (mpfr_ok, mpfr_digest) = ka_mpfr_agreement(&dir, &inputs_bytes, &out_bytes);
 
     // Parse [[delta_record]] array cleanly (never via flat map overwrite) and reconstruct
     // pre-upstream 90000-byte output by flipping ONLY the listed records back to old_output_bits.
@@ -340,9 +461,11 @@ fn bd012_probe_ka_sub_12() {
         .unwrap()
         .to_bits();
     let ln_sub_bits = ln(MIN_POSITIVE_SUBNORMAL_F64).unwrap().to_bits();
+    let verdict = if mpfr_ok { "PASS" } else { "FAIL" };
     println!(
-        "BD012_JSON:{{\"verdict\":\"PASS\",\"count\":{count},\"inputs_blake3\":\"{in_b3}\",\"inputs_sha256\":\"{in_sha}\",\"output_blake3\":\"{out_b3}\",\"output_sha256\":\"{out_sha}\",\"prior_output_blake3\":\"{prior_b3}\",\"prior_output_sha256\":\"{prior_sha}\",\"delta_verified_count\":{delta_cnt},\"exp_max_finite_bits\":\"0x{exp_max_bits:016x}\",\"ln_min_subnormal_bits\":\"0x{ln_sub_bits:016x}\"}}"
+        "BD012_JSON:{{\"verdict\":\"{verdict}\",\"count\":{count},\"inputs_blake3\":\"{in_b3}\",\"inputs_sha256\":\"{in_sha}\",\"output_blake3\":\"{out_b3}\",\"output_sha256\":\"{out_sha}\",\"prior_output_blake3\":\"{prior_b3}\",\"prior_output_sha256\":\"{prior_sha}\",\"delta_verified_count\":{delta_cnt},\"exp_max_finite_bits\":\"0x{exp_max_bits:016x}\",\"ln_min_subnormal_bits\":\"0x{ln_sub_bits:016x}\",\"mpfr_within_bound\":{mpfr_ok},\"mpfr_answers_blake3\":\"{mpfr_digest}\"}}"
     );
+    assert!(mpfr_ok, "KA-SUB-12 exceeded the MPFR comparison bound; see KA_SUB_12_ULP rows");
 }
 
 #[test]
@@ -665,12 +788,7 @@ fn bd012_compare_lanes_enforces_distinct_lanes_and_equal_toolchain() {
     }
     let vector_pin = format!("blake3:{}", vector_hashes.finalize().to_hex());
     let manifest = fs::read_to_string(root.join("fixtures/golden/det/ka-sub-12/manifest.toml")).unwrap();
-    let pin = |wanted: &str| {
-        manifest.lines().find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == wanted).then(|| extract_json_str(value))
-        }).unwrap_or_else(|| panic!("missing KA-SUB-12 manifest pin {wanted}"))
-    };
+    let pin = |wanted: &str| manifest_string(&manifest, wanted);
     let pin_ka = pin("expected_output_blake3");
     let inputs_pin = pin("inputs_blake3");
     let sha_pin = pin("expected_output_sha256");

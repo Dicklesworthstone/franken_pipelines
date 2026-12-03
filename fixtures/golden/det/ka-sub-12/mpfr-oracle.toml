@@ -1,0 +1,9 @@
+# Independent KA-SUB-12 binary64 oracle. The libm determinism pins are in manifest.toml.
+mpfr_version = "4.2.2"
+precision_bits = 256
+lower_rounding = "MPFR_RNDD"
+upper_rounding = "MPFR_RNDU"
+binary64_rounding = "MPFR_RNDN"
+inputs_sha256 = "5ca7e4ee70908fce07bd2b0f99a856ee63becf6019f5459bcc57b907f3836ed4"
+answers_blake3 = "blake3:c4b547063b67c1c5a6fc80e013c52593bd936e417735d9b12261d7e038de5b2d"
+answers_sha256 = "fa79aab772c190466816b81fe8c4e7167ec0ced2eaebde8720b36221a1d835ec"
