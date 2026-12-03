@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread;
@@ -34,6 +35,35 @@ fn scratch_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fpline-service-{label}-{nanos}"));
     fs::create_dir_all(&dir).expect("create scratch dir");
     dir
+}
+
+struct SocketTestDir(PathBuf);
+
+impl SocketTestDir {
+    fn new() -> Self {
+        let mut random = [0u8; 8];
+        fs::File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut random))
+            .expect("read random Unix socket directory suffix");
+        // Bind uses the pathname bytes, so keep the socket independent of TMPDIR.
+        let dir = PathBuf::from(format!("/tmp/fpl-svc-{:016x}", u64::from_ne_bytes(random)));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("create private Unix socket directory");
+        Self(dir)
+    }
+
+    fn socket_path(&self) -> PathBuf {
+        self.0.join("test.sock")
+    }
+}
+
+impl Drop for SocketTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.socket_path());
+        let _ = fs::remove_dir(&self.0);
+    }
 }
 
 fn shadow_world() -> WorldId {
@@ -523,7 +553,8 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
 
     // 10. Real local Unix domain socket round-trip!
     // Keep `node` on the owning thread (`fsqlite::Connection` is single-thread `!Send`) and run the client on a spawned thread.
-    let sock_path = dir.join("test.sock");
+    let socket_dir = SocketTestDir::new();
+    let sock_path = socket_dir.socket_path();
     let sock_for_client = sock_path.clone();
     let cred_for_client = alice_admin.clone();
     let client = thread::spawn(move || {
