@@ -23,7 +23,8 @@ EXPECTED_FACTOR = Fraction("1.000388291588")
 INVALID = {
     "units": ("Dth", "target_scale"),
     "bases": ("BASE-US-1473-60F-DRY", "source"),
-    "gas_day_calendars": ("CAL-SYNTHETIC-NAESB", "cycles[5].id"),
+    # Set-valued field indices are post-canonicalization (SCHEMA.md).
+    "gas_day_calendars": ("CAL-SYNTHETIC-NAESB", "cycles[4].id"),
     "tolerances": ("TOL-MASS-CONSERVATION", "kind"),
     "source_schema": ("TERMS-SYNTHETIC-1", "automated_access"),
     "refusals": ("187", "exit"),
