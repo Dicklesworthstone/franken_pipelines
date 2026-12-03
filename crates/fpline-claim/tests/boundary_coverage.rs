@@ -583,6 +583,45 @@ fn exact_series_scope_calendar_and_independent_heat_evidence_are_bound() {
 }
 
 #[test]
+fn a_heat_bound_cannot_follow_a_different_source_vintage_factor_or_calendar() {
+    let original = bc::qualified_request();
+    let mut revised = original.clone();
+    revised.series.selection_digest = digest("same point, different admitted source vintage");
+    assert_eq!(bc::value(&revised), Err(BoundaryError::SourceMismatch));
+    revised.adverse_heat = Some(bc::bound(&revised, rat(1, 100)));
+    assert_eq!(
+        bc::value(&revised).unwrap().state(),
+        BoundaryState::Qualified
+    );
+
+    let mut changed_factor = original.clone();
+    changed_factor.series.heat_basis = BoundaryHeatBasis::Fixed {
+        gigajoules_per_thousand_cubic_metres: rat(40, 1),
+        source: fc::source(),
+    };
+    assert_eq!(
+        bc::value(&changed_factor),
+        Err(BoundaryError::SourceMismatch)
+    );
+    changed_factor.adverse_heat = Some(bc::bound(&changed_factor, rat(1, 100)));
+    assert_eq!(
+        bc::value(&changed_factor).unwrap().state(),
+        BoundaryState::Qualified
+    );
+
+    let mut other_calendar = original;
+    other_calendar
+        .adverse_heat
+        .as_mut()
+        .unwrap()
+        .reporting_utc_offset_seconds = -18_000;
+    assert_eq!(
+        bc::value(&other_calendar),
+        Err(BoundaryError::SourceMismatch)
+    );
+}
+
+#[test]
 fn current_text_field_and_actual_source_rights_precede_all_diagnostics() {
     let mut request = bc::request();
     let allowed = bc::reader();

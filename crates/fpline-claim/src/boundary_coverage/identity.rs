@@ -9,7 +9,7 @@ use crate::{FilingRespondent, FilingVintage};
 use fpline_units::{constants, hash};
 
 pub(super) fn bytes(input: &BoundaryCoverageRequest) -> Result<Vec<u8>, BoundaryError> {
-    let mut out = Canonical::new(b"fpline.boundary-coverage/1\0");
+    let mut out = Canonical::new(b"fpline.boundary-coverage/2\0");
     // Bind the implementation as well as the arithmetic inputs. This is a
     // content identity, not a candidate-commit or ledger-admission receipt.
     for source in [
@@ -78,6 +78,9 @@ pub(super) fn bytes(input: &BoundaryCoverageRequest) -> Result<Vec<u8>, Boundary
     out.boolean(input.adverse_heat.is_some());
     if let Some(bound) = &input.adverse_heat {
         key(&mut out, &bound.series_key);
+        out.digest(bound.series_selection_digest);
+        heat_basis(&mut out, &bound.heat_basis);
+        out.i64(i64::from(bound.reporting_utc_offset_seconds));
         put_interval(&mut out, bound.period);
         out.rational(bound.adverse_fraction);
         out.raw(bound.source.as_bytes());
@@ -155,20 +158,7 @@ fn series(out: &mut Canonical, series: &BoundarySeries) -> Result<(), BoundaryEr
         out.raw(source.as_bytes());
     }
     out.i64(i64::from(series.reporting_utc_offset_seconds));
-    match &series.heat_basis {
-        BoundaryHeatBasis::Fixed {
-            gigajoules_per_thousand_cubic_metres,
-            source,
-        } => {
-            out.tag(0);
-            out.rational(*gigajoules_per_thousand_cubic_metres);
-            out.raw(source.as_bytes());
-        }
-        BoundaryHeatBasis::Daily { source } => {
-            out.tag(1);
-            out.raw(source.as_bytes());
-        }
-    }
+    heat_basis(out, &series.heat_basis);
     // run() sorts exact duplicate-preserving rows before this encoder. Missing
     // dates remain absent, and their mandatory slots are bound by the panel.
     out.count(series.days.len());
@@ -182,6 +172,22 @@ fn series(out: &mut Canonical, series: &BoundarySeries) -> Result<(), BoundaryEr
         out.text(&day.locator);
     }
     Ok(())
+}
+fn heat_basis(out: &mut Canonical, basis: &BoundaryHeatBasis) {
+    match basis {
+        BoundaryHeatBasis::Fixed {
+            gigajoules_per_thousand_cubic_metres,
+            source,
+        } => {
+            out.tag(0);
+            out.rational(*gigajoules_per_thousand_cubic_metres);
+            out.raw(source.as_bytes());
+        }
+        BoundaryHeatBasis::Daily { source } => {
+            out.tag(1);
+            out.raw(source.as_bytes());
+        }
+    }
 }
 fn filing_source(out: &mut Canonical, source: &FilingQuarterSource) -> Result<(), BoundaryError> {
     // Reuse the existing cell owner's wire identity instead of introducing a

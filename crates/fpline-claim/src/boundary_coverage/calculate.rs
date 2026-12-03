@@ -288,6 +288,9 @@ fn validate(input: &BoundaryCoverageRequest) -> Result<(), BoundaryError> {
     if let Some(bound) = &input.adverse_heat {
         admission(&bound.admission, &input.cut, at)?;
         if bound.series_key != input.series_key
+            || bound.series_selection_digest != input.series.selection_digest
+            || bound.heat_basis != input.series.heat_basis
+            || bound.reporting_utc_offset_seconds != input.reporting_utc_offset_seconds
             || !bound.period.contains_interval(panel)
             || input.series.sources.contains(&bound.source)
             || bound.source == input.series.heat_basis.source()

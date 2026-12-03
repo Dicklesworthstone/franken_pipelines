@@ -944,6 +944,10 @@ independent adverse heat bound is necessary: annual lower shares must be at
 least 0.80 and all twelve quarterly lower shares must be strictly above 0.80.
 Absent bounds or lower-bound failures leave the result provisional. Fixed
 conversion metadata and daily heat variation supply no independent bound.
+The independent bound names the exact CER selection digest, heat basis and
+reporting offset as well as series key and period; it cannot follow a changed
+source vintage, posted factor or calendar without a new source-owner handoff.
+These bindings are included in the version 2 canonical coverage identity.
 The fixed-factor break-even diagnostic is retained separately for each window
 and for the minimum-quarter margin. Numerical `require_qualified` refuses 254
 below qualified; this helper cannot register or promote a SYS slot.
@@ -952,8 +956,8 @@ Every projection joins declared and actual filing-lineage restrictions, CER
 history restrictions, mapping restrictions and independent heat evidence before
 calculating a window. Retained CER text additionally requires current TypedValue
 and FreeText rights and the explicit `cer.gas.series` field use. Composite
-consumers call `declared_sources_have_rights` and `source_payload_is_authorized`
-before their aggregate guard. Unsupported source/cut/basis substitution never
+consumers check the request's declared source rights and authorize its retained
+payload before their aggregate guard. Unsupported source/cut/basis substitution never
 becomes a visible successful subset of the panel. The opaque output's versioned
 `bcv_` content identity binds canonical input rows (including duplicates),
 missing source-slot bindings, actual selection digests, complete material

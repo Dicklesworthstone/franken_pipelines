@@ -4,17 +4,23 @@
 //! annual Page 520 observations with the shared source-bearing quarter helper.
 //! The separate Page 518 check is a reported-number diagnostic. These are
 //! internal screens, never physical gas balances, capacity or tariff findings.
-//! CER comparison C requires the single BD-059 boundary/window owner, which is
-//! not implemented here. No result qualifies an official known-answer gate.
+//! CER comparison C reuses the guarded BD-059 boundary/window owner. No result
+//! qualifies an official known-answer gate or designates a system slot.
 
 mod calculate;
+mod cer;
+pub use cer::*;
 
-use fpline_claim::{ClaimError, DisclosureVenue, FilingAdmission, FilingDecisionScope,
-    FilingDimensionValue, FilingQName, FilingSelection, FilingVintage,
-    FilingVintagePolicy, Label, Projected, QueryCut, Recipient, RecordError,
-    Restriction, ScopeId, SourceSha256, ViewContext, project_filing_calculation};
-use fpline_claim::filing_quarters::{FilingQuarterError, FilingQuarterFamily,
-    FilingQuarterRequest, FilingQuarterSource, FilingQuarterView};
+use fpline_claim::filing_quarters::{
+    FilingQuarterError, FilingQuarterFamily, FilingQuarterRequest, FilingQuarterSource,
+    FilingQuarterView,
+};
+use fpline_claim::{
+    ClaimError, DisclosureVenue, FilingAdmission, FilingDecisionScope, FilingDimensionValue,
+    FilingQName, FilingSelection, FilingVintage, FilingVintagePolicy, Label, Projected, QueryCut,
+    Recipient, RecordError, Restriction, ScopeId, SourceSha256, ViewContext,
+    project_filing_calculation,
+};
 use fpline_units::{BasisRow, Rational, UnitError};
 use std::{collections::BTreeMap, fmt};
 
@@ -24,7 +30,11 @@ pub const MAX_QUARTER_LINES: usize = 16;
 const MAX_SOURCE_SLOTS: usize = 4096;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct FuelCaseKey { pub cid: ScopeId, pub year: i32, pub system: ScopeId }
+pub struct FuelCaseKey {
+    pub cid: ScopeId,
+    pub year: i32,
+    pub system: ScopeId,
+}
 
 /// Legacy systems are an explicit source-owner interpretation of exact pinned
 /// cells. XBRL systems retain the actual system member and station axis; no
@@ -32,10 +42,17 @@ pub struct FuelCaseKey { pub cid: ScopeId, pub year: i32, pub system: ScopeId }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FuelSystemScope {
     LegacyPageLines,
-    Xbrl { system_axis: FilingQName, system_member: FilingDimensionValue, station_axis: FilingQName },
+    Xbrl {
+        system_axis: FilingQName,
+        system_member: FilingDimensionValue,
+        station_axis: FilingQName,
+    },
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FuelCitation { pub source: SourceSha256, pub locator: String }
+pub struct FuelCitation {
+    pub source: SourceSha256,
+    pub locator: String,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StationRowRole {
     Fuel,
@@ -58,7 +75,13 @@ pub struct StationFuelInputs {
     pub stations: Vec<StationFuelRow>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Page520Line { Receipts, DeliveriesIncludingFuel, Fuel, Lauf, FiledTotal }
+pub enum Page520Line {
+    Receipts,
+    DeliveriesIncludingFuel,
+    Fuel,
+    Lauf,
+    FiledTotal,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnnualQuarterLine {
     pub id: ScopeId,
@@ -103,10 +126,21 @@ pub struct CrossScheduleSnapshot {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FuelObservation { Exact(Rational), Absent, Nil(ScopeId), Withdrawn(ScopeId), UnknownAccuracy, NonFuel }
+pub enum FuelObservation {
+    Exact(Rational),
+    Absent,
+    Nil(ScopeId),
+    Withdrawn(ScopeId),
+    UnknownAccuracy,
+    NonFuel,
+}
 impl FuelObservation {
     pub const fn value(&self) -> Option<Rational> {
-        if let Self::Exact(value) = self { Some(*value) } else { None }
+        if let Self::Exact(value) = self {
+            Some(*value)
+        } else {
+            None
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,11 +162,19 @@ pub enum FuelScreenClass {
 }
 impl FuelScreenClass {
     pub const fn refusal_code(self) -> Option<u16> {
-        if matches!(self, Self::MissingInputs) { Some(270) } else { None }
+        if matches!(self, Self::MissingInputs) {
+            Some(270)
+        } else {
+            None
+        }
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StationFuelObservation { pub id: ScopeId, pub role: StationRowRole, pub observation: FuelObservation }
+pub struct StationFuelObservation {
+    pub id: ScopeId,
+    pub role: StationRowRole,
+    pub observation: FuelObservation,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StationFuelView {
     pub page520_fuel: FuelObservation,
@@ -161,7 +203,9 @@ pub struct AnnualQuarterView {
     pub class: FuelScreenClass,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CapacityInference { UnsupportedReportedNumbersOnly }
+pub enum CapacityInference {
+    UnsupportedReportedNumbersOnly,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PeakDayView {
     pub annual_deliveries: FuelObservation,
@@ -172,8 +216,6 @@ pub struct PeakDayView {
     pub class: FuelScreenClass,
     pub capacity: CapacityInference,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CerComparison { UnavailableBoundaryCoverageOwnerBd059 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CrossScheduleCaseView {
     pub station_fuel: Option<Result<StationFuelView, CrossScheduleError>>,
@@ -189,79 +231,234 @@ pub struct CrossScheduleView {
     pub cases: BTreeMap<FuelCaseKey, CrossScheduleCaseView>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CrossSchedulePurpose { ReportedArithmetic, MeterBias, LaufBehavior, PhysicalCapacity }
+pub enum CrossSchedulePurpose {
+    ReportedArithmetic,
+    MeterBias,
+    LaufBehavior,
+    PhysicalCapacity,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CrossScheduleError {
-    Invalid(&'static str), SourceMismatch, Duplicate, AvailabilityLookahead,
-    BasisMismatch, NonNumeric, InternalOnly, NonIdentifiable, Arithmetic,
-    Quarter(FilingQuarterError), Record(RecordError),
+    Invalid(&'static str),
+    SourceMismatch,
+    Duplicate,
+    AvailabilityLookahead,
+    BasisMismatch,
+    NonNumeric,
+    InternalOnly,
+    NonIdentifiable,
+    Arithmetic,
+    CerSupportMismatch,
+    Boundary(fpline_claim::boundary_coverage::BoundaryError),
+    /// Internal propagation only; the public projection returns NotFound.
+    DisclosureUnavailable,
+    Quarter(FilingQuarterError),
+    Record(RecordError),
 }
 impl CrossScheduleError {
     pub const fn refusal_code(&self) -> Option<u16> {
         match self {
             Self::NonIdentifiable => Some(104),
+            Self::CerSupportMismatch => Some(103),
             Self::SourceMismatch => Some(247),
             Self::AvailabilityLookahead => Some(208),
             Self::BasisMismatch | Self::NonNumeric => Some(184),
             Self::Quarter(error) => error.refusal_code(),
+            Self::Boundary(error) => error.refusal_code(),
             Self::Record(error) => error.refusal_code(),
             _ => None,
         }
     }
 }
-impl From<RecordError> for CrossScheduleError { fn from(e: RecordError) -> Self { Self::Record(e) } }
-impl From<FilingQuarterError> for CrossScheduleError { fn from(e: FilingQuarterError) -> Self { Self::Quarter(e) } }
-impl From<UnitError> for CrossScheduleError { fn from(_: UnitError) -> Self { Self::Arithmetic } }
+impl From<RecordError> for CrossScheduleError {
+    fn from(e: RecordError) -> Self {
+        Self::Record(e)
+    }
+}
+impl From<FilingQuarterError> for CrossScheduleError {
+    fn from(e: FilingQuarterError) -> Self {
+        Self::Quarter(e)
+    }
+}
+impl From<fpline_claim::boundary_coverage::BoundaryError> for CrossScheduleError {
+    fn from(e: fpline_claim::boundary_coverage::BoundaryError) -> Self {
+        Self::Boundary(e)
+    }
+}
+impl From<UnitError> for CrossScheduleError {
+    fn from(_: UnitError) -> Self {
+        Self::Arithmetic
+    }
+}
 impl fmt::Display for CrossScheduleError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "cross-schedule screen: {self:?}") }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cross-schedule screen: {self:?}")
+    }
 }
 impl std::error::Error for CrossScheduleError {}
 
 impl CrossScheduleSnapshot {
-    pub fn project(&self, sender: &Label, context: &ViewContext<'_>)
-        -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
+    pub fn project(
+        &self,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
         self.project_for(CrossSchedulePurpose::ReportedArithmetic, sender, context)
     }
-    pub fn project_for(&self, purpose: CrossSchedulePurpose, sender: &Label, context: &ViewContext<'_>)
-        -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
-        if !self.within_bounds() { return Ok(Projected::NotFound); }
-        let own_sources = self.annual_sources();
-        let quarters: Vec<_> = self.cases.iter().flat_map(|case| &case.annual_quarters)
-            .flat_map(|line| &line.quarters).collect();
-        let has_right = |source: &SourceSha256| source.as_bytes() != &[0; 32]
-            && self.admission.restrictions.rights.sources().iter().any(|right| right.source.as_bytes() == source.as_bytes());
-        if !has_right(&self.mapping_source) || !has_right(&self.tolerance_source)
-            || self.cases.iter().any(|case| !has_right(&case.annual_source))
-            || own_sources.iter().any(|source| !source.source_rights_are_covered(&self.admission.restrictions.rights))
-            || self.citations().iter().any(|citation| !has_right(&citation.source))
-            || quarters.iter().any(|quarter| !quarter.declared_sources_have_rights()) {
+    pub fn project_for(
+        &self,
+        purpose: CrossSchedulePurpose,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
+        self.project_for_with_cer(purpose, &BTreeMap::new(), sender, context)
+    }
+    /// Run all three comparisons with the original source-bearing coverage
+    /// requests. An earlier projected ratio is never accepted as an input.
+    pub fn project_with_cer(
+        &self,
+        cer: &BTreeMap<FuelCaseKey, CerComparisonInputs>,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
+        self.project_for_with_cer(
+            CrossSchedulePurpose::ReportedArithmetic,
+            cer,
+            sender,
+            context,
+        )
+    }
+    pub fn project_for_with_cer(
+        &self,
+        purpose: CrossSchedulePurpose,
+        cer: &BTreeMap<FuelCaseKey, CerComparisonInputs>,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
+        if !self.within_bounds()
+            || cer.len() > MAX_FUEL_CASES
+            || cer.values().any(|input| {
+                !input.declared_sources_have_rights()
+                    || !input.source_payload_is_authorized(sender, context)
+                    || input.boundary.decision.world != self.decision.world
+            })
+        {
             return Ok(Projected::NotFound);
         }
-        let selected: Vec<&FilingSelection> = own_sources.iter().filter_map(|source| source.selected.as_ref())
-            .chain(quarters.iter().flat_map(|quarter| quarter.inputs.sources().into_iter()
-                .filter_map(|source| source.selected.as_ref()))).collect();
+        let own_sources = self.annual_sources();
+        let quarters: Vec<_> = self
+            .cases
+            .iter()
+            .flat_map(|case| &case.annual_quarters)
+            .flat_map(|line| &line.quarters)
+            .collect();
+        let has_right = |source: &SourceSha256| {
+            source.as_bytes() != &[0; 32]
+                && self
+                    .admission
+                    .restrictions
+                    .rights
+                    .sources()
+                    .iter()
+                    .any(|right| right.source.as_bytes() == source.as_bytes())
+        };
+        if !has_right(&self.mapping_source)
+            || !has_right(&self.tolerance_source)
+            || self
+                .cases
+                .iter()
+                .any(|case| !has_right(&case.annual_source))
+            || own_sources.iter().any(|source| {
+                !source.source_rights_are_covered(&self.admission.restrictions.rights)
+            })
+            || self
+                .citations()
+                .iter()
+                .any(|citation| !has_right(&citation.source))
+            || quarters
+                .iter()
+                .any(|quarter| !quarter.declared_sources_have_rights())
+        {
+            return Ok(Projected::NotFound);
+        }
+        let selected: Vec<&FilingSelection> = own_sources
+            .iter()
+            .filter_map(|source| source.selected.as_ref())
+            .chain(quarters.iter().flat_map(|quarter| {
+                quarter
+                    .inputs
+                    .sources()
+                    .into_iter()
+                    .filter_map(|source| source.selected.as_ref())
+            }))
+            .chain(cer.values().flat_map(|input| input.boundary.selections()))
+            .collect();
         let restrictions: Vec<_> = std::iter::once(&self.admission.restrictions)
-            .chain(quarters.iter().map(|quarter| &quarter.contract.admission.restrictions)).collect();
-        let Ok(internal) = Label::new([Restriction::Internal]).and_then(|label| sender.join(&label))
-            else { return Ok(Projected::NotFound); };
-        project_filing_calculation(&self.decision.world, &selected, &restrictions, &internal, context, || {
-            if !matches!(context.usage.venue, DisclosureVenue::Internal(_))
-                || matches!(context.viewer.recipient(), Recipient::Public) { return Err(CrossScheduleError::InternalOnly); }
-            if purpose != CrossSchedulePurpose::ReportedArithmetic { return Err(CrossScheduleError::NonIdentifiable); }
-            calculate::snapshot(self, &internal, context)
+            .chain(
+                quarters
+                    .iter()
+                    .map(|quarter| &quarter.contract.admission.restrictions),
+            )
+            .chain(
+                cer.values()
+                    .flat_map(|input| input.additional_restrictions()),
+            )
+            .collect();
+        let Ok(internal) =
+            Label::new([Restriction::Internal]).and_then(|label| sender.join(&label))
+        else {
+            return Ok(Projected::NotFound);
+        };
+        let projected = project_filing_calculation(
+            &self.decision.world,
+            &selected,
+            &restrictions,
+            &internal,
+            context,
+            || {
+                if !matches!(context.usage.venue, DisclosureVenue::Internal(_))
+                    || matches!(context.viewer.recipient(), Recipient::Public)
+                {
+                    return Err(CrossScheduleError::InternalOnly);
+                }
+                if purpose != CrossSchedulePurpose::ReportedArithmetic {
+                    return Err(CrossScheduleError::NonIdentifiable);
+                }
+                if cer
+                    .keys()
+                    .any(|key| !self.cases.iter().any(|case| &case.key == key))
+                {
+                    return Err(CrossScheduleError::CerSupportMismatch);
+                }
+                calculate::snapshot(self, cer, &internal, context)
+            },
+        )?;
+        Ok(match projected {
+            Projected::Visible(Err(CrossScheduleError::DisclosureUnavailable)) => {
+                Projected::NotFound
+            }
+            other => other,
         })
     }
     fn within_bounds(&self) -> bool {
-        if self.cases.len() > MAX_FUEL_CASES { return false; }
+        if self.cases.len() > MAX_FUEL_CASES {
+            return false;
+        }
         let mut slots = 0usize;
         for case in &self.cases {
-            if case.annual_quarters.len() > MAX_QUARTER_LINES { return false; }
+            if case.annual_quarters.len() > MAX_QUARTER_LINES {
+                return false;
+            }
             if let Some(a) = &case.station_fuel {
-                if a.stations.len() > MAX_STATION_ROWS { return false; }
+                if a.stations.len() > MAX_STATION_ROWS {
+                    return false;
+                }
                 slots += a.stations.len() + 1;
             }
             slots += case.annual_quarters.len() * 9 + usize::from(case.peak_day.is_some()) * 2;
-            if slots > MAX_SOURCE_SLOTS { return false; }
+            if slots > MAX_SOURCE_SLOTS {
+                return false;
+            }
         }
         true
     }
@@ -274,16 +471,25 @@ impl CrossScheduleSnapshot {
             }
             sources.extend(case.annual_quarters.iter().map(|line| &line.annual));
             if let Some(input) = &case.peak_day {
-                sources.extend([&input.page520_deliveries_including_fuel, &input.page518_reported_peak_day]);
+                sources.extend([
+                    &input.page520_deliveries_including_fuel,
+                    &input.page518_reported_peak_day,
+                ]);
             }
         }
         sources
     }
     fn citations(&self) -> Vec<&FuelCitation> {
-        self.cases.iter().filter_map(|case| case.station_fuel.as_ref()).flat_map(|input| &input.stations)
+        self.cases
+            .iter()
+            .filter_map(|case| case.station_fuel.as_ref())
+            .flat_map(|input| &input.stations)
             .filter_map(|row| match &row.role {
-                StationRowRole::DeclaredSubtotal(citation) | StationRowRole::NonFuel(citation) => Some(citation),
+                StationRowRole::DeclaredSubtotal(citation) | StationRowRole::NonFuel(citation) => {
+                    Some(citation)
+                }
                 StationRowRole::Fuel => None,
-            }).collect()
+            })
+            .collect()
     }
 }

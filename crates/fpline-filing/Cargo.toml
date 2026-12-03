@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 fpline-claim = { path = "../fpline-claim" }
 fpline-formats = { path = "../fpline-formats" }
+fpline-harvest = { path = "../fpline-harvest" }
 fpline-money = { path = "../fpline-money" }
 fpline-registry = { path = "../fpline-registry" }
 fpline-time = { path = "../fpline-time" }

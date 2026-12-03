@@ -87,6 +87,7 @@ version = "0.0.1"
 dependencies = [
  "fpline-claim",
  "fpline-formats",
+ "fpline-harvest",
  "fpline-money",
  "fpline-registry",
  "fpline-time",
@@ -108,6 +109,17 @@ name = "fpline-formats"
 version = "0.0.1"
 dependencies = [
  "fpline-core",
+]
+
+[[package]]
+name = "fpline-harvest"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-registry",
+ "fpline-time",
+ "fpline-units",
 ]
 
 [[package]]

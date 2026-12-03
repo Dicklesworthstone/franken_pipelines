@@ -314,7 +314,7 @@ fn deliveries_already_include_fuel_and_are_not_reduced_by_station_fuel() {
 fn comparison_c_cannot_bypass_the_unimplemented_boundary_coverage_owner() {
     let input = base();
     assert_eq!(run(&input).unwrap().cases[&input.cases[0].key].cer_comparison,
-        CerComparison::UnavailableBoundaryCoverageOwnerBd059);
+        CerComparison::NoMatchedSeries);
 }
 
 #[test]

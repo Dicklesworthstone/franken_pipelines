@@ -365,9 +365,36 @@ cannot widen them. XBRL requires exact system and station dimensions. Legacy
 system membership is an admitted exact-cell interpretation, and cross-case
 reuse is refused.
 
+Comparison C accepts the original source-bearing `BoundaryCoverageRequest`
+through `project_with_cer`, and reuses the shared BD-059 owner for exact annual
+and quarterly ratios. It retains all fifteen required coverage windows and
+reports the selected case's annual window plus all four quarters, including
+refusals. It does not derive a new calendar, sum a second CER series, or replace
+missing/duplicate days. CID, system, calendar, decision scope, knowledge cut,
+policy, basis, filing family and actual annual filing identity must agree with
+the screen. When comparison B also carries receipts, B and C must use the same
+actual annual and quarterly source slots and selections.
+
+Ratios at or below one describe partial boundary coverage. Ratios above one but
+at or below `1 + adverse_heat_fraction` are within the independently admitted
+heat bound; larger ratios are issuer discrepancies unless an exactly cited
+calendar/entity interpretation or dated Monchy 2020 exception applies. Fixed
+heat without an independent bound remains explained/unbounded; daily heat
+without a bound remains undecidable. These classes neither infer meter bias
+nor assert a physical system balance. An explanation binds the complete
+coverage fingerprint and one window. Monchy evidence must identify actual
+matching source/date/locator rows in that window; a broad year flag is refused.
+
+All CER, filing-lineage, mapping, heat-bound and explanation sources enter the
+aggregate guard before any case diagnostics. Retained CER text requires current
+TypedValue and FreeText permission for `cer.gas.series`; explanation text
+requires both forms for `cer.comparison.explanation`. A denied input suppresses
+the whole screen, including unrelated comparisons. The input API accepts
+original requests, not a previously projected ratio as continuing authority.
+An absent mapping is reported separately as `NoMatchedSeries`.
+
 This strict Dth library profile does not qualify raw extraction, full external
-census coverage or heterogeneous taxonomy and unit aliases. CER comparison C is
-explicitly unavailable until the single BD-059 boundary/window owner exists.
+census coverage or heterogeneous taxonomy and unit aliases.
 BD-300's independent exception roster, KA-MEAS-05 execution, reader verbs,
 rendered packets and stage gates remain outstanding. The regression sources
 exercise real filing/quarter owners using labelled synthetic admissions; they

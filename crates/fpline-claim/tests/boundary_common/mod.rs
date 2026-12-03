@@ -200,6 +200,9 @@ pub fn bound(request: &BoundaryCoverageRequest, adverse_fraction: Rational) -> B
     .unwrap();
     BoundaryHeatBound {
         series_key: request.series_key.clone(),
+        series_selection_digest: request.series.selection_digest,
+        heat_basis: request.series.heat_basis.clone(),
+        reporting_utc_offset_seconds: request.reporting_utc_offset_seconds,
         period: TimeInterval::new(first.start(), last.end()).unwrap(),
         adverse_fraction,
         source: heat_bound_source(),

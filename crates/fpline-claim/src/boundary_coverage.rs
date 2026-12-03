@@ -27,7 +27,7 @@ mod identity;
 
 pub const MAX_BOUNDARY_DAYS: usize = 4096;
 pub const MAX_BOUNDARY_SOURCES: usize = 256;
-pub const BOUNDARY_COVERAGE_VERSION: u16 = 1;
+pub const BOUNDARY_COVERAGE_VERSION: u16 = 2;
 
 /// Exact source labels, including embedded line breaks in published CSV fields.
 /// The source parser does not turn company or point names into entity authority.
@@ -112,6 +112,11 @@ pub struct BoundarySeries {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoundaryHeatBound {
     pub series_key: BoundarySeriesKey,
+    /// Exact selected source vintage; the same point name cannot substitute a
+    /// different capture while retaining this independently admitted bound.
+    pub series_selection_digest: Digest,
+    pub heat_basis: BoundaryHeatBasis,
+    pub reporting_utc_offset_seconds: i32,
     pub period: TimeInterval,
     pub adverse_fraction: Rational,
     pub source: SourceSha256,
@@ -422,10 +427,14 @@ impl BoundaryCoverageRequest {
                 .days
                 .iter()
                 .all(|day| has(&self.series.admission.restrictions, &day.source))
-            && self
-                .adverse_heat
-                .as_ref()
-                .is_none_or(|bound| has(&bound.admission.restrictions, &bound.source))
+            && self.adverse_heat.as_ref().is_none_or(|bound| {
+                has(&bound.admission.restrictions, &bound.source)
+                    && (has(&bound.admission.restrictions, &bound.heat_basis.source())
+                        || has(
+                            &self.series.admission.restrictions,
+                            &bound.heat_basis.source(),
+                        ))
+            })
     }
     /// Recheck the retained source text and complete CER series field use. A
     /// composite owner must call this before exposing any domain diagnostic.
