@@ -15,9 +15,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::check_cx::{check_single_asupersync_identity, jnum, jobj, jstr, jstr_arr};
 use crate::check_deps::{
-    BuildProfile, BuildProfilesManifest, CargoMetadata, JsonValue, MetaPackage, ProcessSpec,
+    BuildProfile, BuildProfilesManifest, CargoMetadata, JsonValue, MetaPackage, ProcessSpec, ProductionUnit,
     ProfileReceipt, REFUSAL_SECOND_ASUPERSYNC_ID, REFUSAL_SECOND_ASUPERSYNC_TITLE, TomlValue,
-    build_isolated_unit_graph_args, is_full_40_hex, load_isolated_profile_graph, parse_build_profiles_toml, parse_cargo_lock_checksums,
+    build_isolated_unit_graph_args, is_full_40_hex, load_isolated_profile_graph, load_target_cfg, parse_build_profiles_toml, parse_cargo_lock_checksums,
     parse_cargo_metadata_json, parse_git_source_rev, parse_json, parse_profile_receipt_json,
     parse_projected_cargo_metadata_json, parse_toml,
 };
@@ -26,6 +26,7 @@ use crate::check_layers::{
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata};
+use crate::rust_scan::TargetCfg;
 
 pub const REFUSAL_STACK_LOCK_MISMATCH: &str = "FPLINE-REF-500";
 pub const REFUSAL_STACK_LOCK_MISMATCH_TITLE: &str = "StackLockMismatch";
@@ -1155,14 +1156,39 @@ pub(crate) fn verify_live_profile_invocation(
     root: &Path, profiles_src: &str, manifest: &BuildProfilesManifest,
     profile: &BuildProfile, catalog: &LockedWorkspaceMetadata,
 ) -> Result<(CargoMetadata, String), String> {
-    verify_live_profile_units(root, profiles_src, manifest, profile, catalog)
+    verify_live_profile_graph(root, profiles_src, manifest, profile, catalog)
         .map(|(metadata, digest, _)| (metadata, digest))
+}
+
+pub(crate) struct VerifiedProfileUnits {
+    pub(crate) metadata: CargoMetadata,
+    pub(crate) units: BTreeSet<ProductionUnit>,
+    pub(crate) target_cfg: TargetCfg,
+    pub(crate) target_cfg_digest: String,
+    pub(crate) invocation_digest: String,
 }
 
 pub(crate) fn verify_live_profile_units(
     root: &Path, profiles_src: &str, manifest: &BuildProfilesManifest,
     profile: &BuildProfile, catalog: &LockedWorkspaceMetadata,
-) -> Result<(CargoMetadata, String, BTreeSet<crate::check_deps::ProductionUnit>), String> {
+) -> Result<VerifiedProfileUnits, String> {
+    let (metadata, graph_digest, units) = verify_live_profile_graph(root, profiles_src, manifest, profile, catalog)?;
+    let cfg = load_target_cfg(root, &profile.target_triple)?;
+    let target_cfg = TargetCfg::parse(&cfg)?;
+    let target_cfg_digest = blake3_digest(cfg.as_bytes());
+    let proof = jobj(vec![
+        ("profile_invocation", jstr(graph_digest)),
+        ("target", jstr(&profile.target_triple)),
+        ("target_cfg", jstr(&target_cfg_digest)),
+    ]);
+    let invocation_digest = blake3_digest(proof.to_canonical_json().as_bytes());
+    Ok(VerifiedProfileUnits { metadata, units, target_cfg, target_cfg_digest, invocation_digest })
+}
+
+fn verify_live_profile_graph(
+    root: &Path, profiles_src: &str, manifest: &BuildProfilesManifest,
+    profile: &BuildProfile, catalog: &LockedWorkspaceMetadata,
+) -> Result<(CargoMetadata, String, BTreeSet<ProductionUnit>), String> {
     let lock_path = root.join("Cargo.lock");
     let lock = fs::read(&lock_path).map_err(|e| format!("Cargo.lock: {e}"))?;
     let graph = load_isolated_profile_graph(profile, catalog, root)?;

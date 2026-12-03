@@ -29,7 +29,7 @@ use crate::check_budgets::verify_digests_manifest;
 use crate::check_ci::is_covered_package_name;
 use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
 use crate::check_deps::{
-    BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage, RIDER_LICENSE_REF,
+    BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage, ProductionUnit, RIDER_LICENSE_REF,
     parse_build_profiles_toml, parse_cargo_lock_checksums, parse_cargo_metadata_json,
     is_full_40_hex, parse_git_source_rev,
 };
@@ -38,6 +38,7 @@ use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, Json};
 use crate::profile_activation::{load_locked_workspace_metadata, profile_activation};
 use crate::check_stack_lock::{verify_live_profile_invocation, verify_live_profile_units};
+use crate::rust_scan::{PARSER_REACHABILITY_UNKNOWN, TargetCfg, UnitCfg};
 use crate::toml_lite::{self, Value as TomlValue};
 
 pub const REFUSAL_OT_HELD: &str = "FPLINE-REF-482";
@@ -2051,7 +2052,7 @@ fn marked_parser_function(mut tokens: &[Tok]) -> Option<&str> {
 fn discover_parser_entry_points(
     crate_dir: &Path,
     crate_name: &str,
-    unit: Option<(&Path, &[String])>,
+    unit: Option<(&Path, UnitCfg<'_>)>,
     source_entries: &mut BTreeMap<String, String>,
     found: &mut BTreeSet<(String, String)>,
     diags: &mut Vec<SecurityDiag>,
@@ -2059,7 +2060,9 @@ fn discover_parser_entry_points(
     let sources = match crate::rust_scan::collect_rust_sources(crate_dir, unit) {
         Ok(sources) => sources,
         Err(error) => {
-            diags.push(SecurityDiag::ci("parser_census_read", crate_name, error));
+            let (code, detail) = error.strip_prefix(PARSER_REACHABILITY_UNKNOWN)
+                .map_or(("parser_census_read", error.as_str()), |detail| (PARSER_REACHABILITY_UNKNOWN, detail.trim_start_matches(": ")));
+            diags.push(SecurityDiag::ci(code, crate_name, detail));
             return;
         }
     };
@@ -2249,7 +2252,8 @@ fn reconcile_profile_census(
     reg: &FuzzRegistry,
     profile: &BuildProfile,
     metadata: &CargoMetadata,
-    units: &BTreeSet<crate::check_deps::ProductionUnit>,
+    units: &BTreeSet<ProductionUnit>,
+    target_cfg: &TargetCfg,
 ) -> Result<Vec<Json>, Vec<SecurityDiag>> {
     let mut diags = Vec::new();
     let mut actual = BTreeMap::new();
@@ -2259,12 +2263,14 @@ fn reconcile_profile_census(
         let path = Path::new(&pkg.manifest_path);
         let Some(crate_dir) = path.parent() else { continue };
         let mut entries = BTreeSet::new();
-        discover_parser_entry_points(crate_dir, &pkg.name, Some((&unit.source, &unit.features)),
+        let cfg = UnitCfg { features: &unit.features, target: target_cfg };
+        discover_parser_entry_points(crate_dir, &pkg.name, Some((&unit.source, cfg)),
             &mut BTreeMap::new(), &mut entries, &mut diags);
         for entry in entries {
             actual.entry(entry).or_insert(&unit.features);
         }
     }
+    if !diags.is_empty() { return Err(diags); }
     let expected: BTreeMap<_, _> = reg.targets.iter().filter(|row|
         row.status == "implemented" && row.profiles.contains(&profile.id)
     ).map(|row| (row.target_id.as_str(), row.crate_name.as_str())).collect();
@@ -2308,10 +2314,12 @@ fn live_profile_census(
             continue;
         }
         match verify_live_profile_units(root, &source, &manifest, profile, &catalog) {
-            Ok((metadata, digest, units)) => match reconcile_profile_census(reg, profile, &metadata, &units) {
+            Ok(invocation) => match reconcile_profile_census(reg, profile, &invocation.metadata, &invocation.units, &invocation.target_cfg) {
                 Ok(targets) => rows.push(jobj(vec![
                     ("profile_id", jstr(&profile.id)), ("verdict", jstr("PASS")),
-                    ("invocation_digest", jstr(digest)), ("deployed_targets", Json::Array(targets)),
+                    ("invocation_digest", jstr(invocation.invocation_digest)),
+                    ("target_cfg_digest", jstr(invocation.target_cfg_digest)),
+                    ("deployed_targets", Json::Array(targets)),
                 ])),
                 Err(e) => diags.extend(e),
             },
@@ -5306,8 +5314,12 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
         let source = package_dir.join("src/lib.rs");
         fs::write(&source, "#[cfg_attr(not(feature = \"parser\"), path = \"inactive.rs\")]\nmod codec;\n").unwrap();
         fs::write(package_dir.join("src/inactive.rs"), "").unwrap();
-        fs::write(package_dir.join("src/codec.rs"),
-            "#[cfg(feature = \"parser\")]\n#[doc = \"fpline-fuzz-entry: fpln_codec\"]\npub fn parse(input: &str) -> usize { input.len() }\n").unwrap();
+        let codec = package_dir.join("src/codec.rs");
+        let write_codec = |predicate: &str| fs::write(&codec, format!(
+            "#[cfg({predicate})]\n#[doc = \"fpline-fuzz-entry: fpln_codec\"]\npub fn parse(input: &str) -> usize {{ input.len() }}\n",
+        )).unwrap();
+        write_codec("all(unix, feature = \"parser\")");
+        let linux = TargetCfg::parse("unix\ntarget_os=\"linux\"\ntarget_arch=\"x86_64\"\ntarget_pointer_width=\"64\"\n").unwrap();
         let mut reg = live_fuzz_registry();
         reg.targets.truncate(1);
         reg.targets[0].crate_name = "fpline-cli".into();
@@ -5316,30 +5328,41 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
         let package_id = package.id.clone();
         // The package projection can include a feature from another unit.
         metadata.resolve_nodes.get_mut(&package_id).unwrap().features.push("parser".into());
-        let unit = |features| BTreeSet::from([crate::check_deps::ProductionUnit {
+        let unit = |features| BTreeSet::from([ProductionUnit {
             package_id: package_id.clone(), source: source.clone(), features,
         }]);
         let active = unit(vec!["m0".into(), "parser".into()]);
-        let rows = reconcile_profile_census(&reg, &profile, &metadata, &active).unwrap();
+        let rows = reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("features"), Some(&jstr_arr(&["m0".into(), "parser".into()])));
         assert!(discover_workspace_fuzz_targets(&workspace).unwrap().iter()
             .any(|(id, name)| id == "fpln_codec" && name == "fpline-cli"));
 
         let inactive = unit(vec!["m0".into()]);
-        let errors = reconcile_profile_census(&reg, &profile, &metadata, &inactive).unwrap_err();
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &inactive, &linux).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].code, "parser_profile_closure_mismatch");
         assert_eq!(errors[0].subject, "fpln_codec");
         fs::write(&source, "mod codec;\n").unwrap();
-        let errors = reconcile_profile_census(&reg, &profile, &metadata, &inactive).unwrap_err();
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &inactive, &linux).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].subject, "fpln_codec");
-        reg.targets[0].crate_name = "absent-parser-crate".into();
-        let errors = reconcile_profile_census(&reg, &profile, &metadata, &BTreeSet::new()).unwrap_err();
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &BTreeSet::new(), &linux).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].code, "parser_profile_closure_mismatch");
         assert_eq!(errors[0].subject, reg.targets[0].target_id);
+
+        write_codec("all(target_os = \"linux\", target_arch = \"x86_64\", target_pointer_width = \"64\", feature = \"parser\")");
+        assert_eq!(reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap().len(), 1);
+        reg.targets[0].profiles = vec!["m0-kill-fsql".into()];
+        write_codec("all(windows, feature = \"parser\")");
+        assert!(reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap().is_empty());
+        write_codec("all(unresolved_parser_cfg, feature = \"parser\")");
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, PARSER_REACHABILITY_UNKNOWN);
+        assert_eq!(errors[0].subject, "fpline-cli");
+        assert!(errors[0].detail.contains("unresolved_parser_cfg"), "{errors:?}");
     }
 
     #[test]

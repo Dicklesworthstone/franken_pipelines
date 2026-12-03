@@ -57,6 +57,7 @@ pub struct RustSourceScan {
     pub test_includes: Vec<IncludeDecl>,
     pub non_test_source: Option<String>,
     unresolved_production_module: Option<String>,
+    unresolved_cfg: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,7 +124,7 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
     analyze_rust_source(src, capture_stripped, None)
 }
 
-fn analyze_rust_source(src: &str, capture_stripped: bool, features: Option<&[String]>) -> RustSourceScan {
+fn analyze_rust_source(src: &str, capture_stripped: bool, cfg: Option<UnitCfg<'_>>) -> RustSourceScan {
     let bytes = src.as_bytes();
     let len = bytes.len();
     let mut scan = RustSourceScan::default();
@@ -147,6 +148,7 @@ fn analyze_rust_source(src: &str, capture_stripped: bool, features: Option<&[Str
     let mut mod_header_byte_start = 0usize;
     let mut vis_byte_start: Option<usize> = None;
     let mut outer_attr_start = None;
+    let mut unresolved_outer_cfg = None;
 
     let current_inline_stack = |stack: &[(usize, String, ModulePaths)]| -> Vec<(String, ModulePaths)> {
         stack.iter().map(|(_, n, p)| (n.clone(), p.clone())).collect()
@@ -272,10 +274,15 @@ fn analyze_rust_source(src: &str, capture_stripped: bool, features: Option<&[Str
             let open = opener.bracket;
             let end = scan_balanced_brackets(bytes, open);
             let attr = &src[open + 1..end.saturating_sub(1)];
+            let activity = attr_activity(attr, cfg);
+            if cfg.is_some() && skip == SkipState::None && activity == CfgTruth::Unknown {
+                let unresolved = if opener.bang.is_some() { &mut scan.unresolved_cfg } else { &mut unresolved_outer_cfg };
+                unresolved.get_or_insert((i, end));
+            }
 
             if opener.bang.is_some() {
                 outer_attr_start = None;
-                if is_inactive_attr(attr, features) {
+                if activity == CfgTruth::False {
                     if brace_depth == 0 {
                         scan.whole_file_cfg_test = true;
                         scan.loc = 0;
@@ -328,10 +335,10 @@ fn analyze_rust_source(src: &str, capture_stripped: bool, features: Option<&[Str
             }
             match extract_path_attr(attr) {
                 Ok(Some(path)) => pending_paths.explicit = Some(path),
-                Ok(None) => collect_cfg_attr_paths(attr, &mut pending_paths, features),
+                Ok(None) => collect_cfg_attr_paths(attr, &mut pending_paths, cfg),
                 Err(()) => pending_paths.unresolved = true,
             }
-            if is_inactive_attr(attr, features) {
+            if activity == CfgTruth::False {
                 blank_range(&mut stripped, outer_attr_start.take().unwrap_or(i), end);
                 if skip == SkipState::None {
                     skip = SkipState::AwaitingItem {
@@ -361,6 +368,11 @@ fn analyze_rust_source(src: &str, capture_stripped: bool, features: Option<&[Str
         }
 
         outer_attr_start = None;
+        if let Some(unresolved) = unresolved_outer_cfg.take()
+            && skip == SkipState::None
+        {
+            scan.unresolved_cfg.get_or_insert(unresolved);
+        }
         let tok_start = i;
         match skip {
             SkipState::AwaitingItem {
@@ -1040,7 +1052,7 @@ fn extract_path_attr(raw: &str) -> Result<Option<String>, ()> {
     parse_rust_string_literal(&value[..end]).filter(|path| !path.contains('\0')).map(Some).ok_or(())
 }
 
-fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths, features: Option<&[String]>) {
+fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths, cfg: Option<UnitCfg<'_>>) {
     let mut pending = vec![(raw, CfgTruth::True)];
     while let Some((attr, mut condition)) = pending.pop() {
         let Some(args) = trim_attr_start(attr).strip_prefix("cfg_attr")
@@ -1055,16 +1067,12 @@ fn collect_cfg_attr_paths(raw: &str, paths: &mut ModulePaths, features: Option<&
                 if predicate {
                     let lexed = lex_rust(arg);
                     let mut tokens = lexed.as_slice();
-                    let truth = production_cfg(&mut tokens, features, 0).filter(|_| tokens.is_empty()).unwrap_or(CfgTruth::Unknown);
-                    condition = match (condition, truth) {
-                        (CfgTruth::False, _) | (_, CfgTruth::False) => CfgTruth::False,
-                        (CfgTruth::True, CfgTruth::True) => CfgTruth::True,
-                        _ => CfgTruth::Unknown,
-                    };
+                    let truth = production_cfg(&mut tokens, cfg, 0).filter(|_| tokens.is_empty()).unwrap_or(CfgTruth::Unknown);
+                    condition = condition.and(truth);
                 } else {
                     match extract_path_attr(arg) {
-                        Ok(Some(path)) if features.is_some() && condition == CfgTruth::True => paths.explicit = Some(path),
-                        Ok(Some(_)) if features.is_some() && condition == CfgTruth::Unknown => paths.unresolved = true,
+                        Ok(Some(path)) if cfg.is_some() && condition == CfgTruth::True => paths.explicit = Some(path),
+                        Ok(Some(_)) if cfg.is_some() && condition == CfgTruth::Unknown => paths.unresolved = true,
                         Ok(Some(path)) => paths.conditional.push((path, condition == CfgTruth::False)),
                         Ok(None) if trim_attr_start(arg).starts_with("cfg_attr") => pending.push((arg, condition)),
                         Ok(None) => {}
@@ -1233,63 +1241,50 @@ fn include_argument_end(src: &str) -> bool {
     skip_attribute_trivia(rest, 0) == rest.len()
 }
 
-fn is_inactive_attr(raw: &str, features: Option<&[String]>) -> bool {
+fn attr_activity(raw: &str, cfg: Option<UnitCfg<'_>>) -> CfgTruth {
     let raw = trim_attr_start(raw).trim_end();
     if raw == "test" || raw.rsplit_once("::").is_some_and(|(_, suffix)| suffix.trim() == "test") {
-        return true;
+        return CfgTruth::False;
     }
-    raw.starts_with("cfg") && cfg_attr_inactive_for(&lex_rust(raw), features, 0)
-}
-
-fn inactive_cfg_predicate(mut rest: &[Tok], features: Option<&[String]>) -> bool {
-    let truth = production_cfg(&mut rest, features, 0);
-    match features {
-        Some(_) => truth != Some(CfgTruth::True)
-            || !matches!(rest, [] | [Tok { kind: TokKind::Punct(','), .. }]),
-        None => truth == Some(CfgTruth::False)
-            && matches!(rest, [] | [Tok { kind: TokKind::Punct(','), .. }]),
-    }
+    if raw.starts_with("cfg") { cfg_attr_activity(&lex_rust(raw), cfg, 0) } else { CfgTruth::True }
 }
 
 pub(crate) fn cfg_attr_inactive(tokens: &[Tok], depth: usize) -> bool {
-    cfg_attr_inactive_for(tokens, None, depth)
+    cfg_attr_activity(tokens, None, depth) == CfgTruth::False
 }
 
-fn cfg_attr_inactive_for(tokens: &[Tok], features: Option<&[String]>, depth: usize) -> bool {
+fn cfg_attr_activity(tokens: &[Tok], cfg: Option<UnitCfg<'_>>, depth: usize) -> CfgTruth {
+    use CfgTruth::{False, True, Unknown};
     use TokKind::{Ident, Punct};
 
-    let [
-        Tok { kind: Ident(name), .. },
-        Tok { kind: Punct('('), .. },
-        args @ ..,
-        Tok { kind: Punct(')'), .. },
-    ] = tokens else { return false };
-    match name.as_str() {
-        "cfg" => return inactive_cfg_predicate(args, features),
-        "cfg_attr" if depth < 64 => {}
-        _ => return false,
+    let [Tok { kind: Ident(name), .. }, rest @ ..] = tokens else { return True };
+    if !matches!(name.as_str(), "cfg" | "cfg_attr") {
+        return True;
     }
+    let [Tok { kind: Punct('('), .. }, args @ .., Tok { kind: Punct(')'), .. }] = rest else { return Unknown };
     let mut args = args;
-    let truth = production_cfg(&mut args, features, 0);
-    if truth == Some(CfgTruth::False) || (features.is_none() && truth != Some(CfgTruth::True)) {
-        return false;
+    let truth = production_cfg(&mut args, cfg, 0).unwrap_or(Unknown);
+    if name == "cfg" {
+        return if matches!(args, [] | [Tok { kind: Punct(','), .. }]) { truth } else { Unknown };
     }
-    let [Tok { kind: Punct(','), .. }, attrs @ ..] = args else { return false };
+    if truth != True || depth >= 64 {
+        return if truth == False { True } else { Unknown };
+    }
+    let [Tok { kind: Punct(','), .. }, attrs @ ..] = args else { return Unknown };
     let (mut start, mut nesting) = (0, 0usize);
+    let mut activity = True;
     for (index, token) in attrs.iter().enumerate() {
         match token.kind {
             Punct('(' | '[' | '{') => nesting += 1,
             Punct(')' | ']' | '}') => nesting = nesting.saturating_sub(1),
             Punct(',') if nesting == 0 => {
-                if cfg_attr_inactive_for(&attrs[start..index], features, depth + 1) {
-                    return true;
-                }
+                activity = activity.and(cfg_attr_activity(&attrs[start..index], cfg, depth + 1));
                 start = index + 1;
             }
             _ => {}
         }
     }
-    cfg_attr_inactive_for(&attrs[start..], features, depth + 1)
+    activity.and(cfg_attr_activity(&attrs[start..], cfg, depth + 1))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1299,8 +1294,65 @@ enum CfgTruth {
     Unknown,
 }
 
-// A unit supplies its feature set. Generic scans retain unresolved predicates.
-fn production_cfg(tokens: &mut &[Tok], features: Option<&[String]>, depth: usize) -> Option<CfgTruth> {
+impl CfgTruth {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::False, _) | (_, Self::False) => Self::False,
+            (Self::True, Self::True) => Self::True,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+pub(crate) struct TargetCfg(BTreeMap<String, BTreeSet<Option<String>>>);
+
+impl TargetCfg {
+    pub(crate) fn parse(source: &str) -> Result<Self, String> {
+        use TokKind::{Ident, Punct, Str};
+
+        let mut cfg = BTreeMap::<String, BTreeSet<_>>::new();
+        for line in source.lines() {
+            let (name, value) = match lex_rust(line).as_slice() {
+                [Tok { kind: Ident(name), .. }] => (name.clone(), None),
+                [Tok { kind: Ident(name), .. }, Tok { kind: Punct('='), .. }, Tok { kind: Str(value), .. }] =>
+                    (name.clone(), Some(value.clone())),
+                _ => return Err(format!("invalid Cargo target cfg row: {line:?}")),
+            };
+            cfg.entry(name).or_default().insert(value);
+        }
+        if !["target_arch", "target_os", "target_pointer_width"].iter()
+            .all(|key| cfg.get(*key).is_some_and(|values| values.iter().any(Option::is_some)))
+        {
+            return Err("incomplete Cargo target cfg output".into());
+        }
+        Ok(Self(cfg))
+    }
+
+    fn activity(&self, name: &str, value: Option<&str>) -> CfgTruth {
+        use CfgTruth::{False, True, Unknown};
+        if self.0.get(name).is_some_and(|values| values.iter().any(|v| v.as_deref() == value)) {
+            True
+        } else if matches!(name,
+            "unix" | "windows" | "target_abi" | "target_arch" | "target_endian" | "target_env"
+            | "target_family" | "target_feature" | "target_has_atomic" | "target_has_atomic_equal_alignment"
+            | "target_has_atomic_load_store" | "target_has_atomic_primitive_alignment" | "target_os"
+            | "target_pointer_width" | "target_vendor")
+        {
+            False
+        } else {
+            Unknown
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UnitCfg<'a> {
+    pub(crate) features: &'a [String],
+    pub(crate) target: &'a TargetCfg,
+}
+
+// Generic scans retain unresolved predicates. Production units supply both cfg inputs.
+fn production_cfg(tokens: &mut &[Tok], cfg: Option<UnitCfg<'_>>, depth: usize) -> Option<CfgTruth> {
     use CfgTruth::{False, True, Unknown};
     use TokKind::{Ident, Punct, Str};
 
@@ -1312,16 +1364,17 @@ fn production_cfg(tokens: &mut &[Tok], features: Option<&[String]>, depth: usize
     match rest {
         [Tok { kind: Punct('='), .. }, Tok { kind: Str(value), .. }, rest @ ..] => {
             *tokens = rest;
-            return Some(match features {
-                Some(features) if name == "feature" => if features.contains(value) { True } else { False },
-                _ => Unknown,
+            return Some(match cfg {
+                Some(cfg) if name == "feature" => if cfg.features.contains(value) { True } else { False },
+                Some(cfg) => cfg.target.activity(name, Some(value)),
+                None => Unknown,
             });
         }
         [Tok { kind: Punct('('), .. }, rest @ ..] => *tokens = rest,
         _ => return Some(match name.as_str() {
             "test" | "false" => False,
             "true" => True,
-            _ => Unknown,
+            _ => cfg.map_or(Unknown, |cfg| cfg.target.activity(name, None)),
         }),
     }
 
@@ -1345,7 +1398,7 @@ fn production_cfg(tokens: &mut &[Tok], features: Option<&[String]>, depth: usize
                 Some(value)
             };
         }
-        let next = production_cfg(tokens, features, depth + 1)?;
+        let next = production_cfg(tokens, cfg, depth + 1)?;
         count += 1;
         if name == "not" || next == decisive {
             value = next;
@@ -1654,22 +1707,28 @@ pub(crate) fn data_include_targets(src: &str, owner_file: &Path, crate_dir: &Pat
     includes
 }
 
+pub(crate) const PARSER_REACHABILITY_UNKNOWN: &str = "parser_reachability_unknown";
+
 fn read_rust_source_for_scan(
-    root: &Path, path: &Path, capture_stripped: bool, features: Option<&[String]>,
+    root: &Path, path: &Path, capture_stripped: bool, cfg: Option<UnitCfg<'_>>,
 ) -> Result<RustSourceScan, String> {
     let checked = resolve_contained_path(root, path)?;
     let text = fs::read_to_string(checked)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    let scan = analyze_rust_source(&text, capture_stripped, features);
+    let scan = analyze_rust_source(&text, capture_stripped, cfg);
+    if let Some((start, end)) = scan.unresolved_cfg {
+        let line = text.as_bytes()[..start].iter().filter(|&&b| b == b'\n').count() + 1;
+        return Err(format!("{PARSER_REACHABILITY_UNKNOWN}: {}:{line}: {}", path.display(), &text[start..end]));
+    }
     if let Some(module) = &scan.unresolved_production_module {
-        let cause = if features.is_some() { "invalid or unproven conditional Rust path" } else { "invalid Rust path literal" };
+        let cause = if cfg.is_some() { "invalid or unproven conditional Rust path" } else { "invalid Rust path literal" };
         return Err(format!("{}: unresolved production module path for {module:?}: {cause}", path.display()));
     }
     Ok(scan)
 }
 
 fn walk_crate_non_test(
-    crate_dir: &Path, capture_stripped: bool, unit: Option<(&Path, &[String])>,
+    crate_dir: &Path, capture_stripped: bool, unit: Option<(&Path, UnitCfg<'_>)>,
 ) -> Result<Vec<(PathBuf, RustSourceScan)>, String> {
     if crate_dir.is_file() {
         let p = clean_path(crate_dir);
@@ -1697,7 +1756,7 @@ fn walk_crate_non_test(
             let p = clean_path(&p);
             if !visited.insert(p.clone()) { continue; }
             let is_root = target_roots.contains(&p);
-            let scan = read_rust_source_for_scan(crate_dir, &p, capture_stripped, unit.map(|(_, features)| features))?;
+            let scan = read_rust_source_for_scan(crate_dir, &p, capture_stripped, unit.map(|(_, cfg)| cfg))?;
 
             for tm in &scan.test_mods {
                 let (cands, dirs) = resolve_mod_decl(&p, is_root, tm, true);
@@ -1800,7 +1859,7 @@ pub fn collect_crate_non_test_sources(crate_dir: &Path) -> Result<Vec<(PathBuf, 
 
 /// Only the modules and includes reachable from the Cargo unit's actual source root.
 pub(crate) fn collect_rust_sources(
-    crate_dir: &Path, unit: Option<(&Path, &[String])>,
+    crate_dir: &Path, unit: Option<(&Path, UnitCfg<'_>)>,
 ) -> Result<Vec<(PathBuf, String)>, String> {
     let entries = walk_crate_non_test(crate_dir, true, unit)?;
     Ok(entries

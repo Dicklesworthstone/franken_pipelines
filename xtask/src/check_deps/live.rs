@@ -64,6 +64,19 @@ fn cargo_json(args: &[String], root: &Path) -> Result<JsonValue, String> {
     decode_cargo_json(args, cargo_output(args, root)?)
 }
 
+pub(crate) fn load_target_cfg(root: &Path, target: &str) -> Result<String, String> {
+    // Cargo's print-only path asks the same configured compiler for target cfg.
+    let args = [
+        "rustc", "-Z", "unstable-options", "--locked", "--no-default-features",
+        "--target", target, "--print", "cfg",
+    ].map(str::to_owned);
+    let out = cargo_output(&args, root)?;
+    if !out.status.success() {
+        return Err(format!("Cargo target cfg for {target}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    String::from_utf8(out.stdout).map_err(|error| format!("Cargo target cfg for {target}: {error}"))
+}
+
 fn binary_target<'a>(package: &'a JsonValue, binary: &str) -> Option<&'a JsonValue> {
     array(package, "targets").ok()?.iter().find(|target| {
         has_kind(target, "bin") && target.get("name").and_then(JsonValue::as_str) == Some(binary)
