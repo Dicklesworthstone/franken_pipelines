@@ -302,20 +302,49 @@ fn lane() {
     );
 }
 
-fn compiler_probe(other: &str, profile: &Path, directory: &Path) -> Output {
-    let mut child = rustc()
-        .args([
-            "--edition=2024",
-            "--crate-name",
-            "bd015_currency_probe",
-            "--crate-type=lib",
-            "--emit=metadata",
-            "--error-format=short",
-            "--extern",
-            "fpline_money",
-            "-L",
-        ])
-        .arg(profile.join("deps"))
+fn compiler_dependency_dirs(exe: &Path) -> Vec<PathBuf> {
+    let parent = exe.parent().unwrap();
+    if parent.file_name().is_some_and(|name| name == "deps") {
+        return vec![parent.to_owned()];
+    }
+
+    // In Cargo's per-unit layout, the test and its dependency libraries each
+    // have their own build/<package>/<unit>/out directory under this profile.
+    let build = cargo_profile_dir(exe).join("build");
+    let mut dirs = Vec::new();
+    for package in fs::read_dir(&build).expect("read Cargo build directory") {
+        let package = package.expect("read Cargo package directory entry").path();
+        if !package.is_dir() {
+            continue;
+        }
+        for unit in fs::read_dir(package).expect("read Cargo package directory") {
+            let out = unit.expect("read Cargo build unit").path().join("out");
+            if out.is_dir() {
+                dirs.push(out);
+            }
+        }
+    }
+    dirs.sort();
+    assert!(!dirs.is_empty(), "no Cargo dependency outputs in {}", build.display());
+    dirs
+}
+
+fn compiler_probe(other: &str, dependencies: &[PathBuf], directory: &Path) -> Output {
+    let mut compiler = rustc();
+    compiler.args([
+        "--edition=2024",
+        "--crate-name",
+        "bd015_currency_probe",
+        "--crate-type=lib",
+        "--emit=metadata",
+        "--error-format=short",
+        "--extern",
+        "fpline_money",
+    ]);
+    for path in dependencies {
+        compiler.arg("-L").arg(path);
+    }
+    let mut child = compiler
         .arg("--out-dir")
         .arg(directory)
         .arg("-")
@@ -336,11 +365,11 @@ fn compiler_probe(other: &str, profile: &Path, directory: &Path) -> Output {
 
 fn check_compile_fail() {
     let exe = std::env::current_exe().unwrap();
-    let profile = cargo_profile_dir(&exe);
+    let dependencies = compiler_dependency_dirs(&exe);
     let directory = std::env::temp_dir().join(format!("fpline-bd015-rustc-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
-    let control = compiler_probe("UsdMoney", profile, &directory);
-    let negative = compiler_probe("CadMoney", profile, &directory);
+    let control = compiler_probe("UsdMoney", &dependencies, &directory);
+    let negative = compiler_probe("CadMoney", &dependencies, &directory);
     let stderr = String::from_utf8_lossy(&negative.stderr);
     let diagnostics = stderr
         .lines()
