@@ -229,6 +229,7 @@ pub struct PublishedAnnualFigure {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Preserve the public PublishedFigures variant's by-value pair of source-pinned figures")]
 pub enum AnnualPrecision {
     /// The notice's figures bind. Monthly means and their signed differences
     /// remain diagnostics, even when they differ from these published figures.

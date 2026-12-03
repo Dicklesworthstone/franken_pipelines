@@ -281,10 +281,10 @@ impl Panel {
         identifier: Identifier,
         entity: EntityRef,
         grain: SourceGrain,
-        sequence: u64,
-        available: i64,
+        admission_cut: (u64, i64),
         label: Label,
     ) -> Digest {
+        let (sequence, available) = admission_cut;
         let mut source = row_spec(
             name,
             grain,
@@ -432,8 +432,7 @@ fn later_private_competitor_cannot_rewrite_an_earlier_pinned_join() {
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     let earlier = query(identifier.clone(), 10, 100);
@@ -450,8 +449,7 @@ fn later_private_competitor_cannot_rewrite_an_earlier_pinned_join() {
         identifier,
         EntityRef::Company(company('2')),
         SourceGrain::PhmsaOpid,
-        11,
-        101,
+        (11, 101),
         hidden(),
     );
     let after_reader = after.reader();
@@ -486,8 +484,7 @@ fn later_first_entity_record_cannot_rewrite_missing_provenance_at_an_old_cut() {
             identifier.clone(),
             entity.clone(),
             grain,
-            3,
-            20,
+            (3, 20),
             Label::public(),
         );
         let original_evidence = panel.evidence[0].id();
@@ -586,8 +583,7 @@ fn hidden_eligible_competitor_suppresses_the_entire_candidate_universe() {
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     panel.add_exact(
@@ -595,8 +591,7 @@ fn hidden_eligible_competitor_suppresses_the_entire_candidate_universe() {
         identifier.clone(),
         EntityRef::Company(company('2')),
         SourceGrain::PhmsaOpid,
-        5,
-        30,
+        (5, 30),
         hidden(),
     );
     let history = panel.history();
@@ -642,8 +637,7 @@ fn retirement_evidence_remains_guarded_when_it_removes_the_only_candidate() {
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     let retirement_right = panel.add_event(
@@ -695,8 +689,7 @@ fn later_queries_cannot_repair_backdated_retirement_or_supersession_prerequisite
             identifier.clone(),
             EntityRef::Company(company('1')),
             SourceGrain::PhmsaOpid,
-            3,
-            if delayed == 2 { 20 } else { 200 },
+            (3, if delayed == 2 { 20 } else { 200 }),
             Label::public(),
         );
         let kind = if delayed == 0 {
@@ -707,8 +700,7 @@ fn later_queries_cannot_repair_backdated_retirement_or_supersession_prerequisite
                 identifier.clone(),
                 EntityRef::Company(company('2')),
                 SourceGrain::PhmsaOpid,
-                5,
-                if delayed == 2 { 200 } else { 20 },
+                (5, if delayed == 2 { 200 } else { 20 }),
                 Label::public(),
             );
             LinkEventKind::Supersede {
@@ -748,8 +740,7 @@ fn cyclic_supersession_preserves_conflict_instead_of_retiring_every_candidate() 
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     let second = panel.add_exact(
@@ -757,8 +748,7 @@ fn cyclic_supersession_preserves_conflict_instead_of_retiring_every_candidate() 
         identifier.clone(),
         EntityRef::Company(company('2')),
         SourceGrain::PhmsaOpid,
-        5,
-        30,
+        (5, 30),
         Label::public(),
     );
     panel.add_event(
@@ -822,8 +812,7 @@ fn superseded_source_and_supersession_authority_remain_material_to_the_winner() 
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         hidden(),
     );
     let second = panel.add_exact(
@@ -831,8 +820,7 @@ fn superseded_source_and_supersession_authority_remain_material_to_the_winner() 
         identifier.clone(),
         EntityRef::Company(company('2')),
         SourceGrain::PhmsaOpid,
-        5,
-        30,
+        (5, 30),
         Label::public(),
     );
     let event_right = panel.add_event(
@@ -884,8 +872,7 @@ fn cer_company_names_and_key_points_with_the_same_text_never_cross_join() {
         name.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::CerCompany,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     panel.add_exact(
@@ -893,8 +880,7 @@ fn cer_company_names_and_key_points_with_the_same_text_never_cross_join() {
         point.clone(),
         EntityRef::KeyPoint(key_point('1')),
         SourceGrain::CerKeyPoint,
-        5,
-        30,
+        (5, 30),
         Label::public(),
     );
     let history = panel.history();
@@ -1027,8 +1013,7 @@ fn every_snapshot_manifest_and_review_grant_is_rechecked_for_cached_reads() {
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     let history = panel.history();
@@ -1058,8 +1043,7 @@ fn missing_transitive_evidence_cannot_be_ignored_by_an_issuer_exact_link() {
         identifier.clone(),
         entity.clone(),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         hidden(),
     );
     let evidence = panel.evidence[0].id();
@@ -1119,11 +1103,11 @@ fn add_statistical(
     name: &str,
     identifier: Identifier,
     entity: EntityRef,
-    model: &FsModel,
-    model_evidence: &BTreeSet<Digest>,
+    model_and_evidence: (&FsModel, &BTreeSet<Digest>),
     comparison: Comparison,
     label: Label,
 ) -> Digest {
+    let (model, model_evidence) = model_and_evidence;
     let mut observation = row_spec(name, SourceGrain::PhmsaOpid, None);
     observation.admission.restrictions.label = label;
     let source = panel.add_evidence(observation);
@@ -1167,8 +1151,7 @@ fn an_extreme_unaudited_probability_never_becomes_a_calibrated_join() {
         "high-score",
         identifier.clone(),
         EntityRef::Company(company('1')),
-        &model,
-        &evidence,
+        (&model, &evidence),
         Comparison::Agree,
         Label::public(),
     );
@@ -1199,8 +1182,7 @@ fn conflict_precedes_confidence_floor_even_when_both_candidate_scores_are_low() 
             name,
             identifier.clone(),
             EntityRef::Company(entity),
-            &model,
-            &evidence,
+            (&model, &evidence),
             Comparison::Disagree,
             Label::public(),
         );
@@ -1234,8 +1216,7 @@ fn a_hidden_statistical_loser_cannot_be_removed_to_publish_a_confident_winner() 
         "winner",
         identifier.clone(),
         EntityRef::Company(company('1')),
-        &model,
-        &evidence,
+        (&model, &evidence),
         Comparison::Agree,
         Label::public(),
     );
@@ -1244,8 +1225,7 @@ fn a_hidden_statistical_loser_cannot_be_removed_to_publish_a_confident_winner() 
         "hidden-loser",
         identifier.clone(),
         EntityRef::Company(company('2')),
-        &model,
-        &evidence,
+        (&model, &evidence),
         Comparison::Disagree,
         hidden(),
     );
@@ -1294,8 +1274,7 @@ fn iteration_order_cannot_change_a_resolved_link_or_candidate_explanation() {
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     let second = panel.add_exact(
@@ -1303,8 +1282,7 @@ fn iteration_order_cannot_change_a_resolved_link_or_candidate_explanation() {
         identifier.clone(),
         EntityRef::Company(company('2')),
         SourceGrain::PhmsaOpid,
-        5,
-        30,
+        (5, 30),
         Label::public(),
     );
     panel.add_event(
@@ -1364,8 +1342,7 @@ fn an_explicit_missing_or_other_identifier_link_cannot_fall_back_to_a_winner() {
         identifier.clone(),
         EntityRef::Company(company('1')),
         SourceGrain::PhmsaOpid,
-        3,
-        20,
+        (3, 20),
         Label::public(),
     );
     let other = panel.add_exact(
@@ -1373,8 +1350,7 @@ fn an_explicit_missing_or_other_identifier_link_cannot_fall_back_to_a_winner() {
         other_identifier,
         EntityRef::Company(company('2')),
         SourceGrain::PhmsaOpid,
-        5,
-        30,
+        (5, 30),
         Label::public(),
     );
     let history = panel.history();

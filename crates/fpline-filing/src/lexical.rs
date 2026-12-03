@@ -229,8 +229,8 @@ fn finite_decimal(value: Rational) -> Result<Decimal, LexicalError> {
     let mut denominator = value.denominator();
     let mut twos = 0_u8;
     let mut fives = 0_u8;
-    while denominator % 2 == 0 { denominator /= 2; twos += 1; }
-    while denominator % 5 == 0 { denominator /= 5; fives += 1; }
+    while denominator.is_multiple_of(2) { denominator /= 2; twos += 1; }
+    while denominator.is_multiple_of(5) { denominator /= 5; fives += 1; }
     if denominator != 1 { return Err(LexicalError::NonTerminatingDecimal); }
     let scale = twos.max(fives);
     if scale > MAX_SCALE { return Err(LexicalError::Precision); }

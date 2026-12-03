@@ -184,7 +184,7 @@ fn tokens(value: &str) -> Result<String, NormalizationError> {
             for code in [
                 Some(0x1100 + syllable / 588),
                 Some(0x1161 + (syllable % 588) / 28),
-                if syllable % 28 != 0 {
+                if !syllable.is_multiple_of(28) {
                     Some(0x11a7 + syllable % 28)
                 } else {
                     None

@@ -160,6 +160,7 @@ pub struct FactRequirement {
 /// adjustment or a merger from names. Consolidation retains an additional real
 /// filing and its respondent; its identity authority is still unqualified.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Preserve the public Consolidate variant's by-value FactRequirement")]
 pub enum Transform {
     Scale {
         factor: Rational,

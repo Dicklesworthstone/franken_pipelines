@@ -72,17 +72,16 @@ fn total(selection: &FilingSelection) -> FilingIntervalTotalAdmission {
 }
 fn units() -> Registry { Registry::new(vec![energy(0).basis_row().clone()], vec![]).unwrap() }
 fn numeric(selection: &FilingSelection, reader: &Disclosure, registry: &Registry) -> NumericClaim {
-    visible(selection.project_reported_numeric(&timing(), &total(&selection), registry, &reader.context()).unwrap()).unwrap()
+    visible(selection.project_reported_numeric(&timing(), &total(selection), registry, &reader.context()).unwrap()).unwrap()
 }
 fn reported_claim(selection: &FilingSelection, reader: &Disclosure, registry: &Registry) -> Claim {
-    visible(selection.project_reported_claim(&timing(), &total(&selection), registry, &reader.context()).unwrap()).unwrap()
+    visible(selection.project_reported_claim(&timing(), &total(selection), registry, &reader.context()).unwrap()).unwrap()
 }
 fn shown<T: std::fmt::Debug>(rendered: Rendered<T>) -> T {
     match rendered { Rendered::Value { value, .. } => value, other => panic!("expected numeric value: {other:?}") }
 }
 fn series(claim: &Claim, reader: &Disclosure, meaning: Meaning) -> Rendered<NumericSeriesView> {
-    let rendered = records_common::visible(claim.project(&reader.context(), &request(meaning, meaning)).unwrap()).unwrap();
-    rendered
+    records_common::visible(claim.project(&reader.context(), &request(meaning, meaning)).unwrap()).unwrap()
 }
 fn qualified(selection: &FilingSelection) -> QualifiedTransform {
     let registry = common::registry();

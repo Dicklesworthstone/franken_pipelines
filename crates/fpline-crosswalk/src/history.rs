@@ -206,6 +206,7 @@ pub enum MatchTechnique {
     Manual,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Preserve the public Statistical variant's by-value FsScore and avoid allocating an extra box per score")]
 pub enum MatchMethod {
     IssuerExact {
         evidence: Digest,

@@ -238,6 +238,7 @@ impl WorkpaperSourceId {
     }
 }
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant, reason = "Preserve the public Eligible variant's by-value endpoint pair without additional allocations")]
 pub enum WorkpaperDisposition {
     Eligible {
         base: WorkpaperEndpoint,

@@ -277,10 +277,10 @@ fn parse_unit(r: &Reader<'_>, transform: ValueTransform) -> Result<UnitBinding, 
     } else if numerator.is_empty() || (basis.is_some() == currency.is_some()) {
         return Err(r.invalid("unit", "numeric mapping needs measures and exactly one explicit basis or currency"));
     }
-    if let Some(ccy) = &currency {
-        if ccy != &unit || !matches!(ccy.as_str(), "USD" | "CAD") {
-            return Err(r.invalid("currency", "currency and output unit must explicitly agree"));
-        }
+    if let Some(ccy) = &currency
+        && (ccy != &unit || !matches!(ccy.as_str(), "USD" | "CAD"))
+    {
+        return Err(r.invalid("currency", "currency and output unit must explicitly agree"));
     }
     if numerator.iter().any(|n| denominator.contains(n)) {
         return Err(r.invalid("unit", "unsimplified unit divide"));
@@ -367,7 +367,7 @@ impl Reader<'_> {
             return Err(self.invalid(field, "expected sha256: plus 64 lowercase hexadecimal digits"));
         }
         let mut output = [0; 32];
-        for (i, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        for (i, pair) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let nibble = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
             output[i] = nibble(pair[0]) * 16 + nibble(pair[1]);
         }

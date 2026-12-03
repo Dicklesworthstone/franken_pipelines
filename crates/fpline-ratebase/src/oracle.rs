@@ -409,21 +409,20 @@ fn exact_binary64(value: CanonicalF64) -> Result<Rational, OracleError> {
     let zeros = mantissa.trailing_zeros();
     mantissa >>= zeros;
     exponent += zeros as i32;
-    let denominator;
-    if exponent >= 0 {
+    let denominator = if exponent >= 0 {
         let shift = u32::try_from(exponent).map_err(|_| OracleError::ComparisonRange)?;
         if shift >= 128 || mantissa > (u128::MAX >> shift) {
             return Err(OracleError::ComparisonRange);
         }
         mantissa <<= shift;
-        denominator = 1;
+        1
     } else {
         let shift = exponent.unsigned_abs();
         if shift >= 128 {
             return Err(OracleError::ComparisonRange);
         }
-        denominator = 1_u128 << shift;
-    }
+        1_u128 << shift
+    };
     let negative = bits >> 63 != 0;
     let numerator = if negative && mantissa == 1_u128 << 127 {
         i128::MIN

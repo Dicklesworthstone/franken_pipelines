@@ -388,7 +388,7 @@ fn v2_refuses_bad_attributes_noncanonical_money_and_version_confusion() {
         let mut bytes = saved.body().to_vec(); bytes[accuracy_at] = tag;
         assert!(malformed(&bytes, &act).is_err());
     }
-    for version in [b'1', b'3'] {
+    for version in *b"13" {
         let mut bytes = saved.body().to_vec(); bytes[V2.len() - 2] = version;
         assert!(malformed(&bytes, &act).is_err());
     }

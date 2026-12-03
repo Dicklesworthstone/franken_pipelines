@@ -293,10 +293,10 @@ pub fn extract_dbf<'a>(
     for rule in &map.spec.rules {
         if !key_field_compatible(&table.fields()[row], &rule.row) { return Err(DbfExtractionError::SchemaDrift); }
         let value_index = if rule.collected { Some(index(&rule.value_field)?) } else { None };
-        if let Some(i) = value_index {
-            if !matches!(table.fields()[i].field_type, FieldType::Numeric | FieldType::Float) {
-                return Err(DbfExtractionError::SchemaDrift);
-            }
+        if let Some(i) = value_index
+            && !matches!(table.fields()[i].field_type, FieldType::Numeric | FieldType::Float)
+        {
+            return Err(DbfExtractionError::SchemaDrift);
         }
         let additional = rule.selectors.iter().map(|(f, v)| index(f).map(|i| (i, v))).collect::<Result<Vec<_>, _>>()?;
         if additional.iter().any(|(i, value)| !key_field_compatible(&table.fields()[*i], value)) {

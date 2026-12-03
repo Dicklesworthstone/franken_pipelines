@@ -246,14 +246,14 @@ fn annual_quarters(input: &CrossScheduleSnapshot, case: &CrossScheduleCase, sour
             }
         }
         if let FilingQuarterInputs::Direct(source) = &request.inputs
-            && request.quarter == 4 {
-            if let Some(selected) = &source.selected {
-                if selected.fact().filing_id() != &case.annual_filing_id
-                    || selected.fact().source_sha256() != case.annual_source {
-                    return Err(CrossScheduleError::SourceMismatch);
-                }
-                same_annual_act([selected_act(source), selected_act(&sources.annual)])?;
+            && request.quarter == 4
+            && let Some(selected) = &source.selected
+        {
+            if selected.fact().filing_id() != &case.annual_filing_id
+                || selected.fact().source_sha256() != case.annual_source {
+                return Err(CrossScheduleError::SourceMismatch);
             }
+            same_annual_act([selected_act(source), selected_act(&sources.annual)])?;
         }
         let Projected::Visible(result) = request.project(sender, context)
             .map_err(|error| CrossScheduleError::Record(RecordError::from(error)))? else {

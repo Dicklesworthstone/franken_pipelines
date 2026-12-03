@@ -501,7 +501,7 @@ fn scope_key(context: &XbrlContext<'_>, xml: &XmlDocument<'_>, remaining: &mut u
         }
         // The complete axis membership is unordered; the content of each typed
         // member remains ordered and structurally exact after XML decoding.
-        members.sort_by(|(a, _), (b, _)| a.cmp(b));
+        members.sort_by_key(|(axis, _)| *axis);
         key.count(members.len())?;
         for (axis, member) in members {
             key.name(axis)?;

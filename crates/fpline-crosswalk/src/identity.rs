@@ -376,14 +376,17 @@ impl fmt::Debug for SnapshotRow {
 
 #[derive(Clone)]
 enum EvidenceValue {
-    Snapshot(SnapshotRow),
-    Filing {
-        selection: FilingSelection,
-        entity: EntityRef,
-        url: String,
-        retrieved_at: Instant,
-        identifier: Identifier,
-    },
+    Snapshot(Box<SnapshotRow>),
+    Filing(Box<FilingEvidence>),
+}
+
+#[derive(Clone)]
+struct FilingEvidence {
+    selection: FilingSelection,
+    entity: EntityRef,
+    url: String,
+    retrieved_at: Instant,
+    identifier: Identifier,
 }
 #[derive(Clone)]
 pub struct Evidence {
@@ -394,7 +397,7 @@ impl Evidence {
     pub fn from_snapshot(row: SnapshotRow) -> Self {
         Self {
             id: row.digest,
-            value: EvidenceValue::Snapshot(row),
+            value: EvidenceValue::Snapshot(Box::new(row)),
         }
     }
     pub fn from_filing(
@@ -435,13 +438,13 @@ impl Evidence {
         out.time(retrieved_at);
         Ok(Self {
             id: out.finish(),
-            value: EvidenceValue::Filing {
+            value: EvidenceValue::Filing(Box::new(FilingEvidence {
                 selection,
                 entity,
                 url: source_url,
                 retrieved_at,
                 identifier,
-            },
+            })),
         })
     }
     pub const fn id(&self) -> Digest {
@@ -450,24 +453,24 @@ impl Evidence {
     pub(crate) fn world(&self) -> &WorldId {
         match &self.value {
             EvidenceValue::Snapshot(row) => &row.spec.world,
-            EvidenceValue::Filing { selection, .. } => &selection.scope().world,
+            EvidenceValue::Filing(filing) => &filing.selection.scope().world,
         }
     }
     pub(crate) fn sequence(&self) -> u64 {
         match &self.value {
             EvidenceValue::Snapshot(row) => row.spec.admission.sequence,
-            EvidenceValue::Filing { selection, .. } => selection.cut().sequence(),
+            EvidenceValue::Filing(filing) => filing.selection.cut().sequence(),
         }
     }
     pub(crate) fn selection(&self) -> Option<&FilingSelection> {
         match &self.value {
-            EvidenceValue::Filing { selection, .. } => Some(selection),
+            EvidenceValue::Filing(filing) => Some(&filing.selection),
             _ => None,
         }
     }
     pub(crate) fn restrictions(&self) -> Vec<&SourceRestrictions> {
         match &self.value {
-            EvidenceValue::Filing { .. } => Vec::new(),
+            EvidenceValue::Filing(_) => Vec::new(),
             EvidenceValue::Snapshot(row) => {
                 let mut result = vec![&row.spec.admission.restrictions];
                 if let Some(manifest) = &row.spec.manifest {
@@ -500,11 +503,8 @@ impl Evidence {
                     manifest.check(cut)?;
                 }
             }
-            EvidenceValue::Filing {
-                selection,
-                retrieved_at,
-                ..
-            } => {
+            EvidenceValue::Filing(filing) => {
+                let FilingEvidence { selection, retrieved_at, .. } = filing.as_ref();
                 if selection.require_operational().is_err()
                     || selection.cut().sequence() > cut.sequence()
                     || selection.cut().at() > cut.at()
@@ -530,11 +530,7 @@ impl Evidence {
                 .issuer_assertion
                 .as_ref()
                 .is_some_and(|a| &a.identifier == identifier && &a.entity == entity),
-            EvidenceValue::Filing {
-                identifier: declared,
-                entity: target,
-                ..
-            } => declared == identifier && target == entity,
+            EvidenceValue::Filing(filing) => &filing.identifier == identifier && &filing.entity == entity,
         }
     }
     pub(crate) fn supports_form(
@@ -543,8 +539,8 @@ impl Evidence {
         entity: &EntityRef,
         form: &FilingForm,
     ) -> bool {
-        matches!(&self.value, EvidenceValue::Filing { selection, .. }
-            if self.supports(identifier, entity) && &selection.fact().key().cell.form == form)
+        matches!(&self.value, EvidenceValue::Filing(filing)
+            if self.supports(identifier, entity) && &filing.selection.fact().key().cell.form == form)
     }
     /// The exact retained receipt must already exist when a derived record is
     /// admitted. A later query cannot repair an originally future dependency.
@@ -566,11 +562,8 @@ impl Evidence {
                     within_origin(&manifest.spec.review_admission, origin.sequence, at)?;
                 }
             }
-            EvidenceValue::Filing {
-                selection,
-                retrieved_at,
-                ..
-            } => {
+            EvidenceValue::Filing(filing) => {
+                let FilingEvidence { selection, retrieved_at, .. } = filing.as_ref();
                 if selection.cut().sequence() > origin.sequence
                     || selection.cut().at() > at
                     || *retrieved_at > at
@@ -594,18 +587,13 @@ impl Evidence {
                 parser: row.spec.parser.clone(),
                 locator: EvidenceLocator::Table(row.spec.locator.clone()),
             },
-            EvidenceValue::Filing {
-                selection,
-                url,
-                retrieved_at,
-                ..
-            } => EvidenceView {
+            EvidenceValue::Filing(filing) => EvidenceView {
                 id: self.id,
-                raw_sha256: selection.fact().source_sha256(),
-                source_url: url.clone(),
-                retrieved_at: *retrieved_at,
-                parser: selection.fact().extraction().clone(),
-                locator: EvidenceLocator::Filing(selection.fact().id().clone()),
+                raw_sha256: filing.selection.fact().source_sha256(),
+                source_url: filing.url.clone(),
+                retrieved_at: filing.retrieved_at,
+                parser: filing.selection.fact().extraction().clone(),
+                locator: EvidenceLocator::Filing(filing.selection.fact().id().clone()),
             },
         }
     }

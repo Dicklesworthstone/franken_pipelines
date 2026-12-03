@@ -7,6 +7,7 @@ use fpline_core::{Digest, WorldId, hash::sha256_bytes};
 use fpline_time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Preserve the public Attempt variant's by-value AdmissionView")]
 pub enum LinkDisposition {
     Attempt { admission: AdmissionView },
     Unattempted { refusal: SourceRefusal },

@@ -178,15 +178,15 @@ fn inclusive_upper_ties_are_kept_as_well_as_lower_ties() {
 fn annualization_precedes_averaging_and_band_median_is_only_a_witness() {
     let receipt = compute_kahn(&tie_input()).unwrap();
     let annual = receipt.annualized();
-    close(annual.full_median.get(), 0.006_904_008_883_702_646_6, 1e-14);
+    close(annual.full_median.get(), 0.006_904_008_883_702_646, 1e-14);
     close(
         annual.trimmed_mean.get(),
-        0.006_146_204_771_262_770_6,
+        0.006_146_204_771_262_77,
         1e-14,
     );
     close(
         annual.weighted_trimmed_mean.get(),
-        0.006_146_204_771_262_770_6,
+        0.006_146_204_771_262_77,
         1e-14,
     );
     close(annual.ppi.get(), 0.0, 1e-16);
@@ -299,7 +299,7 @@ fn weighted_mean_uses_base_year_barrel_miles_and_actual_endpoint_costs() {
     );
     close(
         receipt.annualized().ppi.get(),
-        0.023_836_255_539_609_648,
+        0.023_836_255_539_609_65,
         1e-14,
     );
     assert_eq!(receipt.ppi_growth(), r(1, 8));

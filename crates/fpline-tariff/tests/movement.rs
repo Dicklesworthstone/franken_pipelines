@@ -85,7 +85,7 @@ fn caller_roles_cannot_turn_a_filed_rate_into_a_ceiling_or_an_order() {
     assert!(view(&fixture()).require_ceiling_rules().is_ok());
     let mut ceiling_from_rate = fixture();
     if let MovementCeilingSeed::Indexed { prior_ceiling, prior_rate, .. } = &mut ceiling_from_rate.spec.seed {
-        *prior_ceiling = Box::new(prior_rate.clone());
+        **prior_ceiling = prior_rate.clone();
     } else { panic!("indexed fixture required"); }
     let _ = error(&ceiling_from_rate);
 
