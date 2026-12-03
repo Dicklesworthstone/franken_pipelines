@@ -885,7 +885,8 @@ fn world_id_corpus_refuses_declared_row_without_raw() {
     let source = fs::read_to_string(world_id_cases::PATH).unwrap();
     let line = "raw = \"gym.w7kq2ma.3e81c0d9\"\n";
     let (prefix, _) = source.split_once(line).expect("unknown-prefix regression case");
-    let row = prefix.matches("[[malformed]]").count();
+    // Count table headers only: the corpus's leading comment also mentions `[[malformed]]`.
+    let row = prefix.lines().filter(|text| text.trim_end() == "[[malformed]]").count();
     let mutant = source.replacen(line, "", 1);
     assert_eq!(
         world_id_cases::parse(&mutant).unwrap_err(),
