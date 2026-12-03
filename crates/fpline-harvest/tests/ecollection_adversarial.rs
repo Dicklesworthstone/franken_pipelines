@@ -240,6 +240,55 @@ fn current_rights_revocation_suppresses_the_whole_multi_source_result() {
 }
 
 #[test]
+fn free_text_permission_does_not_authorize_typed_inventory_or_retained_views() {
+    let snapshots = vec![snapshot(&[item("101", 1, "Accepted")], 1, 0, FeedScope::Current)];
+    let history = FeedHistory::new(snapshots.clone()).unwrap();
+    let reader = Disclosure::new(&snapshots);
+    let retained = inventory(&history, &reader, 1, 10);
+
+    let mut typed_denied = Disclosure::new(&snapshots);
+    for grant in &mut typed_denied.grants {
+        grant.forms.remove(&DisclosureForm::TypedValue);
+    }
+    typed_denied.replace_grants();
+
+    // The first context reaches the outer TypedValue rights check after the
+    // FreeText check succeeds. The second reaches the lazy typed-record guard.
+    let mut wrong_form = Disclosure::new(&snapshots);
+    wrong_form.usage.form = DisclosureForm::FreeText;
+    for denied in [&typed_denied, &wrong_form] {
+        assert!(matches!(
+            history.project(&cut(1, 10), &Label::public(), &denied.context()).unwrap(),
+            Projected::NotFound,
+        ));
+        assert!(matches!(
+            retained.project(&Label::public(), &denied.context()).unwrap(),
+            Projected::NotFound,
+        ));
+    }
+}
+
+#[test]
+fn malformed_disclosure_evidence_remains_an_error_instead_of_missing_inventory() {
+    let snapshots = vec![snapshot(&[item("101", 1, "Accepted")], 1, 0, FeedScope::Current)];
+    let history = FeedHistory::new(snapshots.clone()).unwrap();
+    let mut reader = Disclosure::new(&snapshots);
+    let retained = inventory(&history, &reader, 1, 10);
+    for usage in reader.usage.sources.values_mut() {
+        usage.conditions.insert(id("invalid.condition"), fpline_core::Digest::from_bytes([0; 32]));
+    }
+    for result in [
+        history.project(&cut(1, 10), &Label::public(), &reader.context()),
+        retained.project(&Label::public(), &reader.context()),
+    ] {
+        assert!(matches!(
+            result,
+            Err(fpline_claim::ClaimError::Invalid { field, .. }) if field == "rights.conditions",
+        ));
+    }
+}
+
+#[test]
 fn an_old_publication_does_not_backdate_later_recovered_bytes_into_an_operational_cut() {
     let snapshots = vec![
         snapshot(&[item("102", 2, "Accepted")], 1, 0, FeedScope::Current),

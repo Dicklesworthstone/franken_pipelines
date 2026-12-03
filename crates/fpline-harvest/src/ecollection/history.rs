@@ -10,7 +10,7 @@ use super::{
 };
 use fpline_claim::{
     ClaimError, DisclosureForm, Existence, FilingDecisionScope, GuardedOutput,
-    Label, Projected, QueryCut, RecordError, RightsManifest, ScopeId,
+    Label, Projected, QueryCut, RecordError, RefusalCode, RightsManifest, ScopeId,
     SourceRestrictions, SourceSha256, ViewContext, guard, project_filing_calculation,
 };
 use fpline_core::{Digest, hash::hash};
@@ -901,18 +901,39 @@ fn project_payload<T>(
     let mut usage = context.usage.clone();
     usage.form = DisclosureForm::FreeText;
     let text_context = ViewContext { viewer: context.viewer, policy: context.policy, usage: &usage };
-    let allowed = guard(
+    let allowed = suppress_source_denial(guard(
         Some(GuardedOutput {
             world: &decision.world, label: &joined.label,
             existence: &Existence::ContentOnly,
             digest: hash(b"fpline.ecollection-text-disclosure/1"),
             rights: &joined.rights,
         }), &text_context, || (),
-    )?;
+    ))?;
     if !matches!(allowed, Projected::Visible(())) {
         return Ok(Projected::NotFound);
     }
-    project_filing_calculation(&decision.world, &[], restrictions, sender, context, materialize)
+    let projected = suppress_source_denial(project_filing_calculation(
+        &decision.world, &[], restrictions, sender, context, materialize,
+    ))?;
+    match projected {
+        // The typed-record guard runs inside the lazy calculation callback.
+        // Its authorization refusal has the same whole-result suppression as
+        // an outer source-right denial; domain and malformed-input errors do not.
+        Projected::Visible(Err(error))
+            if error.refusal_code() == Some(RefusalCode::GrantConditionsExceeded.number()) =>
+                Ok(Projected::NotFound),
+        other => Ok(other),
+    }
+}
+
+fn suppress_source_denial<T>(
+    result: Result<Projected<T>, ClaimError>,
+) -> Result<Projected<T>, ClaimError> {
+    match result {
+        Err(ClaimError::Refused(refusal)) if refusal.code == RefusalCode::GrantConditionsExceeded =>
+            Ok(Projected::NotFound),
+        other => other,
+    }
 }
 
 fn put_text(out: &mut Vec<u8>, text: &str) {
