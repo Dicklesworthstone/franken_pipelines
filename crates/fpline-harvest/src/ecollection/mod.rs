@@ -4,7 +4,17 @@
 //! not retrieve documents, establish complete feed coverage, authenticate an
 //! admission, or turn an Accepted status into an original filing. The history
 //! owner separately guards current disclosure and reconciles missing windows.
+mod history;
 mod parse;
+
+pub use history::{
+    FeedCohort, FeedCoverageGap, FeedCoverageGapReason, FeedEvidence,
+    FeedHistory, FeedHistoryError, FeedIdentity, FeedInventory, FeedMonth,
+    FeedObservation, FeedSnapshotCut, FeedSubmission, FeedTransition,
+    MAX_FEED_CAPTURES, MAX_FEED_HISTORY_ITEMS, MAX_RECONCILIATION_MONTHS,
+    MonthReconciliation, MonthReconciliationIssue, OfficialInventory,
+    OfficialSubmission, history_fingerprint,
+};
 
 use fpline_claim::{ClaimError, FilingAdmission, FilingDecisionScope, RecordError, SourceSha256};
 use fpline_core::{Digest, hash::hash};

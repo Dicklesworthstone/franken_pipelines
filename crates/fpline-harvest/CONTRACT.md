@@ -356,8 +356,8 @@ The checked-in real first-item excerpt documents its source and extraction. The
 surrounding permission fixtures and malformed fuzz seeds are synthetic. The live
 RSS decoder and its real fuzz driver have ordinary regression coverage; governed
 fuzz counts remain zero. The original 2026-11-27 full-snapshot oracle, complete
-cohort reconciliation, network dispatch, authenticated publication evidence, CAS
-admission and operational CLI integration remain separate unfinished work. This
+source-backed cohort qualification, network dispatch, authenticated publication
+evidence, CAS admission and operational CLI integration remain unfinished. This
 is partial BD-052 functionality and claims no KA-DATA-03 or bead closure.
 
 
@@ -400,3 +400,51 @@ limits and current-policy revocation through the real source-admission engine.
 Network dispatch, persisted HarvestRun/RawObject records, bootstrap fencing and
 the complete GATE-DATA-03 replay remain unfinished. This increment is partial
 BD-050 functionality and records no gate PASS or operational harvester claim.
+
+
+### BD-052 rolling history and month reconciliation increment
+
+Immutable feed history retains each submission, status and distinct evidence row
+across repeated captures and tail eviction. Semantic inventory is independent of
+page order and repeated rows; exact fingerprints retain every original capture,
+admission witness and locator. Equivalent rows on different pages retain their
+own source hash and item byte range. A source timestamp never substitutes for
+retrieval, admission sequence or available-to-decider evidence.
+
+Current windows advance continuity only when their strictly ordered identities
+have exact suffix/prefix overlap. Missing overlap, malformed rows, tied publisher
+clocks, contradictory source order and empty windows expose explicit gaps. A
+bounded gap records both captures and publisher-time brackets. Unparseable or
+empty boundaries remain unbounded; their unknown interval cannot be closed by
+an arbitrary partial list of months. Publisher-local and UTC month possibilities,
+including both RSS and Atom clocks, remain visible at offset boundaries.
+
+A requested cohort is complete only after every requested month has a
+month-qualified feed and an independently admitted complete official roster.
+Exact submission identity, status, CID, form, reporting year, period and source
+class must reconcile in both directions. Previously observed current-window
+filings cannot vanish merely because both recovery rosters omit them. Partial
+official rosters may confirm a complete roster but may not expand or contradict
+it. Migrated filings never fill missing originals; an unclassified RSS status
+cannot satisfy conflicting official classes. All affected months of an
+intersecting bounded gap must reconcile before that gap closes.
+
+The official inventory constructor is an explicit source-owner handoff of
+already admitted rows and a complete-month assertion. It validates provenance
+and shape; it does not authenticate a portal, parse an undocumented response or
+mint evidence. Historical selection requires the original retrieval, admission
+sequence and availability to fit the requested cut. Later recovery remains
+unavailable to an earlier decision.
+
+Inventory and cohort projection check current rights and labels for every
+material source before diagnostics or source text. TypedValue, FreeText and the
+exact ecollection.inventory field are required; retained authorized views must
+be projected again under current policy. Implementation bytes participate in
+history and reconciliation fingerprints. Bounds refuse rather than truncate.
+
+The regressions cover valid rollover, repeated polls, holes, malformed and empty
+windows, publication ambiguity, exact month reconciliation, original/migrated
+conflicts, disappearing known rows, partial-roster conflicts, later recovery,
+source-capture locator ownership and current-rights revocation. Operational
+acquisition, durable source admission, real complete historical panels and the
+full qualification receipts remain unfinished; BD-052 remains open.
