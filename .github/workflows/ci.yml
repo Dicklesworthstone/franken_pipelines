@@ -299,6 +299,7 @@ jobs:
           fi
 
       - name: Validate the lane receipt with its BD-013 formats artifact
+        if: always() && steps.lane_receipt.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
