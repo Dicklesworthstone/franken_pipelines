@@ -159,6 +159,15 @@ pub fn hv() -> HeatingValueClaim {
 pub const ROUND_TRIP_SEED: u64 = 0x3814_0000_0000_2026;
 pub const ROUND_TRIP_SAMPLES: usize = 64;
 
+pub fn directed_rules() -> [(RuleId, RoundingMode); 4] {
+    [
+        ("ROUND-TEST-CEILING", RoundingMode::Ceiling),
+        ("ROUND-TEST-FLOOR", RoundingMode::Floor),
+        ("ROUND-TEST-TOWARD-ZERO", RoundingMode::TowardZero),
+        ("ROUND-TEST-AWAY-FROM-ZERO", RoundingMode::AwayFromZero),
+    ].map(|(id, mode)| (RuleId::parse(id).unwrap(), mode))
+}
+
 pub fn reversible_registry() -> Registry {
     let fixture = registry();
     let gas = fixture.basis::<GasVolume>(&id("BASE-US-1473-60F-DRY")).unwrap();
@@ -168,7 +177,9 @@ pub fn reversible_registry() -> Registry {
     ).unwrap();
     Registry::new(
         fixture.bases().cloned().chain([metric]),
-        [fixture.rounding(&rule()).unwrap().clone(), fixture.rounding(&exact_rule()).unwrap().clone()],
+        [fixture.rounding(&rule()).unwrap().clone(), fixture.rounding(&exact_rule()).unwrap().clone()]
+            .into_iter()
+            .chain(directed_rules().map(|(id, mode)| RoundingRule::new(id, mode, source()).unwrap())),
     ).unwrap()
 }
 
@@ -177,6 +188,8 @@ pub struct RoundTripSample {
     pub pairs: usize,
     pub cases: usize,
     pub max_error: u128,
+    pub refused: usize,
+    allow_lossy_refusal: bool,
 }
 impl RoundTripSample {
     fn check<K: Kind>(
@@ -192,11 +205,20 @@ impl RoundTripSample {
             let original = ExactQty::<K>::new(
                 amount, source_scale, source_scale, source_scale, from.clone(), registry,
             )?;
-            let converted = convert(&original, to, target_scale)?;
+            let converted = match convert(&original, to, target_scale) {
+                Ok(converted) => converted,
+                Err(UnitError::LossyReportingScale) if self.allow_lossy_refusal => {
+                    self.refused += 1;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let restored = convert(&converted.quantity, from, source_scale)?.quantity;
             assert_eq!(restored.kind_and_basis(), original.kind_and_basis());
             assert_eq!((restored.scale(), restored.source_scale(), restored.reporting_scale()),
                 (source_scale, source_scale, source_scale));
+            let returned = convert(&restored, to, target_scale)?.quantity;
+            assert_eq!(returned, converted.quantity);
             self.cases += 1;
             self.max_error = self.max_error.max(restored.mantissa().abs_diff(amount));
         }
@@ -205,8 +227,18 @@ impl RoundTripSample {
 }
 
 pub fn round_trip_sample(registry: &Registry) -> Result<RoundTripSample, UnitError> {
-    let mut sample = RoundTripSample::default();
-    let rounding = rule();
+    round_trip_sample_with_rule(registry, &rule())
+}
+
+pub fn round_trip_sample_with_rule(
+    registry: &Registry,
+    rounding: &RuleId,
+) -> Result<RoundTripSample, UnitError> {
+    let allow_lossy_refusal = matches!(
+        registry.rounding(rounding)?.mode(),
+        RoundingMode::Ceiling | RoundingMode::Floor | RoundingMode::TowardZero | RoundingMode::AwayFromZero,
+    );
+    let mut sample = RoundTripSample { allow_lossy_refusal, ..RoundTripSample::default() };
     let meter = meter();
     let context = MeasurementContext { meter: &meter, period: period() };
     let bases = |kind| {
@@ -216,30 +248,30 @@ pub fn round_trip_sample(registry: &Registry) -> Result<RoundTripSample, UnitErr
         for to in bases(KindId::GasVolume) {
             let scale = if from.unit() == Unit::Mcf && to.unit() == Unit::ThousandCubicMetres { 5 } else { 3 };
             sample.check(registry, from.id(), to.id(), (3, scale), |q, target, scale| {
-                rebase_gas(q, target, context, &Compressibility::Ideal, scale, &rounding, registry)
+                rebase_gas(q, target, context, &Compressibility::Ideal, scale, rounding, registry)
             })?;
             if from.unit() != to.unit() && from.definition() == to.definition() {
                 sample.check::<GasVolume>(registry, from.id(), to.id(), (3, scale),
-                    |q, target, scale| convert_basis(q, target, scale, &rounding, registry))?;
+                    |q, target, scale| convert_basis(q, target, scale, rounding, registry))?;
             }
         }
     }
     for from in bases(KindId::Energy) {
         for to in bases(KindId::Energy) {
             sample.check::<EnergyKind>(registry, from.id(), to.id(), (3, 3),
-                |q, target, scale| convert_basis(q, target, scale, &rounding, registry))?;
+                |q, target, scale| convert_basis(q, target, scale, rounding, registry))?;
         }
     }
     for from in bases(KindId::LiquidVolume) {
         for to in bases(KindId::LiquidVolume).filter(|to| from.definition() == to.definition()) {
             let scale = if from.unit() == Unit::Barrel && to.unit() == Unit::CubicMetre { 3 } else { 2 };
             sample.check::<LiquidVolume>(registry, from.id(), to.id(), (2, scale),
-                |q, target, scale| convert_basis(q, target, scale, &rounding, registry))?;
+                |q, target, scale| convert_basis(q, target, scale, rounding, registry))?;
         }
     }
     for row in bases(KindId::VolumeDistance) {
         sample.check::<VolumeDistance>(registry, row.id(), row.id(), (2, 2),
-            |q, target, scale| convert_basis(q, target, scale, &rounding, registry))?;
+            |q, target, scale| convert_basis(q, target, scale, rounding, registry))?;
     }
     Ok(sample)
 }

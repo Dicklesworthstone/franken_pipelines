@@ -617,7 +617,41 @@ fn illustrative_lauf_case_refuses_mixed_bases() {
 fn sanctioned_pairs_round_trip_at_fixed_seed() {
     let sample = round_trip_sample(&reversible_registry()).unwrap();
     assert_eq!((sample.pairs, sample.cases), (44, 44 * ROUND_TRIP_SAMPLES));
+    assert_eq!(sample.refused, 0);
     assert!(sample.max_error <= 1, "{sample:?}");
+}
+
+#[test]
+fn directed_rules_refuse_unstable_reverse_and_preserve_admitted_pairs() {
+    let registry = reversible_registry();
+    for (rounding, _) in directed_rules() {
+        let sample = round_trip_sample_with_rule(&registry, &rounding).unwrap();
+        assert_eq!(
+            (sample.pairs, sample.cases, sample.refused, sample.max_error),
+            (44, 14 * ROUND_TRIP_SAMPLES, 30 * ROUND_TRIP_SAMPLES, 0),
+            "{rounding}",
+        );
+    }
+    let volume = qty::<LiquidVolume>(100, 2, "BASE-M3-60F-GSV");
+    let barrels = id("BASE-BBL-60F-GSV");
+    let (ceiling, _) = directed_rules()[0].clone();
+    assert_eq!(
+        convert_basis(&volume, &barrels, 2, &ceiling, &registry).unwrap_err(),
+        UnitError::LossyReportingScale,
+    );
+    let converted = convert_basis(&volume, &barrels, 2, &rule(), &registry).unwrap();
+    assert_eq!(converted.quantity.mantissa(), 629);
+    let reversed = convert_basis(&converted.quantity, volume.basis(), 2, &rule(), &registry).unwrap();
+    assert_eq!(reversed.quantity, volume);
+
+    let volume = qty::<LiquidVolume>(62_499_999_999, 0, "BASE-BBL-60F-GSV");
+    let cubic_metres = id("BASE-M3-60F-GSV");
+    let converted = convert_basis(&volume, &cubic_metres, 0, &ceiling, &registry).unwrap();
+    assert_eq!(converted.quantity.mantissa(), 9_936_705_933);
+    assert!(!converted.receipt.rounding.is_exact());
+    let reversed = convert_basis(&converted.quantity, volume.basis(), 0, &ceiling, &registry).unwrap();
+    assert_eq!(reversed.quantity.mantissa(), volume.mantissa() + 1);
+    assert!(reversed.receipt.rounding.is_exact());
 }
 
 #[test]

@@ -50,21 +50,28 @@ arbitrary-precision representation could ultimately produce a fitting result.
 Conversion receipts retain the complete ProductRounding witness. HalfUp ties toward positive infinity; HalfDown toward
 negative infinity; HalfAwayFromZero and HalfTowardZero are separate laws.
 
-For reversible gas, energy and liquids conversions, the reporting-scale guarantee
-is one quantum of the declared source precision. Let `s` be the smaller of the
-incoming amount scale and source scale, and `f` the positive exact factor for
-the ordered pair, including the given Z factors for an EOS rebase. For a nearest
-rule, the supported minimum target scale is the smallest `t` in 0–38 satisfying
-`2 × f × 10^t ≥ 10^s`. For a directed rule, use `f × 10^t ≥ 10^s`. Exact
-rules require a zero remainder on the particular value. The fixtures cover
+For reversible gas, energy and liquids conversions, the round trip differs by
+at most one quantum of the declared source precision. Let `s` be the smaller of
+the incoming amount scale and source scale, and `f` the positive exact factor for
+the ordered pair, including the given Z factors for an EOS rebase. Use
+`2 × f × 10^t ≥ 10^s` for a nearest rule and `f × 10^t ≥ 10^s` for a
+directed rule to estimate the target scale `t` in 0–38. Directed rules can
+accumulate error in the same direction, so the preflight also checks the
+specific amount and rule. Exact rules require a zero remainder. The fixtures cover
 Mcf to thousand cubic metres at scale 5 from scale 3, barrel to cubic metre at
 scale 3 from scale 2, and equal-scale Btu, GJ and same-unit gas rebases. An
-individual amount that fits below the minimum may still pass. Inexact
-conversions must demonstrate the bound by reversing the physical factors
-under the same rule. The inverse check monitors the one rounding in the
-published result and returns `LossyReportingScale` when it cannot preserve
-the declared precision. A caller requesting deliberately quantized energy
-can use `convert_basis_for_reporting` and receives the original rounding witness.
+individual amount can pass at a lower scale. The preflight reverses the
+physical factors under the same rule and checks that the restored amount lies
+within one source quantum. Applying the forward conversion to that restored
+amount must reproduce the published target amount. A pair that fails either
+check, or requires reciprocal factors outside the reverse API's numeric
+representation, returns `LossyReportingScale`.
+
+Deliberate energy quantization uses `convert_basis_for_reporting`. It returns
+an `EnergyReport` with a presentation mantissa, scale, basis and unit, plus
+the complete one-rounding witness. The receipt carries the `ReportingOnly`
+disposition. Quantity arithmetic, basis conversion and FMT-QTY-1 encoding
+require an exact quantity.
 
 `Qty<K, f64>::to_exact` decomposes the IEEE 754 value into its exact binary
 significand and exponent. It requires declared source and target scales and a

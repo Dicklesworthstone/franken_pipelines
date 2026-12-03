@@ -113,19 +113,63 @@ fn fitting_cross_basis_conversions_round_the_full_product() {
 }
 
 #[test]
-fn conversion_uses_amount_scale_and_retains_distinct_source_precision() {
+fn terminal_energy_report_retains_distinct_source_precision() {
     let registry = registry();
     let source = ExactQty::<EnergyKind>::new(i128::MAX, 38, 17, 9, id("SI"), &registry).unwrap();
     assert_eq!(
         convert_basis(&source, &id("BTU-IT"), 3, &rule(), &registry).unwrap_err(),
         UnitError::LossyReportingScale,
     );
-    let result = convert_basis_for_reporting(&source, &id("BTU-IT"), 3, &rule(), &registry).unwrap();
-    assert_eq!(result.quantity.mantissa(), 1613);
-    assert_eq!(result.quantity.source_scale(), 17);
-    assert_eq!(result.quantity.scale(), 3);
-    assert_eq!(result.quantity.reporting_scale(), 3);
-    assert_eq!(result.receipt.source_scale, 17);
+    let report: EnergyReport = convert_basis_for_reporting(&source, &id("BTU-IT"), 3, &rule(), &registry).unwrap();
+    assert_eq!(report.mantissa(), 1613);
+    assert_eq!(report.basis(), &id("BTU-IT"));
+    assert_eq!(report.unit(), Unit::Dth);
+    assert_eq!(report.scale(), 3);
+    assert_eq!(report.receipt().target_scale, 3);
+    assert_eq!(report.receipt().source_scale, 17);
+    assert_eq!(report.receipt().disposition, ConversionDisposition::ReportingOnly);
+
+    let dth = qty::<EnergyKind>(1000, 3, "BTU-IT");
+    assert_eq!(
+        convert_basis(&dth, &id("SI"), 0, &rule(), &registry).unwrap_err(),
+        UnitError::LossyReportingScale,
+    );
+    let report = convert_basis_for_reporting(&dth, &id("SI"), 0, &rule(), &registry).unwrap();
+    assert_eq!((report.mantissa(), report.scale(), report.unit()), (1, 0, Unit::Gigajoule));
+    assert_eq!(report.receipt().source_scale, 3);
+    assert_eq!(report.receipt().rounding_rule, rule());
+    assert!(!report.receipt().rounding.is_exact());
+    assert_eq!(report.receipt().disposition, ConversionDisposition::ReportingOnly);
+}
+
+#[test]
+fn reversible_conversion_requires_representable_reverse_factors() {
+    let fixture = registry();
+    let basis = id("BASE-ENERGY-WIDE-RATIO");
+    let row = BasisRow::new(
+        basis.clone(),
+        Unit::Mmbtu,
+        BasisDefinition::Energy {
+            btu: BtuDef::F59,
+            joules_per_btu: Rational::new(1, u128::MAX - 2).unwrap(),
+        },
+        source(),
+    )
+    .unwrap();
+    let rounding = exact_rule();
+    let registry = Registry::new(
+        fixture.bases().cloned().chain([row]),
+        [fixture.rounding(&rounding).unwrap().clone()],
+    )
+    .unwrap();
+    let zero = ExactQty::<EnergyKind>::new(0, 0, 0, 0, basis, &registry).unwrap();
+    assert_eq!(
+        convert_basis(&zero, &id("SI"), 0, &rounding, &registry).unwrap_err(),
+        UnitError::LossyReportingScale,
+    );
+    let report = convert_basis_for_reporting(&zero, &id("SI"), 0, &rounding, &registry).unwrap();
+    assert_eq!(report.mantissa(), 0);
+    assert!(report.receipt().rounding.is_exact());
 }
 
 #[test]

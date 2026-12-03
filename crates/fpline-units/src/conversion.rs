@@ -9,6 +9,11 @@ pub enum EvidenceCap {
     ModelledUncalibrated,
     RequiresClaimAdmission,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConversionDisposition {
+    Quantity,
+    ReportingOnly,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Factor {
     pub name: &'static str,
@@ -26,6 +31,7 @@ pub struct ConversionReceipt {
     pub source_scale: u8,
     pub target_scale: u8,
     pub cap: EvidenceCap,
+    pub disposition: ConversionDisposition,
     pub aggregation: &'static str,
 }
 impl ClassifiedOutput for ConversionReceipt {
@@ -35,6 +41,53 @@ impl ClassifiedOutput for ConversionReceipt {
 pub struct Conversion<K: Kind> {
     pub quantity: ExactQty<K>,
     pub receipt: ConversionReceipt,
+}
+
+/// An energy amount quantized for a terminal report. Its presentation values
+/// carry no exact-quantity capability.
+///
+/// ```compile_fail,E0308
+/// use fpline_units::{convert_basis, BasisId, EnergyReport, Registry, RuleId};
+/// fn convert_report(report: &EnergyReport, basis: &BasisId, rule: &RuleId, registry: &Registry) {
+///     let _ = convert_basis(report, basis, 3, rule, registry);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use fpline_units::{EnergyKind, EnergyReport, ExactQty};
+/// fn add_report(quantity: &ExactQty<EnergyKind>, report: &EnergyReport) {
+///     let _ = quantity.checked_add(report);
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use fpline_units::EnergyReport;
+/// fn encode_report(report: &EnergyReport) {
+///     let _ = report.encode();
+/// }
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnergyReport {
+    basis: BasisId,
+    unit: Unit,
+    receipt: ConversionReceipt,
+}
+impl EnergyReport {
+    pub const fn mantissa(&self) -> i128 {
+        self.receipt.rounding.value
+    }
+    pub const fn scale(&self) -> u8 {
+        self.receipt.target_scale
+    }
+    pub fn basis(&self) -> &BasisId {
+        &self.basis
+    }
+    pub const fn unit(&self) -> Unit {
+        self.unit
+    }
+    pub const fn receipt(&self) -> &ConversionReceipt {
+        &self.receipt
+    }
 }
 
 struct ConversionInputs {
@@ -64,6 +117,31 @@ fn finish<K: Kind, S: Kind>(
     rule: &RoundingRule,
     inputs: ConversionInputs,
 ) -> Result<Conversion<K>, UnitError> {
+    let receipt = conversion_receipt(
+        quantity, target_scale, rule, inputs, ConversionDisposition::Quantity,
+    )?;
+    Ok(Conversion {
+        quantity: ExactQty::from_row(
+            receipt.rounding.value, target_scale, receipt.source_scale, target_scale, target,
+        )?,
+        receipt,
+    })
+}
+
+fn reverse_precision_error(error: UnitError) -> UnitError {
+    match error {
+        UnitError::Overflow => UnitError::LossyReportingScale,
+        other => other,
+    }
+}
+
+fn conversion_receipt<S: Kind>(
+    quantity: &ExactQty<S>,
+    target_scale: u8,
+    rule: &RoundingRule,
+    inputs: ConversionInputs,
+    disposition: ConversionDisposition,
+) -> Result<ConversionReceipt, UnitError> {
     let factors: Vec<_> = inputs.factors.iter().map(|factor| factor.value).collect();
     let rounding = crate::rational::round_factor_product(
         quantity.mantissa(),
@@ -73,40 +151,43 @@ fn finish<K: Kind, S: Kind>(
         rule.mode(),
     )?;
     let source_scale = quantity.source_scale();
+    if inputs.check_round_trip {
+        // The reverse API forms reciprocal factors before combining them.
+        factors.iter().try_for_each(|factor| Rational::ONE.checked_div(*factor).map(|_| ()))
+            .map_err(reverse_precision_error)?;
+    }
     if inputs.check_round_trip && !rounding.is_exact() {
         let restored = rational::round_inverse_factor_product(
             rounding.value, target_scale, &factors, quantity.scale(), rule.mode(),
-        ).map_err(|error| match error {
-            UnitError::Overflow => UnitError::LossyReportingScale,
-            other => other,
-        })?;
+        ).map_err(reverse_precision_error)?;
         let source_quantum = rational::decimal_factor(
             quantity.scale() - quantity.scale().min(source_scale),
         )?;
         if restored.value.abs_diff(quantity.mantissa()) > source_quantum {
             return Err(UnitError::LossyReportingScale);
         }
+        // The public reverse also checks its return leg. Reproduce the same
+        // target integer so the two rounded values form a stable pair.
+        if restored.value != quantity.mantissa()
+            && rational::round_factor_product(
+                restored.value, quantity.scale(), &factors, target_scale, rule.mode(),
+            ).map_err(reverse_precision_error)?.value != rounding.value
+        {
+            return Err(UnitError::LossyReportingScale);
+        }
     }
-    Ok(Conversion {
-        quantity: ExactQty::from_row(
-            rounding.value,
-            target_scale,
-            source_scale,
-            target_scale,
-            target,
-        )?,
-        receipt: ConversionReceipt {
-            factors: inputs.factors,
-            claims: inputs.claims,
-            heating_value: inputs.heating_value,
-            rounding_rule: rule.id().clone(),
-            rounding_source: rule.source().clone(),
-            rounding,
-            source_scale,
-            target_scale,
-            cap: inputs.cap,
-            aggregation: inputs.aggregation,
-        },
+    Ok(ConversionReceipt {
+        factors: inputs.factors,
+        claims: inputs.claims,
+        heating_value: inputs.heating_value,
+        rounding_rule: rule.id().clone(),
+        rounding_source: rule.source().clone(),
+        rounding,
+        source_scale,
+        target_scale,
+        cap: inputs.cap,
+        disposition,
+        aggregation: inputs.aggregation,
     })
 }
 fn factor(name: &'static str, value: Rational, source: &Source) -> Factor {
@@ -126,7 +207,12 @@ pub fn convert_basis<K: Kind>(
     rounding: &RuleId,
     registry: &Registry,
 ) -> Result<Conversion<K>, UnitError> {
-    convert_basis_inner(quantity, to, target_scale, rounding, registry, true)
+    let check_round_trip = matches!(
+        K::ID,
+        KindId::Energy | KindId::GasVolume | KindId::LiquidVolume | KindId::VolumeDistance
+    );
+    let (target, inputs) = basis_conversion(quantity, to, registry, check_round_trip)?;
+    finish(quantity, target.clone(), target_scale, registry.rounding(rounding)?, inputs)
 }
 
 /// Convert energy directly into an explicitly quantized report. The receipt
@@ -137,18 +223,21 @@ pub fn convert_basis_for_reporting(
     target_scale: u8,
     rounding: &RuleId,
     registry: &Registry,
-) -> Result<Conversion<EnergyKind>, UnitError> {
-    convert_basis_inner(quantity, to, target_scale, rounding, registry, false)
+) -> Result<EnergyReport, UnitError> {
+    let (target, mut inputs) = basis_conversion(quantity, to, registry, false)?;
+    inputs.aggregation = "terminal energy report";
+    let receipt = conversion_receipt(
+        quantity, target_scale, registry.rounding(rounding)?, inputs, ConversionDisposition::ReportingOnly,
+    )?;
+    Ok(EnergyReport { basis: target.id().clone(), unit: target.unit(), receipt })
 }
 
-fn convert_basis_inner<K: Kind>(
+fn basis_conversion<'a, K: Kind>(
     quantity: &ExactQty<K>,
     to: &BasisId,
-    target_scale: u8,
-    rounding: &RuleId,
-    registry: &Registry,
-    reversible: bool,
-) -> Result<Conversion<K>, UnitError> {
+    registry: &'a Registry,
+    check_round_trip: bool,
+) -> Result<(&'a BasisRow, ConversionInputs), UnitError> {
     let from = registered_source(quantity, registry)?;
     let target = registry.basis::<K>(to)?;
     let compatible = match (from.definition(), target.definition()) {
@@ -177,21 +266,17 @@ fn convert_basis_inner<K: Kind>(
             target.source(),
         ),
     ];
-    finish(
-        quantity,
-        target.clone(),
-        target_scale,
-        registry.rounding(rounding)?,
+    Ok((
+        target,
         ConversionInputs {
             factors,
             claims: vec![],
             heating_value: None,
             cap: EvidenceCap::ExactDefinition,
             aggregation: "single quantity",
-            check_round_trip: reversible && matches!(K::ID,
-                KindId::Energy | KindId::GasVolume | KindId::LiquidVolume | KindId::VolumeDistance),
+            check_round_trip,
         },
-    )
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
