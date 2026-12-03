@@ -1,0 +1,629 @@
+//! Comprehensive BD-022 contract tests for `fpline-runtime`.
+#![forbid(unsafe_code)]
+
+use fpline_core::hash;
+use fpline_runtime::budget::{
+    BatchLookupError, BatchStatus, BatchStatusLedger, BudgetClass, CommitOutcome,
+    DURABLE_COMMIT_DEADLINE_MS, DURABLE_COMMIT_PRIORITY, EpisodicBuffer, RuntimeRefusalCode,
+    SIMWORKER_CORES, SIMWORKER_DEADLINE_SECS, SIMWORKER_MEMORY_BYTES, evaluate_simworker_budget,
+};
+use fpline_runtime::caps::{
+    CapabilityKind, CapabilityRow, LawCaps, RegionKind, harvest_cx, law_cx, ledger_writer_cx,
+    narrow_cx, object_store_cx, operations_cx, projection_cx,
+};
+use fpline_runtime::region::{
+    ChildFailure, MAX_RESTARTS_PER_WINDOW, NodeSupervisor, ProjectionStatus, SupervisorTopology,
+    WriterStatus,
+};
+use fpline_runtime::storage::{
+    BackendManifest, BackendSupportStatus, DurabilityClass, DurableFs, FlushMode, IntegrityCheck,
+    PersistFault, crc32c_portable, publish_durable, publish_durable_with_fs, unlink_durable_with_fs,
+};
+use fpline_runtime::{Cx, Time, with_root_cx};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[test]
+fn region_caps_enforce_exact_39_9_rows_and_narrowing() {
+    // Compile-time monotone narrowing on real asupersync::Cx inside a live asupersync runtime:
+    with_root_cx(|root| {
+        let _law = law_cx(root);
+        let _writer = ledger_writer_cx(root);
+        let _obj = object_store_cx(root);
+        let _proj = projection_cx(root);
+        let _harv = harvest_cx(root);
+        let _ops = operations_cx(root);
+        // Narrowing from OperationsCaps -> LawCaps succeeds (monotone subset):
+        let ops = operations_cx(root);
+        let _narrowed_law: Cx<LawCaps> = narrow_cx(&ops);
+    })
+    .expect("asupersync root cx execution");
+
+    // LawRegion denies TIME, REMOTE, RANDOM, IO, SPAWN:
+    for cap in [
+        CapabilityKind::Spawn,
+        CapabilityKind::Time,
+        CapabilityKind::Random,
+        CapabilityKind::Io,
+        CapabilityKind::Remote,
+    ] {
+        assert!(RegionKind::Law.require(cap).is_err(), "Law must deny {cap:?}");
+        assert!(
+            RegionKind::EngineRun.require(cap).is_err(),
+            "EngineRun must deny {cap:?}"
+        );
+    }
+
+    // HarvestRegion is the SOLE leaf region with REMOTE:
+    let remote_regions: Vec<_> = RegionKind::ALL_LEAVES
+        .into_iter()
+        .filter(|r| r.capability_row().remote)
+        .collect();
+    assert_eq!(remote_regions, vec![RegionKind::Harvest]);
+
+    // OperationsRegion is the SOLE leaf region with RANDOM inside fplined:
+    let random_regions: Vec<_> = RegionKind::ALL_LEAVES
+        .into_iter()
+        .filter(|r| r.capability_row().random)
+        .collect();
+    assert_eq!(random_regions, vec![RegionKind::Operations]);
+
+    // Verify exact 5-bit rows against §39.9:
+    assert_eq!(
+        RegionKind::LedgerWriter.capability_row(),
+        CapabilityRow::new(false, true, false, true, false)
+    );
+    assert_eq!(
+        RegionKind::Combiner.capability_row(),
+        CapabilityRow::new(false, true, false, true, false)
+    );
+    assert_eq!(
+        RegionKind::ObjectStore.capability_row(),
+        CapabilityRow::new(false, false, false, true, false)
+    );
+    assert_eq!(
+        RegionKind::Projection.capability_row(),
+        CapabilityRow::new(true, false, false, true, false)
+    );
+    assert_eq!(
+        RegionKind::Harvest.capability_row(),
+        CapabilityRow::new(false, true, false, true, true)
+    );
+    assert_eq!(
+        RegionKind::Operations.capability_row(),
+        CapabilityRow::new(true, true, true, true, false)
+    );
+}
+
+#[test]
+fn restart_window_escalates_on_sixth_panic_within_60s_and_never_restarts_seventh() {
+    let mut sup = NodeSupervisor::new();
+    assert_eq!(sup.node_topology(), SupervisorTopology::OneForOne);
+    assert_eq!(sup.storage_topology(), SupervisorTopology::RestForOne);
+    assert_eq!(sup.authority_topology(), SupervisorTopology::RestForOne);
+
+    sup.register_writer("CELL-FIL", "writer-fil-1", 42)
+        .expect("register writer");
+    let ops_gen_before = sup.operations_generation();
+
+    // First 5 panics within 60s are allowed and restart downstream projections (rest_for_one).
+    for i in 1..=MAX_RESTARTS_PER_WINDOW {
+        let now_ns = u64::from(i) * 5_000_000_000;
+        let generation = sup
+            .report_writer_failure(
+                "CELL-FIL",
+                now_ns,
+                ChildFailure::TransientPanic {
+                    detail: format!("panic #{i}"),
+                },
+            )
+            .expect("within 5-restart budget");
+        assert_eq!(generation, u64::from(i) + 1);
+        assert_eq!(sup.projection_generation(), u64::from(i) + 1);
+        assert_eq!(sup.operations_generation(), ops_gen_before);
+    }
+    assert_eq!(sup.writer_restart_count("CELL-FIL"), 5);
+
+    // 6th panic within 60s escalates to read-only degraded mode (542, exit 4).
+    let err6 = sup
+        .report_writer_failure(
+            "CELL-FIL",
+            30_000_000_000,
+            ChildFailure::TransientPanic {
+                detail: "panic #6".to_owned(),
+            },
+        )
+        .expect_err("6th failure must escalate");
+    assert_eq!(err6.code, RuntimeRefusalCode::WriterDegraded);
+    assert_eq!(err6.exit_code(), 4);
+    assert_eq!(err6.context.as_deref(), Some("CELL-FIL"));
+    assert_eq!(err6.last_verified_seq, Some(42));
+    assert!(err6.fix_commands.iter().any(|c| c == "fpline doctor"));
+    assert!(
+        err6.fix_commands
+            .iter()
+            .any(|c| c.contains("fpline log verify") && c.contains("CELL-FIL"))
+    );
+
+    // 7th attempt never restarts: still degraded with restart count pinned at 5.
+    let err7 = sup
+        .report_writer_failure(
+            "CELL-FIL",
+            31_000_000_000,
+            ChildFailure::TransientPanic {
+                detail: "panic #7".to_owned(),
+            },
+        )
+        .expect_err("no 7th start allowed");
+    assert_eq!(err7.code, RuntimeRefusalCode::WriterDegraded);
+    assert_eq!(sup.writer_restart_count("CELL-FIL"), 5);
+    assert!(matches!(
+        sup.writer_status("CELL-FIL"),
+        Some(WriterStatus::Degraded { last_verified_seq: 42, .. })
+    ));
+    assert_eq!(sup.operations_generation(), ops_gen_before);
+}
+
+#[test]
+fn persistence_fault_degrades_immediately_without_silent_restart() {
+    let mut sup = NodeSupervisor::new();
+    sup.register_writer("CELL-SRC", "writer-src-1", 7)
+        .expect("register");
+
+    let err = sup
+        .report_writer_failure(
+            "CELL-SRC",
+            1_000_000_000,
+            ChildFailure::PersistenceFault {
+                detail: "short write on segment".to_owned(),
+            },
+        )
+        .expect_err("persistence fault must immediately degrade");
+    assert_eq!(err.code, RuntimeRefusalCode::WriterDegraded);
+    assert_eq!(err.exit_code(), 4);
+    assert_eq!(sup.writer_restart_count("CELL-SRC"), 0);
+    assert_eq!(sup.active_writer_count("CELL-SRC"), 0);
+
+    // Subsequent commits fail closed with 542.
+    let commit_err = sup
+        .record_verified_commit("CELL-SRC", 8)
+        .expect_err("degraded writer must refuse commits");
+    assert_eq!(commit_err.code, RuntimeRefusalCode::WriterDegraded);
+    assert_eq!(commit_err.exit_code(), 4);
+}
+
+#[test]
+fn operations_survive_writer_degradation_and_harvest_restarts() {
+    let mut sup = NodeSupervisor::new();
+    sup.register_writer("CELL-REG", "writer-reg-1", 10)
+        .expect("register");
+    sup.register_harvest_source("ferc.ecollection");
+    sup.set_projection_ready(10);
+
+    // Harvest restart leaves storage and operations completely untouched (NodeRegion one_for_one).
+    let harv_gen = sup.report_harvest_failure("ferc.ecollection", 1_000);
+    assert_eq!(harv_gen, 2);
+    assert_eq!(sup.operations_generation(), 1);
+    assert_eq!(sup.projection_generation(), 1);
+
+    // Fresh read ahead of high-water mark returns 540 ProjectionBehind (exit 4).
+    let behind = sup
+        .check_fresh_read("CELL-REG", 11)
+        .expect_err("behind must return 540");
+    assert_eq!(behind.code, RuntimeRefusalCode::ProjectionBehind);
+    assert_eq!(behind.exit_code(), 4);
+
+    // Degrade writer; OperationsRegion doctor probe and 541 ProjectionRebuilding remain responsive.
+    let _ = sup.report_writer_failure(
+        "CELL-REG",
+        2_000,
+        ChildFailure::PersistenceFault {
+            detail: "dir flush error".to_owned(),
+        },
+    );
+    let doctor = sup.doctor_probe();
+    assert_eq!(doctor.operations_generation, 1);
+    assert_eq!(doctor.degraded_contexts.get("CELL-REG"), Some(&10));
+    assert_eq!(
+        doctor.projection_status,
+        ProjectionStatus::Rebuilding {
+            last_verified_seq: 10
+        }
+    );
+
+    let rebuilding = sup
+        .check_fresh_read("CELL-REG", 10)
+        .expect_err("rebuilding must return 541");
+    assert_eq!(rebuilding.code, RuntimeRefusalCode::ProjectionRebuilding);
+    assert_eq!(rebuilding.exit_code(), 4);
+
+    // Trace digest is deterministic and portable.
+    let trace_digest = sup.trace().digest();
+    assert_eq!(trace_digest, sup.trace().digest());
+}
+
+#[test]
+fn single_writer_per_context_enforced() {
+    let mut sup = NodeSupervisor::new();
+    sup.register_writer("CELL-FIL", "writer-a", 1).expect("first writer");
+    let conflict = sup
+        .register_writer("CELL-FIL", "writer-b", 1)
+        .expect_err("second concurrent writer must be refused");
+    assert_eq!(conflict.code, RuntimeRefusalCode::WriterDegraded);
+    assert_eq!(sup.active_writer_count("CELL-FIL"), 1);
+}
+
+#[test]
+fn timeout_after_submit_returns_505_exit_9_and_reconciles_by_original_batch_id() {
+    let mut ledger = BatchStatusLedger::new();
+    let budget = BudgetClass::DurableCommit.to_asupersync_budget(Time::from_nanos(0));
+    assert_eq!(budget.priority, DURABLE_COMMIT_PRIORITY);
+
+    let st = ledger
+        .submit("CELL-FIL", "bat_001", "principal-alpha")
+        .expect("submit");
+    assert_eq!(st, BatchStatus::InFlight);
+
+    // Exceeding 250ms without proof of non-commit returns 505 (exit 9).
+    let outcome = ledger.evaluate_durable_deadline(
+        "CELL-FIL",
+        "bat_001",
+        Duration::from_millis(DURABLE_COMMIT_DEADLINE_MS + 1),
+        false,
+    );
+    assert_eq!(outcome.exit_code(), 9);
+    match outcome {
+        CommitOutcome::Indeterminate { refusal, .. } => {
+            assert_eq!(refusal.code, RuntimeRefusalCode::Indeterminate);
+            assert_eq!(refusal.exit_code(), 9);
+        }
+        other => panic!("expected Indeterminate, got {other:?}"),
+    }
+
+    // Another principal cannot inspect or hijack the uncertain batch id.
+    assert_eq!(
+        ledger.lookup("CELL-FIL", "bat_001", "principal-beta"),
+        Err(BatchLookupError::PrincipalMismatch {
+            batch_id: "bat_001".to_owned()
+        })
+    );
+
+    // Underlying commit completes -> status lookup settles to Committed; retry reuses same id.
+    let digest = hash::hash(b"batch-001-canonical");
+    ledger
+        .mark_committed("CELL-FIL", "bat_001", "principal-alpha", 99, digest)
+        .expect("mark committed");
+    assert_eq!(
+        ledger.lookup("CELL-FIL", "bat_001", "principal-alpha"),
+        Ok(BatchStatus::Committed { seq: 99, digest })
+    );
+    // Resubmitting the same batch_id by the same principal returns the settled Committed status.
+    assert_eq!(
+        ledger.submit("CELL-FIL", "bat_001", "principal-alpha"),
+        Ok(BatchStatus::Committed { seq: 99, digest })
+    );
+}
+
+#[test]
+fn definite_no_commit_returns_exit_6_not_505() {
+    let mut ledger = BatchStatusLedger::new();
+    ledger
+        .submit("CELL-FIL", "bat_002", "principal-alpha")
+        .expect("submit");
+    ledger
+        .mark_definite_absent("CELL-FIL", "bat_002", "principal-alpha")
+        .expect("mark absent");
+
+    let outcome = ledger.evaluate_durable_deadline(
+        "CELL-FIL",
+        "bat_002",
+        Duration::from_millis(300),
+        true,
+    );
+    assert_eq!(outcome.exit_code(), 6);
+    assert!(matches!(
+        outcome,
+        CommitOutcome::DefiniteNoCommit { exit_code: 6, .. }
+    ));
+}
+
+#[test]
+fn episodic_budget_checkpoints_early_and_never_drops_batches() {
+    let mut buf = EpisodicBuffer::new(128);
+    let mut early_checkpoints = 0usize;
+    for i in 0..1_000_u64 {
+        let elapsed = if i % 10 == 0 {
+            Duration::from_micros(1_500) // > 1ms triggers early checkpoint
+        } else {
+            Duration::from_micros(200)
+        };
+        if buf.push(i, elapsed) {
+            early_checkpoints += 1;
+        }
+    }
+    assert!(early_checkpoints >= 100);
+    let chunks = buf.flush_all();
+    let out: Vec<u64> = chunks.into_iter().flatten().collect();
+    assert_eq!(buf.total_in(), 1_000);
+    assert_eq!(buf.total_checkpointed(), 1_000);
+    assert_eq!(out.len(), 1_000);
+    assert_eq!(out, (0..1_000_u64).collect::<Vec<_>>());
+}
+
+#[test]
+fn simworker_timeout_cancels_returns_506_and_publishes_no_cas_root() {
+    let root = hash::hash(b"candidate-root");
+    let over_time = evaluate_simworker_budget(
+        Duration::from_secs(SIMWORKER_DEADLINE_SECS + 1),
+        1024,
+        4,
+        Some(root),
+    );
+    assert!(over_time.cancelled);
+    assert_eq!(over_time.published_cas_root, None);
+    let refusal = over_time.refusal.expect("506 refusal");
+    assert_eq!(refusal.code, RuntimeRefusalCode::SimworkerFailure);
+    assert_eq!(refusal.exit_code(), 4);
+
+    let over_mem = evaluate_simworker_budget(
+        Duration::from_secs(10),
+        SIMWORKER_MEMORY_BYTES + 1,
+        4,
+        Some(root),
+    );
+    assert!(over_mem.cancelled);
+    assert_eq!(over_mem.published_cas_root, None);
+
+    let over_cores = evaluate_simworker_budget(
+        Duration::from_secs(10),
+        1024,
+        SIMWORKER_CORES + 1,
+        Some(root),
+    );
+    assert!(over_cores.cancelled);
+    assert_eq!(over_cores.published_cas_root, None);
+
+    let within = evaluate_simworker_budget(Duration::from_secs(10), 1024, 4, Some(root));
+    assert!(!within.cancelled);
+    assert_eq!(within.published_cas_root, Some(root));
+    assert!(within.refusal.is_none());
+}
+
+#[derive(Default)]
+struct RecordingFs {
+    mode: Option<FlushMode>,
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    calls: Vec<String>,
+    inject_short_write: bool,
+    inject_write_error: bool,
+    inject_out_of_space: bool,
+    inject_corrupt_staged: bool,
+    inject_file_flush_fail: bool,
+    inject_rename_fail: bool,
+    inject_dir_flush_fail: bool,
+}
+
+impl DurableFs for RecordingFs {
+    fn flush_mode(&self) -> FlushMode {
+        self.mode.unwrap_or(FlushMode::DarwinFullFsync)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
+        let mut bytes = self
+            .files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| PersistFault::VerificationFailed {
+                detail: "missing staged file".to_owned(),
+            })?;
+        if self.inject_corrupt_staged && !bytes.is_empty() {
+            bytes[0] ^= 0xff;
+        }
+        Ok(bytes)
+    }
+
+    fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
+        self.calls.push("write_temp".to_owned());
+        if self.inject_out_of_space {
+            return Err(PersistFault::OutOfSpace {
+                detail: "ENOSPC".to_owned(),
+            });
+        }
+        if self.inject_write_error {
+            return Err(PersistFault::WriteError {
+                detail: "EIO".to_owned(),
+            });
+        }
+        if self.inject_short_write {
+            let half = bytes.len() / 2;
+            self.files
+                .insert(temp_path.to_path_buf(), bytes[..half].to_vec());
+            return Ok(half);
+        }
+        self.files.insert(temp_path.to_path_buf(), bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    fn flush_file(&mut self, _temp_path: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+        self.calls.push(format!("flush_file:{}", mode.as_str()));
+        if self.inject_file_flush_fail {
+            return Err(PersistFault::FileFlushFailed {
+                detail: "EIO on fsync".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
+        self.calls.push("rename".to_owned());
+        if self.inject_rename_fail {
+            return Err(PersistFault::RenameFailed {
+                detail: "EXDEV".to_owned(),
+            });
+        }
+        let data = self
+            .files
+            .remove(from)
+            .ok_or_else(|| PersistFault::RenameFailed {
+                detail: "missing source".to_owned(),
+            })?;
+        self.files.insert(to.to_path_buf(), data);
+        Ok(())
+    }
+
+    fn flush_dir(&mut self, _dir: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+        self.calls.push(format!("flush_dir:{}", mode.as_str()));
+        if self.inject_dir_flush_fail {
+            return Err(PersistFault::DirFlushFailed {
+                detail: "EIO on dir fsync".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
+        self.calls.push("remove_file".to_owned());
+        self.files.remove(path);
+        Ok(())
+    }
+}
+
+#[test]
+fn publish_durable_order_and_darwin_full_fsync() {
+    let mut fs = RecordingFs {
+        mode: Some(FlushMode::DarwinFullFsync),
+        ..Default::default()
+    };
+    let payload = b"trench-segment-payload-v1";
+    let digest = hash::hash(payload);
+    let durable = publish_durable_with_fs(
+        &mut fs,
+        Path::new("/virtual/trench"),
+        "seg-0001.fpln",
+        payload,
+        IntegrityCheck::Blake3(digest),
+        DurabilityClass::Durable,
+        true,
+    )
+    .expect("publish succeeds");
+
+    assert_eq!(durable.blake3, digest);
+    assert_eq!(durable.flush_mode, FlushMode::DarwinFullFsync);
+    assert!(!durable.preserved_existing);
+    assert_eq!(
+        fs.calls,
+        vec![
+            "write_temp",
+            "flush_file:darwin_f_fullfsync_and_dir_sync",
+            "rename",
+            "flush_dir:darwin_f_fullfsync_and_dir_sync",
+        ]
+    );
+
+    // Re-publishing identical bytes with preserve_existing preserves existing without rewriting.
+    fs.calls.clear();
+    let again = publish_durable_with_fs(
+        &mut fs,
+        Path::new("/virtual/trench"),
+        "seg-0001.fpln",
+        payload,
+        IntegrityCheck::Crc32c(crc32c_portable(payload)),
+        DurabilityClass::Durable,
+        true,
+    )
+    .expect("idempotent preserve succeeds");
+    assert!(again.preserved_existing);
+    assert!(fs.calls.is_empty());
+
+    // Durable unlink removes file and flushes containing directory.
+    unlink_durable_with_fs(&mut fs, Path::new("/virtual/trench"), "seg-0001.fpln")
+        .expect("unlink durable");
+    assert_eq!(
+        fs.calls,
+        vec!["remove_file", "flush_dir:darwin_f_fullfsync_and_dir_sync"]
+    );
+}
+
+#[test]
+fn publish_durable_never_yields_durable_name_on_any_injected_fault() {
+    let payload = b"canonical-durable-bytes";
+    let check = IntegrityCheck::Blake3(hash::hash(payload));
+    let dir = Path::new("/virtual/faults");
+
+    let cases: [(&str, Box<dyn Fn(&mut RecordingFs)>); 7] = [
+        ("short_write", Box::new(|f| f.inject_short_write = true)),
+        ("write_error", Box::new(|f| f.inject_write_error = true)),
+        ("out_of_space", Box::new(|f| f.inject_out_of_space = true)),
+        ("corrupt_staged", Box::new(|f| f.inject_corrupt_staged = true)),
+        ("file_flush_fail", Box::new(|f| f.inject_file_flush_fail = true)),
+        ("rename_fail", Box::new(|f| f.inject_rename_fail = true)),
+        ("dir_flush_fail", Box::new(|f| f.inject_dir_flush_fail = true)),
+    ];
+
+    for (label, configure) in cases {
+        let mut fs = RecordingFs::default();
+        configure(&mut fs);
+        let result = publish_durable_with_fs(
+            &mut fs,
+            dir,
+            "target.bin",
+            payload,
+            check,
+            DurabilityClass::Durable,
+            false,
+        );
+        assert!(result.is_err(), "fault `{label}` must never yield DurableName");
+        if label != "dir_flush_fail" {
+            assert!(
+                !fs.exists(&dir.join("target.bin")),
+                "fault `{label}` must not leave visible final file"
+            );
+        }
+    }
+
+    // Unsafe path traversal rejected.
+    let mut fs = RecordingFs::default();
+    assert!(matches!(
+        publish_durable_with_fs(
+            &mut fs,
+            dir,
+            "../escape",
+            payload,
+            check,
+            DurabilityClass::Durable,
+            false,
+        ),
+        Err(PersistFault::InvalidPath { .. })
+    ));
+}
+
+#[test]
+fn publish_durable_real_os_round_trip_and_backend_manifest() {
+    let base = std::env::temp_dir().join(format!(
+        "fpline-runtime-os-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&base).expect("create temp test dir");
+    let payload = b"real-os-durable-publish-check";
+    let digest = hash::hash(payload);
+    let published = publish_durable(
+        &base,
+        "chunk.bin",
+        payload,
+        IntegrityCheck::Blake3(digest),
+        DurabilityClass::Durable,
+        false,
+    )
+    .expect("real OS publish_durable");
+    assert_eq!(published.blake3, digest);
+    assert_eq!(std::fs::read(&published.path).expect("read back"), payload);
+
+    let manifest = BackendManifest::current("local_tempfs");
+    assert_eq!(manifest.support_status, BackendSupportStatus::CandidateOnly);
+    assert_eq!(manifest.digest(), manifest.digest());
+}

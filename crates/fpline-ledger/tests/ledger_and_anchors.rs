@@ -1,0 +1,755 @@
+//! Comprehensive BD-023, BD-026, and BD-027 contract tests for `fpline-ledger`.
+#![forbid(unsafe_code)]
+
+use fpline_core::hash;
+use fpline_ledger::anchor::{
+    AnchorError, LegalStampedRecord, ServedAnchor, ServedContextHead, StampedRecord, anchor_diff,
+    publish_anchor, query_as_of_decision, query_as_of_effective, restore_snapshot_or_genesis,
+};
+use fpline_ledger::batch::{
+    ContextId, ContextRef, DeltaRecord, HeadWitness, encode_segment,
+};
+use fpline_ledger::law::{GasAllocationCheck, encode_gas_allocation};
+use fpline_ledger::store::{ContextHead, F2Disposition, LedgerError, LedgerStore, verify_segment_bytes};
+use fpline_runtime::storage::{DurabilityClass, DurableFs, FlushMode, PersistFault};
+use fpline_time::{
+    AvailabilityTime, Instant, LegalTime, QuadTemporalStamp, SupportedTime, TimeEvidence,
+    TimeInterval, TimeSource,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn temp_ledger_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "fpline-ledger-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).expect("create temp ledger dir");
+    dir
+}
+
+fn time_ev(secs: i64) -> TimeEvidence {
+    TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(secs), Some(1))
+        .expect("time evidence")
+}
+
+fn simple_delta(subject: &str, kind: &str, lane: &str, payload: &[u8]) -> DeltaRecord {
+    DeltaRecord {
+        subject: subject.to_owned(),
+        kind: kind.to_owned(),
+        lane: lane.to_owned(),
+        cas_root: None,
+        refs: Vec::new(),
+        payload: payload.to_vec(),
+    }
+}
+
+#[test]
+fn batch_crc_chain_and_v1_v2_readers() {
+    let dir = temp_ledger_dir("crc-chain");
+    let mut store = LedgerStore::open(&dir, "local_testfs").expect("open");
+    let lock_dig = hash::hash(b"stack-lock");
+
+    for i in 1..=3_u64 {
+        let r = store
+            .append_batch(
+                ContextId::CellFil,
+                format!("bat_{i}"),
+                "writer-fil",
+                "rev1",
+                lock_dig,
+                DurabilityClass::Durable,
+                vec![simple_delta("ff_001", "filing", "public", format!("v{i}").as_bytes())],
+                Vec::new(),
+                Some(time_ev(1_700_000_000 + i as i64)),
+            )
+            .expect("append");
+        assert_eq!(r.seq, i);
+    }
+
+    // Healthy verify leaves source bytes untouched.
+    let seg_path = store.active_segment_path(ContextId::CellFil);
+    let orig_bytes = fs::read(&seg_path).expect("read seg");
+    let orig_digest = hash::hash(&orig_bytes);
+    let disp = store
+        .log_verify_segment(ContextId::CellFil, 3, false)
+        .expect("verify");
+    assert!(matches!(disp, F2Disposition::Healthy { last_seq: 3, .. }));
+    assert_eq!(hash::hash(&fs::read(&seg_path).unwrap()), orig_digest);
+
+    // N and N-1 (v1 and v2) segment encoding and decoding both succeed.
+    let batches = store.batches_for(ContextId::CellFil).to_vec();
+    for ver in [1_u16, 2_u16] {
+        let (encoded, _) = encode_segment(ContextId::CellFil, &batches, ver).expect("encode seg");
+        let check = verify_segment_bytes(ContextId::CellFil, &encoded, 3, false);
+        assert!(matches!(check, F2Disposition::Healthy { last_seq: 3, .. }));
+    }
+
+    // Flip one byte inside batch 2 -> CRC32C fails and F2(c) RecordedLoss fires on acked range;
+    // source bytes remain untouched.
+    let mut corrupted = orig_bytes.clone();
+    let mid = corrupted.len() / 2;
+    corrupted[mid] ^= 0x80;
+    let corrupt_digest = hash::hash(&corrupted);
+    let f2c = verify_segment_bytes(ContextId::CellFil, &corrupted, 3, false);
+    assert!(matches!(
+        f2c,
+        F2Disposition::RecordedLoss {
+            acked_boundary_seq: 3,
+            ..
+        }
+    ));
+    assert_eq!(hash::hash(&corrupted), corrupt_digest);
+}
+
+#[test]
+fn stale_witness_duplicate_writer_and_time_evidence_rules() {
+    let dir = temp_ledger_dir("witness-writer");
+    let mut store = LedgerStore::open(&dir, "local_testfs").expect("open");
+    let lock_dig = hash::hash(b"stack-lock");
+
+    // Missing TimeEvidence refused before commit.
+    let missing_t = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_notime",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("ff_1", "filing", "public", b"v1")],
+            Vec::new(),
+            None,
+        )
+        .expect_err("missing TimeEvidence must fail");
+    assert_eq!(missing_t, LedgerError::MissingTimeEvidence);
+    assert_eq!(store.head(ContextId::CellFil).seq, 0);
+
+    // Manual TimeEvidence with no explicit bound defaults to 60s.
+    let manual_t =
+        TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_700_000_000), None)
+            .expect("manual default 60s");
+    assert_eq!(manual_t.offset_bound(), 60);
+
+    let r1 = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_1",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("ff_1", "filing", "public", b"vintage1")],
+            Vec::new(),
+            Some(manual_t),
+        )
+        .expect("commit v1");
+    let r2 = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_2",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("ff_1", "filing", "public", b"vintage2")],
+            vec![HeadWitness {
+                context: ContextId::CellFil,
+                subject: "ff_1".to_owned(),
+                expected_seq: r1.seq,
+                expected_digest: r1.digest,
+            }],
+            Some(time_ev(1_700_000_010)),
+        )
+        .expect("commit v2");
+    assert_eq!(r2.seq, 2);
+
+    // Stale witness naming vintage 1 after vintage 2 committed -> exit 6, no seq consumed.
+    let stale = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_stale",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("ff_1", "filing", "public", b"vintage3")],
+            vec![HeadWitness {
+                context: ContextId::CellFil,
+                subject: "ff_1".to_owned(),
+                expected_seq: r1.seq,
+                expected_digest: r1.digest,
+            }],
+            Some(time_ev(1_700_000_020)),
+        )
+        .expect_err("stale witness must fail");
+    assert_eq!(stale.exit_code(), 6);
+    assert_eq!(store.head(ContextId::CellFil).seq, 2);
+
+    // Duplicate writer refused on CELL-FIL and delta routed to CELL-QUAR as correction request.
+    let dup = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_rogue",
+            "second-principal",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("ff_1", "filing", "lane-b", b"proposed")],
+            Vec::new(),
+            Some(time_ev(1_700_000_030)),
+        )
+        .expect_err("duplicate writer refused");
+    assert!(matches!(
+        dup,
+        LedgerError::DuplicateWriter {
+            context: ContextId::CellFil,
+            quarantined_seq: 1,
+            ..
+        }
+    ));
+    assert_eq!(store.head(ContextId::CellFil).seq, 2);
+    assert_eq!(store.head(ContextId::CellQuar).seq, 1);
+}
+
+#[test]
+fn wrong_i128_allocation_refused_101_and_shipper_split_invariance() {
+    let dir = temp_ledger_dir("alloc-law");
+    let mut store = LedgerStore::open(&dir, "local_testfs").expect("open");
+    let lock_dig = hash::hash(b"stack-lock");
+    let huge: i128 = 1_000_000_000_000_000_000_000_000_000_000; // 10^30
+
+    // Σ ALC = M - 1 with OBA = 0 -> 101 AllocationIncomplete (exit 3).
+    let bad = GasAllocationCheck {
+        point_id: "PT-EMERSON".to_owned(),
+        gas_day: "2027-01-15".to_owned(),
+        vintage: 1,
+        unit: "Dth".to_owned(),
+        shipper_allocations: vec![("S1".to_owned(), huge - 1)],
+        oba_imbalance: 0,
+        metered_total: huge,
+    };
+    let err = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_bad_alc",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta(
+                "alc:PT-EMERSON:2027-01-15",
+                "allocation.gas.v1",
+                "public",
+                &encode_gas_allocation(&bad),
+            )],
+            Vec::new(),
+            Some(time_ev(1_700_000_100)),
+        )
+        .expect_err("unbalanced allocation must refuse 101");
+    assert_eq!(err.exit_code(), 3);
+    assert!(matches!(err, LedgerError::Law(ref l) if l.code == 101));
+
+    // Same with OBA = 1 and split across two shippers -> admitted (PO-TRENCH-4).
+    let good = GasAllocationCheck {
+        point_id: "PT-EMERSON".to_owned(),
+        gas_day: "2027-01-15".to_owned(),
+        vintage: 1,
+        unit: "Dth".to_owned(),
+        shipper_allocations: vec![
+            ("S1".to_owned(), huge / 2),
+            ("S2".to_owned(), huge - (huge / 2) - 1),
+        ],
+        oba_imbalance: 1,
+        metered_total: huge,
+    };
+    let ok = store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_good_alc",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta(
+                "alc:PT-EMERSON:2027-01-15",
+                "allocation.gas.v1",
+                "public",
+                &encode_gas_allocation(&good),
+            )],
+            Vec::new(),
+            Some(time_ev(1_700_000_101)),
+        )
+        .expect("balanced i128 allocation with OBA=1 must commit");
+    assert_eq!(ok.seq, 1);
+}
+
+#[derive(Default)]
+struct DirFlushFaultFs {
+    files: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+impl DurableFs for DirFlushFaultFs {
+    fn flush_mode(&self) -> FlushMode {
+        FlushMode::PosixFsyncDir
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| PersistFault::VerificationFailed {
+                detail: "missing".to_owned(),
+            })
+    }
+    fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
+        self.files.insert(temp_path.to_path_buf(), bytes.to_vec());
+        Ok(bytes.len())
+    }
+    fn flush_file(&mut self, _temp_path: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+        Ok(())
+    }
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
+        let d = self.files.remove(from).unwrap();
+        self.files.insert(to.to_path_buf(), d);
+        Ok(())
+    }
+    fn flush_dir(&mut self, _dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+        Err(PersistFault::DirFlushFailed {
+            detail: "EIO on dir fsync".to_owned(),
+        })
+    }
+    fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
+        self.files.remove(path);
+        Ok(())
+    }
+}
+
+#[test]
+fn dir_flush_eio_triggers_542_degraded_and_505_indeterminate() {
+    let dir = temp_ledger_dir("dir-flush-eio");
+    let mut store = LedgerStore::open(&dir, "local_testfs").expect("open");
+    let mut fault_fs = DirFlushFaultFs::default();
+    let err = store
+        .append_batch_with_fs(
+            &mut fault_fs,
+            ContextId::CellSrc,
+            "bat_eio",
+            "writer-src",
+            "rev1",
+            hash::hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![simple_delta("src_1", "harvest", "public", b"raw")],
+            Vec::new(),
+            Some(time_ev(1_700_000_200)),
+            None,
+        )
+        .expect_err("dir flush EIO must fail closed");
+    assert_eq!(err.exit_code(), 9);
+    match err {
+        LedgerError::PersistenceFault {
+            degraded_refusal,
+            indeterminate_refusal,
+            ..
+        } => {
+            assert_eq!(degraded_refusal.code.code(), 542);
+            assert_eq!(degraded_refusal.exit_code(), 4);
+            assert_eq!(indeterminate_refusal.code.code(), 505);
+            assert_eq!(indeterminate_refusal.exit_code(), 9);
+        }
+        other => panic!("expected PersistenceFault, got {other:?}"),
+    }
+    assert!(store.is_degraded(ContextId::CellSrc).is_some());
+    // Subsequent write returns 542 WriterDegraded (exit 4).
+    let blocked = store
+        .append_batch(
+            ContextId::CellSrc,
+            "bat_after",
+            "writer-src",
+            "rev1",
+            hash::hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![simple_delta("src_2", "harvest", "public", b"raw2")],
+            Vec::new(),
+            Some(time_ev(1_700_000_201)),
+        )
+        .expect_err("degraded context must refuse writes");
+    assert_eq!(blocked.exit_code(), 4);
+}
+
+#[test]
+fn combiner_staged_invisible_and_f2_three_dispositions_plus_repair_561() {
+    let dir = temp_ledger_dir("combiner-f2");
+    let mut store = LedgerStore::open(&dir, "local_testfs").expect("open");
+    let lock_dig = hash::hash(b"lock");
+
+    // Stage cross-context transaction across CELL-SRC and CELL-FIL -> invisible before commit!
+    store
+        .stage_cross_context(
+            "tx_001",
+            vec![
+                (
+                    ContextId::CellSrc,
+                    "bat_src_1".to_owned(),
+                    "writer-src".to_owned(),
+                    vec![simple_delta("src_a", "receipt", "public", b"bytes")],
+                    Vec::new(),
+                ),
+                (
+                    ContextId::CellFil,
+                    "bat_fil_1".to_owned(),
+                    "writer-fil".to_owned(),
+                    vec![simple_delta("ff_a", "filing", "public", b"fact")],
+                    Vec::new(),
+                ),
+            ],
+            "rev1",
+            lock_dig,
+            time_ev(1_700_000_300),
+        )
+        .expect("stage cross-context");
+    assert_eq!(store.head(ContextId::CellSrc), ContextHead::GENESIS);
+    assert_eq!(store.head(ContextId::CellFil), ContextHead::GENESIS);
+
+    // Commit staged transaction -> both become visible together.
+    let receipts = store.commit_staged_transaction("tx_001").expect("commit tx");
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(store.head(ContextId::CellSrc).seq, 1);
+    assert_eq!(store.head(ContextId::CellFil).seq, 1);
+
+    // F2(a) fixture: append uncommitted torn tail bytes past acked seq 1 -> QuarantinedTornTail.
+    let seg_path = store.active_segment_path(ContextId::CellFil);
+    let healthy = fs::read(&seg_path).expect("read");
+    let mut torn = healthy.clone();
+    torn.extend_from_slice(&[0xff, 0x00, 0x10]); // partial length header at tail
+    let f2a = verify_segment_bytes(ContextId::CellFil, &torn, 1, false);
+    assert!(matches!(
+        f2a,
+        F2Disposition::QuarantinedTornTail {
+            verified_prefix_seq: 1,
+            ..
+        }
+    ));
+
+    // F2(b) fixture: staged cross-context damage -> StoppedPossiblyCommitted + repair_prepare/run.
+    fs::write(&seg_path, &torn).expect("write damaged fixture");
+    let f2b = store
+        .log_verify_segment(ContextId::CellFil, 1, true)
+        .expect("verify f2b");
+    assert!(matches!(
+        f2b,
+        F2Disposition::StoppedPossiblyCommitted {
+            verified_prefix_seq: 1,
+            ..
+        }
+    ));
+    let plan = store
+        .repair_prepare(ContextId::CellFil, &f2b, vec!["anc_001".to_owned()])
+        .expect("repair_prepare");
+
+    // Advance an unrelated context head (CELL-DEC) -> repair_run MUST refuse 561 StaleAnchor (exit 6).
+    store
+        .append_batch(
+            ContextId::CellDec,
+            "bat_dec_1",
+            "lead",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("dec_stop", "decision", "public", b"stop")],
+            Vec::new(),
+            Some(time_ev(1_700_000_310)),
+        )
+        .expect("append dec");
+    let stale_repair = store
+        .repair_run(&plan, plan.plan_digest)
+        .expect_err("advanced head must refuse 561");
+    assert_eq!(stale_repair.exit_code(), 6);
+    assert!(matches!(
+        stale_repair,
+        LedgerError::StaleRepairHeads { code: 561, .. }
+    ));
+
+    // Re-prepare on unchanged current heads -> repair_run publishes gen-000002 retaining gen-000001.
+    let plan2 = store
+        .repair_prepare(ContextId::CellFil, &f2b, vec!["anc_001".to_owned()])
+        .expect("re-prepare");
+    let rep = store
+        .repair_run(&plan2, plan2.plan_digest)
+        .expect("repair_run succeeds");
+    assert_eq!(rep.new_generation, 2);
+    assert!(rep.retained_old_segment.exists());
+    assert_eq!(rep.retained_old_digest, hash::hash(&torn));
+    assert_eq!(rep.restored_head.seq, 1);
+    assert!(store.is_degraded(ContextId::CellFil).is_none());
+}
+
+#[test]
+fn anchors_dangling_refs_adr_lead_08_as_of_and_composable_diffs() {
+    let dir = temp_ledger_dir("anchors-diff");
+    let mut store = LedgerStore::open(&dir, "local_testfs").expect("open");
+    let lock_dig = hash::hash(b"lock");
+    let tz_dig = hash::hash(b"iana-2026a");
+
+    let r_src = store
+        .append_batch(
+            ContextId::CellSrc,
+            "bat_s1",
+            "harvester",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("src:rm26", "harvest", "public", b"raw")],
+            Vec::new(),
+            Some(time_ev(1_700_001_000)),
+        )
+        .expect("src1");
+    let anc1 = publish_anchor(
+        &store,
+        "anc_0001",
+        1,
+        1,
+        1,
+        tz_dig,
+        lock_dig,
+        "rev1",
+        time_ev(1_700_001_001),
+    )
+    .expect("anc1");
+
+    // Valid cross-context ref from CELL-FIL -> CELL-SRC seq 1 succeeds.
+    store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_f1",
+            "filing-writer",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "ff:page700:2025".to_owned(),
+                kind: "filing_fact".to_owned(),
+                lane: "public".to_owned(),
+                cas_root: Some(hash::hash(b"cas-obj")),
+                refs: vec![ContextRef {
+                    context: ContextId::CellSrc,
+                    seq: r_src.seq,
+                    digest: r_src.digest,
+                }],
+                payload: b"1000.00".to_vec(),
+            }],
+            Vec::new(),
+            Some(time_ev(1_700_001_010)),
+        )
+        .expect("fil1");
+    store
+        .append_batch(
+            ContextId::CellQuar,
+            "bat_q1",
+            "agent-lane-a",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("memo:1", "memo", "lane-a", b"private-a")],
+            Vec::new(),
+            Some(time_ev(1_700_001_015)),
+        )
+        .expect("quar1");
+    let anc2 = publish_anchor(
+        &store,
+        "anc_0002",
+        1,
+        1,
+        1,
+        tz_dig,
+        lock_dig,
+        "rev1",
+        time_ev(1_700_001_020),
+    )
+    .expect("anc2");
+
+    // ADR-LEAD-08 lane-scoped ServedAnchor: clear head for CELL-FIL, opaque commitment for CELL-QUAR.
+    let key = hash::derive_key("fpline.anchor.lane.v1", b"test-secret");
+    let readable = BTreeSet::from([ContextId::CellSrc, ContextId::CellFil, ContextId::CellQuar]);
+    let served = ServedAnchor::from_anchor(&anc2, "lane-a", &readable, &key);
+    assert!(matches!(
+        served.contexts.get(&ContextId::CellFil),
+        Some(ServedContextHead::Clear(ContextHead { seq: 1, .. }))
+    ));
+    assert!(matches!(
+        served.contexts.get(&ContextId::CellQuar),
+        Some(ServedContextHead::OpaqueCommitment(_))
+    ));
+    // N and N-1 codec round-trip for ServedAnchor.
+    for ver in [1_u16, 2_u16] {
+        let frame = served.encode_frame(ver).expect("encode served anchor");
+        let (decoded, observed_ver) = ServedAnchor::decode_frame(&frame).expect("decode");
+        assert_eq!(observed_ver, ver);
+        assert_eq!(decoded.contexts, served.contexts);
+        assert_eq!(decoded.anchor_digest, served.anchor_digest);
+    }
+
+    // Snapshot mismatch discards snapshot and rebuilds authoritative roots from genesis.
+    let mut bad_roots = anc2.state_roots.clone();
+    bad_roots.insert(ContextId::CellFil, hash::hash(b"tampered"));
+    let restored = restore_snapshot_or_genesis(&store, &anc2, &bad_roots, &anc2.contexts);
+    assert!(!restored.used_snapshot);
+    assert!(restored.discarded_mismatched_snapshot);
+    assert_eq!(restored.verified_state_roots, anc2.state_roots);
+
+    // Zero-lookahead as_of_decision & as_of_effective queries.
+    let t_cut = Instant::from_unix_seconds(1_700_001_020);
+    let interval = TimeInterval::new(
+        Instant::from_unix_seconds(1_700_000_000),
+        Instant::from_unix_seconds(1_700_002_000),
+    )
+    .unwrap();
+    let rec_visible = StampedRecord {
+        context: ContextId::CellFil,
+        seq: 1,
+        stamp: QuadTemporalStamp::new(
+            interval,
+            SupportedTime::at(Instant::from_unix_seconds(1_700_001_005)),
+            AvailabilityTime::at(Instant::from_unix_seconds(1_700_001_010)),
+            time_ev(1_700_001_010),
+        ),
+        value: "visible",
+    };
+    let rec_future_avail = StampedRecord {
+        context: ContextId::CellFil,
+        seq: 1,
+        stamp: QuadTemporalStamp::new(
+            interval,
+            SupportedTime::at(Instant::from_unix_seconds(1_700_001_005)),
+            AvailabilityTime::at(Instant::from_unix_seconds(1_700_001_500)), // after decision cut
+            time_ev(1_700_001_010),
+        ),
+        value: "lookahead",
+    };
+    let rec_unknown_avail = StampedRecord {
+        context: ContextId::CellFil,
+        seq: 1,
+        stamp: QuadTemporalStamp::new(
+            interval,
+            SupportedTime::at(Instant::from_unix_seconds(1_700_001_005)),
+            AvailabilityTime::Unknown,
+            time_ev(1_700_001_010),
+        ),
+        value: "unknown",
+    };
+    let stamped_records = [rec_visible, rec_future_avail, rec_unknown_avail];
+    let res = query_as_of_decision(&anc2, t_cut, &stamped_records);
+    assert_eq!(res.len(), 1);
+    assert_eq!(res[0].value, "visible");
+
+    let legal_ok = LegalStampedRecord {
+        context: ContextId::CellFil,
+        seq: 1,
+        legal_time: LegalTime::new(
+            SupportedTime::at(Instant::from_unix_seconds(1_700_001_000)),
+            interval,
+            AvailabilityTime::at(Instant::from_unix_seconds(1_700_001_005)),
+            time_ev(1_700_001_010),
+        ),
+        value: "tariff-effective",
+    };
+    assert_eq!(
+        query_as_of_effective(&anc2, Instant::from_unix_seconds(1_700_001_100), t_cut, &[legal_ok])
+            .len(),
+        1
+    );
+
+    // Append batches across MULTIPLE contexts (CELL-SRC + CELL-DEC) -> anc3, proving
+    // composable anchor_diff(1,2) ∘ anchor_diff(2,3) == anchor_diff(1,3) even when contexts interleave!
+    store
+        .append_batch(
+            ContextId::CellSrc,
+            "bat_s2",
+            "harvester",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("src:rm26-final", "harvest", "public", b"raw2")],
+            Vec::new(),
+            Some(time_ev(1_700_001_025)),
+        )
+        .expect("src2");
+    store
+        .append_batch(
+            ContextId::CellDec,
+            "bat_d1",
+            "lead",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("dec:m0", "continue", "public", b"ok")],
+            Vec::new(),
+            Some(time_ev(1_700_001_030)),
+        )
+        .expect("dec1");
+    let anc3 = publish_anchor(
+        &store,
+        "anc_0003",
+        1,
+        1,
+        1,
+        tz_dig,
+        lock_dig,
+        "rev1",
+        time_ev(1_700_001_035),
+    )
+    .expect("anc3");
+
+    let d12 = anchor_diff(&store, &anc1, &anc2, None, None, Some("lane-a"));
+    let d23 = anchor_diff(&store, &anc2, &anc3, None, None, Some("lane-a"));
+    let d13 = anchor_diff(&store, &anc1, &anc3, None, None, Some("lane-a"));
+    let composed = d12.compose(&d23).expect("compose");
+    assert_eq!(composed.entries, d13.entries);
+    assert_eq!(composed.digest(), d13.digest());
+
+    // Dangling cross-context reference MUST be rejected at anchor publication.
+    store
+        .append_batch(
+            ContextId::CellScr,
+            "bat_dangling",
+            "screen-writer",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "scr:bad".to_owned(),
+                kind: "screen".to_owned(),
+                lane: "public".to_owned(),
+                cas_root: None,
+                refs: vec![ContextRef {
+                    context: ContextId::CellSrc,
+                    seq: 999,
+                    digest: hash::hash(b"nonexistent"),
+                }],
+                payload: b"bad".to_vec(),
+            }],
+            Vec::new(),
+            Some(time_ev(1_700_001_040)),
+        )
+        .expect("batch appends");
+    let bad_anc = publish_anchor(
+        &store,
+        "anc_bad",
+        1,
+        1,
+        1,
+        tz_dig,
+        lock_dig,
+        "rev1",
+        time_ev(1_700_001_045),
+    )
+    .expect_err("dangling reference must refuse anchor publication");
+    assert!(matches!(bad_anc, AnchorError::DanglingReference { .. }));
+}

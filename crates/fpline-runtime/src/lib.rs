@@ -1,0 +1,51 @@
+//! Admitted M0 Trench structured-concurrency runtime on `asupersync =0.7.0` (BD-022).
+//!
+//! Confines `asupersync::Cx` per D-27, defines the §39.9 region tree and capability rows,
+//! enforces Spork supervision (`one_for_one` node, `rest_for_one` storage, 5 restarts/60 s),
+//! models the §39.9 budget table and batch-id status reconciliation, and provides the single
+//! shared `publish_durable` persistence helper used by `fpline-ledger` (BD-023) and
+//! `fpline-object` (BD-024).
+#![forbid(unsafe_code)]
+
+pub mod budget;
+pub mod caps;
+pub mod region;
+pub mod storage;
+
+pub use asupersync::cx::Cx;
+pub use asupersync::runtime::{Runtime, RuntimeBuilder};
+pub use asupersync::types::{Budget, Time};
+
+/// Execute `f` synchronously inside a single-threaded `asupersync` runtime with a live root `Cx`.
+pub fn with_root_cx<R>(f: impl FnOnce(&Cx) -> R) -> Result<R, String> {
+    let runtime = RuntimeBuilder::current_thread()
+        .build()
+        .map_err(|e| format!("failed to build asupersync current-thread runtime: {e}"))?;
+    runtime.block_on(async {
+        let root = Cx::current()
+            .ok_or_else(|| "asupersync runtime block_on did not install a root Cx".to_owned())?;
+        Ok(f(&root))
+    })
+}
+pub use budget::{
+    BatchLookupError, BatchStatus, BatchStatusLedger, BudgetClass, CommitOutcome,
+    DURABLE_COMMIT_DEADLINE_MS, DURABLE_COMMIT_PRIORITY, EPISODIC_COMMIT_DEADLINE_MS,
+    EpisodicBuffer, RuntimeRefusal, RuntimeRefusalCode, SIMWORKER_CORES, SIMWORKER_DEADLINE_SECS,
+    SIMWORKER_MEMORY_BYTES, SimworkerRunOutcome, evaluate_simworker_budget,
+};
+pub use caps::{
+    CapabilityDenied, CapabilityKind, CapabilityRow, CombinerCaps, EffectCaps, EngineRunCaps,
+    EpisodeHostCaps, HarvestCaps, LawCaps, LedgerWriterCaps, ObjectStoreCaps, OperationsCaps,
+    ProjectionCaps, RegionKind, SearchCaps, SubprocessBridgeCaps, combiner_cx, effect_cx,
+    harvest_cx, law_cx, ledger_writer_cx, narrow_cx, object_store_cx, operations_cx,
+    projection_cx,
+};
+pub use region::{
+    ChildFailure, DoctorSnapshot, MAX_RESTARTS_PER_WINDOW, NodeSupervisor, ProjectionStatus,
+    RESTART_WINDOW_SECS, RegionFailureTrace, SupervisorTopology, TraceEvent, WriterStatus,
+};
+pub use storage::{
+    BackendManifest, BackendSupportStatus, DurabilityClass, DurableFs, DurableName, FlushMode,
+    IntegrityCheck, OsDurableFs, PersistFault, crc32c_portable, publish_durable,
+    publish_durable_with_fs, unlink_durable, unlink_durable_with_fs,
+};

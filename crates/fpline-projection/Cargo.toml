@@ -1,0 +1,25 @@
+[package]
+name = "fpline-projection"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+description = "Deterministic rebuildable projections over pinned fsqlite and KILL-FSQL segment fallback (BD-025)"
+
+[features]
+fsqlite = ["dep:fsqlite", "dep:fsqlite-types"]
+segments-only = []
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-units = { path = "../fpline-units" }
+fpline-money = { path = "../fpline-money" }
+fpline-time = { path = "../fpline-time" }
+fpline-runtime = { path = "../fpline-runtime" }
+fsqlite = { git = "https://github.com/Dicklesworthstone/frankensqlite", rev = "2fd94f0f7a7525f4676f46830df2226406b5f74c", default-features = false, features = ["native"], optional = true }
+fsqlite-types = { git = "https://github.com/Dicklesworthstone/frankensqlite", rev = "2fd94f0f7a7525f4676f46830df2226406b5f74c", default-features = false, features = ["native"], optional = true }
+
+[lints]
+workspace = true

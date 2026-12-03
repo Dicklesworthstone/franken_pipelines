@@ -1,0 +1,86 @@
+# fpline-projection
+
+- **Authoring bead:** `BD-025` (`fpl-bd-025-qce`)
+- **Earliest consuming bead:** `BD-046` (`fpl-bd-046-k82`)
+
+## Purpose
+
+Implement deterministic, disposable projections over pinned `fsqlite` (git rev
+`2fd94f0f7a7525f4676f46830df2226406b5f74c`, feature `fsqlite`, `m0` profile)
+and the `KILL-FSQL` segment fallback (feature `segments-only`, `m0-kill-fsql`
+profile). Projections serve indexed filing and tariff queries pinned to an
+exact whole-cut anchor and are always rebuildable to identical digests from the
+authoritative log and CAS (`INV-SUB-12`).
+
+## Inputs
+
+Authoritative committed `ProjectionBatch` records (per-context monotonic `seq`,
+`batch_digest`, and typed `FilingFactRow` / `TariffTextRow` events), whole-cut
+`ProjectionCut` seals, `RegisteredScale` column specifications, and `FilingQuery`
+/ tariff text queries with optional freshness requirements.
+
+## Outputs
+
+`ProjectedAnswer<T>` carrying the query result, the exact `ProjectionCut` anchor
+at which it was served, the canonical portable BLAKE3 `projection_digest`, the
+active `ProjectionBackendKind`, and `ClassifiedOutput::DisplayOnly`. Rebuilds
+return a `RebuildReceipt`.
+
+## Invariants
+
+- **Single storage class & exact ordered keys:** every indexed exact decimal
+  column stores 16-byte `OrderedDecimalKey` BLOBs
+  (`big_endian(u128_bits(mantissa) XOR 2^127)`). Values not exact at the
+  registered scale are refused without rounding.
+- **Rust-checked aggregation:** sums and means decode into checked `i128`
+  arithmetic in Rust; SQL `SUM`/`AVG` are never used.
+- **Whole-cut consistency:** a projection seals a cut only when every context
+  high-water mark equals that cut's head. Multi-context reads never mix cuts.
+- **Backend parity:** `fsqlite` and `segments-only` produce byte-identical
+  query ordering, aggregates, and canonical BLAKE3 digests over the same log.
+- **Deterministic `Cx` lineage (`INT-FSQL-01`):** every `fsqlite` connection
+  opens through `ConnectionEnv::new_with_root_cx`.
+
+## Refusals
+
+- `FPLINE-REF-540` (`ProjectionBehind`, exit 4): required anchor is ahead of
+  projection high-water marks and `allow_older_cut` is false.
+- `FPLINE-REF-541` (`ProjectionRebuilding`, exit 4): reads arrive while a
+  projection rebuild (including post-drift discard) is in progress.
+- `KeyError::InexactScale` / `ScaleOverflow` / `ArithmeticOverflow` (exit 3):
+  value cannot be represented exactly at the column's registered scale or
+  overflows checked `i128`.
+- `ProjectionError::DriftDetected` / `CutIntegrityViolation` (exit 5).
+
+## Determinism class
+
+`Exact` (§43.1). Two independent rebuilds from the same committed log batches
+and cut produce identical canonical BLAKE3 digests across both `fsqlite` and
+`segments-only` backends.
+
+## Evidence class of outputs
+
+Derived index views (`ClassifiedOutput::DisplayOnly`). Projections never confer
+authority; the authority log and CAS remain the sole source of truth.
+
+## Validity domain
+
+M0 filing facts (Form 2 / 2-A / 3-Q / 6 / 6-Q), tariff text rows, exact
+fixed-point scales `0..=18`, and whole-cut anchor pinning. Spatial R-tree and
+M1+ scheduling/leaderboard tables follow the same pattern in later milestones.
+
+## Oracles
+
+`tests/projection_contract.rs` tests ordered 16-byte BLOB keys across the `i64`
+boundary and extreme negative values, inexact scale refusal, checked `i128`
+aggregation, Form 2/6 2020–2025 dataset parity between `fsqlite` and
+`segments-only`, deterministic rebuilds through `ConnectionEnv::new_with_root_cx`,
+540/541 freshness refusals, and drift detection -> discard -> identical digest
+recovery.
+
+## Known gaps
+
+M0 ships in-memory `fsqlite` connections (`default-features = false` matching
+`franken-stack.lock` `FD-FSQL-00` `features = []`) rebuilt from log/CAS and
+atomic `FMT-PROJ-1` segment snapshots under `segments-only`. Large-scale stage
+`f` reference-host 10-minute SLO timing receipts belong to `BD-100`.

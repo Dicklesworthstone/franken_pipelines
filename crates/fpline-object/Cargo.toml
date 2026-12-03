@@ -1,0 +1,16 @@
+[package]
+name = "fpline-object"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+description = "FMT-CAS-1 durable content-addressed store: 4 MiB chunks, fanout-16 BLAKE3 Merkle, root-last publish, OB-SEAL, reachability GC (BD-024)"
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-runtime = { path = "../fpline-runtime" }
+
+[lints]
+workspace = true

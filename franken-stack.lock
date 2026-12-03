@@ -79,7 +79,7 @@ pin = "=0.5.1"
 git_rev = "2fd94f0f7a7525f4676f46830df2226406b5f74c"
 checksum = ""
 toolchain = "nightly-2026-08-31"
-features = []
+features = ["native"]
 confined_to = ["fpline-projection"]
 closure_paths = [
     "Cargo.toml",

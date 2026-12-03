@@ -1,0 +1,336 @@
+//! Unified `ProjectionStore` facade enforcing whole-cut anchor pinning,
+//! 540/541 freshness refusals, drift diagnosis, and deterministic rebuild from log + CAS.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use fpline_core::OutputClass;
+
+#[cfg(feature = "fsqlite")]
+use crate::fsqlite_engine::FsqliteEngine;
+use crate::keys::{ExactAggregate, RegisteredScale};
+use crate::model::{
+    FilingFactRow, FilingQuery, ProjectedAnswer, ProjectionBackendKind, ProjectionBatch,
+    ProjectionCut, ProjectionError, TariffTextRow,
+};
+use crate::segments::SegmentsEngine;
+
+enum EngineImpl {
+    #[cfg(feature = "fsqlite")]
+    Fsqlite(FsqliteEngine),
+    Segments(SegmentsEngine),
+}
+
+/// Receipt emitted after a deterministic rebuild from authoritative log + CAS.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RebuildReceipt {
+    pub backend: ProjectionBackendKind,
+    pub batches_replayed: u64,
+    pub anchor: ProjectionCut,
+    pub projection_digest: [u8; 32],
+}
+
+/// Deterministic rebuildable projection store (INV-SUB-12: never authoritative).
+pub struct ProjectionStore {
+    engine: EngineImpl,
+    backend_kind: ProjectionBackendKind,
+    rebuilding: Option<String>,
+    last_verified_digest: Option<[u8; 32]>,
+}
+
+impl ProjectionStore {
+    /// Open the `KILL-FSQL` deterministic segment-backed projection store.
+    #[must_use]
+    pub fn open_segments(amount_scale: RegisteredScale) -> Self {
+        Self {
+            engine: EngineImpl::Segments(SegmentsEngine::new(amount_scale)),
+            backend_kind: ProjectionBackendKind::SegmentsOnly,
+            rebuilding: None,
+            last_verified_digest: None,
+        }
+    }
+
+    /// Open the pinned `fsqlite` projection store rooted in deterministic `ConnectionEnv::new_with_root_cx`.
+    #[cfg(feature = "fsqlite")]
+    pub fn open_fsqlite_deterministic(
+        amount_scale: RegisteredScale,
+        trace_id: u64,
+        decision_id: u64,
+        policy_id: u64,
+    ) -> Result<Self, ProjectionError> {
+        let eng = FsqliteEngine::open_deterministic(amount_scale, trace_id, decision_id, policy_id)?;
+        Ok(Self {
+            engine: EngineImpl::Fsqlite(eng),
+            backend_kind: ProjectionBackendKind::Fsqlite,
+            rebuilding: None,
+            last_verified_digest: None,
+        })
+    }
+
+    /// Open the default backend selected by the active BuildProfile feature flags.
+    pub fn open_profile_default(
+        amount_scale: RegisteredScale,
+        trace_id: u64,
+    ) -> Result<Self, ProjectionError> {
+        #[cfg(feature = "fsqlite")]
+        {
+            Self::open_fsqlite_deterministic(amount_scale, trace_id, 1, 1)
+        }
+        #[cfg(not(feature = "fsqlite"))]
+        {
+            let _ = trace_id;
+            Ok(Self::open_segments(amount_scale))
+        }
+    }
+
+    #[must_use]
+    pub const fn backend_kind(&self) -> ProjectionBackendKind {
+        self.backend_kind
+    }
+
+    #[must_use]
+    pub fn is_rebuilding(&self) -> bool {
+        self.rebuilding.is_some()
+    }
+
+    #[must_use]
+    pub fn cut(&self) -> &ProjectionCut {
+        match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.cut(),
+            EngineImpl::Segments(e) => e.cut(),
+        }
+    }
+
+    #[must_use]
+    pub fn high_water_marks(&self) -> BTreeMap<String, u64> {
+        match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.high_water_marks(),
+            EngineImpl::Segments(e) => e.high_water_marks(),
+        }
+    }
+
+    /// Transition into rebuilding state; every read refuses `541 ProjectionRebuilding` (exit 4)
+    /// until `finish_rebuild_from_log` completes.
+    pub fn begin_rebuild(&mut self, reason: impl Into<String>) {
+        self.rebuilding = Some(reason.into());
+    }
+
+    /// Apply one committed batch from the authority log.
+    pub fn apply_batch(&mut self, batch: &ProjectionBatch) -> Result<(), ProjectionError> {
+        match &mut self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.apply_batch(batch),
+            EngineImpl::Segments(e) => e.apply_batch(batch),
+        }
+    }
+
+    /// Seal a verified whole cut once all context high-water marks equal the cut's context heads.
+    pub fn seal_cut(&mut self, cut: ProjectionCut) -> Result<[u8; 32], ProjectionError> {
+        match &mut self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.seal_cut(cut)?,
+            EngineImpl::Segments(e) => e.seal_cut(cut)?,
+        }
+        let digest = self.canonical_digest()?;
+        self.last_verified_digest = Some(digest);
+        Ok(digest)
+    }
+
+    /// Compute the deterministic canonical BLAKE3 digest of the entire projected state.
+    pub fn canonical_digest(&self) -> Result<[u8; 32], ProjectionError> {
+        match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.canonical_digest(),
+            EngineImpl::Segments(e) => Ok(e.canonical_digest()),
+        }
+    }
+
+    /// Doctor drift check: compare current projection digest against `expected_digest`.
+    /// On mismatch, transitions into `rebuilding` state (`541`) and returns `DriftDetected`.
+    /// Authority is never mutated in place.
+    pub fn doctor_verify_digest(
+        &mut self,
+        expected_digest: [u8; 32],
+    ) -> Result<[u8; 32], ProjectionError> {
+        let actual = self.canonical_digest()?;
+        if actual != expected_digest {
+            self.begin_rebuild("doctor digest mismatch");
+            return Err(ProjectionError::DriftDetected {
+                expected: expected_digest,
+                actual,
+            });
+        }
+        self.last_verified_digest = Some(actual);
+        Ok(actual)
+    }
+
+    /// Discard all derived projection state and rebuild deterministically from authoritative
+    /// log batches + verified CAS bytes to the target whole-cut anchor.
+    pub fn rebuild_from_log(
+        &mut self,
+        batches: &[ProjectionBatch],
+        target_cut: ProjectionCut,
+    ) -> Result<RebuildReceipt, ProjectionError> {
+        self.begin_rebuild("rebuild from authoritative log and CAS");
+        match &mut self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.clear()?,
+            EngineImpl::Segments(e) => e.clear(),
+        }
+
+        let mut replayed: u64 = 0;
+        for batch in batches {
+            self.apply_batch(batch)?;
+            replayed += 1;
+        }
+        let digest = self.seal_cut(target_cut.clone())?;
+        self.rebuilding = None;
+        Ok(RebuildReceipt {
+            backend: self.backend_kind,
+            batches_replayed: replayed,
+            anchor: target_cut,
+            projection_digest: digest,
+        })
+    }
+
+    /// Enforce freshness, whole-cut sealing, and rebuild gates before serving any read.
+    fn check_read_gates(
+        &self,
+        required_cut: Option<&ProjectionCut>,
+        allow_older_cut: bool,
+    ) -> Result<(), ProjectionError> {
+        if let Some(ref reason) = self.rebuilding {
+            return Err(ProjectionError::rebuilding(reason.clone()));
+        }
+        let hwm = self.high_water_marks();
+        let sealed = &self.cut().context_heads;
+        for (ctx, &have_seq) in &hwm {
+            if have_seq > 0 && sealed.get(ctx).copied().unwrap_or(0) != have_seq {
+                return Err(ProjectionError::CutIntegrityViolation {
+                    detail: format!(
+                        "projection context '{ctx}' has unsealed hwm {have_seq} vs sealed cut {}",
+                        sealed.get(ctx).copied().unwrap_or(0)
+                    ),
+                });
+            }
+        }
+        for (ctx, &sealed_seq) in sealed {
+            if sealed_seq > 0 && hwm.get(ctx).copied().unwrap_or(0) != sealed_seq {
+                return Err(ProjectionError::CutIntegrityViolation {
+                    detail: format!(
+                        "projection context '{ctx}' sealed cut {sealed_seq} disagrees with hwm {}",
+                        hwm.get(ctx).copied().unwrap_or(0)
+                    ),
+                });
+            }
+        }
+        if let Some(req) = required_cut {
+            let lagging = self.cut().lagging_contexts_against(req);
+            if !lagging.is_empty() && !allow_older_cut {
+                return Err(ProjectionError::behind(
+                    &req.anchor_id,
+                    &self.cut().anchor_id,
+                    lagging,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Query indexed filing facts ordered strictly by exact 16-byte decimal key, returning
+    /// an anchor-pinned answer (§39.8).
+    pub fn query_filing_facts(
+        &self,
+        query: &FilingQuery,
+    ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
+        self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
+        let rows = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.query_filing_facts(query)?,
+            EngineImpl::Segments(e) => e.query_filing_facts(query)?,
+        };
+        let digest = self.canonical_digest()?;
+        Ok(ProjectedAnswer {
+            value: rows,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Compute exact checked `i128` aggregation over matching filing facts in Rust,
+    /// pinned to the active whole cut.
+    pub fn aggregate_filing_amounts(
+        &self,
+        query: &FilingQuery,
+    ) -> Result<ProjectedAnswer<ExactAggregate>, ProjectionError> {
+        self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
+        let agg = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.aggregate_filing_amounts(query)?,
+            EngineImpl::Segments(e) => e.aggregate_filing_amounts(query)?,
+        };
+        let digest = self.canonical_digest()?;
+        Ok(ProjectedAnswer {
+            value: agg,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Deterministic tariff full-text query pinned to the active whole cut.
+    pub fn search_tariffs(
+        &self,
+        query_text: &str,
+        required_cut: Option<&ProjectionCut>,
+        allow_older_cut: bool,
+    ) -> Result<ProjectedAnswer<Vec<TariffTextRow>>, ProjectionError> {
+        self.check_read_gates(required_cut, allow_older_cut)?;
+        let rows = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.search_tariffs(query_text)?,
+            EngineImpl::Segments(e) => e.search_tariffs(query_text),
+        };
+        let digest = self.canonical_digest()?;
+        Ok(ProjectedAnswer {
+            value: rows,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Persist a segment snapshot when using the `KILL-FSQL` segment backend.
+    pub fn persist_segments_snapshot(&self, dir: &Path) -> Result<[u8; 32], ProjectionError> {
+        match &self.engine {
+            EngineImpl::Segments(e) => e.persist_snapshot(dir),
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(_) => Err(ProjectionError::Backend {
+                detail: "persist_segments_snapshot applies only to segments-only backend".into(),
+            }),
+        }
+    }
+
+    /// Test helper: simulate on-disk/memory drift inside `fsqlite` to verify doctor rebuild.
+    #[cfg(feature = "fsqlite")]
+    pub fn inject_test_drift_corrupt_account(
+        &self,
+        fact_id: &str,
+        corrupted_account: &str,
+    ) -> Result<(), ProjectionError> {
+        match &self.engine {
+            EngineImpl::Fsqlite(e) => {
+                e.inject_test_drift_corrupt_account(fact_id, corrupted_account)
+            }
+            EngineImpl::Segments(_) => Err(ProjectionError::Backend {
+                detail: "drift injection requires fsqlite backend".into(),
+            }),
+        }
+    }
+}

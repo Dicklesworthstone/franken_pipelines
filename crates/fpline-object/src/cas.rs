@@ -1,0 +1,1038 @@
+//! FMT-CAS-1 durable root-last CAS store, OB-SEAL journal, RawObject provenance, and
+//! anchor-preserving reachability GC (BD-024).
+
+use crate::merkle::{
+    CHUNK_SIZE, ChunkRef, MerkleLayout, build_merkle_layout_with_chunk_size, bytes_to_hex,
+    chunk_content_digest, compute_root_from_chunks,
+};
+use fpline_core::determinism::{ClassifiedOutput, OutputClass};
+use fpline_core::hash::{self, Digest};
+use fpline_formats::CodecError;
+use fpline_formats::frame::{self, VersionPolicy};
+use fpline_runtime::storage::{
+    DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, PersistFault, publish_durable_with_fs,
+    unlink_durable_with_fs,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// FPLN frame kind for FMT-CAS-1 root manifests.
+pub const FMT_CAS_ROOT_KIND: u16 = 0xCA51;
+/// FPLN frame kind for OB-SEAL journal records.
+pub const FMT_CAS_JOURNAL_KIND: u16 = 0xCA52;
+/// Maximum root manifest body size (16 MiB).
+pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+/// Format version policy (N = 1).
+pub const CAS_VERSION_POLICY: VersionPolicy = VersionPolicy::initial();
+
+/// Provenance attached to a `RawObject` (§47.6).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawProvenance {
+    pub source_key: String,
+    pub parser_id: String,
+    pub parser_version: String,
+    pub locator: String,
+    pub retrieved_at_utc: String,
+}
+
+impl ClassifiedOutput for RawProvenance {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+/// Published FMT-CAS-1 root manifest linking a Merkle root to its ordered chunk list
+/// and optional `RawObject` SHA-256 + provenance.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CasManifest {
+    pub root: Digest,
+    pub total_bytes: u64,
+    pub levels: u8,
+    pub raw_sha256: [u8; 32],
+    pub chunks: Vec<ChunkRef>,
+    pub provenance: Option<RawProvenance>,
+}
+
+impl CasManifest {
+    pub fn raw_sha256_hex(&self) -> String {
+        bytes_to_hex(&self.raw_sha256)
+    }
+
+    pub fn encode_body(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(self.root.as_bytes());
+        out.extend_from_slice(&self.total_bytes.to_le_bytes());
+        out.push(self.levels);
+        out.extend_from_slice(&self.raw_sha256);
+        out.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
+        for c in &self.chunks {
+            out.extend_from_slice(&c.index.to_le_bytes());
+            out.extend_from_slice(&c.byte_len.to_le_bytes());
+            out.extend_from_slice(c.digest.as_bytes());
+        }
+        match &self.provenance {
+            None => out.push(0),
+            Some(p) => {
+                out.push(1);
+                write_str(&mut out, &p.source_key);
+                write_str(&mut out, &p.parser_id);
+                write_str(&mut out, &p.parser_version);
+                write_str(&mut out, &p.locator);
+                write_str(&mut out, &p.retrieved_at_utc);
+            }
+        }
+        out
+    }
+
+    pub fn encode_frame(&self) -> Result<Vec<u8>, CasError> {
+        let body = self.encode_body();
+        frame::encode(
+            FMT_CAS_ROOT_KIND,
+            CAS_VERSION_POLICY.current(),
+            &body,
+            MAX_MANIFEST_BYTES,
+        )
+        .map_err(CasError::Codec)
+    }
+
+    pub fn decode_frame(bytes: &[u8]) -> Result<Self, CasError> {
+        let f = frame::decode(bytes, FMT_CAS_ROOT_KIND, CAS_VERSION_POLICY, MAX_MANIFEST_BYTES)
+            .map_err(CasError::Codec)?;
+        Self::decode_body(f.body)
+    }
+
+    pub fn decode_body(body: &[u8]) -> Result<Self, CasError> {
+        let mut cursor = 0usize;
+        let root = Digest::from_bytes(read_array::<32>(body, &mut cursor)?);
+        let total_bytes = u64::from_le_bytes(read_array::<8>(body, &mut cursor)?);
+        let levels = read_u8(body, &mut cursor)?;
+        let raw_sha256 = read_array::<32>(body, &mut cursor)?;
+        let count = u32::from_le_bytes(read_array::<4>(body, &mut cursor)?) as usize;
+        if count == 0 {
+            return Err(CasError::Codec(CodecError::InvalidField("chunks")));
+        }
+        let remaining = body.len().saturating_sub(cursor);
+        let needed_chunk_bytes = count.saturating_mul(40);
+        if needed_chunk_bytes > remaining {
+            return Err(CasError::Codec(CodecError::Truncated {
+                needed: cursor.saturating_add(needed_chunk_bytes),
+                available: body.len(),
+            }));
+        }
+        let mut chunks = Vec::with_capacity(count);
+        for expected_idx in 0..count {
+            let index = u32::from_le_bytes(read_array::<4>(body, &mut cursor)?);
+            if index as usize != expected_idx {
+                return Err(CasError::Codec(CodecError::NonCanonical("chunk index")));
+            }
+            let byte_len = u32::from_le_bytes(read_array::<4>(body, &mut cursor)?);
+            let digest = Digest::from_bytes(read_array::<32>(body, &mut cursor)?);
+            chunks.push(ChunkRef {
+                index,
+                digest,
+                byte_len,
+            });
+        }
+        let has_prov = read_u8(body, &mut cursor)?;
+        let provenance = match has_prov {
+            0 => None,
+            1 => Some(RawProvenance {
+                source_key: read_str(body, &mut cursor)?,
+                parser_id: read_str(body, &mut cursor)?,
+                parser_version: read_str(body, &mut cursor)?,
+                locator: read_str(body, &mut cursor)?,
+                retrieved_at_utc: read_str(body, &mut cursor)?,
+            }),
+            _ => return Err(CasError::Codec(CodecError::InvalidField("provenance flag"))),
+        };
+        if cursor != body.len() {
+            return Err(CasError::Codec(CodecError::TrailingBytes));
+        }
+
+        // Verify Merkle root matches chunk list.
+        let (computed_root, computed_levels) = compute_root_from_chunks(&chunks);
+        if computed_root != root || computed_levels != levels {
+            return Err(CasError::MerkleRootMismatch {
+                expected: root,
+                observed: computed_root,
+            });
+        }
+        let sum_len: u64 = chunks.iter().map(|c| u64::from(c.byte_len)).sum();
+        if sum_len != total_bytes {
+            return Err(CasError::Codec(CodecError::InvalidField("total_bytes")));
+        }
+
+        Ok(Self {
+            root,
+            total_bytes,
+            levels,
+            raw_sha256,
+            chunks,
+            provenance,
+        })
+    }
+}
+
+impl ClassifiedOutput for CasManifest {
+    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
+}
+
+/// OB-SEAL obligation lifecycle state (§39.4, §39.7).
+/// Conservation invariant: `reserved == committed + aborted + live`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum ObSealStatus {
+    Live,
+    Committed,
+    Aborted,
+}
+
+impl ObSealStatus {
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Live => 1,
+            Self::Committed => 2,
+            Self::Aborted => 3,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Live),
+            2 => Some(Self::Committed),
+            3 => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+}
+
+impl ClassifiedOutput for ObSealStatus {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+/// Journal entry for one `OB-SEAL` staged set.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObSealRecord {
+    pub obligation_id: String,
+    pub root: Digest,
+    pub chunks: Vec<Digest>,
+    pub status: ObSealStatus,
+}
+
+impl ObSealRecord {
+    pub fn encode_frame(&self) -> Result<Vec<u8>, CasError> {
+        let mut body = Vec::new();
+        write_str(&mut body, &self.obligation_id);
+        body.extend_from_slice(self.root.as_bytes());
+        body.push(self.status.as_u8());
+        body.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
+        for c in &self.chunks {
+            body.extend_from_slice(c.as_bytes());
+        }
+        frame::encode(
+            FMT_CAS_JOURNAL_KIND,
+            CAS_VERSION_POLICY.current(),
+            &body,
+            MAX_MANIFEST_BYTES,
+        )
+        .map_err(CasError::Codec)
+    }
+
+    pub fn decode_frame(bytes: &[u8]) -> Result<Self, CasError> {
+        let f = frame::decode(
+            bytes,
+            FMT_CAS_JOURNAL_KIND,
+            CAS_VERSION_POLICY,
+            MAX_MANIFEST_BYTES,
+        )
+        .map_err(CasError::Codec)?;
+        let mut cursor = 0usize;
+        let obligation_id = read_str(f.body, &mut cursor)?;
+        let root = Digest::from_bytes(read_array::<32>(f.body, &mut cursor)?);
+        let status = ObSealStatus::from_u8(read_u8(f.body, &mut cursor)?)
+            .ok_or(CasError::Codec(CodecError::InvalidField("ob_seal_status")))?;
+        let count = u32::from_le_bytes(read_array::<4>(f.body, &mut cursor)?) as usize;
+        let remaining = f.body.len().saturating_sub(cursor);
+        let needed_bytes = count.saturating_mul(32);
+        if needed_bytes > remaining {
+            return Err(CasError::Codec(CodecError::Truncated {
+                needed: cursor.saturating_add(needed_bytes),
+                available: f.body.len(),
+            }));
+        }
+        let mut chunks = Vec::with_capacity(count);
+        for _ in 0..count {
+            chunks.push(Digest::from_bytes(read_array::<32>(f.body, &mut cursor)?));
+        }
+        if cursor != f.body.len() {
+            return Err(CasError::Codec(CodecError::TrailingBytes));
+        }
+        Ok(Self {
+            obligation_id,
+            root,
+            chunks,
+            status,
+        })
+    }
+}
+
+impl ClassifiedOutput for ObSealRecord {
+    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
+}
+
+/// OB-SEAL accounting summary verifying `reserved == committed + aborted + live`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObSealConservation {
+    pub reserved: usize,
+    pub committed: usize,
+    pub aborted: usize,
+    pub live: usize,
+}
+
+impl ObSealConservation {
+    pub const fn holds(self) -> bool {
+        self.reserved == self.committed + self.aborted + self.live
+    }
+}
+
+impl ClassifiedOutput for ObSealConservation {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+/// Receipt returned when storing a `RawObject`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawObjectReceipt {
+    pub root: Digest,
+    pub raw_sha256: [u8; 32],
+    pub total_bytes: u64,
+    pub chunk_count: usize,
+    pub obligation_id: String,
+    pub provenance: RawProvenance,
+}
+
+impl RawObjectReceipt {
+    pub fn raw_sha256_hex(&self) -> String {
+        bytes_to_hex(&self.raw_sha256)
+    }
+}
+
+impl ClassifiedOutput for RawObjectReceipt {
+    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
+}
+
+/// Anchor root reference supplied to reachability GC (covers both old and current anchors).
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct AnchorRetention {
+    pub anchor_id: String,
+    pub roots: BTreeSet<Digest>,
+}
+
+/// GC disposition summary with deterministic reachability digest.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GcReport {
+    pub retained_roots: BTreeSet<Digest>,
+    pub retained_chunks: BTreeSet<Digest>,
+    pub collected_roots: BTreeSet<Digest>,
+    pub collected_chunks: BTreeSet<Digest>,
+    pub reachability_digest: Digest,
+}
+
+impl ClassifiedOutput for GcReport {
+    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CasError {
+    Persist(PersistFault),
+    Codec(CodecError),
+    MissingChunk { root: Digest, chunk: Digest },
+    MissingRoot { root: Digest },
+    MerkleRootMismatch { expected: Digest, observed: Digest },
+    ChunkDigestMismatch { expected: Digest, observed: Digest },
+    RawSha256Mismatch { expected_hex: String, observed_hex: String },
+    ObligationAlreadyResolved { obligation_id: String, status: ObSealStatus },
+    ObligationNotFound { obligation_id: String },
+    AnchorProtected { root: Digest, anchor_id: String },
+    Io { detail: String },
+}
+
+impl fmt::Display for CasError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Persist(e) => write!(f, "CAS persistence fault: {e}"),
+            Self::Codec(e) => write!(f, "CAS codec error: {e}"),
+            Self::MissingChunk { root, chunk } => {
+                write!(f, "CAS root {root} references missing chunk {chunk}")
+            }
+            Self::MissingRoot { root } => write!(f, "CAS root {root} is not published"),
+            Self::MerkleRootMismatch { expected, observed } => {
+                write!(f, "CAS Merkle root mismatch: expected {expected}, observed {observed}")
+            }
+            Self::ChunkDigestMismatch { expected, observed } => {
+                write!(f, "CAS chunk digest mismatch: expected {expected}, observed {observed}")
+            }
+            Self::RawSha256Mismatch {
+                expected_hex,
+                observed_hex,
+            } => write!(
+                f,
+                "RawObject SHA-256 mismatch: expected {expected_hex}, observed {observed_hex}"
+            ),
+            Self::ObligationAlreadyResolved {
+                obligation_id,
+                status,
+            } => write!(
+                f,
+                "OB-SEAL obligation `{obligation_id}` already resolved as {status:?}"
+            ),
+            Self::ObligationNotFound { obligation_id } => {
+                write!(f, "OB-SEAL obligation `{obligation_id}` not found")
+            }
+            Self::AnchorProtected { root, anchor_id } => {
+                write!(f, "cannot collect CAS root {root}: protected by anchor `{anchor_id}`")
+            }
+            Self::Io { detail } => write!(f, "CAS I/O error: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for CasError {}
+
+impl From<PersistFault> for CasError {
+    fn from(value: PersistFault) -> Self {
+        Self::Persist(value)
+    }
+}
+
+/// Durable FMT-CAS-1 Content-Addressed Store.
+pub struct CasStore {
+    root_dir: PathBuf,
+    chunks_dir: PathBuf,
+    roots_dir: PathBuf,
+    journal_dir: PathBuf,
+    chunk_size: usize,
+    obligations: BTreeMap<String, ObSealRecord>,
+    published_roots: BTreeSet<Digest>,
+    published_chunks: BTreeSet<Digest>,
+    next_obligation_seq: u64,
+}
+
+impl CasStore {
+    /// Open or initialize a CAS store on disk with standard 4 MiB chunks.
+    pub fn open(root_dir: impl AsRef<Path>) -> Result<Self, CasError> {
+        Self::open_with_chunk_size(root_dir, CHUNK_SIZE)
+    }
+
+    /// Open or initialize a CAS store with an explicit chunk size (e.g. smaller for tests).
+    pub fn open_with_chunk_size(
+        root_dir: impl AsRef<Path>,
+        chunk_size: usize,
+    ) -> Result<Self, CasError> {
+        if chunk_size == 0 {
+            return Err(CasError::Io {
+                detail: "CAS chunk_size must be positive".into(),
+            });
+        }
+        let root_dir = root_dir.as_ref().to_path_buf();
+        let chunks_dir = root_dir.join("chunks");
+        let roots_dir = root_dir.join("roots");
+        let journal_dir = root_dir.join("journal");
+        for dir in [&root_dir, &chunks_dir, &roots_dir, &journal_dir] {
+            fs::create_dir_all(dir).map_err(|e| CasError::Io {
+                detail: format!("failed creating `{}`: {e}", dir.display()),
+            })?;
+        }
+
+        let mut store = Self {
+            root_dir,
+            chunks_dir,
+            roots_dir,
+            journal_dir,
+            chunk_size,
+            obligations: BTreeMap::new(),
+            published_roots: BTreeSet::new(),
+            published_chunks: BTreeSet::new(),
+            next_obligation_seq: 1,
+        };
+        store.reload_from_disk()?;
+        Ok(store)
+    }
+
+    /// Scan durable chunks, published roots, and OB-SEAL journal records from disk.
+    /// Any incomplete staged temporary files (`.staging.*.tmp`) remain invisible.
+    pub fn reload_from_disk(&mut self) -> Result<(), CasError> {
+        self.published_chunks.clear();
+        self.published_roots.clear();
+        self.obligations.clear();
+
+        for entry in read_dir_sorted(&self.chunks_dir)? {
+            let name = entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Some(hex) = name.strip_suffix(".chunk")
+                && let Ok(digest) = Digest::parse_hex(hex)
+            {
+                self.published_chunks.insert(digest);
+            }
+        }
+
+        for entry in read_dir_sorted(&self.roots_dir)? {
+            let name = entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            if let Some(hex) = name.strip_suffix(".root")
+                && let Ok(digest) = Digest::parse_hex(hex)
+            {
+                let raw = fs::read(&entry).map_err(|e| CasError::Io {
+                    detail: format!("failed reading root `{}`: {e}", entry.display()),
+                })?;
+                let manifest = CasManifest::decode_frame(&raw)?;
+                if manifest.root != digest {
+                    return Err(CasError::MerkleRootMismatch {
+                        expected: digest,
+                        observed: manifest.root,
+                    });
+                }
+                self.published_roots.insert(digest);
+            }
+        }
+
+        let mut max_seq = 0u64;
+        for entry in read_dir_sorted(&self.journal_dir)? {
+            let name = entry
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if name.starts_with('.') || !name.ends_with(".obseal") {
+                continue;
+            }
+            let raw = fs::read(&entry).map_err(|e| CasError::Io {
+                detail: format!("failed reading journal `{}`: {e}", entry.display()),
+            })?;
+            let rec = ObSealRecord::decode_frame(&raw)?;
+            if let Some(num) = rec
+                .obligation_id
+                .strip_prefix("obseal_")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                max_seq = max_seq.max(num);
+            }
+            self.obligations.insert(rec.obligation_id.clone(), rec);
+        }
+        self.next_obligation_seq = max_seq + 1;
+        Ok(())
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn chunk_path(&self, digest: Digest) -> PathBuf {
+        self.chunks_dir.join(format!("{}.chunk", digest.to_hex()))
+    }
+
+    pub fn root_path(&self, root: Digest) -> PathBuf {
+        self.roots_dir.join(format!("{}.root", root.to_hex()))
+    }
+
+    pub fn has_root(&self, root: Digest) -> bool {
+        self.published_roots.contains(&root)
+    }
+
+    pub fn has_chunk(&self, chunk: Digest) -> bool {
+        self.published_chunks.contains(&chunk)
+    }
+
+    pub fn published_roots(&self) -> &BTreeSet<Digest> {
+        &self.published_roots
+    }
+
+    pub fn obligations(&self) -> &BTreeMap<String, ObSealRecord> {
+        &self.obligations
+    }
+
+    pub fn ob_seal_conservation(&self) -> ObSealConservation {
+        let mut committed = 0;
+        let mut aborted = 0;
+        let mut live = 0;
+        for rec in self.obligations.values() {
+            match rec.status {
+                ObSealStatus::Live => live += 1,
+                ObSealStatus::Committed => committed += 1,
+                ObSealStatus::Aborted => aborted += 1,
+            }
+        }
+        ObSealConservation {
+            reserved: self.obligations.len(),
+            committed,
+            aborted,
+            live,
+        }
+    }
+
+    /// Store canonical bytes with root-last publication using the real OS filesystem.
+    pub fn put_bytes(&mut self, bytes: &[u8]) -> Result<(CasManifest, String), CasError> {
+        let mut fs = OsDurableFs::new();
+        self.put_bytes_with_fs(&mut fs, bytes, None)
+    }
+
+    /// Store a `RawObject` with provenance metadata and independent SHA-256 verification.
+    pub fn put_raw_object(
+        &mut self,
+        bytes: &[u8],
+        provenance: RawProvenance,
+    ) -> Result<RawObjectReceipt, CasError> {
+        let mut fs = OsDurableFs::new();
+        let (manifest, obligation_id) =
+            self.put_bytes_with_fs(&mut fs, bytes, Some(provenance.clone()))?;
+        Ok(RawObjectReceipt {
+            root: manifest.root,
+            raw_sha256: manifest.raw_sha256,
+            total_bytes: manifest.total_bytes,
+            chunk_count: manifest.chunks.len(),
+            obligation_id,
+            provenance,
+        })
+    }
+
+    /// Stage chunks under a live `OB-SEAL` obligation WITHOUT publishing the root yet.
+    /// Useful for crash/abort/mixed-reference testing and explicit two-phase staging.
+    pub fn stage_bytes_with_fs<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        bytes: &[u8],
+        provenance: Option<RawProvenance>,
+    ) -> Result<(CasManifest, String), CasError> {
+        let layout: MerkleLayout = build_merkle_layout_with_chunk_size(bytes, self.chunk_size);
+        let obligation_id = format!("obseal_{:08}", self.next_obligation_seq);
+        self.next_obligation_seq += 1;
+
+        let chunk_digests: Vec<Digest> = layout.chunks.iter().map(|c| c.digest).collect();
+        let live_rec = ObSealRecord {
+            obligation_id: obligation_id.clone(),
+            root: layout.root,
+            chunks: chunk_digests,
+            status: ObSealStatus::Live,
+        };
+        self.write_obligation_with_fs(fs, &live_rec)?;
+        self.obligations.insert(obligation_id.clone(), live_rec);
+
+        // Stage and durably publish every chunk (preserving existing identical chunks).
+        if bytes.is_empty() {
+            let chunk = layout.chunks[0];
+            let name = format!("{}.chunk", chunk.digest.to_hex());
+            publish_durable_with_fs(
+                fs,
+                &self.chunks_dir,
+                &name,
+                &[],
+                IntegrityCheck::Blake3(chunk.digest),
+                DurabilityClass::Durable,
+                true,
+            )?;
+            self.published_chunks.insert(chunk.digest);
+        } else {
+            for (chunk, slice) in layout.chunks.iter().zip(bytes.chunks(self.chunk_size)) {
+                let name = format!("{}.chunk", chunk.digest.to_hex());
+                publish_durable_with_fs(
+                    fs,
+                    &self.chunks_dir,
+                    &name,
+                    slice,
+                    IntegrityCheck::Blake3(chunk.digest),
+                    DurabilityClass::Durable,
+                    true,
+                )?;
+                self.published_chunks.insert(chunk.digest);
+            }
+        }
+
+        let manifest = CasManifest {
+            root: layout.root,
+            total_bytes: layout.total_bytes,
+            levels: layout.levels,
+            raw_sha256: layout.raw_sha256,
+            chunks: layout.chunks,
+            provenance,
+        };
+        Ok((manifest, obligation_id))
+    }
+
+    /// Publish a previously staged manifest (root-last) after verifying EVERY chunk exists
+    /// durably, then resolve its `OB-SEAL` obligation to `Committed` exactly once.
+    pub fn commit_root_with_fs<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        manifest: &CasManifest,
+        obligation_id: &str,
+    ) -> Result<(), CasError> {
+        let Some(existing) = self.obligations.get(obligation_id).cloned() else {
+            return Err(CasError::ObligationNotFound {
+                obligation_id: obligation_id.to_owned(),
+            });
+        };
+        if existing.status != ObSealStatus::Live {
+            return Err(CasError::ObligationAlreadyResolved {
+                obligation_id: obligation_id.to_owned(),
+                status: existing.status,
+            });
+        }
+        if existing.root != manifest.root {
+            return Err(CasError::MerkleRootMismatch {
+                expected: existing.root,
+                observed: manifest.root,
+            });
+        }
+
+        // Verify Merkle root matches manifest chunks and EVERY chunk is durably present.
+        let (computed_root, computed_levels) = compute_root_from_chunks(&manifest.chunks);
+        if computed_root != manifest.root || computed_levels != manifest.levels {
+            return Err(CasError::MerkleRootMismatch {
+                expected: manifest.root,
+                observed: computed_root,
+            });
+        }
+        for chunk in &manifest.chunks {
+            let path = self.chunk_path(chunk.digest);
+            if !fs.exists(&path) {
+                return Err(CasError::MissingChunk {
+                    root: manifest.root,
+                    chunk: chunk.digest,
+                });
+            }
+        }
+
+        let frame = manifest.encode_frame()?;
+        let frame_digest = hash::hash(&frame);
+        let root_name = format!("{}.root", manifest.root.to_hex());
+        publish_durable_with_fs(
+            fs,
+            &self.roots_dir,
+            &root_name,
+            &frame,
+            IntegrityCheck::Blake3(frame_digest),
+            DurabilityClass::Durable,
+            true,
+        )?;
+        self.published_roots.insert(manifest.root);
+
+        let committed = ObSealRecord {
+            status: ObSealStatus::Committed,
+            ..existing
+        };
+        self.write_obligation_with_fs(fs, &committed)?;
+        self.obligations.insert(obligation_id.to_owned(), committed);
+        Ok(())
+    }
+
+    /// Full stage -> verify -> root-last publish -> OB-SEAL commit in one call.
+    pub fn put_bytes_with_fs<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        bytes: &[u8],
+        provenance: Option<RawProvenance>,
+    ) -> Result<(CasManifest, String), CasError> {
+        let (manifest, obligation_id) = self.stage_bytes_with_fs(fs, bytes, provenance)?;
+        self.commit_root_with_fs(fs, &manifest, &obligation_id)?;
+        Ok((manifest, obligation_id))
+    }
+
+    /// Abort a live `OB-SEAL` staged set exactly once so its uncommitted root remains invisible.
+    pub fn abort_seal(&mut self, obligation_id: &str) -> Result<(), CasError> {
+        let mut fs = OsDurableFs::new();
+        self.abort_seal_with_fs(&mut fs, obligation_id)
+    }
+
+    pub fn abort_seal_with_fs<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        obligation_id: &str,
+    ) -> Result<(), CasError> {
+        let Some(existing) = self.obligations.get(obligation_id).cloned() else {
+            return Err(CasError::ObligationNotFound {
+                obligation_id: obligation_id.to_owned(),
+            });
+        };
+        if existing.status != ObSealStatus::Live {
+            return Err(CasError::ObligationAlreadyResolved {
+                obligation_id: obligation_id.to_owned(),
+                status: existing.status,
+            });
+        }
+        let aborted = ObSealRecord {
+            status: ObSealStatus::Aborted,
+            ..existing
+        };
+        self.write_obligation_with_fs(fs, &aborted)?;
+        self.obligations.insert(obligation_id.to_owned(), aborted);
+        Ok(())
+    }
+
+    /// Read and cryptographically verify a published manifest and all its chunk bytes
+    /// (verifying BOTH every chunk BLAKE3, the Merkle root, AND the complete raw SHA-256).
+    pub fn get_verified(&self, root: Digest) -> Result<(CasManifest, Vec<u8>), CasError> {
+        let fs = OsDurableFs::new();
+        self.get_verified_with_fs(&fs, root)
+    }
+
+    pub fn get_verified_with_fs<F: DurableFs>(
+        &self,
+        fs: &F,
+        root: Digest,
+    ) -> Result<(CasManifest, Vec<u8>), CasError> {
+        let root_path = self.root_path(root);
+        if !fs.exists(&root_path) {
+            return Err(CasError::MissingRoot { root });
+        }
+        let raw_manifest = fs.read_bytes(&root_path)?;
+        let manifest = CasManifest::decode_frame(&raw_manifest)?;
+        if manifest.root != root {
+            return Err(CasError::MerkleRootMismatch {
+                expected: root,
+                observed: manifest.root,
+            });
+        }
+
+        let cap = usize::try_from(manifest.total_bytes)
+            .unwrap_or(MAX_MANIFEST_BYTES)
+            .min(MAX_MANIFEST_BYTES);
+        let mut payload = Vec::with_capacity(cap);
+        for chunk in &manifest.chunks {
+            let chunk_path = self.chunk_path(chunk.digest);
+            if !fs.exists(&chunk_path) {
+                return Err(CasError::MissingChunk {
+                    root,
+                    chunk: chunk.digest,
+                });
+            }
+            let chunk_bytes = fs.read_bytes(&chunk_path)?;
+            let observed = chunk_content_digest(&chunk_bytes);
+            if observed != chunk.digest {
+                return Err(CasError::ChunkDigestMismatch {
+                    expected: chunk.digest,
+                    observed,
+                });
+            }
+            if chunk_bytes.len() as u32 != chunk.byte_len {
+                return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
+            }
+            payload.extend_from_slice(&chunk_bytes);
+        }
+
+        let observed_sha = hash::sha256_bytes(&payload);
+        if observed_sha != manifest.raw_sha256 {
+            return Err(CasError::RawSha256Mismatch {
+                expected_hex: manifest.raw_sha256_hex(),
+                observed_hex: bytes_to_hex(&observed_sha),
+            });
+        }
+        Ok((manifest, payload))
+    }
+
+    /// Explicitly refuse collecting a root referenced by any anchor, naming the anchor.
+    pub fn verify_collectable(
+        &self,
+        root: Digest,
+        anchors: &[AnchorRetention],
+    ) -> Result<(), CasError> {
+        for anchor in anchors {
+            if anchor.roots.contains(&root) {
+                return Err(CasError::AnchorProtected {
+                    root,
+                    anchor_id: anchor.anchor_id.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Reachability garbage collection preserving EVERY object reachable from:
+    /// - any anchor (old OR current) in `anchors`, AND
+    /// - any `Live` `OB-SEAL` staged obligation.
+    ///
+    /// Unlinks unreachable roots and chunks durably (flushing containing directories).
+    pub fn gc_by_reachability(
+        &mut self,
+        anchors: &[AnchorRetention],
+    ) -> Result<GcReport, CasError> {
+        let mut fs = OsDurableFs::new();
+        self.gc_by_reachability_with_fs(&mut fs, anchors)
+    }
+
+    pub fn gc_by_reachability_with_fs<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        anchors: &[AnchorRetention],
+    ) -> Result<GcReport, CasError> {
+        let mut retained_roots = BTreeSet::new();
+        let mut retained_chunks = BTreeSet::new();
+
+        // 1. Retain every root named by any anchor (old or current).
+        for anchor in anchors {
+            for &root in &anchor.roots {
+                if self.published_roots.contains(&root) {
+                    retained_roots.insert(root);
+                }
+            }
+        }
+
+        // 2. Retain every root & chunk belonging to a LIVE OB-SEAL obligation.
+        for rec in self.obligations.values() {
+            if rec.status == ObSealStatus::Live {
+                if self.published_roots.contains(&rec.root) {
+                    retained_roots.insert(rec.root);
+                }
+                for &chunk in &rec.chunks {
+                    if self.published_chunks.contains(&chunk) {
+                        retained_chunks.insert(chunk);
+                    }
+                }
+            }
+        }
+
+        // 3. Expand retained roots into their full chunk closures.
+        for &root in &retained_roots {
+            let raw = fs.read_bytes(&self.root_path(root))?;
+            let manifest = CasManifest::decode_frame(&raw)?;
+            for chunk in &manifest.chunks {
+                retained_chunks.insert(chunk.digest);
+            }
+        }
+
+        // 4. Collect unreachable roots first, then unreachable chunks, flushing dirs.
+        let mut collected_roots = BTreeSet::new();
+        let all_roots: Vec<Digest> = self.published_roots.iter().copied().collect();
+        for root in all_roots {
+            if !retained_roots.contains(&root) {
+                let name = format!("{}.root", root.to_hex());
+                unlink_durable_with_fs(fs, &self.roots_dir, &name)?;
+                self.published_roots.remove(&root);
+                collected_roots.insert(root);
+            }
+        }
+
+        let mut collected_chunks = BTreeSet::new();
+        let all_chunks: Vec<Digest> = self.published_chunks.iter().copied().collect();
+        for chunk in all_chunks {
+            if !retained_chunks.contains(&chunk) {
+                let name = format!("{}.chunk", chunk.to_hex());
+                unlink_durable_with_fs(fs, &self.chunks_dir, &name)?;
+                self.published_chunks.remove(&chunk);
+                collected_chunks.insert(chunk);
+            }
+        }
+
+        let reachability_digest = compute_reachability_digest(&retained_roots, &retained_chunks);
+        Ok(GcReport {
+            retained_roots,
+            retained_chunks,
+            collected_roots,
+            collected_chunks,
+            reachability_digest,
+        })
+    }
+
+    fn write_obligation_with_fs<F: DurableFs>(
+        &self,
+        fs: &mut F,
+        rec: &ObSealRecord,
+    ) -> Result<(), CasError> {
+        let frame = rec.encode_frame()?;
+        let digest = hash::hash(&frame);
+        let name = format!("{}.obseal", rec.obligation_id);
+        publish_durable_with_fs(
+            fs,
+            &self.journal_dir,
+            &name,
+            &frame,
+            IntegrityCheck::Blake3(digest),
+            DurabilityClass::Durable,
+            false,
+        )?;
+        Ok(())
+    }
+}
+
+fn compute_reachability_digest(roots: &BTreeSet<Digest>, chunks: &BTreeSet<Digest>) -> Digest {
+    let mut h = hash::Hasher::new();
+    h.update(b"fpline.cas.reachability.v1\0");
+    h.update(&(roots.len() as u64).to_le_bytes());
+    for r in roots {
+        h.update(r.as_bytes());
+    }
+    h.update(&(chunks.len() as u64).to_le_bytes());
+    for c in chunks {
+        h.update(c.as_bytes());
+    }
+    h.finalize()
+}
+
+fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>, CasError> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| CasError::Io {
+        detail: format!("failed reading directory `{}`: {e}", dir.display()),
+    })? {
+        let entry = entry.map_err(|e| CasError::Io {
+            detail: e.to_string(),
+        })?;
+        out.push(entry.path());
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn read_u8(buf: &[u8], cursor: &mut usize) -> Result<u8, CasError> {
+    let Some(&b) = buf.get(*cursor) else {
+        return Err(CasError::Codec(CodecError::Truncated {
+            needed: *cursor + 1,
+            available: buf.len(),
+        }));
+    };
+    *cursor += 1;
+    Ok(b)
+}
+
+fn read_array<const N: usize>(buf: &[u8], cursor: &mut usize) -> Result<[u8; N], CasError> {
+    let end = cursor.saturating_add(N);
+    if end > buf.len() {
+        return Err(CasError::Codec(CodecError::Truncated {
+            needed: end,
+            available: buf.len(),
+        }));
+    }
+    let mut out = [0u8; N];
+    out.copy_from_slice(&buf[*cursor..end]);
+    *cursor = end;
+    Ok(out)
+}
+
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn read_str(buf: &[u8], cursor: &mut usize) -> Result<String, CasError> {
+    let len = u32::from_le_bytes(read_array::<4>(buf, cursor)?) as usize;
+    let end = cursor.saturating_add(len);
+    if end > buf.len() {
+        return Err(CasError::Codec(CodecError::Truncated {
+            needed: end,
+            available: buf.len(),
+        }));
+    }
+    let s = std::str::from_utf8(&buf[*cursor..end])
+        .map_err(|_| CasError::Codec(CodecError::InvalidUtf8))?
+        .to_owned();
+    *cursor = end;
+    Ok(s)
+}

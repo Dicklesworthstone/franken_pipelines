@@ -109,7 +109,8 @@ main_deps = ["asupersync =0.7.0", "core"]
 kloc_target = 8.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-runtime/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-ledger"
@@ -119,7 +120,8 @@ main_deps = ["runtime", "formats"]
 kloc_target = 12.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-ledger/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-object"
@@ -129,7 +131,8 @@ main_deps = ["runtime", "formats"]
 kloc_target = 7.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-object/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-projection"
@@ -139,7 +142,8 @@ main_deps = ["runtime", "fsqlite rev"]
 kloc_target = 10.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-projection/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-claim"
@@ -680,7 +684,8 @@ main_deps = ["R", "V, E and K behind milestone-profile features (§42.2)"]
 kloc_target = 12.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-service/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-verbs"

@@ -9,7 +9,7 @@ description = "Strict FMT-ENV-1 responses, continuations and outcome framing"
 
 [dependencies]
 fpline-registry = { path = "../fpline-registry" }
-serde = { version = "=1.0.219", features = ["derive"] }
+serde = { version = "=1.0.229", features = ["derive"] }
 
 [lints]
 workspace = true
