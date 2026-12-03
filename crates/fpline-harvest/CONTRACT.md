@@ -476,9 +476,9 @@ intent, changed epochs, off-plan endpoints and retained confidentiality.
 
 ### BD-050 governed response completion and raw-byte handoff
 
-PreparedRequest binds one real planned governor reservation to a fixed client,
-identity content encoding and optional validators from an accepted prior
-representation. Validator reuse requires the exact world, source, material,
+PreparedRequest binds one real planned governor reservation to a GET with an
+empty request body, a fixed client, identity content encoding and optional
+validators from an accepted prior representation. Validator reuse requires the exact world, source, material,
 credential, client and endpoint scope. Original source labels are retained and
 joined through conditional requests; a later less restrictive policy cannot
 release old private validators or candidate bytes.
@@ -492,7 +492,8 @@ validators. HTTP 401 and 403 retain AccessControlPresent 342. Only allowlisted
 response metadata survives; cookies and credential headers are discarded.
 
 Successful capture computes SHA-256 over the exact bytes and retains local
-retrieval, endpoint, safe headers, original request, plan and source label.
+retrieval, endpoint, safe headers, original request method/body SHA-256, plan and
+source label.
 RawCandidate rechecks current admission and retained restrictions before exposing
 those bytes to the parser or object owner. A conditional 304 or byte-identical
 200 retains the original raw identity and retrieval time while recording a
@@ -529,3 +530,45 @@ Governor recovery accommodates every admitted bounded state, including all
 pipeline-day bindings. The 32 MiB codec cap covers the compile-time calculated
 worst case; the recovery regression exceeds the former 16 MiB cap and completes
 an original reservation exactly once after restoration.
+
+### BD-051 CER dataset completeness over admitted vintages
+
+CER coverage queries consume the actual parsed replacement history. They name
+the full exact series key, a half-open civil-day range, required volume/energy
+or capacity quantities and the expected schema fingerprint. LatestAtCut selects
+the latest eligible whole issuer vintage. ExactAtCut binds a revision and raw
+SHA-256 for an explicitly labelled historical admitted-vintage read. Publication,
+retrieval, admission availability and authority sequence must fit the cut in
+both modes. A known exact capture forced across a cut boundary refuses 208 after
+current disclosure checks; an unknown capture is not invented as lookahead.
+
+Every requested date is Complete, Missing, Withdrawn, Duplicate or missing named
+required quantities. Zero and signed values remain present data. Exact parsed
+units are checked, schema mismatch refuses 242, and contiguous gaps are listed
+as explicit missing windows. Any gap makes require_complete refuse 201. The
+current result never takes rows from an older replacement to fill its holes.
+
+A separate last_complete witness records the original capture and admission of
+the most recent contiguous complete state for the same series, dates, quantities
+and schema. Repeated captures, decimal spelling changes, row order changes and
+unrelated-series changes cannot refresh that witness. A real intervening change,
+withdrawal, blank or duplicate breaks the sequence; a subsequent reinstatement
+has its own issuer vintage and original coordinates. The old witness remains
+separate from the current result and supplies no fallback values.
+
+Current and retained projections apply the existing CER full-lineage rights,
+field/form and confidentiality checks before returning data or diagnostics.
+The view exposes the complete joined restrictions, source hashes, admission
+witnesses, material sequence and availability for downstream guarded use.
+Implementation, schema, request, exact selected snapshot, cut and outcomes are
+bound in its deterministic identity. Requests are limited to 4,096 civil days
+and retain the existing bounded history limits.
+
+This is a completeness calculation over supplied admitted source evidence. It
+does not authenticate that evidence, admit a new schema fingerprint, publish a
+coverage receipt or infer publication from transport. Freshness enforcement
+requires an admitted source latency policy; the generic quarantine registry,
+durable projections and the official Northwest qualification remain unfinished.
+The parser-backed tests exercise latest and exact reads, gaps, quantities,
+duplicates, withdrawals, amendments, repeated captures, schema pins, cut fences
+and current or retained disclosure restrictions.

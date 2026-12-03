@@ -197,6 +197,14 @@ impl PreparedRequest {
     pub fn headers(&self) -> &RequestHeaders {
         &self.headers
     }
+    /// This acquisition adapter supports read-only GETs with no request body.
+    /// A transport must use these values, not choose an implicit request method.
+    pub fn method(&self) -> &'static str {
+        "GET"
+    }
+    pub fn body(&self) -> &'static [u8] {
+        b""
+    }
     pub fn dispatch(&self) -> &PlannedDispatch {
         &self.dispatch
     }
@@ -448,6 +456,11 @@ impl PreparedRequest {
         }
         let metadata = RawMetadata {
             source_sha256,
+            request_method: self.method().to_owned(),
+            request_body_sha256: SourceSha256::parse_hex(
+                &Digest::from_bytes(sha256_bytes(self.body())).to_hex(),
+            )
+            .map_err(|_| invalid("request SHA-256 cannot form an identity"))?,
             size: response.body.len() as u64,
             media_type: media_type.to_owned(),
             endpoint: self.dispatch.endpoint().to_owned(),
@@ -521,6 +534,8 @@ pub enum ContentRejection {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RawMetadata {
     pub source_sha256: SourceSha256,
+    pub request_method: String,
+    pub request_body_sha256: SourceSha256,
     pub size: u64,
     pub media_type: String,
     pub endpoint: String,
@@ -676,6 +691,8 @@ impl AttemptObservation {
         out.number(u64::from(dispatch.attempt()))?;
         out.at(dispatch.scheduled_at())?;
         out.at(dispatch.dispatched_at())?;
+        out.text("GET")?;
+        out.bytes(&sha256_bytes(b""))?;
         out.text(request_headers.user_agent())?;
         out.text(request_headers.accept_encoding())?;
         encode_text(&mut out, request_headers.if_none_match())?;

@@ -14,7 +14,11 @@ use fpline_claim::{
 use fpline_core::{Digest, hash::hash};
 use fpline_time::{AvailabilityTime, CivilDate, Instant};
 use fpline_units::Rational;
-pub use history::{CerGasHistory, CerLastAvailable, CerPublication, CerSeriesSnapshot};
+pub use history::{
+    CerCoverageDayState, CerCoverageGap, CerCoverageQuantity, CerCoverageRead, CerCoverageRequest,
+    CerCoverageView, CerCoverageWitness, CerDayCoverage, CerGasHistory, CerLastAvailable,
+    CerPublication, CerSeriesSnapshot, MAX_CER_COVERAGE_DAYS,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,

@@ -1,5 +1,10 @@
 //! Immutable whole-capture replacement history. Omitted rows are withdrawals;
 //! selection never fills a later snapshot's holes from older data.
+mod coverage;
+pub use coverage::{
+    CerCoverageDayState, CerCoverageGap, CerCoverageQuantity, CerCoverageRead, CerCoverageRequest,
+    CerCoverageView, CerCoverageWitness, CerDayCoverage, MAX_CER_COVERAGE_DAYS,
+};
 use super::*;
 use fpline_claim::{
     DisclosureForm, Existence, GuardedOutput, Label, Projected, QueryCut, RightsManifest,

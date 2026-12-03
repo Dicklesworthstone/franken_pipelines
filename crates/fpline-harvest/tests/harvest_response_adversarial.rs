@@ -17,7 +17,13 @@ use source_common::{Fixture, ROBOTS, at, digest, id, registry, visible};
 
 /// One invalid-content case: HTTP status, response headers, body bytes, whether the
 /// transfer completed, and the rejection the validator must report.
-type InvalidContentCase = (u16, &'static [(&'static str, &'static str)], &'static [u8], bool, ContentRejection);
+type InvalidContentCase = (
+    u16,
+    &'static [(&'static str, &'static str)],
+    &'static [u8],
+    bool,
+    ContentRejection,
+);
 
 const ENDPOINT: &str = "https://example.invalid/fixture.one/data/2026.csv";
 const OTHER_YEAR: &str = "https://example.invalid/fixture.one/data/2027.csv";
@@ -160,6 +166,8 @@ fn accepted_bytes_keep_exact_hash_representation_and_request_provenance() {
     let mut case = Scenario::new(ConditionalGet::IfAvailable);
     assert_eq!(case.prepared.headers().user_agent(), "fpline-source");
     assert_eq!(case.prepared.headers().accept_encoding(), "identity");
+    assert_eq!(case.prepared.method(), "GET");
+    assert!(case.prepared.body().is_empty());
     assert_eq!(case.prepared.headers().if_none_match(), None);
     assert_eq!(case.prepared.headers().if_modified_since(), None);
     let request_id = case.plan.request_id(0, 0).unwrap();
@@ -181,6 +189,11 @@ fn accepted_bytes_keep_exact_hash_representation_and_request_provenance() {
         SourceSha256::parse_hex("f342c66667af405302ffa10f1b1d5504f997c02bd6f40fc1f8b51ce899a4033f")
             .unwrap();
     assert_eq!(metadata.source_sha256, expected);
+    assert_eq!(metadata.request_method, "GET");
+    assert_eq!(
+        metadata.request_body_sha256.to_hex(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
     assert_ne!(metadata.source_sha256, SourceSha256::parse_hex(
         "72dd2f8b83b52307b1b5d83c69c0a87880969f3db15740e7e1991193827d7e34",
     ).unwrap(), "normalizing line endings changes the source object");
