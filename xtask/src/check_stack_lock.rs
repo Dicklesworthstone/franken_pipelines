@@ -1155,6 +1155,14 @@ pub(crate) fn verify_live_profile_invocation(
     root: &Path, profiles_src: &str, manifest: &BuildProfilesManifest,
     profile: &BuildProfile, catalog: &LockedWorkspaceMetadata,
 ) -> Result<(CargoMetadata, String), String> {
+    verify_live_profile_units(root, profiles_src, manifest, profile, catalog)
+        .map(|(metadata, digest, _)| (metadata, digest))
+}
+
+pub(crate) fn verify_live_profile_units(
+    root: &Path, profiles_src: &str, manifest: &BuildProfilesManifest,
+    profile: &BuildProfile, catalog: &LockedWorkspaceMetadata,
+) -> Result<(CargoMetadata, String, BTreeSet<crate::check_deps::ProductionUnit>), String> {
     let lock_path = root.join("Cargo.lock");
     let lock = fs::read(&lock_path).map_err(|e| format!("Cargo.lock: {e}"))?;
     let graph = load_isolated_profile_graph(profile, catalog, root)?;
@@ -1199,7 +1207,7 @@ pub(crate) fn verify_live_profile_invocation(
         ("lock", jstr(receipt.lock_digest)), ("manifest", jstr(receipt.manifest_digest)),
         ("row", jstr(receipt.profile_row_digest)), ("units", jstr(graph.unit_graph_digest)),
     ]);
-    Ok((meta, blake3_digest(proof.to_canonical_json().as_bytes())))
+    Ok((meta, blake3_digest(proof.to_canonical_json().as_bytes()), graph.production_units))
 }
 
 // ============================================================================

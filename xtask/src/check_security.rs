@@ -31,13 +31,13 @@ use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
 use crate::check_deps::{
     BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage, RIDER_LICENSE_REF,
     parse_build_profiles_toml, parse_cargo_lock_checksums, parse_cargo_metadata_json,
-    parse_git_source_rev,
+    is_full_40_hex, parse_git_source_rev,
 };
 use crate::check_flags::{Tok, TokKind, find_matching, lex_rust};
 use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, Json};
 use crate::profile_activation::{load_locked_workspace_metadata, profile_activation};
-use crate::check_stack_lock::verify_live_profile_invocation;
+use crate::check_stack_lock::{verify_live_profile_invocation, verify_live_profile_units};
 use crate::toml_lite::{self, Value as TomlValue};
 
 pub const REFUSAL_OT_HELD: &str = "FPLINE-REF-482";
@@ -1159,10 +1159,18 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
     findings
 }
 
-pub fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str) -> Result<(usize, Vec<SecretFinding>), String> {
+fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path>) -> Result<(usize, Vec<SecretFinding>), String> {
+    let mut tool_state = Vec::new();
+    if let Some(workspace) = workspace {
+        let root = workspace.canonicalize().map_err(|e| format!("scan workspace {}: {e}", workspace.display()))?;
+        tool_state.extend([".git", "target", ".beads", "node_modules"].map(|dir| root.join(dir)));
+        if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
+            tool_state.push(crate::rust_scan::clean_path(&root.join(target)));
+        }
+    }
     let mut files = Vec::new();
     for p in paths {
-        collect_scannable_files(p, &mut files)?;
+        collect_scannable_files(p, &tool_state, &mut files)?;
     }
     files.sort();
     files.dedup();
@@ -1178,14 +1186,15 @@ pub fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str) -> Result<(usize, V
     Ok((files.len(), findings))
 }
 
-fn collect_scannable_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn collect_scannable_files(path: &Path, tool_state: &[PathBuf], out: &mut Vec<PathBuf>) -> Result<(), String> {
     let boundary = path.canonicalize().map_err(|e| format!("scan target `{}`: {e}", path.display()))?;
-    collect_scannable_entries(path, &boundary, &mut BTreeSet::new(), out)
+    collect_scannable_entries(path, &boundary, tool_state, &mut BTreeSet::new(), out)
 }
 
 fn collect_scannable_entries(
     path: &Path,
     boundary: &Path,
+    tool_state: &[PathBuf],
     visited: &mut BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
@@ -1200,21 +1209,18 @@ fn collect_scannable_entries(
     if !path.is_dir() {
         return Err(format!("scan target `{}` does not exist", path.display()));
     }
-    if !visited.insert(canonical) {
+    if !visited.insert(canonical.clone()) {
         return Ok(());
     }
     let dir = fs::read_dir(path).map_err(|e| format!("failed to read dir `{}`: {e}", path.display()))?;
     let mut entries = collect_directory_paths(path, dir.map(|entry| entry.map(|e| e.path())))?;
     entries.sort();
     for e in entries {
-        if e.file_name().and_then(|name| name.to_str()) == Some(".git")
-            || e.is_dir() && e.file_name().and_then(|name| name.to_str())
-                .is_some_and(|name| matches!(name, "target" | ".beads" | "node_modules"))
-        {
+        if e.file_name().is_some_and(|name| tool_state.contains(&canonical.join(name))) {
             continue;
         }
         if e.is_dir() || e.is_file() || e.is_symlink() {
-            collect_scannable_entries(&e, boundary, visited, out)?;
+            collect_scannable_entries(&e, boundary, tool_state, visited, out)?;
         }
     }
     Ok(())
@@ -1617,7 +1623,7 @@ pub fn verify_target_corpus_on_disk(
         }
         let dir_path = root.join(corpus_dir);
         let mut files = Vec::new();
-        collect_scannable_files(&dir_path, &mut files).map_err(|e| {
+        collect_scannable_files(&dir_path, &[], &mut files).map_err(|e| {
             SecurityDiag::ci("fuzz_corpus_missing", target_id, format!("corpus_dir `{corpus_dir}` unreadable: {e}"))
         })?;
         files.sort();
@@ -2045,11 +2051,12 @@ fn marked_parser_function(mut tokens: &[Tok]) -> Option<&str> {
 fn discover_parser_entry_points(
     crate_dir: &Path,
     crate_name: &str,
+    unit: Option<(&Path, &[String])>,
     source_entries: &mut BTreeMap<String, String>,
     found: &mut BTreeSet<(String, String)>,
     diags: &mut Vec<SecurityDiag>,
 ) {
-    let sources = match crate::rust_scan::collect_crate_non_test_sources(crate_dir) {
+    let sources = match crate::rust_scan::collect_rust_sources(crate_dir, unit) {
         Ok(sources) => sources,
         Err(error) => {
             diags.push(SecurityDiag::ci("parser_census_read", crate_name, error));
@@ -2151,7 +2158,7 @@ pub fn discover_workspace_fuzz_targets(root: &Path) -> Result<Vec<(String, Strin
             }
         }
         if cdir.join("Cargo.toml").is_file() {
-            discover_parser_entry_points(&cdir, crate_name, &mut source_entries, &mut found, &mut diags);
+            discover_parser_entry_points(&cdir, crate_name, None, &mut source_entries, &mut found, &mut diags);
         }
     }
     if !diags.is_empty() {
@@ -2240,33 +2247,40 @@ pub fn reconcile_deployed_parsers(
 
 fn reconcile_profile_census(
     reg: &FuzzRegistry,
-    discovered: &[(String, String)],
     profile: &BuildProfile,
     metadata: &CargoMetadata,
+    units: &BTreeSet<crate::check_deps::ProductionUnit>,
 ) -> Result<Vec<Json>, Vec<SecurityDiag>> {
     let mut diags = Vec::new();
-    let normal: BTreeMap<_, _> = traverse_sbom_edges(metadata, Some(profile), &mut diags)
-        .into_iter().filter(|(_, classes)| classes.contains("normal"))
-        .filter_map(|(id, _)| metadata.packages.get(&id).filter(|pkg| is_first_party(pkg, &metadata.workspace_members))
-            .zip(metadata.resolve_nodes.get(&id)).map(|(pkg, node)| (pkg.name.as_str(), &node.features)))
-        .collect();
-    let actual: BTreeMap<_, _> = discovered.iter().filter(|(_, package)| normal.contains_key(package.as_str()))
-        .map(|(target, package)| (target.as_str(), package.as_str())).collect();
+    let mut actual = BTreeMap::new();
+    for unit in units {
+        let Some(pkg) = metadata.packages.get(&unit.package_id)
+            .filter(|pkg| is_first_party(pkg, &metadata.workspace_members)) else { continue };
+        let path = Path::new(&pkg.manifest_path);
+        let Some(crate_dir) = path.parent() else { continue };
+        let mut entries = BTreeSet::new();
+        discover_parser_entry_points(crate_dir, &pkg.name, Some((&unit.source, &unit.features)),
+            &mut BTreeMap::new(), &mut entries, &mut diags);
+        for entry in entries {
+            actual.entry(entry).or_insert(&unit.features);
+        }
+    }
     let expected: BTreeMap<_, _> = reg.targets.iter().filter(|row|
         row.status == "implemented" && row.profiles.contains(&profile.id)
     ).map(|row| (row.target_id.as_str(), row.crate_name.as_str())).collect();
     let mut rows = Vec::new();
-    for target in actual.keys().chain(expected.keys()).copied().collect::<BTreeSet<_>>() {
-        match (actual.get(target), expected.get(target)) {
-            (Some(actual), Some(expected)) if actual == expected => {
-                rows.push(jobj(vec![
-                    ("target_id", jstr(target)),
-                    ("crate", jstr(*actual)),
-                    ("features", jstr_arr(normal[actual])),
-                ]));
-            }
-            _ => diags.push(SecurityDiag::ci("parser_profile_closure_mismatch", target,
-                format!("BuildProfile `{}` parser evidence disagrees with its registered crate closure", profile.id))),
+    for ((target, package), features) in &actual {
+        if expected.get(target.as_str()) == Some(&package.as_str()) {
+            rows.push(jobj(vec![("target_id", jstr(target)), ("crate", jstr(package)), ("features", jstr_arr(features))]));
+        } else {
+            diags.push(SecurityDiag::ci("parser_profile_closure_mismatch", target,
+                format!("BuildProfile `{}` reaches an unregistered parser in `{package}`", profile.id)));
+        }
+    }
+    for (target, package) in expected {
+        if !actual.keys().any(|(id, name)| id == target && name == package) {
+            diags.push(SecurityDiag::ci("parser_profile_closure_mismatch", target,
+                format!("BuildProfile `{}` does not reach the registered parser in `{package}`", profile.id)));
         }
     }
     if diags.is_empty() { Ok(rows) } else { Err(diags) }
@@ -2276,7 +2290,6 @@ fn live_profile_census(
     root: &Path,
     profiles_path: &Path,
     reg: &FuzzRegistry,
-    discovered: &[(String, String)],
 ) -> Result<Vec<Json>, Vec<SecurityDiag>> {
     let (source, _, manifest) = load_security_profiles(profiles_path).map_err(|e| vec![e])?;
     let mut diags = fuzz_profile_diagnostics(reg, &manifest);
@@ -2294,8 +2307,8 @@ fn live_profile_census(
             ]));
             continue;
         }
-        match verify_live_profile_invocation(root, &source, &manifest, profile, &catalog) {
-            Ok((metadata, digest)) => match reconcile_profile_census(reg, discovered, profile, &metadata) {
+        match verify_live_profile_units(root, &source, &manifest, profile, &catalog) {
+            Ok((metadata, digest, units)) => match reconcile_profile_census(reg, profile, &metadata, &units) {
                 Ok(targets) => rows.push(jobj(vec![
                     ("profile_id", jstr(&profile.id)), ("verdict", jstr("PASS")),
                     ("invocation_digest", jstr(digest)), ("deployed_targets", Json::Array(targets)),
@@ -2427,10 +2440,48 @@ fn bd103_required_targets(reg: &FuzzRegistry) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Validates a fuzz run receipt JSON: rejects empty target arrays, nonzero crashes/timeouts,
-/// missing required parsers, insufficient 24 h soak duration, pooled denominators across parsers,
-/// and conflating the 10^3 wiring smoke, BD-013 24 h codec run, and BD-103 10^6 acceptance run (11.2).
-pub fn validate_fuzz_run_receipt_json(src: &str, reg: &FuzzRegistry) -> Result<(), Vec<SecurityDiag>> {
+struct FuzzCampaign {
+    digest: String,
+    candidate_rev: String,
+    profile_id: String,
+    run_class: String,
+    targets: BTreeMap<String, String>,
+}
+
+impl FuzzCampaign {
+    fn parse(src: &str) -> Result<Self, String> {
+        let doc = json::parse(src)?;
+        let field = |key| doc.get(key).and_then(Json::as_str).filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("missing campaign field `{key}`"));
+        if field("schema")? != "fpline.fuzz_campaign/1" || !is_full_40_hex(field("candidate_rev")?) {
+            return Err("invalid campaign schema or candidate revision".into());
+        }
+        let targets = doc.get("targets").and_then(Json::as_object).filter(|targets| !targets.is_empty())
+            .ok_or("campaign requires a nonempty target-to-corpus map")?;
+        let targets = targets.iter().map(|(target, digest)| {
+            digest.as_str().filter(|digest| is_valid_blake3_digest(digest))
+                .map(|digest| (target.clone(), digest.to_owned()))
+                .ok_or_else(|| format!("invalid campaign corpus digest for `{target}`"))
+        }).collect::<Result<_, _>>()?;
+        Ok(Self {
+            digest: blake3::prefixed_digest(src.as_bytes()),
+            candidate_rev: field("candidate_rev")?.into(),
+            profile_id: field("profile_id")?.into(),
+            run_class: field("run_class")?.into(),
+            targets,
+        })
+    }
+
+    fn admits(&self, row: &FuzzTargetRow) -> bool {
+        row.status == "implemented" && row.profiles.contains(&self.profile_id)
+            && self.targets.get(&row.target_id) == Some(&row.corpus_digest)
+    }
+}
+
+/// Validates the receipt's campaign binding, per-parser denominators, and run-class requirements.
+fn validate_fuzz_run_receipt_json(
+    src: &str, reg: &FuzzRegistry, campaign: Option<&FuzzCampaign>,
+) -> Result<(), Vec<SecurityDiag>> {
     let doc = json::parse(src).map_err(|e| vec![SecurityDiag::ci("fuzz_receipt_parse", "receipt", e)])?;
     let mut diags = Vec::new();
     let run_class = doc.get("run_class").and_then(Json::as_str).unwrap_or("");
@@ -2461,7 +2512,8 @@ pub fn validate_fuzz_run_receipt_json(src: &str, reg: &FuzzRegistry) -> Result<(
         _ => 1,
     };
     let profile_id = doc.get("profile_id").and_then(Json::as_str);
-    let campaign = doc.get("campaign_digest").and_then(Json::as_str);
+    let digest = doc.get("campaign_digest").and_then(Json::as_str);
+    let candidate_rev = doc.get("candidate_rev").and_then(Json::as_str);
     let registered: BTreeMap<_, _> = reg.targets.iter().map(|row| (row.target_id.as_str(), row)).collect();
     let mut seen_targets: BTreeSet<String> = BTreeSet::new();
     for t in targets {
@@ -2523,16 +2575,24 @@ pub fn validate_fuzz_run_receipt_json(src: &str, reg: &FuzzRegistry) -> Result<(
             if elapsed_ms.is_none_or(|elapsed| elapsed == 0) {
                 diags.push(SecurityDiag::ci("fuzz_receipt_unmeasured_elapsed", tid, "executed target requires positive integer elapsed_ms"));
             }
-            if !campaign.is_some_and(is_valid_blake3_digest) {
-                diags.push(SecurityDiag::ci("fuzz_receipt_campaign_binding", tid, "executed target requires a campaign_digest"));
+            if !campaign.is_some_and(|artifact| {
+                digest == Some(artifact.digest.as_str()) && candidate_rev == Some(artifact.candidate_rev.as_str())
+                    && artifact.run_class == run_class
+            }) {
+                diags.push(SecurityDiag::ci("fuzz_receipt_campaign_binding", tid,
+                    "receipt digest, candidate and run class must match the supplied campaign artifact"));
             }
             if let Some(row) = registered_target {
-                if !profile_id.is_some_and(|profile| row.profiles.iter().any(|value| value == profile)) {
-                    diags.push(SecurityDiag::ci("fuzz_receipt_profile_binding", tid, "receipt profile_id is absent from the registered target profiles"));
+                if !profile_id.is_some_and(|profile| row.profiles.iter().any(|value| value == profile)
+                    && campaign.is_none_or(|artifact| artifact.profile_id == profile))
+                {
+                    diags.push(SecurityDiag::ci("fuzz_receipt_profile_binding", tid,
+                        "receipt profile_id must match the campaign and a registered target profile"));
                 }
                 if row.status != "implemented"
                     || !is_valid_blake3_digest(&row.corpus_digest)
                     || t.get("corpus_digest").and_then(Json::as_str) != Some(row.corpus_digest.as_str())
+                    || campaign.is_some_and(|artifact| artifact.targets.get(tid) != Some(&row.corpus_digest))
                 {
                     diags.push(SecurityDiag::ci("fuzz_receipt_corpus_binding", tid, "executed target requires an implemented row and its pinned corpus_digest"));
                 }
@@ -3176,15 +3236,31 @@ where
 /// Honest CLI smoke entrypoint supporting `--harness-cmd <tid>=<exe>` (per-input stdin runner)
 /// and `--harness-probe fpln_codec=<e2e_bd_013_bin>` (compiled probe calling `fpln_codec_driver::fuzz_one_input`).
 /// Any target with no bound executable or no implemented harness reports `NOT-RUN / 0`.
-pub fn run_honest_wiring_smoke(
+fn run_honest_wiring_smoke(
     reg: &FuzzRegistry,
     repo_root: &Path,
     inputs_per_target: u64,
     seed: u64,
     per_input_timeout_ms: u64,
-    harness_cmds: &BTreeMap<String, PathBuf>,
-    harness_probes: &BTreeMap<String, PathBuf>,
+    runners: (&BTreeMap<String, PathBuf>, &BTreeMap<String, PathBuf>),
+    campaign: Option<&FuzzCampaign>,
 ) -> (Json, Vec<SecurityDiag>) {
+    let (harness_cmds, harness_probes) = runners;
+    if let Some(artifact) = campaign {
+        let mut diags = Vec::new();
+        if artifact.run_class != "wiring_smoke_1e3" {
+            diags.push(SecurityDiag::ci("fuzz_receipt_campaign_binding", "campaign", "smoke requires a wiring_smoke_1e3 campaign"));
+        }
+        for tid in harness_cmds.keys().chain(harness_probes.keys()) {
+            if !reg.targets.iter().any(|row| row.target_id == *tid && artifact.admits(row)) {
+                diags.push(SecurityDiag::ci("fuzz_receipt_corpus_binding", tid,
+                    "bound runner requires a campaign target with its registered profile and pinned corpus"));
+            }
+        }
+        if !diags.is_empty() {
+            return (Json::Null, diags);
+        }
+    }
     let mut invalid_targets = BTreeSet::new();
     let mut binding_diags = Vec::new();
     for target in &reg.targets {
@@ -3249,6 +3325,11 @@ pub fn run_honest_wiring_smoke(
             }
         }
     }
+    if let (Some(artifact), Json::Object(fields)) = (campaign, &mut receipt) {
+        fields.insert("profile_id".into(), jstr(&artifact.profile_id));
+        fields.insert("candidate_rev".into(), jstr(&artifact.candidate_rev));
+        fields.insert("campaign_digest".into(), jstr(&artifact.digest));
+    }
     (receipt, diags)
 }
 
@@ -3290,6 +3371,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut expected_client_digest: Option<String> = None;
     let mut taxonomy_fixture: Option<PathBuf> = None;
     let mut receipt_check: Option<PathBuf> = None;
+    let mut campaign_path: Option<PathBuf> = None;
     let mut scan_targets: Vec<PathBuf> = Vec::new();
     let mut deployed_parsers: Vec<(String, String)> = Vec::new();
     let mut harness_cmds: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -3326,6 +3408,7 @@ pub fn run(args: &[String]) -> ExitCode {
             "--expected-client-digest" => match next_val(args, &mut i, "--expected-client-digest") { Ok(v) => expected_client_digest = Some(v), Err(c) => return c },
             "--taxonomy-fixture" => match next_val(args, &mut i, "--taxonomy-fixture") { Ok(v) => taxonomy_fixture = Some(PathBuf::from(v)), Err(c) => return c },
             "--check-receipt" => match next_val(args, &mut i, "--check-receipt") { Ok(v) => receipt_check = Some(PathBuf::from(v)), Err(c) => return c },
+            "--campaign" => match next_val(args, &mut i, "--campaign") { Ok(v) => campaign_path = Some(PathBuf::from(v)), Err(c) => return c },
             "--deployed" => match next_val(args, &mut i, "--deployed") {
                 Ok(v) => match v.split_once('=') {
                     Some((tid, cr)) => deployed_parsers.push((tid.to_owned(), cr.to_owned())),
@@ -3362,7 +3445,7 @@ pub fn run(args: &[String]) -> ExitCode {
             "--fuzz-smoke" => run_smoke = true,
             "--json" => json_out = true,
             "-h" | "--help" => {
-                eprintln!("Usage: cargo run -p xtask -- check-security (--sbom [--live] | --scan-secrets | --scan-text [--patterns <p>] | --check-fuzz [--harness-cmd <tid>=<exe>] [--harness-probe fpln_codec=<exe>] | --check-threat-model | --scaffold-receipt) [options]");
+                eprintln!("Usage: cargo run -p xtask -- check-security (--sbom [--live] | --scan-secrets | --scan-text [--patterns <p>] | --check-fuzz [--campaign <json>] [--harness-cmd <tid>=<exe>] [--harness-probe fpln_codec=<exe>] | --check-threat-model | --scaffold-receipt) [options]");
                 return ExitCode::SUCCESS;
             }
             p if !p.starts_with('-') => scan_targets.push(PathBuf::from(p)),
@@ -3377,6 +3460,22 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     if requested_profile.is_some() && mode != "sbom" {
         eprintln!("check-security: --profile requires --sbom");
+        return ExitCode::from(2);
+    }
+    let campaign = match campaign_path.map(|path| {
+        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+            .and_then(|source| FuzzCampaign::parse(&source))
+    }).transpose() {
+        Ok(artifact) => artifact,
+        Err(error) => {
+            eprintln!("check-security --campaign: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    if (run_smoke || mode == "scaffold-receipt") && (!harness_cmds.is_empty() || !harness_probes.is_empty())
+        && campaign.is_none()
+    {
+        eprintln!("check-security: a bound smoke runner requires --campaign");
         return ExitCode::from(2);
     }
     match mode.as_str() {
@@ -3477,8 +3576,8 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
         "scan-secrets" => {
-            if scan_targets.is_empty() { scan_targets.push(root); }
-            let (scanned, findings) = match scan_paths_for_secrets(&scan_targets, &salt) {
+            let targets = if scan_targets.is_empty() { std::slice::from_ref(&root) } else { &scan_targets };
+            let (scanned, findings) = match scan_paths_for_secrets(targets, &salt, Some(&root)) {
                 Ok(v) => v,
                 Err(e) => { eprintln!("FAIL check-security --scan-secrets: {e}"); return ExitCode::from(1); }
             };
@@ -3601,7 +3700,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 match fs::read_to_string(&rc) {
                     Ok(txt) => {
                         if let Some(reg) = reg_opt.as_ref()
-                            && let Err(e) = validate_fuzz_run_receipt_json(&txt, reg)
+                            && let Err(e) = validate_fuzz_run_receipt_json(&txt, reg, campaign.as_ref())
                         {
                             diags.extend(e);
                         }
@@ -3617,8 +3716,8 @@ pub fn run(args: &[String]) -> ExitCode {
                         smoke_inputs,
                         0xBD00_0011,
                         timeout_ms,
-                        &harness_cmds,
-                        &harness_probes,
+                        (&harness_cmds, &harness_probes),
+                        campaign.as_ref(),
                     );
                     diags.extend(s_diags);
                     s_json
@@ -3707,7 +3806,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 Err(e) => { diags.push(SecurityDiag::ci("fuzz_registry_read", fz_path.display().to_string(), e.to_string())); None }
             };
             let profile_census = reg_opt.as_ref().map(|reg| {
-                match live_profile_census(&root, &root.join(&profiles_path), reg, &live_deployed) {
+                match live_profile_census(&root, &root.join(&profiles_path), reg) {
                     Ok(census) => Json::Array(census),
                     Err(e) => { diags.extend(e); Json::Null }
                 }
@@ -3725,7 +3824,7 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let mut clean_scan_roots = vec![root.clone()];
             clean_scan_roots.extend(scan_targets);
-            match scan_paths_for_secrets(&clean_scan_roots, &salt) {
+            match scan_paths_for_secrets(&clean_scan_roots, &salt, Some(&root)) {
                 Ok((_, findings)) => {
                     for f in findings {
                         diags.push(SecurityDiag::ci("secret_in_scaffold", f.file, format!("{} at line {} ({})", f.finding_class, f.line, f.salted_digest)));
@@ -3740,8 +3839,8 @@ pub fn run(args: &[String]) -> ExitCode {
                     smoke_inputs,
                     0xBD00_0011,
                     timeout_ms,
-                    &harness_cmds,
-                    &harness_probes,
+                    (&harness_cmds, &harness_probes),
+                    campaign.as_ref(),
                 );
                 diags.extend(s_diags);
                 s_json
@@ -4130,7 +4229,7 @@ mod tests {
         let scada_val = ["plc_ctrl_", "x99z88y77"].concat();
         let tmp = std::env::temp_dir().join(format!("fpline-bd011-ot-{}.env", std::process::id()));
         fs::write(&tmp, format!("SCADA_HIST_PASSWORD={scada_val}\n")).expect("write tmp");
-        let findings = scan_paths_for_secrets(std::slice::from_ref(&tmp), "ot-salt").expect("scan").1;
+        let findings = scan_paths_for_secrets(std::slice::from_ref(&tmp), "ot-salt", None).expect("scan").1;
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].refusal_code.as_deref(), Some(REFUSAL_OT_HELD));
         let exit = run(&["--scan-secrets".into(), tmp.display().to_string(), "--json".into()]);
@@ -4180,7 +4279,7 @@ mod tests {
             let mut blob: Vec<u8> = vec![0xFF, 0xFE, 0x80, b'\n'];
             blob.extend_from_slice(format!("{scada_k}={scada_v}\nkey={aws_v}\n").as_bytes());
             fs::write(&tmp, &blob).expect("write non-utf8");
-            let (scanned, findings) = scan_paths_for_secrets(std::slice::from_ref(&tmp), "bin-salt").expect("scan non-utf8");
+            let (scanned, findings) = scan_paths_for_secrets(std::slice::from_ref(&tmp), "bin-salt", None).expect("scan non-utf8");
             let _ = fs::remove_file(&tmp);
             assert_eq!(scanned, 1);
             assert!(findings.iter().any(|f| f.finding_class == "ot_scada_credential" && f.refusal_code.as_deref() == Some(REFUSAL_OT_HELD)), "got: {findings:?}");
@@ -4297,7 +4396,7 @@ mod tests {
             root.join("data/fixtures/bd-011"),
             root.join("data/golden/bd-011"),
         ];
-        let (scanned, findings) = scan_paths_for_secrets(&targets, "live-repo-salt").expect("expanded scan");
+        let (scanned, findings) = scan_paths_for_secrets(&targets, "live-repo-salt", None).expect("expanded scan");
         assert!(scanned >= 20, "expected >= 20 scanned repo files, got {scanned}");
         assert!(findings.is_empty(), "live repo expanded secret scan must be clean, got: {findings:?}");
     }
@@ -4439,7 +4538,7 @@ mod tests {
 
         // 11.1(a): With no runner bound, every registered target must report NOT-RUN / 0.
         let (no_runner_rcpt, no_runner_diags) =
-            run_honest_wiring_smoke(&reg, &root, 1_000, 0xBD00_0011, 500, &BTreeMap::new(), &BTreeMap::new());
+            run_honest_wiring_smoke(&reg, &root, 1_000, 0xBD00_0011, 500, (&BTreeMap::new(), &BTreeMap::new()), None);
         assert!(no_runner_diags.is_empty(), "unexpected diags: {no_runner_diags:?}");
         let rows = no_runner_rcpt.get("targets").and_then(Json::as_array).expect("targets");
         // Tripwire on the live registry size: 12 rows since robots_txt was registered (8157dc6).
@@ -4620,7 +4719,7 @@ mod tests {
         let mut probes = BTreeMap::new();
         probes.insert("fpln_codec".to_owned(), large_ok.clone());
         probes.insert("ferc_rss".to_owned(), large_ok);
-        let (rcpt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, &BTreeMap::new(), &probes);
+        let (rcpt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, (&BTreeMap::new(), &probes), None);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
         let rows = rcpt.get("targets").and_then(Json::as_array).expect("targets");
         let codec = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("fpln_codec")).expect("fpln_codec");
@@ -4629,6 +4728,14 @@ mod tests {
         let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("ferc_rss")).expect("ferc_rss");
         assert_eq!(planned.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"));
         assert_eq!(planned.get("inputs_executed").and_then(Json::as_usize), Some(0));
+
+        probes.retain(|target, _| target == "fpln_codec");
+        let campaign = test_campaign(&reg, "wiring_smoke_1e3");
+        let (bound, diagnostics) = run_honest_wiring_smoke(
+            &reg, &root, 1_000, 0x11, 5_000, (&BTreeMap::new(), &probes), Some(&campaign),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        validate_fuzz_run_receipt_json(&bound.to_canonical_json(), &reg, Some(&campaign)).unwrap();
 
         let sentinel = mk_probe("misbound_probe.sh", concat!(
             ": > \"$(dirname \"$0\")/misbound-ran\"\n",
@@ -4640,7 +4747,7 @@ mod tests {
         ] {
             let probes = BTreeMap::from([(tid.to_owned(), sentinel.clone())]);
             let commands = if duplicate { probes.clone() } else { BTreeMap::new() };
-            let (receipt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, &commands, &probes);
+            let (receipt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, (&commands, &probes), None);
             assert!(diags.iter().any(|d| d.code == code && d.subject == tid), "{diags:?}");
             let row = receipt.get("targets").and_then(Json::as_array).unwrap().iter()
                 .find(|r| r.get("target_id").and_then(Json::as_str) == Some(tid)).unwrap();
@@ -4759,10 +4866,23 @@ mod tests {
         registry
     }
 
-    fn bind_test_campaign(raw: &str) -> String {
+    fn test_campaign(reg: &FuzzRegistry, run_class: &str) -> FuzzCampaign {
+        let targets = reg.targets.iter().filter(|row| is_valid_blake3_digest(&row.corpus_digest))
+            .map(|row| (row.target_id.clone(), jstr(&row.corpus_digest))).collect();
+        FuzzCampaign::parse(&jobj(vec![
+            ("schema", jstr("fpline.fuzz_campaign/1")),
+            ("candidate_rev", jstr("ab".repeat(20))),
+            ("profile_id", jstr("m0")),
+            ("run_class", jstr(run_class)),
+            ("targets", Json::Object(targets)),
+        ]).to_canonical_json()).unwrap()
+    }
+
+    fn bind_test_campaign(raw: &str, campaign: &FuzzCampaign) -> String {
         let Json::Object(mut receipt) = json::parse(raw).unwrap() else { panic!("receipt object") };
-        receipt.insert("profile_id".into(), jstr("m0"));
-        receipt.insert("campaign_digest".into(), jstr(blake3::prefixed_digest(b"synthetic receipt-schema campaign")));
+        receipt.insert("profile_id".into(), jstr(&campaign.profile_id));
+        receipt.insert("candidate_rev".into(), jstr(&campaign.candidate_rev));
+        receipt.insert("campaign_digest".into(), jstr(&campaign.digest));
         if let Some(Json::Array(rows)) = receipt.get_mut("targets") {
             for row in rows {
                 let Json::Object(target) = row else { panic!("target object") };
@@ -4788,8 +4908,8 @@ mod tests {
             ("crashes", jnum(crashes)),
             ("timeouts", jnum(timeouts)),
         ])).collect();
-        bind_test_campaign(&jobj(vec![("run_class", jstr("bd103_acceptance_1e6")), ("targets", Json::Array(rows))])
-            .to_canonical_json())
+        jobj(vec![("run_class", jstr("bd103_acceptance_1e6")), ("targets", Json::Array(rows))])
+            .to_canonical_json()
     }
 
     #[test]
@@ -4804,9 +4924,12 @@ mod tests {
             "{missing_deployed:?}");
 
         let mut ids: BTreeSet<_> = BD103_REQUIRED_M0_PARSERS.iter().copied().collect();
-        let receipt = |ids: &BTreeSet<&str>| bd103_receipt(ids.iter().copied(), 1_000_000, 0, 0);
         let mut receipt_reg = test_campaign_registry(reg.clone());
-        let floor_only = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg)
+        let campaign = test_campaign(&receipt_reg, "bd103_acceptance_1e6");
+        let receipt = |ids: &BTreeSet<&str>| bind_test_campaign(
+            &bd103_receipt(ids.iter().copied(), 1_000_000, 0, 0), &campaign,
+        );
+        let floor_only = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg, Some(&campaign))
             .expect_err("the eight planning-floor parsers do not cover the live registry");
         assert_eq!(floor_only.iter().map(|d| (d.code.as_str(), d.subject.as_str())).collect::<BTreeSet<_>>(),
             BTreeSet::from([("fuzz_receipt_missing_m0_target", "ecfr_xml"), ("fuzz_receipt_missing_m0_target", "fpln_codec"),
@@ -4814,16 +4937,16 @@ mod tests {
             "{floor_only:?}");
         ids.insert("fpln_codec");
         ids.insert("robots_txt");
-        let missing_ecfr = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg).expect_err("missing ecfr_xml");
+        let missing_ecfr = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg, Some(&campaign)).expect_err("missing ecfr_xml");
         assert_eq!(missing_ecfr.len(), 1, "{missing_ecfr:?}");
         assert_eq!((missing_ecfr[0].code.as_str(), missing_ecfr[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ecfr_xml"));
         ids.insert("ecfr_xml");
-        validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg).expect("floor and all registry-required IDs pass");
+        validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg, Some(&campaign)).expect("floor and all registry-required IDs pass");
 
         let mut with_required_ebb = receipt_reg.clone();
         with_required_ebb.targets.iter_mut().find(|target| target.target_id == "ebb_html")
             .expect("optional EBB row").required_in_m0 = true;
-        let missing_ebb = validate_fuzz_run_receipt_json(&receipt(&ids), &with_required_ebb)
+        let missing_ebb = validate_fuzz_run_receipt_json(&receipt(&ids), &with_required_ebb, Some(&campaign))
             .expect_err("a newly required registry row must change receipt requirements");
         assert_eq!(missing_ebb.len(), 1, "{missing_ebb:?}");
         assert_eq!((missing_ebb[0].code.as_str(), missing_ebb[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ebb_html"));
@@ -4836,7 +4959,7 @@ mod tests {
         assert_eq!((missing_census[0].code.as_str(), missing_census[0].subject.as_str()), ("unregistered_parser", "ferc_rss"));
         assert!(ids.remove("ferc_rss"));
         receipt_reg.targets.retain(|target| target.target_id != "ferc_rss");
-        let missing_floor = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg)
+        let missing_floor = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg, Some(&campaign))
             .expect_err("the BD-103 receipt must still demand the deleted planning-floor row");
         assert_eq!(missing_floor.len(), 1, "{missing_floor:?}");
         assert_eq!((missing_floor[0].code.as_str(), missing_floor[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ferc_rss"));
@@ -4862,7 +4985,11 @@ mod tests {
     #[test]
     fn fuzz_receipt_all_guards_isolated() {
         let reg = test_campaign_registry(live_fuzz_registry());
-        let validate = |src: &str| validate_fuzz_run_receipt_json(&bind_test_campaign(src), &reg);
+        let validate = |src: &str| {
+            let parsed = json::parse(src).unwrap();
+            let campaign = test_campaign(&reg, parsed.get("run_class").and_then(Json::as_str).unwrap());
+            validate_fuzz_run_receipt_json(&bind_test_campaign(src, &campaign), &reg, Some(&campaign))
+        };
         let required = bd103_required_targets(&reg);
         let all_m0 = |inputs, crashes, timeouts| bd103_receipt(required.iter().copied(), inputs, crashes, timeouts);
 
@@ -4997,10 +5124,17 @@ mod tests {
     #[test]
     fn executed_fuzz_receipt_requires_registered_measured_binding() {
         let reg = test_campaign_registry(live_fuzz_registry());
+        let campaign = test_campaign(&reg, "wiring_smoke_1e3");
         let raw = bind_test_campaign(
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
+            &campaign,
         );
-        validate_fuzz_run_receipt_json(&raw, &reg).unwrap();
+        validate_fuzz_run_receipt_json(&raw, &reg, Some(&campaign)).unwrap();
+        let swapped = raw.replace(&campaign.digest, &blake3::prefixed_digest(b"different campaign artifact"));
+        assert_ne!(swapped, raw);
+        let errors = validate_fuzz_run_receipt_json(&swapped, &reg, Some(&campaign)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, "fuzz_receipt_campaign_binding");
         for (field, code) in [
             ("execution_status", "fuzz_receipt_bad_execution_status"),
             ("elapsed_ms", "fuzz_receipt_unmeasured_elapsed"),
@@ -5021,7 +5155,7 @@ mod tests {
             }
             let changed = Json::Object(receipt).to_canonical_json();
             assert_ne!(raw, changed);
-            let errors = validate_fuzz_run_receipt_json(&changed, &reg).unwrap_err();
+            let errors = validate_fuzz_run_receipt_json(&changed, &reg, Some(&campaign)).unwrap_err();
             assert_eq!(errors.len(), 1, "{field}: {errors:?}");
             assert_eq!(errors[0].code, code, "{field}: {errors:?}");
         }
@@ -5162,19 +5296,47 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
 
     #[test]
     fn parser_census_is_bound_to_profile_closure() {
-        let (profile, metadata, _, _, _) = load_m0_inputs();
+        let (profile, mut metadata, _, _, _) = load_m0_inputs();
+        let workspace = std::env::temp_dir().join(format!("bd011-profile-census-{}", std::process::id()));
+        let package_dir = workspace.join("crates/fpline-cli");
+        fs::create_dir_all(package_dir.join("src")).unwrap();
+        fs::create_dir_all(package_dir.join("fuzz/fuzz_targets")).unwrap();
+        fs::write(package_dir.join("Cargo.toml"), "[package]\nname = \"fpline-cli\"\nversion = \"0.0.1\"\n").unwrap();
+        fs::write(package_dir.join("fuzz/Cargo.toml"), "[[bin]]\nname = \"fpln_codec\"\npath = \"fuzz_targets/fpln_codec.rs\"\n").unwrap();
+        let source = package_dir.join("src/lib.rs");
+        fs::write(&source, "#[cfg_attr(not(feature = \"parser\"), path = \"inactive.rs\")]\nmod codec;\n").unwrap();
+        fs::write(package_dir.join("src/inactive.rs"), "").unwrap();
+        fs::write(package_dir.join("src/codec.rs"),
+            "#[cfg(feature = \"parser\")]\n#[doc = \"fpline-fuzz-entry: fpln_codec\"]\npub fn parse(input: &str) -> usize { input.len() }\n").unwrap();
         let mut reg = live_fuzz_registry();
         reg.targets.truncate(1);
-        let only = &mut reg.targets[0];
-        only.crate_name = "fpline-cli".into();
-        let discovered = vec![(only.target_id.clone(), only.crate_name.clone())];
-        let rows = reconcile_profile_census(&reg, &discovered, &profile, &metadata).unwrap();
+        reg.targets[0].crate_name = "fpline-cli".into();
+        let package = metadata.packages.values_mut().find(|pkg| pkg.name == "fpline-cli").unwrap();
+        package.manifest_path = package_dir.join("Cargo.toml").display().to_string();
+        let package_id = package.id.clone();
+        // The package projection can include a feature from another unit.
+        metadata.resolve_nodes.get_mut(&package_id).unwrap().features.push("parser".into());
+        let unit = |features| BTreeSet::from([crate::check_deps::ProductionUnit {
+            package_id: package_id.clone(), source: source.clone(), features,
+        }]);
+        let active = unit(vec!["m0".into(), "parser".into()]);
+        let rows = reconcile_profile_census(&reg, &profile, &metadata, &active).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].get("features").and_then(Json::as_array).unwrap().iter().any(|feature| feature.as_str() == Some("m0")));
+        assert_eq!(rows[0].get("features"), Some(&jstr_arr(&["m0".into(), "parser".into()])));
+        assert!(discover_workspace_fuzz_targets(&workspace).unwrap().iter()
+            .any(|(id, name)| id == "fpln_codec" && name == "fpline-cli"));
 
+        let inactive = unit(vec!["m0".into()]);
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &inactive).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, "parser_profile_closure_mismatch");
+        assert_eq!(errors[0].subject, "fpln_codec");
+        fs::write(&source, "mod codec;\n").unwrap();
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &inactive).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].subject, "fpln_codec");
         reg.targets[0].crate_name = "absent-parser-crate".into();
-        let omitted = vec![(reg.targets[0].target_id.clone(), reg.targets[0].crate_name.clone())];
-        let errors = reconcile_profile_census(&reg, &omitted, &profile, &metadata).unwrap_err();
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &BTreeSet::new()).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].code, "parser_profile_closure_mismatch");
         assert_eq!(errors[0].subject, reg.targets[0].target_id);
@@ -5275,14 +5437,23 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
     fn ci_workflow_invokes_check_security() {
         let root = repo_root();
         let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci.yml");
+        let lanes_file = fs::read_to_string(root.join("docs/delivery/lanes.toml")).expect("read lanes.toml");
+        let lanes = crate::check_ci::validate_lanes_toml(&lanes_file, "live lanes").unwrap();
         let command = r#"run_chk check-security "${XTASK_BIN}" check-security --scaffold-receipt --root . --json"#;
-        let executable = |workflow: &str| crate::check_ci::strip_yaml_comments(workflow).lines()
-            .any(|line| line.split_whitespace().eq(command.split_whitespace()));
         let live = ci.lines().find(|line| line.split_whitespace().eq(command.split_whitespace()))
             .expect("workspace_checks must run the scaffold receipt command");
-        assert!(executable(&ci));
-        let commented = ci.replacen(live, &format!("          # {}", live.trim()), 1);
-        assert!(!executable(&commented), "a commented command must not satisfy the CI gate");
+        let validate = |workflow: &str| crate::check_ci::validate_live_workflow(workflow, &lanes, "security gate");
+        assert!(validate(&ci).is_empty());
+        for replacement in [
+            format!("          # {}", live.trim()),
+            format!("          if false; then\n  {live}\n          fi"),
+        ] {
+            let mutation = ci.replacen(live, &replacement, 1);
+            assert_ne!(ci, mutation);
+            let errors = validate(&mutation);
+            assert!(errors.iter().any(|error| error.starts_with("ci_wf_check_execution")
+                && error.ends_with("missing executable check-security gate")), "{errors:?}");
+        }
     }
 
     #[test]
@@ -5379,15 +5550,15 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
 
         // 4. Pooled parser denominator (uncoupled) and run-class conflation
         let pooled_flag = r#"{"run_class":"wiring_smoke_1e3","pooled_denominator":true,"targets":[{"target_id":"xbrl_form2","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e4 = validate_fuzz_run_receipt_json(pooled_flag, &reg).expect_err("pooled_denominator flag must fail");
+        let e4 = validate_fuzz_run_receipt_json(pooled_flag, &reg, None).expect_err("pooled_denominator flag must fail");
         assert!(e4.iter().any(|d| d.code == "pooled_parser_denominator"));
 
         let pooled_tid = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2+vfp_dbf","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e4b = validate_fuzz_run_receipt_json(pooled_tid, &reg).expect_err("combined target_id must fail");
+        let e4b = validate_fuzz_run_receipt_json(pooled_tid, &reg, None).expect_err("combined target_id must fail");
         assert!(e4b.iter().any(|d| d.code == "pooled_parser_denominator"));
 
         let conflated = r#"{"run_class":"wiring_smoke_1e3","eligible_for_m0_release":true,"targets":[{"target_id":"xbrl_form2","inputs_executed":1000,"crashes":0,"timeouts":0}]}"#;
-        let e5 = validate_fuzz_run_receipt_json(conflated, &reg).expect_err("10^3 wiring smoke claiming M0 release eligibility must fail");
+        let e5 = validate_fuzz_run_receipt_json(conflated, &reg, None).expect_err("10^3 wiring smoke claiming M0 release eligibility must fail");
         assert!(e5.iter().any(|d| d.code == "run_class_conflation"));
     }
 
@@ -5455,11 +5626,11 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
     fn fuzz_not_run_requires_an_explicit_integer_zero() {
         let reg = live_fuzz_registry();
         let valid = r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"xbrl_form2","execution_status":"NOT-RUN","inputs_executed":0,"crashes":0,"timeouts":0}]}"#;
-        validate_fuzz_run_receipt_json(valid, &reg).expect("explicit zero is permitted");
+        validate_fuzz_run_receipt_json(valid, &reg, None).expect("explicit zero is permitted");
         for replacement in [r#""inputs_executed":0.25,"#, r#""inputs_executed":-1,"#, ""] {
             let raw = valid.replace(r#""inputs_executed":0,"#, replacement);
             assert_ne!(valid, raw);
-            let errors = validate_fuzz_run_receipt_json(&raw, &reg).expect_err("invalid or missing count");
+            let errors = validate_fuzz_run_receipt_json(&raw, &reg, None).expect_err("invalid or missing count");
             assert!(errors.iter().any(|d| d.code == "fuzz_receipt_missing_inputs"), "{errors:?}");
         }
     }
@@ -5474,10 +5645,10 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
         let syn_val = ["stateless_", "9876543210"].concat();
         fs::write(&planted, format!("FPLINE_TEST_KEY={syn_val}\n")).expect("write planted");
 
-        let (_, f1) = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1").expect("scan 1");
+        let (_, f1) = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1", None).expect("scan 1");
         assert_eq!(f1.len(), 1, "planted secret must be caught");
         fs::remove_file(&planted).expect("remove planted");
-        let (_, f2) = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1").expect("scan 2");
+        let (_, f2) = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1", None).expect("scan 2");
         let _ = fs::remove_dir_all(&dir);
         assert!(f2.is_empty(), "rescanning after secret removal must be completely clean: {f2:?}");
     }

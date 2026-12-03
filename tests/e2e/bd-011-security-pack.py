@@ -411,7 +411,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     # Scan each workspace-root artefact independently through the normal discovery path.
     for index, (kind, path) in enumerate([
         ("root_document", "README.md"),
-        ("run_log", "logs/run.ndjson"),
+        ("run_log", "logs/target/run.ndjson"),
         ("envelope", "envelopes/reply.json"),
     ]):
         fixture_root = os.path.join(tmpdir, f"secret-{kind}")
@@ -447,13 +447,30 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     ok_sh = wtmp_exec("h-ok.sh", "#!/bin/sh\nexit 0\n")
     cr_sh = wtmp_exec("h-crash.sh", "#!/bin/sh\nexit 42\n")
     to_sh = wtmp_exec("h-hang.sh", "#!/bin/sh\nsleep 2\n")
+    codec_corpus = next(row["corpus_digest"] for row in registry_targets if row["target_id"] == "fpln_codec")
+    candidate_rev = "ab" * 20
+    campaign_path = wtmp("test-campaign.json", json.dumps({
+        "schema": "fpline.fuzz_campaign/1",
+        "run_class": "wiring_smoke_1e3",
+        "candidate_rev": candidate_rev,
+        "profile_id": "m0",
+        "targets": {"fpln_codec": codec_corpus},
+    }))
+    campaign_digest = tl.blake3_file(campaign_path)
+    smoke_args = ["check-security", "--check-fuzz", "--fuzz-smoke", "--campaign", campaign_path, "--json"]
     p_ok, ex_ok, dt_ok = run_redacted(
         "xtask", XTASK_BIN, bin_digest,
-        ["check-security", "--check-fuzz", "--fuzz", "registries/fuzz_targets.toml", "--fuzz-smoke", "--smoke-inputs", "4", "--timeout-ms", "200", "--harness-cmd", f"fpln_codec={ok_sh}", "--json"],
+        [*smoke_args, "--smoke-inputs", "4", "--timeout-ms", "200", "--harness-cmd", f"fpln_codec={ok_sh}"],
         REPO_ROOT,
     )
     j_ok = parse_json_out(p_ok)
-    rows_ok = (j_ok.get("smoke_receipt") or {}).get("targets", [])
+    smoke_receipt = j_ok.get("smoke_receipt") or {}
+    rows_ok = smoke_receipt.get("targets", [])
+    binding_ok = (
+        smoke_receipt.get("profile_id") == "m0"
+        and smoke_receipt.get("candidate_rev") == candidate_rev
+        and smoke_receipt.get("campaign_digest") == campaign_digest
+    )
     codec_ok = next((r for r in rows_ok if r.get("target_id") == "fpln_codec"), {})
     # This command binds only the codec. Every unbound target must stay NOT-RUN, including implemented parsers.
     expected_unbound = EXPECTED_FUZZ_TARGET_COUNT - 1
@@ -461,7 +478,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
 
     p_cr, _, dt_cr = run_redacted(
         "xtask", XTASK_BIN, bin_digest,
-        ["check-security", "--check-fuzz", "--fuzz", "registries/fuzz_targets.toml", "--fuzz-smoke", "--smoke-inputs", "2", "--timeout-ms", "200", "--harness-cmd", f"fpln_codec={cr_sh}", "--json"],
+        [*smoke_args, "--smoke-inputs", "2", "--timeout-ms", "200", "--harness-cmd", f"fpln_codec={cr_sh}"],
         REPO_ROOT,
     )
     j_cr = parse_json_out(p_cr)
@@ -469,7 +486,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
 
     p_to, _, dt_to = run_redacted(
         "xtask", XTASK_BIN, bin_digest,
-        ["check-security", "--check-fuzz", "--fuzz", "registries/fuzz_targets.toml", "--fuzz-smoke", "--smoke-inputs", "1", "--timeout-ms", "40", "--harness-cmd", f"fpln_codec={to_sh}", "--json"],
+        [*smoke_args, "--smoke-inputs", "1", "--timeout-ms", "40", "--harness-cmd", f"fpln_codec={to_sh}"],
         REPO_ROOT,
     )
     j_to = parse_json_out(p_to)
@@ -479,6 +496,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         p_ok.returncode == 0
         and codec_ok.get("execution_status") == "EXECUTED"
         and codec_ok.get("inputs_executed") == 4
+        and binding_ok
         and len(rows_ok) == EXPECTED_FUZZ_TARGET_COUNT
         and unbound_not_run == expected_unbound
         and p_cr.returncode != 0
@@ -491,7 +509,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     writer.emit(
         step="fuzz.honest_subprocess_measurement",
         gate="GATE-SEC-01",
-        inputs={"fuzz_registry": fuzz_digest},
+        inputs={"fuzz_registry": fuzz_digest, "campaign": campaign_digest},
         expected={"t": "str", "v": f"EXECUTED:4:{expected_unbound}:crash2:timeout1", "src": "spec:BD-011"},
         observed={"t": "str", "v": f"{status_label(codec_ok.get('execution_status'), 'EXECUTED', 'FAIL', 'NOT-RUN')}:{integer_field(codec_ok, 'inputs_executed')}:{unbound_not_run}:crash{integer_field(codec_cr, 'crashes')}:timeout{integer_field(codec_to, 'timeouts')}"},
         cmp_op="eq",

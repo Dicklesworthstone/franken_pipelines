@@ -358,6 +358,41 @@ pub(crate) struct IsolatedProfileGraph {
     pub(crate) unit_graph_invocation: String,
     pub(crate) unit_graph_argv: Vec<String>,
     pub(crate) unit_graph_digest: String,
+    pub(crate) production_units: BTreeSet<ProductionUnit>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ProductionUnit {
+    pub(crate) package_id: String,
+    pub(crate) source: PathBuf,
+    pub(crate) features: Vec<String>,
+}
+
+fn production_units(units: &[JsonValue], mut pending: Vec<usize>) -> Result<BTreeSet<ProductionUnit>, String> {
+    let mut visited = BTreeSet::new();
+    let mut production = BTreeSet::new();
+    while let Some(index) = pending.pop() {
+        if !visited.insert(index) { continue; }
+        let unit = &units[index]; // collect_units has already validated all indices.
+        let target = unit.get("target").ok_or("Cargo unit missing target")?;
+        if !matches!(string(unit, "mode")?, "check" | "build")
+            || !["bin", "lib", "rlib", "dylib", "cdylib", "staticlib"].iter().any(|kind| has_kind(target, kind))
+        {
+            continue;
+        }
+        let mut features = array(unit, "features")?.iter().map(|value| {
+            value.as_str().map(str::to_owned).ok_or("invalid Cargo unit feature")
+        }).collect::<Result<Vec<_>, _>>()?;
+        features.sort();
+        features.dedup();
+        production.insert(ProductionUnit {
+            package_id: string(unit, "pkg_id")?.to_owned(),
+            source: PathBuf::from(string(target, "src_path")?),
+            features,
+        });
+        pending.extend(array(unit, "dependencies")?.iter().filter_map(|edge| edge.get("index").and_then(JsonValue::as_usize)));
+    }
+    Ok(production)
 }
 
 /// Canonical argv after `cargo` for the package-rooted profile graph.
@@ -407,7 +442,8 @@ pub(crate) fn load_isolated_profile_graph(
     if root_ids != ids {
         return Err(format!("Cargo unit roots disagree with profile packages for `{}`", profile.id));
     }
-    let graph = collect_units(unit_list, roots)?;
+    let graph = collect_units(unit_list, roots.clone())?;
+    let production_units = production_units(unit_list, roots)?;
     let raw = cargo_json(&metadata_args, repo_root)?;
     let metadata = project_metadata(&raw, &graph, &ids, include_dev)?.to_canonical_json();
     Ok(IsolatedProfileGraph {
@@ -416,6 +452,7 @@ pub(crate) fn load_isolated_profile_graph(
         unit_graph_invocation: format!("cargo {}", unit_args.join(" ")),
         unit_graph_argv: std::iter::once("cargo".to_owned()).chain(unit_args).collect(),
         unit_graph_digest: blake3_digest(units.to_canonical_json().as_bytes()),
+        production_units,
     })
 }
 
