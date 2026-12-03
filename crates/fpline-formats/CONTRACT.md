@@ -8,9 +8,18 @@ Provide the S0 binary framing kit, lossless neutral FMT-QTY-1 records and the
 neutral canonical FMT-TESTLOG-1 NDJSON codec. These records are usable by later
 units, money, ledger and evidence consumers without dependency cycles.
 
+The neutral `xml` module supplies the bounded XML 1.0 / Namespaces 1.0 tree
+reader shared by XBRL and eCollection. Its implementation is unchanged from the
+existing XBRL substrate: UTF-8 input, expanded names, exact source ranges,
+ordered text/CDATA/comment content and explicit resource limits. DTDs, external
+entities, malformed documents and exhausted bounds refuse. It performs no URI
+retrieval, schema validation, filing interpretation or source admission.
+`fpline-xbrl::xml` reexports these same types for existing consumers.
+
 ## Inputs
 
 Binary byte slices, structural QtyParts, neutral testlog Values and Records.
+XML byte slices and explicit XmlLimits are accepted by `xml::parse_xml`.
 No domain registrations, clocks, network calls or mutable global state are read.
 
 ## Outputs
@@ -58,6 +67,8 @@ Typed errors cover bad magic, wrong kind, version unsupported/archived decoder
 required, truncation, length bounds, checksum, trailing bytes, malformed fields,
 duplicate keys, UTF-8, JSON, NFC/canonical spelling, missing fields and depth.
 These are S0 errors, not product FPLINE-REF codes.
+XML uses its existing typed XmlError with a fixed category, source-byte offset
+and static detail. Failed parsing returns no partial document tree.
 
 ## Determinism class
 

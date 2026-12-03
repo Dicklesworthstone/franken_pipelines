@@ -13,11 +13,14 @@ filing authority, schedule mappings or accounting conclusions.
 
 `decode_dbf(dbf_bytes, optional_fpt_bytes)` and `decode_dbf_with_limits` decode
 caller-supplied byte slices and an optional explicit limit policy. The crate performs no file,
-network, clock, environment, database, or global-state operations and has no
-production dependencies.
+network, clock, environment, database, or global-state operations. Its only
+production dependencies are the existing fpline-core and fpline-formats
+workspace crates.
 
-`xml::parse_xml(bytes, XmlLimits)` accepts one UTF-8 XML 1.0 document with explicit
-resource bounds. `sha256::sha256_bytes` computes exact source-byte SHA-256 for
+`xml::parse_xml(bytes, XmlLimits)` reexports the unchanged neutral reader from
+fpline-formats and accepts one UTF-8 XML 1.0 document with explicit resource
+bounds. Existing callers and XML regression tests retain the same API and types.
+`sha256::sha256_bytes` computes exact source-byte SHA-256 for
 provenance and local taxonomy pins, without allocating a copy of the source.
 
 `taxonomy::TaxonomySet::load(packages, TaxonomyLimits)` accepts exact declared

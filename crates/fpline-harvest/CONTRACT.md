@@ -342,6 +342,8 @@ before using the bounded XML substrate. The official FERC namespace and structur
 filing/file elements supply identity; HTML descriptions and the generic item link
 supply no download authority. Original item text, byte spans, file descriptors,
 publisher timestamps and local retrieval coordinates remain distinct.
+The neutral decoder comes from fpline-formats, shared with XBRL without a
+dependency between the two Survey source adapters.
 
 Gas and electric Form 3-Q are separate types. Only pipeline forms yield eligible
 instance/rendition descriptors, and each eventual request still requires fresh
