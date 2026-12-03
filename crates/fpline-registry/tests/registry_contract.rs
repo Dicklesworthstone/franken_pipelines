@@ -8,40 +8,52 @@ struct Fixture {
     invalid: &'static str,
     rows: usize,
 }
-macro_rules! fixture {
-    ($name:literal, $rows:literal) => {
-        Fixture {
-            name: $name,
-            input: include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../fixtures/golden/registry/",
-                $name,
-                "/input.toml"
-            )),
-            canonical: include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../fixtures/golden/registry/",
-                $name,
-                "/canonical.toml"
-            )),
-            invalid: include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../fixtures/golden/registry/",
-                $name,
-                "/invalid.toml"
-            )),
-            rows: $rows,
-        }
-    };
+const fn fixture(name: &'static str, rows: usize, input: &'static str, canonical: &'static str, invalid: &'static str) -> Fixture {
+    Fixture { name, input, canonical, invalid, rows }
 }
 const FIXTURES: &[Fixture] = &[
-    fixture!("units", 13),
-    fixture!("bases", 4),
-    fixture!("gas_day_calendars", 3),
-    fixture!("tolerances", 6),
-    fixture!("source_schema", 2),
-    fixture!("refusals", 0),
-    fixture!("verbs", 0),
+    fixture(
+        "units", 13,
+        include_str!("../../../fixtures/golden/registry/units/input.toml"),
+        include_str!("../../../fixtures/golden/registry/units/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/units/invalid.toml"),
+    ),
+    fixture(
+        "bases", 4,
+        include_str!("../../../fixtures/golden/registry/bases/input.toml"),
+        include_str!("../../../fixtures/golden/registry/bases/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/bases/invalid.toml"),
+    ),
+    fixture(
+        "gas_day_calendars", 3,
+        include_str!("../../../fixtures/golden/registry/gas_day_calendars/input.toml"),
+        include_str!("../../../fixtures/golden/registry/gas_day_calendars/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/gas_day_calendars/invalid.toml"),
+    ),
+    fixture(
+        "tolerances", 6,
+        include_str!("../../../fixtures/golden/registry/tolerances/input.toml"),
+        include_str!("../../../fixtures/golden/registry/tolerances/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/tolerances/invalid.toml"),
+    ),
+    fixture(
+        "source_schema", 2,
+        include_str!("../../../fixtures/golden/registry/source_schema/input.toml"),
+        include_str!("../../../fixtures/golden/registry/source_schema/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/source_schema/invalid.toml"),
+    ),
+    fixture(
+        "refusals", 0,
+        include_str!("../../../fixtures/golden/registry/refusals/input.toml"),
+        include_str!("../../../fixtures/golden/registry/refusals/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/refusals/invalid.toml"),
+    ),
+    fixture(
+        "verbs", 0,
+        include_str!("../../../fixtures/golden/registry/verbs/input.toml"),
+        include_str!("../../../fixtures/golden/registry/verbs/canonical.toml"),
+        include_str!("../../../fixtures/golden/registry/verbs/invalid.toml"),
+    ),
 ];
 const DIGESTS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),

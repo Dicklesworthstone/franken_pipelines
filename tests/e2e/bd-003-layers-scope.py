@@ -1612,6 +1612,46 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         },
     )
 
+    # AC1: Check provenance through an include with trailing trivia, then refuse an
+    # include whose path requires macro expansion.
+    mini_lib = os.path.join(mini_crate_src, "lib.rs")
+    mini_asset = os.path.join(mini_crate_src, "record.bin")
+    with open(mini_asset, "wb") as asset:
+        asset.write(b"\xff\n//! Provenance: frankensim illustrative copied-source marker\n")
+    include_argv = [*mini_scope_args, "--consumer-catalog-root", REPO_ROOT]
+    include_inputs = {
+        **mini_scope_inputs,
+        "consumer_catalog": tl.blake3_file(fpath(".beads/issues.jsonl")),
+    }
+    with open(mini_lib, "w", encoding="utf-8") as source:
+        source.write(
+            'pub const BYTES: &[u8] = include_bytes!('
+            'concat!(env!("CARGO_MANIFEST_DIR"), "/src/record.bin") /* fixture origin */);\n'
+        )
+    emit_inline_mutation(
+        step_name="mutation.check_scope_included_fixture_provenance",
+        fault_class="included_fixture_provenance",
+        trial_num=len(seeded_cases) + 5,
+        argv=include_argv,
+        req_checks=["check-scope::frankensim_copied_in_m0_m2"],
+        req_subs=["record.bin:2:"],
+        inputs_map={**include_inputs, "source": tl.blake3_file(mini_lib), "asset": tl.blake3_file(mini_asset)},
+    )
+    with open(mini_lib, "w", encoding="utf-8") as source:
+        source.write(
+            'macro_rules! fixture_path { () => { "record.bin" }; }\n'
+            'pub const BYTES: &[u8] = include_bytes!(fixture_path!());\n'
+        )
+    emit_inline_mutation(
+        step_name="mutation.check_scope_unresolved_data_include",
+        fault_class="unresolved_data_include",
+        trial_num=len(seeded_cases) + 6,
+        argv=include_argv,
+        req_checks=["check-scope::unresolved_data_include"],
+        req_subs=["lib.rs:2:", "include_bytes!"],
+        inputs_map={**include_inputs, "source": tl.blake3_file(mini_lib), "asset": tl.blake3_file(mini_asset)},
+    )
+
     # Phase 3: Restore clean M0 profiles and confirm both check-layers and check-scope pass again.
     for c in clean_cases:
         run_case(c, "restore", None)
@@ -1684,7 +1724,15 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             loc_mismatches.append(f"{cname}:missing_from_xtask(py={py_loc})")
         elif int(row.get("non_test_loc", -1)) != py_loc:
             loc_mismatches.append(f"{cname}:xtask={row.get('non_test_loc')}!=py={py_loc}")
-    crosscheck_ok = bool(live_parsed) and len(live_rows) >= len(py_counts) and not loc_mismatches
+    source_scan_errors = [
+        d.get("message", d["check"])
+        for d in live_pr0.get("diagnostics", [])
+        if d.get("check") in {"check-scope::unresolved_data_include", "check-scope::source_scan_error"}
+    ]
+    crosscheck_ok = (
+        bool(live_parsed) and len(live_rows) >= len(py_counts)
+        and not loc_mismatches and not source_scan_errors
+    )
     writer.emit(
         step="live.loc_counter_independent_crosscheck",
         inputs={
@@ -1697,6 +1745,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             "v": {
                 "crates_checked": {"t": "int", "v": str(len(py_counts))},
                 "mismatches": {"t": "int", "v": "0"},
+                "source_scan_errors": {"t": "int", "v": "0"},
                 **{f"loc_{k}": {"t": "int", "v": str(v)} for k, v in sorted(py_counts.items())},
             },
             "src": f"oracle:python-loc:{commit_dig}",
@@ -1706,6 +1755,7 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
             "v": {
                 "crates_checked": {"t": "int", "v": str(len(live_rows))},
                 "mismatches": {"t": "int", "v": str(len(loc_mismatches))},
+                "source_scan_errors": {"t": "int", "v": str(len(source_scan_errors))},
                 **{
                     f"loc_{k}": {"t": "int", "v": str(live_rows[k]["non_test_loc"]) if k in live_rows else "-1"}
                     for k in sorted(py_counts)
@@ -1716,7 +1766,8 @@ with tempfile.TemporaryDirectory(prefix="bd003-rework-", dir=scratch_parent) as 
         verdict="PASS" if crosscheck_ok else "FAIL",
         decision="accepted" if crosscheck_ok else "refused",
         reason=None if crosscheck_ok else (
-            f"rc={proc_live.returncode} mismatches={loc_mismatches} stderr={live_err[:200]}"
+            f"rc={proc_live.returncode} source_scan_errors={source_scan_errors} "
+            f"mismatches={loc_mismatches} stderr={live_err[:200]}"
         )[:500],
         refusal=None,
         fault=None,

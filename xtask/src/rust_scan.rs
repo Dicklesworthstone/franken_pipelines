@@ -57,7 +57,6 @@ pub struct RustSourceScan {
     pub test_includes: Vec<IncludeDecl>,
     pub non_test_source: Option<String>,
     unresolved_production_module: Option<String>,
-    data_includes: Vec<IncludeDecl>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -361,18 +360,6 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
 
         outer_attr_start = None;
         let tok_start = i;
-        if matches!(b, b'i' | b'r') {
-            let (name, end) = read_ident(src, bytes, i);
-            if matches!(name, "include_str" | "include_bytes") {
-                let bang = skip_attribute_trivia(src, end);
-                if bytes.get(bang) == Some(&b'!')
-                    && let Some((include, _)) =
-                        parse_include_macro(src, bytes, skip_attribute_trivia(src, bang + 1))
-                {
-                    scan.data_includes.push(include);
-                }
-            }
-        }
         match skip {
             SkipState::AwaitingItem {
                 mut rb,
@@ -1160,8 +1147,33 @@ fn decode_unicode_escape(chars: &mut impl Iterator<Item = char>) -> Option<char>
 }
 
 fn parse_include_macro(src: &str, bytes: &[u8], after_bang: usize) -> Option<(IncludeDecl, usize)> {
-    let mut i = after_bang;
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+    let (inner, end) = include_argument_group(src, bytes, after_bang)?;
+    if let Some(path) = parse_include_literal(inner) {
+        return Some((IncludeDecl { path, from_manifest_dir: false }, end));
+    }
+
+    let (concat, rest) = named_include_group(inner, "concat")?;
+    if !include_argument_end(rest) { return None; }
+    let (env, rest) = named_include_group(concat, "env")?;
+    if parse_include_literal(env)?.as_str() != "CARGO_MANIFEST_DIR" { return None; }
+    let rest = &rest[skip_attribute_trivia(rest, 0)..];
+    let path = parse_include_literal(rest.strip_prefix(',')?)?;
+    // With no separator, concat! would append to the crate directory's name.
+    if !path.starts_with('/') { return None; }
+    Some((IncludeDecl { path, from_manifest_dir: true }, end))
+}
+
+fn named_include_group<'a>(src: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let start = skip_attribute_trivia(src, 0);
+    let rest = src[start..].strip_prefix("r#").unwrap_or(&src[start..]).strip_prefix(name)?;
+    let bang = skip_attribute_trivia(src, src.len() - rest.len());
+    if src.as_bytes().get(bang) != Some(&b'!') { return None; }
+    let (inner, end) = include_argument_group(src, src.as_bytes(), bang + 1)?;
+    Some((inner, &src[end..]))
+}
+
+fn include_argument_group<'a>(src: &'a str, bytes: &[u8], after_bang: usize) -> Option<(&'a str, usize)> {
+    let mut i = skip_attribute_trivia(src, after_bang);
     let (open, close) = match bytes.get(i).copied()? {
         b'(' => (b'(', b')'),
         b'[' => (b'[', b']'),
@@ -1172,31 +1184,24 @@ fn parse_include_macro(src: &str, bytes: &[u8], after_bang: usize) -> Option<(In
     let mut depth = 1usize;
     i += 1;
     while i < bytes.len() && depth > 0 {
-        if let Some(end) = skip_rust_comment(bytes, i) { i = end; continue; }
-        if let Some(end) = try_skip_raw_string(bytes, i) { i = end; continue; }
-        if bytes[i] == b'"' || (matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'"')) {
-            i = skip_quoted_string(bytes, i);
+        if let Some(end) = skip_include_literal_or_comment(bytes, i) {
+            i = end;
             continue;
         }
         if bytes[i] == open { depth += 1; } else if bytes[i] == close { depth -= 1; }
         i += 1;
     }
     if depth != 0 { return None; }
-    let inner = src[start_inner..i - 1].trim();
-    if let Some(p) = parse_include_literal(inner) {
-        return Some((IncludeDecl { path: p, from_manifest_dir: false }, i));
+    Some((&src[start_inner..i - 1], i))
+}
+
+fn skip_include_literal_or_comment(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes[i] == b'"' || (matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'"')) {
+        return Some(skip_quoted_string(bytes, i));
     }
-    if inner.contains("CARGO_MANIFEST_DIR")
-        && let Some((_, tail)) = inner.split_once("CARGO_MANIFEST_DIR")
-        && let Some(q1) = tail.find('"')
-        && let Some((_, after_comma)) = tail[q1 + 1..].split_once(',')
-    {
-        let cand = after_comma.trim().trim_end_matches(')').trim();
-        if let Some(p) = parse_include_literal(cand) {
-            return Some((IncludeDecl { path: p, from_manifest_dir: true }, i));
-        }
-    }
-    None
+    skip_rust_comment(bytes, i)
+        .or_else(|| try_skip_raw_string(bytes, i))
+        .or_else(|| try_skip_char_literal(bytes, i))
 }
 
 fn parse_include_literal(src: &str) -> Option<String> {
@@ -1207,12 +1212,14 @@ fn parse_include_literal(src: &str) -> Option<String> {
     } else {
         try_skip_raw_string(bytes, 0)?
     };
-    let rest = &src[skip_attribute_trivia(src, end)..];
+    if !include_argument_end(&src[end..]) { return None; }
+    parse_rust_string_literal(&src[..end]).filter(|path| !path.contains('\0'))
+}
+
+fn include_argument_end(src: &str) -> bool {
+    let rest = &src[skip_attribute_trivia(src, 0)..];
     let rest = rest.strip_prefix(',').unwrap_or(rest);
-    if skip_attribute_trivia(rest, 0) != rest.len() {
-        return None;
-    }
-    parse_rust_string_literal(&src[..end])
+    skip_attribute_trivia(rest, 0) == rest.len()
 }
 
 fn is_test_cfg_attr(raw: &str) -> bool {
@@ -1589,16 +1596,44 @@ fn resolve_include_decl(owner_file: &Path, crate_dir: &Path, inc: &IncludeDecl) 
     }
 }
 
-/// Resolves static data includes without treating their contents as Rust LOC.
-pub(crate) fn data_include_targets(src: &str, owner_file: &Path, crate_dir: &Path) -> Vec<PathBuf> {
+/// Examines data includes in all source tokens, including attributes and test code.
+pub(crate) fn data_include_targets(src: &str, owner_file: &Path, crate_dir: &Path) -> Vec<Result<PathBuf, String>> {
     if !src.contains("include_str") && !src.contains("include_bytes") {
         return Vec::new();
     }
-    analyze_rust_source_impl(src, false)
-        .data_includes
-        .iter()
-        .map(|include| resolve_include_decl(owner_file, crate_dir, include))
-        .collect()
+    let bytes = src.as_bytes();
+    let mut includes = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        if let Some(end) = skip_include_literal_or_comment(bytes, i) {
+            i = end;
+            continue;
+        }
+        let start = i;
+        let token = &src[i..];
+        let identifier = token.strip_prefix("r#").unwrap_or(token);
+        // Outside literals, non-ASCII Rust tokens are identifiers or whitespace.
+        let boundary = |ch: char| {
+            !(ch.is_ascii_alphanumeric() || ch == '_' || !ch.is_ascii() && !is_rust_whitespace(ch))
+        };
+        let name = &identifier[..identifier.find(boundary).unwrap_or(identifier.len())];
+        if name.is_empty() {
+            i += token.chars().next().expect("nonempty source").len_utf8();
+            continue;
+        }
+        i = src.len() - identifier.len() + name.len();
+        if !matches!(name, "include_str" | "include_bytes") { continue; }
+        let bang = skip_attribute_trivia(src, i);
+        if bytes.get(bang) != Some(&b'!') || bytes.get(bang + 1) == Some(&b'=') { continue; }
+        includes.push(match parse_include_macro(src, bytes, bang + 1) {
+            Some((include, _)) => Ok(resolve_include_decl(owner_file, crate_dir, &include)),
+            None => {
+                let line = bytes[..start].iter().filter(|&&b| b == b'\n').count() + 1;
+                Err(format!("{}:{line}: `{name}!` path cannot be resolved statically", owner_file.display()))
+            }
+        });
+    }
+    includes
 }
 
 fn read_rust_source_for_scan(root: &Path, path: &Path, capture_stripped: bool) -> Result<RustSourceScan, String> {

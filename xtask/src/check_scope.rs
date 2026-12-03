@@ -1002,7 +1002,14 @@ fn evaluate_profile_scope_with_catalog(
                 };
                 files_inspected += 1;
                 if !is_data && fp.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-                    pending.extend(data_include_targets(&text, &fp, &cdir).into_iter().map(|path| (path, true)));
+                    for include in data_include_targets(&text, &fp, &cdir) {
+                        match include {
+                            Ok(path) => pending.push_back((path, true)),
+                            Err(detail) => diags.push(ScopeDiagnostic::new(
+                                "FAIL", pid, inv, "check-scope::unresolved_data_include", cn, "§45.7", detail,
+                            )),
+                        }
+                    }
                 }
                 if !is_m0_m2 { continue; }
                 let is_toml = fp.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"));
@@ -2307,7 +2314,7 @@ pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
         fs::write(
             cdir.join("src/lib.rs"),
             r#"pub const TEXT: &str = include_str!(/* path */ "../fixtures/example.txt");
-pub const BYTES: &[u8] = include_bytes! /* trivia */ (concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/record.bin"));
+pub const BYTES: &[u8] = include_bytes! /* trivia */ (concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/record.bin") /* fixture origin */);
 "#,
         ).unwrap();
         let text = fixtures.join("example.txt");
@@ -2343,6 +2350,22 @@ pub const BYTES: &[u8] = include_bytes! /* trivia */ (concat!(env!("CARGO_MANIFE
                 d.check == "check-scope::frankensim_copied_in_m0_m2" && d.message.contains(file)
             }), "{:?}", rejected.diagnostics);
         }
+
+        fs::write(
+            cdir.join("src/lib.rs"),
+            r#"#[doc = include_str!(fixture_path!())]
+pub const BYTES: &[u8] = r#include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), fixture_name!()));
+"#,
+        ).unwrap();
+        let unresolved = evaluate_profile_scope(&meta, &opts);
+        assert_eq!(unresolved.verdict, "FAIL");
+        let include_errors = unresolved.diagnostics.iter()
+            .filter(|d| d.check == "check-scope::unresolved_data_include")
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(include_errors.len(), 2, "{:?}", unresolved.diagnostics);
+        assert!(include_errors.iter().any(|msg| msg.contains("lib.rs:1:") && msg.contains("include_str!")));
+        assert!(include_errors.iter().any(|msg| msg.contains("lib.rs:2:") && msg.contains("include_bytes!")));
     }
 
     #[test]
