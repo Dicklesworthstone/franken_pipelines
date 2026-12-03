@@ -354,9 +354,9 @@ fn v2_adds_explicit_accuracy_without_reinterpreting_legacy_v1_bytes() {
     drop(expected_old.drain(accuracy_at..accuracy_at + 12));
     assert_eq!(saved_old.body(), expected_old.as_slice());
     assert_ne!(old.id(), new.id());
-    restore(&old, &old_act, None);
+    let restored_old = restore(&old, &old_act, None);
     restore(&new, &new_act, None);
-    let view = fc::view(&old);
+    let view = fc::view(&restored_old);
     assert_eq!(view.value(), &FilingValueView::Money(amount));
     let FilingValueView::Money(projected) = view.value() else { panic!("expected legacy money") };
     assert_eq!(projected.to_parts(), amount.to_parts());

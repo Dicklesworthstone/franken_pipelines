@@ -1,4 +1,4 @@
-"""Collect one BD-015 lane, or compare two validated original run logs."""
+"""Collect one BD-015 lane, or compare two logs against independent build custody."""
 import hashlib
 from hmac import compare_digest
 import json
@@ -21,6 +21,10 @@ FA = REPO / "crates/fpline-money/fixtures"
 GOLDEN = REPO / "fixtures/golden/formats/fmt-qty-1/v1"
 LANE_PATH = REPO / "docs/delivery/lanes.toml"
 EXACT_COMMIT = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+BLAKE3 = re.compile(r"blake3:[0-9a-f]{64}")
+CUSTODY_SCHEMA = "fpline.bd015-build-custody/1"
+PROBE_ARGS = ("bd015_library_probe", "--exact", "--ignored", "--nocapture")
 HOSTS = {"x86_64-unknown-linux-gnu": "x86_64-linux", "aarch64-apple-darwin": "aarch64-darwin"}
 WIRE = {
     "wire_usd_zero": ("USD", 0, 0, 4, 3),
@@ -109,7 +113,7 @@ def probe(binary, binary_digest, case):
     try:
         result, record, elapsed = tl.run_binary(
             BIN, str(binary), binary_digest,
-            ["bd015_library_probe", "--exact", "--ignored", "--nocapture"], str(REPO),
+            list(PROBE_ARGS), str(REPO),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return {"probe_error": type(error).__name__}, None, 0.0, None
@@ -242,7 +246,7 @@ def run_lane(log, binary):
     obs, record, elapsed, exit_code = probe(binary, build_digest, "lane")
     git_label, fallback = tl.commit_digest(str(REPO), list(inputs.values()))
     source_stamp = obs.get("build_source", "")
-    candidate = source_stamp or git_label
+    candidate = source_stamp if EXACT_COMMIT.fullmatch(source_stamp) else "unstamped"
     inputs["commit"] = tl.blake3_bytes(candidate.encode()) if EXACT_COMMIT.fullmatch(candidate) else fallback
     profile, target = obs.get("profile", ""), obs.get("target", "")
     writer = start(inputs, candidate, profile)
@@ -272,13 +276,54 @@ def run_lane(log, binary):
     return finish(writer, log)
 
 
-def read_lane_log(path):
+def read_build_custody(path, trusted_digest, candidate, inputs):
+    """Read a manifest pinned by the verifier through the build custodian.
+
+    The manifest binds the candidate and full common input map. Each lane binds
+    the recorded build target, profile, compiler revision and release, probe
+    executable digest, and the original log and trace digests.
+    """
+    if SHA256.fullmatch(trusted_digest) is None:
+        raise ValueError("missing trusted SHA-256 digest for BD-015 build custody")
     raw = path.read_bytes()
+    if not compare_digest(trusted_digest, "sha256:" + hashlib.sha256(raw).hexdigest()):
+        raise ValueError("BD-015 build custody digest mismatch")
+    document = json.loads(raw)
+    if (
+        document["schema"] != CUSTODY_SCHEMA or document["candidate"] != candidate
+        or document["pins"] != inputs
+    ):
+        raise ValueError("BD-015 build custody does not bind this exact candidate and its inputs")
+    lanes = document["lanes"]
+    matrix, _ = read_lane_matrix()
+    by_id = {lane_id: identity for identity, lane_id in matrix.items()}
+    if len(lanes) != 2:
+        raise ValueError("BD-015 build custody must cover exactly two distinct lanes")
+    for lane_id, entry in lanes.items():
+        if (
+            by_id.get(lane_id) != (entry["target"], entry["profile"])
+            or EXACT_COMMIT.fullmatch(entry["compiler_commit"]) is None
+            or not entry["compiler_release"].endswith("-nightly")
+            or BLAKE3.fullmatch(entry["binary_digest"]) is None
+            or BLAKE3.fullmatch(entry["log_digest"]) is None
+            or BLAKE3.fullmatch(entry["trace_digest"]) is None
+        ):
+            raise ValueError("invalid independent BD-015 lane identity")
+    return lanes
+
+
+def read_lane_log(path, candidate, inputs, custody):
+    raw = path.read_bytes()
+    log_digest = tl.blake3_bytes(raw)
+    matches = [
+        (lane_id, entry) for lane_id, entry in custody.items()
+        if compare_digest(log_digest, entry["log_digest"])
+    ]
+    if len(matches) != 1:
+        raise ValueError("BD-015 log does not match a unique independently verified lane")
+    lane_id, provenance = matches[0]
     records = [json.loads(row) for row in tl.ndjson_lines(raw)]
     start_inputs = records[0]["inputs"]
-    receipt, trace = tl.validate_log_bytes(
-        raw, expected_bead=BEAD, expected_bin_digests={BIN: start_inputs[f"bin:{BIN}"]}, log_path=path,
-    )
     steps = records[1:-1]
     if tuple(row["step"] for row in steps) != STEPS or records[-1]["verdict"] != "PASS" or any(
         row["verdict"] != "PASS" for row in steps
@@ -286,16 +331,21 @@ def read_lane_log(path):
         raise ValueError("incomplete or non-passing BD-015 lane")
     lane = {k: field.get("v") for k, field in steps[1]["observed"]["v"].items()}
     lanes, pinned = read_lane_matrix()
-    target, profile, candidate = lane.get("target"), lane.get("profile"), lane.get("candidate", "")
+    target, profile = lane.get("target"), lane.get("profile")
+    binary_digest = provenance["binary_digest"]
+    expected_inputs = inputs | {f"bin:{BIN}": binary_digest}
+    receipt, trace = tl.validate_log_bytes(
+        raw, expected_bead=BEAD, expected_bin_digests={BIN: binary_digest}, log_path=path,
+    )
     valid = (
-        lane.get("lane_id") == lanes.get((target, profile)) and lane.get("lane_id") is not None
+        lane.get("lane_id") == lane_id == lanes.get((target, profile))
         and lane.get("machine") == HOSTS.get(target) and lane.get("compiler_host") == target
         and lane.get("active_toolchain") == f"{pinned}-{target}" and lane.get("valid_lane") is True
-        and EXACT_COMMIT.fullmatch(lane.get("compiler_commit", "")) is not None
-        and lane.get("compiler_release", "").endswith("-nightly")
         and lane.get("debug_assertions") == str(profile == "debug").lower()
-        and EXACT_COMMIT.fullmatch(candidate) is not None
-        and start_inputs["commit"] == tl.blake3_bytes(candidate.encode())
+        and lane.get("candidate") == candidate and lane.get("build_source") == candidate
+        and all(lane.get(key) == provenance[key] for key in ("target", "profile", "compiler_commit", "compiler_release"))
+        and start_inputs == expected_inputs
+        and compare_digest(trace, provenance["trace_digest"])
     )
     if not valid:
         raise ValueError("invalid named lane, verified toolchain or exact candidate")
@@ -319,6 +369,7 @@ def read_lane_log(path):
             if (
                 execution is None or execution["bin"] != BIN or execution["exit"] != expected_exit
                 or execution["outcome"] != "exit_no_envelope"
+                or execution["argv"] != [BIN, *PROBE_ARGS]
                 or not isinstance(execution["env"], dict)
                 or execution["env"].get("FPLINE_E2E_MONEY_CASE") != case
             ):
@@ -333,34 +384,37 @@ def read_lane_log(path):
         } | {"exit": row["exec"]["exit"] if row["exec"] else None}
         for row in steps if row["step"] != "lane.identity"
     }
-    common_pins = {k: v for k, v in start_inputs.items() if k != f"bin:{BIN}"}
-    return lane, common_pins, results, receipt, trace, start_inputs[f"bin:{BIN}"]
+    return lane, results, receipt, trace, binary_digest
 
 
-def compare_lanes(log, first, second):
+def compare_lanes(log, candidate, custody_path, custody_digest, first, second):
     inputs = pins()
     label, inputs["commit"] = tl.commit_digest(str(REPO), list(inputs.values()))
     writer = start(inputs, label, "comparison")
-    expected = {"distinct_lanes": True, "same_candidate_and_inputs": True,
+    expected = {"distinct_lanes": True, "trusted_custody_and_inputs": True,
                 "same_compiler": True, "exact_results": True}
     observed, evidence = {}, {}
     try:
-        a, pin_a, result_a, digest_a, trace_a, bin_a = read_lane_log(first)
-        b, pin_b, result_b, digest_b, trace_b, bin_b = read_lane_log(second)
-        evidence = {"lane_a_log": digest_a, "lane_a_trace": trace_a, "lane_b_log": digest_b, "lane_b_trace": trace_b}
+        if EXACT_COMMIT.fullmatch(candidate) is None or label != candidate:
+            raise ValueError("BD-015 comparison must run from the explicitly named candidate checkout")
+        custody = read_build_custody(custody_path, custody_digest, candidate, inputs)
+        a, result_a, digest_a, trace_a, bin_a = read_lane_log(first, candidate, inputs, custody)
+        b, result_b, digest_b, trace_b, bin_b = read_lane_log(second, candidate, inputs, custody)
+        evidence = {"build_custody": custody_digest, "lane_a_log": digest_a, "lane_a_trace": trace_a,
+                    "lane_b_log": digest_b, "lane_b_trace": trace_b}
         differing = [key for key in result_a if result_a[key] != result_b[key]]
         observed = {
             "distinct_lanes": a["lane_id"] != b["lane_id"] and digest_a != digest_b and bin_a != bin_b,
-            "same_candidate_and_inputs": a["candidate"] == b["candidate"] and pin_a == pin_b,
+            "trusted_custody_and_inputs": True,
             "same_compiler": (a["compiler_commit"], a["compiler_release"]) == (b["compiler_commit"], b["compiler_release"]),
             "exact_results": not differing,
             "lane_a": a["lane_id"], "lane_b": b["lane_id"], "differing_steps": differing,
         }
         good = all(observed[key] == expected[key] for key in expected)
         reason = "independent lanes, input pins, compiler, or exact results disagree"
-    except (AssertionError, OSError, ValueError, KeyError, IndexError, TypeError):
+    except (AssertionError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         good = False
-        reason = "at least one original lane log failed receipt validation"
+        reason = "candidate checkout, independent build custody, or original lane evidence failed validation"
     write_step(writer, "lane.compare", inputs | evidence, expected, observed, good, reason=reason)
     return finish(writer, log)
 
@@ -369,8 +423,9 @@ def main():
     mode, log, *args = sys.argv[1:]
     if mode == "run" and len(args) == 1:
         return run_lane(Path(log), Path(args[0]).resolve())
-    if mode == "compare" and len(args) == 2:
-        return compare_lanes(Path(log), Path(args[0]), Path(args[1]))
+    if mode == "compare" and len(args) == 5:
+        candidate, custody, trusted_digest, first, second = args
+        return compare_lanes(Path(log), candidate, Path(custody), trusted_digest, Path(first), Path(second))
     raise SystemExit("invalid BD-015 driver arguments")
 
 

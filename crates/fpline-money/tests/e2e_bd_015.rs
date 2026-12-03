@@ -275,6 +275,7 @@ fn lane() {
     } else {
         "unregistered"
     };
+    // This is the worker compiler used by the compile-fail probe.
     let compiler = rustc().arg("-vV").output().expect("query active compiler");
     assert!(compiler.status.success());
     let info = String::from_utf8(compiler.stdout).unwrap();
@@ -295,7 +296,9 @@ fn lane() {
     emit("debug_assertions", cfg!(debug_assertions));
     emit(
         "build_source",
-        option_env!("RCH_BUILD_SOURCE").unwrap_or(""),
+        option_env!("RCH_BUILD_SOURCE")
+            .or(option_env!("GITHUB_SHA"))
+            .unwrap_or(""),
     );
 }
 
