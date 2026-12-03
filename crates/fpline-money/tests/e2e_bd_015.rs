@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use fpline_core::hash::hash;
+use fpline_formats::json::{self, Value};
 use fpline_money::{
     Ccy, FxClaim, FxClaimSpec, FxPair, FxRateType, FxSource, LargestRemainderRule, Money,
     MoneyError, Price, Share, convert_fx, fa::FaAmount, split,
@@ -11,9 +12,10 @@ use fpline_units::{
     TempAbs, Unit, WaterBasis, constants,
 };
 use std::{
+    ffi::OsString,
     fmt::Display,
     fs,
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -329,7 +331,209 @@ fn compiler_dependency_dirs(exe: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn compiler_probe(other: &str, dependencies: &[PathBuf], directory: &Path) -> Output {
+fn money_dependency_fingerprint(test_fingerprint: &Path) -> Result<String, String> {
+    let bytes = fs::read(test_fingerprint)
+        .map_err(|err| format!("read {}: {err}", test_fingerprint.display()))?;
+    let metadata = json::parse(&bytes)
+        .map_err(|err| format!("parse {}: {err}", test_fingerprint.display()))?;
+    let Some(Value::Array(deps)) = metadata.get("deps") else {
+        return Err(format!(
+            "missing Cargo dependencies in {}",
+            test_fingerprint.display()
+        ));
+    };
+    // Cargo serializes each dependency as (package ID, extern name, public, fingerprint).
+    let mut money_deps = deps.iter().filter_map(|dep| match dep {
+        Value::Array(fields) if fields.get(1).and_then(Value::as_str) == Some("fpline_money") => {
+            Some(fields.as_slice())
+        }
+        _ => None,
+    });
+    let Some(
+        [
+            Value::Number(_),
+            Value::String(_),
+            Value::Bool(_),
+            Value::Number(hash),
+        ],
+    ) = money_deps.next()
+    else {
+        return Err(format!(
+            "missing fpline_money fingerprint in {}",
+            test_fingerprint.display()
+        ));
+    };
+    if money_deps.next().is_some() {
+        return Err(format!(
+            "multiple fpline_money dependencies in {}",
+            test_fingerprint.display()
+        ));
+    }
+    let hash: u64 = hash
+        .parse()
+        .map_err(|err| format!("invalid Cargo fingerprint: {err}"))?;
+    // Cargo writes the unit's numeric fingerprint as little-endian hex in its stamp.
+    Ok(hex(&hash.to_le_bytes()))
+}
+
+fn compiler_money_artifact(exe: &Path) -> Result<PathBuf, String> {
+    let parent = exe.parent().unwrap();
+    let profile = cargo_profile_dir(exe);
+    let test_unit = exe
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("e2e_bd_015-"))
+        .ok_or_else(|| format!("unexpected Cargo test executable: {}", exe.display()))?;
+    let flat = parent.file_name().is_some_and(|name| name == "deps");
+    let (units, test_unit_fingerprint) = if flat {
+        let units = profile.join(".fingerprint");
+        let fingerprint = units.join(format!("fpline-money-{test_unit}"));
+        (units, fingerprint)
+    } else {
+        if parent.parent().and_then(Path::file_name) != Some(std::ffi::OsStr::new(test_unit)) {
+            return Err(format!(
+                "Cargo unit does not match test executable {}",
+                exe.display()
+            ));
+        }
+        (
+            profile.join("build/fpline-money"),
+            parent.with_file_name("fingerprint"),
+        )
+    };
+    let expected = money_dependency_fingerprint(
+        &test_unit_fingerprint.join("test-integration-test-e2e_bd_015.json"),
+    )?;
+
+    let mut selected = None;
+    for entry in fs::read_dir(&units).map_err(|err| format!("read {}: {err}", units.display()))? {
+        let entry = entry.map_err(|err| format!("read {} entry: {err}", units.display()))?;
+        let name = entry.file_name();
+        let Some(unit) = name.to_str().and_then(|name| {
+            if flat {
+                name.strip_prefix("fpline-money-")
+            } else {
+                Some(name)
+            }
+        }) else {
+            continue;
+        };
+        if unit.len() != 16 || !unit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let (stamp_dir, out) = if flat {
+            (entry.path(), parent.to_owned())
+        } else {
+            (entry.path().join("fingerprint"), entry.path().join("out"))
+        };
+        let stamp = stamp_dir.join("lib-fpline_money");
+        match fs::read(&stamp) {
+            Ok(bytes) if bytes == expected.as_bytes() => {
+                let artifact_stem = out.join(format!("libfpline_money-{unit}"));
+                if selected.replace(artifact_stem).is_some() {
+                    return Err(format!(
+                        "multiple fpline-money units match Cargo fingerprint {expected}"
+                    ));
+                }
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("read {}: {err}", stamp.display())),
+        }
+    }
+    let stem = selected
+        .ok_or_else(|| format!("no fpline-money unit matches Cargo fingerprint {expected}"))?;
+    // This probe emits metadata only. Pipelined builds can put full metadata in
+    // the .rmeta and just a stub in the same unit's .rlib.
+    [stem.with_extension("rmeta"), stem.with_extension("rlib")]
+        .into_iter()
+        .find(|artifact| artifact.is_file())
+        .ok_or_else(|| format!("missing Cargo dependency artifact for {}", stem.display()))
+}
+
+#[test]
+fn bd015_compiler_artifact_follows_cargo_fingerprint() {
+    let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("fpline-bd015-fingerprint-{nonce}"));
+    for (layout, flat) in [("flat", true), ("per-unit", false)] {
+        let profile = root.join(layout).join("debug");
+        let unit_paths = |unit: &str| {
+            if flat {
+                (
+                    profile.join(format!(".fingerprint/fpline-money-{unit}")),
+                    profile.join("deps"),
+                )
+            } else {
+                let dir = profile.join("build/fpline-money").join(unit);
+                (dir.join("fingerprint"), dir.join("out"))
+            }
+        };
+        let test_unit = "1111111111111111";
+        let money_unit = "2222222222222222";
+        let stale_unit = "3333333333333333";
+        let (test_fingerprint, test_out) = unit_paths(test_unit);
+        let (money_fingerprint, money_out) = unit_paths(money_unit);
+        let (stale_fingerprint, stale_out) = unit_paths(stale_unit);
+        for dir in [
+            &test_fingerprint,
+            &money_fingerprint,
+            &stale_fingerprint,
+            &money_out,
+            &stale_out,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let exe = test_out.join(format!("e2e_bd_015-{test_unit}"));
+        fs::write(
+            test_fingerprint.join("test-integration-test-e2e_bd_015.json"),
+            br#"{"deps":[[11,"fpline_money",false,258],[22,"fpline_units",false,1024]]}"#,
+        )
+        .unwrap();
+        let stale_stamp = stale_fingerprint.join("lib-fpline_money");
+        fs::write(&stale_stamp, "0301000000000000").unwrap();
+        fs::write(
+            stale_out.join(format!("libfpline_money-{stale_unit}.rmeta")),
+            b"",
+        )
+        .unwrap();
+        assert!(
+            compiler_money_artifact(&exe)
+                .unwrap_err()
+                .contains("no fpline-money unit")
+        );
+
+        fs::write(
+            money_fingerprint.join("lib-fpline_money"),
+            "0201000000000000",
+        )
+        .unwrap();
+        assert!(
+            compiler_money_artifact(&exe)
+                .unwrap_err()
+                .contains("missing Cargo dependency artifact")
+        );
+        let fallback = money_out.join(format!("libfpline_money-{money_unit}.rlib"));
+        fs::write(&fallback, b"").unwrap();
+        assert_eq!(compiler_money_artifact(&exe).unwrap(), fallback);
+        let artifact = money_out.join(format!("libfpline_money-{money_unit}.rmeta"));
+        fs::write(&artifact, b"").unwrap();
+        assert_eq!(compiler_money_artifact(&exe).unwrap(), artifact);
+
+        fs::write(&stale_stamp, "0201000000000000").unwrap();
+        assert!(
+            compiler_money_artifact(&exe)
+                .unwrap_err()
+                .contains("multiple fpline-money units")
+        );
+    }
+}
+
+fn compiler_probe(
+    other: &str,
+    money_artifact: &Path,
+    dependencies: &[PathBuf],
+    directory: &Path,
+) -> Output {
     let mut compiler = rustc();
     compiler.args([
         "--edition=2024",
@@ -339,10 +543,14 @@ fn compiler_probe(other: &str, dependencies: &[PathBuf], directory: &Path) -> Ou
         "--emit=metadata",
         "--error-format=short",
         "--extern",
-        "fpline_money",
     ]);
+    let mut extern_arg = OsString::from("fpline_money=");
+    extern_arg.push(money_artifact);
+    compiler.arg(extern_arg);
     for path in dependencies {
-        compiler.arg("-L").arg(path);
+        let mut search_path = OsString::from("dependency=");
+        search_path.push(path);
+        compiler.arg("-L").arg(search_path);
     }
     let mut child = compiler
         .arg("--out-dir")
@@ -365,11 +573,13 @@ fn compiler_probe(other: &str, dependencies: &[PathBuf], directory: &Path) -> Ou
 
 fn check_compile_fail() {
     let exe = std::env::current_exe().unwrap();
+    let money_artifact =
+        compiler_money_artifact(&exe).expect("resolve the test's Cargo money dependency");
     let dependencies = compiler_dependency_dirs(&exe);
     let directory = std::env::temp_dir().join(format!("fpline-bd015-rustc-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
-    let control = compiler_probe("UsdMoney", &dependencies, &directory);
-    let negative = compiler_probe("CadMoney", &dependencies, &directory);
+    let control = compiler_probe("UsdMoney", &money_artifact, &dependencies, &directory);
+    let negative = compiler_probe("CadMoney", &money_artifact, &dependencies, &directory);
     let stderr = String::from_utf8_lossy(&negative.stderr);
     let diagnostics = stderr
         .lines()
