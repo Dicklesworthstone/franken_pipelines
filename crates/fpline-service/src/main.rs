@@ -5,16 +5,20 @@
 //! and dispatches requests through `ServiceNode`.
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
 
 use fpline_core::{DeploymentId, Digest, Opid, WorldId};
+use fpline_envelope::{JsonValue, json};
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceRoleCap, serve_unix_socket,
 };
+
+const DEFAULT_WORDING_TOML: &str = include_str!("../../../registries/wording.toml");
 
 fn load_session_secret() -> Result<[u8; 32], String> {
     if let Ok(hex_secret) = std::env::var("FPLINE_SESSION_SECRET") {
@@ -35,6 +39,7 @@ fn main() -> process::ExitCode {
     let mut role = ProcessRole::Daemon;
     let mut data_dir = PathBuf::from("./fplined-data");
     let mut socket_path = PathBuf::from("./fplined-data/fplined.sock");
+    let mut credential_out: Option<PathBuf> = None;
     let mut max_requests: Option<usize> = None;
 
     let mut i = 0;
@@ -58,6 +63,10 @@ fn main() -> process::ExitCode {
                 socket_path = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
+            "--credential-out" if i + 1 < args.len() => {
+                credential_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--max-requests" if i + 1 < args.len() => {
                 match args[i + 1].parse::<usize>() {
                     Ok(n) => max_requests = Some(n),
@@ -70,7 +79,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--max-requests N]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--max-requests N]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -95,7 +104,13 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(5);
         }
     };
-    let mut node = match ServiceNode::open(role, &data_dir, world, secret, None) {
+    let mut node = match ServiceNode::open(
+        role,
+        &data_dir,
+        world,
+        secret,
+        Some(DEFAULT_WORDING_TOML),
+    ) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("fplined startup failed: {e}");
@@ -127,10 +142,69 @@ fn main() -> process::ExitCode {
         "fplined",
         0,
     );
+    let cred_path = credential_out.unwrap_or_else(|| data_dir.join("operator.cred.json"));
+    if let Some(parent) = cred_path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("fplined failed creating credential parent dir: {e}");
+        return process::ExitCode::from(5);
+    }
+    let cred_json = JsonValue::Object(BTreeMap::from([
+        (
+            "credential_id".into(),
+            JsonValue::string(&bootstrap_cred.credential_id),
+        ),
+        ("token".into(), JsonValue::string(&bootstrap_cred.token)),
+        ("peer_uid".into(), JsonValue::unsigned(0)),
+        (
+            "socket".into(),
+            JsonValue::string(socket_path.display().to_string()),
+        ),
+    ]));
+    match json::encode(&cred_json).map_err(|e| e.to_string()).and_then(|bytes| {
+        let staging = cred_path.with_file_name(format!(
+            ".{}.staging.{}.tmp",
+            cred_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("operator.cred.json"),
+            process::id()
+        ));
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&staging)
+            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        f.write_all(&bytes)
+            .and_then(|()| f.write_all(b"\n"))
+            .and_then(|()| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        drop(f);
+        std::fs::rename(&staging, &cred_path).map_err(|e| e.to_string())?;
+        if let Some(parent) = cred_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(dir) = File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    }) {
+        Ok(()) => {}
+        Err(e) => {
+            eprintln!("fplined failed writing 0600 bootstrap credential file: {e}");
+            return process::ExitCode::from(5);
+        }
+    }
     eprintln!(
-        "fplined daemon listening on unix:{} (bootstrap credential_id={})",
+        "fplined daemon listening on unix:{} (bootstrap credential_id={} written 0600 to {})",
         socket_path.display(),
-        bootstrap_cred.credential_id
+        bootstrap_cred.credential_id,
+        cred_path.display()
     );
 
     match serve_unix_socket(&mut node, &socket_path, max_requests) {

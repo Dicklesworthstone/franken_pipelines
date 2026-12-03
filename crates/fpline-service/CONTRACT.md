@@ -11,8 +11,10 @@ domain socket, zero TCP listeners, zero outbound network I/O) and `harvester`
 `fpline-object`, `fpline-ledger`, `fpline-projection`), server-issued session
 credentials, durable authorize-before-dedup idempotency, `doctor`, `log verify`,
 paged `log show`, lane-scoped `anchor show`, `anchor diff`, reviewed
-`repair prepare` / `repair run <digest>`, `cert show`, and F1 Public snapshot
-export.
+`repair prepare` / `repair run`, `cert show`, `explain`, `packet prepare`,
+F1 Public snapshot export, and (under feature `m0`) wired domain verbs
+`tariff ceiling`, `ratebase pct`, `ratebase kahn`, `forecast register` /
+`forecast resolve` (with private `0o600` reveal vault), and `crosswalk normalize`.
 
 ## Inputs
 
@@ -46,7 +48,7 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
 - `305 WorldMismatch`, `306 RoleNotHeld`, `309 MintSurface` (exit 7)
 - `540 ProjectionBehind`, `541 ProjectionRebuilding`, `542 WriterDegraded` (exit 4)
 - `560 KeyConflict`, `561 StaleAnchor` (exit 6)
-- `307 FlagAssertion`, `618 BannedWording` (exit 7, via `fpline-registry::wording`)
+- `307 FlagAssertion`, `608 LateRegistration`, `617 ImproperScoringRule`, `618 BannedWording` (exit 7)
 
 ## Determinism class
 
@@ -70,8 +72,11 @@ M0 BuildProfiles `m0` (`projection-fsqlite`) and `m0-kill-fsql`
 and idempotent replay), shared-UID principal isolation and policy-epoch
 revocation, durable authorize-before-dedup idempotency (560 conflict + replay),
 paged `log.show` cursor pinning under concurrent append + cursor-reuse refusal,
-`cert.show` authorization, F1 Public snapshot export, and real Unix-socket
-client/server round-trips.
+`cert.show` authorization, F1 Public snapshot export, restart projection and
+forecast-vault replay, monotonic anchor numbering across restarts, `explain.id`
+(including tombstone `381 -> 301`), `packet.prepare` wording enforcement, wired
+M0 engines (`ratebase.pct`, `ratebase.kahn`, `forecast.register`/`resolve`,
+`crosswalk.normalize`), and real Unix-socket client/server round-trips.
 
 ## Known gaps
 

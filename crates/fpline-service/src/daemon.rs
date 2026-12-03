@@ -22,7 +22,8 @@ use fpline_projection::{
 use fpline_registry::wording::{RenderContext, WordingLint};
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
 use fpline_runtime::storage::{
-    BackendManifest, DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+    BackendManifest, DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable,
+    publish_durable_with_fs,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -99,28 +100,30 @@ struct PageCursor {
 
 /// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
 pub struct ServiceNode {
-    role: ProcessRole,
-    data_dir: PathBuf,
-    mode: Mode,
-    supervisor: NodeSupervisor,
-    ledger: LedgerStore,
-    cas: CasStore,
-    projection: ProjectionStore,
-    sessions: SessionAuthority,
-    idempotency: IdempotencyTable,
-    wording: Option<WordingLint>,
-    anchors: BTreeMap<String, Anchor>,
-    latest_anchor_id: Option<String>,
-    prepared_repairs: BTreeMap<String, RepairPlan>,
-    executed_repairs: BTreeMap<String, JsonValue>,
+    pub(crate) role: ProcessRole,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) mode: Mode,
+    pub(crate) supervisor: NodeSupervisor,
+    pub(crate) ledger: LedgerStore,
+    pub(crate) cas: CasStore,
+    pub(crate) projection: ProjectionStore,
+    pub(crate) sessions: SessionAuthority,
+    pub(crate) idempotency: IdempotencyTable,
+    pub(crate) wording: Option<WordingLint>,
+    pub(crate) anchors: BTreeMap<String, Anchor>,
+    pub(crate) latest_anchor_id: Option<String>,
+    pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
+    pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     cursors: BTreeMap<String, PageCursor>,
-    certificates: BTreeMap<String, CertificateRecord>,
-    batches_projected: Vec<ProjectionBatch>,
-    anchor_counter: u64,
-    cursor_counter: u64,
-    lane_secret: [u8; 32],
-    stack_lock_digest: Digest,
-    tz_snapshot_digest: Digest,
+    pub(crate) certificates: BTreeMap<String, CertificateRecord>,
+    #[cfg(feature = "m0")]
+    pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
+    pub(crate) batches_projected: Vec<ProjectionBatch>,
+    pub(crate) anchor_counter: u64,
+    pub(crate) cursor_counter: u64,
+    pub(crate) lane_secret: [u8; 32],
+    pub(crate) stack_lock_digest: Digest,
+    pub(crate) tz_snapshot_digest: Digest,
 }
 
 impl ServiceNode {
@@ -139,6 +142,8 @@ impl ServiceNode {
             WorldId::Live { .. } => Mode::LiveAdvisory,
         };
 
+        let ledger = LedgerStore::open(data_dir.join("ledger"), "local-posix-fs")
+            .map_err(|e| format!("open ledger: {e}"))?;
         let mut supervisor = NodeSupervisor::new();
         for ctx in [
             ContextId::CellSrc,
@@ -149,14 +154,23 @@ impl ServiceNode {
             ContextId::CellPost,
             ContextId::CellQuar,
             ContextId::CellDec,
+            ContextId::CellGate,
+            ContextId::CellAud,
         ] {
+            let seq = ledger.head(ctx).seq;
             supervisor
-                .register_writer(ctx.as_str(), format!("fplined-{}", ctx.as_str()), 0)
+                .register_writer(ctx.as_str(), format!("fplined-{}", ctx.as_str()), seq)
                 .map_err(|e| format!("register supervisor writer {}: {e}", ctx.as_str()))?;
+            if let Some(refusal) = ledger.is_degraded(ctx) {
+                let _ = supervisor.report_writer_failure(
+                    ctx.as_str(),
+                    0,
+                    ChildFailure::PersistenceFault {
+                        detail: refusal.detail.clone(),
+                    },
+                );
+            }
         }
-
-        let ledger = LedgerStore::open(data_dir.join("ledger"), "local-posix-fs")
-            .map_err(|e| format!("open ledger: {e}"))?;
         let cas = CasStore::open(data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
         let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
             .map_err(|e| format!("registered scale: {e}"))?;
@@ -180,6 +194,24 @@ impl ServiceNode {
         let stack_lock_digest = hash(b"fpline.service.stack_lock.m0.v1");
         let tz_snapshot_digest = hash(b"fpline.service.tz_snapshot.2026c.v1");
 
+        let mut persisted_anchor_counter = load_anchor_counter(&data_dir.join("ops"));
+        let ledger_total_seq: u64 = [
+            ContextId::CellSrc,
+            ContextId::CellFil,
+            ContextId::CellReg,
+            ContextId::CellScr,
+            ContextId::CellFcst,
+            ContextId::CellPost,
+            ContextId::CellQuar,
+            ContextId::CellDec,
+            ContextId::CellGate,
+            ContextId::CellAud,
+        ]
+        .iter()
+        .map(|ctx| ledger.head(*ctx).seq)
+        .sum();
+        persisted_anchor_counter = persisted_anchor_counter.max(ledger_total_seq);
+
         let mut node = Self {
             role,
             data_dir: data_dir.to_path_buf(),
@@ -197,15 +229,58 @@ impl ServiceNode {
             executed_repairs: BTreeMap::new(),
             cursors: BTreeMap::new(),
             certificates: BTreeMap::new(),
+            #[cfg(feature = "m0")]
+            forecasts: BTreeMap::new(),
             batches_projected: Vec::new(),
-            anchor_counter: 0,
+            anchor_counter: persisted_anchor_counter,
             cursor_counter: 0,
             lane_secret,
             stack_lock_digest,
             tz_snapshot_digest,
         };
+        #[cfg(feature = "m0")]
+        node.reload_forecast_vault()?;
         node.publish_current_anchor()?;
+        node.rebuild_projection_from_ledger()?;
         Ok(node)
+    }
+
+    /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
+    /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
+    fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
+        let mut batches = Vec::new();
+        let mut hwm: BTreeMap<String, u64> = BTreeMap::new();
+        for b in self.ledger.batches_for(ContextId::CellFil) {
+            let mut events = Vec::new();
+            for d in &b.deltas {
+                if d.kind == "filing.fact"
+                    && let Some(row) = decode_filing_delta(b.seq, d)
+                {
+                    events.push(ProjectionEvent::UpsertFilingFact(row));
+                }
+            }
+            hwm.insert("CELL-FIL".to_owned(), b.seq);
+            batches.push(ProjectionBatch {
+                context: "CELL-FIL".to_owned(),
+                seq: b.seq,
+                batch_digest: *b.digest().as_bytes(),
+                events,
+            });
+        }
+        let anchor_id = self
+            .latest_anchor_id
+            .clone()
+            .unwrap_or_else(|| "anc_0000000000000000".to_owned());
+        let cut = ProjectionCut::from_heads(anchor_id, hwm);
+        self.projection
+            .rebuild_from_log(&batches, cut)
+            .map_err(|e| format!("rebuild projection from ledger: {e}"))?;
+        self.batches_projected = batches;
+        if self.ledger.is_degraded(ContextId::CellFil).is_none() {
+            self.supervisor
+                .set_projection_ready(self.ledger.head(ContextId::CellFil).seq);
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -275,6 +350,18 @@ impl ServiceNode {
             "tariff.search" => self.handle_tariff_search(&session, &req.args),
             #[cfg(feature = "m0")]
             "tariff.ceiling" => self.handle_tariff_ceiling(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "forecast.register" => self.handle_forecast_register(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "forecast.resolve" => self.handle_forecast_resolve(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "crosswalk.normalize" => self.handle_crosswalk_normalize(&session, &req.args),
+            "packet.prepare" => self.handle_packet_prepare(&session, &req.args),
+            "explain.id" => self.handle_explain_id(&session, &req.args),
             "cert.show" => self.handle_cert_show(&session, &req.args),
             "snapshot.export_public" => self.handle_export_public_snapshot(&session),
             _ => self.reply_refusal(
@@ -455,10 +542,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("log.verify", &e);
         }
-        let ctx_str = args
-            .get("context")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("CELL-FIL");
+        let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") {
+            Ok(s) => s,
+            Err(msg) => {
+                return self.reply_refusal("log.verify", 201, "InvalidContext", msg, ExitCode::Usage, vec![]);
+            }
+        };
         let Some(ctx) = parse_context(ctx_str) else {
             return self.reply_refusal(
                 "log.verify",
@@ -469,10 +558,12 @@ impl ServiceNode {
                 vec![],
             );
         };
-        let quarantine_torn = args
-            .get("quarantine_torn_tail")
-            .and_then(json_bool)
-            .unwrap_or(false);
+        let quarantine_torn = match optional_bool_arg(args, "quarantine_torn_tail", false) {
+            Ok(b) => b,
+            Err(msg) => {
+                return self.reply_refusal("log.verify", 201, "InvalidFlag", msg, ExitCode::Usage, vec![]);
+            }
+        };
 
         let (report, seg_bytes) = match self.inspect_context_segment(ctx) {
             Ok(pair) => pair,
@@ -639,10 +730,12 @@ impl ServiceNode {
             }
             (cur.context, cur.pinned_max_seq, cur.next_seq)
         } else {
-            let ctx_str = args
-                .get("context")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("CELL-FIL");
+            let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") {
+                Ok(s) => s,
+                Err(msg) => {
+                    return self.reply_refusal("log.show", 201, "InvalidContext", msg, ExitCode::Usage, vec![]);
+                }
+            };
             let Some(ctx) = parse_context(ctx_str) else {
                 return self.reply_refusal(
                     "log.show",
@@ -867,10 +960,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_interactive_human(session) {
             return self.reply_auth_err("repair.prepare", &e);
         }
-        let ctx_str = args
-            .get("context")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("CELL-FIL");
+        let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") {
+            Ok(s) => s,
+            Err(msg) => {
+                return self.reply_refusal("repair.prepare", 201, "InvalidContext", msg, ExitCode::Usage, vec![]);
+            }
+        };
         let Some(ctx) = parse_context(ctx_str) else {
             return self.reply_refusal(
                 "repair.prepare",
@@ -1133,6 +1228,16 @@ impl ServiceNode {
                 vec![],
             );
         }
+        if let Err(e) = self.rebuild_projection_from_ledger() {
+            return self.reply_refusal(
+                "repair.run",
+                541,
+                "ProjectionRebuildFailed",
+                &e,
+                ExitCode::Degraded,
+                vec![],
+            );
+        }
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("receipt".into(), receipt_obj);
@@ -1206,21 +1311,48 @@ impl ServiceNode {
             }
         }
 
-        let fact_id = args
-            .get("fact_id")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("fact-1")
-            .to_owned();
-        let company_id = args
-            .get("company_id")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("FERC-001")
-            .to_owned();
-        let form_kind = args
-            .get("form_kind")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("FORM-2")
-            .to_owned();
+        let fact_id = match optional_str_arg(args, "fact_id", "fact-1") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let company_id = match optional_str_arg(args, "company_id", "FERC-001") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let form_kind = match optional_str_arg(args, "form_kind", "FORM-2") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let schedule = match optional_str_arg(args, "schedule", "S110") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let line_code = match optional_str_arg(args, "line_code", "L01") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let account = match optional_str_arg(args, "account", "101") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let amount_unit = match optional_str_arg(args, "amount_unit", "USD") {
+            Ok(s) => s.to_owned(),
+            Err(msg) => {
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
+            }
+        };
         let report_year_raw = match args.get("report_year") {
             None | Some(JsonValue::Null) => 2025u64,
             Some(v) => match json_u64(v) {
@@ -1314,10 +1446,34 @@ impl ServiceNode {
             );
         }
 
-        // 1. Store immutable source bytes in CAS (`FMT-CAS-1`).
-        let source_bytes =
-            format!("{fact_id}|{company_id}|{form_kind}|{report_year}|{amount_mantissa}e-{amount_scale}");
-        let (cas_manifest, _) = match self.cas.put_bytes(source_bytes.as_bytes()) {
+        // 1. Store canonical immutable source record in CAS (`FMT-CAS-1`).
+        let source_obj = JsonValue::Object(BTreeMap::from([
+            ("fact_id".into(), JsonValue::string(&fact_id)),
+            ("company_id".into(), JsonValue::string(&company_id)),
+            ("form_kind".into(), JsonValue::string(&form_kind)),
+            ("report_year".into(), JsonValue::unsigned(u64::from(report_year))),
+            ("schedule".into(), JsonValue::string(&schedule)),
+            ("line_code".into(), JsonValue::string(&line_code)),
+            ("account".into(), JsonValue::string(&account)),
+            ("amount_mantissa".into(), JsonValue::string(amount_mantissa.to_string())),
+            ("amount_scale".into(), JsonValue::unsigned(u64::from(amount_scale))),
+            ("amount_unit".into(), JsonValue::string(&amount_unit)),
+            ("submitted_by".into(), JsonValue::string(&session.principal_id)),
+        ]));
+        let source_bytes = match json::encode(&source_obj) {
+            Ok(b) => b,
+            Err(e) => {
+                return self.reply_refusal(
+                    "filing.ingest",
+                    201,
+                    "InvalidFilingField",
+                    &e.to_string(),
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        let (cas_manifest, _) = match self.cas.put_bytes(&source_bytes) {
             Ok(r) => r,
             Err(e) => {
                 return self.reply_refusal(
@@ -1331,7 +1487,7 @@ impl ServiceNode {
             }
         };
 
-        // 2. Append to `CELL-FIL` in `LedgerStore` with `TimeEvidence` and `HeadWitness`.
+        // 2. Append to `CELL-FIL` via the single `fplined-CELL-FIL` writer region (INV-SUB-08).
         let head = self.ledger.head(ContextId::CellFil);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
@@ -1341,7 +1497,7 @@ impl ServiceNode {
             lane: "operator".into(),
             cas_root: Some(cas_manifest.root),
             refs: Vec::new(),
-            payload: source_bytes.as_bytes().to_vec(),
+            payload: source_bytes,
         };
         let witness = HeadWitness {
             context: ContextId::CellFil,
@@ -1352,7 +1508,7 @@ impl ServiceNode {
         let receipt = match self.ledger.append_batch(
             ContextId::CellFil,
             format!("batch-fil-{}", head.seq + 1),
-            &session.principal_id,
+            "fplined-CELL-FIL",
             "m0-dev",
             self.stack_lock_digest,
             DurabilityClass::Durable,
@@ -1392,12 +1548,12 @@ impl ServiceNode {
             company_id,
             form_kind,
             report_year,
-            schedule: "S110".into(),
-            line_code: "L01".into(),
-            account: "101".into(),
+            schedule,
+            line_code,
+            account,
             amount_mantissa,
             amount_scale,
-            amount_unit: "USD".into(),
+            amount_unit,
             source_cas_digest: *cas_manifest.root.as_bytes(),
             effective_utc_ns: 1_751_328_000_000_000_000,
             decision_utc_ns: 1_751_328_000_000_000_000,
@@ -1409,12 +1565,14 @@ impl ServiceNode {
             events: vec![ProjectionEvent::UpsertFilingFact(row)],
         };
         if let Err(e) = self.projection.apply_batch(&proj_batch) {
+            self.projection
+                .begin_rebuild("projection apply failed after authoritative ledger commit");
             return self.reply_refusal(
                 "filing.ingest",
-                101,
-                "ProjectionAdmissionRefused",
+                541,
+                "ProjectionRebuilding",
                 &e.to_string(),
-                ExitCode::DomainLaw,
+                ExitCode::Degraded,
                 vec![],
             );
         }
@@ -1423,6 +1581,8 @@ impl ServiceNode {
         let anchor_id = match self.publish_current_anchor() {
             Ok(id) => id,
             Err(e) => {
+                self.projection
+                    .begin_rebuild("anchor publish failed after projection apply");
                 return self.reply_refusal(
                     "filing.ingest",
                     542,
@@ -1437,16 +1597,19 @@ impl ServiceNode {
         let proj_digest = match self.projection.seal_cut(cut) {
             Ok(d) => d,
             Err(e) => {
+                self.projection
+                    .begin_rebuild("projection cut seal failed after authoritative commit");
                 return self.reply_refusal(
                     "filing.ingest",
-                    542,
+                    541,
                     "CutSealFailed",
                     &e.to_string(),
-                    ExitCode::FoundationIo,
+                    ExitCode::Degraded,
                     vec![],
                 );
             }
         };
+        self.supervisor.set_projection_ready(receipt.seq);
 
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
@@ -1486,7 +1649,8 @@ impl ServiceNode {
         )
     }
 
-    /// Query indexed filing facts from `ProjectionStore` pinned to the active whole cut.
+    /// Query indexed filing facts from `ProjectionStore` pinned to the active whole cut,
+    /// supporting exact 16-byte decimal range bounds, year bounds, and checked `i128` aggregation.
     fn handle_filing_query(
         &self,
         session: &VerifiedSession,
@@ -1495,36 +1659,80 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("filing.query", &e);
         }
+        let form_kind = match optional_opt_str_arg(args, "form_kind") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let company_id = match optional_opt_str_arg(args, "company_id") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let report_year_min = match optional_u32_arg(args, "report_year_min") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let report_year_max = match optional_u32_arg(args, "report_year_max") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let min_amount = match parse_optional_decimal_bound(args, "min_amount_mantissa", "min_amount_scale") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let max_amount = match parse_optional_decimal_bound(args, "max_amount_mantissa", "max_amount_scale") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let allow_older_cut = match optional_bool_arg(args, "allow_older_cut", false) {
+            Ok(b) => b,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let want_aggregate = match optional_bool_arg(args, "aggregate", false) {
+            Ok(b) => b,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
         let query = FilingQuery {
-            form_kind: args
-                .get("form_kind")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned),
-            company_id: args
-                .get("company_id")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned),
-            allow_older_cut: args
-                .get("allow_older_cut")
-                .and_then(json_bool)
-                .unwrap_or(false),
-            ..FilingQuery::default()
+            form_kind,
+            company_id,
+            report_year_min,
+            report_year_max,
+            min_amount,
+            max_amount,
+            allow_older_cut,
+            required_cut: None,
         };
 
         let ans = match self.projection.query_filing_facts(&query) {
             Ok(a) => a,
             Err(e) => {
-                let code = match e.refusal_code() {
-                    Some("FPLINE-REF-540") => 540,
-                    Some("FPLINE-REF-541") => 541,
-                    _ => 542,
+                let (code, exit) = match e.refusal_code() {
+                    Some("FPLINE-REF-540") => (540, ExitCode::Degraded),
+                    Some("FPLINE-REF-541") => (541, ExitCode::Degraded),
+                    Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
+                    _ => (542, ExitCode::Degraded),
                 };
                 return self.reply_refusal(
                     "filing.query",
                     code,
                     "ProjectionUnavailable",
                     &e.to_string(),
-                    ExitCode::Degraded,
+                    exit,
                     vec![],
                 );
             }
@@ -1539,6 +1747,9 @@ impl ServiceNode {
                     ("company_id".into(), JsonValue::string(&r.company_id)),
                     ("form_kind".into(), JsonValue::string(&r.form_kind)),
                     ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
+                    ("schedule".into(), JsonValue::string(&r.schedule)),
+                    ("line_code".into(), JsonValue::string(&r.line_code)),
+                    ("account".into(), JsonValue::string(&r.account)),
                     ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())),
                     ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))),
                     ("amount_unit".into(), JsonValue::string(&r.amount_unit)),
@@ -1547,6 +1758,44 @@ impl ServiceNode {
             .collect();
         let mut data = BTreeMap::new();
         data.insert("rows".into(), JsonValue::Array(rows));
+        if want_aggregate {
+            match self.projection.aggregate_filing_amounts(&query) {
+                Ok(agg_ans) => {
+                    let a = agg_ans.value;
+                    data.insert(
+                        "aggregate".into(),
+                        JsonValue::Object(BTreeMap::from([
+                            ("count".into(), JsonValue::unsigned(a.count)),
+                            ("scale".into(), JsonValue::unsigned(u64::from(a.scale))),
+                            ("sum_mantissa".into(), JsonValue::string(a.sum_mantissa.to_string())),
+                            (
+                                "mean_quotient_mantissa".into(),
+                                JsonValue::string(a.mean_quotient_mantissa.to_string()),
+                            ),
+                            (
+                                "mean_remainder".into(),
+                                JsonValue::string(a.mean_remainder.to_string()),
+                            ),
+                            ("min_mantissa".into(), JsonValue::string(a.min_mantissa.to_string())),
+                            ("max_mantissa".into(), JsonValue::string(a.max_mantissa.to_string())),
+                        ])),
+                    );
+                }
+                Err(_) if ans.value.is_empty() => {
+                    data.insert("aggregate".into(), JsonValue::Null);
+                }
+                Err(e) => {
+                    return self.reply_refusal(
+                        "filing.query",
+                        101,
+                        "AggregateFailed",
+                        &e.to_string(),
+                        ExitCode::DomainLaw,
+                        vec![],
+                    );
+                }
+            }
+        }
         data.insert(
             "projection_backend".into(),
             JsonValue::string(ans.backend.as_str()),
@@ -1961,7 +2210,7 @@ impl ServiceNode {
         )
     }
 
-    fn publish_current_anchor(&mut self) -> Result<String, String> {
+    pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
         self.anchor_counter += 1;
         let anchor_id = format!("anc_{:016}", self.anchor_counter);
         let ts = Instant::from_unix_seconds(1_751_328_000);
@@ -1981,26 +2230,35 @@ impl ServiceNode {
         .map_err(|e| format!("publish anchor: {e}"))?;
         self.anchors.insert(anchor_id.clone(), anchor);
         self.latest_anchor_id = Some(anchor_id.clone());
+        let _ = persist_anchor_counter(&self.data_dir.join("ops"), self.anchor_counter);
         Ok(anchor_id)
     }
 
-    fn reply_ok(
+    pub(crate) fn reply_ok(
         &self,
         verb: &str,
         anchor: Option<String>,
         data: BTreeMap<String, JsonValue>,
         human: String,
     ) -> ServiceReply {
-        let envelope = Envelope::result(verb, anchor, self.mode, data)
-            .expect("valid FMT-ENV-1 result envelope");
-        ServiceReply {
-            envelope,
-            exit: ExitCode::Ok,
-            human,
+        match Envelope::result(verb, anchor, self.mode, data) {
+            Ok(envelope) => ServiceReply {
+                envelope,
+                exit: ExitCode::Ok,
+                human,
+            },
+            Err(e) => self.reply_refusal(
+                verb,
+                542,
+                "EnvelopeEncodeFailed",
+                &format!("failed encoding FMT-ENV-1 result envelope: {e}"),
+                ExitCode::FoundationIo,
+                vec![],
+            ),
         }
     }
 
-    fn reply_auth_err(&self, verb: &str, err: &AuthError) -> ServiceReply {
+    pub(crate) fn reply_auth_err(&self, verb: &str, err: &AuthError) -> ServiceReply {
         self.reply_refusal(
             verb,
             err.refusal_code(),
@@ -2011,7 +2269,7 @@ impl ServiceNode {
         )
     }
 
-    fn reply_refusal(
+    pub(crate) fn reply_refusal(
         &self,
         verb: &str,
         code: u16,
@@ -2123,21 +2381,202 @@ fn request_fingerprint(
     Ok(hex_bytes(h.finalize().as_bytes()))
 }
 
-fn json_bool(v: &JsonValue) -> Option<bool> {
-    match v {
-        JsonValue::Bool(b) => Some(*b),
-        _ => None,
-    }
-}
-
-fn json_u64(v: &JsonValue) -> Option<u64> {
+pub(crate) fn json_u64(v: &JsonValue) -> Option<u64> {
     match v {
         JsonValue::Number(s) => s.parse().ok(),
         _ => None,
     }
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
+pub(crate) fn optional_str_arg<'a>(
+    args: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+    default: &'a str,
+) -> Result<&'a str, &'static str> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::String(s)) => Ok(s.as_str()),
+        Some(_) => Err("expected string argument"),
+    }
+}
+
+pub(crate) fn optional_opt_str_arg(
+    args: &BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<Option<String>, &'static str> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err("expected string argument"),
+    }
+}
+
+pub(crate) fn optional_bool_arg(
+    args: &BTreeMap<String, JsonValue>,
+    key: &str,
+    default: bool,
+) -> Result<bool, &'static str> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::Bool(b)) => Ok(*b),
+        Some(_) => Err("expected boolean argument"),
+    }
+}
+
+fn optional_u32_arg(
+    args: &BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<Option<u32>, &'static str> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(v) => json_u64(v)
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or("expected unsigned 32-bit integer argument"),
+    }
+}
+
+fn parse_optional_decimal_bound(
+    args: &BTreeMap<String, JsonValue>,
+    mantissa_key: &str,
+    scale_key: &str,
+) -> Result<Option<(i128, u8)>, String> {
+    let Some(val) = args.get(mantissa_key) else {
+        return Ok(None);
+    };
+    if matches!(val, JsonValue::Null) {
+        return Ok(None);
+    }
+    let Some(s) = val.as_str() else {
+        return Err(format!("{mantissa_key} must be an exact signed i128 integer string"));
+    };
+    let mantissa: i128 = s
+        .parse()
+        .map_err(|_| format!("{mantissa_key} must be an exact signed i128 integer string"))?;
+    let scale = match args.get(scale_key) {
+        None | Some(JsonValue::Null) => DEFAULT_AMOUNT_SCALE,
+        Some(v) => json_u64(v)
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| format!("{scale_key} must be an unsigned u8 integer"))?,
+    };
+    Ok(Some((mantissa, scale)))
+}
+
+fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {
+    let source_cas_digest = delta
+        .cas_root
+        .map(|d| *d.as_bytes())
+        .unwrap_or_else(|| *hash(&delta.payload).as_bytes());
+    if let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) {
+        let fact_id = map.get("fact_id").and_then(JsonValue::as_str)?.to_owned();
+        let company_id = map.get("company_id").and_then(JsonValue::as_str)?.to_owned();
+        let form_kind = map.get("form_kind").and_then(JsonValue::as_str)?.to_owned();
+        let report_year = u32::try_from(json_u64(map.get("report_year")?)?).ok()?;
+        let schedule = map
+            .get("schedule")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("S110")
+            .to_owned();
+        let line_code = map
+            .get("line_code")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("L01")
+            .to_owned();
+        let account = map
+            .get("account")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("101")
+            .to_owned();
+        let amount_mantissa = map
+            .get("amount_mantissa")
+            .and_then(JsonValue::as_str)?
+            .parse::<i128>()
+            .ok()?;
+        let amount_scale = u8::try_from(json_u64(map.get("amount_scale")?)?).ok()?;
+        let amount_unit = map
+            .get("amount_unit")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("USD")
+            .to_owned();
+        return Some(FilingFactRow {
+            fact_id,
+            context: "CELL-FIL".into(),
+            seq,
+            company_id,
+            form_kind,
+            report_year,
+            schedule,
+            line_code,
+            account,
+            amount_mantissa,
+            amount_scale,
+            amount_unit,
+            source_cas_digest,
+            effective_utc_ns: 1_751_328_000_000_000_000,
+            decision_utc_ns: 1_751_328_000_000_000_000,
+        });
+    }
+    // Backward-compatible fallback for legacy pipe-delimited filing payloads.
+    let text = std::str::from_utf8(&delta.payload).ok()?;
+    let parts: Vec<&str> = text.split('|').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let report_year = parts[3].parse::<u32>().ok()?;
+    let (m_str, s_str) = parts[4].split_once("e-")?;
+    let amount_mantissa = m_str.parse::<i128>().ok()?;
+    let amount_scale = s_str.parse::<u8>().ok()?;
+    Some(FilingFactRow {
+        fact_id: parts[0].to_owned(),
+        context: "CELL-FIL".into(),
+        seq,
+        company_id: parts[1].to_owned(),
+        form_kind: parts[2].to_owned(),
+        report_year,
+        schedule: "S110".into(),
+        line_code: "L01".into(),
+        account: "101".into(),
+        amount_mantissa,
+        amount_scale,
+        amount_unit: "USD".into(),
+        source_cas_digest,
+        effective_utc_ns: 1_751_328_000_000_000_000,
+        decision_utc_ns: 1_751_328_000_000_000_000,
+    })
+}
+
+fn load_anchor_counter(ops_dir: &Path) -> u64 {
+    let path = ops_dir.join("node_state.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return 0;
+    };
+    let Ok(val) = json::parse(&bytes) else {
+        return 0;
+    };
+    val.get("anchor_counter").and_then(json_u64).unwrap_or(0)
+}
+
+fn persist_anchor_counter(ops_dir: &Path, counter: u64) -> Result<(), String> {
+    std::fs::create_dir_all(ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
+    let doc = JsonValue::Object(BTreeMap::from([(
+        "anchor_counter".into(),
+        JsonValue::unsigned(counter),
+    )]));
+    let bytes = json::encode(&doc).map_err(|e| format!("encode node state: {e}"))?;
+    let digest = hash(&bytes);
+    publish_durable(
+        ops_dir,
+        "node_state.json",
+        &bytes,
+        IntegrityCheck::Blake3(digest),
+        DurabilityClass::Durable,
+        false,
+    )
+    .map(|_| ())
+    .map_err(|e| format!("persist node state: {e}"))
+}
+
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         use std::fmt::Write as _;

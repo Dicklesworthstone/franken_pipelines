@@ -640,3 +640,413 @@ fn policy_epoch_bump_terminates_existing_sessions_immediately() {
     assert_eq!(revoked.exit, ExitCode::Authorization);
     assert_eq!(revoked.envelope.refusal().unwrap().code(), 305);
 }
+
+#[test]
+fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_engines() {
+    let dir = scratch_dir("m0-wired");
+    let secret = *hash(b"service-test-secret-m0-wired").as_bytes();
+    let roles = BTreeSet::from([
+        ServiceRoleCap::PublicRead,
+        ServiceRoleCap::OperatorRead,
+        ServiceRoleCap::FilingWrite,
+        ServiceRoleCap::CertRead,
+        ServiceRoleCap::RepairAdmin,
+    ]);
+
+    // 1. Two DISTINCT authorized FilingWrite principals (alice & charlie) ingest cleanly via fplined-CELL-FIL!
+    {
+        let mut node = ServiceNode::open(
+            ProcessRole::Daemon,
+            &dir,
+            shadow_world(),
+            secret,
+            Some(&wording_toml()),
+        )
+        .expect("open node 1");
+        let alice = node.sessions_mut().issue("alice", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 501);
+        let charlie = node.sessions_mut().issue("charlie", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 502);
+
+        let r1 = node.dispatch(ServiceRequest {
+            credential: alice,
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "filing.ingest".into(),
+            args: BTreeMap::from([
+                ("fact_id".into(), JsonValue::string("ff_p700_2024")),
+                ("company_id".into(), JsonValue::string("C000118")),
+                ("form_kind".into(), JsonValue::string("FORM-6")),
+                ("report_year".into(), JsonValue::unsigned(2024)),
+                ("amount_mantissa".into(), JsonValue::string("100000000")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(r1.exit, ExitCode::Ok, "alice ingest failed: {}", r1.human);
+
+        let r2 = node.dispatch(ServiceRequest {
+            credential: charlie,
+            peer_uid: 502,
+            audience: "fplined".into(),
+            verb: "filing.ingest".into(),
+            args: BTreeMap::from([
+                ("fact_id".into(), JsonValue::string("ff_p700_2025")),
+                ("company_id".into(), JsonValue::string("C000118")),
+                ("form_kind".into(), JsonValue::string("FORM-6")),
+                ("report_year".into(), JsonValue::unsigned(2025)),
+                ("amount_mantissa".into(), JsonValue::string("250000000")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(r2.exit, ExitCode::Ok, "charlie ingest failed: {}", r2.human);
+    }
+
+    // 2. Reopen ServiceNode on SAME data_dir: projection replays existing CELL-FIL rows AND accepts seq 3!
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        shadow_world(),
+        secret,
+        Some(&wording_toml()),
+    )
+    .expect("reopen node after restart");
+    let op = node.sessions_mut().issue("operator", roles, CallerSurface::InteractiveHuman, "fplined", 501);
+
+    // Filtered + aggregated filing.query over replayed rows
+    let q = node.dispatch(ServiceRequest {
+        credential: op.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.query".into(),
+        args: BTreeMap::from([
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("report_year_min".into(), JsonValue::unsigned(2024)),
+            ("report_year_max".into(), JsonValue::unsigned(2025)),
+            ("aggregate".into(), JsonValue::Bool(true)),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(q.exit, ExitCode::Ok, "query after restart failed: {}", q.human);
+    let JsonValue::Array(ref rows) = q.envelope.data()["rows"] else {
+        panic!("expected rows");
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        q.envelope.data()["aggregate"].get("sum_mantissa"),
+        Some(&JsonValue::string("350000000"))
+    );
+
+    // Ingesting seq 3 after restart succeeds cleanly!
+    let r3 = node.dispatch(ServiceRequest {
+        credential: op.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_p700_2026")),
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("form_kind".into(), JsonValue::string("FORM-6")),
+            ("report_year".into(), JsonValue::unsigned(2026)),
+            ("amount_mantissa".into(), JsonValue::string("50000000")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(r3.exit, ExitCode::Ok, "seq 3 after restart failed: {}", r3.human);
+    assert_eq!(r3.envelope.data()["seq"], JsonValue::unsigned(3));
+
+    // 3. explain.id resolves tombstoned FPLINE-REF-381 -> FPLINE-REF-301 and live anchors!
+    let ex_tomb = node.dispatch(ServiceRequest {
+        credential: op.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "explain.id".into(),
+        args: BTreeMap::from([("id".into(), JsonValue::string("FPLINE-REF-381"))]),
+        idempotency_key: None,
+    });
+    assert_eq!(ex_tomb.exit, ExitCode::Ok);
+    assert_eq!(ex_tomb.envelope.data()["tombstoned"], JsonValue::Bool(true));
+    assert_eq!(
+        ex_tomb.envelope.data()["replacement_code"],
+        JsonValue::string("FPLINE-REF-301")
+    );
+
+    // 4. packet.prepare enforces wording lint (618) and commits valid screen-only packet to CAS + CELL-SCR!
+    let bad_pkt = node.dispatch(ServiceRequest {
+        credential: op.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "packet.prepare".into(),
+        args: BTreeMap::from([
+            ("kind".into(), JsonValue::string("ratebase")),
+            ("summary_note".into(), JsonValue::string("Carrier is over-earning.")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(bad_pkt.exit, ExitCode::Authorization);
+    assert_eq!(bad_pkt.envelope.refusal().unwrap().code(), 618);
+
+    let ok_pkt = node.dispatch(ServiceRequest {
+        credential: op.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "packet.prepare".into(),
+        args: BTreeMap::from([
+            ("kind".into(), JsonValue::string("ratebase")),
+            ("company_id".into(), JsonValue::string("C000118")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(ok_pkt.exit, ExitCode::Ok, "packet prepare failed: {}", ok_pkt.human);
+    assert_eq!(ok_pkt.envelope.data()["fact_count"], JsonValue::unsigned(3));
+    let pkt_id = ok_pkt.envelope.data()["packet_id"]
+        .as_str()
+        .expect("pkt_ id")
+        .to_owned();
+    assert!(pkt_id.starts_with("pkt_"));
+    let ex_pkt = node.dispatch(ServiceRequest {
+        credential: op.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "explain.id".into(),
+        args: BTreeMap::from([("id".into(), JsonValue::string(&pkt_id))]),
+        idempotency_key: None,
+    });
+    assert_eq!(ex_pkt.exit, ExitCode::Ok);
+    assert_eq!(ex_pkt.envelope.data()["kind"], JsonValue::string("evidence_packet"));
+
+    // 5. All wired M0 domain engines (`ratebase.pct`, `ratebase.kahn`, `forecast.register/resolve`, `crosswalk.normalize`)
+    #[cfg(feature = "m0")]
+    {
+        // 5a. ratebase.pct (18 CFR 342.3 Percentage Comparison Test: +15% rate vs +2% COS -> gap +13 pp -> above_threshold)
+        let pct = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "ratebase.pct".into(),
+            args: BTreeMap::from([
+                ("prior_rate_units".into(), JsonValue::string("10000")),
+                ("proposed_rate_units".into(), JsonValue::string("11500")),
+                ("earlier_cos_cents".into(), JsonValue::string("100000000")),
+                ("later_cos_cents".into(), JsonValue::string("102000000")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(pct.exit, ExitCode::Ok, "ratebase.pct failed: {}", pct.human);
+        assert_eq!(
+            pct.envelope.data()["disposition"],
+            JsonValue::string("above_threshold")
+        );
+        assert_eq!(
+            pct.envelope.data()["gap_pp_exact"],
+            JsonValue::string("13/1")
+        );
+
+        // 5b. ratebase.kahn (exact RM26-6 5-year Kahn middle-50% trimmed cohort: 4 carriers -> 2 retained)
+        let kahn = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "ratebase.kahn".into(),
+            args: BTreeMap::from([
+                ("ppi_base".into(), JsonValue::string("200")),
+                ("ppi_end".into(), JsonValue::string("220")),
+                (
+                    "rows".into(),
+                    JsonValue::Array(vec![
+                        JsonValue::Object(BTreeMap::from([
+                            ("cid".into(), JsonValue::string("C000118")),
+                            ("base_cost".into(), JsonValue::string("1000")),
+                            ("end_cost".into(), JsonValue::string("1050")),
+                            ("base_barrel_miles".into(), JsonValue::string("100")),
+                            ("end_barrel_miles".into(), JsonValue::string("100")),
+                        ])),
+                        JsonValue::Object(BTreeMap::from([
+                            ("cid".into(), JsonValue::string("C000581")),
+                            ("base_cost".into(), JsonValue::string("1000")),
+                            ("end_cost".into(), JsonValue::string("1100")),
+                            ("base_barrel_miles".into(), JsonValue::string("100")),
+                            ("end_barrel_miles".into(), JsonValue::string("100")),
+                        ])),
+                        JsonValue::Object(BTreeMap::from([
+                            ("cid".into(), JsonValue::string("C000602")),
+                            ("base_cost".into(), JsonValue::string("2000")),
+                            ("end_cost".into(), JsonValue::string("2250")),
+                            ("base_barrel_miles".into(), JsonValue::string("200")),
+                            ("end_barrel_miles".into(), JsonValue::string("200")),
+                        ])),
+                        JsonValue::Object(BTreeMap::from([
+                            ("cid".into(), JsonValue::string("C000704")),
+                            ("base_cost".into(), JsonValue::string("1000")),
+                            ("end_cost".into(), JsonValue::string("1200")),
+                            ("base_barrel_miles".into(), JsonValue::string("100")),
+                            ("end_barrel_miles".into(), JsonValue::string("100")),
+                        ])),
+                    ]),
+                ),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(kahn.exit, ExitCode::Ok, "ratebase.kahn failed: {}", kahn.human);
+        assert_eq!(kahn.envelope.data()["eligible_count"], JsonValue::unsigned(4));
+        assert_eq!(kahn.envelope.data()["retained_count"], JsonValue::unsigned(2));
+
+        // 5c. forecast.register (BD-038 blinded commit) -> RESTART -> verify monotonic anchor & vault reload -> resolve!
+        let freg = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.register".into(),
+            args: BTreeMap::from([
+                ("question_id".into(), JsonValue::string("Q-T1-C000118-COS")),
+                ("law_kind".into(), JsonValue::string("gaussian")),
+                ("mean".into(), JsonValue::string("100.0")),
+                ("std_dev".into(), JsonValue::string("5.0")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(freg.exit, ExitCode::Ok, "forecast.register failed: {}", freg.human);
+        let reg_id = freg.envelope.data()["registration_id"]
+            .as_str()
+            .expect("fc_ id")
+            .to_owned();
+        assert!(reg_id.starts_with("fc_"));
+        let anchor_before_restart = freg
+            .envelope
+            .anchor()
+            .expect("anchor before restart")
+            .to_owned();
+
+        // Also register a CentralInterval forecast before restart.
+        let ireg = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.register".into(),
+            args: BTreeMap::from([
+                ("question_id".into(), JsonValue::string("Q-T1-C000118-IV")),
+                ("law_kind".into(), JsonValue::string("interval")),
+                ("lower".into(), JsonValue::string("90.0")),
+                ("upper".into(), JsonValue::string("110.0")),
+                ("alpha".into(), JsonValue::string("0.2")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(ireg.exit, ExitCode::Ok, "interval register failed: {}", ireg.human);
+        let iv_reg_id = ireg.envelope.data()["registration_id"]
+            .as_str()
+            .expect("interval fc_ id")
+            .to_owned();
+
+        // Drop and reopen ServiceNode to prove private forecast vault reloads & anchors stay monotonic!
+        drop(node);
+        let mut node = ServiceNode::open(
+            ProcessRole::Daemon,
+            &dir,
+            shadow_world(),
+            secret,
+            Some(&wording_toml()),
+        )
+        .expect("reopen node after forecast register");
+        let roles2 = BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::FilingWrite,
+            ServiceRoleCap::CertRead,
+            ServiceRoleCap::RepairAdmin,
+        ]);
+        let op = node.sessions_mut().issue("operator", roles2, CallerSurface::InteractiveHuman, "fplined", 501);
+        let tsa_hex = hash(b"tsa-token-service-test").to_hex();
+        let obs_hex = hash(b"ferc-form6-obs-service-test").to_hex();
+
+        // Late registration (disclosure <= receipt) MUST refuse FPLINE-REF-608 (exit 7)!
+        let late = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.resolve".into(),
+            args: BTreeMap::from([
+                ("registration_id".into(), JsonValue::string(&reg_id)),
+                ("receipt_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
+                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
+                ("receipt_token_digest".into(), JsonValue::string(&tsa_hex)),
+                ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+                ("outcome_value".into(), JsonValue::string("102.0")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(late.exit, ExitCode::Authorization);
+        assert_eq!(late.envelope.refusal().unwrap().code(), 608);
+
+        // Valid pre-disclosure resolve after restart -> Counted with exact CRPS + log_loss + strictly higher anchor!
+        let resolved = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.resolve".into(),
+            args: BTreeMap::from([
+                ("registration_id".into(), JsonValue::string(&reg_id)),
+                ("receipt_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
+                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_760_086_400)),
+                ("receipt_token_digest".into(), JsonValue::string(&tsa_hex)),
+                ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+                ("outcome_value".into(), JsonValue::string("102.0")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(resolved.exit, ExitCode::Ok, "forecast.resolve failed: {}", resolved.human);
+        assert_eq!(
+            resolved.envelope.data()["disposition"],
+            JsonValue::string("counted")
+        );
+        assert_eq!(resolved.envelope.data()["rule"], JsonValue::string("Crps"));
+        let anchor_after_restart = resolved.envelope.anchor().expect("anchor after restart");
+        assert!(
+            anchor_after_restart > anchor_before_restart.as_str(),
+            "anchor ID must stay strictly monotonic across restart: {anchor_after_restart} <= {anchor_before_restart}"
+        );
+
+        // Resolve CentralInterval via transparency_log receipt -> Winkler + interval_covered=true!
+        let iv_resolved = node.dispatch(ServiceRequest {
+            credential: op.clone(),
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "forecast.resolve".into(),
+            args: BTreeMap::from([
+                ("registration_id".into(), JsonValue::string(&iv_reg_id)),
+                ("receipt_kind".into(), JsonValue::string("transparency_log")),
+                ("log_id".into(), JsonValue::string("tlog.m0.v1")),
+                ("checkpoint_index".into(), JsonValue::unsigned(99)),
+                ("receipt_unix_secs".into(), JsonValue::unsigned(1_760_000_000)),
+                ("disclosure_unix_secs".into(), JsonValue::unsigned(1_760_086_400)),
+                ("receipt_token_digest".into(), JsonValue::string(&tsa_hex)),
+                ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+                ("outcome_value".into(), JsonValue::string("105.0")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(iv_resolved.exit, ExitCode::Ok, "interval resolve failed: {}", iv_resolved.human);
+        assert_eq!(iv_resolved.envelope.data()["rule"], JsonValue::string("Winkler"));
+        assert_eq!(
+            iv_resolved.envelope.data()["interval_covered"],
+            JsonValue::Bool(true)
+        );
+
+        // 5d. crosswalk.normalize (BD-072 real NamePolicy + FERC CID validation)
+        let xw = node.dispatch(ServiceRequest {
+            credential: op,
+            peer_uid: 501,
+            audience: "fplined".into(),
+            verb: "crosswalk.normalize".into(),
+            args: BTreeMap::from([
+                ("name".into(), JsonValue::string("Alliance Pipeline L.P.")),
+                ("scheme".into(), JsonValue::string("ferc_cid")),
+                ("identifier".into(), JsonValue::string("C000118")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(xw.exit, ExitCode::Ok, "crosswalk.normalize failed: {}", xw.human);
+        assert_eq!(
+            xw.envelope.data()["normalized_name"],
+            JsonValue::string("alliance pipeline")
+        );
+        assert_eq!(xw.envelope.data()["identifier_valid"], JsonValue::Bool(true));
+    }
+}

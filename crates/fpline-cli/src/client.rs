@@ -47,6 +47,13 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["filing", "query", rest @ ..] => ("filing.query", rest),
         ["tariff", "search", rest @ ..] => ("tariff.search", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
+        ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
+        ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
+        ["forecast", "register", rest @ ..] => ("forecast.register", rest),
+        ["forecast", "resolve", rest @ ..] => ("forecast.resolve", rest),
+        ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
+        ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
+        ["explain", rest @ ..] => ("explain.id", rest),
         ["cert", "show", rest @ ..] => ("cert.show", rest),
         ["snapshot", "export-public", rest @ ..] => ("snapshot.export_public", rest),
         _ => return Ok(None),
@@ -57,17 +64,23 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     let mut socket_path = std::env::var("FPLINE_SOCKET").ok();
     let mut credential_id = std::env::var("FPLINE_CREDENTIAL_ID").unwrap_or_default();
     let mut token = std::env::var("FPLINE_TOKEN").unwrap_or_default();
-    let mut peer_uid: u32 = std::env::var("FPLINE_PEER_UID")
+    let env_peer_uid = std::env::var("FPLINE_PEER_UID")
         .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+        .and_then(|s| s.parse::<u32>().ok());
+    let mut peer_uid_explicit = env_peer_uid.is_some();
+    let mut peer_uid: u32 = env_peer_uid.unwrap_or(0);
     let mut public_snapshot_path = std::env::var("FPLINE_PUBLIC_SNAPSHOT").ok();
+    let mut credential_file = std::env::var("FPLINE_CREDENTIAL_FILE").ok();
 
     let mut i = 0;
     while i < rest.len() {
         match rest[i] {
             "--socket" if i + 1 < rest.len() => {
                 socket_path = Some(rest[i + 1].to_owned());
+                i += 2;
+            }
+            "--credential-file" if i + 1 < rest.len() => {
+                credential_file = Some(rest[i + 1].to_owned());
                 i += 2;
             }
             "--credential-id" if i + 1 < rest.len() => {
@@ -80,6 +93,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             }
             "--peer-uid" if i + 1 < rest.len() => {
                 peer_uid = rest[i + 1].parse().map_err(|_| "invalid --peer-uid")?;
+                peer_uid_explicit = true;
                 i += 2;
             }
             "--public-snapshot" if i + 1 < rest.len() => {
@@ -144,6 +158,54 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("report_year".into(), JsonValue::unsigned(y));
                 i += 2;
             }
+            "--report-year-min" if i + 1 < rest.len() => {
+                let y: u64 = rest[i + 1].parse().map_err(|_| "invalid --report-year-min")?;
+                args.insert("report_year_min".into(), JsonValue::unsigned(y));
+                i += 2;
+            }
+            "--report-year-max" if i + 1 < rest.len() => {
+                let y: u64 = rest[i + 1].parse().map_err(|_| "invalid --report-year-max")?;
+                args.insert("report_year_max".into(), JsonValue::unsigned(y));
+                i += 2;
+            }
+            "--min-amount-mantissa" if i + 1 < rest.len() => {
+                args.insert("min_amount_mantissa".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--min-amount-scale" if i + 1 < rest.len() => {
+                let s: u64 = rest[i + 1].parse().map_err(|_| "invalid --min-amount-scale")?;
+                args.insert("min_amount_scale".into(), JsonValue::unsigned(s));
+                i += 2;
+            }
+            "--max-amount-mantissa" if i + 1 < rest.len() => {
+                args.insert("max_amount_mantissa".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--max-amount-scale" if i + 1 < rest.len() => {
+                let s: u64 = rest[i + 1].parse().map_err(|_| "invalid --max-amount-scale")?;
+                args.insert("max_amount_scale".into(), JsonValue::unsigned(s));
+                i += 2;
+            }
+            "--aggregate" => {
+                args.insert("aggregate".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--schedule" if i + 1 < rest.len() => {
+                args.insert("schedule".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--line-code" if i + 1 < rest.len() => {
+                args.insert("line_code".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--account" if i + 1 < rest.len() => {
+                args.insert("account".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--amount-unit" if i + 1 < rest.len() => {
+                args.insert("amount_unit".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--amount-mantissa" if i + 1 < rest.len() => {
                 args.insert("amount_mantissa".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -181,7 +243,215 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("cert_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--id" if i + 1 < rest.len() => {
+                args.insert("id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--summary-note" if i + 1 < rest.len() => {
+                args.insert("summary_note".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--prior-rate-units" if i + 1 < rest.len() => {
+                args.insert("prior_rate_units".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--proposed-rate-units" if i + 1 < rest.len() => {
+                args.insert("proposed_rate_units".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--earlier-cos-cents" if i + 1 < rest.len() => {
+                args.insert("earlier_cos_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--later-cos-cents" if i + 1 < rest.len() => {
+                args.insert("later_cos_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--ppi-base" if i + 1 < rest.len() => {
+                args.insert("ppi_base".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--ppi-end" if i + 1 < rest.len() => {
+                args.insert("ppi_end".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--rows-json" if i + 1 < rest.len() => {
+                let parsed = json::parse(rest[i + 1].as_bytes())
+                    .map_err(|_| "invalid JSON for --rows-json")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--rows-json must be a JSON array");
+                }
+                args.insert("rows".into(), parsed);
+                i += 2;
+            }
+            "--rows-file" if i + 1 < rest.len() => {
+                let bytes = fs::read(rest[i + 1]).map_err(|_| "cannot read --rows-file")?;
+                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --rows-file")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--rows-file must contain a JSON array");
+                }
+                args.insert("rows".into(), parsed);
+                i += 2;
+            }
+            "--question-id" if i + 1 < rest.len() => {
+                args.insert("question_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--registration-id" if i + 1 < rest.len() => {
+                args.insert("registration_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--law-kind" if i + 1 < rest.len() => {
+                args.insert("law_kind".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--estimand" if i + 1 < rest.len() => {
+                args.insert("estimand".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--disclosure-rule" if i + 1 < rest.len() => {
+                args.insert("disclosure_search_rule".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--quantity" if i + 1 < rest.len() => {
+                args.insert("quantity".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--unit" if i + 1 < rest.len() => {
+                args.insert("unit".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--mean" if i + 1 < rest.len() => {
+                args.insert("mean".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--std-dev" if i + 1 < rest.len() => {
+                args.insert("std_dev".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--lower" if i + 1 < rest.len() => {
+                args.insert("lower".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--upper" if i + 1 < rest.len() => {
+                args.insert("upper".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--alpha" if i + 1 < rest.len() => {
+                args.insert("alpha".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--event" if i + 1 < rest.len() => {
+                args.insert("event".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--probability" if i + 1 < rest.len() => {
+                args.insert("probability".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--nowcast" => {
+                args.insert("nowcast".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--receipt-unix-secs" if i + 1 < rest.len() => {
+                let ts: u64 = rest[i + 1].parse().map_err(|_| "invalid --receipt-unix-secs")?;
+                args.insert("receipt_unix_secs".into(), JsonValue::unsigned(ts));
+                i += 2;
+            }
+            "--disclosure-unix-secs" if i + 1 < rest.len() => {
+                let ts: u64 = rest[i + 1].parse().map_err(|_| "invalid --disclosure-unix-secs")?;
+                args.insert("disclosure_unix_secs".into(), JsonValue::unsigned(ts));
+                i += 2;
+            }
+            "--receipt-kind" if i + 1 < rest.len() => {
+                args.insert("receipt_kind".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--tsa-authority" if i + 1 < rest.len() => {
+                args.insert("tsa_authority".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--log-id" if i + 1 < rest.len() => {
+                args.insert("log_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--checkpoint-index" if i + 1 < rest.len() => {
+                let idx: u64 = rest[i + 1].parse().map_err(|_| "invalid --checkpoint-index")?;
+                args.insert("checkpoint_index".into(), JsonValue::unsigned(idx));
+                i += 2;
+            }
+            "--receipt-token-digest" if i + 1 < rest.len() => {
+                args.insert("receipt_token_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--disclosure-locator" if i + 1 < rest.len() => {
+                args.insert("disclosure_locator".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--observation-source-digest" if i + 1 < rest.len() => {
+                args.insert("observation_source_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--outcome-value" if i + 1 < rest.len() => {
+                args.insert("outcome_value".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--outcome-occurred" if i + 1 < rest.len() => {
+                let b = match rest[i + 1] {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("invalid --outcome-occurred (expected true|false)"),
+                };
+                args.insert("outcome_occurred".into(), JsonValue::Bool(b));
+                i += 2;
+            }
+            "--void-reason" if i + 1 < rest.len() => {
+                args.insert("void_reason".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--name" if i + 1 < rest.len() => {
+                args.insert("name".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--scheme" if i + 1 < rest.len() => {
+                args.insert("scheme".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--identifier" if i + 1 < rest.len() => {
+                args.insert("identifier".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
+                args.insert("id".into(), JsonValue::string(tok));
+                i += 1;
+            }
             _ => return Err("unknown or incomplete daemon option"),
+        }
+    }
+
+    if let Some(ref cred_path) = credential_file {
+        let bytes = fs::read(cred_path).map_err(|_| "cannot read --credential-file")?;
+        let val = json::parse(&bytes).map_err(|_| "invalid JSON in --credential-file")?;
+        if credential_id.is_empty()
+            && let Some(cid) = val.get("credential_id").and_then(JsonValue::as_str)
+        {
+            credential_id = cid.to_owned();
+        }
+        if token.is_empty()
+            && let Some(tok) = val.get("token").and_then(JsonValue::as_str)
+        {
+            token = tok.to_owned();
+        }
+        if !peer_uid_explicit
+            && let Some(JsonValue::Number(u)) = val.get("peer_uid")
+            && let Ok(parsed) = u.parse::<u32>()
+        {
+            peer_uid = parsed;
+        }
+        if socket_path.is_none()
+            && let Some(s) = val.get("socket").and_then(JsonValue::as_str)
+        {
+            socket_path = Some(s.to_owned());
         }
     }
 

@@ -72,7 +72,7 @@ fn invoke(
         ["--help"] | ["stack", "show", "--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing ingest|query, tariff search, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing ingest|query, tariff search|ceiling, ratebase pct|kahn, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)

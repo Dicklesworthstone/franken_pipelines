@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod daemon;
+mod domain_verbs;
 pub mod idempotency;
 pub mod session;
 pub mod socket;
