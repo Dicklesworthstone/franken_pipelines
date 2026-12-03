@@ -408,17 +408,16 @@ impl PreparedRequest {
         let source_sha256 =
             SourceSha256::parse_hex(&Digest::from_bytes(sha256_bytes(response.body)).to_hex())
                 .map_err(|_| invalid("response SHA-256 cannot form a source identity"))?;
-        if let Some(previous) = &self.previous {
-            if previous.source_sha256() == source_sha256
-                && previous.size() == response.body.len() as u64
-            {
-                let mut representation = previous.clone();
-                representation.etag = headers.etag.clone();
-                representation.last_modified = headers.last_modified.clone();
-                representation.observed_at = response.retrieved_at;
-                representation.label = self.label.clone();
-                return Ok((ResponseDisposition::Unchanged, None, Some(representation)));
-            }
+        if let Some(previous) = &self.previous
+            && previous.source_sha256() == source_sha256
+            && previous.size() == response.body.len() as u64
+        {
+            let mut representation = previous.clone();
+            representation.etag = headers.etag.clone();
+            representation.last_modified = headers.last_modified.clone();
+            representation.observed_at = response.retrieved_at;
+            representation.label = self.label.clone();
+            return Ok((ResponseDisposition::Unchanged, None, Some(representation)));
         }
         let metadata = RawMetadata {
             source_sha256,
