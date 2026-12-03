@@ -88,6 +88,8 @@ disallowed-methods = [
     { path = "libm::atanh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
     { path = "libm::cbrt", reason = "BD-012 / §43.4: call fpline_core::det::cbrt, never libm directly" },
     { path = "libm::hypot", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::erf", reason = "BD-012 / §43.4: call fpline_core::det::erf, never libm directly" },
+    { path = "libm::erfc", reason = "BD-012 / §43.4: call fpline_core::det::erfc, never libm directly" },
     { path = "libm::fma", reason = "BD-012 / §43.4: fused multiply-add permitted only inside fpline_core::det" },
 
     # Direct libm f32 (`*f`) calls outside fpline_core::det (REVIEW-falsepass-3 12.3)

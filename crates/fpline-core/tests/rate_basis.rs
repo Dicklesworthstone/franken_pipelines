@@ -1,5 +1,22 @@
 //! Synthetic structural fixtures for BD-409, not sealed tariff or authority evidence.
-use fpline_core::{ClauseId, Digest, RuntimeId, WorldId, hash::hash, ids::ReceiptId, rate_basis::*};
+use fpline_core::{
+    ClauseId, Digest, RuntimeId, WorldId, determinism::{ClassifiedOutput, OutputClass},
+    hash::hash, ids::ReceiptId, rate_basis::*,
+};
+
+#[test]
+fn movement_enum_payloads_are_exact() {
+    assert_eq!(RateBasisService::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(RateBasisService::FIELD_CLASSES, &[
+        ("Service.label", OutputClass::Exact),
+        ("TariffItem.label", OutputClass::Exact),
+    ]);
+    assert_eq!(RateBasisCustomerScope::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(RateBasisCustomerScope::FIELD_CLASSES, &[
+        ("AllCustomers.label", OutputClass::Exact),
+        ("Specific.label", OutputClass::Exact),
+    ]);
+}
 
 fn movement() -> RateBasisMovement {
     RateBasisMovement {

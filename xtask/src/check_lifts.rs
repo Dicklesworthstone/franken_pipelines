@@ -1132,15 +1132,17 @@ mod tests {
         );
 
         // L-6: fs-blake3 and fs-math receive no lift row (rider-free implementations used).
-        let mut l6_lifts = lifts.clone();
-        l6_lifts.lifts[0].source = "crates/fs-blake3/src/lib.rs".to_owned();
-        let l6_report = check_workspace_lifts(&dir.join("workspace"), &l6_lifts, "blake3:0".to_owned(), None, false);
-        assert!(!l6_report.passed());
-        assert!(
-            l6_report.diagnostics.iter().any(|d| d.code == "forbidden_m0_lift_source"),
-            "expected forbidden_m0_lift_source for fs-blake3, got: {:?}",
-            l6_report.diagnostics
-        );
+        for source in ["crates/fs-blake3/src/lib.rs", "crates/fs-math/src/det.rs"] {
+            let mut l6_lifts = lifts.clone();
+            l6_lifts.lifts[0].source = source.to_owned();
+            let l6_report = check_workspace_lifts(&dir.join("workspace"), &l6_lifts, "blake3:0".to_owned(), None, false);
+            assert!(!l6_report.passed());
+            assert!(
+                l6_report.diagnostics.iter().any(|d| d.code == "forbidden_m0_lift_source"),
+                "expected forbidden_m0_lift_source for {source}, got: {:?}",
+                l6_report.diagnostics
+            );
+        }
 
         // Missing guard_test must fail
         let mut bad_guard = lifts;

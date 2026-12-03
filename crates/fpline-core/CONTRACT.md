@@ -92,7 +92,7 @@ new classification policy or legal-status automaton is introduced.
 
 Official BLAKE3 1.8.2 fixtures cover 35 cases in three modes; registries/fd-core-00.toml pins their SHA-256.
 Exact identities and ln(2^-1074) supply numerical edge answers.
-fixtures/worlds.tsv is the shared valid/malformed grammar corpus.
+`data/fixtures/bd-012/world_id_corpus.toml` is the shared valid/malformed WorldId grammar corpus.
 Properties cover 4,098 hashing split boundaries, reductions with 1/2/8 workers, immutable tombstones
 and hidden/observable key separation at the actual 64-bit width over one million stream IDs.
 Pinned Linux x86_64 debug/release tests and strict Clippy pass.

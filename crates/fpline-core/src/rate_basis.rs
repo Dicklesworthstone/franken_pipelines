@@ -90,6 +90,10 @@ pub enum RateBasisService {
     Service(String),
     TariffItem(String),
 }
+classify_output_fields!(RateBasisService, Exact, [
+    Service(label: Exact),
+    TariffItem(label: Exact),
+]);
 
 /// `AllCustomers` needs the owner's explicit scope label. An absent customer
 /// scope cannot silently become an all-customer negotiated or settlement basis.
@@ -99,6 +103,11 @@ pub enum RateBasisCustomerScope {
     AllCustomers(String),
     Specific(String),
 }
+classify_output_fields!(RateBasisCustomerScope, Exact, [
+    Unspecified,
+    AllCustomers(label: Exact),
+    Specific(label: Exact),
+]);
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RateBasisMovement {

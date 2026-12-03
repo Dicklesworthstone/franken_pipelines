@@ -168,6 +168,14 @@ mod tests {
         );
     }
     #[test]
+    fn effect_digest_round_trips_canonical_bytes() {
+        let effect = EffectDigest::of(b"canonical effect");
+        let same = EffectDigest::of(&[b"canonical ".as_slice(), b"effect"].concat());
+        assert_eq!(effect, same);
+        assert_eq!(EffectDigest::from_bytes(*effect.as_bytes()), effect);
+        assert_eq!(effect.to_string().parse::<EffectDigest>(), Ok(effect));
+    }
+    #[test]
     fn incremental_hashing_at_every_boundary() {
         let input: Vec<_> = (0..4097).map(|i| (i % 251) as u8).collect();
         let expected = hash(&input);

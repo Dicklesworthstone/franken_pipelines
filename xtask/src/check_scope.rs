@@ -38,12 +38,13 @@ use crate::toml_lite::{self, Value as TomlValue};
 const FRANKENSIM_CRATE_NAMES: &[&str] = &[
     "frankensim", "fs-matdb", "fs-thermochem", "fs-evidence", "fs-eproc", "fs-voi",
     "fs-robust", "fs-sparse", "fs-surrogate", "fs-ladder", "fs-exec", "fs-gasnet",
-    "fs-core", "fs-sim",
+    "fs-core", "fs-sim", "fs-blake3", "fs-math",
 ];
 
 const FRANKENSIM_RUST_IMPORTS: &[&str] = &[
     "frankensim", "fs_matdb", "fs_thermochem", "fs_evidence", "fs_eproc", "fs_voi",
     "fs_robust", "fs_sparse", "fs_surrogate", "fs_ladder", "fs_exec", "fs_gasnet",
+    "fs_blake3", "fs_math",
 ];
 
 
@@ -2418,6 +2419,70 @@ pub const BYTES: &[u8] = r#include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), fi
         assert_eq!(bad.verdict, "FAIL");
         assert!(bad.diagnostics.iter().any(|d| d.check == "check-scope::frankensim_linked_in_m0_m2"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn bd012_no_frankensim_in_closure() {
+        use crate::check_deps::DirectDep;
+        use crate::check_layers::{LayerEvalOptions, evaluate_profile_layers};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let registry = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let adr_dir = root.join("docs/adr");
+        let lifts = root.join("registries/lifts.toml");
+        let baseline = single_crate_meta("fpline-core", &root.join("crates/fpline-core"));
+        let core_id = baseline.resolve_root.as_ref().unwrap();
+        let invocation = "bd012_no_frankensim_in_closure";
+        let layers = |meta: &CargoMetadata| evaluate_profile_layers(meta, &LayerEvalOptions {
+            profile: &profile, invocation, registry: &registry, repo_root: root,
+            adr_dir: &adr_dir, check_contracts_on_disk: true,
+        });
+        let scope = |meta: &CargoMetadata| evaluate_profile_scope(meta, &ScopeEvalOptions {
+            profile: &profile, invocation, registry: &registry, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: root, lifts_path: &lifts,
+            budgets_digest: "blake3:test", profiles_digest: "blake3:test",
+            stack_lock_digest: None, loc_overrides: None, extra_closures: &[],
+        });
+        let clean_layers = layers(&baseline);
+        let clean_scope = scope(&baseline);
+        assert_eq!(clean_layers.verdict, "PASS", "{:?}", clean_layers.diagnostics);
+        assert_eq!(clean_scope.verdict, "PASS", "{:?}", clean_scope.diagnostics);
+
+        for name in ["fs-blake3", "fs-math"] {
+            let mut planted = baseline.clone();
+            let registry_source = "registry+https://github.com/rust-lang/crates.io-index";
+            let id = format!("{registry_source}#{name}@0.1.0");
+            // Synthetic Cargo resolution data. Neither package is fetched or built.
+            planted.packages.insert(id.clone(), MetaPackage {
+                id: id.clone(), name: name.into(), version: "0.1.0".into(),
+                source: Some(registry_source.into()),
+                checksum: None, license: None, license_file: None, manifest_path: String::new(),
+                links: None, has_build_script: false, bin_targets: vec![],
+                dependencies: vec![], declared_features: BTreeMap::new(),
+            });
+            planted.resolve_nodes.insert(id.clone(), ResolveNode {
+                id: id.clone(), features: vec![], deps: vec![],
+            });
+            planted.packages.get_mut(core_id).unwrap().dependencies.push(DirectDep {
+                name: name.into(), kind: None, optional: false,
+            });
+            planted.resolve_nodes.get_mut(core_id).unwrap().deps.push(ResolveEdge {
+                pkg_id: id, name: name.replace('-', "_"), kinds: vec![None],
+            });
+
+            let layer_result = layers(&planted);
+            assert_eq!(layer_result.verdict, "FAIL", "{name}");
+            assert!(layer_result.diagnostics.iter().any(|d| {
+                d.check == "check-layers::s0_external_dep" && d.from_crate == "fpline-core"
+                    && d.to_crate.as_deref() == Some(name)
+            }), "{name}: {:?}", layer_result.diagnostics);
+            let scope_result = scope(&planted);
+            assert_eq!(scope_result.verdict, "FAIL", "{name}");
+            assert!(scope_result.diagnostics.iter().any(|d| {
+                d.check == "check-scope::frankensim_linked_in_m0_m2" && d.crate_name == name
+            }), "{name}: {:?}", scope_result.diagnostics);
+        }
     }
 
     #[test]
