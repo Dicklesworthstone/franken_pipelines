@@ -1,7 +1,8 @@
 macro_rules! classify_output_fields {
     ($name:ident, $class:ident, { $($field:ident: $field_class:ident),+ $(,)? }) => {
-        const _: fn(&$name) = |value| {
-            let $name { $($field: _,)+ } = value;
+        const _: () = {
+            // Type-check a complete initializer without creating a value.
+            let _ = |$($field),+| $name { $($field),+ };
         };
         impl ClassifiedOutput for $name {
             const OUTPUT_CLASS: OutputClass = OutputClass::$class;
