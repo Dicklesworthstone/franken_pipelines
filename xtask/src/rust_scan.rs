@@ -1238,7 +1238,7 @@ fn inactive_cfg_predicate(mut rest: &[Tok]) -> bool {
         && matches!(rest, [] | [Tok { kind: TokKind::Punct(','), .. }])
 }
 
-fn cfg_attr_inactive(tokens: &[Tok], depth: usize) -> bool {
+pub(crate) fn cfg_attr_inactive(tokens: &[Tok], depth: usize) -> bool {
     use TokKind::{Ident, Punct};
 
     let [

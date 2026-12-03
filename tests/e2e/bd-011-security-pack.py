@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import tomllib
 
 import testlog_v1 as tl
 
@@ -9,13 +10,49 @@ REPO_ROOT = os.environ["FPLINE_E2E_REPO_ROOT"]
 XTASK_BIN = os.environ["FPLINE_E2E_XTASK_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
-EXPECTED_FUZZ_TARGET_COUNT = 12  # robots_txt registered in 8157dc6
 
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
 
+
+with open(fpath("registries/fuzz_targets.toml"), "rb") as registry_file:
+    registry_targets = tomllib.load(registry_file)["target"]
+EXPECTED_FUZZ_TARGET_COUNT = len(registry_targets)
+expected_implemented = sorted(
+    (row["target_id"], row["crate"], sorted(row["profiles"]))
+    for row in registry_targets if row["status"] == "implemented"
+)
+
+runtime_secret_markers: list[str] = []
+
+
+def run_redacted(bin_name, bin_path, digest, args, cwd):
+    proc, receipt, elapsed = tl.run_binary(bin_name, bin_path, digest, args, cwd)
+    leaked = False
+    for marker in runtime_secret_markers:
+        if marker in proc.stdout or marker in proc.stderr:
+            leaked = True
+            proc.stdout = proc.stdout.replace(marker, "[redacted]")
+            proc.stderr = proc.stderr.replace(marker, "[redacted]")
+    proc.secret_leaked = leaked
+    return proc, receipt, elapsed
+
+
 def parse_json_out(proc) -> dict:
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+def status_label(value, *allowed):
+    return value if value in allowed else "unexpected"
+
+
+def integer_field(data, key):
+    value = data.get(key)
+    return value if type(value) is int else -1
+
 
 bin_digest = tl.blake3_file(XTASK_BIN)
 digests_rel = "data/golden/bd-011/digests.blake3"
@@ -97,10 +134,10 @@ argv = [
     "--expected-sbom", "data/golden/bd-011/sbom-m0.json",
     "--json",
 ]
-proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
+proc, exec_rec, dt = run_redacted("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
 parsed = parse_json_out(proc)
 pkgs = parsed.get("sbom", {}).get("packages", [])
-syn_classes = sorted(p.get("edge_class", "") for p in pkgs if p.get("name") == "syn")
+syn_classes = sorted(status_label(p.get("edge_class"), "build", "normal") for p in pkgs if p.get("name") == "syn")
 ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and parsed.get("package_entries") == 10 and syn_classes == ["build", "normal"]
 writer.emit(
     step="sbom.m0_matches_golden",
@@ -113,11 +150,11 @@ writer.emit(
         "profiles": profiles_digest,
     },
     expected={"t": "map", "v": {"entries": {"t": "int", "v": "10"}, "syn_classes": {"t": "str", "v": "build,normal"}, "verdict": {"t": "str", "v": "PASS"}}, "src": f"fixture:{golden_sbom_digest}"},
-    observed={"t": "map", "v": {"entries": {"t": "int", "v": str(parsed.get("package_entries", -1))}, "syn_classes": {"t": "str", "v": ",".join(syn_classes)}, "verdict": {"t": "str", "v": str(parsed.get("verdict", "ERR"))}}},
+    observed={"t": "map", "v": {"entries": {"t": "int", "v": str(integer_field(parsed, "package_entries"))}, "syn_classes": {"t": "str", "v": ",".join(syn_classes)}, "verdict": {"t": "str", "v": status_label(parsed.get("verdict"), "PASS", "FAIL")}}},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -134,7 +171,7 @@ argv = [
     "--boundaries", "data/fixtures/bd-011/m0-closure/boundary-manifest.toml",
     "--json",
 ]
-proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
+proc, exec_rec, dt = run_redacted("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
 parsed = parse_json_out(proc)
 pkgs_kf = parsed.get("sbom", {}).get("packages", [])
 has_fsql = any(p.get("name") == "fsqlite" for p in pkgs_kf)
@@ -148,11 +185,11 @@ writer.emit(
         "profiles": profiles_digest,
     },
     expected={"t": "map", "v": {"entries": {"t": "int", "v": "9"}, "fsqlite_present": {"t": "bool", "v": "false"}, "verdict": {"t": "str", "v": "PASS"}}, "src": "spec:BD-011"},
-    observed={"t": "map", "v": {"entries": {"t": "int", "v": str(parsed.get("package_entries", -1))}, "fsqlite_present": {"t": "bool", "v": str(has_fsql).lower()}, "verdict": {"t": "str", "v": str(parsed.get("verdict", "ERR"))}}},
+    observed={"t": "map", "v": {"entries": {"t": "int", "v": str(integer_field(parsed, "package_entries"))}, "fsqlite_present": {"t": "bool", "v": str(has_fsql).lower()}, "verdict": {"t": "str", "v": status_label(parsed.get("verdict"), "PASS", "FAIL")}}},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -160,7 +197,7 @@ writer.emit(
 )
 
 # 2b. Verify live workspace SBOM directly against real Cargo.lock + cargo metadata (11.3e)
-proc, exec_rec, dt = tl.run_binary(
+proc, exec_rec, dt = run_redacted(
     "xtask", XTASK_BIN, bin_digest,
     ["check-security", "--sbom", "--live", "--root", ".", "--json"],
     REPO_ROOT,
@@ -178,19 +215,47 @@ writer.emit(
         "live_boundaries": tl.blake3_file(fpath("data/fixtures/bd-011/live-boundary-manifest.toml")),
     },
     expected={"t": "map", "v": {"has_blake3": {"t": "bool", "v": "true"}, "has_core": {"t": "bool", "v": "true"}, "verdict": {"t": "str", "v": "PASS"}}, "src": "spec:BD-011"},
-    observed={"t": "map", "v": {"has_blake3": {"t": "bool", "v": str(has_blake3).lower()}, "has_core": {"t": "bool", "v": str(has_core).lower()}, "verdict": {"t": "str", "v": str(parsed.get("verdict", "ERR"))}}},
+    observed={"t": "map", "v": {"has_blake3": {"t": "bool", "v": str(has_blake3).lower()}, "has_core": {"t": "bool", "v": str(has_core).lower()}, "verdict": {"t": "str", "v": status_label(parsed.get("verdict"), "PASS", "FAIL")}}},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
     elapsed_ms=dt,
 )
 
+# 2c. The named isolation profile needs its own proof, or an explicit activation refusal.
+proc, exec_rec, dt = run_redacted(
+    "xtask", XTASK_BIN, bin_digest,
+    ["check-security", "--sbom", "--live", "--profile", "m0-kill-fsql", "--root", ".", "--json"],
+    REPO_ROOT,
+)
+parsed = parse_json_out(proc)
+profile_sbom = parsed.get("sbom") or {}
+bound = tl.BLAKE3_RE.fullmatch(
+    profile_sbom.get("inputs", {}).get("profile_invocation", {}).get("digest", "")
+) is not None
+refused = any(d.get("code") == "live_sbom_profile_not_active" for d in parsed.get("diagnostics", []))
+profile_ok = parsed.get("profile_id") == "m0-kill-fsql" and (
+    (proc.returncode == 0 and bound and profile_sbom.get("profile_id") == "m0-kill-fsql")
+    or (proc.returncode == 1 and refused)
+)
+writer.emit(
+    step="sbom.live_kill_profile_isolated",
+    gate="GATE-SEC-01",
+    inputs={"profiles": profiles_digest, "cargo_lock": tl.blake3_file(fpath("Cargo.lock"))},
+    expected={"t": "bool", "v": "true", "src": "spec:BD-011"},
+    observed={"t": "bool", "v": str(profile_ok).lower()},
+    cmp_op="eq", verdict="PASS" if profile_ok else "FAIL",
+    decision="proved_or_refused" if profile_ok else "unbound",
+    reason=None if profile_ok else f"kill-profile request was not bound (exit {proc.returncode})",
+    refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=dt,
+)
+
 # 3. Validate threat model
-proc, exec_rec, dt = tl.run_binary(
+proc, exec_rec, dt = run_redacted(
     "xtask", XTASK_BIN, bin_digest,
     ["check-security", "--check-threat-model", "--threat-model", "docs/security/threat-model.md", "--json"],
     REPO_ROOT,
@@ -202,11 +267,11 @@ writer.emit(
     gate="GATE-SEC-01",
     inputs={"threat_model": threat_digest},
     expected={"t": "str", "v": "PASS", "src": "spec:BD-011"},
-    observed={"t": "str", "v": str(parsed.get("verdict", "ERR"))},
+    observed={"t": "str", "v": status_label(parsed.get("verdict"), "PASS", "FAIL")},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -222,7 +287,7 @@ argv = [
     "--taxonomy-fixture", "data/fixtures/bd-011/m0-closure/taxonomy-vintages.toml",
     "--fuzz-smoke", "--smoke-inputs", "1000", "--json",
 ]
-proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
+proc, exec_rec, dt = run_redacted("xtask", XTASK_BIN, bin_digest, argv, REPO_ROOT)
 parsed = parse_json_out(proc)
 smoke = parsed.get("smoke_receipt") or {}
 smoke_targets = smoke.get("targets", [])
@@ -249,26 +314,21 @@ writer.emit(
         "taxonomy_fixture": tl.blake3_file(fpath("data/fixtures/bd-011/m0-closure/taxonomy-vintages.toml")),
     },
     expected={"t": "map", "v": {"not_run_zero_targets": {"t": "int", "v": str(EXPECTED_FUZZ_TARGET_COUNT)}, "run_class": {"t": "str", "v": "wiring_smoke_1e3"}, "verdict": {"t": "str", "v": "PASS"}}, "src": "spec:BD-011"},
-    observed={"t": "map", "v": {"not_run_zero_targets": {"t": "int", "v": str(sum(1 for t in smoke_targets if t.get("execution_status") == "NOT-RUN" and t.get("inputs_executed") == 0))}, "run_class": {"t": "str", "v": str(smoke.get("run_class", "ERR"))}, "verdict": {"t": "str", "v": str(parsed.get("verdict", "ERR"))}}},
+    observed={"t": "map", "v": {"not_run_zero_targets": {"t": "int", "v": str(sum(1 for t in smoke_targets if t.get("execution_status") == "NOT-RUN" and t.get("inputs_executed") == 0))}, "run_class": {"t": "str", "v": status_label(smoke.get("run_class"), "wiring_smoke_1e3")}, "verdict": {"t": "str", "v": status_label(parsed.get("verdict"), "PASS", "FAIL")}}},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
     elapsed_ms=dt,
 )
 
-# 5. Clean expanded secret scan over workspace source, tests, CI, and BD-011 artifacts (11.4d)
-proc, exec_rec, dt = tl.run_binary(
+# 5. Clean secret scan over the checkout and any live evidence beneath it.
+proc, exec_rec, dt = run_redacted(
     "xtask", XTASK_BIN, bin_digest,
-    [
-        "check-security", "--scan-secrets",
-        "crates", "xtask", "tests", ".github",
-        "docs/security", "registries/fuzz_targets.toml", "registries/injection_patterns.toml",
-        "data/fixtures/bd-011", "data/golden/bd-011", "--json",
-    ],
+    ["check-security", "--scan-secrets", "--root", ".", "--json"],
     REPO_ROOT,
 )
 parsed = parse_json_out(proc)
@@ -282,7 +342,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -290,7 +350,7 @@ writer.emit(
 )
 
 # 6. Emit GATE-SEC-01 scaffold receipt for BD-103 handoff (including live SBOM digest + honest NOT-RUN smoke)
-proc, exec_rec, dt = tl.run_binary(
+proc, exec_rec, dt = run_redacted(
     "xtask", XTASK_BIN, bin_digest,
     ["check-security", "--scaffold-receipt", "--root", ".", "--json"],
     REPO_ROOT,
@@ -301,6 +361,11 @@ sc_honest = len(sc_smoke_targets) == EXPECTED_FUZZ_TARGET_COUNT and all(
     t.get("execution_status") == "NOT-RUN" and t.get("inputs_executed") == 0 for t in sc_smoke_targets
 )
 live_sbom_ok = str(parsed.get("live_workspace_sbom_digest", "")).startswith("blake3:")
+registered_implemented = sorted(
+    (row["target_id"], row["crate"], sorted(row["profiles"]))
+    for row in (parsed.get("registered_implemented_targets") or [])
+)
+census_profiles = {row.get("profile_id") for row in (parsed.get("profile_census") or [])}
 ok = (
     proc.returncode == 0
     and parsed.get("verdict") == "PASS"
@@ -310,17 +375,19 @@ ok = (
     and parsed.get("eligible_for_m0_release") is False
     and live_sbom_ok
     and sc_honest
+    and registered_implemented == expected_implemented
+    and census_profiles == {"m0", "m0-kill-fsql"}
 )
 writer.emit(
     step="scaffold.gate_sec_01_receipt",
     gate="GATE-SEC-01",
     inputs={"fixtures": fixtures_digest, "fuzz_registry": fuzz_digest, "injection_patterns": patterns_digest, "threat_model": threat_digest},
     expected={"t": "str", "v": "PASS:scaffold_v0:BD-103:false:true:true", "src": "spec:BD-011"},
-    observed={"t": "str", "v": f"{parsed.get('verdict', 'ERR')}:{parsed.get('stage', 'none')}:{parsed.get('owner_closure_bead', 'none')}:{str(parsed.get('eligible_for_m0_release')).lower()}:{str(live_sbom_ok).lower()}:{str(sc_honest).lower()}"},
+    observed={"t": "str", "v": f"{status_label(parsed.get('verdict'), 'PASS', 'FAIL')}:{status_label(parsed.get('stage'), 'scaffold_v0')}:{status_label(parsed.get('owner_closure_bead'), 'BD-103')}:{str(parsed.get('eligible_for_m0_release') is True).lower()}:{str(live_sbom_ok).lower()}:{str(sc_honest).lower()}"},
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else (proc.stderr.strip() or proc.stdout.strip())[:400],
+    reason=None if ok else f"check failed (exit {proc.returncode})",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -328,7 +395,6 @@ writer.emit(
 )
 
 # 4b + 7-17. Runtime-constructed harness measurement & negative/refusal controls (zero secret literals in git!)
-runtime_secret_markers: list[str] = []
 with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     def wtmp(name: str, body: str) -> str:
         p = os.path.join(tmpdir, name)
@@ -342,11 +408,46 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         os.chmod(p, 0o755)
         return p
 
+    # Scan each workspace-root artefact independently through the normal discovery path.
+    for index, (kind, path) in enumerate([
+        ("root_document", "README.md"),
+        ("run_log", "logs/run.ndjson"),
+        ("envelope", "envelopes/reply.json"),
+    ]):
+        fixture_root = os.path.join(tmpdir, f"secret-{kind}")
+        value = f"synthetic_{kind}_671394"
+        runtime_secret_markers.append(value)
+        key = "FPLINE_TEST_KEY"
+        body = f"{key}={value}\n" if kind == "root_document" else json.dumps({key: value}) + "\n"
+        artifact = wtmp(os.path.join(f"secret-{kind}", path), body)
+        proc, exec_rec, dt = run_redacted(
+            "xtask", XTASK_BIN, bin_digest,
+            ["check-security", "--scan-secrets", "--root", fixture_root, "--json"], REPO_ROOT,
+        )
+        findings = parse_json_out(proc).get("findings", [])
+        caught = (
+            proc.returncode == 1 and not proc.secret_leaked and len(findings) == 1
+            and findings[0].get("file") == artifact
+            and findings[0].get("finding_class") == "synthetic_or_env_credential"
+        )
+        writer.emit(
+            step=f"mutation.secret_{kind}", gate="GATE-SEC-01",
+            inputs={"fixture": tl.blake3_file(artifact)},
+            expected={"t": "enum", "of": "mutation_outcome", "v": "caught", "src": "spec:BD-011"},
+            observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
+            cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
+            reason=None if caught else f"workspace scan control missed (exit {proc.returncode})",
+            refusal=None,
+            fault={"class": f"secret_{kind}", "library": fixtures_digest, "trial": index,
+                   "control": "xtask.check-security" if caught else "missed"},
+            exec_rec=exec_rec, elapsed_ms=dt,
+        )
+
     # 4b. Honest subprocess harness measurement: clean -> EXECUTED, crash -> FAIL(crashes>0), hang -> FAIL(timeouts>0)
     ok_sh = wtmp_exec("h-ok.sh", "#!/bin/sh\nexit 0\n")
     cr_sh = wtmp_exec("h-crash.sh", "#!/bin/sh\nexit 42\n")
     to_sh = wtmp_exec("h-hang.sh", "#!/bin/sh\nsleep 2\n")
-    p_ok, ex_ok, dt_ok = tl.run_binary(
+    p_ok, ex_ok, dt_ok = run_redacted(
         "xtask", XTASK_BIN, bin_digest,
         ["check-security", "--check-fuzz", "--fuzz", "registries/fuzz_targets.toml", "--fuzz-smoke", "--smoke-inputs", "4", "--timeout-ms", "200", "--harness-cmd", f"fpln_codec={ok_sh}", "--json"],
         REPO_ROOT,
@@ -358,7 +459,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     expected_unbound = EXPECTED_FUZZ_TARGET_COUNT - 1
     unbound_not_run = sum(1 for r in rows_ok if r.get("target_id") != "fpln_codec" and r.get("execution_status") == "NOT-RUN" and r.get("inputs_executed") == 0)
 
-    p_cr, _, dt_cr = tl.run_binary(
+    p_cr, _, dt_cr = run_redacted(
         "xtask", XTASK_BIN, bin_digest,
         ["check-security", "--check-fuzz", "--fuzz", "registries/fuzz_targets.toml", "--fuzz-smoke", "--smoke-inputs", "2", "--timeout-ms", "200", "--harness-cmd", f"fpln_codec={cr_sh}", "--json"],
         REPO_ROOT,
@@ -366,7 +467,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     j_cr = parse_json_out(p_cr)
     codec_cr = next((r for r in (j_cr.get("smoke_receipt") or {}).get("targets", []) if r.get("target_id") == "fpln_codec"), {})
 
-    p_to, _, dt_to = tl.run_binary(
+    p_to, _, dt_to = run_redacted(
         "xtask", XTASK_BIN, bin_digest,
         ["check-security", "--check-fuzz", "--fuzz", "registries/fuzz_targets.toml", "--fuzz-smoke", "--smoke-inputs", "1", "--timeout-ms", "40", "--harness-cmd", f"fpln_codec={to_sh}", "--json"],
         REPO_ROOT,
@@ -392,7 +493,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         gate="GATE-SEC-01",
         inputs={"fuzz_registry": fuzz_digest},
         expected={"t": "str", "v": f"EXECUTED:4:{expected_unbound}:crash2:timeout1", "src": "spec:BD-011"},
-        observed={"t": "str", "v": f"{codec_ok.get('execution_status', 'ERR')}:{codec_ok.get('inputs_executed', -1)}:{unbound_not_run}:crash{codec_cr.get('crashes', -1)}:timeout{codec_to.get('timeouts', -1)}"},
+        observed={"t": "str", "v": f"{status_label(codec_ok.get('execution_status'), 'EXECUTED', 'FAIL', 'NOT-RUN')}:{integer_field(codec_ok, 'inputs_executed')}:{unbound_not_run}:crash{integer_field(codec_cr, 'crashes')}:timeout{integer_field(codec_to, 'timeouts')}"},
         cmp_op="eq",
         verdict="PASS" if honest_subproc_ok else "FAIL",
         decision="accepted" if honest_subproc_ok else "refused",
@@ -424,14 +525,13 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
             + f"export {k_test}={syn_val}\naws={aws_val}\ngh={gh_val}\npat={gh_pat}\nstripe={sk_live}\n{pem_val}\n{pgp_val}\n".encode("utf-8")
         )
     planted_dig = tl.blake3_file(planted_p)
-    proc_p, exec_p, dt_p = tl.run_binary(
+    proc_p, exec_p, dt_p = run_redacted(
         "xtask", XTASK_BIN, bin_digest, ["check-security", "--scan-secrets", scan_dir, "--json"], REPO_ROOT
     )
     jp = parse_json_out(proc_p)
-    raw_out = proc_p.stdout + proc_p.stderr
-    no_leak = all(m not in raw_out for m in runtime_secret_markers)
+    no_leak = not proc_p.secret_leaked
     os.remove(planted_p)
-    proc_r, _, dt_r = tl.run_binary(
+    proc_r, _, dt_r = run_redacted(
         "xtask", XTASK_BIN, bin_digest, ["check-security", "--scan-secrets", scan_dir, "--json"], REPO_ROOT
     )
     jr = parse_json_out(proc_r)
@@ -466,12 +566,12 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     ot_uri = "".join(["modbus+tcp", "://", "op:", ot_uri_pw, "@10.0.0.5:502"])
     runtime_secret_markers.extend([ot_val, ot_uri_pw])
     ot_p = wtmp("ot-cred.json", f'{{"url":"https://example.com","{k_ot}":"{ot_val}","bus":"{ot_uri}"}}\n')
-    proc, exec_rec, dt = tl.run_binary(
+    proc, exec_rec, dt = run_redacted(
         "xtask", XTASK_BIN, bin_digest, ["check-security", "--scan-secrets", ot_p, "--json"], REPO_ROOT
     )
     j = parse_json_out(proc)
     ot_classes = {f.get("finding_class") for f in j.get("findings", [])}
-    ot_no_leak = ot_val not in (proc.stdout + proc.stderr) and ot_uri_pw not in (proc.stdout + proc.stderr)
+    ot_no_leak = not proc.secret_leaked
     caught = (
         proc.returncode == 7
         and (j.get("refusal") or {}).get("code") == "FPLINE-REF-482"
@@ -484,11 +584,11 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         gate="GATE-SEC-01",
         inputs={"ot_fixture": tl.blake3_file(ot_p)},
         expected={"t": "str", "v": "FPLINE-REF-482:7", "src": "spec:BD-011"},
-        observed={"t": "str", "v": f"{(j.get('refusal') or {}).get('code', 'none')}:{proc.returncode}"},
+        observed={"t": "str", "v": f"{status_label((j.get('refusal') or {}).get('code'), 'FPLINE-REF-482')}:{proc.returncode}"},
         cmp_op="eq",
         verdict="PASS" if caught else "FAIL",
         decision="caught" if caught else "missed",
-        reason=None if caught else f"FPLINE-REF-482 missed: rc={proc.returncode} classes={sorted(ot_classes)} out={proc.stdout[:200]}",
+        reason=None if caught else f"FPLINE-REF-482 missed: exit {proc.returncode}",
         refusal={"code": "FPLINE-REF-482", "title": "OtCredentialHeld"} if caught else None,
         fault={"class": "ot_credential_held_482", "library": fixtures_digest, "trial": 1, "control": "xtask.check-security" if caught else "missed"},
         exec_rec=exec_rec,
@@ -511,7 +611,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
     for fname, body, want_cls in inj_cases:
         p = wtmp(fname, body)
         inj_last_p = p
-        proc, exec_rec, dt = tl.run_binary(
+        proc, exec_rec, dt = run_redacted(
             "xtask", XTASK_BIN, bin_digest,
             ["check-security", "--scan-text", "--patterns", "registries/injection_patterns.toml", p, "--json"],
             REPO_ROOT,
@@ -520,7 +620,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         inj_dt += dt
         j = parse_json_out(proc)
         inj_last_rc = proc.returncode
-        inj_last_code = (j.get("refusal") or {}).get("code", "none")
+        inj_last_code = status_label((j.get("refusal") or {}).get("code"), "FPLINE-REF-483")
         got_classes = [f.get("pattern_class") for f in j.get("findings", [])]
         if not (proc.returncode == 7 and inj_last_code == "FPLINE-REF-483" and want_cls in got_classes):
             inj_all_caught = False
@@ -553,7 +653,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         ("mutation.sbom_missing_assembly", "missing_assembly", 5, bnd_no_asm, "missing_native_inventory", "assembly"),
         ("mutation.sbom_missing_ffi_boundary", "missing_ffi_boundary", 6, bnd_no_ffi, "missing_ffi_boundary", "unsafe_ffi_boundary"),
     ]:
-        proc, exec_rec, dt = tl.run_binary(
+        proc, exec_rec, dt = run_redacted(
             "xtask", XTASK_BIN, bin_digest,
             [
                 "check-security", "--sbom",
@@ -579,7 +679,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
             cmp_op="eq",
             verdict="PASS" if caught else "FAIL",
             decision="caught" if caught else "missed",
-            reason=None if caught else f"{want_code}/{want_detail} missed: {proc.stdout[:250]}",
+            reason=None if caught else f"{want_code}/{want_detail} missed: exit {proc.returncode}",
             refusal=None,
             fault={"class": fault_cls, "library": fixtures_digest, "trial": trial_i, "control": "xtask.check-security" if caught else "missed"},
             exec_rec=exec_rec,
@@ -618,7 +718,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         ("mutation.threat_model_comment_spoof", "threat_model_missing_structure", 14, ["check-security", "--check-threat-model", "--threat-model", tm_spoof, "--json"], tm_spoof, "threat_model_missing_structure", ""),
     ]
     for step_name, fault_cls, trial_i, argv_c, in_file, want_code, want_sub in inv_controls:
-        proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, argv_c, REPO_ROOT)
+        proc, exec_rec, dt = run_redacted("xtask", XTASK_BIN, bin_digest, argv_c, REPO_ROOT)
         j = parse_json_out(proc)
         diags = j.get("diagnostics", [])
         caught = proc.returncode != 0 and any(
@@ -634,23 +734,20 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
             cmp_op="eq",
             verdict="PASS" if caught else "FAIL",
             decision="caught" if caught else "missed",
-            reason=None if caught else f"{want_code} missed: {proc.stdout[:250]}",
+            reason=None if caught else f"{want_code} missed: exit {proc.returncode}",
             refusal=None,
             fault={"class": fault_cls, "library": fixtures_digest, "trial": trial_i, "control": "xtask.check-security" if caught else "missed"},
             exec_rec=exec_rec,
             elapsed_ms=dt,
         )
 
+# Test the assembled records before the writer persists a log or crash pack.
+records = tl.canonical_json(writer.records)
+if any(marker in records for marker in runtime_secret_markers):
+    print("FATAL: planted value found in pending FMT-TESTLOG-1 records", file=sys.stderr)
+    sys.exit(1)
+
 receipt = writer.finish_and_write(LOG_PATH)
-
-# Final INV-SUB-33 / PO-CORE-02 assertion: confirm zero runtime-planted secret values appear in log bytes.
-with open(LOG_PATH, "r", encoding="utf-8") as fh:
-    log_blob = fh.read()
-for m in runtime_secret_markers:
-    if m in log_blob:
-        print(f"FATAL: planted secret leaked into FMT-TESTLOG-1 log at {LOG_PATH}", file=sys.stderr)
-        sys.exit(1)
-
 print(tl.canonical_json(receipt))
 if receipt["verdict"] != "PASS":
     sys.exit(1)
