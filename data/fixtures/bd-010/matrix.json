@@ -17,10 +17,10 @@
       "id": 2,
       "name": "authz_cycle",
       "check": "check-layers",
-      "argv": ["--budgets","data/fixtures/bd-003/budgets.toml","--profiles","@/profiles.toml","--profile","m0","--metadata","m0=@/graph.json","--fixture-root","data/fixtures/bd-003/workspace_clean","--repo-root",".","--json"],
+      "argv": ["--budgets","@/budgets.toml","--profiles","@/profiles.toml","--profile","m0","--metadata","m0=@/graph.json","--fixture-root","data/fixtures/bd-003/workspace_clean","--repo-root",".","--json"],
       "diagnostic": "check-layers::cycle",
       "exit": 1,
-      "base": {"profiles.toml":"data/fixtures/bd-003/build_profiles.toml","graph.json":"data/fixtures/bd-003/seeded/authz_nonconsumer.json"},
+      "base": {"budgets.toml":"data/fixtures/bd-003/budgets.toml","profiles.toml":"data/fixtures/bd-003/build_profiles.toml","graph.json":"data/fixtures/bd-003/seeded/authz_nonconsumer.json"},
       "operation": "cycle_edge",
       "profile": "m0"
     },

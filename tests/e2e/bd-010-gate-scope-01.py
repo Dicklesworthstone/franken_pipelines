@@ -141,9 +141,13 @@ def graph_edit(path, operation, seeded):
     nodes = {n["id"]: n for n in graph["resolve"]["nodes"]}
 
     def add_edge(owner, target, alias):
-        nodes[owner["id"]]["deps"].append({
+        node = nodes[owner["id"]]
+        node["deps"].append({
             "name": alias, "pkg": target["id"], "dep_kinds": [{"kind": None, "target": None}],
         })
+        # Cargo can emit both representations; the metadata loader checks they agree.
+        if "dependencies" in node:
+            node["dependencies"].append(target["id"])
 
     if operation == "feature_edge":
         claim, runtime = pkgs["fpline-claim"], pkgs["fpline-runtime"]
@@ -227,6 +231,11 @@ def prepare(row, directory, seeded):
         if operation == "feature_edge":
             replace_file(directory / "profiles.toml", '[profile.features]\nfpline-service = ["m0", "projection-fsqlite"]',
                          '[profile.features]\nfpline-claim = ["bd010-edge"]\nfpline-service = ["m0", "projection-fsqlite"]')
+        elif operation == "cycle_edge":
+            # Admit the edge in both fixture policies so only the seeded graph is cyclic.
+            claim = 'crate = "fpline-claim"\nlayer = "K"\nsubsystem = "Plumb"\n'
+            replace_file(directory / "budgets.toml", claim + 'main_deps = ["units", "money", "time"]',
+                         claim + 'main_deps = ["units", "money", "time", "authz"]')
     elif operation == "retired_crate_name":
         names_fixture(directory, seeded)
     elif operation == "lift_commit" and not seeded:
