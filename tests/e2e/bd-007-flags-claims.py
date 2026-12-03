@@ -166,8 +166,8 @@ live_ok = (
 writer.emit(
     step="live.flags_profile_evidence",
     inputs={"profiles": profiles_digest, "cargo_lock": tl.blake3_file(fpath("Cargo.lock"))},
-    expected={"t": "bool", "v": "true", "src": "spec:BD-007"},
-    observed={"t": "bool", "v": "true" if live_ok else "false"},
+    expected={"t": "bool", "v": True, "src": "spec:BD-007"},
+    observed={"t": "bool", "v": live_ok},
     cmp_op="eq", verdict="PASS" if live_ok else "FAIL",
     decision="accept" if live_ok else "reject",
     reason=None if live_ok else f"unverified profile result: {proc.stdout[:350]} {proc.stderr[:200]}",
@@ -398,7 +398,7 @@ try:
                     "code": {"t": "str", "v": want_code},
                     "crate": {"t": "str", "v": crate_name},
                     "outcome": {"t": "enum", "of": "mutation_outcome", "v": "caught"},
-                    "reverted_clean": {"t": "bool", "v": "true"},
+                    "reverted_clean": {"t": "bool", "v": True},
                     "symbol": {"t": "str", "v": want_sym},
                 },
                 "src": "spec:BD-007",
@@ -410,7 +410,7 @@ try:
                     "crate": {"t": "str", "v": str(hit.get("crate", "none"))},
                     "line": {"t": "int", "v": str(hit.get("line", 0))},
                     "outcome": {"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
-                    "reverted_clean": {"t": "bool", "v": "true" if jr.get("verdict") == "PASS" else "false"},
+                    "reverted_clean": {"t": "bool", "v": jr.get("verdict") == "PASS"},
                     "symbol": {"t": "str", "v": str(hit.get("symbol", "none"))},
                 },
             },
@@ -853,8 +853,8 @@ try:
     writer.emit(
         step="stage.missing_profile_withholds_filing_receipt",
         inputs={"cargo_metadata": tl.blake3_file(missing_path)},
-        expected={"t": "bool", "v": "true", "src": "spec:BD-007"},
-        observed={"t": "bool", "v": "true" if missing_ok else "false"},
+        expected={"t": "bool", "v": True, "src": "spec:BD-007"},
+        observed={"t": "bool", "v": missing_ok},
         cmp_op="eq", verdict="PASS" if missing_ok else "FAIL", decision="caught" if missing_ok else "missed",
         reason=None if missing_ok else f"missing profile mishandled: {proc.stdout[:350]}",
         refusal=None, fault={"class": "stage.missing_profile", "library": profiles_digest,
@@ -904,8 +904,8 @@ try:
             writer.emit(
                 step=f"stage.{name}",
                 inputs={"conjunction_payload": tl.blake3_file(cpath)},
-                expected={"t": "bool", "v": "true", "src": "spec:BD-007"},
-                observed={"t": "bool", "v": "true" if ok else "false"},
+                expected={"t": "bool", "v": True, "src": "spec:BD-007"},
+                observed={"t": "bool", "v": ok},
                 cmp_op="eq",
                 verdict="PASS" if ok else "FAIL",
                 decision="accept" if ok else "reject",
@@ -1061,8 +1061,8 @@ try:
     )
     writer.emit(
         step="stage.verified_locked_invocation", inputs=locked_inputs,
-        expected={"t": "bool", "v": "true", "src": "spec:BD-007"},
-        observed={"t": "bool", "v": "true" if active_ok else "false"}, cmp_op="eq", verdict="PASS" if active_ok else "FAIL",
+        expected={"t": "bool", "v": True, "src": "spec:BD-007"},
+        observed={"t": "bool", "v": active_ok}, cmp_op="eq", verdict="PASS" if active_ok else "FAIL",
         decision="accept" if active_ok else "reject", reason=None if active_ok else f"{proc.stdout[:500]} {proc.stderr[:300]}",
         refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt, **STATIC_GATE,
     )

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import platform
 import re
@@ -57,6 +58,27 @@ CANONICAL_KEYS: list[str] = [
 ]
 
 VALID_SEED_KINDS = frozenset({"lab", "generator", "fixture", "commitment", "none"})
+U64_LIMIT = 1 << 64
+U64_DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+TYPED_VALUE_FIELDS = {
+    "int": {"v": str},
+    "bool": {"v": bool},
+    "str": {"v": str},
+    "digest": {"v": str},
+    "exact": {"v": str, "scale": int, "kind": str, "basis": str},
+    "f64": {"v": str, "bits": str},
+    "inf": {"sign": str},
+    "refusal": {"code": str, "title": str},
+    "enum": {"of": str, "v": str},
+    "counts": {"n": str, "pass": str, "fail": str, "not_run": str},
+    "not_run": {"reason": str},
+    "redacted": {"digest": str, "lane": str},
+    "list": {"v": list},
+    "map": {"v": dict},
+    "interval": {"lo": dict, "hi": dict},
+    # Existing Python capture drivers wrap raw JSON objects in this tag.
+    "obj": {"v": dict},
+}
 VALID_CMP_OPS = frozenset({"eq", "tol", "le", "lt", "ge", "gt", "in", "set_eq", "none"})
 VALID_VERDICTS = frozenset({"PASS", "FAIL", "NOT-RUN"})
 VALID_DECISIONS = frozenset({
@@ -207,7 +229,7 @@ def blake3_file(path: str) -> str:
 
 def canonical_json(obj: Any) -> str:
     return unicodedata.normalize(
-        "NFC", json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        "NFC", json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     )
 
 
@@ -479,14 +501,9 @@ class TestlogWriter:
         crash_pack: str | None = None,
         count_step: bool = True,
     ) -> dict[str, Any]:
-        if count_step:
-            if verdict == "PASS":
-                self.step_pass += 1
-            elif verdict == "FAIL":
-                self.step_fail += 1
-            elif verdict == "NOT-RUN":
-                self.step_not_run += 1
-
+        idx = len(self.records)
+        if not _is_finite_number(elapsed_ms):
+            raise AssertionError(f"seq {idx}: invalid elapsed_ms {elapsed_ms!r}")
         sorted_inputs = {k: inputs[k] for k in sorted(inputs.keys())}
         inputs_digest = blake3_bytes(canonical_json(sorted_inputs).encode("utf-8"))
         tagged_seed = seed if seed is not None else {"kind": "none", "value": None}
@@ -495,7 +512,7 @@ class TestlogWriter:
             "schema": "fpline.testlog/1",
             "ts": utc_now_rfc3339_ms(),
             "run_id": self.run_id,
-            "seq": len(self.records),
+            "seq": idx,
             "bead": self.bead,
             "gate": gate,
             "stage": stage,
@@ -517,6 +534,14 @@ class TestlogWriter:
             "elapsed_ms": round(max(0.0, elapsed_ms), 3),
             "crash_pack": crash_pack,
         }
+        _validate_record_values(rec, idx)
+        if count_step:
+            if verdict == "PASS":
+                self.step_pass += 1
+            elif verdict == "FAIL":
+                self.step_fail += 1
+            elif verdict == "NOT-RUN":
+                self.step_not_run += 1
         self.records.append(rec)
         return rec
 
@@ -546,6 +571,9 @@ class TestlogWriter:
 
     def finish_and_write(self, log_path: str) -> dict[str, Any]:
         """Append `run.end`, write NDJSON, run strict self-validation, return digests."""
+        # emit returns the recorded object to callers. Check it again before publication.
+        for idx, record in enumerate(self.records):
+            _validate_record_values(record, idx)
         total_ms = (time.monotonic_ns() - self.t_run0) / 1_000_000.0
         total_steps = self.step_pass + self.step_fail + self.step_not_run
         if self.step_fail > 0:
@@ -629,11 +657,21 @@ class TestlogWriter:
 # ---------------------------------------------------------------------------
 
 
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, int):
+        return not isinstance(value, bool)
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _is_u64_decimal(value: object) -> bool:
+    return isinstance(value, str) and bool(U64_DECIMAL_RE.fullmatch(value)) and int(value) < U64_LIMIT
+
+
 def _validate_seed(seed: Any, idx: int) -> None:
     if not isinstance(seed, dict):
         raise AssertionError(f"seq {idx}: seed must be an object")
     kind = seed.get("kind")
-    if kind not in VALID_SEED_KINDS:
+    if not isinstance(kind, str) or kind not in VALID_SEED_KINDS:
         raise AssertionError(f"seq {idx}: invalid seed.kind {kind!r}")
     if "value" not in seed:
         raise AssertionError(f"seq {idx}: seed missing 'value'")
@@ -644,14 +682,78 @@ def _validate_seed(seed: Any, idx: int) -> None:
     elif kind == "commitment":
         if set(seed.keys()) != {"kind", "value"} or not isinstance(val, str) or not val:
             raise AssertionError(f"seq {idx}: seed kind=commitment requires non-empty commitment string")
-    elif kind == "generator":
-        if not set(seed.keys()).issubset({"kind", "value", "range"}):
-            raise AssertionError(f"seq {idx}: unexpected keys in generator seed")
-        if not isinstance(val, str) or not val.isdigit():
-            raise AssertionError(f"seq {idx}: generator seed.value must be u64 decimal string")
+    elif kind in ("generator", "lab"):
+        allowed = {"kind", "value", "range"} if kind == "generator" else {"kind", "value"}
+        if not set(seed).issubset(allowed):
+            raise AssertionError(f"seq {idx}: unexpected keys in {kind} seed")
+        if not _is_u64_decimal(val):
+            raise AssertionError(f"seq {idx}: {kind} seed.value must be u64 decimal string")
+        if "range" in seed:
+            bounds = seed["range"]
+            if not isinstance(bounds, dict) or set(bounds) != {"lo", "hi"}:
+                raise AssertionError(f"seq {idx}: generator seed.range must carry lo and hi")
+            for key, bound in bounds.items():
+                if not _is_u64_decimal(bound):
+                    raise AssertionError(f"seq {idx}: generator seed.range.{key} must be u64 decimal string")
     else:
         if set(seed.keys()) != {"kind", "value"} or not isinstance(val, str) or not val:
             raise AssertionError(f"seq {idx}: seed kind={kind} requires string value")
+
+
+def _validate_typed_value(value: object, location: str, *, expectation: bool = False) -> None:
+    if not isinstance(value, dict):
+        raise AssertionError(f"{location} must be a tagged typed value")
+    tag = value.get("t")
+    if not isinstance(tag, str) or tag not in TYPED_VALUE_FIELDS:
+        raise AssertionError(f"{location}.t is not a recognized typed value tag: {tag!r}")
+    fields = TYPED_VALUE_FIELDS[tag]
+    if expectation and (not isinstance(value.get("src"), str) or not value["src"]):
+        raise AssertionError(f"{location} must carry non-empty src (V-19)")
+    for key, field_type in fields.items():
+        if type(value.get(key)) is not field_type:
+            raise AssertionError(f"{location}.{key} for {tag} must be {field_type.__name__}")
+    required = {"t", *fields}
+    if expectation:
+        required.add("src")
+    if set(value) != required:
+        raise AssertionError(f"{location} has unexpected fields for typed {tag}")
+    if tag == "list":
+        for idx, item in enumerate(value["v"]):
+            _validate_typed_value(item, f"{location}.v[{idx}]")
+    elif tag == "map":
+        for key, item in value["v"].items():
+            _validate_typed_value(item, f"{location}.v.{key}")
+    elif tag == "interval":
+        for key in ("lo", "hi"):
+            _validate_typed_value(value[key], f"{location}.{key}")
+    elif tag == "obj":
+        try:
+            canonical_json(value["v"])
+        except ValueError as exc:
+            raise AssertionError(f"{location}.v JSON numbers must be finite") from exc
+    elif tag == "f64":
+        try:
+            number = float(value["v"])
+        except ValueError as exc:
+            raise AssertionError(f"{location}.v for f64 must be finite") from exc
+        if not math.isfinite(number):
+            raise AssertionError(f"{location}.v for f64 must be finite")
+
+
+def _validate_record_values(record: dict[str, Any], idx: int) -> None:
+    seq = record["seq"]
+    if type(seq) is not int or not 0 <= seq < U64_LIMIT:
+        raise AssertionError(f"seq {idx}: seq must be an unsigned 64-bit integer, got {seq!r}")
+    if seq != idx:
+        raise AssertionError(f"seq {idx}: non-contiguous seq {seq!r}")
+    _validate_seed(record["seed"], idx)
+    elapsed_ms = record["elapsed_ms"]
+    if not _is_finite_number(elapsed_ms) or elapsed_ms < 0:
+        raise AssertionError(f"seq {idx}: invalid elapsed_ms {elapsed_ms!r}")
+    for field in ("expected", "observed"):
+        if record[field] is not None:
+            location = f"seq {idx}: {record['step']}.{field}"
+            _validate_typed_value(record[field], location, expectation=field == "expected")
 
 
 def _validate_refusal(refusal: Any, idx: int) -> None:
@@ -744,10 +846,17 @@ def validate_log_bytes(
 
     for idx, raw_line in enumerate(raw_lines):
         obj = json.loads(raw_line)
+        if not isinstance(obj, dict):
+            raise AssertionError(f"seq {idx}: log record must be a JSON object")
         parsed_records.append(obj)
         if list(obj.keys()) != CANONICAL_KEYS:
             raise AssertionError(f"seq {idx}: canonical 24-key order/set mismatch: {list(obj.keys())}")
-        if raw_line != canonical_json(obj):
+        _validate_record_values(obj, idx)
+        try:
+            canonical = canonical_json(obj)
+        except ValueError as exc:
+            raise AssertionError(f"seq {idx}: JSON numbers must be finite") from exc
+        if raw_line != canonical:
             raise AssertionError(f"seq {idx}: line is not canonical JSON (V-20)")
         if obj["schema"] != "fpline.testlog/1":
             raise AssertionError(f"seq {idx}: bad schema {obj['schema']!r}")
@@ -759,8 +868,6 @@ def validate_log_bytes(
             seen_run_id = obj["run_id"]
         elif obj["run_id"] != seen_run_id:
             raise AssertionError(f"seq {idx}: run_id changed mid-log")
-        if obj["seq"] != idx:
-            raise AssertionError(f"seq {idx}: non-contiguous seq {obj['seq']!r}")
         if obj["bead"] != expected_bead or not BEAD_RE.match(obj["bead"]):
             raise AssertionError(f"seq {idx}: bad bead {obj['bead']!r}")
         if obj["gate"] is None and obj["stage"] is not None:
@@ -769,7 +876,6 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: bad step {obj['step']!r}")
         if "seed_commitment" in obj:
             raise AssertionError(f"seq {idx}: forbidden top-level seed_commitment key")
-        _validate_seed(obj["seed"], idx)
 
         inputs = obj["inputs"]
         if not isinstance(inputs, dict) or list(inputs.keys()) != sorted(inputs.keys()):
@@ -786,8 +892,6 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: inputs_digest mismatch")
 
         if obj["expected"] is not None:
-            if not isinstance(obj["expected"], dict) or not obj["expected"].get("src"):
-                raise AssertionError(f"seq {idx}: expected must carry non-empty src (V-19)")
             if obj["cmp"] == "none":
                 raise AssertionError(f"seq {idx}: cmp cannot be 'none' when expected is present")
         elif obj["cmp"] != "none":
@@ -829,9 +933,6 @@ def validate_log_bytes(
 
         if obj["vt_ns"] is not None and (not isinstance(obj["vt_ns"], str) or not obj["vt_ns"].isdigit()):
             raise AssertionError(f"seq {idx}: vt_ns must be null or u64 decimal string (V-17)")
-        el = obj["elapsed_ms"]
-        if not isinstance(el, (int, float)) or isinstance(el, bool) or el < 0:
-            raise AssertionError(f"seq {idx}: invalid elapsed_ms {el!r}")
 
         # Build canonical trace representation (strip volatile fields)
         tr = {k: v for k, v in obj.items() if k not in ("ts", "run_id", "elapsed_ms", "crash_pack")}
@@ -1192,7 +1293,84 @@ def run_self_test() -> dict[str, int]:
         ),
         "requires at least one FAIL interior step",
     )
-    return {"cases_passed": passed, "evidence_cases_passed": evidence_self_test()}
+    return {
+        "cases_passed": passed,
+        "evidence_cases_passed": evidence_self_test(),
+        "wire_value_cases_passed": wire_value_self_test(),
+    }
+
+
+def wire_value_self_test() -> int:
+    control = _build_synthetic_log(
+        [("step.one", "PASS")], end_verdict="PASS",
+        end_counts={"t": "counts", "n": "1", "pass": "1", "fail": "0", "not_run": "0"},
+    )
+    cases = (
+        ("seq", True, "seq must be an unsigned 64-bit integer"),
+        ("seq", 1.0, "seq must be an unsigned 64-bit integer"),
+        ("seq", U64_LIMIT, "seq must be an unsigned 64-bit integer"),
+        ("elapsed_ms", float("nan"), "invalid elapsed_ms"),
+        ("elapsed_ms", float("inf"), "invalid elapsed_ms"),
+        ("observed", 42, "observed must be a tagged typed value"),
+        ("observed", {"t": "list", "v": [42]}, "observed.v[0] must be a tagged typed value"),
+        ("observed", {"t": "obj", "v": {"sample": float("inf")}}, "JSON numbers must be finite"),
+        ("expected", {"t": "bool", "v": 1, "src": "spec:self-test"}, "expected.v for bool"),
+        ("seed", {"kind": "generator", "value": str(U64_LIMIT)}, "seed.value must be u64"),
+        ("seed", {"kind": "generator", "value": True}, "seed.value must be u64"),
+        ("seed", {"kind": "lab", "value": 1.0}, "seed.value must be u64"),
+        ("seed", {"kind": "lab", "value": "0001"}, "seed.value must be u64"),
+        (
+            "seed",
+            {"kind": "generator", "value": "1", "range": {"lo": "0", "hi": str(U64_LIMIT)}},
+            "seed.range.hi must be u64",
+        ),
+    )
+
+    def reject(call, diagnostic):
+        try:
+            call()
+        except AssertionError as exc:
+            assert diagnostic in str(exc), exc
+        else:
+            raise AssertionError(f"expected rejection: {diagnostic}")
+
+    start_inputs = json.loads(ndjson_lines(control)[0])["inputs"]
+    valid_step = {
+        "step": "step.one", "inputs": {}, "expected": None, "observed": {"t": "int", "v": "1"},
+        "cmp_op": "none", "verdict": "PASS", "decision": "none", "reason": None,
+        "refusal": None, "fault": None, "exec_rec": None, "elapsed_ms": 0.1,
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        log_path = Path(scratch) / "run.ndjson"
+        for field, value, diagnostic in cases:
+            rows = [json.loads(line) for line in ndjson_lines(control)]
+            rows[1][field] = value
+            # The raw input path must reach the reader even for non-JSON float tokens.
+            raw = ("\n".join(json.dumps(row, separators=(",", ":")) for row in rows) + "\n").encode()
+            reject(
+                lambda: validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={}),
+                diagnostic,
+            )
+
+            writer = TestlogWriter("BD-001", scratch, __file__, "m0", start_inputs, "self-test")
+            if field == "seq":
+                record = writer.emit(**valid_step)
+                record["seq"] = value
+                reject(lambda: writer.finish_and_write(log_path), diagnostic)
+                assert not log_path.exists()
+            else:
+                reject(lambda: writer.emit(**{**valid_step, field: value}), diagnostic)
+                assert len(writer.records) == 1 and writer.step_pass == 0
+
+        writer = TestlogWriter("BD-001", scratch, __file__, "m0", start_inputs, "self-test")
+        max_seed = str(U64_LIMIT - 1)
+        writer.emit(**{
+            **valid_step,
+            "seed": {"kind": "generator", "value": max_seed, "range": {"lo": "0", "hi": max_seed}},
+            "observed": {"t": "obj", "v": {"sample": 0.25}},
+        })
+        writer.finish_and_write(log_path)
+    return 2 * len(cases) + 1
 
 
 def evidence_self_test() -> int:

@@ -149,11 +149,14 @@ def run_step(
     writer.emit(
         step=step,
         inputs=inputs,
-        expected={"src": expected_src, "rc": expect_rc, "no_product_refusal": True},
+        expected={"t": "obj", "v": {"rc": expect_rc, "no_product_refusal": True}, "src": expected_src},
         observed={
-            "rc": proc.returncode,
-            "no_product_refusal": not leak,
-            "verdict_json": parsed.get("verdict") if isinstance(parsed, dict) else None,
+            "t": "obj",
+            "v": {
+                "rc": proc.returncode,
+                "no_product_refusal": not leak,
+                "verdict_json": parsed.get("verdict") if isinstance(parsed, dict) else None,
+            },
         },
         cmp_op="eq",
         verdict="PASS" if ok else "FAIL",
