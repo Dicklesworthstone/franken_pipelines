@@ -13,6 +13,9 @@ XTASK_BIN = os.environ["FPLINE_E2E_XTASK_BIN"]
 LOG_PATH = os.environ["FPLINE_E2E_LOG_PATH"]
 SCRIPT_PATH = os.environ["FPLINE_E2E_SCRIPT_PATH"]
 
+# Central RCH at 7e4c69d measured at most ~154 s on a busy worker; 240 s gives ~1.56x headroom.
+SCAFFOLD_RECEIPT_TIMEOUT_S = 240.0
+
 def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
 
@@ -37,8 +40,8 @@ expected_implemented = sorted(
 runtime_secret_markers: list[str] = []
 
 
-def run_redacted(bin_name, bin_path, digest, args, cwd):
-    proc, receipt, elapsed = tl.run_binary(bin_name, bin_path, digest, args, cwd)
+def run_redacted(bin_name, bin_path, digest, args, cwd, **run_options):
+    proc, receipt, elapsed = tl.run_binary(bin_name, bin_path, digest, args, cwd, **run_options)
     leaked = False
     for marker in runtime_secret_markers:
         if marker in proc.stdout or marker in proc.stderr:
@@ -97,10 +100,10 @@ writer = tl.TestlogWriter(
 )
 
 
-def run_workspace_check(step, args):
+def run_workspace_check(step, args, **run_options):
     started = time.monotonic_ns()
     try:
-        return run_redacted("xtask", XTASK_BIN, bin_digest, args, REPO_ROOT)
+        return run_redacted("xtask", XTASK_BIN, bin_digest, args, REPO_ROOT, **run_options)
     except subprocess.TimeoutExpired as exc:
         elapsed_ms = (time.monotonic_ns() - started) / 1_000_000.0
         reason = f"{step} timed out after {exc.timeout:g}s"
@@ -431,6 +434,7 @@ scaffold_step = "scaffold.gate_sec_01_receipt"
 proc, exec_rec, dt = run_workspace_check(
     scaffold_step,
     ["check-security", "--scaffold-receipt", "--root", ".", "--json"],
+    timeout_s=SCAFFOLD_RECEIPT_TIMEOUT_S,
 )
 parsed = parse_json_out(proc)
 sc_smoke_targets = (parsed.get("wiring_smoke_1e3") or {}).get("targets", [])
