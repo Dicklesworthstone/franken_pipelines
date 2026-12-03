@@ -76,8 +76,6 @@ TYPED_VALUE_FIELDS = {
     "list": {"v": list},
     "map": {"v": dict},
     "interval": {"lo": dict, "hi": dict},
-    # Existing Python capture drivers wrap raw JSON objects in this tag.
-    "obj": {"v": dict},
 }
 VALID_CMP_OPS = frozenset({"eq", "tol", "le", "lt", "ge", "gt", "in", "set_eq", "none"})
 VALID_VERDICTS = frozenset({"PASS", "FAIL", "NOT-RUN"})
@@ -231,6 +229,25 @@ def canonical_json(obj: Any) -> str:
     return unicodedata.normalize(
         "NFC", json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     )
+
+
+def capture_typed_value(value: Any) -> dict[str, Any]:
+    """Encode diagnostic JSON fields as FMT-TESTLOG-1 values."""
+    if value is None:
+        return {"t": "not_run", "reason": "no value in checker output"}
+    if isinstance(value, bool):
+        return {"t": "bool", "v": value}
+    if isinstance(value, int):
+        return {"t": "int", "v": str(value)}
+    if isinstance(value, str):
+        return {"t": "str", "v": value}
+    if isinstance(value, dict):
+        return {"t": "map", "v": {key: capture_typed_value(value[key]) for key in sorted(value)}}
+    if isinstance(value, list):
+        return {"t": "list", "v": [capture_typed_value(item) for item in value]}
+    # These captures expect integer or textual leaves. Preserve an unexpected JSON
+    # number for diagnosis without presenting it as a valid value of either type.
+    return {"t": "str", "v": f"unexpected JSON number: {canonical_json(value)}"}
 
 
 def utc_now_rfc3339_ms() -> str:
@@ -726,11 +743,6 @@ def _validate_typed_value(value: object, location: str, *, expectation: bool = F
     elif tag == "interval":
         for key in ("lo", "hi"):
             _validate_typed_value(value[key], f"{location}.{key}")
-    elif tag == "obj":
-        try:
-            canonical_json(value["v"])
-        except ValueError as exc:
-            raise AssertionError(f"{location}.v JSON numbers must be finite") from exc
     elif tag == "f64":
         try:
             number = float(value["v"])
@@ -1297,7 +1309,21 @@ def run_self_test() -> dict[str, int]:
         "cases_passed": passed,
         "evidence_cases_passed": evidence_self_test(),
         "wire_value_cases_passed": wire_value_self_test(),
+        "shared_map_cases_passed": shared_map_self_test(),
     }
+
+
+def shared_map_self_test() -> int:
+    path = Path(__file__).resolve().parents[2] / "fixtures/golden/formats/fmt-testlog-1/v1/typed-map.ndjson"
+    raw = path.read_bytes()
+    validate_log_bytes(raw, expected_bead="BD-008", expected_bin_digests={})
+    _, step, _ = (json.loads(line) for line in ndjson_lines(raw))
+    assert step["step"] == "verify.live_all"
+    expected = {**capture_typed_value({"rc": 0, "no_product_refusal": True}), "src": "spec:BD-008"}
+    observed = capture_typed_value({"rc": 0, "no_product_refusal": True, "verdict_json": "PASS"})
+    for field, value in (("expected", expected), ("observed", observed)):
+        assert canonical_json(step[field]) == canonical_json(value), (field, step[field], value)
+    return 1
 
 
 def wire_value_self_test() -> int:
@@ -1313,7 +1339,8 @@ def wire_value_self_test() -> int:
         ("elapsed_ms", float("inf"), "invalid elapsed_ms"),
         ("observed", 42, "observed must be a tagged typed value"),
         ("observed", {"t": "list", "v": [42]}, "observed.v[0] must be a tagged typed value"),
-        ("observed", {"t": "obj", "v": {"sample": float("inf")}}, "JSON numbers must be finite"),
+        ("observed", {"t": "obj", "v": {"sample": 1}}, "not a recognized typed value tag"),
+        ("observed", {"t": "f64", "v": "inf", "bits": "7ff0000000000000"}, "v for f64 must be finite"),
         ("expected", {"t": "bool", "v": 1, "src": "spec:self-test"}, "expected.v for bool"),
         ("seed", {"kind": "generator", "value": str(U64_LIMIT)}, "seed.value must be u64"),
         ("seed", {"kind": "generator", "value": True}, "seed.value must be u64"),
@@ -1367,7 +1394,7 @@ def wire_value_self_test() -> int:
         writer.emit(**{
             **valid_step,
             "seed": {"kind": "generator", "value": max_seed, "range": {"lo": "0", "hi": max_seed}},
-            "observed": {"t": "obj", "v": {"sample": 0.25}},
+            "observed": capture_typed_value({"sample": [True, None, 2, "text"]}),
         })
         writer.finish_and_write(log_path)
     return 2 * len(cases) + 1

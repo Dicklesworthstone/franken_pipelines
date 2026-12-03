@@ -149,15 +149,12 @@ def run_step(
     writer.emit(
         step=step,
         inputs=inputs,
-        expected={"t": "obj", "v": {"rc": expect_rc, "no_product_refusal": True}, "src": expected_src},
-        observed={
-            "t": "obj",
-            "v": {
-                "rc": proc.returncode,
-                "no_product_refusal": not leak,
-                "verdict_json": parsed.get("verdict") if isinstance(parsed, dict) else None,
-            },
-        },
+        expected={**tl.capture_typed_value({"rc": expect_rc, "no_product_refusal": True}), "src": expected_src},
+        observed=tl.capture_typed_value({
+            "rc": proc.returncode,
+            "no_product_refusal": not leak,
+            "verdict_json": parsed.get("verdict") if isinstance(parsed, dict) else None,
+        }),
         cmp_op="eq",
         verdict="PASS" if ok else "FAIL",
         decision="accepted" if expect_rc == 0 else "refused",

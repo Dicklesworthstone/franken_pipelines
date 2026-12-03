@@ -41,6 +41,41 @@ fn protocol_golden_roundtrips_exact_bytes() {
 }
 
 #[test]
+fn shared_python_typed_map_fixture_roundtrips_exact_bytes() {
+    let golden =
+        include_bytes!("../../../fixtures/golden/formats/fmt-testlog-1/v1/typed-map.ndjson");
+    let records = testlog::decode(golden).expect("decode shared typed-map fixture");
+    let [_, step, _] = records.as_slice() else {
+        panic!("expected run.start, verify.live_all, run.end");
+    };
+    assert_eq!(
+        step.get("step").and_then(Value::as_str),
+        Some("verify.live_all")
+    );
+    let expected = step.get("expected").unwrap();
+    assert_eq!(expected.get("t").and_then(Value::as_str), Some("map"));
+    assert_eq!(
+        expected.get("src").and_then(Value::as_str),
+        Some("spec:BD-008")
+    );
+    let fields = expected.get("v").unwrap();
+    assert_eq!(
+        fields.get("rc").unwrap().get("v").and_then(Value::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        fields.get("no_product_refusal").unwrap().get("v"),
+        Some(&Value::Bool(true))
+    );
+    let observed = step.get("observed").unwrap();
+    assert_eq!(observed.get("t").and_then(Value::as_str), Some("map"));
+    let verdict = observed.get("v").unwrap().get("verdict_json").unwrap();
+    assert_eq!(verdict.get("t").and_then(Value::as_str), Some("str"));
+    assert_eq!(verdict.get("v").and_then(Value::as_str), Some("PASS"));
+    assert_eq!(testlog::encode(&records).unwrap(), golden.as_slice());
+}
+
+#[test]
 fn canonical_field_order_survives_unordered_construction() {
     let line = first_line();
     let record = Record::decode_line(&line).unwrap();

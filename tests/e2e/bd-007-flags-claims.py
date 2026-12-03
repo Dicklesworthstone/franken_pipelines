@@ -822,8 +822,8 @@ try:
     writer.emit(
         step="stage.synthetic_resolved_fixture_source",
         inputs={"cargo_metadata": tl.blake3_file(path)},
-        expected={"t": "obj", "v": expected_fixture, "src": "spec:BD-007"},
-        observed={"t": "obj", "v": observed_fixture},
+        expected={**tl.capture_typed_value(expected_fixture), "src": "spec:BD-007"},
+        observed=tl.capture_typed_value(observed_fixture),
         cmp_op="eq", verdict="PASS" if fixture_ok else "FAIL",
         decision="accept" if fixture_ok else "reject",
         reason=None if fixture_ok else f"resolved fixture refused: {proc.stdout[:200]} {proc.stderr[:200]}",

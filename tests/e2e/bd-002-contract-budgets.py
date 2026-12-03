@@ -764,8 +764,8 @@ ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and observed == ex
 writer.emit(
     step="budgets.approved_canonical_amendment",
     inputs={"budgets": budgets_digest, "adr": amend_digest, "golden_map": py_map_digest, "golden_totals": totals_digest},
-    expected={"t": "obj", "v": expected, "src": "spec:BD-002"},
-    observed={"t": "obj", "v": observed},
+    expected={**tl.capture_typed_value(expected), "src": "spec:BD-002"},
+    observed=tl.capture_typed_value(observed),
     cmp_op="eq", verdict="PASS" if ok else "FAIL", decision="accepted" if ok else "refused",
     reason=None if ok else f"approved amendment reconciliation failed: {parsed.get('errors', [])}",
     refusal=None, fault=None, exec_rec=exec_rec, elapsed_ms=dt,
