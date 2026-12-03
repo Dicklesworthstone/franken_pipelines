@@ -1,0 +1,37 @@
+# BD-012 foundation selection; independent qualification remains pending.
+schema = 1
+id = "FD-CORE-00"
+name = "portable hashing and deterministic transcendentals"
+posture = "consume-registry"
+confined_to = ["fpline-core"]
+toolchain = "nightly-2026-08-31"
+admission_gate = "GATE-DET-01"
+admission_status = "pending-cross-lane-qualification"
+decision = "docs/adr/ADR-SUB-001.md"
+fallback = "reviewed in-house implementation"
+first_needed = "M0"
+
+[[packages]]
+name = "blake3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+version = "1.8.2"
+checksum = "3888aaa89e4b2a40fca9848e400f6a658a5a3978de7be858e209cafa8be9a4a0"
+default_features = false
+features = ["std", "pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon"]
+license_admission = "Apache-2.0"
+closure_paths = ["Cargo.toml", "build.rs", "src/"]
+oracle = "crates/fpline-core/fixtures/blake3/test_vectors.json"
+oracle_source = "https://github.com/BLAKE3-team/BLAKE3/blob/1.8.2/test_vectors/test_vectors.json"
+oracle_sha256 = "dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624"
+
+[[packages]]
+name = "libm"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+version = "0.2.15"
+checksum = "f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de"
+default_features = false
+features = ["force-soft-floats"]
+license_admission = "MIT"
+closure_paths = ["Cargo.toml", "build.rs", "src/"]
+# Never regenerate KA-SUB-12 expected answers from this wrapper's observed output.
+oracle_status = "independently-frozen-10000-input-corpus-pending"

@@ -1,0 +1,6 @@
+{
+  "commit": "codec fixture source cut 961a3ed",
+  "fixtures": "BD-013 independent byte-layout fixtures",
+  "registry": "BD-013 v1 shape table",
+  "stack_lock": "BD-013 fixture-only stack"
+}

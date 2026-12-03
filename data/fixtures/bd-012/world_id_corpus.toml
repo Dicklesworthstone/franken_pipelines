@@ -1,233 +1,404 @@
-# Shared §6.3 WorldId golden corpus (BD-012, BD-034, BD-044; PR4 lead ruling).
+# Shared §6.3 WorldId golden corpus for `fpline-core::world::WorldId`
+# (BD-012, BD-034, BD-044, PR4 lead ruling, REVIEW-falsepass-3 12.4).
 #
 # Single grammar owned by `fpline-core::world::WorldId`:
-#   - `sim.<scenario>.<seal8>`: `<scenario>` = `w` + 6 RFC 4648 lowercase base-32 chars (`[a-z2-7]`),
-#     `<seal8>` = 8 lowercase hex chars (`[0-9a-f]{8}`).
-#   - `shp.<dep>`: `<dep>` = 1..=32 RFC 4648 lowercase base-32 chars (`[a-z2-7]`).
-#   - `sho.<dep>.<opid>`: `<dep>` as above, `<opid>` = 1..=12 ASCII digits (non-zero PHMSA OPID).
+#   - `sim.<scenario>.<seal8>`: `<scenario>` is exactly `w[a-z2-7]{6}`,
+#     `<seal8>` is 8 lowercase hex chars (`[0-9a-f]{8}`).
+#   - `shp.<dep>`: `<dep>` is a lowercase base-32 slug (`[a-z2-7]{1,256}`).
+#   - `sho.<dep>.<opid>`: `<dep>` as above, `<opid>` is a nonzero canonical decimal u32 (1..=4294967295, no leading 0).
 #   - `live.<dep>.<opid>`: `<dep>` and `<opid>` as above.
+#
+# Every `[[malformed]]` row pins the exact `IdError` variant (REVIEW-falsepass-3 12.4).
 schema = 1
 
 [[valid]]
-raw = "sim.w7kq2ma.3e81c0d9"
-mode = "Gym"
+raw = "sim.wepisod.0123abcd"
 variant = "Sim"
-scenario = "w7kq2ma"
-seal8 = "3e81c0d9"
+scenario = "wepisod"
+seal8 = "0123abcd"
 
 [[valid]]
 raw = "sim.waaaaaa.00000000"
-mode = "Gym"
 variant = "Sim"
 scenario = "waaaaaa"
 seal8 = "00000000"
 
 [[valid]]
+raw = "sim.w7kq2ma.3e81c0d9"
+variant = "Sim"
+scenario = "w7kq2ma"
+seal8 = "3e81c0d9"
+
+[[valid]]
 raw = "sim.w777777.ffffffff"
-mode = "Gym"
 variant = "Sim"
 scenario = "w777777"
 seal8 = "ffffffff"
 
 [[valid]]
-raw = "sim.w2b3c4d.abcdef01"
-mode = "Gym"
+raw = "sim.w234567.abcdef01"
 variant = "Sim"
-scenario = "w2b3c4d"
+scenario = "w234567"
 seal8 = "abcdef01"
 
 [[valid]]
-raw = "sim.wzzzzzz.12345678"
-mode = "Gym"
-variant = "Sim"
-scenario = "wzzzzzz"
-seal8 = "12345678"
+raw = "shp.public2"
+variant = "ShadowPublic"
+deployment = "public2"
 
 [[valid]]
 raw = "shp.m2puba"
-mode = "ShadowPublic"
 variant = "ShadowPublic"
 deployment = "m2puba"
 
 [[valid]]
 raw = "shp.a"
-mode = "ShadowPublic"
 variant = "ShadowPublic"
 deployment = "a"
 
 [[valid]]
 raw = "shp.prod2a7k"
-mode = "ShadowPublic"
 variant = "ShadowPublic"
 deployment = "prod2a7k"
 
 [[valid]]
-raw = "shp.a2b3c4d5e6f7g2h3j4k5m6n7p2q3r4s5"
-mode = "ShadowPublic"
-variant = "ShadowPublic"
-deployment = "a2b3c4d5e6f7g2h3j4k5m6n7p2q3r4s5"
+raw = "sho.operator2.12345"
+variant = "ShadowOperator"
+deployment = "operator2"
+opid = 12345
 
 [[valid]]
 raw = "sho.m2puba.31618"
-mode = "ShadowOperator"
 variant = "ShadowOperator"
 deployment = "m2puba"
-opid = "31618"
-
-[[valid]]
-raw = "sho.ops7k.2616"
-mode = "ShadowOperator"
-variant = "ShadowOperator"
-deployment = "ops7k"
-opid = "2616"
+opid = 31618
 
 [[valid]]
 raw = "sho.lab2a.1"
-mode = "ShadowOperator"
 variant = "ShadowOperator"
 deployment = "lab2a"
-opid = "1"
+opid = 1
 
 [[valid]]
-raw = "sho.a2b3.000000000001"
-mode = "ShadowOperator"
+raw = "sho.ops7k.4294967295"
 variant = "ShadowOperator"
-deployment = "a2b3"
-opid = "000000000001"
+deployment = "ops7k"
+opid = 4294967295
+
+[[valid]]
+raw = "live.operator2.12345"
+variant = "Live"
+deployment = "operator2"
+opid = 12345
 
 [[valid]]
 raw = "live.prod2a.31618"
-mode = "Live"
 variant = "Live"
 deployment = "prod2a"
-opid = "31618"
+opid = 31618
 
 [[valid]]
-raw = "live.ops7k.18484"
-mode = "Live"
+raw = "live.a.4294967295"
 variant = "Live"
-deployment = "ops7k"
-opid = "18484"
+deployment = "a"
+opid = 4294967295
 
 [[valid]]
-raw = "live.z7.999999999999"
-mode = "Live"
+raw = "sim.w234567.ffffffff"
+variant = "Sim"
+scenario = "w234567"
+seal8 = "ffffffff"
+
+[[valid]]
+raw = "shp.234567"
+variant = "ShadowPublic"
+deployment = "234567"
+
+[[valid]]
+raw = "shp.acme"
+variant = "ShadowPublic"
+deployment = "acme"
+
+[[valid]]
+raw = "sho.acme.12345"
+variant = "ShadowOperator"
+deployment = "acme"
+opid = 12345
+
+[[valid]]
+raw = "live.acme.12345"
 variant = "Live"
-deployment = "z7"
-opid = "999999999999"
+deployment = "acme"
+opid = 12345
+
+# --- Malformed cases with exact expected IdError variant (REVIEW-falsepass-3 12.4) ---
 
 [[malformed]]
 raw = ""
-reason = "empty"
+expected_error = "InvalidWorld"
+reason = "empty world string"
 
 [[malformed]]
-raw = "sim.sc_123.abcd"
-reason = "sc_ scenario id and short seal8 (BD-034 canonical negative)"
-
-[[malformed]]
-raw = "sim.sc_1234.3e81c0d9"
-reason = "sc_ scenario id forbidden in sim alias"
-
-[[malformed]]
-raw = "sim.x7kq2ma.3e81c0d9"
-reason = "sim scenario alias must begin with w"
-
-[[malformed]]
-raw = "sim.w7kq2m.3e81c0d9"
-reason = "sim scenario alias too short (6 chars)"
-
-[[malformed]]
-raw = "sim.w7kq2mab.3e81c0d9"
-reason = "sim scenario alias too long (8 chars)"
-
-[[malformed]]
-raw = "sim.w0kq2ma.3e81c0d9"
-reason = "non-RFC4648 base-32 digit 0 in sim scenario"
-
-[[malformed]]
-raw = "sim.W7kq2ma.3e81c0d9"
-reason = "uppercase W in sim scenario"
-
-[[malformed]]
-raw = "sim.w7kq2ma.3e81c0d"
+raw = "sim.wepisod.0123abc"
+expected_error = "InvalidWorld"
 reason = "seal8 too short (7 hex chars)"
 
 [[malformed]]
-raw = "sim.w7kq2ma.3e81c0d9a"
+raw = "sim.wepisod.0123abcd9"
+expected_error = "InvalidWorld"
 reason = "seal8 too long (9 hex chars)"
 
 [[malformed]]
-raw = "sim.w7kq2ma.3E81C0D9"
+raw = "sim.wepisod.0123ABCD"
+expected_error = "InvalidWorld"
 reason = "uppercase hex in seal8"
 
 [[malformed]]
-raw = "sim.w7kq2ma.3e81c0dg"
-reason = "non-hex char g in seal8"
+raw = "sim.wepisod.0123abcg"
+expected_error = "InvalidWorld"
+reason = "non-hex character g in seal8"
 
 [[malformed]]
-raw = "sim.w7kq2ma.3e81c0d9.extra"
+raw = "sim.wepisod.0123abcd.extra"
+expected_error = "InvalidWorld"
 reason = "extra dotted segment on sim"
 
 [[malformed]]
-raw = "sim.w7kq2ma"
+raw = "sim.wepisod"
+expected_error = "InvalidWorld"
 reason = "missing seal8 segment on sim"
 
 [[malformed]]
-raw = "shp.Prod2a"
-reason = "uppercase deployment slug"
+raw = "sim..0123abcd"
+expected_error = "Empty"
+reason = "empty scenario segment on sim"
 
 [[malformed]]
-raw = "shp.dep01"
-reason = "non-RFC4648 base-32 digits 0/1 in deployment slug"
+raw = "sim.-bad.0123abcd"
+expected_error = "InvalidSuffix"
+reason = "scenario begins with hyphen"
+
+[[malformed]]
+raw = "sim.bad_.0123abcd"
+expected_error = "InvalidSuffix"
+reason = "scenario ends with underscore"
+
+[[malformed]]
+raw = "sim.a:b.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "embedded colon violates single key segment (§6.4)"
+
+[[malformed]]
+raw = "sim.a/b.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "slash forbidden in scenario segment"
 
 [[malformed]]
 raw = "shp."
-reason = "empty deployment slug"
+expected_error = "Empty"
+reason = "empty deployment segment on shp"
 
 [[malformed]]
-raw = "shp.a2b3c4d5e6f7g2h3j4k5m6n7p2q3r4s5t"
-reason = "deployment slug exceeds 32 chars"
-
-[[malformed]]
-raw = "shp.m2puba.extra"
+raw = "shp.a.b"
+expected_error = "InvalidWorld"
 reason = "extra dotted segment on shp"
 
 [[malformed]]
 raw = "shp.m2puba:nom"
+expected_error = "InvalidCharacter"
 reason = "embedded colon violates single key segment (§6.4)"
 
 [[malformed]]
 raw = "shp.m2puba "
+expected_error = "InvalidCharacter"
 reason = "trailing whitespace forbidden"
 
 [[malformed]]
-raw = "sho.m2puba"
+raw = "shp.-lead"
+expected_error = "InvalidSuffix"
+reason = "deployment starts with hyphen"
+
+[[malformed]]
+raw = "sho.a"
+expected_error = "InvalidWorld"
 reason = "missing opid on sho"
 
 [[malformed]]
-raw = "sho.m2puba.0"
-reason = "all-zero opid rejected"
+raw = "sho.a.0"
+expected_error = "InvalidOpid"
+reason = "zero opid rejected"
 
 [[malformed]]
-raw = "sho.m2puba.abc"
+raw = "sho.a.0123"
+expected_error = "InvalidOpid"
+reason = "leading-zero opid rejected"
+
+[[malformed]]
+raw = "sho.a.abc"
+expected_error = "InvalidOpid"
 reason = "non-numeric opid rejected"
 
 [[malformed]]
-raw = "sho.m2puba.1234567890123"
-reason = "opid exceeds 12 digits"
+raw = "live.a.+123"
+expected_error = "InvalidOpid"
+reason = "plus sign in opid rejected"
 
 [[malformed]]
-raw = "live.prod2a"
-reason = "missing opid on live"
+raw = "live.a.-123"
+expected_error = "InvalidOpid"
+reason = "minus sign in opid rejected"
 
 [[malformed]]
-raw = "live.prod2a.31618.extra"
+raw = "live.a.4294967296"
+expected_error = "InvalidOpid"
+reason = "opid overflows u32::MAX"
+
+[[malformed]]
+raw = "live.a.123.extra"
+expected_error = "InvalidWorld"
 reason = "extra dotted segment on live"
 
 [[malformed]]
+raw = "live.a.123:effect"
+expected_error = "InvalidOpid"
+reason = "colon attached to opid violates key segment"
+
+[[malformed]]
+raw = "live.a.１２３"
+expected_error = "InvalidOpid"
+reason = "non-ASCII fullwidth digits in opid"
+
+[[malformed]]
+raw = "live.a. 123"
+expected_error = "InvalidOpid"
+reason = "leading space in opid"
+
+[[malformed]]
+raw = "live.a.123 "
+expected_error = "InvalidOpid"
+reason = "trailing space in opid"
+
+[[malformed]]
+raw = "LIVE.a.123"
+expected_error = "InvalidWorld"
+reason = "uppercase prefix LIVE rejected"
+
+[[malformed]]
 raw = "gym.w7kq2ma.3e81c0d9"
+expected_error = "InvalidWorld"
 reason = "unknown prefix gym"
 
 [[malformed]]
 raw = "shadow.m2puba"
+expected_error = "InvalidWorld"
 reason = "unknown prefix shadow"
+
+[[malformed]]
+raw = "sim.episode-1.0123abcd"
+expected_error = "InvalidWorld"
+reason = "descriptive scenario is not an opaque seven-character alias"
+
+[[malformed]]
+raw = "sim.a_9.00000000"
+expected_error = "InvalidWorld"
+reason = "generic identifier is not an episode alias"
+
+[[malformed]]
+raw = "sim.wabcde.0123abcd"
+expected_error = "InvalidWorld"
+reason = "episode scenario has only five base-32 digits"
+
+[[malformed]]
+raw = "sim.wabcdefg.0123abcd"
+expected_error = "InvalidWorld"
+reason = "episode scenario has seven base-32 digits"
+
+[[malformed]]
+raw = "sim.xabcdef.0123abcd"
+expected_error = "InvalidWorld"
+reason = "episode scenario must start with w"
+
+[[malformed]]
+raw = "sim.Wabcdef.0123abcd"
+expected_error = "InvalidWorld"
+reason = "uppercase alias prefix is never folded"
+
+[[malformed]]
+raw = "sim.wAbcdef.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "base-32 episode digits are lowercase"
+
+[[malformed]]
+raw = "sim.wabcd0f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "zero is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd1f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "one is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd8f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "eight is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd9f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "nine is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd-f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "hyphen is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "sim.wabcd_f.0123abcd"
+expected_error = "InvalidCharacter"
+reason = "underscore is outside the base-32 alphabet"
+
+[[malformed]]
+raw = "shp.public-1"
+expected_error = "InvalidCharacter"
+reason = "generic deployment identifier is not base-32"
+
+[[malformed]]
+raw = "shp.prod_2a7k"
+expected_error = "InvalidCharacter"
+reason = "underscore is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.M2puba"
+expected_error = "InvalidCharacter"
+reason = "uppercase deployment is never folded"
+
+[[malformed]]
+raw = "shp.prod0"
+expected_error = "InvalidCharacter"
+reason = "zero is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.prod1"
+expected_error = "InvalidCharacter"
+reason = "one is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.prod8"
+expected_error = "InvalidCharacter"
+reason = "eight is outside the deployment alphabet"
+
+[[malformed]]
+raw = "shp.prod9"
+expected_error = "InvalidCharacter"
+reason = "nine is outside the deployment alphabet"
+
+[[malformed]]
+raw = "sho.operator-1.12345"
+expected_error = "InvalidCharacter"
+reason = "operator deployment uses the same base-32 grammar"
+
+[[malformed]]
+raw = "live.ops_7k.12345"
+expected_error = "InvalidCharacter"
+reason = "live deployment uses the same base-32 grammar"

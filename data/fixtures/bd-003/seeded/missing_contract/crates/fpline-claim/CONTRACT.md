@@ -5,7 +5,8 @@
 - **Subsystem (§42.3):** `Plumb`
 - **kLOC TARGET (§42.3, §0.7 rule 3, A-11):** `14.0`
 - **First-ship milestone (§42.3, §42.4):** `M0`
-- **Earliest consuming bead (§42.4 timing rule):** `BD-016`
+- **Authoring beads:** `BD-032`, `BD-033`, `BD-035`, `BD-037`
+- **Earliest consuming bead (§42.4 timing rule):** `BD-034`
 
 ## Purpose
 

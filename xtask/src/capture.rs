@@ -21,14 +21,17 @@ use crate::toml_lite;
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn build_curl_command(canonical_path: &str) -> Result<Command, String> {
-    match canonical_path {
+    let mut command = match canonical_path {
         "/usr/bin/curl" => Ok(Command::new("/usr/bin/curl")),
         "/opt/homebrew/bin/curl" => Ok(Command::new("/opt/homebrew/bin/curl")),
         "/usr/local/bin/curl" => Ok(Command::new("/usr/local/bin/curl")),
         other => Err(format!(
             "client_path_not_allowlisted: `{other}` is outside the fixed canonical curl allow-list"
         )),
-    }
+    }?;
+    // Keep this first: an ambient .curlrc can add URLs, credentials or retries.
+    command.arg("--disable");
+    Ok(command)
 }
 
 #[cfg(unix)]
@@ -737,13 +740,19 @@ pub(crate) fn verify_client_executable(client: &ClientPin) -> Result<String, Str
         .unwrap_or("")
         .trim()
         .to_owned();
-    if !version_line.starts_with(&client.expected_version) {
+    if !version_matches(&version_line, &client.expected_version) {
         return Err(format!(
             "client_version_mismatch: version banner mismatch (expected prefix `{}`, observed `{version_line}`)",
             client.expected_version
         ));
     }
     Ok(version_line)
+}
+
+fn version_matches(actual: &str, expected: &str) -> bool {
+    actual.strip_prefix(expected).is_some_and(|tail| {
+        tail.is_empty() || tail.starts_with(char::is_whitespace)
+    })
 }
 
 // ============================================================================
@@ -1001,7 +1010,7 @@ pub(crate) fn check_terms_and_robots(
         });
     }
     let age_secs = now_epoch - t.read_at_epoch;
-    if age_secs < 0 || age_secs > TERMS_MAX_AGE_SECS {
+    if !(0..=TERMS_MAX_AGE_SECS).contains(&age_secs) {
         return Err(RefusalDecision {
             code: Some(REFUSAL_TERMS_UNRESOLVED),
             outcome: "refused{340 TermsUnresolved}".to_owned(),
@@ -1118,10 +1127,13 @@ impl ClientExecObservation {
                 .ok_or_else(|| "`client_exec.argv` must contain strings".to_owned())?;
             argv.push(s.to_owned());
         }
-        let get_opt_i32 = |k: &str| -> Option<i32> {
-            obj.get(k)
-                .and_then(json_lite::Json::as_i64)
-                .and_then(|n| i32::try_from(n).ok())
+        let get_opt_i32 = |k: &str| -> Result<Option<i32>, String> {
+            match obj.get(k) {
+                Some(json_lite::Json::Null) => Ok(None),
+                Some(json_lite::Json::Number(n)) => n.parse::<i32>()
+                    .map(Some).map_err(|_| format!("out-of-range client_exec.{k}")),
+                _ => Err(format!("missing or invalid nullable integer client_exec.{k}")),
+            }
         };
         let elapsed_ms = obj
             .get("elapsed_ms")
@@ -1132,8 +1144,8 @@ impl ClientExecObservation {
             bin: get_str("bin")?,
             bin_digest: get_str("bin_digest")?,
             argv,
-            exit: get_opt_i32("exit"),
-            signal: get_opt_i32("signal"),
+            exit: get_opt_i32("exit")?,
+            signal: get_opt_i32("signal")?,
             elapsed_ms,
         }))
     }
@@ -1257,10 +1269,12 @@ impl CaptureLogEntry {
                 .map(str::to_owned)
                 .ok_or_else(|| format!("missing string `{k}`"))
         };
-        let get_opt_str = |k: &str| -> Option<String> {
-            obj.get(k)
-                .and_then(json_lite::Json::as_str)
-                .map(str::to_owned)
+        let get_opt_str = |k: &str| -> Result<Option<String>, String> {
+            match obj.get(k) {
+                Some(json_lite::Json::Null) => Ok(None),
+                Some(json_lite::Json::Str(s)) => Ok(Some(s.clone())),
+                _ => Err(format!("missing or invalid nullable string `{k}`")),
+            }
         };
         let get_u64 = |k: &str| -> Result<u64, String> {
             obj.get(k)
@@ -1268,15 +1282,22 @@ impl CaptureLogEntry {
                 .and_then(|n| u64::try_from(n).ok())
                 .ok_or_else(|| format!("missing u64 `{k}`"))
         };
-        let get_opt_u64 = |k: &str| -> Option<u64> {
-            obj.get(k)
-                .and_then(json_lite::Json::as_i64)
-                .and_then(|n| u64::try_from(n).ok())
+        let get_u32 = |k: &str| -> Result<u32, String> {
+            u32::try_from(get_u64(k)?).map_err(|_| format!("out-of-range u32 `{k}`"))
         };
-        let get_opt_u16 = |k: &str| -> Option<u16> {
-            obj.get(k)
-                .and_then(json_lite::Json::as_i64)
-                .and_then(|n| u16::try_from(n).ok())
+        let get_opt_u64 = |k: &str| -> Result<Option<u64>, String> {
+            match obj.get(k) {
+                Some(json_lite::Json::Null) => Ok(None),
+                Some(json_lite::Json::Number(n)) => n.parse::<u64>()
+                    .map(Some)
+                    .map_err(|_| format!("invalid nullable u64 `{k}`")),
+                _ => Err(format!("missing or invalid nullable u64 `{k}`")),
+            }
+        };
+        let get_opt_u16 = |k: &str| -> Result<Option<u16>, String> {
+            get_opt_u64(k)?
+                .map(|n| u16::try_from(n).map_err(|_| format!("out-of-range nullable u16 `{k}`")))
+                .transpose()
         };
         let client_obj = obj
             .get("client")
@@ -1301,12 +1322,12 @@ impl CaptureLogEntry {
         Ok(Self {
             event: get_str("event")?,
             seq: get_u64("seq")?,
-            prev: get_opt_str("prev"),
+            prev: get_opt_str("prev")?,
             feed: get_str("feed")?,
             host: get_str("host")?,
             request_id: get_str("request_id")?,
             manifest_sha256: get_str("manifest_sha256")?,
-            terms_sha256: get_opt_str("terms_sha256"),
+            terms_sha256: get_opt_str("terms_sha256")?,
             client_name: get_cstr("name")?,
             client_path: get_cstr("path")?,
             client_version: get_cstr("version")?,
@@ -1320,30 +1341,30 @@ impl CaptureLogEntry {
             url: get_str("url")?,
             started_at: get_str("started_at")?,
             ended_at: get_str("ended_at")?,
-            status: get_opt_u16("status"),
-            location: get_opt_str("location"),
-            etag: get_opt_str("etag"),
-            last_modified: get_opt_str("last_modified"),
-            content_type: get_opt_str("content_type"),
-            content_length: get_opt_u64("content_length"),
-            retry_after: get_opt_str("retry_after"),
-            bytes: get_opt_u64("bytes"),
-            sha256: get_opt_str("sha256"),
+            status: get_opt_u16("status")?,
+            location: get_opt_str("location")?,
+            etag: get_opt_str("etag")?,
+            last_modified: get_opt_str("last_modified")?,
+            content_type: get_opt_str("content_type")?,
+            content_length: get_opt_u64("content_length")?,
+            retry_after: get_opt_str("retry_after")?,
+            bytes: get_opt_u64("bytes")?,
+            sha256: get_opt_str("sha256")?,
             outcome: get_str("outcome")?,
-            refusal_code: get_opt_u16("refusal_code"),
-            budget_before: get_u64("budget_before")? as u32,
-            budget_after: get_u64("budget_after")? as u32,
-            cooldown_until: get_opt_str("cooldown_until"),
-            retry_after_until: get_opt_str("retry_after_until"),
-            consecutive_failures: get_u64("consecutive_failures")? as u32,
+            refusal_code: get_opt_u16("refusal_code")?,
+            budget_before: get_u32("budget_before")?,
+            budget_after: get_u32("budget_after")?,
+            cooldown_until: get_opt_str("cooldown_until")?,
+            retry_after_until: get_opt_str("retry_after_until")?,
+            consecutive_failures: get_u32("consecutive_failures")?,
             jitter_seed,
-            slot: get_opt_str("slot"),
-            last_object_sha256: get_opt_str("last_object_sha256"),
+            slot: get_opt_str("slot")?,
+            last_object_sha256: get_opt_str("last_object_sha256")?,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FeedState {
     pub(crate) next_seq: u64,
     pub(crate) last_line_sha256: Option<String>,
@@ -1357,25 +1378,6 @@ pub(crate) struct FeedState {
     pub(crate) retry_after_until: Option<String>,
     pub(crate) consecutive_failures: u32,
     pub(crate) last_budget_after: Option<(i64, u32)>,
-}
-
-impl Default for FeedState {
-    fn default() -> Self {
-        Self {
-            next_seq: 0,
-            last_line_sha256: None,
-            fenced: false,
-            drain_pending: false,
-            last_etag: None,
-            last_modified: None,
-            last_object_sha256: None,
-            last_slot: None,
-            cooldown_until: None,
-            retry_after_until: None,
-            consecutive_failures: 0,
-            last_budget_after: None,
-        }
-    }
 }
 
 fn feed_dir(capture_dir: &Path, feed_id: &str) -> Result<PathBuf, String> {
@@ -1407,6 +1409,9 @@ pub(crate) fn read_and_verify_chain(
     }
     let raw = fs::read_to_string(log_path)
         .map_err(|e| format!("capturelog_read ({}): {e}", log_path.display()))?;
+    if !raw.is_empty() && !raw.ends_with('\n') {
+        return Err("capturelog_corrupt: incomplete final record (missing newline)".to_owned());
+    }
     let mut entries = Vec::new();
     let mut expected_prev: Option<String> = None;
 
@@ -1520,6 +1525,13 @@ fn derive_feed_state(entries: &[CaptureLogEntry], last_hash: Option<String>) -> 
                 }
             }
             _ => {
+                // Post-fence refusals are audit records, not a new owner cursor.
+                if st.fenced { continue; }
+                if (e.event == "request" || e.outcome == "gap{missed_slot}")
+                    && let Some(slot) = &e.slot
+                {
+                    st.last_slot = Some(slot.clone());
+                }
                 if e.outcome == "captured" {
                     if let Some(etag) = &e.etag {
                         st.last_etag = Some(etag.clone());
@@ -1560,8 +1572,265 @@ fn derive_feed_state(entries: &[CaptureLogEntry], last_hash: Option<String>) -> 
     st
 }
 
-/// Computes remaining budget for `host` in the current window by replaying all feeds
-/// sharing `host` from disk (append-only logs). Never resets to a fresh budget on restart!
+fn same_frozen_state(a: &CaptureLogEntry, b: &CaptureLogEntry) -> bool {
+    a.slot == b.slot
+        && a.last_object_sha256 == b.last_object_sha256
+        && a.budget_after == b.budget_after
+        && a.cooldown_until == b.cooldown_until
+        && a.retry_after_until == b.retry_after_until
+        && a.consecutive_failures == b.consecutive_failures
+}
+
+/// A hash chain establishes byte continuity, not receipt semantics. Bind every
+/// receipt to its feed/client and replay the fence protocol before trusting it.
+fn validate_capture_receipts(
+    entries: &[CaptureLogEntry],
+    feed_id: &str,
+    manifest: Option<&CaptureManifest>,
+    check_handoff: bool,
+) -> Result<(bool, Option<CaptureLogEntry>), String> {
+    #[derive(Clone, Copy)]
+    enum Phase { Active, Draining(i64), Frozen(usize), Fenced(usize) }
+
+    let feed = manifest.map(|m| m.feeds.get(feed_id)
+        .ok_or_else(|| format!("capture_unknown_feed: `{feed_id}` is not in the manifest")))
+        .transpose()?;
+    let mut phase = Phase::Active;
+    let mut last_object = None;
+
+    for (index, e) in entries.iter().enumerate() {
+        let invalid = |reason: &str| format!("capture_receipt_invalid at seq {}: {reason}", e.seq);
+        if e.feed != feed_id || e.method != "GET"
+            || e.request_id != format!("req-{feed_id}-{:06}", e.seq)
+        {
+            return Err(invalid("feed, method or request identity mismatch"));
+        }
+        for digest in [&e.manifest_sha256, &e.client_executable_sha256, &e.client_profile_sha256]
+            .into_iter().chain(e.terms_sha256.iter()).chain(e.sha256.iter())
+            .chain(e.last_object_sha256.iter())
+        {
+            if !is_valid_sha256_digest(digest) {
+                return Err(invalid("malformed SHA-256 identity"));
+            }
+        }
+        if !is_valid_blake3_digest(&e.client_executable_blake3) {
+            return Err(invalid("malformed client BLAKE3 identity"));
+        }
+        let started = parse_rfc3339_utc_secs(&e.started_at).map_err(|_| invalid("invalid started_at"))?;
+        let ended = parse_rfc3339_utc_secs(&e.ended_at).map_err(|_| invalid("invalid ended_at"))?;
+        if ended < started { return Err(invalid("ended_at precedes started_at")); }
+        for deadline in e.cooldown_until.iter().chain(e.retry_after_until.iter()).chain(e.slot.iter()) {
+            parse_rfc3339_utc_secs(deadline).map_err(|_| invalid("invalid cursor timestamp"))?;
+        }
+        let spent = e.budget_before.checked_sub(e.budget_after)
+            .ok_or_else(|| invalid("request increases its budget"))?;
+        if spent > 1 || (spent == 1 && e.event != "request") {
+            return Err(invalid("invalid request budget charge"));
+        }
+        let has_response = e.status.is_some() || e.bytes.is_some() || e.sha256.is_some()
+            || e.location.is_some() || e.etag.is_some() || e.last_modified.is_some()
+            || e.content_type.is_some() || e.content_length.is_some() || e.retry_after.is_some()
+            || e.client_exec.is_some();
+        if spent == 0 && has_response {
+            return Err(invalid("uncharged event contains an HTTP response"));
+        }
+        if let Some(m) = manifest {
+            let f = feed.expect("feed resolved with manifest");
+            if e.manifest_sha256 != m.manifest_sha256 {
+                return Err(invalid("receipt manifest digest mismatch"));
+            }
+            if e.client_executable_sha256 != m.client.executable_sha256
+                || e.client_executable_blake3 != m.client.executable_blake3
+            {
+                return Err(format!("handoff_client_pin_mismatch at seq {}", e.seq));
+            }
+            if e.client_name != m.client.name || e.client_path != m.client.canonical_path
+                || e.client_profile_id != m.client.profile_id
+                || e.client_profile_sha256 != m.client.profile_sha256
+                || e.client_user_agent != m.client.user_agent
+                || !version_matches(&e.client_version, &m.client.expected_version)
+            {
+                return Err(format!("handoff_client_profile_drift at seq {}", e.seq));
+            }
+            if spent == 1 {
+                validate_observed_curl_exec(e, &m.client)?;
+            }
+            // Pre-dispatch refusals may record the off-list target they rejected.
+            if (spent == 1 || e.event != "request") && (e.host != f.host || e.url != f.url) {
+                return Err(invalid("receipt endpoint differs from allow-listed feed"));
+            }
+            let hb = m.host_budgets.get(&f.host).ok_or_else(|| invalid("missing host budget"))?;
+            if e.budget_before > hb.window_cap || e.budget_after > hb.window_cap {
+                return Err(invalid("receipt exceeds the declared host budget"));
+            }
+            if e.outcome == "captured"
+                && (e.bytes.is_some_and(|n| n > m.client.max_bytes)
+                    || f.expected_bytes.is_some_and(|n| Some(n) != e.bytes))
+            {
+                return Err(invalid("captured length differs from the pinned transfer profile"));
+            }
+        }
+        if spent == 1 {
+            let url = parse_url(&e.url).map_err(|_| invalid("invalid dispatched URL"))?;
+            if url.host != e.host || e.terms_sha256.is_none() || e.bytes.is_none() {
+                return Err(invalid("dispatched request lacks matching host, terms or byte count"));
+            }
+        }
+        if e.outcome == "captured" {
+            if spent != 1 || e.status != Some(200) || e.sha256.is_none()
+                || e.sha256 != e.last_object_sha256 || e.refusal_code.is_some()
+                || e.content_length.is_some_and(|len| Some(len) != e.bytes)
+            {
+                return Err(invalid("captured outcome lacks a complete HTTP 200 receipt"));
+            }
+        } else {
+            if e.sha256.is_some() || e.last_object_sha256 != last_object {
+                return Err(invalid("non-capture changes the captured object identity"));
+            }
+            if e.outcome == "not_modified"
+                && (spent != 1 || e.status != Some(304) || e.bytes != Some(0) || e.refusal_code.is_some())
+            {
+                return Err(invalid("not_modified outcome lacks an HTTP 304 receipt"));
+            }
+        }
+
+        match e.event.as_str() {
+            "request" => {
+                if spent == 0 && !(e.outcome.starts_with("refused{") || e.outcome.starts_with("skipped{")) {
+                    return Err(invalid("undispatched request is neither refused nor skipped"));
+                }
+                match phase {
+                    Phase::Active if e.outcome == "refused{fenced}" => return Err(invalid("fenced refusal precedes the fence")),
+                    Phase::Draining(fence_time) if spent != 1 || started > fence_time => return Err(invalid("new request admitted after drain started")),
+                    Phase::Frozen(_) => return Err(invalid("request interrupts cursor/fence adjacency")),
+                    Phase::Fenced(cursor_index) => {
+                        let cursor = &entries[cursor_index];
+                        if spent != 0 || e.outcome != "refused{fenced}"
+                            || e.cooldown_until != cursor.cooldown_until
+                            || e.retry_after_until != cursor.retry_after_until
+                            || e.consecutive_failures != cursor.consecutive_failures
+                        {
+                            return Err(invalid("activity changes the frozen feed"));
+                        }
+                    }
+                    _ => {}
+                }
+                if e.outcome == "captured" { last_object = e.sha256.clone(); }
+            }
+            "gap" => match phase {
+                Phase::Active if e.outcome == "gap{missed_slot}" => {}
+                Phase::Draining(_) if e.outcome == "gap{in_flight_timeout}" => {}
+                _ => return Err(invalid("gap is invalid in this capture lifecycle state")),
+            },
+            "fence_requested" | "cursor" => {
+                let prefix = derive_feed_state(&entries[..index], None);
+                if e.slot != prefix.last_slot {
+                    return Err(invalid("lifecycle receipt slot differs from replayed feed state"));
+                }
+                if e.retry_after_until != prefix.retry_after_until {
+                    return Err(invalid("lifecycle receipt retry deadline differs from replayed feed state"));
+                }
+                if e.last_object_sha256 != prefix.last_object_sha256
+                    || e.cooldown_until != prefix.cooldown_until
+                    || e.consecutive_failures != prefix.consecutive_failures
+                {
+                    return Err(invalid("lifecycle receipt differs from replayed feed state"));
+                }
+                phase = match (e.event.as_str(), phase) {
+                    ("fence_requested", Phase::Active) if e.outcome == "skipped{fence_requested}" => Phase::Draining(started),
+                    ("cursor", Phase::Draining(_)) if e.outcome == "skipped{cursor_frozen}" => Phase::Frozen(index),
+                    _ => return Err(invalid("invalid fence/cursor transition")),
+                };
+            }
+            "fenced" => match phase {
+                Phase::Frozen(cursor_index) if cursor_index + 1 == index
+                    && e.outcome == "skipped{fenced}"
+                    && same_frozen_state(e, &entries[cursor_index]) => phase = Phase::Fenced(cursor_index),
+                _ => return Err(invalid("fenced must immediately follow its matching frozen cursor")),
+            },
+            _ => return Err(invalid("unknown capture lifecycle event")),
+        }
+    }
+
+    match phase {
+        Phase::Fenced(index) => Ok((true, Some(entries[index].clone()))),
+        _ if check_handoff => Err(format!("handoff_not_fenced: feed `{feed_id}` has no completed cursor/fence pair")),
+        Phase::Frozen(index) => Ok((false, Some(entries[index].clone()))),
+        _ => Ok((false, None)),
+    }
+}
+
+struct HostAdmission {
+    remaining_budget: u32,
+    rate_available: bool,
+}
+
+/// Replay the window cap and token bucket across every feed on a host. Tokens
+/// are integer thousandths; day/week boundaries never replenish burst credit.
+fn compute_host_admission_as_of(
+    capture_dir: &Path,
+    manifest: &CaptureManifest,
+    host: &str,
+    now_epoch: i64,
+    only_up_to_as_of: bool,
+) -> Result<HostAdmission, String> {
+    let hb = manifest
+        .host_budgets
+        .get(host)
+        .ok_or_else(|| format!("missing host budget for `{host}`"))?;
+    let current_bucket = hb.window.bucket(now_epoch);
+    let mut spent_by_window = BTreeMap::<i64, u32>::new();
+    let mut sent_at = Vec::new();
+
+    for feed in manifest.feeds.values().filter(|f| f.host == host) {
+        let log_path = feed_log_path(capture_dir, &feed.id)?;
+        let (entries, _) = read_and_verify_chain(&log_path)?;
+        validate_capture_receipts(&entries, &feed.id, Some(manifest), false)?;
+        for e in entries {
+            if e.budget_before > e.budget_after {
+                let entry_ts = parse_rfc3339_utc_secs(&e.started_at)?;
+                if entry_ts > now_epoch {
+                    if only_up_to_as_of { continue; }
+                    return Err(format!("capture_clock_regression: `{host}` has a request after the proposed clock"));
+                }
+                let spent = spent_by_window.entry(hb.window.bucket(entry_ts)).or_default();
+                *spent = spent.checked_add(1).ok_or_else(|| "capture_budget_history_overflow".to_owned())?;
+                if *spent > hb.window_cap {
+                    return Err(format!("capture_budget_history_exceeded: `{host}` exceeded its window cap"));
+                }
+                sent_at.push(entry_ts);
+            }
+        }
+    }
+
+    sent_at.sort_unstable();
+    let capacity = u128::from(hb.burst) * 1_000;
+    let mut tokens = capacity;
+    let mut last = sent_at.first().copied().unwrap_or(now_epoch);
+    for ts in sent_at {
+        tokens = (tokens + u128::from(ts.saturating_sub(last) as u64) * u128::from(hb.max_rate_millihz)).min(capacity);
+        if tokens < 1_000 {
+            return Err(format!("capture_rate_history_exceeded: `{host}` exceeded its declared rate/burst"));
+        }
+        tokens -= 1_000;
+        last = ts;
+    }
+    tokens = (tokens + u128::from(now_epoch.saturating_sub(last) as u64) * u128::from(hb.max_rate_millihz)).min(capacity);
+    Ok(HostAdmission {
+        remaining_budget: hb.window_cap - spent_by_window.get(&current_bucket).copied().unwrap_or(0),
+        rate_available: tokens >= 1_000,
+    })
+}
+
+fn compute_host_admission(
+    capture_dir: &Path,
+    manifest: &CaptureManifest,
+    host: &str,
+    now_epoch: i64,
+) -> Result<HostAdmission, String> {
+    compute_host_admission_as_of(capture_dir, manifest, host, now_epoch, false)
+}
+
 fn compute_host_remaining_budget_as_of(
     capture_dir: &Path,
     manifest: &CaptureManifest,
@@ -1569,29 +1838,9 @@ fn compute_host_remaining_budget_as_of(
     as_of_epoch: i64,
     only_up_to_as_of: bool,
 ) -> Result<u32, String> {
-    let hb = manifest
-        .host_budgets
-        .get(host)
-        .ok_or_else(|| format!("missing host budget for `{host}`"))?;
-    let current_bucket = hb.window.bucket(as_of_epoch);
-    let mut spent: u32 = 0;
-
-    for feed in manifest.feeds.values().filter(|f| f.host == host) {
-        let log_path = feed_log_path(capture_dir, &feed.id)?;
-        let (entries, _) = read_and_verify_chain(&log_path)?;
-        for e in entries {
-            let entry_ts = parse_rfc3339_utc_secs(&e.started_at).unwrap_or(0);
-            if only_up_to_as_of && entry_ts > as_of_epoch {
-                continue;
-            }
-            if hb.window.bucket(entry_ts) == current_bucket {
-                let delta = e.budget_before.saturating_sub(e.budget_after);
-                spent = spent.saturating_add(delta);
-            }
-        }
-    }
-
-    Ok(hb.window_cap.saturating_sub(spent))
+    Ok(compute_host_admission_as_of(
+        capture_dir, manifest, host, as_of_epoch, only_up_to_as_of,
+    )?.remaining_budget)
 }
 
 fn compute_host_remaining_budget(
@@ -1600,7 +1849,7 @@ fn compute_host_remaining_budget(
     host: &str,
     now_epoch: i64,
 ) -> Result<u32, String> {
-    compute_host_remaining_budget_as_of(capture_dir, manifest, host, now_epoch, false)
+    Ok(compute_host_admission(capture_dir, manifest, host, now_epoch)?.remaining_budget)
 }
 
 // ============================================================================
@@ -1628,6 +1877,9 @@ fn parse_http_headers(raw_headers: &[u8]) -> (Option<u16>, BTreeMap<String, Stri
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("HTTP/") {
+            // Discard proxy/100/103 metadata when the final response starts.
+            status = None;
+            headers.clear();
             let mut parts = rest.split_whitespace();
             let _ver = parts.next();
             if let Some(code_str) = parts.next()
@@ -1640,6 +1892,51 @@ fn parse_http_headers(raw_headers: &[u8]) -> (Option<u16>, BTreeMap<String, Stri
         }
     }
     (status, headers)
+}
+
+fn pinned_request_command(
+    client: &ClientPin,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    hdr_path: &Path,
+    body_path: &Path,
+) -> Result<Command, String> {
+    let mut cmd = build_curl_command(&client.canonical_path)?;
+    cmd.arg("--silent")
+        .arg("--show-error")
+        .arg("--no-location")
+        .arg("--globoff")
+        .arg("--proto")
+        .arg(format!("={}", client.allowed_schemes.join(",")))
+        .arg("--proxy")
+        .arg("")
+        .arg("--noproxy")
+        .arg("*")
+        .arg("--connect-timeout")
+        .arg(client.connect_timeout_secs.to_string())
+        .arg("--max-time")
+        .arg(client.max_time_secs.to_string())
+        .arg("--max-filesize")
+        .arg(client.max_bytes.to_string())
+        .arg("-A")
+        .arg(&client.user_agent)
+        .arg("-H")
+        .arg(format!("Accept-Encoding: {}", client.accept_encoding))
+        .arg("-D")
+        .arg(hdr_path)
+        .arg("-o")
+        .arg(body_path);
+
+    if let Some(tag) = etag {
+        cmd.arg("-H").arg(format!("If-None-Match: {tag}"));
+    }
+    if let Some(lm) = last_modified {
+        cmd.arg("-H").arg(format!("If-Modified-Since: {lm}"));
+    }
+
+    cmd.arg("--").arg(url);
+    Ok(cmd)
 }
 
 fn execute_pinned_curl(
@@ -1670,38 +1967,8 @@ fn execute_pinned_curl(
         ));
     }
 
-    let mut argv = vec![
-        "--silent".to_owned(),
-        "--show-error".to_owned(),
-        "--no-location".to_owned(),
-        "--connect-timeout".to_owned(),
-        client.connect_timeout_secs.to_string(),
-        "--max-time".to_owned(),
-        client.max_time_secs.to_string(),
-        "--max-filesize".to_owned(),
-        client.max_bytes.to_string(),
-        "-A".to_owned(),
-        client.user_agent.clone(),
-        "-H".to_owned(),
-        format!("Accept-Encoding: {}", client.accept_encoding),
-        "-D".to_owned(),
-        hdr_path.to_string_lossy().into_owned(),
-        "-o".to_owned(),
-        body_path.to_string_lossy().into_owned(),
-    ];
-    if let Some(tag) = etag {
-        argv.push("-H".to_owned());
-        argv.push(format!("If-None-Match: {tag}"));
-    }
-    if let Some(lm) = last_modified {
-        argv.push("-H".to_owned());
-        argv.push(format!("If-Modified-Since: {lm}"));
-    }
-    argv.push("--".to_owned());
-    argv.push(url.to_owned());
-
-    let mut cmd = build_curl_command(&client.canonical_path)?;
-    cmd.args(&argv);
+    let mut cmd = pinned_request_command(client, url, etag, last_modified, &hdr_path, &body_path)?;
+    let argv = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
     let t0 = Instant::now();
     let out = cmd
         .output()
@@ -1776,20 +2043,27 @@ pub(crate) struct PollResult {
     pub(crate) request_sent: bool,
 }
 
+struct CaptureEntryContext<'a> {
+    manifest: &'a CaptureManifest,
+    feed_id: &'a str,
+    host: &'a str,
+    url: &'a str,
+    terms_sha256: Option<&'a str>,
+    client_version: &'a str,
+    now_str: &'a str,
+    budget: u32,
+    jitter_seed: u64,
+}
+
 fn make_base_entry(
     event: &str,
     seq: u64,
     prev: Option<String>,
-    manifest: &CaptureManifest,
-    feed_id: &str,
-    host: &str,
-    url: &str,
-    terms_sha256: Option<String>,
-    client_version: &str,
-    now_str: &str,
-    budget: u32,
-    jitter_seed: u64,
+    context: &CaptureEntryContext<'_>,
 ) -> CaptureLogEntry {
+    let CaptureEntryContext {
+        manifest, feed_id, host, url, terms_sha256, client_version, now_str, budget, jitter_seed,
+    } = *context;
     CaptureLogEntry {
         event: event.to_owned(),
         seq,
@@ -1798,7 +2072,7 @@ fn make_base_entry(
         host: host.to_owned(),
         request_id: format!("req-{feed_id}-{seq:06}"),
         manifest_sha256: manifest.manifest_sha256.clone(),
-        terms_sha256,
+        terms_sha256: terms_sha256.map(str::to_owned),
         client_name: manifest.client.name.clone(),
         client_path: manifest.client.canonical_path.clone(),
         client_version: client_version.to_owned(),
@@ -1863,8 +2137,10 @@ pub(crate) fn poll_feed(
     let (entries, last_hash) = read_and_verify_chain(&log_path)?;
     let state = derive_feed_state(&entries, last_hash);
     let now_str = format_rfc3339_utc_secs(opts.now_epoch);
-    let remaining_budget =
-        compute_host_remaining_budget(capture_dir, manifest, &feed.host, opts.now_epoch)?;
+    let slot = opts.slot_override.clone().unwrap_or_else(|| now_str.clone());
+    parse_rfc3339_utc_secs(&slot).map_err(|e| format!("capture_invalid_slot: {e}"))?;
+    let admission = compute_host_admission(capture_dir, manifest, &feed.host, opts.now_epoch)?;
+    let remaining_budget = admission.remaining_budget;
 
     // Check external BD-050 FENCE marker file or open drain from prior restart!
     let marker_exists = feed_fence_marker_path(capture_dir, &feed.id)?.exists();
@@ -1891,24 +2167,22 @@ pub(crate) fn poll_feed(
     let terms_opt = load_terms_reading(terms_dir, effective_host).ok();
     let terms_sha = terms_opt.as_ref().map(|t| t.terms_file_sha256.clone());
 
-    let mut entry = make_base_entry(
-        "request",
-        state.next_seq,
-        state.last_line_sha256.clone(),
+    let entry_context = CaptureEntryContext {
         manifest,
-        &feed.id,
-        effective_host,
-        target_url_str,
-        terms_sha,
-        &client_version,
-        &now_str,
-        remaining_budget,
-        opts.jitter_seed,
-    );
+        feed_id: &feed.id,
+        host: effective_host,
+        url: target_url_str,
+        terms_sha256: terms_sha.as_deref(),
+        client_version: &client_version,
+        now_str: &now_str,
+        budget: remaining_budget,
+        jitter_seed: opts.jitter_seed,
+    };
+    let mut entry = make_base_entry("request", state.next_seq, state.last_line_sha256.clone(), &entry_context);
     entry.consecutive_failures = state.consecutive_failures;
     entry.cooldown_until = state.cooldown_until.clone();
     entry.retry_after_until = state.retry_after_until.clone();
-    entry.slot = Some(opts.slot_override.clone().unwrap_or_else(|| now_str.clone()));
+    entry.slot = Some(slot);
     entry.last_object_sha256 = state.last_object_sha256.clone();
 
     // 2. If already fenced -> refuse{fenced} and send nothing!
@@ -2007,7 +2281,7 @@ pub(crate) fn poll_feed(
     }
 
     // 6. Hard host budget check (345 HostBudgetExceeded).
-    if remaining_budget == 0 {
+    if remaining_budget == 0 || !admission.rate_available {
         entry.outcome = "refused{345 HostBudgetExceeded}".to_owned();
         entry.refusal_code = Some(REFUSAL_HOST_BUDGET_EXCEEDED);
         append_log_entry(&log_path, &entry)?;
@@ -2184,6 +2458,7 @@ pub(crate) fn record_missed_slot(
     now_epoch: i64,
     jitter_seed: u64,
 ) -> Result<CaptureLogEntry, String> {
+    parse_rfc3339_utc_secs(slot_utc)?;
     let client_version = verify_client_executable(&manifest.client)?;
     let feed = manifest
         .feeds
@@ -2192,23 +2467,24 @@ pub(crate) fn record_missed_slot(
     let log_path = feed_log_path(capture_dir, &feed.id)?;
     let (entries, last_hash) = read_and_verify_chain(&log_path)?;
     let state = derive_feed_state(&entries, last_hash);
+    if state.fenced || state.drain_pending {
+        return Err(format!("capture_fenced: cannot schedule a missed slot for `{feed_id}` after fencing began"));
+    }
     let now_str = format_rfc3339_utc_secs(now_epoch);
     let budget = compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?;
 
-    let mut entry = make_base_entry(
-        "gap",
-        state.next_seq,
-        state.last_line_sha256,
+    let entry_context = CaptureEntryContext {
         manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: &feed.url,
+        terms_sha256: None,
+        client_version: &client_version,
+        now_str: &now_str,
         budget,
         jitter_seed,
-    );
+    };
+    let mut entry = make_base_entry("gap", state.next_seq, state.last_line_sha256, &entry_context);
     entry.outcome = "gap{missed_slot}".to_owned();
     entry.slot = Some(slot_utc.to_owned());
     entry.consecutive_failures = state.consecutive_failures;
@@ -2239,23 +2515,26 @@ pub(crate) fn request_fence(
     if state.fenced {
         return Err(format!("feed `{feed_id}` is already fenced"));
     }
+    if state.drain_pending {
+        validate_capture_receipts(&entries, feed_id, Some(manifest), false)?;
+        return entries.iter().rev().find(|e| e.event == "fence_requested")
+            .cloned().ok_or_else(|| "draining feed has no fence request".to_owned());
+    }
     let now_str = format_rfc3339_utc_secs(now_epoch);
     let budget = compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?;
 
-    let mut entry = make_base_entry(
-        "fence_requested",
-        state.next_seq,
-        state.last_line_sha256,
+    let entry_context = CaptureEntryContext {
         manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: &feed.url,
+        terms_sha256: None,
+        client_version: &client_version,
+        now_str: &now_str,
         budget,
         jitter_seed,
-    );
+    };
+    let mut entry = make_base_entry("fence_requested", state.next_seq, state.last_line_sha256, &entry_context);
     entry.outcome = "skipped{fence_requested}".to_owned();
     entry.consecutive_failures = state.consecutive_failures;
     entry.cooldown_until = state.cooldown_until;
@@ -2283,33 +2562,38 @@ pub(crate) fn complete_fence_drain_and_freeze(
         .ok_or_else(|| format!("unknown feed `{feed_id}`"))?;
     let log_path = feed_log_path(capture_dir, &feed.id)?;
     let (mut entries, mut last_hash) = read_and_verify_chain(&log_path)?;
+    validate_capture_receipts(&entries, feed_id, Some(manifest), false)?;
     let mut state = derive_feed_state(&entries, last_hash.clone());
     if state.fenced {
         return entries
-            .last()
+            .iter().rev().find(|e| e.event == "fenced")
             .cloned()
             .ok_or_else(|| "fenced feed has empty log".to_owned());
     }
 
     let now_str = format_rfc3339_utc_secs(now_epoch);
-    let budget = compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?;
+    let cursor_written = entries.last().is_some_and(|e| e.event == "cursor");
+    let budget = if cursor_written {
+        entries.last().expect("frozen cursor").budget_after
+    } else {
+        compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?
+    };
+
+    let entry_context = CaptureEntryContext {
+        manifest,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: &feed.url,
+        terms_sha256: None,
+        client_version: &client_version,
+        now_str: &now_str,
+        budget,
+        jitter_seed,
+    };
 
     // Step 1: if fence_requested not yet recorded, append it now.
     if !state.drain_pending {
-        let mut req_entry = make_base_entry(
-            "fence_requested",
-            state.next_seq,
-            last_hash,
-            manifest,
-            &feed.id,
-            &feed.host,
-            &feed.url,
-            None,
-            &client_version,
-            &now_str,
-            budget,
-            jitter_seed,
-        );
+        let mut req_entry = make_base_entry("fence_requested", state.next_seq, last_hash, &entry_context);
         req_entry.outcome = "skipped{fence_requested}".to_owned();
         req_entry.consecutive_failures = state.consecutive_failures;
         req_entry.cooldown_until = state.cooldown_until.clone();
@@ -2323,21 +2607,10 @@ pub(crate) fn complete_fence_drain_and_freeze(
 
     // Step 2: drain outcome (if interrupted during in-flight drain, log `gap{in_flight_timeout}`
     // without issuing any new request).
-    if record_inflight_timeout {
-        let mut drain_entry = make_base_entry(
-            "gap",
-            state.next_seq,
-            last_hash,
-            manifest,
-            &feed.id,
-            &feed.host,
-            &feed.url,
-            None,
-            &client_version,
-            &now_str,
-            budget,
-            jitter_seed,
-        );
+    if record_inflight_timeout && !cursor_written
+        && !entries.last().is_some_and(|e| e.event == "gap" && e.outcome == "gap{in_flight_timeout}")
+    {
+        let mut drain_entry = make_base_entry("gap", state.next_seq, last_hash, &entry_context);
         drain_entry.outcome = "gap{in_flight_timeout}".to_owned();
         drain_entry.consecutive_failures = state.consecutive_failures;
         drain_entry.cooldown_until = state.cooldown_until.clone();
@@ -2349,21 +2622,9 @@ pub(crate) fn complete_fence_drain_and_freeze(
         state = derive_feed_state(&entries, last_hash.clone());
     }
 
-    // Step 3: freeze final `cursor` entry carrying residual budget, cooldown, Retry-After, failures.
-    let mut cursor_entry = make_base_entry(
-        "cursor",
-        state.next_seq,
-        last_hash,
-        manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
-        budget,
-        jitter_seed,
-    );
+    // Preserve a cursor fsynced before a crash, including its original window's budget.
+    if !cursor_written {
+        let mut cursor_entry = make_base_entry("cursor", state.next_seq, last_hash, &entry_context);
     cursor_entry.outcome = "skipped{cursor_frozen}".to_owned();
     cursor_entry.consecutive_failures = state.consecutive_failures;
     cursor_entry.cooldown_until = state.cooldown_until.clone();
@@ -2372,23 +2633,11 @@ pub(crate) fn complete_fence_drain_and_freeze(
     cursor_entry.last_object_sha256 = state.last_object_sha256.clone();
     last_hash = Some(append_log_entry(&log_path, &cursor_entry)?);
     entries.push(cursor_entry);
-    state = derive_feed_state(&entries, last_hash.clone());
+        state = derive_feed_state(&entries, last_hash.clone());
+    }
 
     // Step 4: append `fenced` entry.
-    let mut fenced_entry = make_base_entry(
-        "fenced",
-        state.next_seq,
-        last_hash,
-        manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
-        budget,
-        jitter_seed,
-    );
+    let mut fenced_entry = make_base_entry("fenced", state.next_seq, last_hash, &entry_context);
     fenced_entry.outcome = "skipped{fenced}".to_owned();
     fenced_entry.consecutive_failures = state.consecutive_failures;
     fenced_entry.cooldown_until = state.cooldown_until;
@@ -2489,6 +2738,33 @@ pub(crate) fn validate_observed_curl_exec(
             entry.seq, exec.exit, exec.signal
         ));
     }
+    // Presence checks alone do not bind an invocation: an extra --url,
+    // --config, --retry or later override can change the admitted request.
+    // Reconstruct the exact builder output, allowing only its two conditional
+    // headers and its per-request output paths to vary.
+    let argument_after = |flag: &str| exec.argv.windows(2)
+        .find(|pair| pair[0] == flag).map(|pair| pair[1].as_str());
+    let header_value = |prefix: &str| exec.argv.windows(2)
+        .filter(|pair| pair[0] == "-H")
+        .find_map(|pair| pair[1].strip_prefix(prefix));
+    let Some(header_path) = argument_after("-D").filter(|s| !s.is_empty()) else {
+        return Err(format!("client_exec_profile_drift at seq {}: missing header path", entry.seq));
+    };
+    let Some(body_path) = argument_after("-o").filter(|s| !s.is_empty()) else {
+        return Err(format!("client_exec_profile_drift at seq {}: missing body path", entry.seq));
+    };
+    let expected = pinned_request_command(
+        client, &entry.url, header_value("If-None-Match: "),
+        header_value("If-Modified-Since: "), Path::new(header_path), Path::new(body_path),
+    )?;
+    let expected_argv: Vec<String> = expected.get_args()
+        .map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if exec.argv != expected_argv {
+        return Err(format!(
+            "client_exec_profile_drift at seq {}: observed argv differs from the pinned request profile",
+            entry.seq
+        ));
+    }
     Ok(())
 }
 
@@ -2577,12 +2853,13 @@ pub(crate) fn verify_feed_capture(
                     e.seq
                 ));
             };
-            let Some(hex) = sha.strip_prefix("sha256:") else {
+            if !is_valid_sha256_digest(sha) {
                 return Err(format!(
                     "capture_invalid_sha256 at seq {}: `{sha}`",
                     e.seq
                 ));
-            };
+            }
+            let hex = sha.strip_prefix("sha256:").expect("validated SHA-256 prefix");
             let obj_path = obj_dir.join(hex);
             let bytes = fs::read(&obj_path).map_err(|err| {
                 format!(
@@ -2688,6 +2965,14 @@ pub(crate) fn verify_feed_capture(
                 .feeds
                 .get(feed_id)
                 .ok_or_else(|| format!("handoff_verify: unknown feed `{feed_id}` in manifest"))?;
+            let host_cap = m.host_budgets.get(&feed_spec.host)
+                .ok_or_else(|| format!("missing host budget for `{}`", feed_spec.host))?.window_cap;
+            if cur.budget_after > host_cap {
+                return Err(format!(
+                    "handoff_cursor_budget_mismatch: cursor budget_after {} exceeds host cap {host_cap}",
+                    cur.budget_after
+                ));
+            }
             let cursor_epoch = parse_rfc3339_utc_secs(&cur.started_at)?;
             let expected_budget = compute_host_remaining_budget_as_of(
                 capture_dir,
@@ -2712,6 +2997,8 @@ pub(crate) fn verify_feed_capture(
             ));
         }
     }
+
+    validate_capture_receipts(&entries, feed_id, manifest, check_handoff)?;
 
     Ok(VerifyReport {
         feed_id: feed_id.to_owned(),
@@ -3350,6 +3637,10 @@ fn cmd_fence(args: &[String]) -> ExitCode {
         }
     };
 
+    if inflight_timeout && !manifest.client.loopback_test_only {
+        eprintln!("capture fence: --simulate-inflight-timeout requires a loopback test manifest");
+        return ExitCode::from(2);
+    }
     let res = if request_only {
         request_fence(&manifest, &capture_dir, &feed_id, now_epoch, jitter_seed)
     } else {
@@ -4928,6 +5219,246 @@ mod tests {
         .unwrap();
         let after_urls: BTreeSet<String> = manifest.feeds.values().map(|f| f.url.clone()).collect();
         assert_eq!(orig_urls, after_urls);
+    }
+
+    #[test]
+    fn pinned_curl_ignores_ambient_config_and_proxy() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("ambient-curl");
+        let manifest = build_loopback_manifest(srv.port, &[]);
+        fs::write(tmp.path().join(".curlrc"), format!(
+            "url = \"http://127.0.0.1:{}/off-list-from-config\"\nretry = 3\n", srv.port
+        )).unwrap();
+        let headers = tmp.path().join("headers");
+        let body = tmp.path().join("body");
+        let mut command = pinned_request_command(
+            &manifest.client, &manifest.feeds["ferc.ecollection.rss"].url,
+            None, None, &headers, &body,
+        ).unwrap();
+        // Change only the child environment; parallel tests retain their environment.
+        command.env("CURL_HOME", tmp.path()).env("XDG_CONFIG_HOME", tmp.path())
+            .env("http_proxy", format!("http://127.0.0.1:{}", srv.port))
+            .env("all_proxy", format!("http://127.0.0.1:{}", srv.port))
+            .env("NO_PROXY", "").env("no_proxy", "");
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(srv.hits_for("/api/rssfeed"), 1);
+        assert_eq!(srv.total_hits(), 1, "ambient settings must not add URLs or proxy requests");
+        assert_eq!(fs::read(body).unwrap(), fs::read(fixtures_dir().join("ecollection-rss-2026-11-27-shape.xml")).unwrap());
+    }
+
+    #[test]
+    fn final_response_headers_do_not_inherit_interim_metadata() {
+        let (status, headers) = parse_http_headers(
+            b"HTTP/1.1 103 Early Hints\r\nETag: stale\r\nContent-Length: 999\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n"
+        );
+        assert_eq!(status, Some(200));
+        assert_eq!(headers.get("content-length").map(String::as_str), Some("7"));
+        assert!(!headers.contains_key("etag"));
+        assert!(!version_matches("curl 8.7.10 build", "curl 8.7.1"));
+        assert!(version_matches("curl 8.7.1 build", "curl 8.7.1"));
+    }
+
+    #[test]
+    fn host_rate_is_shared_replayed_and_not_reset_at_midnight() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("shared-rate");
+        let terms = tmp.path().join("terms");
+        let cap = tmp.path().join("capture");
+        write_loopback_terms(&terms, "2026-11-28T00:00:00Z", "permitted");
+        let mut manifest = build_loopback_manifest(srv.port, &[("eia.wngsr", "/ngs/wngsr.csv", None)]);
+        manifest.host_budgets.get_mut("127.0.0.1").unwrap().window_cap = 8;
+        let now = parse_rfc3339_utc_secs("2026-11-29T23:59:59Z").unwrap();
+        for feed in ["ferc.ecollection.rss", "eia.wngsr"] {
+            let result = poll_feed(&manifest, &terms, &cap, &PollOptions {
+                feed_id: feed.to_owned(), url_override: None, now_epoch: now,
+                jitter_seed: 232, slot_override: None,
+            }).unwrap();
+            assert!(result.request_sent);
+        }
+        let hits = srv.total_hits();
+        let restarted_manifest = manifest.clone();
+        for elapsed in [0, 1] {
+            let denied = poll_feed(&restarted_manifest, &terms, &cap, &PollOptions {
+                feed_id: "ferc.ecollection.rss".to_owned(), url_override: None,
+                now_epoch: now + elapsed, jitter_seed: 232, slot_override: None,
+            }).unwrap();
+            assert!(!denied.request_sent);
+            assert_eq!(denied.entry.refusal_code, Some(345));
+            assert_eq!(denied.entry.budget_before, denied.entry.budget_after);
+        }
+        assert_eq!(srv.total_hits(), hits);
+        let admitted = poll_feed(&restarted_manifest, &terms, &cap, &PollOptions {
+            feed_id: "ferc.ecollection.rss".to_owned(), url_override: None,
+            now_epoch: now + 2, jitter_seed: 232, slot_override: None,
+        }).unwrap();
+        assert!(admitted.request_sent, "500 mHz replenishes one token in two seconds");
+        assert_eq!(admitted.entry.budget_before, 8, "daily cap resets independently of burst credit");
+        assert_eq!(srv.total_hits(), hits + 1);
+        let err = poll_feed(&manifest, &terms, &cap, &PollOptions {
+            feed_id: "eia.wngsr".to_owned(), url_override: None,
+            now_epoch: now, jitter_seed: 232, slot_override: None,
+        }).unwrap_err();
+        assert!(err.contains("capture_clock_regression"));
+        assert_eq!(srv.total_hits(), hits + 1);
+    }
+
+    #[test]
+    fn receipts_reject_schema_coercion_and_forged_handoff_state() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("receipt-semantics");
+        let terms = tmp.path().join("terms");
+        let cap = tmp.path().join("capture");
+        write_loopback_terms(&terms, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = build_loopback_manifest(srv.port, &[]);
+        let feed = "ferc.ecollection.rss";
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+        let invalid_slot = poll_feed(&manifest, &terms, &cap, &PollOptions {
+            feed_id: feed.to_owned(), url_override: None, now_epoch: now,
+            jitter_seed: 232, slot_override: Some("not-a-timestamp".to_owned()),
+        }).unwrap_err();
+        assert!(invalid_slot.contains("capture_invalid_slot"));
+        assert_eq!(srv.total_hits(), 0);
+        assert!(!feed_log_path(&cap, feed).unwrap().exists(), "invalid slot must not strand the receipt log");
+
+        for offset in [0, 60] {
+            poll_feed(&manifest, &terms, &cap, &PollOptions {
+                feed_id: feed.to_owned(), url_override: None, now_epoch: now + offset,
+                jitter_seed: 232, slot_override: None,
+            }).unwrap();
+        }
+        complete_fence_drain_and_freeze(&manifest, &cap, feed, now + 120, 232, false).unwrap();
+        let (entries, _) = read_and_verify_chain(&feed_log_path(&cap, feed).unwrap()).unwrap();
+        let (_, cursor) = validate_capture_receipts(&entries, feed, Some(&manifest), true).unwrap();
+        assert_eq!(cursor.unwrap().slot.as_deref(), Some("2026-11-29T12:01:00Z"), "304 must advance the scheduled slot");
+        let json = entries[0].to_canonical_json_line();
+        for (from, to) in [
+            ("\"budget_after\":3", "\"budget_after\":4294967299"),
+            ("\"status\":200", "\"status\":65736"),
+            ("\"refusal_code\":null", "\"refusal_code\":\"345\""),
+            ("\"prev\":null", "\"prev\":false"),
+            ("\"signal\":null", "\"signal\":\"9\""),
+            ("\"exit\":0", "\"exit\":4294967296"),
+        ] {
+            assert!(json.contains(from));
+            assert!(CaptureLogEntry::from_json_line(&json.replace(from, to)).is_err(), "accepted malformed field: {to}");
+        }
+        type ReceiptMutation = fn(&mut Vec<CaptureLogEntry>);
+        let mutations: &[(&str, ReceiptMutation)] = &[
+            ("foreign feed", |es| es[0].feed = "another.feed".to_owned()),
+            ("foreign host", |es| es[0].host = "offlist.invalid".to_owned()),
+            ("foreign URL", |es| es[0].url.push_str("?not-allowed")),
+            ("manifest digest", |es| es[0].manifest_sha256 = sha256::prefixed_digest(b"other manifest")),
+            ("client path", |es| es[0].client_path.push_str(".other")),
+            ("profile ID", |es| es[0].client_profile_id.push_str("-other")),
+            ("user agent", |es| es[0].client_user_agent.push_str(" other")),
+            ("client version", |es| es[0].client_version = "curl 0.0.0".to_owned()),
+            ("extra client URL", |es| {
+                let exec = es[0].client_exec.as_mut().unwrap();
+                exec.argv.splice(1..1, ["--url".to_owned(), "https://offlist.invalid/".to_owned()]);
+            }),
+            ("late client override", |es| {
+                let exec = es[0].client_exec.as_mut().unwrap();
+                exec.argv.splice(1..1, ["--retry".to_owned(), "3".to_owned()]);
+            }),
+            ("missing config isolation", |es| {
+                es[0].client_exec.as_mut().unwrap().argv.remove(0);
+            }),
+            ("charged capture", |es| es[0].budget_after = es[0].budget_before),
+            ("missing bytes", |es| es[0].bytes = None),
+            ("wrong response", |es| es[0].status = Some(304)),
+            ("malformed object", |es| es[0].sha256 = Some("sha256:../outside".to_owned())),
+            ("unknown event", |es| es[2].event = "invented".to_owned()),
+            ("cursor retries", |es| {
+                for e in &mut es[3..=4] { e.consecutive_failures = 3; }
+            }),
+            ("fence mismatch", |es| es[4].budget_after = 1),
+            ("missing drain", |es| { es.remove(2); }),
+            ("missing cursor", |es| { es.remove(3); }),
+            ("post-fence capture", |es| {
+                let mut appended = es[0].clone();
+                appended.seq = es.len() as u64;
+                appended.request_id = format!("req-{}-{:06}", appended.feed, appended.seq);
+                es.push(appended);
+            }),
+        ];
+        for (label, mutate) in mutations {
+            let mut invalid = entries.clone();
+            mutate(&mut invalid);
+            assert!(validate_capture_receipts(&invalid, feed, Some(&manifest), true).is_err(), "accepted {label}");
+        }
+        let mut wrong_slot = entries.clone();
+        for e in &mut wrong_slot[3..=4] {
+            e.slot = Some("2026-11-29T12:00:00Z".to_owned());
+        }
+        assert_eq!(
+            validate_capture_receipts(&wrong_slot, feed, Some(&manifest), true).unwrap_err(),
+            "capture_receipt_invalid at seq 3: lifecycle receipt slot differs from replayed feed state"
+        );
+        let mut wrong_retry = entries.clone();
+        for e in &mut wrong_retry[3..=4] {
+            e.retry_after_until = Some("2026-11-29T14:00:00Z".to_owned());
+        }
+        assert_eq!(
+            validate_capture_receipts(&wrong_retry, feed, Some(&manifest), true).unwrap_err(),
+            "capture_receipt_invalid at seq 3: lifecycle receipt retry deadline differs from replayed feed state"
+        );
+        assert!(validate_capture_receipts(&entries[..4], feed, Some(&manifest), true).is_err());
+        assert!(validate_capture_receipts(&[], "not-a-feed", Some(&manifest), false).is_err());
+    }
+
+    #[test]
+    fn production_fence_refuses_timeout_simulation_before_creating_state() {
+        let tmp = TempTestDir::new("production-fence");
+        let cap = tmp.path().join("capture");
+        let manifest = repo_root().join("xtask/capture/feeds.toml");
+        let mut args = [
+            "ferc.ecollection.rss", "--manifest", manifest.to_str().unwrap(),
+            "--capture-dir", cap.to_str().unwrap(), "--simulate-inflight-timeout",
+        ].map(str::to_owned).to_vec();
+        assert_eq!(cmd_fence(&args), ExitCode::from(2));
+        assert!(!cap.exists());
+        args.push("--request-only".to_owned());
+        assert_eq!(cmd_fence(&args), ExitCode::from(2));
+        assert!(!cap.exists());
+    }
+
+    #[test]
+    fn restart_after_frozen_cursor_preserves_snapshot_and_is_idempotent() {
+        let srv = RunningFixtureServer::start();
+        let tmp = TempTestDir::new("cursor-restart");
+        let terms = tmp.path().join("terms");
+        let cap = tmp.path().join("capture");
+        write_loopback_terms(&terms, "2026-11-28T00:00:00Z", "permitted");
+        let manifest = build_loopback_manifest(srv.port, &[]);
+        let feed = "ferc.ecollection.rss";
+        let now = parse_rfc3339_utc_secs("2026-11-29T12:00:00Z").unwrap();
+        poll_feed(&manifest, &terms, &cap, &PollOptions {
+            feed_id: feed.to_owned(), url_override: None, now_epoch: now,
+            jitter_seed: 232, slot_override: None,
+        }).unwrap();
+        complete_fence_drain_and_freeze(&manifest, &cap, feed, now + 60, 232, true).unwrap();
+        let (entries, _) = read_and_verify_chain(&feed_log_path(&cap, feed).unwrap()).unwrap();
+        assert!(entries.iter().any(|e| e.event == "gap" && e.outcome == "gap{in_flight_timeout}"));
+        let frozen = &entries[entries.len() - 2];
+        assert_eq!(frozen.event, "cursor");
+        // A separate crash snapshot ends precisely after the durable cursor write.
+        let crash_cap = tmp.path().join("crash-capture");
+        for entry in &entries[..entries.len() - 1] {
+            append_log_entry(&feed_log_path(&crash_cap, feed).unwrap(), entry).unwrap();
+        }
+        let before = fs::read(feed_log_path(&crash_cap, feed).unwrap()).unwrap();
+        let fenced = complete_fence_drain_and_freeze(&manifest, &crash_cap, feed, now + 86_400, 232, true).unwrap();
+        assert_eq!(fenced.budget_after, frozen.budget_after, "preserve the frozen window's budget");
+        let after = fs::read(feed_log_path(&crash_cap, feed).unwrap()).unwrap();
+        assert!(after.starts_with(&before));
+        let (replayed, _) = read_and_verify_chain(&feed_log_path(&crash_cap, feed).unwrap()).unwrap();
+        assert_eq!(replayed.len(), entries.len());
+        assert!(validate_capture_receipts(&replayed, feed, Some(&manifest), true).is_ok());
+        assert_eq!(complete_fence_drain_and_freeze(&manifest, &crash_cap, feed, now + 86_401, 232, true).unwrap(), fenced);
+        assert_eq!(fs::read(feed_log_path(&crash_cap, feed).unwrap()).unwrap(), after);
+        assert!(record_missed_slot(&manifest, &crash_cap, feed, "2026-11-30T12:00:00Z", now + 86_400, 232).is_err());
+        assert_eq!(srv.total_hits(), 1);
     }
 
     #[test]

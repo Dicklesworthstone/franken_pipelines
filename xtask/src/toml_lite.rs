@@ -88,6 +88,8 @@ enum PathStep {
     ArrayLast(String),
 }
 
+type TableIdentity = Vec<(String, Option<usize>)>;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -182,7 +184,7 @@ impl<'a> Parser<'a> {
         }
         let mut root: BTreeMap<String, Value> = BTreeMap::new();
         let mut current_path: Vec<PathStep> = Vec::new();
-        let mut explicit_tables: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+        let mut explicit_tables: Vec<TableIdentity> = Vec::new();
 
         loop {
             self.skip_ws_and_newlines();
@@ -240,7 +242,7 @@ impl<'a> Parser<'a> {
         &self,
         root: &mut BTreeMap<String, Value>,
         keys: &[String],
-    ) -> Result<(Vec<PathStep>, Vec<(String, Option<usize>)>), String> {
+    ) -> Result<(Vec<PathStep>, TableIdentity), String> {
         let mut cur = root;
         let mut path = Vec::with_capacity(keys.len());
         let mut table_id = Vec::with_capacity(keys.len());

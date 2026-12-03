@@ -1,0 +1,17 @@
+# Commands implemented in the offline binary. This is a build-local catalog.
+registry = "verbs"
+schema_version = 1
+epoch = 1
+
+[[verbs]]
+id = "stack.show"
+class = "read"
+effect = "none"
+modes = ["S"]
+input_schema = "urn:fpline:stack.show:input:1"
+output_schema = "urn:fpline:stack.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Show the public dependency snapshot", argv = ["fpline", "stack", "show"] }, { description = "Inspect the Rust toolchain pin", argv = ["fpline", "stack", "show", "--row", "FD-RUST-00"] }]
+mcp_cluster = "stack"
+tui_view = "stack"

@@ -19,6 +19,8 @@ mod check_security;
 mod check_stack_lock;
 mod hash;
 mod json;
+mod profile_activation;
+mod rust_scan;
 mod toml_lite;
 
 struct Command {
@@ -37,6 +39,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-layers", summary: "Verify GATE-SCOPE-01 L-1/L-5/L-7 layers, §42.3 boundary edges, and GATE-CORE-14 closure exclusion (BD-003)", run: check_layers::run },
     Command { name: "check-scope", summary: "Verify GATE-SCOPE-01 non-test Rust LOC thresholds (80%/100%/1.15x), §42.4 variances, and §45.7 closure inspection (BD-003)", run: check_scope::run },
     Command { name: "check-deps", summary: "Verify deny.toml, L-3/L-4 bans, BuildProfiles, and INT-AS-001 one-package-id (BD-004)", run: check_deps::run },
+    Command { name: "profile-activation", summary: "Report BuildProfile activation from locked Cargo workspace metadata", run: profile_activation::run },
     Command { name: "check-stack-lock", summary: "Verify franken-stack.lock (FMT-LOCK-1), BuildProfiles schema, per-profile inventory, and OB-PIN staleness (BD-005)", run: check_stack_lock::run },
     Command { name: "check-cx", summary: "Enforce D-27 / L-2 Cx confinement across crates and runtime process graphs (BD-005)", run: check_cx::run },
     Command { name: "check-names", summary: "Verify GATE-NAME-01 subsystem/crate crosswalk, 21 synonyms, and D-32 rules (BD-006)", run: check_names::run },

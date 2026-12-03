@@ -1,0 +1,9 @@
+{
+  "mantissa": "-500",
+  "scale": 2,
+  "kind": "money",
+  "basis": "USD",
+  "source_scale": 2,
+  "reporting_scale": 2,
+  "currency": "USD"
+}

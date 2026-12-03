@@ -1,4 +1,4 @@
-# ADR-RNG-01: Deterministic Counter-Based Streams (NEGATIVE FIXTURE: missing truncation clause)
+# ADR-RNG-01: Deterministic Counter-Based Streams (NEGATIVE FIXTURE: missing post-derivation isolation clause)
 
 - **Status:** Accepted
 - **Date:** 2026-11-29

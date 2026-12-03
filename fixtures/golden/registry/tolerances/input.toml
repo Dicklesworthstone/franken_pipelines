@@ -1,0 +1,58 @@
+# Synthetic schema fixture; no permission or source qualification is implied.
+registry = "tolerances"
+schema_version = 1
+epoch = 1
+
+[[tolerances]]
+id = "TOL-MASS-CONSERVATION"
+qoi = "mass-conservation"
+kind = "rel"
+value = { numerator = "1", denominator = "1000000000000" }
+class = "WithinTol"
+source = { reference = "GATE-PHYS-VER", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+owner = "13"
+
+[[tolerances]]
+id = "TOL-ROUTE-METAMORPHIC"
+qoi = "route-invariance"
+kind = "rel"
+value = { numerator = "1", denominator = "1000000000" }
+class = "WithinTol"
+source = { reference = "D-17", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+owner = "11"
+
+[[tolerances]]
+id = "TOL-EOS-NIST"
+qoi = "eos-reference"
+kind = "rel"
+value = { numerator = "1", denominator = "100000000" }
+class = "WithinTol"
+source = { reference = "D-18", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+owner = "12"
+
+[[tolerances]]
+id = "TOL-ALLOCATION-IDENTITY"
+qoi = "allocation-identity"
+kind = "abs"
+value = { numerator = "0", denominator = "1" }
+class = "Exact"
+source = { reference = "SPEC-39-6", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+owner = "39"
+
+[[tolerances]]
+id = "TOL-KA-SUB-01"
+qoi = "ideal-gas-rebase"
+kind = "abs"
+value = { numerator = "1", denominator = "10000000000" }
+class = "WithinTol"
+source = { reference = "KA-SUB-01", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+owner = "38"
+
+[[tolerances]]
+id = "TOL-KA-SUB-02"
+qoi = "atmosphere-psia"
+kind = "abs"
+value = { numerator = "1", denominator = "1000000000" }
+class = "WithinTol"
+source = { reference = "KA-SUB-02", locator = "fixture:source.txt", digest = { algorithm = "sha256", hex = "691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323" }, origin = "synthetic" }
+owner = "38"

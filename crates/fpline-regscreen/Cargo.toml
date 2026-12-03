@@ -1,0 +1,19 @@
+[package]
+name = "fpline-regscreen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Exact, source-bound oil-index and regulatory screening calculations"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-cos = { path = "../fpline-cos" }
+fpline-money = { path = "../fpline-money" }
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true

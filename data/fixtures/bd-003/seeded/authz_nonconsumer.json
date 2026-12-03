@@ -1,0 +1,971 @@
+{
+  "packages": [
+    {
+      "dependencies": [],
+      "features": {},
+      "id": "registry+https://github.com/rust-lang/crates.io-index#blake3@1.5.5",
+      "license": "CC0-1.0 OR Apache-2.0",
+      "license_file": null,
+      "manifest_path": "/cargo/blake3-1.5.5/Cargo.toml",
+      "name": "blake3",
+      "publish": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "blake3"
+        }
+      ],
+      "version": "1.5.5"
+    },
+    {
+      "dependencies": [],
+      "features": {},
+      "id": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.219",
+      "license": "MIT OR Apache-2.0",
+      "license_file": null,
+      "manifest_path": "/cargo/serde-1.0.219/Cargo.toml",
+      "name": "serde",
+      "publish": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "serde"
+        }
+      ],
+      "version": "1.0.219"
+    },
+    {
+      "dependencies": [],
+      "features": {},
+      "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+      "license": "ISC",
+      "license_file": null,
+      "manifest_path": "/cargo/ring-0.17.8/Cargo.toml",
+      "name": "ring",
+      "publish": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "ring"
+        }
+      ],
+      "version": "0.17.8"
+    },
+    {
+      "dependencies": [],
+      "features": {},
+      "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0",
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "license_file": null,
+      "manifest_path": "/cargo/asupersync-0.7.0/Cargo.toml",
+      "name": "asupersync",
+      "publish": [],
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "asupersync"
+        }
+      ],
+      "version": "0.7.0"
+    },
+    {
+      "dependencies": [],
+      "features": {},
+      "id": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1",
+      "license": "LicenseRef-MIT-With-OpenAI-Anthropic-Rider",
+      "license_file": null,
+      "manifest_path": "/cargo/fsqlite-0.5.1/Cargo.toml",
+      "name": "fsqlite",
+      "publish": [],
+      "source": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001",
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fsqlite"
+        }
+      ],
+      "version": "0.5.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "blake3",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-core/Cargo.toml",
+      "name": "fpline-core",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_core"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-core",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-formats#fpline-formats@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-formats/Cargo.toml",
+      "name": "fpline-formats",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_formats"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-core",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-formats",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-units#fpline-units@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-units/Cargo.toml",
+      "name": "fpline-units",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_units"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-units",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-formats",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-money#fpline-money@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-money/Cargo.toml",
+      "name": "fpline-money",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_money"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-core",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-time/Cargo.toml",
+      "name": "fpline-time",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_time"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-formats",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-registry#fpline-registry@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-registry/Cargo.toml",
+      "name": "fpline-registry",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_registry"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-registry",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "serde",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-envelope#fpline-envelope@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-envelope/Cargo.toml",
+      "name": "fpline-envelope",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_envelope"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-core",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "asupersync",
+          "optional": false
+        }
+      ],
+      "features": {
+        "m0": []
+      },
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-runtime/Cargo.toml",
+      "name": "fpline-runtime",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_runtime"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-runtime",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fsqlite",
+          "optional": false
+        }
+      ],
+      "features": {
+        "fsqlite": [],
+        "segments-only": []
+      },
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-projection/Cargo.toml",
+      "name": "fpline-projection",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_projection"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-units",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-money",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-time",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-claim/Cargo.toml",
+      "name": "fpline-claim",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_claim"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-claim",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/../seeded/authz_nonconsumer/crates/fpline-authz/Cargo.toml",
+      "name": "fpline-authz",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_authz"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-registry",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-envelope",
+          "optional": false
+        }
+      ],
+      "features": {},
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-verbs#fpline-verbs@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-verbs/Cargo.toml",
+      "name": "fpline-verbs",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_verbs"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-verbs",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-runtime",
+          "optional": false
+        }
+      ],
+      "features": {
+        "m0": []
+      },
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-cli/Cargo.toml",
+      "name": "fpline-cli",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_cli"
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "name": "fpline"
+        }
+      ],
+      "version": "0.0.1"
+    },
+    {
+      "dependencies": [
+        {
+          "kind": null,
+          "name": "fpline-runtime",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-projection",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-claim",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "fpline-authz",
+          "optional": false
+        },
+        {
+          "kind": null,
+          "name": "ring",
+          "optional": false
+        }
+      ],
+      "features": {
+        "m0": [],
+        "projection-fsqlite": [
+          "fpline-projection/fsqlite"
+        ],
+        "projection-segments": [
+          "fpline-projection/segments-only"
+        ]
+      },
+      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1",
+      "license": null,
+      "license_file": null,
+      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-service/Cargo.toml",
+      "name": "fpline-service",
+      "publish": [],
+      "source": null,
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "name": "fpline_service"
+        },
+        {
+          "kind": [
+            "bin"
+          ],
+          "name": "fplined"
+        }
+      ],
+      "version": "0.0.1"
+    }
+  ],
+  "resolve": {
+    "nodes": [
+      {
+        "deps": [],
+        "features": [],
+        "id": "registry+https://github.com/rust-lang/crates.io-index#blake3@1.5.5"
+      },
+      {
+        "deps": [],
+        "features": [],
+        "id": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.219"
+      },
+      {
+        "deps": [],
+        "features": [],
+        "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8"
+      },
+      {
+        "deps": [],
+        "features": [],
+        "id": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0"
+      },
+      {
+        "deps": [],
+        "features": [],
+        "id": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "blake3",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#blake3@1.5.5"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_core",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-formats#fpline-formats@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_core",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_formats",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-formats#fpline-formats@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-units#fpline-units@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_units",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-units#fpline-units@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_formats",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-formats#fpline-formats@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-money#fpline-money@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_core",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_formats",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-formats#fpline-formats@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-registry#fpline-registry@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_registry",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-registry#fpline-registry@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "serde",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.219"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-envelope#fpline-envelope@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_core",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "asupersync",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0"
+          }
+        ],
+        "features": [
+          "m0"
+        ],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_runtime",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fsqlite",
+            "pkg": "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1"
+          }
+        ],
+        "features": [
+          "fsqlite"
+        ],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_units",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-units#fpline-units@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_money",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-money#fpline-money@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_time",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_claim",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_registry",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-registry#fpline-registry@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_envelope",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-envelope#fpline-envelope@0.0.1"
+          }
+        ],
+        "features": [],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-verbs#fpline-verbs@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_verbs",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-verbs#fpline-verbs@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_runtime",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1"
+          }
+        ],
+        "features": [
+          "m0"
+        ],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1"
+      },
+      {
+        "deps": [
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_runtime",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_projection",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_claim",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "fpline_authz",
+            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1"
+          },
+          {
+            "dep_kinds": [
+              {
+                "kind": null,
+                "target": null
+              }
+            ],
+            "name": "ring",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8"
+          }
+        ],
+        "features": [
+          "m0",
+          "projection-fsqlite"
+        ],
+        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1"
+      }
+    ],
+    "root": null
+  },
+  "version": 1,
+  "workspace_members": [
+    "path+file://${FIXTURE_ROOT}/crates/fpline-core#fpline-core@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-formats#fpline-formats@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-units#fpline-units@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-money#fpline-money@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-time#fpline-time@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-registry#fpline-registry@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-envelope#fpline-envelope@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-verbs#fpline-verbs@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
+    "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1"
+  ],
+  "workspace_root": "${FIXTURE_ROOT}"
+}

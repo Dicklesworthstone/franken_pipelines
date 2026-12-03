@@ -1,45 +1,46 @@
 #![forbid(unsafe_code)]
 
-//! BD-012 unit, property/metamorphic, golden, and negative tests for `fpline-core`.
+//! BD-012 acceptance, KA-SUB-12 golden, property, and REVIEW-falsepass-3 guard tests
+//! adapted to upstream `fpline-core` (FD-CORE-00, ADR-SUB-001, GATE-DET-01 M0 scope).
 //!
-//! Covers all 9 required unit tests, schedule-independent reduction (PO-NUM-2),
-//! incremental hashing, 10⁶-stream domain isolation (ADR-RNG-01), map-order
-//! invariance, KA-SUB-12 10⁴-input `det` golden verification, shared §6.3 `WorldId`
-//! corpus round-trip/rejection, INV-SUB-23 classification and `ThreadVariant`
-//! exclusion, and D-12 / L-6 zero-lift / zero-frankensim checks.
+//! Covers:
+//! - KA-SUB-12 10,000-input golden verification comparing BOTH `expected_output_blake3`
+//!   AND `expected_output_sha256` (independent pure-Rust SHA-256) AND `det_crate_checksum`
+//!   against `Cargo.lock`, `registries/fd-core-00.toml`, and `franken-stack.lock` (12.1);
+//! - NaN input and domain guards across all `det` functions + `f64::sqrt` (12.4);
+//! - Duplicate-key permutation property test on `canonical_sum` (12.4);
+//! - Shared §6.3 `WorldId` corpus asserting exact `IdError` variants (12.4);
+//! - `ThreadVariant` authority exclusion + `ClassifiedOutput` markers (AC3);
+//! - Zero `[[lift]]` rows and zero `frankensim` crate dependencies (D-12 / L-6, AC1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 
-use fpline_core::canon::{
-    CanonicalF64, FloatCanonError, MIN_POSITIVE_SUBNORMAL_F64, POS_ZERO_BITS, encode_canonical_map,
-    reject_kernel_nan,
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
+
+use world_id_cases::toml_lite;
+
+use fpline_core::det::{atan2, cbrt, cos, exp, ln, pow, sin};
+use fpline_core::determinism::{
+    BitwisePortable, Classified, ClassifiedOutput, Exact, OutputClass, ThreadVariant,
 };
-use fpline_core::class::{
-    BitwisePortable, Classified, Exact, FieldClass, OutputClass, OutputSchema,
-    SchemaClassificationError, ThreadVariant, validate_output_schema,
-};
-use fpline_core::det::{DetError, DetOp, atan2, cbrt, cos, eval_ka_sub_12_op, exp, ln, pow, sin, sqrt};
-use fpline_core::hash::{
-    Digest32, EffectDigest, HashError, Hasher, derive_key, derive_key_with_context,
-    derive_philox4x32_key, hash, keyed_hash,
-};
+use fpline_core::hash::{Digest, EffectDigest, Hasher, derive_key, hash, keyed_hash};
 use fpline_core::ids::{
-    BasisId, ClaimId, DomainIdKind, IdError, IdKind, MeterId, ParsedId, PlanIdKind, RuntimeIdKind,
-    Tombstone, TombstoneRegistry,
+    BasisId, CalendarId, ClaimId, ClauseId, DomainId, IdError, MeterId, ParsedId, PlanId, RuleId,
+    RuntimeId, TariffId, Tombstones,
 };
-use fpline_core::reduce::{
-    ArithmeticError, CanonicalOrderKey, ReduceError, checked_add_i128, checked_mul_i128,
-    checked_sub_i128, checked_sum_i128, pairwise_sum_f64, pairwise_sum_indexed,
-    pairwise_sum_parallel,
+use fpline_core::numeric::{
+    CanonicalF64, NumericError, canonical_sum, checked_sum_i128, pairwise_sum,
 };
-use fpline_core::world::{DeploymentId, EpisodeAlias, Opid, WorldId, WorldIdError, WorldMode};
-use fpline_core::all_core_output_schemas;
+use fpline_core::rate_basis::{RateBasisEvidence, RateBasisHandoff, RateBasisMovement};
+use fpline_core::world::{DeploymentId, EpisodeAlias, Opid, WorldId};
 
-/// Pinned SHA-256 of official BLAKE3 1.8.8 `test_vectors.json` (`BLAKE3-team/BLAKE3` tag 1.8.8).
 const PINNED_BLAKE3_VECTORS_SHA256: &str =
     "dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624";
+const MIN_POSITIVE_SUBNORMAL_F64: f64 = f64::from_bits(1);
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,51 +50,39 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-struct SplitMix64(u64);
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
-
-/// Minimal std-only SHA-256 for verifying pinned fixture SHA-256 digests in tests.
-fn sha256_hex(data: &[u8]) -> String {
+// Minimal pure-Rust SHA-256 (FIPS 180-4) so golden SHA-256 verification is independent
+// of `fpline_core::hash` (REVIEW-falsepass-3 12.1).
+fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
+        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
+        0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe,
+        0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f,
+        0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
+        0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
+        0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
+        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116,
+        0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7,
+        0xc671_78f2,
     ];
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
+        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab,
+        0x5be0_cd19,
     ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    msg.extend_from_slice(data);
     msg.push(0x80);
-    while (msg.len() % 64) != 56 {
+    while msg.len() % 64 != 56 {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
+
     for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[4 * i],
-                chunk[4 * i + 1],
-                chunk[4 * i + 2],
-                chunk[4 * i + 3],
-            ]);
+        for (i, slot) in w.iter_mut().take(16).enumerate() {
+            let off = i * 4;
+            *slot = u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -124,912 +113,978 @@ fn sha256_hex(data: &[u8]) -> String {
             b = a;
             a = t1.wrapping_add(t2);
         }
-        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *slot = slot.wrapping_add(delta);
+        for (dst, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *dst = dst.wrapping_add(add);
         }
     }
-    let mut out = String::with_capacity(64);
-    for word in h {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{word:08x}");
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
 }
 
-struct Blake3VectorCase {
-    input_len: usize,
-    hash_hex_32: String,
-    keyed_hash_hex_32: String,
-    derive_key_hex_32: String,
+fn sha256_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = sha256_bytes(data);
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
 }
 
-struct Blake3Vectors {
-    key: [u8; 32],
-    context: String,
-    cases: Vec<Blake3VectorCase>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeltaRecord {
+    index: usize,
+    opcode: String,
+    arg_a_bits: u64,
+    arg_b_bits: u64,
+    old_output_bits: u64,
+    new_output_bits: u64,
 }
 
-fn load_official_blake3_vectors() -> Blake3Vectors {
-    let path = repo_root().join("data/fixtures/bd-012/blake3_test_vectors.json");
-    let raw = fs::read(&path).expect("read official blake3_test_vectors.json");
-    assert_eq!(
-        sha256_hex(&raw),
-        PINNED_BLAKE3_VECTORS_SHA256,
-        "official blake3_test_vectors.json SHA-256 pin mismatch"
-    );
-    let text = String::from_utf8(raw).expect("UTF-8 test_vectors.json");
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KaManifest {
+    top: BTreeMap<String, String>,
+    delta: BTreeMap<String, String>,
+    delta_records: Vec<DeltaRecord>,
+}
 
-    let mut key_str = None::<String>;
-    let mut ctx_str = None::<String>;
-    let mut cases = Vec::new();
-    let mut cur_len = None::<usize>;
-    let mut cur_hash = None::<String>;
-    let mut cur_keyed = None::<String>;
-    let mut cur_derive = None::<String>;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("\"key\":") {
-            key_str = Some(extract_json_str(rest));
-        } else if let Some(rest) = trimmed.strip_prefix("\"context_string\":") {
-            ctx_str = Some(extract_json_str(rest));
-        } else if let Some(rest) = trimmed.strip_prefix("\"input_len\":") {
-            let num = rest.trim().trim_end_matches(',');
-            cur_len = Some(num.parse::<usize>().expect("parse input_len"));
-        } else if let Some(rest) = trimmed.strip_prefix("\"hash\":") {
-            cur_hash = Some(extract_json_str(rest)[..64].to_owned());
-        } else if let Some(rest) = trimmed.strip_prefix("\"keyed_hash\":") {
-            cur_keyed = Some(extract_json_str(rest)[..64].to_owned());
-        } else if let Some(rest) = trimmed.strip_prefix("\"derive_key\":") {
-            cur_derive = Some(extract_json_str(rest)[..64].to_owned());
-        }
-        if let (Some(l), Some(h), Some(k), Some(d)) = (
-            cur_len,
-            cur_hash.as_ref(),
-            cur_keyed.as_ref(),
-            cur_derive.as_ref(),
-        ) {
-            cases.push(Blake3VectorCase {
-                input_len: l,
-                hash_hex_32: h.clone(),
-                keyed_hash_hex_32: k.clone(),
-                derive_key_hex_32: d.clone(),
-            });
-            cur_len = None;
-            cur_hash = None;
-            cur_keyed = None;
-            cur_derive = None;
+fn strip_toml_comment(raw: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '#' {
+            return &raw[..idx];
         }
     }
+    raw
+}
 
-    let key_s = key_str.expect("missing key in test_vectors.json");
-    let key_bytes = key_s.as_bytes();
-    assert_eq!(key_bytes.len(), 32, "official BLAKE3 test key must be 32 bytes");
-    let mut key = [0u8; 32];
-    key.copy_from_slice(key_bytes);
-
-    let context = ctx_str.expect("missing context_string in test_vectors.json");
-    assert_eq!(cases.len(), 35, "official BLAKE3 test_vectors.json must contain 35 cases");
-    Blake3Vectors {
-        key,
-        context,
-        cases,
+fn unquote_toml_value(raw: &str) -> String {
+    let val = raw.trim();
+    if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+        val[1..val.len() - 1].to_owned()
+    } else {
+        val.to_owned()
     }
 }
 
-fn extract_json_str(rest: &str) -> String {
-    let s = rest.trim().trim_end_matches(',').trim();
-    assert!(s.starts_with('"') && s.ends_with('"'), "expected JSON string: {s}");
-    s[1..s.len() - 1].to_owned()
+fn parse_hex_u64(s: &str, field: &str) -> Result<u64, String> {
+    let body = s
+        .strip_prefix("0x")
+        .ok_or_else(|| format!("{field} missing 0x prefix: `{s}`"))?;
+    u64::from_str_radix(body, 16).map_err(|e| format!("{field} invalid hex `{s}`: {e}"))
 }
 
-fn blake3_pattern_input(len: usize) -> Vec<u8> {
-    (0..len).map(|i| (i % 251) as u8).collect()
+fn opcode_name(opcode: u8) -> &'static str {
+    match opcode {
+        0 => "exp",
+        1 => "ln",
+        2 => "pow",
+        3 => "sin",
+        4 => "cos",
+        5 => "atan2",
+        6 => "cbrt",
+        _ => panic!("invalid KA-SUB-12 opcode {opcode}"),
+    }
 }
 
-fn parse_simple_toml_kv(text: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+fn parse_ka_manifest(text: &str) -> Result<KaManifest, String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Top,
+        Delta,
+        DeltaRecord,
+    }
+
+    let mut section = Section::Top;
+    let mut top = BTreeMap::new();
+    let mut delta = BTreeMap::new();
+    let mut raw_records: Vec<BTreeMap<String, String>> = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim().to_owned();
-            let val = v.trim().trim_matches('"').to_owned();
-            out.insert(key, val);
+        if line == "[delta_from_pre_upstream]" {
+            section = Section::Delta;
+            continue;
+        }
+        if line == "[[delta_record]]" {
+            section = Section::DeltaRecord;
+            raw_records.push(BTreeMap::new());
+            continue;
+        }
+        if line.starts_with('[') {
+            return Err(format!("unexpected TOML section header `{line}` in KA-SUB-12 manifest"));
+        }
+        let (k, v) = line
+            .split_once('=')
+            .ok_or_else(|| format!("malformed TOML line `{line}` in KA-SUB-12 manifest"))?;
+        let key = k.trim().to_owned();
+        let val = unquote_toml_value(v);
+        match section {
+            Section::Top => {
+                if top.insert(key.clone(), val).is_some() {
+                    return Err(format!("duplicate top-level key `{key}` in KA-SUB-12 manifest"));
+                }
+            }
+            Section::Delta => {
+                if delta.insert(key.clone(), val).is_some() {
+                    return Err(format!("duplicate [delta_from_pre_upstream] key `{key}`"));
+                }
+            }
+            Section::DeltaRecord => {
+                let rec = raw_records
+                    .last_mut()
+                    .ok_or_else(|| "delta_record entry before [[delta_record]]".to_owned())?;
+                if rec.insert(key.clone(), val).is_some() {
+                    return Err(format!("duplicate [[delta_record]] key `{key}`"));
+                }
+            }
         }
     }
-    out
-}
 
-fn parse_hex_u64(s: &str) -> u64 {
-    let hex = s.strip_prefix("0x").unwrap_or(s);
-    u64::from_str_radix(hex, 16).expect("parse 0x hex u64")
-}
-
-// ============================================================================
-// Unit Tests 1..9 (BD-012)
-// ============================================================================
-
-#[test]
-fn official_blake3_hash_mode() {
-    let vecs = load_official_blake3_vectors();
-    let mut seen_lens = Vec::new();
-    for case in &vecs.cases {
-        seen_lens.push(case.input_len);
-        let input = blake3_pattern_input(case.input_len);
-        let got = hash(&input);
-        assert_eq!(
-            got.to_hex(),
-            case.hash_hex_32,
-            "BLAKE3 hash mismatch at input_len={}",
-            case.input_len
-        );
-        if case.input_len == 0 {
-            assert!(
-                got.to_hex().starts_with("af1349b9"),
-                "empty-input BLAKE3 digest must start with af1349b9, got {}",
-                got.to_hex()
-            );
-        }
-    }
-    for req_len in [0usize, 1, 1023, 1024, 1025, 102_400] {
-        assert!(
-            seen_lens.contains(&req_len),
-            "official vectors missing required length {req_len}"
-        );
-    }
-    // Digest32 canonical hex round-trip + uppercase rejection.
-    let empty_d = hash(b"");
-    assert_eq!(Digest32::from_hex(&empty_d.to_hex()).unwrap(), empty_d);
-    assert_eq!(
-        Digest32::from_prefixed_hex(&empty_d.to_prefixed_hex()).unwrap(),
-        empty_d
-    );
-    assert!(matches!(
-        Digest32::from_hex(&empty_d.to_hex().to_uppercase()),
-        Err(HashError::InvalidHexChar { .. })
-    ));
-}
-
-#[test]
-fn official_blake3_keyed_and_derive() {
-    let vecs = load_official_blake3_vectors();
-    for case in &vecs.cases {
-        let input = blake3_pattern_input(case.input_len);
-        let got_keyed = keyed_hash(vecs.key, &input);
-        assert_eq!(
-            got_keyed.to_hex(),
-            case.keyed_hash_hex_32,
-            "BLAKE3 keyed_hash mismatch at input_len={}",
-            case.input_len
-        );
-        let got_derive = derive_key_with_context(&vecs.context, &input);
-        assert_eq!(
-            got_derive.to_hex(),
-            case.derive_key_hex_32,
-            "BLAKE3 derive_key mismatch at input_len={}",
-            case.input_len
-        );
-    }
-    // Also verify static derive_key matches runtime context derive_key_with_context.
-    let static_d = derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context", b"");
-    assert_eq!(static_d.to_hex(), vecs.cases[0].derive_key_hex_32);
-}
-
-#[test]
-fn det_exact_points() {
-    assert_eq!(exp(0.0).unwrap().to_bits(), 1.0_f64.to_bits());
-    assert_eq!(ln(1.0).unwrap().to_bits(), 0.0_f64.to_bits());
-    assert_eq!(pow(2.0, 10.0).unwrap().to_bits(), 1024.0_f64.to_bits());
-    assert_eq!(cbrt(27.0).unwrap().to_bits(), 3.0_f64.to_bits());
-    assert_eq!(sin(0.0).unwrap().to_bits(), 0.0_f64.to_bits());
-    assert_eq!(cos(0.0).unwrap().to_bits(), 1.0_f64.to_bits());
-    assert_eq!(atan2(0.0, 1.0).unwrap().to_bits(), 0.0_f64.to_bits());
-    assert_eq!(sqrt(9.0).unwrap().to_bits(), 3.0_f64.to_bits());
-}
-
-#[test]
-fn det_domain_edges() {
-    let manifest_text =
-        fs::read_to_string(repo_root().join("fixtures/golden/det/ka-sub-12/manifest.toml"))
-            .expect("read KA-SUB-12 manifest.toml");
-    let kv = parse_simple_toml_kv(&manifest_text);
-
-    let max_exp_arg = f64::from_bits(0x4086_2e42_fefa_39ef);
-    let exp_max = exp(max_exp_arg).expect("largest finite exp arg must succeed");
-    assert!(exp_max.is_finite());
-    assert_eq!(
-        exp_max.to_bits(),
-        parse_hex_u64(kv.get("exp_max_finite_bits").expect("exp_max_finite_bits")),
-        "exp(largest finite arg) bit pattern drifted from golden"
-    );
-
-    let ln_sub = ln(MIN_POSITIVE_SUBNORMAL_F64).expect("ln(5e-324) must succeed without FTZ");
-    assert!(ln_sub.is_finite());
-    assert_eq!(
-        ln_sub.to_bits(),
-        parse_hex_u64(kv.get("ln_min_subnormal_bits").expect("ln_min_subnormal_bits")),
-        "ln(5e-324) bit pattern drifted from golden"
-    );
-
-    assert_eq!(pow(0.0, 0.0).unwrap().to_bits(), 1.0_f64.to_bits());
-    assert_eq!(cbrt(-8.0).unwrap().to_bits(), (-2.0_f64).to_bits());
-
-    // NaN-producing arguments MUST return typed DetError, never NaN.
-    assert!(matches!(
-        ln(-1.0),
-        Err(DetError::DomainError { op: DetOp::Ln, .. })
-    ));
-    assert!(matches!(
-        pow(-2.0, 0.5),
-        Err(DetError::DomainError { op: DetOp::Pow, .. })
-    ));
-    assert!(matches!(
-        sqrt(-1.0),
-        Err(DetError::DomainError { op: DetOp::Sqrt, .. })
-    ));
-    assert!(matches!(exp(f64::NAN), Err(DetError::NanInput { op: DetOp::Exp })));
-    assert!(matches!(ln(f64::NAN), Err(DetError::NanInput { op: DetOp::Ln })));
-    assert!(matches!(pow(f64::NAN, 1.0), Err(DetError::NanInput { op: DetOp::Pow })));
-    assert!(matches!(sin(f64::NAN), Err(DetError::NanInput { op: DetOp::Sin })));
-    assert!(matches!(cos(f64::NAN), Err(DetError::NanInput { op: DetOp::Cos })));
-    assert!(matches!(atan2(f64::NAN, 1.0), Err(DetError::NanInput { op: DetOp::Atan2 })));
-    assert!(matches!(cbrt(f64::NAN), Err(DetError::NanInput { op: DetOp::Cbrt })));
-}
-
-#[test]
-fn canonical_float_rules() {
-    assert_eq!(CanonicalF64::new(f64::NAN), Err(FloatCanonError::Nan));
-    assert_eq!(CanonicalF64::new(-0.0), Err(FloatCanonError::NegativeZero));
-    assert_eq!(reject_kernel_nan(f64::NAN), Err(FloatCanonError::Nan));
-
-    let pos_zero = CanonicalF64::new(0.0).expect("+0.0 must be accepted");
-    assert_eq!(pos_zero.to_bits(), POS_ZERO_BITS);
-    assert_eq!(
-        CanonicalF64::from_le_bytes(pos_zero.to_le_bytes()).unwrap(),
-        pos_zero
-    );
-
-    let subnormal = CanonicalF64::new(MIN_POSITIVE_SUBNORMAL_F64)
-        .expect("smallest subnormal 5e-324 must be kept unchanged");
-    assert_eq!(subnormal.to_bits(), 1u64);
-    assert_eq!(subnormal.value().to_bits(), 1u64);
-    assert_eq!(
-        CanonicalF64::from_le_bytes(subnormal.to_le_bytes()).unwrap().to_bits(),
-        1u64
-    );
-    // Reject -0.0 and NaN encoded bytes on decode too.
-    assert_eq!(
-        CanonicalF64::from_le_bytes((-0.0_f64).to_bits().to_le_bytes()),
-        Err(FloatCanonError::NegativeZero)
-    );
-    assert_eq!(
-        CanonicalF64::from_le_bytes(f64::NAN.to_bits().to_le_bytes()),
-        Err(FloatCanonError::Nan)
-    );
-}
-
-#[test]
-fn exact_sum_checked() {
-    assert!(matches!(
-        checked_sum_i128([i128::MAX, 1]),
-        Err(ArithmeticError::I128Overflow { op: "add", .. })
-    ));
-    assert!(matches!(
-        checked_sum_i128([i128::MIN, -1]),
-        Err(ArithmeticError::I128Overflow { op: "add", .. })
-    ));
-    assert!(matches!(
-        checked_add_i128(i128::MAX, 1),
-        Err(ArithmeticError::I128Overflow { op: "add", .. })
-    ));
-    assert!(matches!(
-        checked_sub_i128(i128::MIN, 1),
-        Err(ArithmeticError::I128Overflow { op: "sub", .. })
-    ));
-    assert!(matches!(
-        checked_mul_i128(i128::MAX, 2),
-        Err(ArithmeticError::I128Overflow { op: "mul", .. })
-    ));
-    let million = checked_sum_i128(std::iter::repeat_n(1i128, 1_000_000))
-        .expect("summing 10^6 ones must succeed");
-    assert_eq!(million, 1_000_000);
-}
-
-#[test]
-fn id_prefix_parse() {
-    let bd = ParsedId::parse("BD-012").expect("BD-012");
-    assert_eq!(bd.kind(), IdKind::Plan(PlanIdKind::Bead));
-    assert_eq!(bd.prefix(), "BD-");
-    assert_eq!(bd.body(), "012");
-    assert!(!bd.is_tombstoned());
-
-    let inv = ParsedId::parse("INV-RB-03").expect("INV-RB-03");
-    assert_eq!(inv.kind(), IdKind::Plan(PlanIdKind::Invariant));
-    assert_eq!(inv.area(), Some("RB"));
-    assert_eq!(inv.body(), "03");
-
-    let clm = ParsedId::parse("clm_0194b8c0").expect("clm_");
-    assert_eq!(clm.kind(), IdKind::Runtime(RuntimeIdKind::Claim));
-    assert_eq!(clm.prefix(), "clm_");
-
-    let mtr = ParsedId::parse("MTR-0042").expect("MTR-");
-    assert_eq!(mtr.kind(), IdKind::Domain(DomainIdKind::Meter));
-    assert_eq!(mtr.prefix(), "MTR-");
-
-    // Unknown prefixes rejected.
-    assert!(matches!(
-        ParsedId::parse("UNKNOWN-1"),
-        Err(IdError::UnknownPrefix { .. })
-    ));
-    assert!(matches!(
-        ParsedId::parse("bogus_42"),
-        Err(IdError::UnknownPrefix { .. })
-    ));
-    assert!(matches!(ParsedId::parse(""), Err(IdError::Empty)));
-    assert!(matches!(
-        ParsedId::parse("BD-012:extra"),
-        Err(IdError::InvalidCharacter { byte: b':' })
-    ));
-
-    // Tombstoned ID parses and resolves to its tombstone without renumbering.
-    let retired = ParsedId::parse("FPLINE-REF-381").expect("retired refusal 381 must still parse");
-    assert_eq!(retired.kind(), IdKind::Plan(PlanIdKind::RefusalCode));
-    assert!(retired.is_tombstoned());
-    assert_eq!(
-        retired.tombstone().and_then(|t| t.resolved_to.as_deref()),
-        Some("FPLINE-REF-301")
-    );
-
-    // Custom tombstone registry extension (BD-018 hook).
-    let mut custom = TombstoneRegistry::with_defaults();
-    custom.insert(Tombstone {
-        retired_id: "KA-OLD-01".to_owned(),
-        resolved_to: Some("KA-SUB-12".to_owned()),
-        reason: "superseded".to_owned(),
-    });
-    let custom_retired = ParsedId::parse_with_tombstones("KA-OLD-01", &custom).unwrap();
-    assert_eq!(
-        custom_retired.tombstone().and_then(|t| t.resolved_to.as_deref()),
-        Some("KA-SUB-12")
-    );
-
-    // Spot-check full prefix catalog coverage across plan, domain, and runtime families.
-    for sample in [
-        "GOAL-01", "NONGOAL-01", "ANTIGOAL-01", "NS-01", "BET-01", "PO-NUM-3", "NL-20",
-        "G-01", "GATE-DET-01", "GATE-DATA-02", "INT-AS-001", "KILL-FSQL", "ADR-SUB-01",
-        "FMT-QTY-1", "FPLINE-REF-305", "RISK-01", "OPEN-001", "OB-PIN", "DEC-01",
-        "EFFECT-REL-POST", "SLO-SUB-05", "KEY-WITHDRAW", "COST-01", "FD-CORE-00", "WP-01",
-        "M0", "M6", "KA-SUB-12", "SYS-GAS-1", "E004", "H-B1-2", "H-P5-1", "CELL-FIL",
-        "REFCLASS-01", "SCN-01", "TRK-01", "WF-01", "Q-SAFE-05", "LAW-HYD-FRICTION",
-        "CLOSEPOL-01", "EQSET-01", "BUDGET-AMEND-001", "C002",
-        "SEG-1", "NODE-1", "STA-1", "MTR-1", "PT-1", "VLV-1", "CTR-1", "NOM-1", "ALC-1",
-        "TRF-1", "RC-1", "ILI-1", "ANOM-1", "DIG-1", "ALM-1",
-        "clm_1", "lf_1", "fc_1", "hyp_1", "dec_1", "anc_1", "dsc_1", "amb_1", "eff_1",
-        "tok_1", "rcpt_1", "ep_1", "cmp_1", "sc_1", "dfc_1", "ivq_1", "obo_1", "wcx_1",
-        "avt_1", "ff_1", "pkt_1", "drf_1", "dsa_1", "dve_1", "mkc_1", "lpr_1", "sab_1",
-        "bil_1", "tup_1", "wfr_1", "rcl_1", "erb_1", "vpk_1", "rdt_1", "gtr_1",
-    ] {
-        ParsedId::parse(sample).unwrap_or_else(|e| panic!("expected `{sample}` to parse: {e}"));
+    let mut delta_records = Vec::with_capacity(raw_records.len());
+    for (i, rec) in raw_records.iter().enumerate() {
+        let req = |k: &str| -> Result<&str, String> {
+            rec.get(k)
+                .map(String::as_str)
+                .ok_or_else(|| format!("delta_record[{i}] missing `{k}`"))
+        };
+        let index: usize = req("index")?
+            .parse()
+            .map_err(|e| format!("delta_record[{i}].index invalid usize: {e}"))?;
+        let opcode = req("opcode")?.to_owned();
+        let arg_a_bits = parse_hex_u64(req("arg_a_bits")?, "arg_a_bits")?;
+        let arg_b_bits = parse_hex_u64(req("arg_b_bits")?, "arg_b_bits")?;
+        let old_output_bits = parse_hex_u64(req("old_output_bits")?, "old_output_bits")?;
+        let new_output_bits = parse_hex_u64(req("new_output_bits")?, "new_output_bits")?;
+        delta_records.push(DeltaRecord {
+            index,
+            opcode,
+            arg_a_bits,
+            arg_b_bits,
+            old_output_bits,
+            new_output_bits,
+        });
     }
 
-    // Typed wrappers and BasisId.
-    assert_eq!(BasisId::new("BTU-59F").unwrap().as_str(), "BTU-59F");
-    assert_eq!(MeterId::parse("MTR-007").unwrap().as_str(), "MTR-007");
-    assert!(matches!(MeterId::parse("SEG-007"), Err(IdError::WrongKind { .. })));
-    assert_eq!(ClaimId::parse("clm_abc").unwrap().as_str(), "clm_abc");
+    Ok(KaManifest {
+        top,
+        delta,
+        delta_records,
+    })
 }
 
-#[test]
-fn world_and_effect_digest() {
-    let worlds = [
-        WorldId::Sim {
-            alias: EpisodeAlias::new("w7kq2ma", "3e81c0d9").unwrap(),
-        },
-        WorldId::ShadowPublic {
-            deployment: DeploymentId::new("m2puba").unwrap(),
-        },
-        WorldId::ShadowOperator {
-            deployment: DeploymentId::new("ops7k").unwrap(),
-            opid: Opid::new("31618").unwrap(),
-        },
-        WorldId::Live {
-            deployment: DeploymentId::new("prod2a").unwrap(),
-            opid: Opid::new("18484").unwrap(),
-        },
-    ];
-    for w in &worlds {
-        let bytes = w.to_canonical_bytes();
-        let decoded = WorldId::from_canonical_bytes(&bytes).expect("WorldId canonical bytes round-trip");
-        assert_eq!(&decoded, w);
-        // Trailing garbage must fail.
-        let mut extended = bytes.clone();
-        extended.push(0);
-        assert!(matches!(
-            WorldId::from_canonical_bytes(&extended),
-            Err(WorldIdError::InvalidCanonicalBytes { .. })
+fn verify_ka_sub_12_delta(
+    manifest: &KaManifest,
+    inputs_bytes: &[u8],
+    out_bytes: &[u8],
+) -> Result<(), String> {
+    let count = out_bytes.len() / 9;
+    let delta_count: usize = manifest
+        .delta
+        .get("delta_count")
+        .ok_or("missing [delta_from_pre_upstream].delta_count")?
+        .parse()
+        .map_err(|e| format!("invalid delta_count: {e}"))?;
+    let unchanged_records: usize = manifest
+        .delta
+        .get("unchanged_records")
+        .ok_or("missing [delta_from_pre_upstream].unchanged_records")?
+        .parse()
+        .map_err(|e| format!("invalid unchanged_records: {e}"))?;
+    let prior_b3 = manifest
+        .delta
+        .get("prior_output_blake3")
+        .ok_or("missing [delta_from_pre_upstream].prior_output_blake3")?;
+    let prior_sha = manifest
+        .delta
+        .get("prior_output_sha256")
+        .ok_or("missing [delta_from_pre_upstream].prior_output_sha256")?;
+
+    if delta_count == 0 || delta_count != manifest.delta_records.len() {
+        return Err(format!(
+            "delta_count ({delta_count}) does not match [[delta_record]] count ({})",
+            manifest.delta_records.len()
+        ));
+    }
+    if delta_count.checked_add(unchanged_records) != Some(count) {
+        return Err(format!(
+            "delta_count ({delta_count}) + unchanged_records ({unchanged_records}) != {count}"
         ));
     }
 
-    let d1 = EffectDigest::from_canonical_body(b"fpline1:sim.w7kq2ma.3e81c0d9:nom:CTR-1:PT-1:GD2027-01-15.TIM:g0");
-    let d2 = EffectDigest::from_canonical_body(b"fpline1:sim.w7kq2ma.3e81c0d9:nom:CTR-1:PT-1:GD2027-01-15.TIM:g0");
-    let d3 = EffectDigest::from_canonical_body(b"fpline1:shp.m2puba:nom:CTR-1:PT-1:GD2027-01-15.TIM:g0");
-    assert_eq!(d1, d2, "equal canonical bodies must yield equal EffectDigest");
-    assert_ne!(d1, d3, "distinct worlds must yield distinct EffectDigest");
-    assert_eq!(
-        EffectDigest::from_canonical_bytes(d1.to_canonical_bytes()).unwrap(),
-        d1
-    );
-    assert_eq!(
-        EffectDigest::from_prefixed_hex(&d1.to_prefixed_hex()).unwrap(),
-        d1
-    );
+    let mut prior_out = out_bytes.to_vec();
+    let mut seen_indices = BTreeSet::new();
+    for rec in &manifest.delta_records {
+        if rec.index >= count {
+            return Err(format!("delta_record index {} out of range 0..{count}", rec.index));
+        }
+        if !seen_indices.insert(rec.index) {
+            return Err(format!("duplicate delta_record index {}", rec.index));
+        }
+        if rec.old_output_bits == rec.new_output_bits {
+            return Err(format!(
+                "delta_record index {} has identical old and new output bits",
+                rec.index
+            ));
+        }
+        let in_off = 16 + rec.index * 24;
+        let actual_op = opcode_name(inputs_bytes[in_off]);
+        let actual_a = u64::from_le_bytes(inputs_bytes[in_off + 8..in_off + 16].try_into().unwrap());
+        let actual_b = u64::from_le_bytes(inputs_bytes[in_off + 16..in_off + 24].try_into().unwrap());
+        if actual_op != rec.opcode {
+            return Err(format!(
+                "delta_record index {} opcode mismatch: manifest={} inputs.bin={actual_op}",
+                rec.index, rec.opcode
+            ));
+        }
+        if actual_a != rec.arg_a_bits {
+            return Err(format!(
+                "delta_record index {} arg_a_bits mismatch: manifest=0x{:016x} inputs.bin=0x{actual_a:016x}",
+                rec.index, rec.arg_a_bits
+            ));
+        }
+        if actual_b != rec.arg_b_bits {
+            return Err(format!(
+                "delta_record index {} arg_b_bits mismatch: manifest=0x{:016x} inputs.bin=0x{actual_b:016x}",
+                rec.index, rec.arg_b_bits
+            ));
+        }
+
+        let out_off = rec.index * 9;
+        if out_bytes[out_off] != 0 {
+            return Err(format!(
+                "delta_record index {} unexpected output tag {}",
+                rec.index, out_bytes[out_off]
+            ));
+        }
+        let actual_new = u64::from_le_bytes(out_bytes[out_off + 1..out_off + 9].try_into().unwrap());
+        if actual_new != rec.new_output_bits {
+            return Err(format!(
+                "delta_record index {} new_output_bits mismatch: manifest=0x{:016x} computed=0x{actual_new:016x}",
+                rec.index, rec.new_output_bits
+            ));
+        }
+
+        // Flip ONLY this listed record back to its pre-upstream bit pattern.
+        prior_out[out_off + 1..out_off + 9].copy_from_slice(&rec.old_output_bits.to_le_bytes());
+    }
+
+    let recomputed_prior_b3 = format!("blake3:{}", hash(&prior_out).to_hex());
+    let recomputed_prior_sha = sha256_hex(&prior_out);
+    if &recomputed_prior_b3 != prior_b3 {
+        return Err(format!(
+            "prior_output_blake3 mismatch after flipping {} delta record(s): got {recomputed_prior_b3}, manifest={prior_b3}",
+            manifest.delta_records.len()
+        ));
+    }
+    if &recomputed_prior_sha != prior_sha {
+        return Err(format!(
+            "prior_output_sha256 mismatch after flipping {} delta record(s): got {recomputed_prior_sha}, manifest={prior_sha}",
+            manifest.delta_records.len()
+        ));
+    }
+    Ok(())
 }
 
-#[test]
-fn world_text_round_trip() {
-    let corpus_path = repo_root().join("data/fixtures/bd-012/world_id_corpus.toml");
-    let text = fs::read_to_string(&corpus_path).expect("read shared world_id_corpus.toml");
+/// Verifies a `lifts.toml` document contains zero `lift` entries using BD-006's real std-only
+/// TOML parser (`xtask/src/toml_lite.rs`, no new crate added to `Cargo.lock`).
+///
+/// Succeeds only when `src` parses cleanly and the top-level `lift` key is either absent or an
+/// empty array; any `[[lift]]`, `[[ lift ]]`, `[["lift"]]`, `[lift]`, `[lift.sub]`, non-empty
+/// `lift = [...]`, non-array `lift` scalar/table, or TOML parse error fails closed.
+fn check_zero_lifts_toml(src: &str) -> Result<toml_lite::Document, String> {
+    let doc = toml_lite::parse(src)?;
+    match doc.root.get("lift") {
+        None => Ok(doc),
+        Some(toml_lite::Value::Array(arr)) if arr.is_empty() => Ok(doc),
+        Some(toml_lite::Value::Array(arr)) => {
+            Err(format!("M0 lifts.toml must have 0 lift rows, found {}", arr.len()))
+        }
+        Some(other) => Err(format!(
+            "`lift` key must be absent or an empty array, found non-array value: {other:?}"
+        )),
+    }
+}
 
-    let mut valid_rows: Vec<BTreeMap<String, String>> = Vec::new();
-    let mut malformed_rows: Vec<BTreeMap<String, String>> = Vec::new();
-    let mut in_valid = false;
-    let mut in_malformed = false;
-
-    for raw in text.lines() {
+fn cargo_lock_package_checksum(lock_text: &str, pkg_name: &str, pkg_version: &str) -> Option<String> {
+    let mut cur_name: Option<String> = None;
+    let mut cur_ver: Option<String> = None;
+    let mut cur_cs: Option<String> = None;
+    for raw in lock_text.lines().chain(std::iter::once("[[package]]")) {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line == "[[valid]]" {
-            in_valid = true;
-            in_malformed = false;
-            valid_rows.push(BTreeMap::new());
-            continue;
-        }
-        if line == "[[malformed]]" {
-            in_valid = false;
-            in_malformed = true;
-            malformed_rows.push(BTreeMap::new());
-            continue;
-        }
-        if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim().to_owned();
-            let val = v.trim().trim_matches('"').to_owned();
-            if in_valid {
-                if let Some(cur) = valid_rows.last_mut() {
-                    cur.insert(key, val);
-                }
-            } else if in_malformed
-                && let Some(cur) = malformed_rows.last_mut()
-            {
-                cur.insert(key, val);
+        if line == "[[package]]" {
+            if cur_name.as_deref() == Some(pkg_name) && cur_ver.as_deref() == Some(pkg_version) {
+                return cur_cs;
             }
+            cur_name = None;
+            cur_ver = None;
+            cur_cs = None;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("name =") {
+            cur_name = Some(rest.trim().trim_matches('"').to_owned());
+        } else if let Some(rest) = line.strip_prefix("version =") {
+            cur_ver = Some(rest.trim().trim_matches('"').to_owned());
+        } else if let Some(rest) = line.strip_prefix("checksum =") {
+            cur_cs = Some(rest.trim().trim_matches('"').to_owned());
         }
     }
+    None
+}
 
-    assert!(valid_rows.len() >= 12, "expected rich valid WorldId corpus");
-    assert!(malformed_rows.len() >= 20, "expected rich malformed WorldId corpus");
-
-    let mut seen_modes = [false; 4];
-    for row in &valid_rows {
-        let s = row.get("raw").expect("valid.raw");
-        let parsed = WorldId::parse(s).unwrap_or_else(|e| panic!("valid world `{s}` failed: {e}"));
-        let printed = parsed.to_canonical_string();
-        assert_eq!(&printed, s, "print(parse(s)) != s for `{s}`");
-        assert_eq!(WorldId::parse(&printed).unwrap(), parsed, "parse(print(w)) != w");
-        assert!(!printed.contains(':'), "printed world `{printed}` must be `:`-free (§6.4)");
-        let expected_mode = match row.get("mode").map(String::as_str) {
-            Some("Gym") => { seen_modes[0] = true; WorldMode::Gym }
-            Some("ShadowPublic") => { seen_modes[1] = true; WorldMode::ShadowPublic }
-            Some("ShadowOperator") => { seen_modes[2] = true; WorldMode::ShadowOperator }
-            Some("Live") => { seen_modes[3] = true; WorldMode::Live }
-            other => panic!("unexpected mode {other:?}"),
-        };
-        assert_eq!(parsed.mode(), expected_mode);
-        let canon = parsed.to_canonical_bytes();
-        assert_eq!(WorldId::from_canonical_bytes(&canon).unwrap(), parsed);
+fn eval_ka_sub_12_opcode(opcode: u8, a: f64, b: f64) -> Result<f64, NumericError> {
+    match opcode {
+        0 => exp(a),
+        1 => ln(a),
+        2 => pow(a, b),
+        3 => sin(a),
+        4 => cos(a),
+        5 => atan2(a, b),
+        6 => cbrt(a),
+        _ => panic!("invalid KA-SUB-12 opcode {opcode}"),
     }
-    assert!(seen_modes.iter().all(|&b| b), "corpus must cover all 4 WorldId variants");
+}
 
-    for row in &malformed_rows {
-        let s = row.get("raw").expect("malformed.raw");
-        let reason = row.get("reason").map(String::as_str).unwrap_or("malformed");
-        assert!(
-            WorldId::parse(s).is_err(),
-            "malformed world `{s}` ({reason}) MUST be rejected"
-        );
+fn parse_expected_id_error(name: &str) -> IdError {
+    match name {
+        "Empty" => IdError::Empty,
+        "TooLong" => IdError::TooLong,
+        "InvalidCharacter" => IdError::InvalidCharacter,
+        "UnknownPrefix" => IdError::UnknownPrefix,
+        "WrongPrefix" => IdError::WrongPrefix,
+        "InvalidSuffix" => IdError::InvalidSuffix,
+        "InvalidUtf8" => IdError::InvalidUtf8,
+        "InvalidWorld" => IdError::InvalidWorld,
+        "InvalidOpid" => IdError::InvalidOpid,
+        other => panic!("unexpected expected_error label `{other}` in world_id_corpus.toml"),
     }
 }
 
 // ============================================================================
-// Property and Metamorphic Invariants (BD-012)
-// ============================================================================
-
-#[test]
-fn prop_schedule_independent_pairwise_reduction() {
-    let mut rng = SplitMix64(0xBD00_0012_504F_0002);
-    let n = 4096usize;
-    let mut items: Vec<(CanonicalOrderKey, f64)> = Vec::with_capacity(n);
-    for i in 0..n {
-        let route = format!("SEG-{:03}", i / 32);
-        let measure = ((i % 32) as i64) * 1000;
-        // Include alternating large/small magnitudes so non-associative re-parenthesization would diverge.
-        let val = match i % 4 {
-            0 => 1e12 + (rng.next_u64() % 1000) as f64 * 1e-3,
-            1 => -1e12 + (rng.next_u64() % 1000) as f64 * 1e-3,
-            2 => 1e-4 * ((rng.next_u64() & 0xffff) as f64),
-            _ => -1e-4 * ((rng.next_u64() & 0xffff) as f64),
-        };
-        items.push((CanonicalOrderKey { route, measure }, val));
-    }
-
-    let baseline = pairwise_sum_indexed(&items).expect("baseline pairwise sum");
-    let baseline_bits = baseline.to_bits();
-    let ordered_vals: Vec<f64> = items.iter().map(|(_, v)| *v).collect();
-    assert_eq!(pairwise_sum_f64(&ordered_vals).unwrap().to_bits(), baseline_bits);
-
-    for trial in 0..16 {
-        let mut shuffled = items.clone();
-        for i in (1..shuffled.len()).rev() {
-            let j = (rng.next_u64() as usize) % (i + 1);
-            shuffled.swap(i, j);
-        }
-        for workers in [1usize, 2, 8] {
-            let got = pairwise_sum_parallel(&shuffled, workers).expect("parallel pairwise sum");
-            assert_eq!(
-                got.to_bits(),
-                baseline_bits,
-                "PO-NUM-2 bit drift on trial={trial}, workers={workers}"
-            );
-        }
-    }
-
-    // NaN inside a reduction must return typed ReduceError::NanEncountered.
-    assert!(matches!(
-        pairwise_sum_f64(&[1.0, f64::NAN, 2.0]),
-        Err(ReduceError::NanEncountered { .. })
-    ));
-}
-
-#[test]
-fn prop_incremental_hashing_any_split() {
-    let mut rng = SplitMix64(0xBD00_0012_1C2E_5017);
-    let key = [0x42u8; 32];
-    const CTX: &str = "fpline.test.incremental/v1";
-
-    for len in [0usize, 1, 2, 63, 64, 65, 1023, 1024, 1025, 2048, 4097] {
-        let data = blake3_pattern_input(len);
-        let one_plain = hash(&data);
-        let one_keyed = keyed_hash(key, &data);
-        let one_derive = derive_key(CTX, &data);
-
-        // Single-split sweep across representative cut points (including 0, 1, 64, 1024, len).
-        let mut cuts = vec![0usize, len];
-        for c in [1usize, 63, 64, 65, 1023, 1024, 1025, len / 2] {
-            if c <= len {
-                cuts.push(c);
-            }
-        }
-        for cut in cuts {
-            let (a, b) = data.split_at(cut);
-            let mut hp = Hasher::new();
-            hp.update(a).update(b);
-            assert_eq!(hp.finalize(), one_plain, "plain split mismatch len={len} cut={cut}");
-
-            let mut hk = Hasher::new_keyed(key);
-            hk.update(a).update(b);
-            assert_eq!(hk.finalize(), one_keyed, "keyed split mismatch len={len} cut={cut}");
-
-            let mut hd = Hasher::new_derive_key(CTX);
-            hd.update(a).update(b);
-            assert_eq!(hd.finalize(), one_derive, "derive split mismatch len={len} cut={cut}");
-        }
-
-        // Random multi-chunk streaming split.
-        let mut hp = Hasher::new();
-        let mut hk = Hasher::new_keyed(key);
-        let mut hd = Hasher::new_derive_key(CTX);
-        let mut pos = 0usize;
-        while pos < len {
-            let step = 1 + ((rng.next_u64() as usize) % 257);
-            let end = (pos + step).min(len);
-            hp.update(&data[pos..end]);
-            hk.update(&data[pos..end]);
-            hd.update(&data[pos..end]);
-            pos = end;
-        }
-        assert_eq!(hp.finalize(), one_plain);
-        assert_eq!(hk.finalize(), one_keyed);
-        assert_eq!(hd.finalize(), one_derive);
-    }
-}
-
-#[test]
-fn prop_domain_isolation_million_streams() {
-    const STREAM_COUNT: u64 = 1_000_000;
-    const HIDDEN_CTX: &str = "fpline.gym.hidden.meter_noise/v1";
-    const OBS_CTX: &str = "fpline.pub.observable.meter_noise/v1";
-
-    let mut hidden_keys: Vec<u64> = Vec::with_capacity(STREAM_COUNT as usize);
-    let mut obs_keys: Vec<u64> = Vec::with_capacity(STREAM_COUNT as usize);
-
-    // Zero-allocation stack buffer encoding ("meter_noise", MTR-id, gas_day).
-    let mut sid = [0u8; 24];
-    sid[..8].copy_from_slice(b"MTR-0001");
-    for i in 0..STREAM_COUNT {
-        sid[8..16].copy_from_slice(&i.to_le_bytes());
-        sid[16..24].copy_from_slice(&(2027_0101u64 + (i % 365)).to_le_bytes());
-
-        let hk = derive_philox4x32_key(HIDDEN_CTX, &sid);
-        let ok = derive_philox4x32_key(OBS_CTX, &sid);
-        hidden_keys.push((u64::from(hk[1]) << 32) | u64::from(hk[0]));
-        obs_keys.push((u64::from(ok[1]) << 32) | u64::from(ok[0]));
-    }
-
-    hidden_keys.sort_unstable();
-    obs_keys.sort_unstable();
-
-    // Verify no internal duplicates inside either 10^6 key table.
-    for w in hidden_keys.windows(2) {
-        assert_ne!(w[0], w[1], "hidden domain internal 64-bit Philox key collision");
-    }
-    for w in obs_keys.windows(2) {
-        assert_ne!(w[0], w[1], "observable domain internal 64-bit Philox key collision");
-    }
-
-    // Two-pointer sorted intersection: MUST be empty (zero hidden/observable overlap).
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < hidden_keys.len() && j < obs_keys.len() {
-        match hidden_keys[i].cmp(&obs_keys[j]) {
-            std::cmp::Ordering::Equal => {
-                panic!(
-                    "ADR-RNG-01 domain isolation breach: truncated 64-bit Philox key 0x{:016x} collided between hidden and observable domains",
-                    hidden_keys[i]
-                );
-            }
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-        }
-    }
-}
-
-#[test]
-fn prop_map_order_invariance() {
-    let mut rng = SplitMix64(0xBD00_0012_B7EE_0001);
-    let pairs: Vec<(String, Vec<u8>)> = (0..256)
-        .map(|i| (format!("k-{i:04}"), format!("val-{i}-{}", i * 17).into_bytes()))
-        .collect();
-
-    let base_map: BTreeMap<String, Vec<u8>> = pairs.iter().cloned().collect();
-    let base_bytes = encode_canonical_map(&base_map);
-    let base_digest = hash(&base_bytes);
-
-    for trial in 0..32 {
-        let mut perm = pairs.clone();
-        for i in (1..perm.len()).rev() {
-            let j = (rng.next_u64() as usize) % (i + 1);
-            perm.swap(i, j);
-        }
-        let map: BTreeMap<String, Vec<u8>> = perm.into_iter().collect();
-        let bytes = encode_canonical_map(&map);
-        assert_eq!(bytes, base_bytes, "canonical map bytes drifted on trial {trial}");
-        assert_eq!(hash(&bytes), base_digest);
-    }
-}
-
-// ============================================================================
-// Golden KA-SUB-12 10^4-input `det` Corpus Verification (GATE-DET-01)
+// 1. KA-SUB-12 10,000-Input Golden + Independent SHA-256 & Cargo.lock Pins (12.1)
 // ============================================================================
 
 #[test]
 fn golden_ka_sub_12_ten_thousand_inputs() {
-    let dir = repo_root().join("fixtures/golden/det/ka-sub-12");
-    let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read KA-SUB-12 inputs.bin");
+    let root = repo_root();
+    let dir = root.join("fixtures/golden/det/ka-sub-12");
     let manifest_text =
-        fs::read_to_string(dir.join("manifest.toml")).expect("read KA-SUB-12 manifest.toml");
-    let kv = parse_simple_toml_kv(&manifest_text);
+        fs::read_to_string(dir.join("manifest.toml")).expect("read ka-sub-12/manifest.toml");
+    let manifest = parse_ka_manifest(&manifest_text).expect("parse ka-sub-12/manifest.toml");
+    let kv = &manifest.top;
+    let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read ka-sub-12/inputs.bin");
 
-    // 1. Verify pinned input digests before running.
-    let actual_in_b3 = hash(&inputs_bytes).to_prefixed_hex();
+    // 1. Verify inputs.bin pins (both BLAKE3 and independent pure-Rust SHA-256).
+    let actual_in_b3 = format!("blake3:{}", hash(&inputs_bytes).to_hex());
     let actual_in_sha = sha256_hex(&inputs_bytes);
     assert_eq!(
-        actual_in_b3,
-        *kv.get("inputs_blake3").expect("inputs_blake3"),
-        "KA-SUB-12 inputs.bin BLAKE3 pin mismatch"
+        &actual_in_b3,
+        kv.get("inputs_blake3").expect("inputs_blake3"),
+        "KA-SUB-12 inputs.bin BLAKE3 mismatch"
     );
     assert_eq!(
-        actual_in_sha,
-        *kv.get("inputs_sha256").expect("inputs_sha256"),
-        "KA-SUB-12 inputs.bin SHA-256 pin mismatch"
+        &actual_in_sha,
+        kv.get("inputs_sha256").expect("inputs_sha256"),
+        "KA-SUB-12 inputs.bin SHA-256 mismatch"
     );
 
-    // 2. Parse header & verify 10,000 records.
-    assert!(inputs_bytes.len() >= 16);
+    // 2. Verify det_crate_checksum against Cargo.lock, registries/fd-core-00.toml, and franken-stack.lock (12.1).
+    let lock_text = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+    let det_ver = kv.get("det_crate_version").expect("det_crate_version");
+    let det_cs = kv.get("det_crate_checksum").expect("det_crate_checksum");
+    let lock_libm_cs = cargo_lock_package_checksum(&lock_text, "libm", det_ver)
+        .unwrap_or_else(|| panic!("Cargo.lock missing libm@{det_ver}"));
+    assert_eq!(
+        det_cs, &lock_libm_cs,
+        "KA-SUB-12 manifest det_crate_checksum must match Cargo.lock libm@{det_ver}"
+    );
+    let fd_core_toml =
+        fs::read_to_string(root.join("registries/fd-core-00.toml")).expect("read fd-core-00.toml");
+    assert!(
+        fd_core_toml.contains(det_cs),
+        "registries/fd-core-00.toml must pin libm checksum {det_cs}"
+    );
+    let stack_lock =
+        fs::read_to_string(root.join("franken-stack.lock")).expect("read franken-stack.lock");
+    assert!(
+        stack_lock.contains("id = \"FD-CORE-00\"") && stack_lock.contains(det_cs),
+        "franken-stack.lock FD-CORE-00 must pin libm checksum {det_cs}"
+    );
+
+    // 3. Parse binary header and evaluate all 10,000 inputs through upstream `fpline_core::det`.
     assert_eq!(&inputs_bytes[0..8], b"FPLNKA12", "bad KA-SUB-12 magic");
-    let version = u32::from_le_bytes([inputs_bytes[8], inputs_bytes[9], inputs_bytes[10], inputs_bytes[11]]);
-    let count = u32::from_le_bytes([inputs_bytes[12], inputs_bytes[13], inputs_bytes[14], inputs_bytes[15]]) as usize;
+    let version = u32::from_le_bytes(inputs_bytes[8..12].try_into().unwrap());
+    let count = u32::from_le_bytes(inputs_bytes[12..16].try_into().unwrap()) as usize;
     assert_eq!(version, 1);
     assert_eq!(count, 10_000);
     assert_eq!(inputs_bytes.len(), 16 + count * 24);
 
-    // 3. Evaluate all 10,000 inputs and hash deterministic 9-byte tagged outputs.
-    let mut out_hasher = Hasher::new();
+    let mut out_bytes = Vec::with_capacity(count * 9);
     let mut op_counts = [0usize; 7];
     for idx in 0..count {
         let off = 16 + idx * 24;
         let opcode = inputs_bytes[off];
-        let op = DetOp::from_ka_sub_12_opcode(opcode)
-            .unwrap_or_else(|| panic!("invalid opcode {opcode} at index {idx}"));
-        op_counts[opcode as usize] += 1;
+        assert!(usize::from(opcode) < 7, "invalid opcode {opcode} at {idx}");
+        op_counts[usize::from(opcode)] += 1;
         let a_bits = u64::from_le_bytes(inputs_bytes[off + 8..off + 16].try_into().unwrap());
         let b_bits = u64::from_le_bytes(inputs_bytes[off + 16..off + 24].try_into().unwrap());
-        let out = eval_ka_sub_12_op(op, f64::from_bits(a_bits), f64::from_bits(b_bits))
-            .unwrap_or_else(|e| panic!("KA-SUB-12 unexpected DetError at index {idx} ({op}): {e}"));
-        assert!(!out.is_nan(), "KA-SUB-12 produced NaN at index {idx} ({op})");
-        let mut rec = [0u8; 9];
-        rec[0] = 0;
-        rec[1..9].copy_from_slice(&out.to_bits().to_le_bytes());
-        out_hasher.update(&rec);
+        let out = eval_ka_sub_12_opcode(opcode, f64::from_bits(a_bits), f64::from_bits(b_bits))
+            .unwrap_or_else(|e| panic!("KA-SUB-12 unexpected error at idx={idx} op={opcode}: {e}"));
+        assert!(
+            CanonicalF64::new(out).is_ok(),
+            "KA-SUB-12 output must be canonical finite non-negative-zero at idx={idx} op={opcode} bits=0x{:016x}",
+            out.to_bits()
+        );
+        out_bytes.push(0u8);
+        out_bytes.extend_from_slice(&out.to_bits().to_le_bytes());
     }
     assert!(
         op_counts.iter().all(|&c| c >= 1400),
-        "all 7 det functions must be well-represented in KA-SUB-12: {op_counts:?}"
+        "all 7 det ops must be well-represented in KA-SUB-12: {op_counts:?}"
     );
 
-    let actual_out_b3 = out_hasher.finalize().to_prefixed_hex();
+    // 4. Compare BOTH expected_output_blake3 AND expected_output_sha256 (REVIEW-falsepass-3 12.1).
+    let actual_out_b3 = format!("blake3:{}", hash(&out_bytes).to_hex());
+    let actual_out_sha = sha256_hex(&out_bytes);
     let expected_out_b3 = kv
         .get("expected_output_blake3")
         .expect("expected_output_blake3 in manifest.toml");
+    let expected_out_sha = kv
+        .get("expected_output_sha256")
+        .expect("expected_output_sha256 in manifest.toml");
     assert_eq!(
         &actual_out_b3, expected_out_b3,
-        "KA-SUB-12 10^4-input output digest mismatch (expected {expected_out_b3}, got {actual_out_b3})"
+        "KA-SUB-12 output BLAKE3 mismatch"
     );
+    assert_eq!(
+        &actual_out_sha, expected_out_sha,
+        "KA-SUB-12 output SHA-256 mismatch (independent of fpline_core::hash)"
+    );
+
+    // 5. Verify pinned domain edge bit patterns.
+    let exp_max_bits = format!(
+        "0x{:016x}",
+        exp(f64::from_bits(0x4086_2e42_fefa_39ef))
+            .unwrap()
+            .to_bits()
+    );
+    let ln_sub_bits = format!("0x{:016x}", ln(MIN_POSITIVE_SUBNORMAL_F64).unwrap().to_bits());
+    assert_eq!(
+        &exp_max_bits,
+        kv.get("exp_max_finite_bits").expect("exp_max_finite_bits")
+    );
+    assert_eq!(
+        &ln_sub_bits,
+        kv.get("ln_min_subnormal_bits")
+            .expect("ln_min_subnormal_bits")
+    );
+
+    // 6. Enforce the KA-SUB-12 [delta_from_pre_upstream] + [[delta_record]] proof (REVIEW-falsepass-7 7.1):
+    //    assert inputs.bin parity at every delta index, flip only those listed records back to
+    //    old_output_bits, and verify BOTH prior_output_blake3 AND prior_output_sha256 verbatim.
+    verify_ka_sub_12_delta(&manifest, &inputs_bytes, &out_bytes)
+        .expect("KA-SUB-12 delta proof must verify inputs and both prior digests");
 }
 
-/// Ignored read-only golden generator for KA-SUB-12 (PeachKite #40326).
-/// Prints the observed `libm = "=0.2.16"` (`default-features = false`) output digest
-/// and domain-edge bit patterns to stdout; never modifies `manifest.toml`.
+#[test]
+fn neg_ka_sub_12_corrupted_delta_fails() {
+    let dir = repo_root().join("fixtures/golden/det/ka-sub-12");
+    let manifest_text =
+        fs::read_to_string(dir.join("manifest.toml")).expect("read ka-sub-12/manifest.toml");
+    let base_manifest = parse_ka_manifest(&manifest_text).expect("parse manifest.toml");
+    let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read inputs.bin");
+    let count = u32::from_le_bytes(inputs_bytes[12..16].try_into().unwrap()) as usize;
+    let mut out_bytes = Vec::with_capacity(count * 9);
+    for idx in 0..count {
+        let off = 16 + idx * 24;
+        let opcode = inputs_bytes[off];
+        let a_bits = u64::from_le_bytes(inputs_bytes[off + 8..off + 16].try_into().unwrap());
+        let b_bits = u64::from_le_bytes(inputs_bytes[off + 16..off + 24].try_into().unwrap());
+        let out = eval_ka_sub_12_opcode(opcode, f64::from_bits(a_bits), f64::from_bits(b_bits))
+            .expect("KA-SUB-12 eval");
+        out_bytes.push(0u8);
+        out_bytes.extend_from_slice(&out.to_bits().to_le_bytes());
+    }
+    verify_ka_sub_12_delta(&base_manifest, &inputs_bytes, &out_bytes).expect("baseline passes");
+
+    // 1. Corrupted prior_output_blake3 must fail.
+    let mut m_b3 = base_manifest.clone();
+    m_b3.delta.insert(
+        "prior_output_blake3".to_owned(),
+        format!("blake3:{}", "0".repeat(64)),
+    );
+    let e_b3 = verify_ka_sub_12_delta(&m_b3, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted prior_output_blake3 must fail");
+    assert!(e_b3.contains("prior_output_blake3"), "got: {e_b3}");
+
+    // 2. Corrupted prior_output_sha256 must fail even when prior_output_blake3 matches.
+    let mut m_sha = base_manifest.clone();
+    m_sha.delta
+        .insert("prior_output_sha256".to_owned(), "0".repeat(64));
+    let e_sha = verify_ka_sub_12_delta(&m_sha, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted prior_output_sha256 must fail");
+    assert!(e_sha.contains("prior_output_sha256"), "got: {e_sha}");
+
+    // 3. Corrupted delta_count must fail.
+    let mut m_cnt = base_manifest.clone();
+    m_cnt.delta.insert("delta_count".to_owned(), "999".to_owned());
+    let e_cnt = verify_ka_sub_12_delta(&m_cnt, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted delta_count must fail");
+    assert!(e_cnt.contains("delta_count"), "got: {e_cnt}");
+
+    // 4. Corrupted delta_record[0].arg_a_bits must fail input-parity check.
+    let mut m_arg = base_manifest.clone();
+    m_arg.delta_records[0].arg_a_bits ^= 1;
+    let e_arg = verify_ka_sub_12_delta(&m_arg, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted arg_a_bits must fail");
+    assert!(e_arg.contains("arg_a_bits"), "got: {e_arg}");
+
+    // 5. Corrupted delta_record[1].old_output_bits must fail prior digest reconstruction.
+    let mut m_old = base_manifest.clone();
+    m_old.delta_records[1].old_output_bits ^= 1;
+    let e_old = verify_ka_sub_12_delta(&m_old, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted old_output_bits must fail");
+    assert!(e_old.contains("prior_output_blake3"), "got: {e_old}");
+
+    // 6. Corrupted delta_record[0].index must fail.
+    let mut m_idx = base_manifest;
+    m_idx.delta_records[0].index = 9999;
+    verify_ka_sub_12_delta(&m_idx, &inputs_bytes, &out_bytes)
+        .expect_err("corrupted delta_record index must fail");
+}
+
+/// Ignored read-only golden generator for KA-SUB-12 on upstream `fpline-core::det`.
+/// Prints observed `libm = "=0.2.15"` (`force-soft-floats`) digests; never writes files.
 #[test]
 #[ignore = "manual KA-SUB-12 golden generator (read-only; never writes manifest.toml)"]
 fn ka_sub_12_generate_golden_digest() {
     let dir = repo_root().join("fixtures/golden/det/ka-sub-12");
-    let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read KA-SUB-12 inputs.bin");
+    let inputs_bytes = fs::read(dir.join("inputs.bin")).expect("read inputs.bin");
     assert_eq!(&inputs_bytes[0..8], b"FPLNKA12");
-    let count = u32::from_le_bytes([inputs_bytes[12], inputs_bytes[13], inputs_bytes[14], inputs_bytes[15]]) as usize;
+    let count = u32::from_le_bytes(inputs_bytes[12..16].try_into().unwrap()) as usize;
     assert_eq!(count, 10_000);
     assert_eq!(inputs_bytes.len(), 16 + count * 24);
 
     let mut out_bytes = Vec::with_capacity(count * 9);
     for idx in 0..count {
         let off = 16 + idx * 24;
-        let op = DetOp::from_ka_sub_12_opcode(inputs_bytes[off]).expect("valid opcode");
+        let opcode = inputs_bytes[off];
         let a_bits = u64::from_le_bytes(inputs_bytes[off + 8..off + 16].try_into().unwrap());
         let b_bits = u64::from_le_bytes(inputs_bytes[off + 16..off + 24].try_into().unwrap());
-        let out = eval_ka_sub_12_op(op, f64::from_bits(a_bits), f64::from_bits(b_bits))
-            .unwrap_or_else(|e| panic!("unexpected error at index {idx} ({op}): {e}"));
-        assert!(!out.is_nan(), "NaN at index {idx} ({op})");
+        let out = eval_ka_sub_12_opcode(opcode, f64::from_bits(a_bits), f64::from_bits(b_bits))
+            .unwrap_or_else(|e| panic!("unexpected error at idx={idx} op={opcode}: {e}"));
+        assert!(CanonicalF64::new(out).is_ok(), "non-canonical output at {idx}");
         out_bytes.push(0u8);
         out_bytes.extend_from_slice(&out.to_bits().to_le_bytes());
     }
 
-    let out_b3 = hash(&out_bytes).to_prefixed_hex();
-    let out_sha = sha256_hex(&out_bytes);
-    let in_b3 = hash(&inputs_bytes).to_prefixed_hex();
+    let in_b3 = format!("blake3:{}", hash(&inputs_bytes).to_hex());
     let in_sha = sha256_hex(&inputs_bytes);
-    let exp_max = exp(f64::from_bits(0x4086_2e42_fefa_39ef)).unwrap();
-    let ln_sub = ln(MIN_POSITIVE_SUBNORMAL_F64).unwrap();
+    let out_b3 = format!("blake3:{}", hash(&out_bytes).to_hex());
+    let out_sha = sha256_hex(&out_bytes);
+    let exp_max = exp(f64::from_bits(0x4086_2e42_fefa_39ef)).unwrap().to_bits();
+    let ln_sub = ln(MIN_POSITIVE_SUBNORMAL_F64).unwrap().to_bits();
     println!("KA_SUB_12_INPUTS_BLAKE3={in_b3}");
     println!("KA_SUB_12_INPUTS_SHA256={in_sha}");
     println!("KA_SUB_12_OUTPUT_BLAKE3={out_b3}");
     println!("KA_SUB_12_OUTPUT_SHA256={out_sha}");
-    println!("KA_SUB_12_EXP_MAX_FINITE_BITS=0x{:016x}", exp_max.to_bits());
-    println!("KA_SUB_12_LN_MIN_SUBNORMAL_BITS=0x{:016x}", ln_sub.to_bits());
+    println!("KA_SUB_12_OUTPUT_LEN={}", out_bytes.len());
+    println!("KA_SUB_12_EXP_MAX_FINITE_BITS=0x{exp_max:016x}");
+    println!("KA_SUB_12_LN_MIN_SUBNORMAL_BITS=0x{ln_sub:016x}");
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (chunk_idx, chunk) in out_bytes.chunks(900).enumerate() {
+        let mut s = String::with_capacity(chunk.len() * 2);
+        for &b in chunk {
+            s.push(HEX[(b >> 4) as usize] as char);
+            s.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        println!("KA_SUB_12_HEX:{chunk_idx:03}:{s}");
+    }
 }
 
 // ============================================================================
-// Negative Tests: Classification, ThreadVariant Exclusion, D-12 / L-6
+// 2. REVIEW-falsepass-3 12.4: NaN Guards (det + sqrt), Duplicate-Key Reduce,
+//    and Exact WorldId Error Variants
 // ============================================================================
 
 #[test]
-fn neg_unclassified_field_and_thread_variant_excluded() {
-    // Every public output type in fpline-core must be fully classified and authoritative-safe (AC3).
-    let schemas = all_core_output_schemas();
-    assert!(schemas.len() >= 25, "expected all public output types registered");
-    for s in &schemas {
-        validate_output_schema(s, true)
-            .unwrap_or_else(|e| panic!("core schema `{}` failed INV-SUB-23: {e:?}", s.type_name));
+fn det_nan_and_domain_guards_all_ops_including_sqrt_pow_atan2() {
+    // Explicit NaN rejection on every `det` function (both arguments for binary ops).
+    assert_eq!(exp(f64::NAN), Err(NumericError::NaN));
+    assert_eq!(ln(f64::NAN), Err(NumericError::NaN));
+    assert_eq!(pow(f64::NAN, 2.0), Err(NumericError::NaN));
+    assert_eq!(pow(2.0, f64::NAN), Err(NumericError::NaN));
+    assert_eq!(pow(f64::NAN, f64::NAN), Err(NumericError::NaN));
+    assert_eq!(sin(f64::NAN), Err(NumericError::NaN));
+    assert_eq!(cos(f64::NAN), Err(NumericError::NaN));
+    assert_eq!(atan2(f64::NAN, 1.0), Err(NumericError::NaN));
+    assert_eq!(atan2(1.0, f64::NAN), Err(NumericError::NaN));
+    assert_eq!(atan2(f64::NAN, f64::NAN), Err(NumericError::NaN));
+    assert_eq!(cbrt(f64::NAN), Err(NumericError::NaN));
+
+    // IEEE-754 f64::sqrt NaN/negative inputs rejected at the CanonicalF64 boundary.
+    assert_eq!(CanonicalF64::new(f64::NAN.sqrt()), Err(NumericError::NaN));
+    assert_eq!(CanonicalF64::new((-1.0_f64).sqrt()), Err(NumericError::NaN));
+    assert_eq!(
+        CanonicalF64::new(f64::INFINITY.sqrt()),
+        Err(NumericError::NonFinite)
+    );
+    assert_eq!(
+        CanonicalF64::new((-0.0_f64).sqrt()),
+        Err(NumericError::NegativeZero)
+    );
+    assert_eq!(CanonicalF64::new(0.0_f64.sqrt()).unwrap().to_bits(), 0);
+
+    // Negative-zero outputs from det are canonicalized to +0.0.
+    assert_eq!(atan2(-0.0, 1.0).unwrap().to_bits(), 0);
+    assert_eq!(cbrt(-0.0).unwrap().to_bits(), 0);
+    assert_eq!(sin(-0.0).unwrap().to_bits(), 0);
+}
+
+#[test]
+fn reduce_duplicate_key_permutation_property() {
+    // REVIEW-falsepass-3 12.4: all 6 arrival permutations of `[(k, 1e16), (k, -1e16), (k, 1.0)]`
+    // MUST refuse with `NumericError::DuplicateCanonicalIndex` rather than depending on order.
+    let triples = [
+        [("k", 1e16_f64), ("k", -1e16_f64), ("k", 1.0_f64)],
+        [("k", 1e16_f64), ("k", 1.0_f64), ("k", -1e16_f64)],
+        [("k", -1e16_f64), ("k", 1e16_f64), ("k", 1.0_f64)],
+        [("k", -1e16_f64), ("k", 1.0_f64), ("k", 1e16_f64)],
+        [("k", 1.0_f64), ("k", 1e16_f64), ("k", -1e16_f64)],
+        [("k", 1.0_f64), ("k", -1e16_f64), ("k", 1e16_f64)],
+    ];
+    for perm in triples {
+        assert_eq!(
+            canonical_sum(perm),
+            Err(NumericError::DuplicateCanonicalIndex),
+            "duplicate key permutation {perm:?} must return DuplicateCanonicalIndex"
+        );
     }
 
-    // Negative: unclassified_field fails classification check.
-    let bad_unclassified = OutputSchema {
-        type_name: "SyntheticOutput",
-        authoritative: true,
-        fields: vec![
-            FieldClass::classified("id", OutputClass::Exact),
-            FieldClass::unclassified("mystery_metric"),
-        ],
-    };
-    let errs = validate_output_schema(&bad_unclassified, true)
-        .expect_err("unclassified field MUST fail schema validation");
-    assert!(
-        errs.iter().any(|e| matches!(
-            e,
-            SchemaClassificationError::UnclassifiedField {
-                field_name: "mystery_metric",
-                ..
-            }
-        )),
-        "expected UnclassifiedField diagnostic, got: {errs:?}"
+    // Distinct keys over all 6 permutations MUST produce bit-identical results.
+    let distinct_perms = [
+        [("k1", 1e16_f64), ("k2", -1e16_f64), ("k3", 1.0_f64)],
+        [("k1", 1e16_f64), ("k3", 1.0_f64), ("k2", -1e16_f64)],
+        [("k2", -1e16_f64), ("k1", 1e16_f64), ("k3", 1.0_f64)],
+        [("k2", -1e16_f64), ("k3", 1.0_f64), ("k1", 1e16_f64)],
+        [("k3", 1.0_f64), ("k1", 1e16_f64), ("k2", -1e16_f64)],
+        [("k3", 1.0_f64), ("k2", -1e16_f64), ("k1", 1e16_f64)],
+    ];
+    let baseline = canonical_sum(distinct_perms[0]).unwrap().to_bits();
+    for perm in &distinct_perms[1..] {
+        assert_eq!(canonical_sum(*perm).unwrap().to_bits(), baseline);
+    }
+
+    // Parallel worker-count independence (1, 2, 8 workers) over canonical order.
+    let items: Vec<(u32, f64)> = (0..1024u32)
+        .map(|i| {
+            let v = match i % 4 {
+                0 => 1e12 + f64::from(i) * 0.125,
+                1 => -1e12 + f64::from(i) * 0.25,
+                2 => 0.0625,
+                _ => -0.03125,
+            };
+            (i, v)
+        })
+        .collect();
+    let expected = canonical_sum(items.clone()).unwrap().to_bits();
+    for workers in [1usize, 2, 8] {
+        let collected = thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|w| {
+                    let slice = &items;
+                    scope.spawn(move || {
+                        slice
+                            .iter()
+                            .skip(w)
+                            .step_by(workers)
+                            .copied()
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .rev()
+                .flat_map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(canonical_sum(collected).unwrap().to_bits(), expected);
+    }
+    assert_eq!(pairwise_sum(&[f64::INFINITY]), Err(NumericError::NonFinite));
+    assert_eq!(checked_sum_i128([i128::MAX, 1]), Err(NumericError::Overflow));
+}
+
+#[test]
+fn world_id_shared_corpus_exact_error_variants() {
+    let corpus = world_id_cases::load().unwrap();
+    assert!(corpus.valid.len() >= 16, "expected >= 16 valid worlds");
+    assert!(corpus.malformed.len() >= 30, "expected >= 30 malformed worlds");
+
+    for raw in &corpus.valid {
+        let w = WorldId::parse(raw).unwrap_or_else(|e| panic!("valid `{raw}` failed: {e}"));
+        let printed = w.to_string();
+        assert_eq!(&printed, raw);
+        assert!(!printed.contains(':'));
+        assert_eq!(WorldId::parse(&printed).unwrap(), w);
+        assert_eq!(
+            WorldId::from_canonical_bytes(&w.to_canonical_bytes()).unwrap(),
+            w
+        );
+    }
+
+    let mut seen_error_variants = BTreeSet::new();
+    for (raw, expected_label) in &corpus.malformed {
+        let expected = parse_expected_id_error(expected_label);
+        let actual = WorldId::parse(raw)
+            .expect_err(&format!("malformed world `{raw}` must fail with {expected:?}"));
+        assert_eq!(
+            actual, expected,
+            "malformed world `{raw}` returned wrong IdError variant"
+        );
+        seen_error_variants.insert(expected_label.clone());
+    }
+
+    // Also test TooLong (segment > 256 and whole string > 528) and InvalidUtf8 explicitly.
+    let long_seg = format!("shp.{}", "a".repeat(257));
+    assert_eq!(WorldId::parse(&long_seg), Err(IdError::TooLong));
+    let long_total = format!("shp.{}", "a".repeat(530));
+    assert_eq!(WorldId::parse(&long_total), Err(IdError::TooLong));
+    assert_eq!(
+        WorldId::from_canonical_bytes(&[0xff, 0xfe]),
+        Err(IdError::InvalidUtf8)
+    );
+    for req in ["InvalidWorld", "InvalidOpid", "Empty", "InvalidCharacter", "InvalidSuffix"] {
+        assert!(
+            seen_error_variants.contains(req),
+            "corpus must exercise IdError::{req}"
+        );
+    }
+}
+
+#[test]
+fn world_id_corpus_refuses_declared_row_without_raw() {
+    let source = fs::read_to_string(world_id_cases::PATH).unwrap();
+    let line = "raw = \"gym.w7kq2ma.3e81c0d9\"\n";
+    let (prefix, _) = source.split_once(line).expect("unknown-prefix regression case");
+    // Count table headers only: the corpus's leading comment also mentions `[[malformed]]`.
+    let row = prefix.lines().filter(|text| text.trim_end() == "[[malformed]]").count();
+    let mutant = source.replacen(line, "", 1);
+    assert_eq!(
+        world_id_cases::parse(&mutant).unwrap_err(),
+        format!("WorldId malformed row {row} is missing string field raw")
+    );
+}
+
+// ============================================================================
+// 3. Pin Integrity, Classification, IDs, and D-12 / L-6 Closure Guards
+// ============================================================================
+
+#[test]
+fn blake3_vectors_sha256_and_fd_core_00_pins_match() {
+    let root = repo_root();
+    let vec_bytes = fs::read(root.join("crates/fpline-core/fixtures/blake3/test_vectors.json"))
+        .expect("read blake3/test_vectors.json");
+    assert_eq!(
+        sha256_hex(&vec_bytes),
+        PINNED_BLAKE3_VECTORS_SHA256,
+        "upstream BLAKE3 test_vectors.json SHA-256 drift"
     );
 
-    // Negative: ThreadVariant rejected from certification, scoring, and authority.
-    assert!(!OutputClass::ThreadVariant.is_certifiable());
-    assert!(!OutputClass::ThreadVariant.is_scorable());
-    assert!(!OutputClass::ThreadVariant.is_authoritative());
-    assert!(OutputClass::Exact.is_certifiable() && OutputClass::BitwisePortable.is_certifiable());
-    assert!(OutputClass::DeterministicPerIsa.requires_tolerance_row());
+    let lock_text = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+    let fd_toml =
+        fs::read_to_string(root.join("registries/fd-core-00.toml")).expect("read fd-core-00.toml");
+    let stack_lock =
+        fs::read_to_string(root.join("franken-stack.lock")).expect("read franken-stack.lock");
 
-    let tv_schema = OutputSchema {
-        type_name: "SyntheticAuthoritative",
-        authoritative: true,
-        fields: vec![
-            FieldClass::classified("digest", OutputClass::BitwisePortable),
-            FieldClass::classified("elapsed_ns", OutputClass::ThreadVariant),
-        ],
-    };
-    let tv_errs = validate_output_schema(&tv_schema, true)
-        .expect_err("ThreadVariant in authoritative schema MUST fail");
-    assert!(tv_errs.iter().any(|e| matches!(
-        e,
-        SchemaClassificationError::ThreadVariantInAuthority {
-            field_name: "elapsed_ns",
-            ..
-        }
-    )));
+    let blake3_cs = cargo_lock_package_checksum(&lock_text, "blake3", "1.8.2")
+        .expect("Cargo.lock blake3@1.8.2");
+    let libm_cs =
+        cargo_lock_package_checksum(&lock_text, "libm", "0.2.15").expect("Cargo.lock libm@0.2.15");
+    assert!(fd_toml.contains(&blake3_cs) && fd_toml.contains(&libm_cs));
+    assert!(stack_lock.contains("id = \"FD-CORE-00\""));
+    assert!(stack_lock.contains(&blake3_cs) && stack_lock.contains(&libm_cs));
 
-    // Compile-time marker wrappers: Exact and BitwisePortable expose `as_certified_ref`;
-    // ThreadVariant only exposes diagnostic inspection.
-    let exact_val: Classified<u64, Exact> = Classified::new(42);
-    let portable_val: Classified<f64, BitwisePortable> = Classified::new(1.0);
-    let diag_val: Classified<u64, ThreadVariant> = Classified::new(99);
-    assert_eq!(*exact_val.as_certified_ref(), 42);
-    assert_eq!(portable_val.as_certified_ref().to_bits(), 1.0_f64.to_bits());
-    assert_eq!(*diag_val.as_diagnostic_ref(), 99);
-    assert_eq!(diag_val.output_class(), OutputClass::ThreadVariant);
+    // Verify all 3 BLAKE3 modes + EffectDigest + Hasher streaming.
+    let key = *b"whats the Elvish word for friend";
+    let h = hash(b"abc");
+    let kh = keyed_hash(&key, b"abc");
+    let dk = Digest::from_bytes(derive_key("fpline.bd012.test/v1", b"abc"));
+    assert_ne!(h, kh);
+    assert_ne!(h, dk);
+    assert_ne!(kh, dk);
+    assert_eq!(EffectDigest::of(b"abc").as_bytes(), h.as_bytes());
+    let mut inc = Hasher::new();
+    inc.update(b"a").update(b"bc");
+    assert_eq!(inc.finalize(), h);
+}
+
+#[test]
+fn output_classification_and_ids_smoke() {
+    assert_eq!(Digest::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert_eq!(EffectDigest::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert_eq!(CanonicalF64::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert_eq!(WorldId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(DeploymentId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(EpisodeAlias::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(Opid::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(BasisId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(ClaimId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(MeterId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(CalendarId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(ClauseId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(DomainId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(PlanId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(RuleId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(RuntimeId::OUTPUT_CLASS, OutputClass::Exact);
+    assert_eq!(TariffId::OUTPUT_CLASS, OutputClass::Exact);
+
+    assert!(!OutputClass::ThreadVariant.is_authority_eligible());
+    assert!(OutputClass::ThreadVariant.require_authority().is_err());
+    assert_eq!(Classified::<u64, Exact>::new(1).into_authority(), 1);
+    assert_eq!(
+        Classified::<u64, BitwisePortable>::new(2).into_authority(),
+        2
+    );
+    let tv = Classified::<u64, ThreadVariant>::new(99);
+    assert_eq!(*tv.get(), 99);
+
+    let retired = ParsedId::parse("FPLINE-REF-381").unwrap();
+    let target = ParsedId::parse("FPLINE-REF-301").unwrap();
+    let mut tombstones = Tombstones::default();
+    tombstones.insert(retired.clone(), target.clone()).unwrap();
+    assert_eq!(tombstones.resolve(&retired), &target);
+}
+
+#[test]
+fn rate_basis_movement_and_evidence_have_their_own_field_classes() {
+    assert_eq!(RateBasisMovement::OUTPUT_CLASS, OutputClass::Exact);
+    assert!(RateBasisMovement::FIELD_CLASSES.iter().all(|(_, class)| *class == OutputClass::Exact));
+    assert_eq!(RateBasisEvidence::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert!(RateBasisEvidence::FIELD_CLASSES.contains(&("original_tag", OutputClass::Exact)));
+    assert!(RateBasisEvidence::FIELD_CLASSES.contains(&("receipt_digest", OutputClass::BitwisePortable)));
+    assert!(RateBasisEvidence::FIELD_CLASSES.contains(&("source_digest", OutputClass::BitwisePortable)));
+    assert_eq!(RateBasisHandoff::OUTPUT_CLASS, OutputClass::BitwisePortable);
+    assert!(RateBasisHandoff::FIELD_CLASSES.contains(&("movement", OutputClass::Exact)));
+    assert!(RateBasisHandoff::FIELD_CLASSES.contains(&("evidence", OutputClass::BitwisePortable)));
 }
 
 #[test]
 fn neg_no_lift_row_and_no_frankensim_deps() {
     let root = repo_root();
-    let lifts_text = fs::read_to_string(root.join("registries/lifts.toml"))
-        .expect("read registries/lifts.toml");
-    // Strip comments so policy comments mentioning fs-blake3/fs-math do not false-positive,
-    // and assert zero [[lift]] rows exist for hash/det/fpline-core (L-6).
-    let non_comment: String = lifts_text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        !non_comment.contains("[[lift]]"),
-        "M0 registries/lifts.toml must carry zero [[lift]] rows (L-6, D-12)"
+    let lifts = fs::read_to_string(root.join("registries/lifts.toml")).expect("read lifts.toml");
+    // Parse with BD-006's real TOML parser (`xtask/src/toml_lite.rs`) rather than a hand-rolled
+    // line scanner so comments, literal/multiline strings, quoted/spaced table headers, dotted
+    // subtables, and inline arrays are all handled faithfully (int2 failure 1).
+    let live_doc = check_zero_lifts_toml(&lifts)
+        .expect("M0 lifts.toml must parse cleanly with zero [[lift]] rows (D-12 / L-6)");
+    assert_eq!(
+        live_doc.root.get("schema_version").and_then(toml_lite::Value::as_i64),
+        Some(2),
+        "M0 lifts.toml must declare schema_version = 2"
     );
-    assert!(!non_comment.contains("fs-blake3") && !non_comment.contains("fs-math"));
 
-    // Confirm crates/fpline-core/Cargo.toml carries only FD-CORE-00 (portable blake3 + libm)
-    // and zero frankensim/asupersync/fsqlite/rand/serde dependencies.
-    let manifest = fs::read_to_string(root.join("crates/fpline-core/Cargo.toml"))
-        .expect("read crates/fpline-core/Cargo.toml");
-    for forbidden in ["fs-blake3", "fs-math", "frankensim", "asupersync", "fsqlite", "rand", "serde"] {
+    // Edge matrix — cases that MUST pass with zero lifts:
+    type CleanLiftCase = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+    let clean_cases: &[CleanLiftCase] = &[
+        (
+            "comment_only",
+            "# [[lift]] comment only\nschema_version = 2\n",
+            None,
+        ),
+        (
+            "double_quoted_hash",
+            "schema_version = 2\nnote = \"a # [[lift]]\"\n",
+            Some(("note", "a # [[lift]]")),
+        ),
+        (
+            "single_quoted_hash",
+            "schema_version = 2\nnote = 'a # [[lift]]'\n",
+            Some(("note", "a # [[lift]]")),
+        ),
+        (
+            "single_quoted_dquote_with_trailing_comment",
+            "schema_version = 2\nnote = 'a\"b' # [[lift]]\n",
+            Some(("note", "a\"b")),
+        ),
+        (
+            "multiline_basic_string_holding_lift",
+            "schema_version = 2\nnote = \"\"\"\n[[lift]]\n\"\"\"\n",
+            Some(("note", "[[lift]]\n")),
+        ),
+        (
+            "multiline_literal_string_holding_lift",
+            "schema_version = 2\nnote = '''\n[[lift]]\n'''\n",
+            Some(("note", "[[lift]]\n")),
+        ),
+        (
+            "explicit_empty_lift_array",
+            "schema_version = 2\nlift = []\n",
+            None,
+        ),
+    ];
+    for (label, sample, exp_kv) in clean_cases {
+        let doc = check_zero_lifts_toml(sample)
+            .unwrap_or_else(|e| panic!("clean TOML edge case `{label}` must pass: {e}"));
+        if let Some((k, exp_v)) = exp_kv {
+            assert_eq!(
+                doc.root.get(*k).and_then(toml_lite::Value::as_str),
+                Some(*exp_v),
+                "clean TOML edge case `{label}` misparsed `{k}`"
+            );
+        }
+    }
+
+    // Edge matrix — cases that MUST fail closed (non-empty lift array, non-array lift key, or parse error):
+    let rejected_cases: &[(&str, &str)] = &[
+        ("standard_lift_row", "schema_version = 2\n[[lift]]\nsource = \"a\"\n"),
+        (
+            "lift_row_trailing_comment",
+            "schema_version = 2\n[[lift]] # trailing comment\nsource = \"a\"\n",
+        ),
+        ("spaced_brackets_lift", "schema_version = 2\n[[ lift ]]\nsource = \"a\"\n"),
+        ("double_quoted_table_key", "schema_version = 2\n[[\"lift\"]]\nsource = \"a\"\n"),
+        ("single_quoted_table_key", "schema_version = 2\n[['lift']]\nsource = \"a\"\n"),
+        ("empty_lift_table", "schema_version = 2\n[lift]\n"),
+        ("dotted_lift_subtable", "schema_version = 2\n[lift.sub]\nsource = \"a\"\n"),
+        ("inline_lift_array", "schema_version = 2\nlift = [{ source = \"a\" }]\n"),
+        (
+            "inline_lift_array_extra_spaces",
+            "schema_version = 2\nlift  = [{ source = \"a\" }]\n",
+        ),
+        ("scalar_empty_string_lift", "schema_version = 2\nlift = \"\"\n"),
+        ("malformed_toml", "schema_version = 2\n[[lift\n"),
+    ];
+    for (label, sample) in rejected_cases {
         assert!(
-            !manifest.contains(forbidden),
-            "crates/fpline-core/Cargo.toml must not reference `{forbidden}`"
+            check_zero_lifts_toml(sample).is_err(),
+            "TOML lift case `{label}` MUST be rejected"
         );
     }
-    assert!(manifest.contains("blake3 = { version = \"=1.8.8\""));
-    assert!(manifest.contains("\"pure\""));
-    assert!(manifest.contains("libm = { version = \"=0.2.16\", default-features = false }"));
+
+    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+    for forbidden in ["name = \"fs-blake3\"", "name = \"fs-math\"", "name = \"frankensim"] {
+        assert!(
+            !lock.contains(forbidden),
+            "forbidden frankensim crate `{forbidden}` found in Cargo.lock (D-12 / L2-01)"
+        );
+    }
 }

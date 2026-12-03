@@ -12,8 +12,8 @@
   ],
   "manifest_digest": "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67",
   "profile_row_digest": "blake3:94b4fb6dccb49fe0826b19200b40e6aa69f284a0f164dfb682530e8c37465164",
-  "resolved_graph_digest": "blake3:4aac38c74b5ba6f4ff061d68c99af8c799fafcf3d1aeb13087203f5e7087b987",
-  "lock_digest": "blake3:5118f731f6622010330155f4cc9e06a74c5e065c1e753e04bf713a05b4e5fabd",
+  "resolved_graph_digest": "blake3:b79f52624fe9d23b0c62af756de77fcafde53f06d22981479bea1162c195b7fa",
+  "lock_digest": "blake3:3fc48f8cc205e79434a1fc59d312204ed498e0e705207a44884c91ccdc6964e7",
   "declared_features": {
     "fpline-cli": [
       "m0"

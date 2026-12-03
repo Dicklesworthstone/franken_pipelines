@@ -1,0 +1,23 @@
+# Independent analytic comparisons for the partial BD-039 calculation library.
+# Formula source: plan sections 10.5, 33.7 and 51.8 / BD-039.
+# Gaussian and Gaussian-expectation values were evaluated independently at
+# 80 decimal digits with mpmath, not by the Rust candidate.
+# This is a local mathematical fixture, not a BD-041 captured-source receipt.
+# case<TAB>expected
+gaussian_standard_zero	0.233694977255109068931812668307991151107666633
+gaussian_standard_07	0.421569170073464006619184580746674340782596691
+gaussian_worked_012	0.13705562237540304627343091818710161296
+gaussian_worked_2	0.47536215772334608073212191817753646770
+gaussian_worked_002	0.18871620832904487426103844086702556664
+winkler_worked	0.8
+winkler_wide	10
+brier_015	0.7225
+brier_005	0.9025
+log_015	1.897119984885881302039978339220015071029031
+log_005	2.995732273553990993435223576142540775676602
+gaussian_log_tail_40	800.9189385332046727417803297364056176398614
+expected_winkler_honest	4.125425619450519877635117957625544760
+expected_winkler_inflated	4.404080893527763984958535725609901352
+expected_crps_honest	0.564189583547756286948079451560772586
+expected_crps_inflated	0.572001513052877297163629788773120698
+

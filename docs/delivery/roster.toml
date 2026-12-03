@@ -1,44 +1,78 @@
 # docs/delivery/roster.toml — BD-001 delivery runner roster (OPEN-001 / L2-02)
 #
-# Honest state as of 2026-11-29: the owner has not yet recorded an OPEN-001 question (b)
-# decision. Therefore zero [[decision]] rows are present and every runner is marked
-# `covered = false`. No covered bead (asupersync-, fsqlite-, or frankensim-derived code)
-# may be assigned until the owner records an OPEN-001 question (b) decision and adds its
-# [[decision]] row with `record_digest` checked by a non-transcriber.
+# State as of 2026-12-02: the owner recorded an OPEN-001 question (b) decision,
+# odr_open_001_b_20261202_01. The decision record is
+# docs/delivery/decisions/odr_open_001_b_20261202_01.md, and record_digest below is
+# the BLAKE3 digest of that file's bytes. The decision text stays outside this roster.
+# Every covered runner cites the decision through owner_decision_ref. The codex-review
+# rows are the 2026-11-29 bead-polishing runners and stay uncovered.
 
 schema = 1
+
+[[decision]]
+decision_id = "odr_open_001_b_20261202_01"
+question = "b"
+covered_operators = ["owner"]
+covered_model_families = ["claude", "codex-gpt", "gemini"]
+covered_scope = ["development", "test", "ci", "verification", "review"]
+recorded_at = "2026-12-02T05:50:00Z"
+record_digest = "blake3:b08c966c9a106bede786b2cb8d2c5e060a031b50524876b0ba26f6a90b82be9b"
+transcriber = "claude-orchestrator"
+reviewer = "codex-build-1"
 
 [[runner]]
 runner_id = "agy-build-1"
 operator = "owner"
 model_family = "gemini"
-assigned_scope = ["implementation", "uncovered M0 beads"]
-covered = false
-recorded_at = "2026-11-29T19:45:00Z"
+assigned_scope = ["development", "test"]
+covered = true
+owner_decision_ref = "odr_open_001_b_20261202_01"
+recorded_at = "2026-12-02T05:50:00Z"
 
 [[runner]]
 runner_id = "agy-build-2"
 operator = "owner"
 model_family = "gemini"
-assigned_scope = ["implementation", "uncovered M0 beads"]
-covered = false
-recorded_at = "2026-11-29T19:45:00Z"
+assigned_scope = ["development", "test"]
+covered = true
+owner_decision_ref = "odr_open_001_b_20261202_01"
+recorded_at = "2026-12-02T05:50:00Z"
 
 [[runner]]
 runner_id = "agy-build-3"
 operator = "owner"
 model_family = "gemini"
-assigned_scope = ["implementation", "uncovered M0 beads"]
-covered = false
-recorded_at = "2026-11-29T19:45:00Z"
+assigned_scope = ["development", "test"]
+covered = true
+owner_decision_ref = "odr_open_001_b_20261202_01"
+recorded_at = "2026-12-02T05:50:00Z"
 
 [[runner]]
 runner_id = "claude-orchestrator"
 operator = "owner"
 model_family = "claude"
-assigned_scope = ["verification builds of uncovered beads"]
-covered = false
-recorded_at = "2026-11-29T19:45:00Z"
+assigned_scope = ["development", "test", "ci", "verification"]
+covered = true
+owner_decision_ref = "odr_open_001_b_20261202_01"
+recorded_at = "2026-12-02T05:50:00Z"
+
+[[runner]]
+runner_id = "codex-build-1"
+operator = "owner"
+model_family = "codex-gpt"
+assigned_scope = ["development", "test", "review"]
+covered = true
+owner_decision_ref = "odr_open_001_b_20261202_01"
+recorded_at = "2026-12-02T05:50:00Z"
+
+[[runner]]
+runner_id = "codex-build-2"
+operator = "owner"
+model_family = "codex-gpt"
+assigned_scope = ["development", "test", "review"]
+covered = true
+owner_decision_ref = "odr_open_001_b_20261202_01"
+recorded_at = "2026-12-02T05:50:00Z"
 
 [[runner]]
 runner_id = "codex-review-0"

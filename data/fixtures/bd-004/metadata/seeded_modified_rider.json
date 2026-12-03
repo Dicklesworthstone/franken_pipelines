@@ -36,7 +36,7 @@
         {
           "name": "ring",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "req": "=0.17.8",
+          "req": "=0.17.14",
           "kind": null,
           "rename": null,
           "optional": false,
@@ -281,8 +281,8 @@
     },
     {
       "name": "ring",
-      "version": "0.17.8",
-      "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+      "version": "0.17.14",
+      "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
       "license": "ISC AND MIT AND OpenSSL",
       "license_file": null,
       "description": "",
@@ -297,7 +297,7 @@
             "lib"
           ],
           "name": "ring",
-          "src_path": "${FIXTURE_ROOT}/vendor/ring-0.17.8/src/lib.rs",
+          "src_path": "${FIXTURE_ROOT}/vendor/ring-0.17.14/src/lib.rs",
           "edition": "2024",
           "doc": true,
           "doctest": true,
@@ -311,7 +311,7 @@
             "bin"
           ],
           "name": "build-script-build",
-          "src_path": "${FIXTURE_ROOT}/vendor/ring-0.17.8/src/lib.rs",
+          "src_path": "${FIXTURE_ROOT}/vendor/ring-0.17.14/src/lib.rs",
           "edition": "2024",
           "doc": false,
           "doctest": false,
@@ -319,7 +319,7 @@
         }
       ],
       "features": {},
-      "manifest_path": "${FIXTURE_ROOT}/vendor/ring-0.17.8/Cargo.toml",
+      "manifest_path": "${FIXTURE_ROOT}/vendor/ring-0.17.14/Cargo.toml",
       "metadata": null,
       "publish": null,
       "authors": [],
@@ -330,7 +330,7 @@
       "homepage": null,
       "documentation": null,
       "edition": "2024",
-      "links": "ring_core_0_17_8",
+      "links": "ring_core_0_17_14",
       "default_run": null,
       "rust_version": null
     },
@@ -397,7 +397,7 @@
         "dependencies": [
           "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
           "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
-          "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8"
+          "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14"
         ],
         "deps": [
           {
@@ -422,7 +422,7 @@
           },
           {
             "name": "ring",
-            "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+            "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
             "dep_kinds": [
               {
                 "kind": null,
@@ -500,7 +500,7 @@
         ]
       },
       {
-        "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8",
+        "id": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "dependencies": [],
         "deps": [],
         "features": []

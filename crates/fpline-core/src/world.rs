@@ -1,292 +1,130 @@
-//! Canonical `WorldId` value type, §6.3 dotted text grammar, and canonical bytes
-//! (PR4 lead ruling, §6.3, §6.4, §42.2 L-1).
+//! The single parser and printer for §6.3's world key segment.
 //!
-//! This module is the **single** parser and printer for §6.3 world strings across the
-//! entire workspace (`fpline-authz` BD-034 and `fpline-verbs` BD-044 call here and never
-//! re-parse world strings):
-//! - `sim.<scenario>.<seal8>`: `<scenario>` = `w` + 6 RFC 4648 lowercase base-32 chars (`[a-z2-7]`),
-//!   `<seal8>` = 8 lowercase hex chars (`[0-9a-f]{8}`).
-//! - `shp.<dep>`: `<dep>` = 1..=32 RFC 4648 lowercase base-32 chars (`[a-z2-7]`).
-//! - `sho.<dep>.<opid>`: `<dep>` as above, `<opid>` = 1..=12 ASCII digits (non-zero PHMSA OPID).
-//! - `live.<dep>.<opid>`: `<dep>` and `<opid>` as above.
-//!
-//! Every printed `WorldId` is a single `:`-free ASCII key segment (§6.4) with exact
-//! `parse(print(w)) == w` and `print(parse(s)) == s` round-trip guarantees.
+//! Constructing a value confers no authority. Deployment context, alias minting,
+//! and the mapping from opaque episode aliases to sealed truth belong to the
+//! owning services, never to this value-type crate.
+use crate::{
+    determinism::{ClassifiedOutput, OutputClass, classify_output_fields},
+    ids::{IdError, segment},
+};
+use std::{fmt, str::FromStr};
 
-use core::fmt;
-use core::str::FromStr;
-
-use crate::class::{ClassifiedOutput, FieldClass, OutputClass, OutputSchema};
-
-/// Canonical byte format version tag for [`WorldId::to_canonical_bytes`].
-const WORLD_CANON_VERSION: u8 = 1;
-const TAG_SIM: u8 = 1;
-const TAG_SHADOW_PUBLIC: u8 = 2;
-const TAG_SHADOW_OPERATOR: u8 = 3;
-const TAG_LIVE: u8 = 4;
-
-/// Maximum byte length of a deployment slug (`<dep>`).
-pub const MAX_DEPLOYMENT_SLUG_LEN: usize = 32;
-
-/// Maximum byte length of a PHMSA operator id (`<opid>`).
-pub const MAX_OPID_LEN: usize = 12;
-
-/// Operational mode corresponding to a [`WorldId`] (§6.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WorldMode {
-    /// Sealed Gym simulation (`sim.<scenario>.<seal8>`).
-    Gym,
-    /// Public-lane Shadow (`shp.<dep>`).
-    ShadowPublic,
-    /// Operator-extract Shadow (`sho.<dep>.<opid>`).
-    ShadowOperator,
-    /// Live-advisory (`live.<dep>.<opid>`).
-    Live,
-}
-
-/// Typed validation and parse errors for §6.3 `WorldId` strings and canonical bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorldIdError {
-    /// Input was empty.
-    Empty,
-    /// Input contained forbidden whitespace, control characters, non-ASCII, or `:`.
-    ForbiddenCharacter { byte: u8 },
-    /// World kind prefix was not one of `sim`, `shp`, `sho`, or `live`.
-    UnknownPrefix { found: String },
-    /// Dotted segment count did not match the variant's grammar.
-    WrongSegmentCount {
-        prefix: &'static str,
-        expected: usize,
-        found: usize,
-    },
-    /// Sim `<scenario>` alias did not match `w[a-z2-7]{6}` (also rejects `sc_*` ids).
-    InvalidSimScenario { found: String },
-    /// Sim `<seal8>` alias did not match `[0-9a-f]{8}`.
-    InvalidSimSeal8 { found: String },
-    /// Deployment slug `<dep>` did not match RFC 4648 lowercase base-32 `[a-z2-7]{1,32}`.
-    InvalidDeploymentSlug { found: String },
-    /// Operator id `<opid>` did not match non-zero numeric PHMSA OPID `[0-9]{1,12}`.
-    InvalidOpid { found: String },
-    /// Canonical byte representation was truncated, had an unknown tag/version, or invalid UTF-8.
-    InvalidCanonicalBytes { detail: &'static str },
-}
-
-impl fmt::Display for WorldIdError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => f.write_str("world id is empty"),
-            Self::ForbiddenCharacter { byte } => {
-                write!(f, "world id contains forbidden byte 0x{byte:02x}")
-            }
-            Self::UnknownPrefix { found } => {
-                write!(
-                    f,
-                    "unknown world prefix `{found}` (expected `sim`, `shp`, `sho`, or `live`)"
-                )
-            }
-            Self::WrongSegmentCount {
-                prefix,
-                expected,
-                found,
-            } => write!(
-                f,
-                "world `{prefix}` expects {expected} dot-separated segments, got {found}"
-            ),
-            Self::InvalidSimScenario { found } => write!(
-                f,
-                "invalid sim scenario alias `{found}` (expected `w` + 6 lowercase RFC 4648 base-32 chars `[a-z2-7]`; never `sc_`)"
-            ),
-            Self::InvalidSimSeal8 { found } => write!(
-                f,
-                "invalid sim seal8 `{found}` (expected 8 lowercase hex chars `[0-9a-f]`)"
-            ),
-            Self::InvalidDeploymentSlug { found } => write!(
-                f,
-                "invalid deployment slug `{found}` (expected 1..={MAX_DEPLOYMENT_SLUG_LEN} lowercase RFC 4648 base-32 chars `[a-z2-7]`)"
-            ),
-            Self::InvalidOpid { found } => write!(
-                f,
-                "invalid PHMSA opid `{found}` (expected 1..={MAX_OPID_LEN} ASCII digits with at least one non-zero digit)"
-            ),
-            Self::InvalidCanonicalBytes { detail } => {
-                write!(f, "invalid canonical WorldId bytes: {detail}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for WorldIdError {}
-
-fn is_lower_base32_byte(b: u8) -> bool {
-    matches!(b, b'a'..=b'z' | b'2'..=b'7')
-}
-
-fn is_lower_hex_byte(b: u8) -> bool {
-    matches!(b, b'0'..=b'9' | b'a'..=b'f')
-}
-
-/// Opaque per-episode Gym alias (`<scenario>.<seal8>`, e.g., `w7kq2ma.3e81c0d9`).
-///
-/// Both components are CSPRNG-drawn opaque aliases minted by `fpline-scored`;
-/// `fpline-core` validates and compares them without ever resolving or deriving
-/// them from `ScenarioId` (`sc_`) or sealed seeds (§6.3, §32.9).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct EpisodeAlias {
-    scenario: String,
-    seal8: String,
-}
-
-impl EpisodeAlias {
-    /// Validates and constructs an [`EpisodeAlias`] from `<scenario>` and `<seal8>`.
-    pub fn new(scenario: &str, seal8: &str) -> Result<Self, WorldIdError> {
-        let sb = scenario.as_bytes();
-        if sb.len() != 7 || sb[0] != b'w' || !sb[1..].iter().copied().all(is_lower_base32_byte) {
-            return Err(WorldIdError::InvalidSimScenario {
-                found: scenario.to_owned(),
-            });
-        }
-        let hb = seal8.as_bytes();
-        if hb.len() != 8 || !hb.iter().copied().all(is_lower_hex_byte) {
-            return Err(WorldIdError::InvalidSimSeal8 {
-                found: seal8.to_owned(),
-            });
-        }
-        Ok(Self {
-            scenario: scenario.to_owned(),
-            seal8: seal8.to_owned(),
-        })
-    }
-
-    /// Returns the opaque `<scenario>` segment (`w` + 6 base-32 chars).
-    #[must_use]
-    pub fn scenario(&self) -> &str {
-        &self.scenario
-    }
-
-    /// Returns the opaque `<seal8>` segment (8 lowercase hex chars).
-    #[must_use]
-    pub fn seal8(&self) -> &str {
-        &self.seal8
-    }
-}
-
-impl fmt::Display for EpisodeAlias {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.scenario, self.seal8)
-    }
-}
-
-impl ClassifiedOutput for EpisodeAlias {
-    fn output_schema() -> OutputSchema {
-        OutputSchema {
-            type_name: "fpline_core::world::EpisodeAlias",
-            authoritative: true,
-            fields: vec![
-                FieldClass::classified("scenario", OutputClass::Exact),
-                FieldClass::classified("seal8", OutputClass::Exact),
-            ],
-        }
-    }
-}
-
-/// Server-assigned lower-case RFC 4648 base-32 deployment slug (`<dep>`, §6.3/§6.4).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct DeploymentId(String);
-
 impl DeploymentId {
-    /// Validates and constructs a [`DeploymentId`].
-    pub fn new(slug: &str) -> Result<Self, WorldIdError> {
-        let bytes = slug.as_bytes();
-        if bytes.is_empty()
-            || bytes.len() > MAX_DEPLOYMENT_SLUG_LEN
-            || !bytes.iter().copied().all(is_lower_base32_byte)
-        {
-            return Err(WorldIdError::InvalidDeploymentSlug {
-                found: slug.to_owned(),
-            });
-        }
-        Ok(Self(slug.to_owned()))
+    /// Parse the server-assigned lowercase base-32 slug. This validates its
+    /// canonical alphabet, not its origin or uniqueness in a deployment store.
+    pub fn new(value: impl Into<String>) -> Result<Self, IdError> {
+        let value = value.into();
+        segment(&value)?;
+        base32(&value)?;
+        Ok(Self(value))
     }
-
-    /// Returns the canonical lowercase base-32 deployment slug.
-    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
-
 impl fmt::Display for DeploymentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
-
+impl FromStr for DeploymentId {
+    type Err = IdError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
 impl ClassifiedOutput for DeploymentId {
-    fn output_schema() -> OutputSchema {
-        OutputSchema {
-            type_name: "fpline_core::world::DeploymentId",
-            authoritative: true,
-            fields: vec![FieldClass::classified("slug", OutputClass::Exact)],
-        }
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+fn base32(value: &str) -> Result<(), IdError> {
+    if value
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || matches!(b, b'2'..=b'7'))
+    {
+        Ok(())
+    } else {
+        Err(IdError::InvalidCharacter)
     }
 }
 
-/// PHMSA Operator Identifier (`<opid>`, numeric ASCII digits, non-zero).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Opid(String);
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct Opid(u32);
 impl Opid {
-    /// Validates and constructs a PHMSA [`Opid`].
-    pub fn new(raw: &str) -> Result<Self, WorldIdError> {
-        let bytes = raw.as_bytes();
-        if bytes.is_empty()
-            || bytes.len() > MAX_OPID_LEN
-            || !bytes.iter().all(u8::is_ascii_digit)
-            || !bytes.iter().any(|&b| b != b'0')
-        {
-            return Err(WorldIdError::InvalidOpid {
-                found: raw.to_owned(),
-            });
+    pub fn new(value: u32) -> Result<Self, IdError> {
+        if value == 0 {
+            Err(IdError::InvalidOpid)
+        } else {
+            Ok(Self(value))
         }
-        Ok(Self(raw.to_owned()))
     }
-
-    /// Returns the canonical numeric PHMSA OPID string.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub const fn get(self) -> u32 {
+        self.0
     }
 }
-
 impl fmt::Display for Opid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        fmt::Display::fmt(&self.0, f)
     }
 }
-
-impl ClassifiedOutput for Opid {
-    fn output_schema() -> OutputSchema {
-        OutputSchema {
-            type_name: "fpline_core::world::Opid",
-            authoritative: true,
-            fields: vec![FieldClass::classified("digits", OutputClass::Exact)],
+impl FromStr for Opid {
+    type Err = IdError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.is_empty() || value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(IdError::InvalidOpid);
         }
+        Self::new(value.parse().map_err(|_| IdError::InvalidOpid)?)
     }
 }
+impl ClassifiedOutput for Opid {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
 
-/// Stable world identity shared across all crates (§6.3, §42.2 L-1).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct EpisodeAlias {
+    scenario: String,
+    seal: [u8; 4],
+}
+impl EpisodeAlias {
+    /// Parse an opaque alias of exactly `w` and six lowercase base-32 digits.
+    /// The scorer supplies both aliases from fresh entropy; accepting their
+    /// syntax here does not prove that they were minted by that scorer.
+    pub fn new(scenario: impl Into<String>, seal: [u8; 4]) -> Result<Self, IdError> {
+        let scenario = scenario.into();
+        segment(&scenario)?;
+        if scenario.len() != 7 || !scenario.starts_with('w') {
+            return Err(IdError::InvalidWorld);
+        }
+        base32(&scenario[1..])?;
+        Ok(Self { scenario, seal })
+    }
+    pub fn scenario(&self) -> &str {
+        &self.scenario
+    }
+    pub const fn seal(&self) -> &[u8; 4] {
+        &self.seal
+    }
+}
+classify_output_fields!(EpisodeAlias, Exact, {
+    scenario: Exact,
+    seal: Exact,
+});
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum WorldId {
-    /// Gym: `sim.<scenario>.<seal8>`; mapping lives in `fpline-scored` only.
-    Sim { alias: EpisodeAlias },
-    /// Shadow on the public lane: `shp.<dep>`.
-    ShadowPublic { deployment: DeploymentId },
-    /// Shadow on authorized operator extracts: `sho.<dep>.<opid>`.
+    Sim {
+        alias: EpisodeAlias,
+    },
+    ShadowPublic {
+        deployment: DeploymentId,
+    },
     ShadowOperator {
         deployment: DeploymentId,
         opid: Opid,
     },
-    /// Live-advisory: `live.<dep>.<opid>`.
     Live {
         deployment: DeploymentId,
         opid: Opid,
@@ -294,233 +132,188 @@ pub enum WorldId {
 }
 
 impl WorldId {
-    /// Single workspace parser for §6.3 dotted world strings (PR4 lead ruling).
-    ///
-    /// Rejects empty strings, whitespace, control bytes, non-ASCII, embedded `:`,
-    /// uppercase characters, `sc_*` scenario ids, and wrong segment counts.
-    pub fn parse(input: &str) -> Result<Self, WorldIdError> {
-        if input.is_empty() {
-            return Err(WorldIdError::Empty);
+    pub fn parse(value: &str) -> Result<Self, IdError> {
+        // Bound before collecting segments. No URL decoding, trimming, case
+        // folding or alias normalization is permitted at an identity boundary.
+        if value.len() > 2 * crate::ids::MAX_ID_BYTES + 16 {
+            return Err(IdError::TooLong);
         }
-        for &b in input.as_bytes() {
-            if !b.is_ascii() || b.is_ascii_whitespace() || b.is_ascii_control() || b == b':' {
-                return Err(WorldIdError::ForbiddenCharacter { byte: b });
-            }
-        }
-        let parts: Vec<&str> = input.split('.').collect();
-        match parts[0] {
-            "sim" => {
-                if parts.len() != 3 {
-                    return Err(WorldIdError::WrongSegmentCount {
-                        prefix: "sim",
-                        expected: 3,
-                        found: parts.len(),
-                    });
+        let parts: Vec<_> = value.split('.').collect();
+        match parts.as_slice() {
+            ["sim", scenario, seal_text] => {
+                if seal_text.len() != 8 {
+                    return Err(IdError::InvalidWorld);
                 }
-                let alias = EpisodeAlias::new(parts[1], parts[2])?;
-                Ok(Self::Sim { alias })
-            }
-            "shp" => {
-                if parts.len() != 2 {
-                    return Err(WorldIdError::WrongSegmentCount {
-                        prefix: "shp",
-                        expected: 2,
-                        found: parts.len(),
-                    });
+                let mut seal = [0; 4];
+                for (index, pair) in seal_text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+                    fn nibble(value: u8) -> Result<u8, IdError> {
+                        match value {
+                            b'0'..=b'9' => Ok(value - b'0'),
+                            b'a'..=b'f' => Ok(value - b'a' + 10),
+                            _ => Err(IdError::InvalidWorld),
+                        }
+                    }
+                    seal[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
                 }
-                let deployment = DeploymentId::new(parts[1])?;
-                Ok(Self::ShadowPublic { deployment })
+                Ok(Self::Sim {
+                    alias: EpisodeAlias::new(*scenario, seal)?,
+                })
             }
-            "sho" => {
-                if parts.len() != 3 {
-                    return Err(WorldIdError::WrongSegmentCount {
-                        prefix: "sho",
-                        expected: 3,
-                        found: parts.len(),
-                    });
-                }
-                let deployment = DeploymentId::new(parts[1])?;
-                let opid = Opid::new(parts[2])?;
-                Ok(Self::ShadowOperator { deployment, opid })
-            }
-            "live" => {
-                if parts.len() != 3 {
-                    return Err(WorldIdError::WrongSegmentCount {
-                        prefix: "live",
-                        expected: 3,
-                        found: parts.len(),
-                    });
-                }
-                let deployment = DeploymentId::new(parts[1])?;
-                let opid = Opid::new(parts[2])?;
-                Ok(Self::Live { deployment, opid })
-            }
-            other => Err(WorldIdError::UnknownPrefix {
-                found: other.to_owned(),
+            ["shp", deployment] => Ok(Self::ShadowPublic {
+                deployment: deployment.parse()?,
             }),
+            ["sho", deployment, opid] => Ok(Self::ShadowOperator {
+                deployment: deployment.parse()?,
+                opid: opid.parse()?,
+            }),
+            ["live", deployment, opid] => Ok(Self::Live {
+                deployment: deployment.parse()?,
+                opid: opid.parse()?,
+            }),
+            _ => Err(IdError::InvalidWorld),
         }
     }
 
-    /// Single workspace printer for §6.3 dotted world strings (guaranteed `:`-free).
-    #[must_use]
-    pub fn to_canonical_string(&self) -> String {
-        self.to_string()
-    }
-
-    /// Returns the operational [`WorldMode`] of this world.
-    #[must_use]
-    pub const fn mode(&self) -> WorldMode {
-        match self {
-            Self::Sim { .. } => WorldMode::Gym,
-            Self::ShadowPublic { .. } => WorldMode::ShadowPublic,
-            Self::ShadowOperator { .. } => WorldMode::ShadowOperator,
-            Self::Live { .. } => WorldMode::Live,
-        }
-    }
-
-    /// Encodes `self` into deterministic versioned canonical bytes:
-    /// `[version=1, variant_tag, len_u16_le, field1..., (len_u16_le, field2...)]`.
-    #[must_use]
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(32);
-        out.push(WORLD_CANON_VERSION);
-        match self {
-            Self::Sim { alias } => {
-                out.push(TAG_SIM);
-                push_str(&mut out, alias.scenario());
-                push_str(&mut out, alias.seal8());
-            }
-            Self::ShadowPublic { deployment } => {
-                out.push(TAG_SHADOW_PUBLIC);
-                push_str(&mut out, deployment.as_str());
-            }
-            Self::ShadowOperator { deployment, opid } => {
-                out.push(TAG_SHADOW_OPERATOR);
-                push_str(&mut out, deployment.as_str());
-                push_str(&mut out, opid.as_str());
-            }
-            Self::Live { deployment, opid } => {
-                out.push(TAG_LIVE);
-                push_str(&mut out, deployment.as_str());
-                push_str(&mut out, opid.as_str());
-            }
-        }
-        out
+        self.to_string().into_bytes()
     }
 
-    /// Decodes a [`WorldId`] from bytes produced by [`Self::to_canonical_bytes`],
-    /// validating every component and rejecting trailing garbage.
-    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, WorldIdError> {
-        if bytes.len() < 2 {
-            return Err(WorldIdError::InvalidCanonicalBytes {
-                detail: "truncated header",
-            });
-        }
-        if bytes[0] != WORLD_CANON_VERSION {
-            return Err(WorldIdError::InvalidCanonicalBytes {
-                detail: "unsupported version byte",
-            });
-        }
-        let mut cursor = 2usize;
-        let world = match bytes[1] {
-            TAG_SIM => {
-                let sc = read_str(bytes, &mut cursor)?;
-                let s8 = read_str(bytes, &mut cursor)?;
-                Self::Sim {
-                    alias: EpisodeAlias::new(sc, s8)?,
-                }
-            }
-            TAG_SHADOW_PUBLIC => {
-                let dep = read_str(bytes, &mut cursor)?;
-                Self::ShadowPublic {
-                    deployment: DeploymentId::new(dep)?,
-                }
-            }
-            TAG_SHADOW_OPERATOR => {
-                let dep = read_str(bytes, &mut cursor)?;
-                let op = read_str(bytes, &mut cursor)?;
-                Self::ShadowOperator {
-                    deployment: DeploymentId::new(dep)?,
-                    opid: Opid::new(op)?,
-                }
-            }
-            TAG_LIVE => {
-                let dep = read_str(bytes, &mut cursor)?;
-                let op = read_str(bytes, &mut cursor)?;
-                Self::Live {
-                    deployment: DeploymentId::new(dep)?,
-                    opid: Opid::new(op)?,
-                }
-            }
-            _ => {
-                return Err(WorldIdError::InvalidCanonicalBytes {
-                    detail: "unknown variant tag",
-                });
-            }
-        };
-        if cursor != bytes.len() {
-            return Err(WorldIdError::InvalidCanonicalBytes {
-                detail: "trailing bytes after canonical WorldId",
-            });
-        }
-        Ok(world)
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, IdError> {
+        Self::parse(std::str::from_utf8(bytes).map_err(|_| IdError::InvalidUtf8)?)
     }
 }
-
-fn push_str(out: &mut Vec<u8>, s: &str) {
-    let len = u16::try_from(s.len()).unwrap_or(u16::MAX);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn read_str<'a>(bytes: &'a [u8], cursor: &mut usize) -> Result<&'a str, WorldIdError> {
-    if bytes.len().saturating_sub(*cursor) < 2 {
-        return Err(WorldIdError::InvalidCanonicalBytes {
-            detail: "truncated string length",
-        });
-    }
-    let len = u16::from_le_bytes([bytes[*cursor], bytes[*cursor + 1]]) as usize;
-    *cursor += 2;
-    if bytes.len().saturating_sub(*cursor) < len {
-        return Err(WorldIdError::InvalidCanonicalBytes {
-            detail: "truncated string payload",
-        });
-    }
-    let slice = &bytes[*cursor..*cursor + len];
-    *cursor += len;
-    core::str::from_utf8(slice).map_err(|_| WorldIdError::InvalidCanonicalBytes {
-        detail: "invalid UTF-8 in string payload",
-    })
-}
-
 impl fmt::Display for WorldId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Sim { alias } => write!(f, "sim.{alias}"),
+            Self::Sim { alias } => {
+                write!(f, "sim.{}.", alias.scenario)?;
+                for byte in alias.seal {
+                    write!(f, "{byte:02x}")?;
+                }
+                Ok(())
+            }
             Self::ShadowPublic { deployment } => write!(f, "shp.{deployment}"),
             Self::ShadowOperator { deployment, opid } => write!(f, "sho.{deployment}.{opid}"),
             Self::Live { deployment, opid } => write!(f, "live.{deployment}.{opid}"),
         }
     }
 }
-
 impl FromStr for WorldId {
-    type Err = WorldIdError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
+    type Err = IdError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
     }
 }
+classify_output_fields!(WorldId, Exact, [
+    Sim { alias: Exact },
+    ShadowPublic { deployment: Exact },
+    ShadowOperator { deployment: Exact, opid: Exact },
+    Live { deployment: Exact, opid: Exact },
+]);
 
-impl ClassifiedOutput for WorldId {
-    fn output_schema() -> OutputSchema {
-        OutputSchema {
-            type_name: "fpline_core::world::WorldId",
-            authoritative: true,
-            fields: vec![
-                FieldClass::classified("mode", OutputClass::Exact),
-                FieldClass::classified("canonical_text", OutputClass::Exact),
-            ],
+#[cfg(test)]
+#[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
+mod world_id_cases;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn world_text_round_trip() {
+        let corpus = world_id_cases::load().unwrap();
+        for value in corpus.valid {
+            let world = WorldId::parse(&value).unwrap_or_else(|err| panic!("{value}: {err}"));
+            assert_eq!(world.to_string(), value);
+            assert!(!world.to_string().contains(':'));
+            assert_eq!(
+                WorldId::from_canonical_bytes(&world.to_canonical_bytes()).unwrap(),
+                world
+            );
+        }
+        for (value, expected_error) in corpus.malformed {
+            let error = WorldId::parse(&value).expect_err(&format!("accepted {value:?}"));
+            assert_eq!(format!("{error:?}"), expected_error, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn every_constructor_prints_a_parseable_world() {
+        let deployment = DeploymentId::new("prod2a").unwrap();
+        let opid = Opid::new(12345).unwrap();
+        for world in [
+            WorldId::Sim {
+                alias: EpisodeAlias::new("w7kq2ma", [0, 15, 127, 255]).unwrap(),
+            },
+            WorldId::ShadowPublic {
+                deployment: deployment.clone(),
+            },
+            WorldId::ShadowOperator {
+                deployment: deployment.clone(),
+                opid,
+            },
+            WorldId::Live { deployment, opid },
+        ] {
+            assert_eq!(world.to_string().parse::<WorldId>().unwrap(), world);
+        }
+    }
+
+    #[test]
+    fn deployment_alphabet_and_bounds_are_canonical() {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+        for byte in 0u8..=127 {
+            let slug = format!("a{}z", char::from(byte));
+            assert_eq!(
+                DeploymentId::new(&slug).is_ok(),
+                ALPHABET.contains(&byte),
+                "deployment accepted a character outside the base-32 alphabet: {byte}"
+            );
+            assert_eq!(
+                WorldId::parse(&format!("shp.{slug}")).is_ok(),
+                ALPHABET.contains(&byte),
+                "world parser disagrees with the deployment constructor: {byte}"
+            );
+        }
+        assert!(DeploymentId::new("a".repeat(crate::ids::MAX_ID_BYTES)).is_ok());
+        assert_eq!(DeploymentId::new(""), Err(IdError::Empty));
+        assert_eq!(
+            DeploymentId::new("a".repeat(crate::ids::MAX_ID_BYTES + 1)),
+            Err(IdError::TooLong)
+        );
+        for invalid in ["Prod", "prod-1", "prod_2", "prod0", "prod8", "prod9", "pröd"] {
+            assert!(DeploymentId::new(invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn episode_alias_is_not_an_arbitrary_identifier() {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
+        for byte in 0u8..=127 {
+            let alias = format!("wabcde{}", char::from(byte));
+            assert_eq!(
+                EpisodeAlias::new(&alias, [0; 4]).is_ok(),
+                ALPHABET.contains(&byte),
+                "episode accepted a character outside the base-32 alphabet: {byte}"
+            );
+            assert_eq!(
+                WorldId::parse(&format!("sim.{alias}.00000000")).is_ok(),
+                ALPHABET.contains(&byte),
+                "world parser disagrees with the episode constructor: {byte}"
+            );
+            let prefix = format!("{}abcdef", char::from(byte));
+            assert_eq!(
+                EpisodeAlias::new(prefix, [0; 4]).is_ok(),
+                byte == b'w',
+                "episode alias must start with the exact lowercase w prefix"
+            );
+        }
+        for invalid in ["episode", "episode-1", "a_9", "w", "wabcde", "wabcdefg"] {
+            assert!(EpisodeAlias::new(invalid, [0; 4]).is_err(), "accepted {invalid}");
+        }
+        for valid in ["waaaaaa", "w234567", "wzzzzzz", "w7kq2ma"] {
+            let alias = EpisodeAlias::new(valid, [0, 15, 127, 255]).unwrap();
+            let world = WorldId::Sim { alias };
+            assert_eq!(WorldId::parse(&world.to_string()).unwrap(), world);
         }
     }
 }

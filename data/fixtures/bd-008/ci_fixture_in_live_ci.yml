@@ -25,13 +25,14 @@ jobs:
       - run: xtask check-scaffold --target x86_64-unknown-linux-gnu
       - run: xtask check-contract && xtask check-budgets && xtask check-layers --live && xtask check-scope --live && xtask check-layers --metadata-dir data/fixtures/bd-003/metadata && xtask check-deps && cargo-deny --locked --config deny.toml check advisories licenses bans sources && xtask check-stack-lock && xtask check-cx && xtask check-names && xtask check-lifts && xtask check-flags && xtask check-claims && xtask check-ci --verify-all
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets
       - run: cargo test -p fpline-core && cargo test -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture
       - run: cargo test -p xtask
       - run: xtask check-ci --emit-receipt out.json --ka-sub-12-digest "${KA_SUB_12_DIGEST}"
   aggregate:
-    needs: [lane]
+    needs: [lane, plan_lint]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.lane.result }}" = 'success'
+      - run: test "${{ needs.lane.result }}" = 'success' && test "${{ needs.plan_lint.result }}" = 'success'
       - run: xtask check-ci --aggregate-receipts ci-receipts

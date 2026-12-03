@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[![Status](https://img.shields.io/badge/status-plan%20and%20task%20graph%20%C2%B7%20no%20code%20yet-orange)](#honest-status)
+[![Status](https://img.shields.io/badge/status-early%20implementation-orange)](#honest-status)
 [![Plan](https://img.shields.io/badge/plan-24%2C467%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
 [![Beads](https://img.shields.io/badge/beads-361%20%C2%B7%201%2C541%20edges-1f6feb)](.beads/issues.jsonl)
 [![Runtime](https://img.shields.io/badge/runtime-asupersync%20%2B%20fsqlite-6f42c1)](#built-on)
@@ -10,7 +10,7 @@
 
 </div>
 
-**franken_pipelines is the plan and task graph for a bottom-up simulator and agent gym for US and Canadian oil
+**franken_pipelines is an early implementation of a bottom-up simulator and agent gym for US and Canadian oil
 and gas pipelines. Every number carries its evidence, its uncertainty and the public filing it came from.**
 
 A pipeline company runs on a chain of capable systems: SCADA and historians, measurement and allocation,
@@ -33,8 +33,10 @@ The plan describes a system that keeps the evidence attached, end to end:
 
 ## Honest status
 
-- **This is planning only.** There is no code yet. The deliverable so far is the plan and the beads, the work
-  orders an implementation swarm would pick up.
+- **Implementation has started.** The Rust workspace contains shared identity, deterministic arithmetic and
+  serialization libraries, a typed response protocol and evidence/support algebra, plus the bootstrap capture and repository checks in `xtask`. The integrated simulator,
+  agent gym, product CLI and production qualification gates remain incomplete. Each crate's `CONTRACT.md` records
+  its working scope and remaining gaps; library tests do not imply a completed milestone.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
   reassembles cleanly: its lint reports 0 errors, the 22-warning baseline and 272 registered refusal codes. It is
   not at steady state.
@@ -92,9 +94,236 @@ bv --robot-plan                 # parallel execution tracks
 [`planning/beads/README.md`](planning/beads/README.md) describes the pipeline from plan to beads, the polishing
 protocol, the steady-state test and the round-by-round record.
 
-## Tools
+## Implemented foundations
 
-Everything is plain Python 3 with no dependencies:
+| Crate | Available functionality |
+|---|---|
+| `fpline-core` | Typed IDs and worlds, portable BLAKE3, canonical finite floats, checked reductions, deterministic math and output classes |
+| `fpline-formats` | Bounded binary framing, exact neutral quantities, version dispatch and canonical testlog codecs |
+| `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
+| `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
+| `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
+| `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point |
+| `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
+| `fpline-claim` | Evidence/support algebra and exact calculations; immutable Claim, LegalFact and FilingFact records; explicit filing-vintage policies at pinned cuts; guarded confidentiality projections and conservative affine calibration transport |
+| `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
+| `fpline-verbs` | World-first key admission and registry-derived CLI parsing, help, robot-docs, MCP tool definitions and TUI discovery, joined to installed handler handles |
+| `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
+| `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
+| `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
+| `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
+| `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
+| `fpline-ratebase` | Five-year Kahn kernel, workbook reproduction, independently pinned filing operands and transformation ledgers, exact cohort/weight/row comparisons and current source-rights checks; identity and official-source qualification remain pending |
+| `fpline-crosswalk` | Indexed candidate blocking, exact overlap comparisons, explainable matching and EM; six source-bound identifier schemes, immutable history, explicit conflicts and guarded joins; independent statistical qualification remains pending |
+| `fpline-cli` (`fpline`) | Offline command discovery and public foundation pins from the binary’s build-time snapshot |
+| `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
+
+The `fpline` binary can inspect the public dependency snapshot offline. For example:
+
+```bash
+fpline stack show --row FD-FSQL-00
+fpline stack show --schema
+fpline robot-docs --verb stack.show
+```
+
+Each command writes a single JSON envelope to stdout. `--human` adds a readable explanation on stderr.
+The stack response includes the snapshot digest and its stale status.
+
+The workspace uses the toolchain pinned in `rust-toolchain.toml`. Library checks can be run with:
+
+```bash
+rch exec --require-remote -- cargo test -p fpline-core -p fpline-formats -p fpline-units -p fpline-money -p fpline-time -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz
+python3 scripts/check_core_clippy.py
+rch exec --require-remote -- cargo test -p xtask --test e2e_bd_232
+```
+
+The response protocol includes independently authored JSON fixtures, flag and framing negatives,
+and a deterministic 10,000-case mutation smoke harness. Its Rust tests still require execution;
+no BD-020 closure or GATE-CORE-02 PASS is claimed. Decoding an action does not authorize it:
+the consuming surface must bind its schema, routing, principal and world to trusted state.
+
+The evidence core computes conservative derived ceilings and state at an explicit query cut.
+Missing and imputed support stay visible; numeric unions deduplicate identical cells and refuse
+ambiguous partial overlap. Semantic guards preserve distinctions such as scheduled versus measured
+quantities, reported versus physical losses, and prediction versus intervention evidence.
+Qualification restrictions survive composition, fallback and rendering. Calibration transport is
+limited to exact increasing affine re-expressions that retain the original support, scope and samples.
+
+Numerical Claims also support exact monetary dimensions. Typed Money admission preserves currency
+while converting cents to exact major-unit values; qualified aggregation checks the same support,
+evidence and state rules as other numerical data. USD and CAD cannot mix implicitly, and extracting
+a Money total requires exact minor units without silent rounding or currency conversion.
+
+This is a library increment of BD-032. It consumes explicitly admitted metadata and external witnesses;
+it does not verify those witnesses or implement a durable authority log, production record storage,
+authenticated permission-policy admission or scoring campaigns. The Rust regressions still require execution through
+the pinned verification workflow; no BD-032 closure or GATE-CORE-01 PASS is claimed.
+
+FilingFacts preserve exact reported values, printed precision, raw source tokens and SHA-256,
+issuer FilingActs, complete filing coordinates and parser lineage. Queries require an explicit
+AsOriginallyFiled, LatestAsKnownAt or AsUsedBy(order) policy. Later appends cannot alter a pinned
+sequence; partial amendments affect only their stated cells, and a parser correction cannot create
+an issuer resubmission. The selector orders issuer vintages before choosing the requested parser,
+so missing parser output cannot bring back a replaced or withdrawn value. Historical public
+reconstruction needs exact-byte publication evidence and remains marked as hindcast.
+
+XBRL numeric admission now preserves source `decimals` and `precision` independently
+of printed scale, including negative decimal places, significant digits and `INF`.
+The amount is never rounded or rescaled by an accuracy declaration. Typed source
+accuracy uses a versioned FilingFact v2 body; existing v1 archives retain their
+bytes and restore normally. Unknown `precision="0"` remains inspectable as filed
+but refuses numeric Claim conversion. Supported declarations survive in the
+Reported Claim's source uncertainty metadata.
+
+The Page 700 producer computes `L1 + L2 + L3 + L4 + L7c + L8` in exact signed USD
+and compares it with the filed line 9. It retains all seven selected FilingFacts,
+their original precision and the exact mapping, parser, calendar-year convention,
+decision cut and vintage policy. Missing or withdrawn cells remain incomplete;
+only a retained blank with a separately admitted interpretation may become zero.
+Mixed currencies, ambiguous joins and schema drift refuse the calculation.
+
+Calculated filing views recheck every material source, revision and interpretation
+restriction before exposing amounts or missing-field diagnostics. Cached results
+repeat that check, so a prior authorized read is not continuing permission. Page 700
+results require internal disclosure and remain `screen-only`; independent row-oracle
+and production qualification, source acquisition, durable persistence and the product
+CLI are still separate work. The calculator's synthetic regressions can be run with
+`rch exec --require-remote -- cargo test -p fpline-cos`.
+
+A cohort declaration binds the candidate revision, registry snapshot, complete
+respondent/year population, per-row rules and every allowed source snapshot.
+Evaluation retains omitted and unusable rows and reports total, complete,
+incomplete, within-$1 and exception counts separately. The exact 95% diagnostic
+uses complete rows as its denominator and never treats an empty denominator as
+success. Source pins cover influential revision and ordering evidence as well
+as the winning facts. Counts and exceptions remain guarded on later reads;
+meeting the diagnostic target leaves the result `screen-only`. The declaration
+is an immutable supplied handoff, not proof of durable preregistration.
+
+Oil-index ceiling arithmetic uses the prior ceiling and the published six-decimal
+notice multiplier, with one rounding step to USD 0.0001 per barrel per index year.
+The shared kernel retains the complete physical denominator basis, source identities,
+declared precision and exact rounding witnesses. An exact half retains both adjacent
+ceilings and refuses a single-value answer. Its arithmetic receipts do not establish
+tariff effectiveness or independent-source qualification. Calculations over selected
+legal records can use the shared current-disclosure guard, which retains restrictions
+from the complete legal query and rechecks them when cached results are read.
+The specification regressions can be run with
+`rch exec --require-remote -- cargo test -p fpline-tariff`.
+
+Dated movement assessment uses actual legal-history selections and the shared
+rate-basis handoff. It checks source status, vintage, movement scope and knowledge
+cut; distinguishes prior ceiling from prior filed rate; and reports indexed
+breaches, required decreases and evidenced grandfather floors separately.
+A filed proposal is not promoted to an effective rate. Reset eligibility uses the
+underlying rate's effective date, and a grandfather floor never permits an indexed
+increase above the nominal ceiling. Results retain refund conditions and recheck
+source rights on later reads. These are internal `screen-only` diagnostics; the
+independent official-source replay, complete legal workflow and product CLI are
+still required.
+
+Notice reconstruction uses the explicitly pinned series, two twelve-month release
+snapshots, annual precision and signed adjustment. Published annual figures remain
+the calculation inputs when the notice declares them; monthly means and differences
+are retained separately. The published six-decimal multiplier is an independent
+comparator. The selected-notice adapter binds a match to actual legal-history
+evidence, source publication and clause hashes, and current rights for every input.
+Capture, extraction and legal-status receipts keep their distinct identities.
+
+
+The preliminary percentage comparison screen uses the validated movement's filed
+rate increase and the same carrier's two preceding calendar years of filed
+Page 700 line 9 costs. It compares the signed exact gap with ten percentage
+points before formatting six decimals; exact equality remains undecidable.
+Missing values and zero denominators remain visible. Each filing must match the
+pinned cell, parser, decision scope, vintage policy and cut. Combined legal and
+filing permissions are checked before diagnostics and again on cached reads.
+The PCT state is separate from the ceiling check and any docket disposition.
+Its numeric calculation is shared with `fpline-regscreen::pct` through the
+existing money layer, so the source adapter and numeric API use one formula.
+
+`fpline-regscreen::pct_source::assess_pct` also supports direct screening over the
+actual four rate/filing selections under an explicit movement and source mapping.
+It pins every influential filing source, including amendment evidence and declared
+snapshots with missing cells. The prior source must already have been effective
+before the movement change. Unknown XBRL accuracy remains an unavailable input,
+with no numeric COS or gap, while its original declaration remains inspectable.
+Full physical bases, filing vintages and original values survive in the result.
+This direct diagnostic does not establish indexed applicability; the tariff route
+consumes an already validated movement. Both routes recheck current source rights
+on cached views and use the same shared exact signed PCT kernel.
+
+Selected operational filings can become exact Reported numerical Claims. The conversion takes
+the value, currency or complete unit basis, physical period, vintage and evidence from the selected
+record. Period-total interpretation requires an explicit admission tied to that exact FilingFact;
+collection and record clocks and knowledge validity are supplied separately. Nil, withdrawn,
+instant-only, intensive and historical-reconstruction inputs cannot become operational totals.
+
+Numerical lineage now distinguishes real FilingFact identities from Claim identities. Selection
+witnesses, the original decision cut and every material source restriction survive calculations
+and later Claim construction, including when a caller supplies weaker restrictions. Filing-bearing
+Claims use an explicit v2 canonical body; existing Claim-only v1 bodies remain unchanged. Different
+filing cells retain their separate reporting scopes and cannot be combined by inventing a shared
+scope or measurement qualification. Official extraction and concept-map admission remain external.
+
+Claims, LegalFacts and FilingFacts can export guarded canonical archives. Legal and filing records
+restore against independently expected identities, worlds, pinned units and required predecessor/issuer
+records. Numerical Claims require a supplied replay whose entire numerical payload matches the archive,
+including source lineage, state and qualification bindings. Restoration rebuilds the original
+constructors and must reproduce every byte. Archive disclosure
+requires Artifact permission for the exact body digest under every transitive source grant;
+permission to view selected fields does not release the entire record. Claim archives also apply the
+numerical state and intended-use guards before releasing bytes. Durable storage and authentication
+of source admissions remain separate work.
+
+Legal history can select a complete effective period at a pinned knowledge cut,
+partitioning it where the governing record changes. Gaps, conflicting revisions
+and invalidated witnesses refuse the complete period; restricted segments cannot
+leak through partial results. Point and interval queries share lineage selection,
+including corrections that expand or narrow their predecessors' applicability.
+The interval result supplies the legal basis for later charge calculations;
+it does not perform billing or turn a point witness into a period-wide approval.
+
+The filing and authorization scenario adapters exercise their actual library APIs and produce
+FMT-TESTLOG-1 records only when executed. Their synthetic source cases do not qualify real filing
+extraction, production authentication or a release gate. Native execution remains pending.
+
+The authorization library loads the complete eighteen-role catalog and binds a trusted authenticated
+principal to an exact world, actor kind, function, scoped roles and policy epoch plus digest. A changed
+policy cannot silently reuse a session's grants. Controller roles have no release family, OQ requires
+an exact task, and an MCP request cannot count as an interactive human authority write. Session taint
+only grows. The supplied catalog assigns no principals; role matching alone is not a release capability.
+BD-046 still owns credential authentication and durable session admission, and BD-149 owns token minting,
+effect automata and full information walls. Native tests and authority-independence qualification remain open.
+
+The shared verb catalog derives discovery and CLI/JSON argument validation from
+one input contract. It preserves exact numeric tokens, requires explicit write
+keys and excludes reserved administrative/service commands from MCP. It resolves
+installed handler handles without executing or authorizing them; the standalone
+CLI and authenticated service dispatch remain open. The eCFR reader similarly
+preserves exact pinned sections, paragraph order and byte locators without
+asserting legal authority or independently authenticating an edition.
+
+The time library includes independently produced date and timezone regression fixtures. The registry loader
+includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require
+execution through the repository's `rch` build workflow; no gate or full bead qualification is claimed.
+
+There is no standalone `registry-check` binary under D-32 until the `fpline` CLI lands; registry inspection is exposed through the `fpline_registry::run_cli` library entry point and exercised across all seven golden families by:
+
+```bash
+rch exec --require-remote -- cargo test -p fpline-registry --test registry_contract
+```
+
+The supported registry schemas and their validation rules are documented in
+[`crates/fpline-registry/SCHEMA.md`](crates/fpline-registry/SCHEMA.md). Loading source permission metadata does not
+perform acquisition or authorize access.
+
+The capture integration test uses a local HTTP server and validates its structured testlog. It does not fetch
+production data. The negative Clippy probe checks that direct platform math calls cannot silently bypass `core::det`.
+
+## Planning tools
+
+The planning tools use Python 3 with no additional dependencies:
 
 ```bash
 python3 planning/tools/assemble_plan.py                          # rebuild the plan from planning/draft/P*.md
@@ -118,6 +347,9 @@ frankensim stays out of milestones M0 to M2.
 
 ```
 COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md   the assembled plan
+crates/         implemented product libraries and their contracts
+xtask/          bootstrap capture and repository checks
+fixtures/       pinned codec and arithmetic fixtures
 planning/
   draft/        Part drafts P0–P9 and REGISTRIES.md (the source the plan is assembled from)
   PLAN_SPINE*.md  binding decision spines (§0.8)

@@ -1,0 +1,629 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:fmt-env:1",
+  "title": "FMT-ENV-1 response envelope",
+  "description": "Wire structure only. Registry eligibility, authenticated world, policy, and domain payload admission are checked by the owning services.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "event",
+    "verb",
+    "anchor",
+    "mode",
+    "data",
+    "certificate",
+    "flags",
+    "warnings",
+    "refusal",
+    "next_actions"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "event": {
+      "enum": [
+        "result",
+        "refusal",
+        "progress"
+      ]
+    },
+    "verb": {
+      "type": "string",
+      "minLength": 1
+    },
+    "anchor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "gym",
+        "shadow",
+        "live-advisory"
+      ]
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "untrusted"
+      ],
+      "properties": {
+        "untrusted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/untrusted"
+          }
+        }
+      }
+    },
+    "certificate": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "flags": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_authorized",
+        "integrity_signoff",
+        "maop_of_record_claim",
+        "regulatory_compliance_claim",
+        "custody_transfer_certified",
+        "filing_claim",
+        "return_to_service",
+        "tariff_effectiveness_claim",
+        "hca_designation",
+        "no_leak_claim"
+      ],
+      "properties": {
+        "execution_authorized": {
+          "type": "boolean",
+          "const": false
+        },
+        "integrity_signoff": {
+          "type": "boolean",
+          "const": false
+        },
+        "maop_of_record_claim": {
+          "type": "boolean",
+          "const": false
+        },
+        "regulatory_compliance_claim": {
+          "type": "boolean",
+          "const": false
+        },
+        "custody_transfer_certified": {
+          "type": "boolean",
+          "const": false
+        },
+        "filing_claim": {
+          "type": "boolean",
+          "const": false
+        },
+        "return_to_service": {
+          "type": "boolean",
+          "const": false
+        },
+        "tariff_effectiveness_claim": {
+          "type": "boolean",
+          "const": false
+        },
+        "hca_designation": {
+          "type": "boolean",
+          "const": false
+        },
+        "no_leak_claim": {
+          "type": "boolean",
+          "const": false
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "text"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/refusal_code"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "refusal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/refusal"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "next_actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/action"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "refusal"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "refusal": {
+            "$ref": "#/$defs/refusal"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "refusal": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "refusal_code": {
+      "type": "string",
+      "pattern": "^FPLINE-REF-[0-9]{3}$"
+    },
+    "key_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "family",
+        "scope",
+        "subject",
+        "tcoord",
+        "gen"
+      ],
+      "properties": {
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tcoord": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "supersede_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verb_id",
+        "schema_version",
+        "class",
+        "args",
+        "anchor",
+        "mcp_cluster",
+        "mcp_tool",
+        "disposition",
+        "why"
+      ],
+      "properties": {
+        "verb_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "class": {
+          "enum": [
+            "read",
+            "compute",
+            "prepare",
+            "record",
+            "admin",
+            null
+          ]
+        },
+        "args": {
+          "type": "object"
+        },
+        "anchor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mcp_cluster": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mcp_tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workflow_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workflow_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "episode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "decision_point": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key_spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/key_spec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "idempotency_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disposition": {
+          "enum": [
+            "read_or_compute",
+            "caller_submit",
+            "human_review",
+            "await_outcome",
+            "terminal"
+          ]
+        },
+        "why": {
+          "type": "string"
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "key_spec",
+              "idempotency_key"
+            ],
+            "properties": {
+              "key_spec": {
+                "type": "object"
+              },
+              "idempotency_key": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "enum": [
+                  "await_outcome",
+                  "terminal"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason_code"
+            ],
+            "properties": {
+              "reason_code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "verb_id": {
+                "type": "null"
+              },
+              "mcp_cluster": {
+                "type": "null"
+              },
+              "mcp_tool": {
+                "type": "null"
+              },
+              "schema_version": {
+                "type": "null"
+              },
+              "class": {
+                "type": "null"
+              },
+              "anchor": {
+                "type": "null"
+              },
+              "args": {
+                "type": "object",
+                "maxProperties": 0
+              },
+              "key_spec": {
+                "type": "null"
+              },
+              "idempotency_key": {
+                "type": "null"
+              },
+              "workflow_run": {
+                "type": "null"
+              },
+              "workflow_ref": {
+                "type": "null"
+              },
+              "episode": {
+                "type": "null"
+              },
+              "decision_point": {
+                "type": "null"
+              },
+              "cursor": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "verb_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "schema_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "class": {
+                "enum": [
+                  "read",
+                  "compute",
+                  "prepare",
+                  "record",
+                  "admin"
+                ]
+              },
+              "reason_code": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "properties": {
+                "mcp_cluster": {
+                  "type": "null"
+                },
+                "mcp_tool": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "mcp_cluster": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "mcp_tool": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "if": {
+            "properties": {
+              "class": {
+                "enum": [
+                  "read",
+                  "compute"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "disposition": {
+                "const": "read_or_compute"
+              },
+              "key_spec": {
+                "type": "null"
+              },
+              "idempotency_key": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "class": {
+                "enum": [
+                  "prepare",
+                  "record"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "disposition": {
+                "const": "caller_submit"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "class": {
+                "enum": [
+                  "admin"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "disposition": {
+                "const": "human_review"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "refusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "title",
+        "why",
+        "evidence",
+        "fix",
+        "also_failing"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/refusal_code"
+        },
+        "title": {
+          "type": "string"
+        },
+        "why": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fix": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/action"
+          }
+        },
+        "retry_after": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "also_failing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/refusal"
+          }
+        }
+      }
+    },
+    "untrusted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_ref",
+        "sha256",
+        "lane",
+        "text"
+      ],
+      "properties": {
+        "source_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "lane": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

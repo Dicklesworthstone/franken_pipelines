@@ -1,0 +1,79 @@
+# Reviewed internal casts used by the BD-076 Kahn replay and workpaper comparison.
+# The cast index counts `as f32` and `as f64` in the expression, starting at 1.
+# Each digest covers the full reviewed item, from its first token through its closing brace.
+schema = 2
+owner_bead = "BD-076"
+
+[[helper]]
+id = "ratebase-finite"
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/kahn.rs"
+item = "crate::kahn::finite"
+item_digest = "blake3:3a3ba23ef1d062b6e401e4526a1ea06485609c895c813d6a19ab9b75973d1ace"
+
+[[helper]]
+id = "canonical-f64-new"
+crate = "fpline-core"
+file = "crates/fpline-core/src/numeric.rs"
+item = "crate::numeric::CanonicalF64::new"
+item_digest = "blake3:e529d1038291fc0fcd6626c668214b51eadd5e527afec245d1403d5050fcaf4b"
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/comparison.rs"
+item = "crate::comparison::compare_workpaper"
+expression = "let target = manifest.workpaper.answer_trillionths() as f64 / 1e12;"
+cast_index = 1
+item_digest = "blake3:9742409f0ad4517d88d8a53c9aa605cbf1c22a4c90cb243fae48468b757c3309"
+helpers = ["canonical-f64-new"]
+reason = "Converts the frozen trillionths-of-a-percent-point answer for the CanonicalF64 residual. The tolerance decision uses exact rational arithmetic."
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/kahn.rs"
+item = "crate::kahn::mean"
+expression = "finite(pairwise_sum(values).map_err(|_| KahnError::NonFiniteResult)? / values.len() as f64)"
+cast_index = 1
+item_digest = "blake3:914ce106e62ffc00aaaf2b06e8da8195aca5e07760163c4437c95f05e787b660"
+helpers = ["ratebase-finite", "canonical-f64-new"]
+reason = "Converts the sample count to the local divisor in the unweighted mean. The result leaves the helper as CanonicalF64."
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/kahn.rs"
+item = "crate::kahn::growth_factor_float"
+expression = "Some(numerator) => finite(numerator as f64 / denominator as f64),"
+cast_index = 1
+item_digest = "blake3:2406a75262972dff8a07cef3bbd1297275aff76dcbc772650ae0e4c9cc3b3aed"
+helpers = ["ratebase-finite", "canonical-f64-new"]
+reason = "Converts the checked numerator of the dimensionless annualization factor for local division before finite validation."
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/kahn.rs"
+item = "crate::kahn::growth_factor_float"
+expression = "Some(numerator) => finite(numerator as f64 / denominator as f64),"
+cast_index = 2
+item_digest = "blake3:2406a75262972dff8a07cef3bbd1297275aff76dcbc772650ae0e4c9cc3b3aed"
+helpers = ["ratebase-finite", "canonical-f64-new"]
+reason = "Converts the checked denominator of the dimensionless annualization factor for local division before finite validation."
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/kahn.rs"
+item = "crate::kahn::rational_float"
+expression = "finite(value.numerator() as f64 / value.denominator() as f64)"
+cast_index = 1
+item_digest = "blake3:a73b14d8d3232aaaf041a4cc0b801f78d31ed850555454a3a50a633cb9722f7a"
+helpers = ["ratebase-finite", "canonical-f64-new"]
+reason = "Converts the rational numerator, including for barrel-mile weights, for internal arithmetic only. Input rows and reconciliation preserve the exact weights."
+
+[[cast]]
+crate = "fpline-ratebase"
+file = "crates/fpline-ratebase/src/kahn.rs"
+item = "crate::kahn::rational_float"
+expression = "finite(value.numerator() as f64 / value.denominator() as f64)"
+cast_index = 2
+item_digest = "blake3:a73b14d8d3232aaaf041a4cc0b801f78d31ed850555454a3a50a633cb9722f7a"
+helpers = ["ratebase-finite", "canonical-f64-new"]
+reason = "Converts the rational denominator, including for barrel-mile weights, for internal arithmetic only. Input rows and reconciliation preserve the exact weights."

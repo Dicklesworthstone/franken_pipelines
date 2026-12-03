@@ -1,0 +1,69 @@
+epoch = 1
+registry = "transforms"
+schema_version = 1
+
+[[transforms]]
+coverage_rule = "overlap_once"
+dimensional_contract = "same_additive_kind_and_basis"
+id = "transform.additive_union"
+operator = "additive_union"
+required_input_roles = ["series"]
+spec_ref = "spec:BD-032"
+support_mapping = "union"
+uncertainty_dependence = "dependence_retained"
+validity_rule = "intersection"
+
+[[transforms]]
+coverage_rule = "unmatched_are_missing"
+dimensional_contract = "preserve_operand_kinds"
+id = "transform.identity_join"
+operator = "identity_join"
+required_input_roles = ["left", "right"]
+spec_ref = "spec:BD-032"
+support_mapping = "matching_identities"
+uncertainty_dependence = "dependence_retained"
+validity_rule = "intersection"
+
+[[transforms]]
+coverage_rule = "measured_duration"
+dimensional_contract = "rate_times_duration"
+id = "transform.integrate"
+operator = "integrate"
+required_input_roles = ["rate"]
+spec_ref = "spec:BD-032"
+support_mapping = "interval"
+uncertainty_dependence = "dependence_retained"
+validity_rule = "intersection"
+
+[[transforms]]
+coverage_rule = "shared_support"
+dimensional_contract = "volume_times_heating_value"
+id = "transform.pointwise"
+operator = "pointwise"
+required_input_roles = ["flow", "heating_value"]
+spec_ref = "spec:BD-032"
+support_mapping = "intersection"
+uncertainty_dependence = "qualified_joint_law"
+validity_rule = "intersection"
+
+[[transforms]]
+coverage_rule = "mapped_coverage"
+dimensional_contract = "map_preserves_kind_and_basis"
+id = "transform.pushforward"
+operator = "pushforward"
+required_input_roles = ["input", "map"]
+spec_ref = "spec:BD-032"
+support_mapping = "declared_map"
+uncertainty_dependence = "qualified_map"
+validity_rule = "qualified_map"
+
+[[transforms]]
+coverage_rule = "populations_preserve_gaps"
+dimensional_contract = "additive_or_energy_weighted_heat"
+id = "transform.spatial_aggregate"
+operator = "spatial_aggregate"
+required_input_roles = ["population"]
+spec_ref = "spec:BD-032"
+support_mapping = "disjoint_union"
+uncertainty_dependence = "qualified_joint_law"
+validity_rule = "intersection"

@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "provenance": "Independently authored from the documented v1 byte layout; no candidate encoder executed. CRC32C, SHA-256 and BLAKE3 generators checked against published known answers. Testlog is a protocol sample, not live run evidence.",
+  "fixtures": [
+    {
+      "path": "fmt-qty-1/v1/dth.bin",
+      "bytes": 52,
+      "sha256": "6e1f15760bfd8e7635181feb5b7119a8b03eb00d51d4cb87ac61d036f17d1980",
+      "blake3": "c6fdd86b7fb3cd8889ec0fe967cef19f01863ff45a8bfbdb31313e0e6d1159b2"
+    },
+    {
+      "path": "fmt-qty-1/v1/min.bin",
+      "bytes": 52,
+      "sha256": "e69c0fb714b6ea86fc41b2f7443017d3fc7e2d327fdad7b92f9bf62fd57ce589",
+      "blake3": "5f8e454e42a7ab77321f2938f92cc1aad756d0aa8ff288778c36870952fdacfe"
+    },
+    {
+      "path": "fmt-qty-1/v1/max.bin",
+      "bytes": 52,
+      "sha256": "b0c979a66430503786cf0d32f2af123acb29919c38ec27fa3849670f6974fb5c",
+      "blake3": "dda9195d6b4de7676198ce5aa2eced97f8b4bc71617ff8d2a61e40a8e07b4f72"
+    },
+    {
+      "path": "fmt-qty-1/v1/negative.bin",
+      "bytes": 52,
+      "sha256": "1d9cb9058021075de85764bc43a84b6274e230ef2e773fe2bca33a584ee78c27",
+      "blake3": "c60edefbaaae027d1c5170cca7842c6a28b9111671707687e168a850e39dc467"
+    },
+    {
+      "path": "fmt-qty-1/v1/precision2.bin",
+      "bytes": 52,
+      "sha256": "5514caab2b0c5a49c19a836757eafb0ecf79aada39223bc412fded1cead6551d",
+      "blake3": "c37639e5d6c5b4ebce0b7aaa14ab9aa78207d31db75b787090687ea989c01c4b"
+    },
+    {
+      "path": "fmt-qty-1/v1/precision3.bin",
+      "bytes": 52,
+      "sha256": "f59af199edcf1702741b18576d1913195d24cda435baf6be607f2f2214bf860d",
+      "blake3": "8245a13da8bbbd6ba66c323d4837dc9f3fe96b0815a55815e016c987decae023"
+    },
+    {
+      "path": "fmt-qty-1/v1/mcf.bin",
+      "bytes": 74,
+      "sha256": "a9b23a191938178b9db31e4e1202788a144f6f5621ca3a245f6386aad71ee0ea",
+      "blake3": "d46834360a86f12e0ba88ebae3272ac03c1dba36fb6faf47e8e0fa73ea8e9114"
+    },
+    {
+      "path": "fmt-qty-1/v1/bbl.bin",
+      "bytes": 66,
+      "sha256": "c4e2a214b7011a2def25817f5da06862bf4589781d15d0f30e75ebbf43cd78eb",
+      "blake3": "91aef45e6f1ebc8a457dfd026c73af16151801e66d69ad7d39cf6c01bf7e4b8c"
+    },
+    {
+      "path": "fmt-qty-1/v1/fraction.bin",
+      "bytes": 67,
+      "sha256": "fd834cd1d881dd4f4ce1ef20ad661f58cb5395c9e86ce86591f3f315384d987d",
+      "blake3": "9ca0301bd36ff75ed410660fcf108ae543b7e901b4c25c1ff29c35fc6f616ecd"
+    },
+    {
+      "path": "fmt-qty-1/v1/cad.bin",
+      "bytes": 51,
+      "sha256": "8457c7e2cbb724f0ca1882734623e4952eeae43b32f080c457b5c0f595561f22",
+      "blake3": "8a716f5b03273502c37108efb426a226ec296e8a20c1845bc16effac54e2c30c"
+    },
+    {
+      "path": "fmt-qty-1/v1/usd.bin",
+      "bytes": 51,
+      "sha256": "fb92099d2bafdea86f7e1db40efe713e5fe79ecf6b1e639690d9462fcf668e72",
+      "blake3": "6f36b5c01d79a06a0e276cd4a24ae06e76e6d116b95403cc6a97719e6eb538dd"
+    },
+    {
+      "path": "kit-dispatch/v1.bin",
+      "bytes": 20,
+      "sha256": "3dfb75bd168dc9bbec84009233c283d28e0199365d37472740c4e96f733ba9bc",
+      "blake3": "ce2a0460abdc163d3c68ba839f59e0bb98e3aef0b3da7e9df762f05f704e2b6b"
+    },
+    {
+      "path": "kit-dispatch/v2.bin",
+      "bytes": 24,
+      "sha256": "4421901207d9d4dd65f1449e2b702d96248ec7d77ab93929b16687de23dbc33f",
+      "blake3": "037249614a905c74dff3ee14af814646bae1cf71199763cb1dfdc259b8aa5e01"
+    },
+    {
+      "path": "kit-dispatch/v3.bin",
+      "bytes": 18,
+      "sha256": "8072eae8c4f6f1298f3f4770082f1caeae2e770c46dbc1bffd9b3a1122e81960",
+      "blake3": "26fb6ac812110227565f4490dba67bffa8af0478d6bedcdbe727ccd4db225e27"
+    },
+    {
+      "path": "fmt-testlog-1/v1/protocol.ndjson",
+      "bytes": 2538,
+      "sha256": "5f54126124d641888d3b87ab57ffad58365c1e4d0ef82c0e91285f8d19f9da7d",
+      "blake3": "899fb57b27f9d4d8000cd1a57062bb75a521413fb1c8a481ac18ca34a9934b2b"
+    }
+  ]
+}

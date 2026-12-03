@@ -1,0 +1,20 @@
+[package]
+name = "fpline-cos"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Exact, source-bound Page 700 cost-of-service calculations"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-money = { path = "../fpline-money" }
+
+[dev-dependencies]
+fpline-units = { path = "../fpline-units" }
+fpline-time = { path = "../fpline-time" }
+
+[lints]
+workspace = true

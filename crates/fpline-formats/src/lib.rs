@@ -1,65 +1,113 @@
+//! Bounded, versioned durable codecs (BD-013).
+//!
+//! This crate defines wire representations. Domain registration, units, currency
+//! semantics, evidence admission and authority belong to the consuming crates.
 #![forbid(unsafe_code)]
 
-//! `fpline-formats` — S0 durable binary and NDJSON codec kit for `franken_pipelines` (BD-013).
-//!
-//! Depends solely on `fpline-core` (§42.3, L-1) and ships with `#![forbid(unsafe_code)]` (L-3):
-//! - [`crc32c`]: pure-Rust Castagnoli CRC32C (`0x82F63B78`, RFC 3720 check `0xE3069283`).
-//! - [`kit`]: `FPLN` 16-byte little-endian header, bounded pre-allocation framing,
-//!   canonical sorted sets/maps, canonical floats (delegating to `fpline-core::CanonicalF64`),
-//!   §39.12 durable format registry, and N / N-1 version dispatch.
-//! - [`qty`]: `FMT-QTY-1` neutral signed `i128` quantity and ISO 4217 money wire codec (§38.2).
-//! - [`testlog`]: `FMT-TESTLOG-1` (`fpline.testlog/1`) neutral canonical NDJSON wire codec (§57.2).
-//! - [`dispatch`]: test-only `kit-dispatch` fixture codec proving N / N-1 migration and N-2
-//!   `ArchivedDecoderRequired` without fabricating a fictitious v0 for v1 formats.
-//! - [`fuzz_target`]: shared `fpln_codec` fuzz entrypoint and deterministic seeded smoke runner.
-
-pub mod crc32c;
-pub mod dispatch;
-pub mod error;
-pub mod fuzz_target;
-pub mod kit;
+pub mod frame;
 pub mod qty;
 pub mod testlog;
+/// Bounded source-document XML with namespaces and exact byte locations.
+pub mod xml;
+/// Bounded source-document JSON with exact number spellings.
+pub mod json {
+    pub use crate::testlog::{MAX_RECORD_BYTES as MAX_BYTES, Value, parse_source_json as parse};
+}
+mod unicode;
 
-use fpline_core::class::{ClassifiedOutput, OutputSchema};
+pub use qty::QtyParts;
 
-pub use crc32c::{CRC32C_CHECK_VALUE, CRC32C_POLY_REVERSED, Crc32c, Crc32cHasher, crc32c};
-pub use dispatch::{
-    DecodedKitDispatch, KIT_DISPATCH_POLICY, KitDispatchRecord, MAX_KIT_DISPATCH_BODY_BYTES,
-    decode_kit_dispatch_live, decode_kit_dispatch_v1_archived, encode_kit_dispatch_v1,
-    encode_kit_dispatch_v2, encode_kit_dispatch_v3,
-};
-pub use error::FormatError;
-pub use fuzz_target::{FuzzSmokeReport, fuzz_fpln_codec_input, run_fuzz_smoke};
-pub use kit::{
-    CanonReader, CanonWriter, DEFAULT_MAX_BODY_BYTES, DURABLE_FORMATS, DispatchVersion,
-    DurableFormat, FPLN_MAGIC, FrameHeader, FrameRef, HEADER_LEN, MAX_COLLECTION_ITEMS,
-    MAX_FIELD_BYTES, TEST_DISPATCH_KIND_TAG, VersionPolicy, decode_frame, decode_frame_for_kind,
-    encode_frame,
-};
-pub use qty::{
-    CurrencyCode, FMT_QTY_1_POLICY, FMT_QTY_1_VERSION, MAX_DECIMAL_SCALE, MAX_QTY_BASIS_BYTES,
-    MAX_QTY_BODY_BYTES, QuantityKind, WireQty, decode_qty, encode_qty,
-};
-pub use testlog::{
-    CANONICAL_TESTLOG_KEYS, FMT_TESTLOG_1_POLICY, FMT_TESTLOG_1_SCHEMA, FMT_TESTLOG_1_VERSION,
-    JsonValue, MAX_TESTLOG_LINE_BYTES, SeedTag, TestlogRecord, TestlogStream, VALID_SEED_KINDS,
-    decode_testlog_line, decode_testlog_stream, encode_testlog_line, encode_testlog_stream,
-};
+use std::fmt;
 
-/// Returns the [`OutputSchema`] of every public output type exported by `fpline-formats`
-/// for INV-SUB-23 classification verification.
-#[must_use]
-pub fn all_formats_output_schemas() -> Vec<OutputSchema> {
-    vec![
-        Crc32c::output_schema(),
-        FrameHeader::output_schema(),
-        CurrencyCode::output_schema(),
-        WireQty::output_schema(),
-        KitDispatchRecord::output_schema(),
-        DecodedKitDispatch::output_schema(),
-        TestlogRecord::output_schema(),
-        TestlogStream::output_schema(),
-        FuzzSmokeReport::output_schema(),
-    ]
+/// A malformed record is always an error; it is never interpreted as empty data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CodecError {
+    BadMagic,
+    WrongKind { expected: u16, observed: u16 },
+    UnsupportedVersion { observed: u16, current: u16 },
+    ArchivedDecoderRequired { observed: u16, oldest_live: u16 },
+    InvalidVersionPolicy,
+    Truncated { needed: usize, available: usize },
+    LengthLimit { declared: usize, maximum: usize },
+    TrailingBytes,
+    Checksum { expected: u32, observed: u32 },
+    InvalidField(&'static str),
+    NonCanonical(&'static str),
+    DuplicateKey,
+    InvalidUtf8,
+    InvalidJson { offset: usize },
+    DepthLimit,
+    MissingField(&'static str),
+}
+
+impl fmt::Display for CodecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadMagic => f.write_str("bad FPLN magic"),
+            Self::WrongKind { expected, observed } => write!(
+                f,
+                "wrong format kind: expected {expected}, observed {observed}"
+            ),
+            Self::UnsupportedVersion { observed, current } => write!(
+                f,
+                "unsupported version {observed}; current version is {current}"
+            ),
+            Self::ArchivedDecoderRequired {
+                observed,
+                oldest_live,
+            } => write!(
+                f,
+                "version {observed} requires an archived decoder (oldest live {oldest_live})"
+            ),
+            Self::InvalidVersionPolicy => f.write_str("invalid version policy"),
+            Self::Truncated { needed, available } => {
+                write!(f, "truncated record: need {needed} bytes, have {available}")
+            }
+            Self::LengthLimit { declared, maximum } => {
+                write!(f, "declared length {declared} exceeds limit {maximum}")
+            }
+            Self::TrailingBytes => f.write_str("trailing bytes after a complete record"),
+            Self::Checksum { expected, observed } => write!(
+                f,
+                "CRC32C mismatch: expected {expected:08x}, observed {observed:08x}"
+            ),
+            Self::InvalidField(field) => write!(f, "invalid field: {field}"),
+            Self::NonCanonical(field) => write!(f, "noncanonical encoding: {field}"),
+            Self::DuplicateKey => f.write_str("duplicate canonical key"),
+            Self::InvalidUtf8 => f.write_str("invalid UTF-8"),
+            Self::InvalidJson { offset } => write!(f, "invalid JSON at byte {offset}"),
+            Self::DepthLimit => f.write_str("maximum JSON depth exceeded"),
+            Self::MissingField(field) => write!(f, "missing required field: {field}"),
+        }
+    }
+}
+
+impl std::error::Error for CodecError {}
+
+/// Sort a set by its canonical byte key, refusing duplicate identities.
+///
+/// This helper makes arrival order irrelevant without silently dropping records.
+pub fn canonical_set<T, F>(items: Vec<T>, key: F) -> Result<Vec<T>, CodecError>
+where
+    F: Fn(&T) -> Vec<u8>,
+{
+    let mut keyed: Vec<_> = items.into_iter().map(|item| (key(&item), item)).collect();
+    keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    if keyed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(CodecError::DuplicateKey);
+    }
+    Ok(keyed.into_iter().map(|(_, item)| item).collect())
+}
+
+/// Canonical floating fields use the single rule owned by `fpline-core`.
+pub fn encode_f64(value: f64) -> Result<[u8; 8], CodecError> {
+    fpline_core::numeric::CanonicalF64::new(value)
+        .map(|value| value.to_le_bytes())
+        .map_err(|_| CodecError::NonCanonical("float"))
+}
+
+pub fn decode_f64(bytes: [u8; 8]) -> Result<f64, CodecError> {
+    fpline_core::numeric::CanonicalF64::from_le_bytes(bytes)
+        .map(|value| value.get())
+        .map_err(|_| CodecError::NonCanonical("float"))
 }

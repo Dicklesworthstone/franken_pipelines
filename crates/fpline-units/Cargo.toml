@@ -1,0 +1,18 @@
+[package]
+name = "fpline-units"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
+
+[dev-dependencies]
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+
+[lints]
+workspace = true

@@ -379,32 +379,6 @@
       "dependencies": [
         {
           "kind": null,
-          "name": "fpline-claim",
-          "optional": false
-        }
-      ],
-      "features": {},
-      "id": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1",
-      "license": null,
-      "license_file": null,
-      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-authz/Cargo.toml",
-      "name": "fpline-authz",
-      "publish": [],
-      "source": null,
-      "targets": [
-        {
-          "kind": [
-            "lib"
-          ],
-          "name": "fpline_authz"
-        }
-      ],
-      "version": "0.0.1"
-    },
-    {
-      "dependencies": [
-        {
-          "kind": null,
           "name": "fpline-registry",
           "optional": false
         },
@@ -486,11 +460,6 @@
         {
           "kind": null,
           "name": "fpline-claim",
-          "optional": false
-        },
-        {
-          "kind": null,
-          "name": "fpline-authz",
           "optional": false
         },
         {
@@ -787,22 +756,6 @@
                 "target": null
               }
             ],
-            "name": "fpline_claim",
-            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1"
-          }
-        ],
-        "features": [],
-        "id": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1"
-      },
-      {
-        "deps": [
-          {
-            "dep_kinds": [
-              {
-                "kind": null,
-                "target": null
-              }
-            ],
             "name": "fpline_registry",
             "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-registry#fpline-registry@0.0.1"
           },
@@ -887,16 +840,6 @@
                 "target": null
               }
             ],
-            "name": "fpline_authz",
-            "pkg": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1"
-          },
-          {
-            "dep_kinds": [
-              {
-                "kind": null,
-                "target": null
-              }
-            ],
             "name": "ring",
             "pkg": "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.8"
           }
@@ -922,7 +865,6 @@
     "path+file://${FIXTURE_ROOT}/crates/fpline-runtime#fpline-runtime@0.0.1",
     "path+file://${FIXTURE_ROOT}/crates/fpline-projection#fpline-projection@0.0.1",
     "path+file://${FIXTURE_ROOT}/crates/fpline-claim#fpline-claim@0.0.1",
-    "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1",
     "path+file://${FIXTURE_ROOT}/crates/fpline-verbs#fpline-verbs@0.0.1",
     "path+file://${FIXTURE_ROOT}/crates/fpline-cli#fpline-cli@0.0.1",
     "path+file://${FIXTURE_ROOT}/crates/fpline-service#fpline-service@0.0.1"

@@ -135,12 +135,22 @@ jobs:
           "${XTASK_BIN}" check-scaffold --allow-populated-lock --target "${{ matrix.target }}" --json
           echo "check-scaffold=PASS" >> ci-receipts/checks.kv
 
+      - name: Run shared protocol, evidence, and registry contract tests
+        id: foundation_contract_tests
+        if: ${{ !cancelled() && steps.roster_gate.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-fail-fast --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz -p fpline-forecast -p fpline-verbs -p fpline-cli -p fpline-xbrl -p fpline-harvest -p fpline-filing -p fpline-cos -p fpline-tariff -p fpline-regscreen -p fpline-ratebase -p fpline-crosswalk -p fpline-coupon --features fpline-coupon/m0-ratebase
+
       - name: Run M0 workspace checks (live metadata only; never fixtures into live_ci)
         id: workspace_checks
         shell: bash
         run: |
           set -uo pipefail
           rc=0
+          export PROFILE_REPORT_DIR="ci-receipts/${{ matrix.lane_id }}-profile-gates"
+          mkdir -p "${PROFILE_REPORT_DIR}" || exit 1
           run_chk() {
             local name="$1"
             shift
@@ -157,23 +167,29 @@ jobs:
           run_chk check-budgets  "${XTASK_BIN}" check-budgets --json
 
           run_chk check-layers bash -euo pipefail -c '
-            out="$("${XTASK_BIN}" check-layers --live --json)"
-            printf "%s\n" "${out}"
-            printf "%s" "${out}" | python3 -c "import json,sys; d=json.load(sys.stdin); ps=[p[\"profile\"] for p in d.get(\"profiles\",[]) if p.get(\"verdict\")==\"PASS\" and p.get(\"packages_checked\",0)>0]; print(\",\".join(ps))" > ci-receipts/resolved-profiles.txt
+            "${XTASK_BIN}" check-layers --live --json | tee "${PROFILE_REPORT_DIR}/check-layers.json"
           '
-          run_chk check-scope "${XTASK_BIN}" check-scope --live --json
+          run_chk check-scope bash -euo pipefail -c '
+            "${XTASK_BIN}" check-scope --live --json | tee "${PROFILE_REPORT_DIR}/check-scope.json"
+          '
 
           run_chk check-deps bash -euo pipefail -c '
+            profile_rc=0
+            "${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json | tee "${PROFILE_REPORT_DIR}/check-deps.json" || profile_rc=$?
             "${XTASK_BIN}" check-deps --require-m0-pair --json
             cargo-deny --locked --config deny.toml check advisories licenses bans sources
+            exit "${profile_rc}"
           '
-          run_chk check-stack-lock "${XTASK_BIN}" check-stack-lock --verify --json
+          run_chk check-stack-lock bash -euo pipefail -c '
+            "${XTASK_BIN}" check-stack-lock --verify --live --json | tee "${PROFILE_REPORT_DIR}/check-stack-lock.json"
+          '
           run_chk check-cx         "${XTASK_BIN}" check-cx --json
           run_chk check-names      "${XTASK_BIN}" check-names --json
           run_chk check-lifts      "${XTASK_BIN}" check-lifts --json
-          run_chk check-flags      "${XTASK_BIN}" check-flags --json
+          run_chk check-flags      "${XTASK_BIN}" check-flags --live --json
           run_chk check-claims     "${XTASK_BIN}" check-claims --json
           run_chk check-ci         "${XTASK_BIN}" check-ci --verify-all --json
+          run_chk check-security   "${XTASK_BIN}" check-security --scaffold-receipt --root . --json
 
           exit "${rc}"
 
@@ -184,16 +200,47 @@ jobs:
           set -euo pipefail
           cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Run fpline-core determinism tests and capture real KA-SUB-12 output digest
-        id: core_tests
+      - name: Compile-check excluded codec and filing fuzz packages (BD-013/053/063)
+        id: fuzz_check
         shell: bash
         run: |
           set -euo pipefail
+          cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets
+          cargo check --locked --manifest-path crates/fpline-xbrl/fuzz/Cargo.toml --all-targets
+          cargo check --locked --manifest-path crates/fpline-filing/fuzz/Cargo.toml --all-targets
+          cargo check --locked --manifest-path crates/fpline-harvest/fuzz/Cargo.toml --all-targets
+
+      - name: Run fpline-core determinism tests and capture real KA-SUB-12 output digest
+        id: core_tests
+        shell: bash
+        env:
+          FPLINE_BD012_EVIDENCE_DIR: ${{ github.workspace }}/ci-receipts/${{ matrix.lane_id }}-bd012
+        run: |
+          set -euo pipefail
           cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core
-          ka_out="$(cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture)"
-          printf '%s\n' "${ka_out}"
-          ka_digest="$(printf '%s\n' "${ka_out}" | python3 -c 'import json,sys; lines=[l.split("BD012_JSON:",1)[1] for l in sys.stdin if "BD012_JSON:" in l]; print(json.loads(lines[-1])["output_blake3"])')"
+          test -s "${FPLINE_BD012_EVIDENCE_DIR}/summary.json"
+          test -s "${FPLINE_BD012_EVIDENCE_DIR}/testlog.ndjson"
+          ka_trace="${RUNNER_TEMP}/ka-sub-12-${{ matrix.lane_id }}.txt"
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-core --test e2e_bd_012 -- --exact bd012_probe_ka_sub_12 --ignored --nocapture | tee "${ka_trace}"
+          ka_digest="$(python3 -c 'import json,sys; lines=[l.split("BD012_JSON:",1)[1] for l in sys.stdin if "BD012_JSON:" in l]; print(json.loads(lines[-1])["output_blake3"])' < "${ka_trace}")"
           echo "KA_SUB_12_DIGEST=${ka_digest}" >> "${GITHUB_ENV}"
+
+      - name: Run BD-013 codec probes and retain measured encoder outputs
+        id: formats_tests
+        shell: bash
+        env:
+          FPLINE_FORMATS_LANE_ID: ${{ matrix.lane_id }}
+          FPLINE_FORMATS_MODE: ${{ matrix.mode }}
+          FPLINE_FORMATS_TARGET: ${{ matrix.target }}
+          FPLINE_FORMATS_TOOLCHAIN: ${{ env.FD_RUST_TOOLCHAIN }}
+        run: |
+          set -euo pipefail
+          export FPLINE_LANE_RECEIPT_OUT="${GITHUB_WORKSPACE}/ci-receipts/${{ matrix.lane_id }}-formats/receipt.json"
+          export FPLINE_TESTLOG_OUT="${FPLINE_LANE_RECEIPT_OUT%/*}/testlog.ndjson"
+          cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-formats --test e2e_bd_013 -- --exact e2e_bd_013_formats_codec
+          test -s "${FPLINE_LANE_RECEIPT_OUT}"
+          test -s "${FPLINE_TESTLOG_OUT}"
+          test -s "${FPLINE_LANE_RECEIPT_OUT%/*}/testlog-summary.json"
 
       - name: Run xtask unit and e2e test suite (BD004_REQUIRE_CARGO_DENY=1)
         id: xtask_tests
@@ -205,28 +252,33 @@ jobs:
           cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p xtask
 
       - name: Emit per-lane BDF-010 receipt
+        id: lane_receipt
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ci-receipts
           touch ci-receipts/checks.kv
+          failed_steps=""
+          for step in \
+            "roster_gate:${{ steps.roster_gate.outcome }}" \
+            "scaffold_check:${{ steps.scaffold_check.outcome }}" \
+            "foundation_contract_tests:${{ steps.foundation_contract_tests.outcome }}" \
+            "workspace_checks:${{ steps.workspace_checks.outcome }}" \
+            "clippy_check:${{ steps.clippy_check.outcome }}" \
+            "fuzz_check:${{ steps.fuzz_check.outcome }}" \
+            "core_tests:${{ steps.core_tests.outcome }}" \
+            "formats_tests:${{ steps.formats_tests.outcome }}" \
+            "xtask_tests:${{ steps.xtask_tests.outcome }}"; do
+            if [ "${step#*:}" != "success" ]; then
+              failed_steps+=" ${step}"
+            fi
+          done
           verdict="PASS"
-          if [ "${{ steps.roster_gate.outcome }}" != "success" ] || \
-             [ "${{ steps.scaffold_check.outcome }}" != "success" ] || \
-             [ "${{ steps.workspace_checks.outcome }}" != "success" ] || \
-             [ "${{ steps.clippy_check.outcome }}" != "success" ] || \
-             [ "${{ steps.core_tests.outcome }}" != "success" ] || \
-             [ "${{ steps.xtask_tests.outcome }}" != "success" ]; then
+          diagnostic=""
+          if [ -n "${failed_steps}" ]; then
             verdict="FAIL"
-          fi
-          resolved_csv=""
-          if [ -s ci-receipts/resolved-profiles.txt ]; then
-            resolved_csv="$(tr -d '[:space:]' < ci-receipts/resolved-profiles.txt)"
-          fi
-          resolved_args=()
-          if [ -n "${resolved_csv}" ]; then
-            resolved_args=(--resolved-profiles "${resolved_csv}")
+            diagnostic="Workflow steps:${failed_steps}"
           fi
           if [ -n "${XTASK_BIN:-}" ] && [ -x "${XTASK_BIN}" ]; then
             "${XTASK_BIN}" check-ci --emit-receipt "ci-receipts/${{ matrix.lane_id }}.json" \
@@ -245,39 +297,43 @@ jobs:
               --evidence-class live_ci \
               --checks-file ci-receipts/checks.kv \
               --ka-sub-12-digest "${KA_SUB_12_DIGEST:-}" \
-              "${resolved_args[@]}" \
               --verdict "${verdict}" \
+              --diagnostic "${diagnostic}" \
               --json
           else
-            echo "ERROR: xtask binary unavailable; cannot emit PASS receipt" >&2
+            echo "ERROR: xtask binary unavailable; cannot emit lane receipt" >&2
             exit 1
           fi
 
+      - name: Validate the lane receipt with its BD-013 formats artifact
+        id: validate_lane_receipt
+        if: always() && steps.lane_receipt.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${XTASK_BIN}" check-ci --validate-receipt "ci-receipts/${{ matrix.lane_id }}.json" --json
+
       - name: Upload lane receipt
+        id: upload_lane_receipt
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ci-lane-receipt-${{ matrix.lane_id }}
-          path: ci-receipts/${{ matrix.lane_id }}.json
+          path: |
+            ci-receipts/${{ matrix.lane_id }}.json
+            ci-receipts/${{ matrix.lane_id }}-profile-gates/
+            ci-receipts/${{ matrix.lane_id }}-bd012/
+            ci-receipts/${{ matrix.lane_id }}-formats/
           if-no-files-found: warn
 
   aggregate:
     name: Aggregate L1-L4 Determinism Receipts (BDF-010)
-    needs: [lane]
+    needs: [lane, plan_lint]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Require all matrix lanes to succeed
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ needs.lane.result }}" != "success" ]; then
-            echo "ERROR: lane matrix job result is '${{ needs.lane.result }}', expected 'success'" >&2
-            exit 1
-          fi
 
       - name: Install pinned FD-RUST-00 toolchain
         shell: bash
@@ -295,28 +351,36 @@ jobs:
 
       - name: Verify 4-lane aggregate (fails on any missing, failed, or drifted lane)
         id: verify_aggregate
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p ci-receipts
           cargo run --locked -p xtask -- check-ci \
             --aggregate-receipts ci-receipts \
+            --require-live \
+            --candidate-rev "${GITHUB_SHA}" \
+            --lane-job-result "${{ needs.lane.result }}" \
+            --plan-lint-result "${{ needs.plan_lint.result }}" \
             --lanes docs/delivery/lanes.toml \
             --out ci-receipts/aggregate.json \
             --json
+          test -s ci-receipts/aggregate.json
 
       - name: Upload aggregate receipt
+        id: upload_aggregate
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ci-aggregate-receipt
           path: ci-receipts/aggregate.json
-          if-no-files-found: warn
+          if-no-files-found: error
 
   plan_lint:
     name: "Plan & Registry Lint (GATE-PLAN-LINT-01 / BD-009)"
     # Triggered on every push to main, pull_request, and workflow_dispatch,
-    # covering changes to COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md,
-    # planning/, registries/, and docs/ (no unpinned downloads; stdlib Python only).
+    # covering COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md, planning/, registries/,
+    # crates/*/CONTRACT.md, and docs/ (no unpinned downloads; stdlib Python only).
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -324,19 +388,48 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run GATE-PLAN-LINT-01 on assembled plan, registries, and docs/
+      - name: Verify exhaustive CI scope classification (plan_lint_scope.toml)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ci-receipts
           python3 --version
+          python3 planning/tools/plan_lint.py \
+            --check-scope planning/tools/plan_lint_scope.toml \
+            --root . \
+            --json \
+            | tee ci-receipts/plan-lint-scope.json
+
+      - name: Run GATE-PLAN-LINT-01 Pass 1 (assembled plan, docs/, crates/*/CONTRACT.md)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
           mapfile -t doc_files < <(find docs -type f -name '*.md' | LC_ALL=C sort)
+          mapfile -t contract_files < <(find crates -maxdepth 2 -type f -name 'CONTRACT.md' | LC_ALL=C sort)
           python3 planning/tools/plan_lint.py \
             --source auto \
+            --require-lmeaning \
+            --require-reg-parity \
             --render-manifest planning/tools/plan_render_manifest.json \
             COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md \
             "${doc_files[@]}" \
-            | tee ci-receipts/plan-lint-live.ndjson
+            "${contract_files[@]}" \
+            | tee ci-receipts/plan-lint-live-pass1.ndjson
+
+      - name: Run GATE-PLAN-LINT-01 Pass 2 (planning/draft/P*.md and planning/PLAN_SPINE.md)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ci-receipts
+          mapfile -t draft_parts < <(find planning/draft -maxdepth 1 -type f -name 'P*.md' | LC_ALL=C sort)
+          python3 planning/tools/plan_lint.py \
+            --source auto \
+            --require-lmeaning \
+            --require-reg-parity \
+            "${draft_parts[@]}" \
+            planning/PLAN_SPINE.md \
+            | tee ci-receipts/plan-lint-live-pass2.ndjson
 
       - name: Run plan_lint self-test suite (unit, property, golden, isolated negatives)
         shell: bash
@@ -350,13 +443,25 @@ jobs:
           set -euo pipefail
           FPLINE_TESTLOG_OUT="ci-receipts/bd-009-plan-lint.ndjson" bash tests/e2e/bd-009-plan-lint.sh
 
+      - name: Require all GATE-PLAN-LINT-01 receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s ci-receipts/plan-lint-scope.json
+          test -s ci-receipts/plan-lint-live-pass1.ndjson
+          test -s ci-receipts/plan-lint-live-pass2.ndjson
+          test -s ci-receipts/plan-lint-self-test.json
+          test -s ci-receipts/bd-009-plan-lint.ndjson
+
       - name: Upload GATE-PLAN-LINT-01 artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ci-plan-lint-artifacts
           path: |
-            ci-receipts/plan-lint-live.ndjson
+            ci-receipts/plan-lint-scope.json
+            ci-receipts/plan-lint-live-pass1.ndjson
+            ci-receipts/plan-lint-live-pass2.ndjson
             ci-receipts/plan-lint-self-test.json
             ci-receipts/bd-009-plan-lint.ndjson
-          if-no-files-found: warn
+          if-no-files-found: error

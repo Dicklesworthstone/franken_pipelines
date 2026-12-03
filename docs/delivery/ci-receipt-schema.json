@@ -26,7 +26,52 @@
     },
     "Verdict": {
       "type": "string",
-      "enum": ["PASS", "FAIL"]
+      "enum": ["PASS", "FAIL", "NOT-ACTIVE"]
+    },
+    "MissingProfileRequirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["missing_packages", "missing_features"],
+      "properties": {
+        "missing_packages": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "missing_features": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["package", "feature"],
+            "properties": {
+              "package": { "type": "string", "minLength": 1 },
+              "feature": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      },
+      "anyOf": [
+        { "properties": { "missing_packages": { "minItems": 1 } } },
+        { "properties": { "missing_features": { "minItems": 1 } } }
+      ]
+    },
+    "InactiveProfiles": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/MissingProfileRequirements" }
+    },
+    "ProfileReceipts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["activation_history", "profiles_digest", "inactive_profiles", "gate_digests"],
+      "properties": {
+        "activation_history": { "const": "current_workspace_snapshot_only" },
+        "profiles_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "inactive_profiles": { "$ref": "#/$defs/InactiveProfiles" },
+        "gate_digests": {
+          "type": "object",
+          "required": ["check-deps", "check-layers", "check-scope", "check-stack-lock"],
+          "minProperties": 4,
+          "maxProperties": 4,
+          "additionalProperties": { "$ref": "#/$defs/Blake3Digest" }
+        }
+      }
     },
     "EvidenceClass": {
       "type": "string",
@@ -53,6 +98,7 @@
         "covered_build",
         "roster_admitted",
         "roster_digest",
+        "results_provenance",
         "checks",
         "exact_digest",
         "bitwise_portable_digest",
@@ -76,7 +122,6 @@
         },
         "resolved_profiles": {
           "type": "array",
-          "minItems": 2,
           "items": { "type": "string", "minLength": 1 }
         },
         "runner_operator": { "type": "string", "minLength": 1 },
@@ -84,15 +129,81 @@
         "covered_build": { "type": "boolean" },
         "roster_admitted": { "type": "boolean" },
         "roster_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "results_provenance": { "enum": ["synthetic", "workflow_reported"] },
         "checks": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/Verdict" }
         },
-        "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
-        "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "check_layers_receipt_digest": {
+          "$ref": "#/$defs/Blake3Digest",
+          "description": "Digest of the sibling <lane_id>-resolved-profiles.txt artifact from the workflow's check-layers step."
+        },
+        "profile_receipts": { "$ref": "#/$defs/ProfileReceipts" },
+        "exact_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "bitwise_portable_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "formats_output_digest": {
+          "description": "Digest of the BD-013 encoder output manifest in <lane_id>-formats/receipt.json.",
+          "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }]
+        },
         "verdict": { "$ref": "#/$defs/Verdict" },
         "diagnostic": { "type": ["string", "null"] }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "enum": ["PASS", "NOT-ACTIVE"] } } },
+          "then": {
+            "properties": {
+              "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "verdict": { "enum": ["PASS", "NOT-ACTIVE"] }
+            }
+          },
+          "then": {
+            "required": ["formats_output_digest"],
+            "properties": { "formats_output_digest": { "$ref": "#/$defs/Blake3Digest" } }
+          }
+        },
+        {
+          "if": { "properties": { "evidence_class": { "const": "live_ci" } } },
+          "then": { "properties": { "results_provenance": { "const": "workflow_reported" } } },
+          "else": { "properties": { "results_provenance": { "const": "synthetic" } } }
+        },
+        {
+          "if": {
+            "not": { "required": ["profile_receipts"] },
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "verdict": { "const": "PASS" },
+              "checks": {
+                "required": ["check-layers"],
+                "properties": { "check-layers": { "const": "PASS" } }
+              }
+            }
+          },
+          "then": { "required": ["check_layers_receipt_digest"] },
+          "else": {
+            "if": { "required": ["profile_receipts"] },
+            "then": { "not": { "required": ["check_layers_receipt_digest"] } }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "NOT-ACTIVE" } } },
+          "then": {
+            "required": ["profile_receipts"],
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "profile_receipts": { "properties": { "inactive_profiles": { "minProperties": 1 } } }
+            }
+          }
+        }
+      ]
     },
     "AggregateReceipt": {
       "type": "object",
@@ -118,21 +229,22 @@
       "properties": {
         "schema": { "const": "fpline.ci_aggregate_receipt/1" },
         "receipt_kind": { "const": "aggregate" },
-        "evidence_class": { "$ref": "#/$defs/EvidenceClass" },
-        "candidate_rev": { "type": "string", "minLength": 7 },
-        "plan_rev": { "$ref": "#/$defs/Blake3Digest" },
-        "stack_lock_digest": { "$ref": "#/$defs/Blake3Digest" },
-        "toolchain": { "const": "nightly-2026-08-31" },
+        "evidence_class": { "enum": ["local_synthetic", "live_ci", "mixed", null] },
+        "candidate_rev": { "type": ["string", "null"], "minLength": 7 },
+        "plan_rev": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "stack_lock_digest": { "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }] },
+        "toolchain": { "enum": ["nightly-2026-08-31", null] },
         "declared_profiles": {
           "type": "array",
-          "minItems": 2,
           "items": { "type": "string", "minLength": 1 }
         },
         "resolved_profiles": {
           "type": "array",
-          "minItems": 2,
           "items": { "type": "string", "minLength": 1 }
         },
+        "activation_history": { "const": "current_workspace_snapshot_only" },
+        "profiles_digest": { "$ref": "#/$defs/Blake3Digest" },
+        "inactive_profiles": { "$ref": "#/$defs/InactiveProfiles" },
         "lanes_present": {
           "type": "array",
           "items": { "$ref": "#/$defs/LaneId" }
@@ -143,13 +255,58 @@
         },
         "exact_digest": { "type": ["string", "null"] },
         "bitwise_portable_digest": { "type": ["string", "null"] },
+        "formats_output_digest": {
+          "description": "Common BD-013 encoder output digest validated across all four lanes.",
+          "anyOf": [{ "$ref": "#/$defs/Blake3Digest" }, { "type": "null" }]
+        },
         "qualified": { "type": "boolean" },
         "verdict": { "$ref": "#/$defs/Verdict" },
         "diagnostics": {
           "type": "array",
           "items": { "type": "string" }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "evidence_class": { "const": "live_ci" },
+              "verdict": { "enum": ["PASS", "NOT-ACTIVE"] }
+            }
+          },
+          "then": {
+            "required": ["formats_output_digest"],
+            "properties": { "formats_output_digest": { "$ref": "#/$defs/Blake3Digest" } }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "NOT-ACTIVE" } } },
+          "then": {
+            "required": ["activation_history", "profiles_digest", "inactive_profiles"],
+            "properties": { "inactive_profiles": { "minProperties": 1 } }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "enum": ["PASS", "NOT-ACTIVE"] } } },
+          "then": {
+            "properties": {
+              "evidence_class": { "$ref": "#/$defs/EvidenceClass" },
+              "candidate_rev": { "type": "string" },
+              "plan_rev": { "$ref": "#/$defs/Blake3Digest" },
+              "stack_lock_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "toolchain": { "const": "nightly-2026-08-31" },
+              "declared_profiles": { "minItems": 2 },
+              "exact_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "bitwise_portable_digest": { "$ref": "#/$defs/Blake3Digest" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "verdict": { "const": "PASS" } } },
+          "then": { "properties": { "qualified": { "const": true } } },
+          "else": { "properties": { "qualified": { "const": false } } }
+        }
+      ]
     }
   }
 }

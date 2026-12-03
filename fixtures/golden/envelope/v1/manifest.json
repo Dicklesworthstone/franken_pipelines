@@ -1,0 +1,45 @@
+{
+  "files": {
+    "gym_sim_act.ndjson": {
+      "blake3": "1fcbff2a68199157abe9c5722723b560c95cc6af5b78dac915251f1188ddf020",
+      "sha256": "11b7cac82cc61036977dd9f23827e8a1e60e5ef4ce19344de624164172b87b7e"
+    },
+    "live_exact_quantities.ndjson": {
+      "blake3": "327717aca0a1bdbe37ce70faca378569be23347e7b5073363e493aaa1874e049",
+      "sha256": "f102888e8b013ef97943b3f0ff0760e503f98be8011f5a9f45734129573ba018"
+    },
+    "progress.ndjson": {
+      "blake3": "68949147e544ca4ca8f18cdb93ec91223293ef1089d6a5885c128a2f1db8a370",
+      "sha256": "241b8c95ee09f27fe4ac8ee873fbf183816a84671062385918cf301068a3eab2"
+    },
+    "refusal.ndjson": {
+      "blake3": "847b53a30196faa6214eaacb10139569400bdacb09969b640fc0abfc583d2846",
+      "sha256": "a06960dc1aa971fd7a1c28c2ab561d851b3ef0ed77a0de00d83d12c2672335ca"
+    },
+    "result.ndjson": {
+      "blake3": "c152b57d91852e527a79970a1c70b9d60bccd14e65dbc3f380c480308775fc9f",
+      "sha256": "7fc9754a0c237d76b5c5bbd067be1f6cc96e1743d07ce48cf27de5d8ef43ad3c"
+    },
+    "schema.json": {
+      "sha256": "2f7192dff6bb3ed02314d258f1a2bf4ae2aa1e4facb90e686e5cf743945e9741",
+      "blake3": "fb18d208b2acc54dbcdabc0ebdbfed64a4857434e65883237baaf2ea89ef13d7"
+    },
+    "untrusted_text.ndjson": {
+      "blake3": "4b2e951c25705a82cc90255f6eb67180d0eac0a9a326302f61d3d190b563b83e",
+      "sha256": "6ed348465273b1c70dd53897736bead51775e25ac4ed1e4591113f0c1e114bf7"
+    },
+    "plan_example.ndjson": {
+      "blake3": "313853656dc4b504071fb5588334d2d381e33bbdc96541a7deb3ea83fb0ad351",
+      "sha256": "e3919d029f999786d6765101a6fdeb29bb3204108f2fd920111d82f101d54095"
+    }
+  },
+  "format": "FMT-ENV-1",
+  "provenance": "Synthetic specification fixtures authored independently in Python and JavaScript from BD-020 and plan sections 6.5 and 44.2. No candidate Rust encoder was used.",
+  "schema_version": 1,
+  "invalid_files": {
+    "invalid/retired_alias.ndjson": {
+      "blake3": "6aa59ec9cd2f862fd3dd66028f1fdf1b8d2ab2a253f69204f20eb411366a80bd",
+      "sha256": "db2a7869e8c5acbf2440db5137f484bd08e8764c43ff7e96f1ff9e040d8b2a69"
+    }
+  }
+}

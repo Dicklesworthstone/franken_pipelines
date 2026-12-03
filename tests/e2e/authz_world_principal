@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# This library-level adapter consumes an already compiled cargo test executable.
+# It never builds locally and never substitutes a fake binary as pass evidence.
+set -euo pipefail
+authz_test_bin="${FPLINE_AUTHZ_TEST_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$authz_test_bin" || ! -f "$authz_test_bin" || ! -x "$authz_test_bin" ]]; then
+    echo 'FPLINE_AUTHZ_TEST_BIN must name the cargo-built authz_world_principal test executable' >&2
+    exit 2
+fi
+if [[ -z "${FPLINE_TESTLOG_OUT:-}" ]]; then
+    echo 'FPLINE_TESTLOG_OUT must name a new output log' >&2
+    exit 2
+fi
+if [[ -e "$FPLINE_TESTLOG_OUT" || -L "$FPLINE_TESTLOG_OUT" ]]; then
+    echo 'FPLINE_TESTLOG_OUT already exists; choose a new output path' >&2
+    exit 2
+fi
+"$authz_test_bin" --exact authz_world_principal_scenario --nocapture
+test -s "$FPLINE_TESTLOG_OUT"

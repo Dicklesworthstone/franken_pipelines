@@ -1,11 +1,11 @@
-# Workspace Clippy determinism policy (BD-012, §43.4, INV-SUB-25, PO-NUM-3).
+# Workspace Clippy determinism policy (BD-012, §43.4, INV-SUB-25, PO-NUM-3, REVIEW-falsepass-3 12.3).
 #
-# Prohibits platform transcendental methods, `mul_add`, and direct `libm` calls
-# outside `fpline_core::det` (which carries narrow per-call `#[allow(clippy::disallowed_methods)]`).
+# Prohibits platform f64/f32 transcendental methods, `mul_add`, and direct `libm` calls
+# (both f64 and f32 `*f` variants, including hyperbolic and hypot) outside `fpline_core::det`.
 # `f64::sqrt` and `f32::sqrt` are IEEE-754 correctly rounded and remain permitted (§43.4).
 
 disallowed-methods = [
-    # Platform f64 transcendentals
+    # Platform f64 transcendentals and mul_add
     { path = "f64::exp", reason = "BD-012 / §43.4: use fpline_core::det::exp for BitwisePortable cross-lane determinism" },
     { path = "f64::exp2", reason = "BD-012 / §43.4: platform transcendental disallowed; use fpline_core::det" },
     { path = "f64::exp_m1", reason = "BD-012 / §43.4: platform transcendental disallowed; use fpline_core::det" },
@@ -63,7 +63,7 @@ disallowed-methods = [
     { path = "f32::hypot", reason = "BD-012 / §43.4: platform transcendental disallowed; use fpline_core::det" },
     { path = "f32::mul_add", reason = "BD-012 / §43.4: mul_add is permitted only inside fpline_core::det" },
 
-    # Direct libm calls outside fpline_core::det (FD-CORE-00 confinement + NaN refusal wrapper)
+    # Direct libm f64 calls outside fpline_core::det (FD-CORE-00 confinement + NaN refusal wrapper)
     { path = "libm::exp", reason = "BD-012 / §43.4: call fpline_core::det::exp, never libm directly" },
     { path = "libm::exp2", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
     { path = "libm::expm1", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
@@ -80,6 +80,42 @@ disallowed-methods = [
     { path = "libm::acos", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
     { path = "libm::atan", reason = "BD-012 / §43.4: call fpline_core::det::atan2, never libm directly" },
     { path = "libm::atan2", reason = "BD-012 / §43.4: call fpline_core::det::atan2, never libm directly" },
+    { path = "libm::sinh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::cosh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::tanh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::asinh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::acosh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::atanh", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
     { path = "libm::cbrt", reason = "BD-012 / §43.4: call fpline_core::det::cbrt, never libm directly" },
+    { path = "libm::hypot", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::erf", reason = "BD-012 / §43.4: call fpline_core::det::erf, never libm directly" },
+    { path = "libm::erfc", reason = "BD-012 / §43.4: call fpline_core::det::erfc, never libm directly" },
     { path = "libm::fma", reason = "BD-012 / §43.4: fused multiply-add permitted only inside fpline_core::det" },
+
+    # Direct libm f32 (`*f`) calls outside fpline_core::det (REVIEW-falsepass-3 12.3)
+    { path = "libm::expf", reason = "BD-012 / §43.4: call fpline_core::det::exp, never libm directly" },
+    { path = "libm::exp2f", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::expm1f", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::logf", reason = "BD-012 / §43.4: call fpline_core::det::ln, never libm directly" },
+    { path = "libm::log1pf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::log2f", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::log10f", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::powf", reason = "BD-012 / §43.4: call fpline_core::det::pow, never libm directly" },
+    { path = "libm::sinf", reason = "BD-012 / §43.4: call fpline_core::det::sin, never libm directly" },
+    { path = "libm::cosf", reason = "BD-012 / §43.4: call fpline_core::det::cos, never libm directly" },
+    { path = "libm::tanf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::sincosf", reason = "BD-012 / §43.4: call fpline_core::det::{sin, cos}, never libm directly" },
+    { path = "libm::asinf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::acosf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::atanf", reason = "BD-012 / §43.4: call fpline_core::det::atan2, never libm directly" },
+    { path = "libm::atan2f", reason = "BD-012 / §43.4: call fpline_core::det::atan2, never libm directly" },
+    { path = "libm::sinhf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::coshf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::tanhf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::asinhf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::acoshf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::atanhf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::cbrtf", reason = "BD-012 / §43.4: call fpline_core::det::cbrt, never libm directly" },
+    { path = "libm::hypotf", reason = "BD-012 / §43.4: call fpline_core::det, never libm directly" },
+    { path = "libm::fmaf", reason = "BD-012 / §43.4: fused multiply-add permitted only inside fpline_core::det" },
 ]

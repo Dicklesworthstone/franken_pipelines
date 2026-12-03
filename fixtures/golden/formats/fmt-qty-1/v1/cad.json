@@ -1,0 +1,9 @@
+{
+  "mantissa": "12345",
+  "scale": 2,
+  "kind": "money",
+  "basis": "CAD",
+  "source_scale": 2,
+  "reporting_scale": 2,
+  "currency": "CAD"
+}

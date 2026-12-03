@@ -1,47 +1,20 @@
-//! `FMT-TESTLOG-1` (`fpline.testlog/1`) neutral canonical NDJSON wire codec
-//! (BD-013 PR2, BDF-005, §39.12, §57.2).
+//! FMT-TESTLOG-1 neutral canonical NDJSON codec.
 //!
-//! Responsibilities in S0 (`fpline-formats`):
-//! - Canonical 24-key wire ordering, exact JSON serialization (no superfluous whitespace),
-//!   version dispatch (`fpline.testlog/1` at v1; `0`, `2`, or unknown refused),
-//!   tagged `seed` (`{kind, value}`, rejecting deprecated top-level `seed_commitment`),
-//!   canonical key-sorted `inputs` + `inputs_digest` (`blake3:` via `fpline-core::hash`),
-//!   and stream `log_digest` / `trace_digest`.
-//! - Semantic validation, scorer custody, and sample-protocol qualification stay on the
-//!   BD-042 side of the interface.
+//! This layer checks version, wire shape, canonical ordering, UTF-8/NFC, exact
+//! number spelling and resource bounds. It deliberately does not certify a test
+//! result: registry lookups, run bracketing, comparisons, digest bindings, secret
+//! scans and evidence admission are owned by BD-042 and its callers.
 
-use std::collections::BTreeMap;
+use crate::{CodecError, frame::VersionPolicy, unicode};
+use fpline_core::determinism::{ClassifiedOutput, OutputClass};
+use std::collections::{BTreeMap, BTreeSet};
 
-use fpline_core::class::{ClassifiedOutput, FieldClass, OutputClass, OutputSchema};
-use fpline_core::hash::{Digest32, hash};
-
-use crate::error::FormatError;
-use crate::kit::VersionPolicy;
-
-/// Canonical schema string for `FMT-TESTLOG-1` v1.
-pub const FMT_TESTLOG_1_SCHEMA: &str = "fpline.testlog/1";
-
-/// Schema prefix before the version number (`fpline.testlog/<v>`).
-pub const FMT_TESTLOG_SCHEMA_PREFIX: &str = "fpline.testlog/";
-
-/// Current shipped version of `FMT-TESTLOG-1` (no predecessor at v1).
-pub const FMT_TESTLOG_1_VERSION: u16 = 1;
-
-/// Maximum byte length of a single `FMT-TESTLOG-1` NDJSON line (1 MiB, bounded before parse).
-pub const MAX_TESTLOG_LINE_BYTES: usize = 1024 * 1024;
-
-/// Maximum JSON nesting depth enforced during decoding.
-pub const MAX_JSON_DEPTH: usize = 32;
-
-/// Live version-dispatch policy for `FMT-TESTLOG-1` (`current = 1`, `min_shipped = 1`).
-pub const FMT_TESTLOG_1_POLICY: VersionPolicy = VersionPolicy {
-    format_name: "FMT-TESTLOG-1",
-    current: FMT_TESTLOG_1_VERSION,
-    min_shipped: 1,
-};
-
-/// Exact 24 canonical keys of `FMT-TESTLOG-1` (`fpline.testlog/1`) in canonical order.
-pub const CANONICAL_TESTLOG_KEYS: &[&str; 24] = &[
+pub const SCHEMA: &str = "fpline.testlog/1";
+pub const UNICODE_VERSION: &str = unicode::VERSION;
+pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
+pub const MAX_LOG_BYTES: usize = 32 * MAX_RECORD_BYTES;
+pub const MAX_DEPTH: usize = 32;
+pub const KEYS: [&str; 24] = [
     "schema",
     "ts",
     "run_id",
@@ -68,1077 +41,958 @@ pub const CANONICAL_TESTLOG_KEYS: &[&str; 24] = &[
     "crash_pack",
 ];
 
-/// Valid `seed.kind` discriminants in `FMT-TESTLOG-1`.
-pub const VALID_SEED_KINDS: &[&str] = &["lab", "generator", "fixture", "commitment", "none"];
-
-/// Minimal ordered JSON value preserving exact key order for strict canonical verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JsonValue {
+/// Neutral JSON values. Numbers retain their lexical decimal representation;
+/// no codec operation converts quantity mantissas or integers through f64.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Value {
     Null,
     Bool(bool),
-    /// Exact numeric lexeme preserved verbatim so canonical encoding never suffers `f64` drift.
     Number(String),
-    Str(String),
-    Array(Vec<JsonValue>),
-    /// Ordered `(key, value)` pairs preserving wire key order for canonical-order validation.
-    Object(Vec<(String, JsonValue)>),
+    String(String),
+    Array(Vec<Value>),
+    Object(Vec<(String, Value)>),
 }
 
-impl JsonValue {
-    /// Looks up a field in an object by key.
-    #[must_use]
-    pub fn get(&self, key: &str) -> Option<&Self> {
-        let Self::Object(entries) = self else {
-            return None;
-        };
-        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+impl ClassifiedOutput for Value {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+impl Value {
+    pub fn string(value: impl Into<String>) -> Self {
+        Self::String(value.into())
     }
 
-    /// Borrows string value.
-    #[must_use]
+    pub fn unsigned(value: u64) -> Self {
+        Self::Number(value.to_string())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Self> {
+        if let Self::Object(entries) = self {
+            entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        } else {
+            None
+        }
+    }
+
+    fn get_mut(&mut self, name: &str) -> Option<&mut Self> {
+        if let Self::Object(entries) = self {
+            entries
+                .iter_mut()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        } else {
+            None
+        }
+    }
+
     pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    /// Borrows object entries.
-    #[must_use]
-    pub fn as_object(&self) -> Option<&[(String, Self)]> {
-        match self {
-            Self::Object(entries) => Some(entries.as_slice()),
-            _ => None,
-        }
-    }
-
-    /// Parses a non-negative integer value if this is an integer number.
-    #[must_use]
-    pub fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::Number(raw) => raw.parse::<u64>().ok(),
-            _ => None,
-        }
-    }
-
-    /// Serializes into compact canonical JSON (no extra whitespace, minimal escapes).
-    #[must_use]
-    pub fn to_compact_json(&self) -> String {
-        let mut out = String::new();
-        self.write_compact(&mut out);
-        out
-    }
-
-    fn write_compact(&self, out: &mut String) {
-        match self {
-            Self::Null => out.push_str("null"),
-            Self::Bool(true) => out.push_str("true"),
-            Self::Bool(false) => out.push_str("false"),
-            Self::Number(raw) => out.push_str(raw),
-            Self::Str(s) => write_json_string(out, s),
-            Self::Array(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    item.write_compact(out);
-                }
-                out.push(']');
-            }
-            Self::Object(entries) => {
-                out.push('{');
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_string(out, k);
-                    out.push(':');
-                    v.write_compact(out);
-                }
-                out.push('}');
-            }
+        if let Self::String(value) = self {
+            Some(value)
+        } else {
+            None
         }
     }
 }
 
-/// Tagged `seed` value on an `FMT-TESTLOG-1` record (`Exact`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SeedTag {
-    None,
-    Lab(String),
-    Generator { value: String, range: Option<String> },
-    Fixture(String),
-    /// Sealed run commitment published by `fpline-scored` (raw seed bytes never appear).
-    Commitment(String),
+/// A structurally valid v1 record. This is not an evidence-admission receipt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Record {
+    value: Value,
 }
 
-impl SeedTag {
-    /// Converts this tagged seed to its canonical [`JsonValue`] object representation.
-    #[must_use]
-    pub fn to_json(&self) -> JsonValue {
-        match self {
-            Self::None => JsonValue::Object(vec![
-                ("kind".to_owned(), JsonValue::Str("none".to_owned())),
-                ("value".to_owned(), JsonValue::Null),
-            ]),
-            Self::Lab(v) => JsonValue::Object(vec![
-                ("kind".to_owned(), JsonValue::Str("lab".to_owned())),
-                ("value".to_owned(), JsonValue::Str(v.clone())),
-            ]),
-            Self::Generator { value, range } => {
-                let mut fields = vec![
-                    ("kind".to_owned(), JsonValue::Str("generator".to_owned())),
-                    ("value".to_owned(), JsonValue::Str(value.clone())),
-                ];
-                if let Some(r) = range {
-                    fields.push(("range".to_owned(), JsonValue::Str(r.clone())));
-                }
-                JsonValue::Object(fields)
-            }
-            Self::Fixture(v) => JsonValue::Object(vec![
-                ("kind".to_owned(), JsonValue::Str("fixture".to_owned())),
-                ("value".to_owned(), JsonValue::Str(v.clone())),
-            ]),
-            Self::Commitment(v) => JsonValue::Object(vec![
-                ("kind".to_owned(), JsonValue::Str("commitment".to_owned())),
-                ("value".to_owned(), JsonValue::Str(v.clone())),
-            ]),
+impl ClassifiedOutput for Record {
+    const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
+}
+
+impl Record {
+    /// Construct a record in the schema's canonical order. Unknown/missing keys
+    /// refuse. Set-valued inputs and typed maps are sorted by key.
+    pub fn from_fields(fields: BTreeMap<String, Value>) -> Result<Self, CodecError> {
+        Self::from_value(Value::Object(fields.into_iter().collect()))
+    }
+
+    pub fn from_value(mut value: Value) -> Result<Self, CodecError> {
+        // Bound recursive user-constructed values before walking the schema.
+        let _ = json_bytes(&value)?;
+        shape(&mut value, &KEYS)?;
+        let schema = text(field(&value, "schema"), "schema")?;
+        let version = schema
+            .strip_prefix("fpline.testlog/")
+            .filter(|version| !version.is_empty() && !version.starts_with('0'))
+            .and_then(|version| version.parse::<u16>().ok())
+            .ok_or(CodecError::InvalidField("schema"))?;
+        VersionPolicy::initial().check(version)?;
+        if schema != SCHEMA {
+            return Err(CodecError::NonCanonical("schema"));
         }
-    }
-
-    /// Parses and validates a tagged `seed` JSON object.
-    pub fn from_json(val: &JsonValue) -> Result<Self, FormatError> {
-        let Some(entries) = val.as_object() else {
-            return Err(FormatError::MalformedPayload {
-                detail: "seed must be a JSON object".to_owned(),
-            });
-        };
-        let kind = val
-            .get("kind")
-            .and_then(JsonValue::as_str)
-            .ok_or(FormatError::MissingField { field: "seed.kind" })?;
-        if !VALID_SEED_KINDS.contains(&kind) {
-            return Err(FormatError::MalformedPayload {
-                detail: format!("invalid seed.kind `{kind}`"),
-            });
+        for name in [
+            "ts",
+            "run_id",
+            "bead",
+            "step",
+            "inputs_digest",
+            "cmp",
+            "verdict",
+            "decision",
+        ] {
+            text(field(&value, name), name)?;
         }
-        let value = val
-            .get("value")
-            .ok_or(FormatError::MissingField { field: "seed.value" })?;
-        match kind {
-            "none" => {
-                if entries.len() != 2 || *value != JsonValue::Null {
-                    return Err(FormatError::MalformedPayload {
-                        detail: "seed kind=none requires exact {kind, value: null}".to_owned(),
-                    });
-                }
-                Ok(Self::None)
-            }
-            "commitment" => {
-                let s = value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-                    FormatError::MalformedPayload {
-                        detail: "seed kind=commitment requires non-empty string commitment".to_owned(),
-                    }
-                })?;
-                if entries.len() != 2 {
-                    return Err(FormatError::MalformedPayload {
-                        detail: "unexpected extra keys in commitment seed".to_owned(),
-                    });
-                }
-                Ok(Self::Commitment(s.to_owned()))
-            }
-            "generator" => {
-                let s = value
-                    .as_str()
-                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                    .ok_or_else(|| FormatError::MalformedPayload {
-                        detail: "seed kind=generator requires u64 decimal string value".to_owned(),
-                    })?;
-                let mut range = None;
-                for (k, v) in entries {
-                    match k.as_str() {
-                        "kind" | "value" => {}
-                        "range" => {
-                            let rs = v.as_str().ok_or_else(|| FormatError::MalformedPayload {
-                                detail: "seed.range must be a string".to_owned(),
-                            })?;
-                            range = Some(rs.to_owned());
-                        }
-                        other => {
-                            return Err(FormatError::MalformedPayload {
-                                detail: format!("unexpected key `{other}` in generator seed"),
-                            });
-                        }
-                    }
-                }
-                Ok(Self::Generator {
-                    value: s.to_owned(),
-                    range,
-                })
-            }
-            "lab" => {
-                let s = value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-                    FormatError::MalformedPayload {
-                        detail: "seed kind=lab requires non-empty string value".to_owned(),
-                    }
-                })?;
-                if entries.len() != 2 {
-                    return Err(FormatError::MalformedPayload {
-                        detail: "unexpected extra keys in lab seed".to_owned(),
-                    });
-                }
-                Ok(Self::Lab(s.to_owned()))
-            }
-            "fixture" => {
-                let s = value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-                    FormatError::MalformedPayload {
-                        detail: "seed kind=fixture requires non-empty string value".to_owned(),
-                    }
-                })?;
-                if entries.len() != 2 {
-                    return Err(FormatError::MalformedPayload {
-                        detail: "unexpected extra keys in fixture seed".to_owned(),
-                    });
-                }
-                Ok(Self::Fixture(s.to_owned()))
-            }
-            _ => Err(FormatError::MalformedPayload {
-                detail: format!("unknown seed kind `{kind}`"),
-            }),
-        }
-    }
-}
-
-/// Neutral `FMT-TESTLOG-1` (`fpline.testlog/1`) wire record (`BitwisePortable`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestlogRecord {
-    pub schema: String,
-    pub ts: String,
-    pub run_id: String,
-    pub seq: u64,
-    pub bead: String,
-    pub gate: Option<String>,
-    pub stage: Option<String>,
-    pub step: String,
-    pub seed: SeedTag,
-    pub inputs: BTreeMap<String, String>,
-    pub inputs_digest: String,
-    pub expected: JsonValue,
-    pub observed: JsonValue,
-    pub cmp: String,
-    pub tolerance_id: Option<String>,
-    pub verdict: String,
-    pub decision: String,
-    pub reason: Option<String>,
-    pub refusal: JsonValue,
-    pub fault: JsonValue,
-    pub exec: JsonValue,
-    pub vt_ns: Option<String>,
-    pub elapsed_ms: String,
-    pub crash_pack: Option<String>,
-}
-
-impl TestlogRecord {
-    /// Computes the canonical `blake3:` `inputs_digest` over sorted `inputs` JSON
-    /// using `fpline-core::hash::hash`.
-    #[must_use]
-    pub fn compute_inputs_digest(inputs: &BTreeMap<String, String>) -> String {
-        let obj = JsonValue::Object(
-            inputs
-                .iter()
-                .map(|(k, v)| (k.clone(), JsonValue::Str(v.clone())))
-                .collect(),
-        );
-        hash(obj.to_compact_json().as_bytes()).to_prefixed_hex()
-    }
-
-    /// Converts this record into its exact 24-key canonical [`JsonValue`].
-    #[must_use]
-    pub fn to_canonical_json_value(&self) -> JsonValue {
-        let opt_s = |o: &Option<String>| match o {
-            Some(s) => JsonValue::Str(s.clone()),
-            None => JsonValue::Null,
-        };
-        let inputs_val = JsonValue::Object(
-            self.inputs
-                .iter()
-                .map(|(k, v)| (k.clone(), JsonValue::Str(v.clone())))
-                .collect(),
-        );
-        JsonValue::Object(vec![
-            ("schema".to_owned(), JsonValue::Str(self.schema.clone())),
-            ("ts".to_owned(), JsonValue::Str(self.ts.clone())),
-            ("run_id".to_owned(), JsonValue::Str(self.run_id.clone())),
-            ("seq".to_owned(), JsonValue::Number(self.seq.to_string())),
-            ("bead".to_owned(), JsonValue::Str(self.bead.clone())),
-            ("gate".to_owned(), opt_s(&self.gate)),
-            ("stage".to_owned(), opt_s(&self.stage)),
-            ("step".to_owned(), JsonValue::Str(self.step.clone())),
-            ("seed".to_owned(), self.seed.to_json()),
-            ("inputs".to_owned(), inputs_val),
-            (
-                "inputs_digest".to_owned(),
-                JsonValue::Str(self.inputs_digest.clone()),
-            ),
-            ("expected".to_owned(), self.expected.clone()),
-            ("observed".to_owned(), self.observed.clone()),
-            ("cmp".to_owned(), JsonValue::Str(self.cmp.clone())),
-            ("tolerance_id".to_owned(), opt_s(&self.tolerance_id)),
-            ("verdict".to_owned(), JsonValue::Str(self.verdict.clone())),
-            ("decision".to_owned(), JsonValue::Str(self.decision.clone())),
-            ("reason".to_owned(), opt_s(&self.reason)),
-            ("refusal".to_owned(), self.refusal.clone()),
-            ("fault".to_owned(), self.fault.clone()),
-            ("exec".to_owned(), self.exec.clone()),
-            ("vt_ns".to_owned(), opt_s(&self.vt_ns)),
-            (
-                "elapsed_ms".to_owned(),
-                JsonValue::Number(self.elapsed_ms.clone()),
-            ),
-            ("crash_pack".to_owned(), opt_s(&self.crash_pack)),
-        ])
-    }
-
-    /// Serializes this record as a single canonical JSON line (no trailing `\n`).
-    pub fn encode_line(&self) -> Result<String, FormatError> {
-        encode_testlog_line(self)
-    }
-
-    /// Builds the trace-canonical JSON line (volatile fields `ts`, `run_id`, `elapsed_ms`,
-    /// `crash_pack`, and `run.start` `host`/`runner` stripped) matching `testlog_v1.py`.
-    #[must_use]
-    pub fn to_trace_json_line(&self) -> String {
-        let JsonValue::Object(entries) = self.to_canonical_json_value() else {
-            return String::new();
-        };
-        let mut kept = Vec::with_capacity(entries.len());
-        for (k, v) in entries {
-            if matches!(k.as_str(), "ts" | "run_id" | "elapsed_ms" | "crash_pack") {
-                continue;
-            }
-            if self.seq == 0 && k == "observed" {
-                kept.push((k, strip_run_start_volatile_observed(v)));
-            } else {
-                kept.push((k, v));
-            }
-        }
-        JsonValue::Object(kept).to_compact_json()
-    }
-}
-
-impl ClassifiedOutput for TestlogRecord {
-    fn output_schema() -> OutputSchema {
-        OutputSchema {
-            type_name: "fpline_formats::testlog::TestlogRecord",
-            authoritative: true,
-            fields: vec![
-                FieldClass::classified("schema", OutputClass::Exact),
-                FieldClass::classified("seq", OutputClass::Exact),
-                FieldClass::classified("step", OutputClass::Exact),
-                FieldClass::classified("seed", OutputClass::Exact),
-                FieldClass::classified("inputs_digest", OutputClass::BitwisePortable),
-                FieldClass::classified("verdict", OutputClass::Exact),
-            ],
-        }
-    }
-}
-
-/// Decoded `FMT-TESTLOG-1` NDJSON stream plus its `fpline-core::hash` digests (`BitwisePortable`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestlogStream {
-    pub records: Vec<TestlogRecord>,
-    pub log_digest: Digest32,
-    pub trace_digest: Digest32,
-}
-
-impl ClassifiedOutput for TestlogStream {
-    fn output_schema() -> OutputSchema {
-        OutputSchema {
-            type_name: "fpline_formats::testlog::TestlogStream",
-            authoritative: true,
-            fields: vec![
-                FieldClass::classified("records", OutputClass::BitwisePortable),
-                FieldClass::classified("log_digest", OutputClass::BitwisePortable),
-                FieldClass::classified("trace_digest", OutputClass::BitwisePortable),
-            ],
-        }
-    }
-}
-
-fn strip_run_start_volatile_observed(obs: JsonValue) -> JsonValue {
-    let JsonValue::Object(mut top) = obs else {
-        return obs;
-    };
-    for (k, v) in &mut top {
-        if k == "v"
-            && let JsonValue::Object(inner) = v
+        unsigned(field(&value, "seq"), "seq")?;
+        if !["eq", "tol", "le", "lt", "ge", "gt", "in", "set_eq", "none"]
+            .contains(&text(field(&value, "cmp"), "cmp")?)
         {
-            inner.retain(|(ik, _)| ik != "host" && ik != "runner");
+            return Err(CodecError::InvalidField("cmp"));
         }
-    }
-    JsonValue::Object(top)
-}
-
-/// Validates schema version and digests on a [`TestlogRecord`] and emits its canonical JSON line.
-pub fn encode_testlog_line(rec: &TestlogRecord) -> Result<String, FormatError> {
-    parse_testlog_schema_version(&rec.schema)?;
-    let expected_digest = TestlogRecord::compute_inputs_digest(&rec.inputs);
-    if rec.inputs_digest != expected_digest {
-        return Err(FormatError::DigestMismatch {
-            field: "inputs_digest",
-        });
-    }
-    let line = rec.to_canonical_json_value().to_compact_json();
-    if line.len() > MAX_TESTLOG_LINE_BYTES {
-        return Err(FormatError::LengthExceedsBound {
-            declared: line.len() as u64,
-            max: MAX_TESTLOG_LINE_BYTES,
-        });
-    }
-    Ok(line)
-}
-
-/// Decodes and strictly validates a single canonical `FMT-TESTLOG-1` (`fpline.testlog/1`) JSON line.
-///
-/// Rejects:
-/// - lines exceeding `MAX_TESTLOG_LINE_BYTES`,
-/// - deprecated top-level `seed_commitment`,
-/// - missing fields or non-canonical key order / whitespace (`NonCanonicalEncoding`),
-/// - unsupported schema version (`fpline.testlog/0`, `fpline.testlog/2`, unknown schema),
-/// - unsorted `inputs` keys (`NonCanonicalOrder`),
-/// - mismatched `inputs_digest` (`DigestMismatch`),
-/// - invalid `seed` tag or invalid `verdict`.
-pub fn decode_testlog_line(line: &str) -> Result<TestlogRecord, FormatError> {
-    if line.len() > MAX_TESTLOG_LINE_BYTES {
-        return Err(FormatError::LengthExceedsBound {
-            declared: line.len() as u64,
-            max: MAX_TESTLOG_LINE_BYTES,
-        });
-    }
-    if line.is_empty() {
-        return Err(FormatError::Truncated {
-            expected: 2,
-            actual: 0,
-        });
-    }
-
-    let val = parse_json_strict(line)?;
-    let Some(entries) = val.as_object() else {
-        return Err(FormatError::MalformedPayload {
-            detail: "FMT-TESTLOG-1 record must be a JSON object".to_owned(),
-        });
-    };
-
-    // Explicitly refuse deprecated top-level `seed_commitment` before generic key-count errors.
-    if entries.iter().any(|(k, _)| k == "seed_commitment") {
-        return Err(FormatError::ForbiddenField {
-            field: "seed_commitment",
-        });
-    }
-
-    // Check schema & version first so version swaps produce `UnsupportedVersion` deterministically.
-    let schema = val
-        .get("schema")
-        .and_then(JsonValue::as_str)
-        .ok_or(FormatError::MissingField { field: "schema" })?;
-    parse_testlog_schema_version(schema)?;
-
-    // Check every required key is present (missing-field error precedes order check).
-    for &req in CANONICAL_TESTLOG_KEYS {
-        if !entries.iter().any(|(k, _)| k == req) {
-            return Err(FormatError::MissingField { field: req });
+        if !["PASS", "FAIL", "NOT-RUN"].contains(&text(field(&value, "verdict"), "verdict")?) {
+            return Err(CodecError::InvalidField("verdict"));
         }
-    }
-
-    // Exact 24-key canonical order check (no extra keys, no reordered keys).
-    if entries.len() != CANONICAL_TESTLOG_KEYS.len() {
-        return Err(FormatError::NonCanonicalEncoding {
-            detail: "unexpected extra keys in FMT-TESTLOG-1 record",
-        });
-    }
-    for (idx, &expected_key) in CANONICAL_TESTLOG_KEYS.iter().enumerate() {
-        if entries[idx].0 != expected_key {
-            return Err(FormatError::NonCanonicalEncoding {
-                detail: "FMT-TESTLOG-1 keys are not in canonical 24-key order",
-            });
+        digest(text(field(&value, "inputs_digest"), "inputs_digest")?, true)?;
+        for name in [
+            "gate",
+            "stage",
+            "tolerance_id",
+            "reason",
+            "vt_ns",
+            "crash_pack",
+        ] {
+            optional_text(field(&value, name), name)?;
         }
-    }
-
-    // Strict byte-for-byte canonical JSON check (rejects extra whitespace or non-minimal escapes).
-    if val.to_compact_json() != line {
-        return Err(FormatError::NonCanonicalEncoding {
-            detail: "FMT-TESTLOG-1 line is not canonical compact JSON",
-        });
-    }
-
-    let req_str = |k: &'static str| -> Result<String, FormatError> {
-        val.get(k)
-            .and_then(JsonValue::as_str)
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| FormatError::MalformedPayload {
-                detail: format!("field `{k}` must be a string"),
-            })
-    };
-    let opt_str = |k: &'static str| -> Result<Option<String>, FormatError> {
-        match val.get(k) {
-            Some(JsonValue::Null) => Ok(None),
-            Some(JsonValue::Str(s)) => Ok(Some(s.clone())),
-            _ => Err(FormatError::MalformedPayload {
-                detail: format!("field `{k}` must be a string or null"),
-            }),
-        }
-    };
-
-    let seq = val
-        .get("seq")
-        .and_then(JsonValue::as_u64)
-        .ok_or_else(|| FormatError::MalformedPayload {
-            detail: "field `seq` must be a non-negative integer".to_owned(),
-        })?;
-    let seed = SeedTag::from_json(val.get("seed").ok_or(FormatError::MissingField {
-        field: "seed",
-    })?)?;
-
-    // Inputs object must be strictly key-sorted (`prev < cur`) with string values.
-    let Some(in_entries) = val.get("inputs").and_then(JsonValue::as_object) else {
-        return Err(FormatError::MalformedPayload {
-            detail: "field `inputs` must be a JSON object".to_owned(),
-        });
-    };
-    let mut inputs = BTreeMap::new();
-    let mut prev_in_key: Option<&str> = None;
-    for (k, v) in in_entries {
-        if let Some(p) = prev_in_key {
-            match p.as_bytes().cmp(k.as_bytes()) {
-                std::cmp::Ordering::Less => {}
-                std::cmp::Ordering::Equal => {
-                    return Err(FormatError::DuplicateKey {
-                        context: "fmt_testlog_1.inputs",
-                    });
-                }
-                std::cmp::Ordering::Greater => {
-                    return Err(FormatError::NonCanonicalOrder {
-                        context: "fmt_testlog_1.inputs",
-                    });
-                }
+        elapsed(field(&value, "elapsed_ms"))?;
+        seed(field_mut(&mut value, "seed"))?;
+        string_map(field_mut(&mut value, "inputs"), "inputs")?;
+        if let Value::Object(inputs) = field(&value, "inputs") {
+            for (_, value) in inputs {
+                digest(text(value, "input digest")?, false)?;
             }
         }
-        let dig = v.as_str().ok_or_else(|| FormatError::MalformedPayload {
-            detail: format!("inputs.{k} must be a digest string"),
-        })?;
-        prev_in_key = Some(k.as_str());
-        inputs.insert(k.clone(), dig.to_owned());
+        for (name, expectation) in [("expected", true), ("observed", false)] {
+            let typed = field_mut(&mut value, name);
+            if *typed != Value::Null {
+                typed_value(typed, expectation, 0)?;
+            }
+        }
+        let refusal = field_mut(&mut value, "refusal");
+        if *refusal != Value::Null {
+            shape(refusal, &["code", "title"])?;
+            refusal_code(text(field(refusal, "code"), "refusal.code")?)?;
+            text(field(refusal, "title"), "refusal.title")?;
+        }
+        let fault = field_mut(&mut value, "fault");
+        if *fault != Value::Null {
+            shape(fault, &["class", "library", "trial", "control"])?;
+            for name in ["class", "library", "control"] {
+                text(field(fault, name), name)?;
+            }
+            unsigned(field(fault, "trial"), "fault.trial")?;
+        }
+        let exec = field_mut(&mut value, "exec");
+        if *exec != Value::Null {
+            execution(exec)?;
+        }
+        let record = Self { value };
+        record.encode_line()?;
+        Ok(record)
     }
 
-    let inputs_digest = req_str("inputs_digest")?;
-    let computed_in_dig = TestlogRecord::compute_inputs_digest(&inputs);
-    if inputs_digest != computed_in_dig {
-        return Err(FormatError::DigestMismatch {
-            field: "inputs_digest",
-        });
+    pub fn get(&self, field: &str) -> Option<&Value> {
+        self.value.get(field)
     }
 
-    let verdict = req_str("verdict")?;
-    if !matches!(verdict.as_str(), "PASS" | "FAIL" | "NOT-RUN") {
-        return Err(FormatError::MalformedPayload {
-            detail: format!("invalid verdict `{verdict}`"),
-        });
+    pub fn as_value(&self) -> &Value {
+        &self.value
     }
 
-    let elapsed_ms = match val.get("elapsed_ms") {
-        Some(JsonValue::Number(raw)) if !raw.starts_with('-') => raw.clone(),
-        _ => {
-            return Err(FormatError::MalformedPayload {
-                detail: "field `elapsed_ms` must be a non-negative JSON number".to_owned(),
+    /// Returns one complete LF-terminated record.
+    pub fn encode_line(&self) -> Result<Vec<u8>, CodecError> {
+        let mut out = json_bytes(&self.value)?;
+        if out.len() >= MAX_RECORD_BYTES {
+            return Err(CodecError::LengthLimit {
+                declared: out.len() + 1,
+                maximum: MAX_RECORD_BYTES,
             });
         }
-    };
+        out.push(b'\n');
+        Ok(out)
+    }
 
-    Ok(TestlogRecord {
-        schema: schema.to_owned(),
-        ts: req_str("ts")?,
-        run_id: req_str("run_id")?,
-        seq,
-        bead: req_str("bead")?,
-        gate: opt_str("gate")?,
-        stage: opt_str("stage")?,
-        step: req_str("step")?,
-        seed,
-        inputs,
-        inputs_digest,
-        expected: val.get("expected").cloned().unwrap_or(JsonValue::Null),
-        observed: val.get("observed").cloned().unwrap_or(JsonValue::Null),
-        cmp: req_str("cmp")?,
-        tolerance_id: opt_str("tolerance_id")?,
-        verdict,
-        decision: req_str("decision")?,
-        reason: opt_str("reason")?,
-        refusal: val.get("refusal").cloned().unwrap_or(JsonValue::Null),
-        fault: val.get("fault").cloned().unwrap_or(JsonValue::Null),
-        exec: val.get("exec").cloned().unwrap_or(JsonValue::Null),
-        vt_ns: opt_str("vt_ns")?,
-        elapsed_ms,
-        crash_pack: opt_str("crash_pack")?,
-    })
+    pub fn decode_line(bytes: &[u8]) -> Result<Self, CodecError> {
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(CodecError::LengthLimit {
+                declared: bytes.len(),
+                maximum: MAX_RECORD_BYTES,
+            });
+        }
+        let body = bytes
+            .strip_suffix(b"\n")
+            .ok_or(CodecError::NonCanonical("missing LF terminator"))?;
+        let value = parse_json(body)?;
+        let record = Self::from_value(value)?;
+        if record.encode_line()? != bytes {
+            return Err(CodecError::NonCanonical(
+                "JSON field order, spelling or whitespace",
+            ));
+        }
+        Ok(record)
+    }
 }
 
-/// Encodes a sequence of `FMT-TESTLOG-1` records into canonical LF-terminated NDJSON bytes.
-pub fn encode_testlog_stream(records: &[TestlogRecord]) -> Result<Vec<u8>, FormatError> {
-    if records.len() < 3 {
-        return Err(FormatError::MalformedPayload {
-            detail: "FMT-TESTLOG-1 stream requires run.start, >=1 step, and run.end".to_owned(),
-        });
-    }
-    let mut out = String::new();
-    for rec in records {
-        let line = encode_testlog_line(rec)?;
-        out.push_str(&line);
-        out.push('\n');
-    }
-    Ok(out.into_bytes())
-}
-
-/// Decodes and validates a complete canonical LF-terminated `FMT-TESTLOG-1` NDJSON stream,
-/// verifying run boundaries (`run.start` .. `run.end`), monotonic `seq`, consistent `run_id`,
-/// and computing both `log_digest` and `trace_digest` via `fpline-core::hash::hash`.
-pub fn decode_testlog_stream(bytes: &[u8]) -> Result<TestlogStream, FormatError> {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Err(FormatError::NonCanonicalEncoding {
-            detail: "UTF-8 BOM is forbidden in FMT-TESTLOG-1",
+pub fn decode(bytes: &[u8]) -> Result<Vec<Record>, CodecError> {
+    if bytes.len() > MAX_LOG_BYTES {
+        return Err(CodecError::LengthLimit {
+            declared: bytes.len(),
+            maximum: MAX_LOG_BYTES,
         });
     }
     if bytes.is_empty() {
-        return Err(FormatError::Truncated {
-            expected: 3,
-            actual: 0,
-        });
+        return Err(CodecError::InvalidField("empty testlog"));
     }
-    if !bytes.ends_with(b"\n") {
-        return Err(FormatError::Truncated {
-            expected: bytes.len() + 1,
-            actual: bytes.len(),
-        });
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| FormatError::InvalidUtf8 {
-        field: "fmt_testlog_1.stream",
-    })?;
-    if text.contains('\r') {
-        return Err(FormatError::NonCanonicalEncoding {
-            detail: "CRLF is forbidden in FMT-TESTLOG-1; use LF only",
-        });
-    }
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(Record::decode_line)
+        .collect()
+}
 
-    let raw_lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(text).split('\n').collect();
-    if raw_lines.len() < 3 {
-        return Err(FormatError::MalformedPayload {
-            detail: "FMT-TESTLOG-1 stream must contain run.start, >=1 step, and run.end".to_owned(),
-        });
+pub fn encode(records: &[Record]) -> Result<Vec<u8>, CodecError> {
+    if records.is_empty() {
+        return Err(CodecError::InvalidField("empty testlog"));
     }
-
-    let mut records = Vec::with_capacity(raw_lines.len());
-    let mut trace_buf = String::new();
-    let mut expected_run_id: Option<String> = None;
-
-    for (idx, line) in raw_lines.iter().enumerate() {
-        let rec = decode_testlog_line(line)?;
-        if rec.seq != idx as u64 {
-            return Err(FormatError::MalformedPayload {
-                detail: format!("non-contiguous seq {} at line {idx}", rec.seq),
+    let mut bytes = Vec::new();
+    for record in records {
+        let line = record.encode_line()?;
+        let len = bytes
+            .len()
+            .checked_add(line.len())
+            .ok_or(CodecError::LengthLimit {
+                declared: usize::MAX,
+                maximum: MAX_LOG_BYTES,
+            })?;
+        if len > MAX_LOG_BYTES {
+            return Err(CodecError::LengthLimit {
+                declared: len,
+                maximum: MAX_LOG_BYTES,
             });
         }
-        match &expected_run_id {
-            None => expected_run_id = Some(rec.run_id.clone()),
-            Some(rid) if *rid != rec.run_id => {
-                return Err(FormatError::MalformedPayload {
-                    detail: format!("run_id changed at seq {idx}"),
+        bytes.extend_from_slice(&line);
+    }
+    Ok(bytes)
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+    // Every call follows `shape` with this field in the required key set.
+    value.get(name).expect("validated object field")
+}
+
+fn field_mut<'a>(value: &'a mut Value, name: &str) -> &'a mut Value {
+    value.get_mut(name).expect("validated object field")
+}
+
+fn shape(value: &mut Value, keys: &[&'static str]) -> Result<(), CodecError> {
+    let Value::Object(entries) = value else {
+        return Err(CodecError::InvalidField("object"));
+    };
+    for key in keys {
+        if !entries.iter().any(|(name, _)| name == key) {
+            return Err(CodecError::MissingField(key));
+        }
+    }
+    if entries.len() != keys.len() {
+        return Err(CodecError::InvalidField("object keys"));
+    }
+    let mut seen = BTreeSet::new();
+    if entries.iter().any(|(key, _)| !seen.insert(key.as_str())) {
+        return Err(CodecError::DuplicateKey);
+    }
+    drop(seen);
+    for (index, key) in keys.iter().enumerate() {
+        let position = entries
+            .iter()
+            .position(|(name, _)| name == key)
+            .expect("key checked above");
+        entries.swap(index, position);
+    }
+    Ok(())
+}
+
+fn text<'a>(value: &'a Value, name: &'static str) -> Result<&'a str, CodecError> {
+    value.as_str().ok_or(CodecError::InvalidField(name))
+}
+
+fn optional_text(value: &Value, name: &'static str) -> Result<(), CodecError> {
+    if *value != Value::Null {
+        text(value, name)?;
+    }
+    Ok(())
+}
+
+fn unsigned(value: &Value, name: &'static str) -> Result<u64, CodecError> {
+    let Value::Number(number) = value else {
+        return Err(CodecError::InvalidField(name));
+    };
+    if !number.bytes().all(|b| b.is_ascii_digit())
+        || number.is_empty()
+        || (number.len() > 1 && number.starts_with('0'))
+    {
+        return Err(CodecError::InvalidField(name));
+    }
+    number.parse().map_err(|_| CodecError::InvalidField(name))
+}
+
+fn elapsed(value: &Value) -> Result<(), CodecError> {
+    let Value::Number(number) = value else {
+        return Err(CodecError::InvalidField("elapsed_ms"));
+    };
+    if number.starts_with('-') || number.contains(['e', 'E']) {
+        return Err(CodecError::InvalidField("elapsed_ms"));
+    }
+    if let Some((_, fraction)) = number.split_once('.')
+        && (fraction.len() > 3 || (fraction.len() > 1 && fraction.ends_with('0')))
+    {
+        return Err(CodecError::NonCanonical("elapsed_ms"));
+    }
+    Ok(())
+}
+
+fn string_map(value: &mut Value, name: &'static str) -> Result<(), CodecError> {
+    let Value::Object(entries) = value else {
+        return Err(CodecError::InvalidField(name));
+    };
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, value) in entries {
+        text(value, name)?;
+    }
+    Ok(())
+}
+
+fn seed(value: &mut Value) -> Result<(), CodecError> {
+    let kind = text(
+        value.get("kind").ok_or(CodecError::MissingField("kind"))?,
+        "seed.kind",
+    )?
+    .to_owned();
+    let ranged = value.get("range").is_some();
+    shape(
+        value,
+        if ranged {
+            &["kind", "value", "range"]
+        } else {
+            &["kind", "value"]
+        },
+    )?;
+    match kind.as_str() {
+        "none" => {
+            if *field(value, "value") != Value::Null || ranged {
+                return Err(CodecError::InvalidField("seed.value"));
+            }
+        }
+        "lab" | "generator" => {
+            let seed_text = text(field(value, "value"), "seed.value")?;
+            unsigned(&Value::Number(seed_text.to_owned()), "seed.value")?;
+            if ranged {
+                if kind != "generator" {
+                    return Err(CodecError::InvalidField("seed.range"));
+                }
+                let range = field_mut(value, "range");
+                shape(range, &["lo", "hi"])?;
+                for name in ["lo", "hi"] {
+                    let bound = text(field(range, name), "seed.range")?;
+                    unsigned(&Value::Number(bound.to_owned()), "seed.range")?;
+                }
+            }
+        }
+        "fixture" | "commitment" => {
+            if text(field(value, "value"), "seed.value")?.is_empty() || ranged {
+                return Err(CodecError::InvalidField("seed.value"));
+            }
+        }
+        _ => return Err(CodecError::InvalidField("seed.kind")),
+    }
+    Ok(())
+}
+
+fn typed_value(value: &mut Value, expectation: bool, depth: usize) -> Result<(), CodecError> {
+    if depth > MAX_DEPTH {
+        return Err(CodecError::DepthLimit);
+    }
+    let tag = text(
+        value.get("t").ok_or(CodecError::MissingField("t"))?,
+        "typed value tag",
+    )?
+    .to_owned();
+    let keys: &[&'static str] = match tag.as_str() {
+        "int" | "bool" | "str" | "digest" | "list" | "map" => &["t", "v"],
+        "exact" => &["t", "v", "scale", "kind", "basis"],
+        "f64" => &["t", "v", "bits"],
+        "inf" => &["t", "sign"],
+        "refusal" => &["t", "code", "title"],
+        "enum" => &["t", "of", "v"],
+        "interval" => &["t", "lo", "hi"],
+        "counts" => &["t", "n", "pass", "fail", "not_run"],
+        "not_run" => &["t", "reason"],
+        "redacted" => &["t", "digest", "lane"],
+        _ => return Err(CodecError::InvalidField("typed value tag")),
+    };
+    let mut required = keys.to_vec();
+    if expectation {
+        required.push("src");
+    }
+    shape(value, &required)?;
+    if expectation {
+        text(field(value, "src"), "expected.src")?;
+    }
+    match tag.as_str() {
+        "bool" => {
+            if !matches!(field(value, "v"), Value::Bool(_)) {
+                return Err(CodecError::InvalidField("typed bool"));
+            }
+        }
+        "list" => {
+            let Value::Array(items) = field_mut(value, "v") else {
+                return Err(CodecError::InvalidField("typed list"));
+            };
+            for item in items {
+                typed_value(item, false, depth + 1)?;
+            }
+        }
+        "map" => {
+            let Value::Object(items) = field_mut(value, "v") else {
+                return Err(CodecError::InvalidField("typed map"));
+            };
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, item) in items {
+                typed_value(item, false, depth + 1)?;
+            }
+        }
+        "interval" => {
+            typed_value(field_mut(value, "lo"), false, depth + 1)?;
+            typed_value(field_mut(value, "hi"), false, depth + 1)?;
+        }
+        _ => {
+            for key in keys.iter().skip(1) {
+                if *key == "scale" {
+                    if unsigned(field(value, key), "exact.scale")?
+                        > u64::from(crate::qty::MAX_SCALE)
+                    {
+                        return Err(CodecError::InvalidField("exact.scale"));
+                    }
+                } else {
+                    text(field(value, key), key)?;
+                }
+            }
+        }
+    }
+    match tag.as_str() {
+        "int" => decimal(text(field(value, "v"), "int.v")?, true, "int.v")?,
+        "exact" => {
+            let mantissa = text(field(value, "v"), "exact.v")?;
+            decimal(mantissa, true, "exact.v")?;
+            mantissa
+                .parse::<i128>()
+                .map_err(|_| CodecError::InvalidField("exact.v"))?;
+        }
+        "counts" => {
+            for key in ["n", "pass", "fail", "not_run"] {
+                decimal(text(field(value, key), key)?, false, key)?;
+            }
+        }
+        "f64" => {
+            let spelling = text(field(value, "v"), "f64.v")?;
+            if spelling.trim() != spelling || spelling.starts_with('+') {
+                return Err(CodecError::NonCanonical("f64.v"));
+            }
+            let number = spelling
+                .parse::<f64>()
+                .map_err(|_| CodecError::InvalidField("f64.v"))?;
+            if !number.is_finite() {
+                return Err(CodecError::InvalidField("f64.v"));
+            }
+            crate::encode_f64(number)?;
+            let fixed = number.to_string();
+            let scientific = format!("{number:e}");
+            let canonical = if scientific.len() < fixed.len() {
+                &scientific
+            } else {
+                &fixed
+            };
+            if spelling != canonical {
+                return Err(CodecError::NonCanonical("f64.v"));
+            }
+            let bits = text(field(value, "bits"), "f64.bits")?;
+            if bits.len() != 16
+                || !bits
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(CodecError::InvalidField("f64.bits"));
+            }
+            if u64::from_str_radix(bits, 16).map_err(|_| CodecError::InvalidField("f64.bits"))?
+                != number.to_bits()
+            {
+                return Err(CodecError::InvalidField("f64.bits"));
+            }
+        }
+        "inf" => {
+            if !["+", "-"].contains(&text(field(value, "sign"), "inf.sign")?) {
+                return Err(CodecError::InvalidField("inf.sign"));
+            }
+        }
+        "digest" => digest(text(field(value, "v"), "digest.v")?, false)?,
+        "str" => {
+            if text(field(value, "v"), "str.v")?.len() > 4096 {
+                return Err(CodecError::LengthLimit {
+                    declared: text(field(value, "v"), "str.v")?.len(),
+                    maximum: 4096,
                 });
             }
-            Some(_) => {}
         }
-        trace_buf.push_str(&rec.to_trace_json_line());
-        trace_buf.push('\n');
-        records.push(rec);
-    }
-
-    if records[0].step != "run.start" {
-        return Err(FormatError::MalformedPayload {
-            detail: "first FMT-TESTLOG-1 record must be run.start".to_owned(),
-        });
-    }
-    if records[records.len() - 1].step != "run.end" {
-        return Err(FormatError::MalformedPayload {
-            detail: "final FMT-TESTLOG-1 record must be run.end".to_owned(),
-        });
-    }
-
-    Ok(TestlogStream {
-        records,
-        log_digest: hash(bytes),
-        trace_digest: hash(trace_buf.as_bytes()),
-    })
-}
-
-fn parse_testlog_schema_version(schema: &str) -> Result<u16, FormatError> {
-    let Some(ver_str) = schema.strip_prefix(FMT_TESTLOG_SCHEMA_PREFIX) else {
-        return Err(FormatError::MalformedPayload {
-            detail: format!("unexpected FMT-TESTLOG-1 schema `{schema}`"),
-        });
-    };
-    if ver_str.is_empty() || !ver_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(FormatError::MalformedPayload {
-            detail: format!("malformed version suffix in `{schema}`"),
-        });
-    }
-    let version = ver_str.parse::<u16>().map_err(|_| FormatError::UnsupportedVersion {
-        format: FMT_TESTLOG_1_POLICY.format_name,
-        version: u16::MAX,
-        supported_current: FMT_TESTLOG_1_POLICY.current,
-        supported_prev: FMT_TESTLOG_1_POLICY.previous(),
-    })?;
-    FMT_TESTLOG_1_POLICY.dispatch(version)?;
-    Ok(version)
-}
-
-// ============================================================================
-// Strict Pure-Rust Ordered JSON Parser & Escaper (zero external deps)
-// ============================================================================
-
-fn write_json_string(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use core::fmt::Write;
-                let _ = write!(out, "\\u{:04x}", c as u32);
+        "redacted" => {
+            for key in ["digest", "lane"] {
+                digest(text(field(value, key), key)?, true)?;
             }
-            c => out.push(c),
         }
+        "refusal" => refusal_code(text(field(value, "code"), "refusal.code")?)?,
+        _ => {}
     }
-    out.push('"');
+    Ok(())
 }
 
-struct JsonParser<'a> {
-    src: &'a [u8],
+fn decimal(value: &str, signed: bool, field: &'static str) -> Result<(), CodecError> {
+    let digits = if signed {
+        value.strip_prefix('-').unwrap_or(value)
+    } else {
+        value
+    };
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || value == "-0"
+    {
+        return Err(CodecError::NonCanonical(field));
+    }
+    Ok(())
+}
+
+fn digest(value: &str, blake_only: bool) -> Result<(), CodecError> {
+    let hex = value
+        .strip_prefix("blake3:")
+        .or_else(|| {
+            if blake_only {
+                None
+            } else {
+                value.strip_prefix("sha256:")
+            }
+        })
+        .ok_or(CodecError::InvalidField("digest"))?;
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(CodecError::InvalidField("digest"));
+    }
+    Ok(())
+}
+
+fn refusal_code(value: &str) -> Result<(), CodecError> {
+    let suffix = value
+        .strip_prefix("FPLINE-REF-")
+        .ok_or(CodecError::InvalidField("refusal.code"))?;
+    if suffix.len() != 3 || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(CodecError::InvalidField("refusal.code"));
+    }
+    Ok(())
+}
+
+fn execution(value: &mut Value) -> Result<(), CodecError> {
+    shape(
+        value,
+        &[
+            "bin",
+            "bin_digest",
+            "argv",
+            "env",
+            "exit",
+            "signal",
+            "outcome",
+            "envelope_digest",
+            "envelope_event",
+            "anchor_before",
+            "anchor_after",
+            "certs",
+        ],
+    )?;
+    for name in ["bin", "bin_digest", "outcome"] {
+        text(field(value, name), name)?;
+    }
+    for name in [
+        "envelope_digest",
+        "envelope_event",
+        "anchor_before",
+        "anchor_after",
+    ] {
+        optional_text(field(value, name), name)?;
+    }
+    for name in ["exit", "signal"] {
+        let number = field(value, name);
+        if *number != Value::Null {
+            unsigned(number, name)?;
+        }
+    }
+    for name in ["argv", "certs"] {
+        let Value::Array(items) = field(value, name) else {
+            return Err(CodecError::InvalidField(name));
+        };
+        for item in items {
+            text(item, name)?;
+        }
+    }
+    string_map(field_mut(value, "env"), "exec.env")
+}
+
+fn parse_json(bytes: &[u8]) -> Result<Value, CodecError> {
+    parse_document(bytes, false)
+}
+
+/// Bounded source-document profile with JSON whitespace between tokens.
+/// It preserves number spellings and rejects duplicate object keys.
+pub fn parse_source_json(bytes: &[u8]) -> Result<Value, CodecError> {
+    parse_document(bytes, true)
+}
+
+fn parse_document(bytes: &[u8], allow_whitespace: bool) -> Result<Value, CodecError> {
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(CodecError::LengthLimit { declared: bytes.len(), maximum: MAX_RECORD_BYTES });
+    }
+    let source = std::str::from_utf8(bytes).map_err(|_| CodecError::InvalidUtf8)?;
+    let mut parser = Parser { source, pos: 0, allow_whitespace };
+    let value = parser.value(0)?;
+    parser.space();
+    if parser.pos != bytes.len() {
+        return Err(CodecError::TrailingBytes);
+    }
+    Ok(value)
+}
+
+struct Parser<'a> {
+    allow_whitespace: bool,
+    source: &'a str,
     pos: usize,
 }
 
-fn parse_json_strict(input: &str) -> Result<JsonValue, FormatError> {
-    let mut p = JsonParser {
-        src: input.as_bytes(),
-        pos: 0,
-    };
-    p.skip_ws();
-    let val = p.parse_value(0)?;
-    p.skip_ws();
-    if p.pos != p.src.len() {
-        return Err(FormatError::TrailingBytes {
-            expected: p.pos,
-            actual: p.src.len(),
-        });
-    }
-    Ok(val)
-}
-
-impl<'a> JsonParser<'a> {
-    fn peek(&self) -> Option<u8> {
-        self.src.get(self.pos).copied()
-    }
-
-    fn skip_ws(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-            self.pos += 1;
+impl Parser<'_> {
+    fn space(&mut self) {
+        if self.allow_whitespace {
+            while matches!(self.byte(), Some(b' ' | b'\t' | b'\r' | b'\n')) { self.pos += 1; }
         }
     }
 
-    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, FormatError> {
-        if depth > MAX_JSON_DEPTH {
-            return Err(FormatError::LengthExceedsBound {
-                declared: depth as u64,
-                max: MAX_JSON_DEPTH,
-            });
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'n') => self.expect_lit(b"null").map(|()| JsonValue::Null),
-            Some(b't') => self.expect_lit(b"true").map(|()| JsonValue::Bool(true)),
-            Some(b'f') => self.expect_lit(b"false").map(|()| JsonValue::Bool(false)),
-            Some(b'"') => self.parse_string().map(JsonValue::Str),
-            Some(b'[') => self.parse_array(depth + 1),
-            Some(b'{') => self.parse_object(depth + 1),
-            Some(b'-' | b'0'..=b'9') => self.parse_number().map(JsonValue::Number),
-            Some(b) => Err(FormatError::MalformedPayload {
-                detail: format!("unexpected JSON byte 0x{b:02x} at offset {}", self.pos),
-            }),
-            None => Err(FormatError::Truncated {
-                expected: self.pos + 1,
-                actual: self.src.len(),
-            }),
-        }
+    fn error(&self) -> CodecError {
+        CodecError::InvalidJson { offset: self.pos }
     }
 
-    fn expect_lit(&mut self, lit: &[u8]) -> Result<(), FormatError> {
-        if self.src.len().saturating_sub(self.pos) < lit.len() {
-            return Err(FormatError::Truncated {
-                expected: self.pos + lit.len(),
-                actual: self.src.len(),
-            });
+    fn byte(&self) -> Option<u8> {
+        self.source.as_bytes().get(self.pos).copied()
+    }
+
+    fn consume(&mut self, byte: u8) -> Result<(), CodecError> {
+        if self.byte() != Some(byte) {
+            return Err(self.error());
         }
-        if &self.src[self.pos..self.pos + lit.len()] != lit {
-            return Err(FormatError::MalformedPayload {
-                detail: format!("invalid JSON literal at offset {}", self.pos),
-            });
-        }
-        self.pos += lit.len();
+        self.pos += 1;
         Ok(())
     }
 
-    fn parse_string(&mut self) -> Result<String, FormatError> {
-        self.pos += 1; // opening '"'
+    fn value(&mut self, depth: usize) -> Result<Value, CodecError> {
+        self.space();
+        if depth > MAX_DEPTH {
+            return Err(CodecError::DepthLimit);
+        }
+        match self.byte() {
+            Some(b'n') => {
+                self.literal("null")?;
+                Ok(Value::Null)
+            }
+            Some(b't') => {
+                self.literal("true")?;
+                Ok(Value::Bool(true))
+            }
+            Some(b'f') => {
+                self.literal("false")?;
+                Ok(Value::Bool(false))
+            }
+            Some(b'"') => self.string().map(Value::String),
+            Some(b'[') => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                self.space();
+                if self.byte() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(Value::Array(items));
+                }
+                loop {
+                    items.push(self.value(depth + 1)?);
+                    self.space();
+                    if self.byte() == Some(b']') {
+                        self.pos += 1;
+                        break;
+                    }
+                    self.consume(b',')?;
+                }
+                Ok(Value::Array(items))
+            }
+            Some(b'{') => {
+                self.pos += 1;
+                let mut entries = Vec::new();
+                let mut names = BTreeSet::new();
+                self.space();
+                if self.byte() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(Value::Object(entries));
+                }
+                loop {
+                    self.space();
+                    let key = self.string()?;
+                    if !names.insert(key.clone()) {
+                        return Err(CodecError::DuplicateKey);
+                    }
+                    self.space();
+                    self.consume(b':')?;
+                    entries.push((key, self.value(depth + 1)?));
+                    self.space();
+                    if self.byte() == Some(b'}') {
+                        self.pos += 1;
+                        break;
+                    }
+                    self.consume(b',')?;
+                }
+                Ok(Value::Object(entries))
+            }
+            Some(b'-' | b'0'..=b'9') => self.number().map(Value::Number),
+            _ => Err(self.error()),
+        }
+    }
+
+    fn literal(&mut self, literal: &str) -> Result<(), CodecError> {
+        if !self.source[self.pos..].starts_with(literal) {
+            return Err(self.error());
+        }
+        self.pos += literal.len();
+        Ok(())
+    }
+
+    fn string(&mut self) -> Result<String, CodecError> {
+        self.consume(b'"')?;
         let mut out = String::new();
-        while let Some(b) = self.peek() {
-            match b {
-                b'"' => {
+        loop {
+            match self.byte() {
+                Some(b'"') => {
                     self.pos += 1;
                     return Ok(out);
                 }
-                b'\\' => {
+                Some(b'\\') => {
                     self.pos += 1;
-                    let esc = self.peek().ok_or(FormatError::Truncated {
-                        expected: self.pos + 1,
-                        actual: self.src.len(),
-                    })?;
+                    let escape = self.byte().ok_or_else(|| self.error())?;
                     self.pos += 1;
-                    match esc {
+                    match escape {
                         b'"' => out.push('"'),
                         b'\\' => out.push('\\'),
                         b'/' => out.push('/'),
-                        b'b' => out.push('\u{08}'),
-                        b'f' => out.push('\u{0C}'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
                         b'u' => {
-                            let code = self.parse_hex4()?;
-                            let ch = if (0xD800..=0xDBFF).contains(&code) {
-                                if self.src.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                    return Err(FormatError::MalformedPayload {
-                                        detail: "unpaired high surrogate in JSON string".to_owned(),
-                                    });
+                            let first = self.hex4()?;
+                            let scalar = if (0xd800..=0xdbff).contains(&first) {
+                                self.consume(b'\\')?;
+                                self.consume(b'u')?;
+                                let last = self.hex4()?;
+                                if !(0xdc00..=0xdfff).contains(&last) {
+                                    return Err(self.error());
                                 }
-                                self.pos += 2;
-                                let low = self.parse_hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&low) {
-                                    return Err(FormatError::MalformedPayload {
-                                        detail: "invalid low surrogate in JSON string".to_owned(),
-                                    });
-                                }
-                                let cp = 0x10000
-                                    + ((u32::from(code) - 0xD800) << 10)
-                                    + (u32::from(low) - 0xDC00);
-                                char::from_u32(cp).ok_or_else(|| FormatError::MalformedPayload {
-                                    detail: "invalid surrogate codepoint".to_owned(),
-                                })?
+                                0x10000 + ((first - 0xd800) << 10) + last - 0xdc00
                             } else {
-                                char::from_u32(u32::from(code)).ok_or_else(|| {
-                                    FormatError::MalformedPayload {
-                                        detail: "invalid \\uXXXX codepoint".to_owned(),
-                                    }
-                                })?
+                                first
                             };
-                            out.push(ch);
+                            out.push(char::from_u32(scalar).ok_or_else(|| self.error())?);
                         }
-                        _ => {
-                            return Err(FormatError::MalformedPayload {
-                                detail: "invalid escape in JSON string".to_owned(),
-                            });
-                        }
+                        _ => return Err(self.error()),
                     }
                 }
-                0x00..=0x1F => {
-                    return Err(FormatError::MalformedPayload {
-                        detail: "unescaped control character in JSON string".to_owned(),
-                    });
-                }
-                _ => {
-                    let rest = std::str::from_utf8(&self.src[self.pos..]).map_err(|_| {
-                        FormatError::InvalidUtf8 {
-                            field: "json_string",
-                        }
-                    })?;
-                    let ch = rest.chars().next().ok_or(FormatError::Truncated {
-                        expected: self.pos + 1,
-                        actual: self.src.len(),
-                    })?;
+                Some(0..=31) | None => return Err(self.error()),
+                Some(_) => {
+                    let ch = self.source[self.pos..]
+                        .chars()
+                        .next()
+                        .ok_or_else(|| self.error())?;
                     self.pos += ch.len_utf8();
                     out.push(ch);
                 }
             }
         }
-        Err(FormatError::Truncated {
-            expected: self.src.len() + 1,
-            actual: self.src.len(),
-        })
     }
 
-    fn parse_hex4(&mut self) -> Result<u16, FormatError> {
-        if self.src.len().saturating_sub(self.pos) < 4 {
-            return Err(FormatError::Truncated {
-                expected: self.pos + 4,
-                actual: self.src.len(),
-            });
-        }
-        let hex = std::str::from_utf8(&self.src[self.pos..self.pos + 4]).map_err(|_| {
-            FormatError::MalformedPayload {
-                detail: "invalid hex escape".to_owned(),
-            }
-        })?;
-        self.pos += 4;
-        u16::from_str_radix(hex, 16).map_err(|_| FormatError::MalformedPayload {
-            detail: format!("invalid \\u{hex} escape"),
-        })
-    }
-
-    fn parse_number(&mut self) -> Result<String, FormatError> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
+    fn hex4(&mut self) -> Result<u32, CodecError> {
+        let mut n = 0;
+        for _ in 0..4 {
+            let b = self.byte().ok_or_else(|| self.error())?;
+            let digit = match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => return Err(self.error()),
+            };
+            n = (n << 4) | u32::from(digit);
             self.pos += 1;
         }
-        match self.peek() {
+        Ok(n)
+    }
+
+    fn number(&mut self) -> Result<String, CodecError> {
+        let start = self.pos;
+        if self.byte() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.byte() {
             Some(b'0') => self.pos += 1,
             Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                while matches!(self.byte(), Some(b'0'..=b'9')) {
                     self.pos += 1;
                 }
             }
-            _ => {
-                return Err(FormatError::MalformedPayload {
-                    detail: format!("invalid JSON number at offset {start}"),
-                });
-            }
+            _ => return Err(self.error()),
         }
-        if self.peek() == Some(b'.') {
+        if self.byte() == Some(b'.') {
             self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(FormatError::MalformedPayload {
-                    detail: "missing fractional digits in JSON number".to_owned(),
-                });
+            if !matches!(self.byte(), Some(b'0'..=b'9')) {
+                return Err(self.error());
             }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
+            while matches!(self.byte(), Some(b'0'..=b'9')) {
                 self.pos += 1;
             }
         }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
+        if matches!(self.byte(), Some(b'e' | b'E')) {
             self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
+            if matches!(self.byte(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(FormatError::MalformedPayload {
-                    detail: "missing exponent digits in JSON number".to_owned(),
-                });
+            if !matches!(self.byte(), Some(b'0'..=b'9')) {
+                return Err(self.error());
             }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
+            while matches!(self.byte(), Some(b'0'..=b'9')) {
                 self.pos += 1;
             }
         }
-        let s = std::str::from_utf8(&self.src[start..self.pos]).map_err(|_| {
-            FormatError::MalformedPayload {
-                detail: "non-UTF8 JSON number".to_owned(),
-            }
-        })?;
-        Ok(s.to_owned())
+        let spelling = &self.source[start..self.pos];
+        let significand = spelling.split(['e', 'E']).next().expect("nonempty number");
+        if spelling.starts_with('-') && significand.bytes().all(|b| matches!(b, b'-' | b'.' | b'0'))
+        {
+            return Err(CodecError::NonCanonical("negative zero"));
+        }
+        Ok(spelling.to_owned())
+    }
+}
+
+fn json_bytes(value: &Value) -> Result<Vec<u8>, CodecError> {
+    let mut writer = Writer { out: String::new() };
+    writer.value(value, 0)?;
+    Ok(writer.out.into_bytes())
+}
+
+struct Writer {
+    out: String,
+}
+
+impl Writer {
+    fn push(&mut self, text: &str) -> Result<(), CodecError> {
+        let length = self.out.len().saturating_add(text.len());
+        if length > MAX_RECORD_BYTES {
+            return Err(CodecError::LengthLimit {
+                declared: length,
+                maximum: MAX_RECORD_BYTES,
+            });
+        }
+        self.out.push_str(text);
+        Ok(())
     }
 
-    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, FormatError> {
-        self.pos += 1; // '['
-        let mut items = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonValue::Array(items));
+    fn value(&mut self, value: &Value, depth: usize) -> Result<(), CodecError> {
+        if depth > MAX_DEPTH {
+            return Err(CodecError::DepthLimit);
         }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Array(items));
+        match value {
+            Value::Null => self.push("null"),
+            Value::Bool(true) => self.push("true"),
+            Value::Bool(false) => self.push("false"),
+            Value::Number(spelling) => {
+                let mut parser = Parser {
+                    source: spelling,
+                    pos: 0,
+                    allow_whitespace: false,
+                };
+                parser.number()?;
+                if parser.pos != spelling.len() {
+                    return Err(CodecError::InvalidField("JSON number"));
                 }
-                Some(_) => {
-                    return Err(FormatError::MalformedPayload {
-                        detail: format!("expected `,` or `]` at offset {}", self.pos),
-                    });
+                self.push(spelling)
+            }
+            Value::String(text) => self.string(text),
+            Value::Array(items) => {
+                self.push("[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        self.push(",")?;
+                    }
+                    self.value(item, depth + 1)?;
                 }
-                None => {
-                    return Err(FormatError::Truncated {
-                        expected: self.src.len() + 1,
-                        actual: self.src.len(),
-                    });
+                self.push("]")
+            }
+            Value::Object(entries) => {
+                let mut seen = BTreeSet::new();
+                self.push("{")?;
+                for (index, (key, value)) in entries.iter().enumerate() {
+                    if !seen.insert(key) {
+                        return Err(CodecError::DuplicateKey);
+                    }
+                    if index > 0 {
+                        self.push(",")?;
+                    }
+                    self.string(key)?;
+                    self.push(":")?;
+                    self.value(value, depth + 1)?;
                 }
+                self.push("}")
             }
         }
     }
 
-    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, FormatError> {
-        self.pos += 1; // '{'
-        let mut entries: Vec<(String, JsonValue)> = Vec::new();
-        self.skip_ws();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonValue::Object(entries));
+    fn string(&mut self, text: &str) -> Result<(), CodecError> {
+        if text.len() > MAX_RECORD_BYTES {
+            return Err(CodecError::LengthLimit {
+                declared: text.len(),
+                maximum: MAX_RECORD_BYTES,
+            });
         }
-        loop {
-            self.skip_ws();
-            if self.peek() != Some(b'"') {
-                return Err(FormatError::MalformedPayload {
-                    detail: format!("expected JSON object string key at offset {}", self.pos),
-                });
-            }
-            let key = self.parse_string()?;
-            if entries.iter().any(|(k, _)| *k == key) {
-                return Err(FormatError::DuplicateKey {
-                    context: "fmt_testlog_1.json_object",
-                });
-            }
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(FormatError::MalformedPayload {
-                    detail: format!("expected `:` after JSON key at offset {}", self.pos),
-                });
-            }
-            self.pos += 1;
-            let val = self.parse_value(depth)?;
-            entries.push((key, val));
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonValue::Object(entries));
-                }
-                Some(_) => {
-                    return Err(FormatError::MalformedPayload {
-                        detail: format!("expected `,` or `}}` at offset {}", self.pos),
-                    });
-                }
-                None => {
-                    return Err(FormatError::Truncated {
-                        expected: self.src.len() + 1,
-                        actual: self.src.len(),
-                    });
-                }
+        if !unicode::is_nfc(text) {
+            return Err(CodecError::NonCanonical("non-NFC string"));
+        }
+        self.push("\"")?;
+        for ch in text.chars() {
+            match ch {
+                '"' => self.push("\\\"")?,
+                '\\' => self.push("\\\\")?,
+                '\u{8}' => self.push("\\b")?,
+                '\u{c}' => self.push("\\f")?,
+                '\n' => self.push("\\n")?,
+                '\r' => self.push("\\r")?,
+                '\t' => self.push("\\t")?,
+                '\u{0}'..='\u{1f}' => self.push(&format!("\\u{:04x}", ch as u32))?,
+                _ => self.push(ch.encode_utf8(&mut [0; 4]))?,
             }
         }
+        self.push("\"")
     }
 }

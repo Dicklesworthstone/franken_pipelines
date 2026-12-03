@@ -1,20 +1,16 @@
 #![no_main]
-#![forbid(unsafe_code)]
 
-//! Registered GATE-SEC-01 fuzz target `fpln_codec` for `fpline-formats` (BD-013).
+//! `cargo-fuzz` harness for `fpln_codec` (BD-013, §39.12, `registries/fuzz_targets.toml`).
 //!
-//! Exercises every `fpline-formats` binary and NDJSON decoder (`FPLN` framing,
-//! Castagnoli CRC32C, `FMT-QTY-1`, `kit-dispatch` N / N-1 / archived v1,
-//! canonical sets/maps/floats, and `FMT-TESTLOG-1`) with bounded pre-allocation
-//! failure guarantees and canonical `encode(decode(x)) == x` round-trip assertions.
+//! Delegates directly to the shared `fpln_codec_driver::fuzz_one_input` entrypoint also
+//! compiled and exercised by `crates/fpline-formats/tests/e2e_bd_013.rs` (REVIEW-falsepass-7 7.4).
 //!
-//! Usage with `cargo-fuzz` (external 24h campaign host):
-//!   `cargo fuzz run fpln_codec -- -max_total_time=86400`
-//!
-//! Deterministic seeded smoke execution in CI / `cargo test`:
-//!   invokes the exact same `fpline_formats::fuzz_fpln_codec_input` entrypoint
-//!   via `fpline_formats::run_fuzz_smoke`.
+//! Run with: `cargo fuzz run fpln_codec` (from `crates/fpline-formats`).
 
-libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    fpline_formats::fuzz_fpln_codec_input(data);
+mod fpln_codec_driver;
+
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    fpln_codec_driver::fuzz_one_input(data);
 });

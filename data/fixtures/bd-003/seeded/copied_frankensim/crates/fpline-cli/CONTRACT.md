@@ -5,7 +5,8 @@
 - **Subsystem (§42.3):** `Faceplate`
 - **kLOC TARGET (§42.3, §0.7 rule 3, A-11):** `9.0`
 - **First-ship milestone (§42.3, §42.4):** `M0`
-- **Earliest consuming bead (§42.4 timing rule):** `BD-045`
+- **Authoring bead:** `BD-045`
+- **Earliest consuming bead (§42.4 timing rule):** `BD-046`
 
 ## Purpose
 

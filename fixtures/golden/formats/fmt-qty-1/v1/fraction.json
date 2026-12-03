@@ -1,0 +1,9 @@
+{
+  "mantissa": "12000000",
+  "scale": 9,
+  "kind": "fraction",
+  "basis": "BASIS-DIMENSIONLESS",
+  "source_scale": 2,
+  "reporting_scale": 9,
+  "currency": null
+}

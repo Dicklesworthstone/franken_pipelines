@@ -7,7 +7,7 @@
 - **Layer (§42.2):** `S0`
 - **Subsystem (§42.3):** `Faceplate`
 - **Current kLOC:** `3.0`
-- **Proposed kLOC:** `3.3`
+- **Proposed kLOC:** `3.6`
 - **Raise-or-Split:** `raise`
 - **Consuming beads affected:** `BD-012, BD-014`
 - **Profiles affected:** `m0, m0-kill-fsql`

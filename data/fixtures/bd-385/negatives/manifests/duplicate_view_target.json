@@ -3,7 +3,7 @@
   "renderer_version": "1",
   "source_mode": "fixture",
   "bead": "BD-385",
-  "description": "Reviewed pre-freeze registry-table output manifest for BD-385 pinned fixtures covering flags (§6.5), refusals (§7.6 live + tombstones), gates (§52.3 full + M0 stage view + §6 section view), and OPENs (§54.2 owner queue + §54.4 full map + §6 section view). Every expected_digest and golden_blocks/*.md file was authored and b3sum-pinned independently before running plan_render.py.",
+  "description": "Pre-freeze registry-table output manifest for BD-385 pinned fixtures covering flags (§6.5), refusals (§7.6 live + tombstones), gates (§52.3 full + M0 stage view + §6 section view), and OPENs (§54.2 owner queue + §54.4 full map + §6 section view). Fixture-schema golden baselines are co-committed with plan_render.py and protected against post-commit drift by golden_pins.json; see golden_provenance for explicit schema deltas vs live plan tables.",
   "sources": {
     "flags": {
       "path": "data/fixtures/bd-385/registries/flags.toml",

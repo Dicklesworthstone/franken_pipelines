@@ -6,15 +6,21 @@
 //! Exit codes:
 //! - `0`: all checks passed cleanly
 //! - `1`: CI diagnostic failure (banned crate, floating source, local sibling path,
-//!        licence/rider denial, L-3 `#![feature]`/`unsafe` violation, unadmitted feature,
-//!        or profile/receipt mismatch)
+//!   licence/rider denial, L-3 `#![feature]`/`unsafe` violation, unadmitted feature,
+//!   or profile/receipt mismatch)
 //! - `2`: CLI usage error
+//! - `3`: a declared live profile could not run because a package, feature or binary is absent
 //! - `8`: product refusal `FPLINE-REF-501` (`SecondAsupersyncId`)
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+use crate::check_security::{CARGO_METADATA_OFFLINE_TIMEOUT, ProcessIo, timed_output};
+
+mod live;
+pub(crate) use live::{ProductionUnit, build_isolated_unit_graph_args, load_isolated_profile_graph, load_target_cfg};
 
 // ============================================================================
 // Constants: Canonical policies, digests, layer map, and refusal metadata
@@ -26,26 +32,28 @@ pub const REFUSAL_SECOND_ASUPERSYNC_TITLE: &str = "SecondAsupersyncId";
 pub const EXIT_REFUSAL_501: u8 = 8;
 
 /// Canonical FD-AS-00 crates.io checksum for `asupersync =0.7.0` (§40.2).
-#[cfg(test)]
 pub const FD_AS_00_CHECKSUM: &str =
     "dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2";
 
-/// Canonical BLAKE3 digests of the unmodified MIT-with-OpenAI/Anthropic-Rider LICENSE.
+/// Canonical full-file BLAKE3 digest of the unmodified MIT-with-OpenAI/Anthropic-Rider LICENSE.
 /// Verified against `LICENSE` (byte-identical to `frankensim/LICENSE`, `asupersync/LICENSE`,
 /// and `frankensqlite/LICENSE`).
 pub const RIDER_FULL_LICENSE_BLAKE3: &str =
     "1a54e7681c481b4eeeb3f5c324ff4229036e9480b6822ed3b3f310602ece6d7d";
-pub const RIDER_L18_44_BLAKE3: &str =
-    "3b3e6a0e7ad389b8126f8d3a57f799bcd37d478d2453af99f4c96e543747c7a3";
-pub const RIDER_L12_62_BLAKE3: &str =
-    "10f03634813284f774bfd82e0fd5d93b7b845571c343293fc05fd2eb1b853495";
 pub const RIDER_CARGO_DENY_HASH: i64 = 0x3e2e_0c66;
 pub const RIDER_LICENSE_REF: &str = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider";
 
-const RIDER_L12_START: &str = "ADDITIONAL RIDER / RESTRICTION (OpenAI / Anthropic):";
-const RIDER_L62_END: &str = "policies by contract or otherwise.";
-const RIDER_L18_START: &str = "\"Restricted Parties\" means OpenAI, L.L.C.;";
-const RIDER_L44_END: &str = "Derivative Works must include this rider provision unmodified.";
+/// Named workspace and foundation crates required to have both full-file `[[licenses.clarify]]`
+/// (hash `0x3e2e0c66`) and per-crate `[[licenses.exceptions]]` in `deny.toml` (4.3).
+pub const REQUIRED_RIDER_CRATES: &[&str] = &[
+    "xtask",
+    "asupersync",
+    "fsqlite",
+    "fpline-core",
+    "fpline-formats",
+    "fpline-units",
+    "fpline-money",
+];
 
 /// Rule L-4 (§42.2) + INT-AS-001 (c) (§52.4) unconditional production closure bans.
 /// Checked case-insensitively (`highs` matches `HiGHS`, `highs`, `highs-sys`).
@@ -210,6 +218,12 @@ pub struct BuildProfile {
 }
 
 impl BuildProfile {
+    pub(crate) fn package_roots(&self) -> BTreeSet<&str> {
+        self.features.keys().map(String::as_str)
+            .chain(self.process.values().map(|process| process.package.as_str()))
+            .collect()
+    }
+
     pub fn has_fallback(&self, name: &str) -> bool {
         self.fallbacks.iter().any(|f| f == name)
     }
@@ -558,13 +572,11 @@ pub fn parse_profile_receipt_json(src: &str) -> Result<ProfileReceipt, String> {
     let cargo_argv = val
         .get("cargo_argv")
         .and_then(JsonValue::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(JsonValue::as_str)
-                .map(ToOwned::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .iter()
+        .map(|arg| arg.as_str().map(ToOwned::to_owned)
+            .ok_or("profile receipt cargo_argv must contain only strings"))
+        .collect::<Result<Vec<_>, _>>()?;
 
     let mut declared_features = BTreeMap::new();
     if let Some(obj) = val.get("declared_features").and_then(JsonValue::as_object) {
@@ -601,8 +613,12 @@ pub fn parse_profile_receipt_json(src: &str) -> Result<ProfileReceipt, String> {
 
 #[derive(Debug, Clone)]
 pub struct DenyPolicy {
+    pub graph_all_features: Option<bool>,
     pub allowed_licenses: BTreeSet<String>,
     pub clarified_rider_crates: BTreeSet<String>,
+    pub rider_exception_crates: BTreeSet<String>,
+    pub bans_wildcards: Option<String>,
+    pub bans_allow_wildcard_paths: Option<bool>,
     pub denied_crates: BTreeSet<String>,
     pub allow_registries: BTreeSet<String>,
     pub allow_git: BTreeSet<String>,
@@ -614,8 +630,15 @@ pub struct DenyPolicy {
 pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
     let root = parse_toml(src)?;
 
+    let graph_all_features = root
+        .get("graph")
+        .and_then(TomlValue::as_table)
+        .and_then(|g| g.get("all-features"))
+        .and_then(TomlValue::as_bool);
+
     let mut allowed_licenses = BTreeSet::new();
     let mut clarified_rider_crates = BTreeSet::new();
+    let mut rider_exception_crates = BTreeSet::new();
     if let Some(lic) = root.get("licenses").and_then(TomlValue::as_table) {
         if let Some(arr) = lic.get("allow").and_then(TomlValue::as_array) {
             for item in arr {
@@ -624,24 +647,58 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
                 }
             }
         }
+        if let Some(exceptions) = lic.get("exceptions").and_then(TomlValue::as_array) {
+            for item in exceptions {
+                if let Some(t) = item.as_table() {
+                    let krate = t
+                        .get("crate")
+                        .or_else(|| t.get("name"))
+                        .and_then(TomlValue::as_str)
+                        .unwrap_or("");
+                    let base = krate.split('@').next().unwrap_or(krate);
+                    let allows_rider = t
+                        .get("allow")
+                        .and_then(TomlValue::as_array)
+                        .is_some_and(|arr| {
+                            arr.iter()
+                                .filter_map(TomlValue::as_str)
+                                .any(|s| s == RIDER_LICENSE_REF)
+                        });
+                    if !base.is_empty() && allows_rider {
+                        rider_exception_crates.insert(base.to_string());
+                    }
+                }
+            }
+        }
         if let Some(clarifies) = lic.get("clarify").and_then(TomlValue::as_array) {
             for item in clarifies {
                 if let Some(t) = item.as_table() {
                     let expr = t.get("expression").and_then(TomlValue::as_str).unwrap_or("");
-                    let krate = t.get("crate").and_then(TomlValue::as_str).unwrap_or("");
-                    let hash_ok = t
+                    let krate = t
+                        .get("crate")
+                        .or_else(|| t.get("name"))
+                        .and_then(TomlValue::as_str)
+                        .unwrap_or("");
+                    let base = krate.split('@').next().unwrap_or(krate);
+                    let files_ok = t
                         .get("license-files")
                         .and_then(TomlValue::as_array)
                         .is_some_and(|files| {
-                            files.iter().any(|f| {
-                                f.as_table()
-                                    .and_then(|ft| ft.get("hash"))
-                                    .and_then(TomlValue::as_int)
-                                    == Some(RIDER_CARGO_DENY_HASH)
-                            })
+                            !files.is_empty()
+                                && files.iter().all(|f| {
+                                    f.as_table().is_some_and(|ft| {
+                                        let has_path = ft
+                                            .get("path")
+                                            .and_then(TomlValue::as_str)
+                                            .is_some_and(|p| !p.trim().is_empty());
+                                        let hash_ok = ft.get("hash").and_then(TomlValue::as_int)
+                                            == Some(RIDER_CARGO_DENY_HASH);
+                                        has_path && hash_ok
+                                    })
+                                })
                         });
-                    if expr == RIDER_LICENSE_REF && !krate.is_empty() && hash_ok {
-                        clarified_rider_crates.insert(krate.to_string());
+                    if expr == RIDER_LICENSE_REF && !base.is_empty() && files_ok {
+                        clarified_rider_crates.insert(base.to_string());
                     }
                 }
             }
@@ -649,17 +706,25 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
     }
 
     let mut denied_crates = BTreeSet::new();
-    if let Some(bans) = root.get("bans").and_then(TomlValue::as_table)
-        && let Some(arr) = bans.get("deny").and_then(TomlValue::as_array)
-    {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                denied_crates.insert(s.to_ascii_lowercase());
-            } else if let Some(t) = item.as_table() {
-                if let Some(name) = t
-                    .get("name")
-                    .or_else(|| t.get("crate"))
-                    .and_then(TomlValue::as_str)
+    let mut bans_wildcards = None;
+    let mut bans_allow_wildcard_paths = None;
+    if let Some(bans) = root.get("bans").and_then(TomlValue::as_table) {
+        bans_wildcards = bans
+            .get("wildcards")
+            .and_then(TomlValue::as_str)
+            .map(ToOwned::to_owned);
+        bans_allow_wildcard_paths = bans
+            .get("allow-wildcard-paths")
+            .and_then(TomlValue::as_bool);
+        if let Some(arr) = bans.get("deny").and_then(TomlValue::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    denied_crates.insert(s.to_ascii_lowercase());
+                } else if let Some(t) = item.as_table()
+                    && let Some(name) = t
+                        .get("name")
+                        .or_else(|| t.get("crate"))
+                        .and_then(TomlValue::as_str)
                 {
                     let base = name.split('@').next().unwrap_or(name);
                     denied_crates.insert(base.to_ascii_lowercase());
@@ -701,8 +766,12 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
     }
 
     Ok(DenyPolicy {
+        graph_all_features,
         allowed_licenses,
         clarified_rider_crates,
+        rider_exception_crates,
+        bans_wildcards,
+        bans_allow_wildcard_paths,
         denied_crates,
         allow_registries,
         allow_git,
@@ -909,9 +978,66 @@ pub struct CargoMetadata {
     pub resolve_nodes: BTreeMap<String, ResolveNode>,
 }
 
+impl CargoMetadata {
+    fn validate_resolved_graph(&self) -> Result<(), String> {
+        if self.resolve_nodes.is_empty() {
+            return Err("cargo metadata contains no resolved dependency graph".into());
+        }
+        let require_resolved = |id: &str| {
+            if !self.packages.contains_key(id) {
+                Err(format!("resolved package `{id}` missing from packages"))
+            } else if !self.resolve_nodes.contains_key(id) {
+                Err(format!("package `{id}` missing from resolve.nodes"))
+            } else {
+                Ok(())
+            }
+        };
+        for id in self.workspace_members.iter().chain(self.resolve_root.iter()) {
+            require_resolved(id)?;
+        }
+        for (id, node) in &self.resolve_nodes {
+            require_resolved(id)?;
+            for edge in &node.deps {
+                require_resolved(&edge.pkg_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn profile_package_id(&self, package: &str) -> Result<&str, String> {
+        let mut matching = self.workspace_members.iter().filter(|id| {
+            self.packages.get(*id).is_some_and(|pkg| pkg.source.is_none() && pkg.name == package)
+        });
+        let id = matching.next().ok_or_else(|| format!("package `{package}` is not a workspace member"))?;
+        if matching.next().is_some() {
+            return Err(format!("package `{package}` has ambiguous workspace identities"));
+        }
+        if !self.resolve_nodes.contains_key(id) {
+            return Err(format!("package `{package}` has no resolve node"));
+        }
+        Ok(id)
+    }
+}
+
 pub fn parse_cargo_metadata_json(
     src: &str,
     fixture_root: Option<&Path>,
+) -> Result<CargoMetadata, String> {
+    parse_cargo_metadata(src, fixture_root, false)
+}
+
+/// The isolated profile projection has already resolved every edge for its target.
+pub(crate) fn parse_projected_cargo_metadata_json(
+    src: &str,
+    fixture_root: Option<&Path>,
+) -> Result<CargoMetadata, String> {
+    parse_cargo_metadata(src, fixture_root, true)
+}
+
+fn parse_cargo_metadata(
+    src: &str,
+    fixture_root: Option<&Path>,
+    require_resolved_targets: bool,
 ) -> Result<CargoMetadata, String> {
     let expanded = if let Some(root) = fixture_root {
         let root_str = root.to_string_lossy();
@@ -947,6 +1073,9 @@ pub fn parse_cargo_metadata_json(
             .and_then(JsonValue::as_str)
             .ok_or_else(|| "cargo metadata package missing 'id'".to_string())?
             .to_string();
+        if packages.contains_key(&id) {
+            return Err(format!("duplicate cargo metadata package `{id}`"));
+        }
         let name = p
             .get("name")
             .and_then(JsonValue::as_str)
@@ -1049,9 +1178,8 @@ pub fn parse_cargo_metadata_json(
 
     let mut resolve_root = None;
     let mut resolve_nodes = BTreeMap::new();
-    if let Some(resolve) = val.get("resolve")
-        && !matches!(resolve, JsonValue::Null)
-    {
+    let resolve = val.get("resolve").filter(|r| !matches!(r, JsonValue::Null));
+    if let Some(resolve) = resolve {
         resolve_root = resolve
             .get("root")
             .and_then(JsonValue::as_str)
@@ -1063,6 +1191,9 @@ pub fn parse_cargo_metadata_json(
                     .and_then(JsonValue::as_str)
                     .ok_or_else(|| "resolve node missing 'id'".to_string())?
                     .to_string();
+                if resolve_nodes.contains_key(&nid) {
+                    return Err(format!("duplicate cargo metadata resolve node `{nid}`"));
+                }
                 let mut features = n
                     .get("features")
                     .and_then(JsonValue::as_array)
@@ -1076,8 +1207,15 @@ pub fn parse_cargo_metadata_json(
                 features.sort();
                 features.dedup();
 
+                let legacy_ids = n.get("dependencies").map(|value| {
+                    let ids = value.as_array().ok_or_else(|| format!("resolve node `{nid}` has invalid dependencies array"))?;
+                    ids.iter().map(|id| id.as_str().filter(|id| !id.is_empty())
+                        .ok_or_else(|| format!("resolve node `{nid}` has an invalid dependency ID")))
+                        .collect::<Result<Vec<_>, _>>()
+                }).transpose()?;
                 let mut deps = Vec::new();
-                if let Some(d_arr) = n.get("deps").and_then(JsonValue::as_array) {
+                if let Some(value) = n.get("deps") {
+                    let d_arr = value.as_array().ok_or_else(|| format!("resolve node `{nid}` has invalid deps array"))?;
                     for d in d_arr {
                         let pkg_id = d
                             .get("pkg")
@@ -1095,6 +1233,13 @@ pub fn parse_cargo_metadata_json(
                                 kinds.push(None);
                             } else {
                                 for dk in dk_arr {
+                                    if require_resolved_targets
+                                        && dk.get("target").is_some_and(|target| !matches!(target, JsonValue::Null))
+                                    {
+                                        return Err(format!(
+                                            "unresolved_dep_target_selector: resolve edge `{nid}` -> `{pkg_id}` has a non-null dep_kinds target"
+                                        ));
+                                    }
                                     kinds.push(
                                         dk.get("kind")
                                             .and_then(JsonValue::as_str)
@@ -1111,16 +1256,17 @@ pub fn parse_cargo_metadata_json(
                             kinds,
                         });
                     }
-                } else if let Some(d_ids) = n.get("dependencies").and_then(JsonValue::as_array) {
-                    for did in d_ids {
-                        if let Some(s) = did.as_str() {
-                            deps.push(ResolveEdge {
-                                pkg_id: s.to_string(),
-                                name: String::new(),
-                                kinds: vec![None],
-                            });
-                        }
+                    if let Some(ids) = legacy_ids
+                        && ids.into_iter().collect::<BTreeSet<_>>() != deps.iter().map(|edge| edge.pkg_id.as_str()).collect()
+                    {
+                        return Err(format!("resolve node `{nid}` has disagreeing dependency IDs in deps and dependencies"));
                     }
+                } else if let Some(ids) = legacy_ids {
+                    deps.extend(ids.into_iter().map(|id| ResolveEdge {
+                        pkg_id: id.to_owned(),
+                        name: String::new(),
+                        kinds: vec![None],
+                    }));
                 }
                 resolve_nodes.insert(
                     nid.clone(),
@@ -1134,40 +1280,66 @@ pub fn parse_cargo_metadata_json(
         }
     }
 
-    Ok(CargoMetadata {
+    let metadata = CargoMetadata {
         workspace_root,
         workspace_members,
         packages,
         resolve_root,
         resolve_nodes,
-    })
+    };
+    if resolve.is_some() {
+        metadata.validate_resolved_graph()?;
+    }
+    Ok(metadata)
 }
 
+type CargoLockChecksums = BTreeMap<(String, String, String), String>;
+
 /// Parses `Cargo.lock` `[[package]]` entries into a `(name, version, source) -> checksum` map.
-pub fn parse_cargo_lock_checksums(src: &str) -> Result<BTreeMap<(String, String, String), String>, String> {
+/// Fails on invalid TOML or malformed `package` entries (4.7).
+pub fn parse_cargo_lock_checksums(src: &str) -> Result<CargoLockChecksums, String> {
     let root = parse_toml(src)?;
+    if !root.is_empty() && !root.contains_key("version") && !root.contains_key("package") {
+        return Err("Cargo.lock missing both 'version' and '[[package]]'".to_string());
+    }
     let mut map = BTreeMap::new();
-    if let Some(arr) = root.get("package").and_then(TomlValue::as_array) {
-        for item in arr {
-            if let Some(t) = item.as_table() {
-                let name = t.get("name").and_then(TomlValue::as_str).unwrap_or("");
-                let version = t.get("version").and_then(TomlValue::as_str).unwrap_or("");
-                let source = t.get("source").and_then(TomlValue::as_str).unwrap_or("");
-                let checksum = t.get("checksum").and_then(TomlValue::as_str);
-                if let Some(cs) = checksum
-                    && !name.is_empty()
-                    && !version.is_empty()
-                    && !source.is_empty()
-                {
-                    map.insert(
-                        (name.to_string(), version.to_string(), source.to_string()),
-                        cs.to_string(),
-                    );
-                }
+    if let Some(pkg_val) = root.get("package") {
+        let arr = pkg_val
+            .as_array()
+            .ok_or_else(|| "Cargo.lock 'package' must be an array of tables".to_string())?;
+        for (idx, item) in arr.iter().enumerate() {
+            let t = item
+                .as_table()
+                .ok_or_else(|| format!("Cargo.lock package[{idx}] must be a table"))?;
+            let name = t.get("name").and_then(TomlValue::as_str).unwrap_or("");
+            let version = t.get("version").and_then(TomlValue::as_str).unwrap_or("");
+            let source = t.get("source").and_then(TomlValue::as_str).unwrap_or("");
+            let checksum = t.get("checksum").and_then(TomlValue::as_str);
+            if let Some(cs) = checksum
+                && !name.is_empty()
+                && !version.is_empty()
+                && !source.is_empty()
+            {
+                map.insert(
+                    (name.to_string(), version.to_string(), source.to_string()),
+                    cs.to_string(),
+                );
             }
         }
     }
     Ok(map)
+}
+
+/// Reads and parses a `Cargo.lock` file, failing on any read or parse error (4.7).
+pub fn load_cargo_lock(
+    path: &Path,
+) -> Result<(CargoLockChecksums, String), String> {
+    let src = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read lock {}: {e}", path.display()))?;
+    let checksums = parse_cargo_lock_checksums(&src)
+        .map_err(|e| format!("failed to parse lock {}: {e}", path.display()))?;
+    let digest = blake3_digest(src.as_bytes());
+    Ok((checksums, digest))
 }
 
 // ============================================================================
@@ -1242,10 +1414,6 @@ impl CheckReport {
         }
     }
 
-    pub fn has_diagnostic(&self, code: &str) -> bool {
-        self.diagnostics.iter().any(|d| d.code == code)
-    }
-
     pub fn to_json_value(&self) -> JsonValue {
         let mut root = BTreeMap::new();
         root.insert(
@@ -1276,7 +1444,8 @@ impl CheckReport {
         );
         root.insert(
             "resolved_graph_digest".to_string(),
-            JsonValue::Str(self.resolved_graph_digest.clone()),
+            if self.resolved_graph_digest.is_empty() { JsonValue::Null }
+            else { JsonValue::Str(self.resolved_graph_digest.clone()) },
         );
         root.insert(
             "lock_digest".to_string(),
@@ -1429,18 +1598,18 @@ pub fn check_raw_manifest_sources(
         .unwrap_or(manifest_label)
         .to_string();
 
-    let mut dep_tables: Vec<(&str, &BTreeMap<String, TomlValue>)> = Vec::new();
+    let mut dep_tables: Vec<(String, &BTreeMap<String, TomlValue>)> = Vec::new();
     for section in ["dependencies", "build-dependencies", "dev-dependencies"] {
         if let Some(t) = parsed.get(section).and_then(TomlValue::as_table) {
-            dep_tables.push((section, t));
+            dep_tables.push((section.to_string(), t));
         }
     }
     if let Some(target_tbl) = parsed.get("target").and_then(TomlValue::as_table) {
-        for (_cfg, cfg_val) in target_tbl {
+        for (cfg_key, cfg_val) in target_tbl {
             if let Some(ct) = cfg_val.as_table() {
                 for section in ["dependencies", "build-dependencies", "dev-dependencies"] {
                     if let Some(t) = ct.get(section).and_then(TomlValue::as_table) {
-                        dep_tables.push((section, t));
+                        dep_tables.push((format!("target.{cfg_key}.{section}"), t));
                     }
                 }
             }
@@ -1449,7 +1618,14 @@ pub fn check_raw_manifest_sources(
     if let Some(ws) = parsed.get("workspace").and_then(TomlValue::as_table)
         && let Some(t) = ws.get("dependencies").and_then(TomlValue::as_table)
     {
-        dep_tables.push(("workspace.dependencies", t));
+        dep_tables.push(("workspace.dependencies".to_string(), t));
+    }
+    if let Some(patch_tbl) = parsed.get("patch").and_then(TomlValue::as_table) {
+        for (reg_key, reg_val) in patch_tbl {
+            if let Some(t) = reg_val.as_table() {
+                dep_tables.push((format!("patch.{reg_key}"), t));
+            }
+        }
     }
 
     for (section, table) in dep_tables {
@@ -1482,7 +1658,23 @@ pub fn check_raw_manifest_sources(
                 }
             }
 
-            // 2. Local sibling path check: path escaping workspace root (e.g. `../asupersync`).
+            // 2. Alternate registry check in raw manifests.
+            if let Some(reg_name) = dt.get("registry").and_then(TomlValue::as_str)
+                && reg_name != "crates-io"
+            {
+                diagnostics.push(CheckDiagnostic {
+                    code: "unapproved_registry".to_string(),
+                    refusal_code: None,
+                    profile: profile_id.map(ToOwned::to_owned),
+                    process: None,
+                    package: Some(dep_name.to_string()),
+                    detail: format!(
+                        "{pkg_name} [{section}] depends on '{dep_name}' from unapproved registry '{reg_name}'"
+                    ),
+                });
+            }
+
+            // 3. Local sibling path check: path escaping workspace root (e.g. `../asupersync`).
             if let Some(path_str) = dt.get("path").and_then(TomlValue::as_str) {
                 let escapes_workspace = path_escapes_workspace(path_str, manifest_path, workspace_root);
                 if escapes_workspace {
@@ -1502,6 +1694,71 @@ pub fn check_raw_manifest_sources(
     }
 }
 
+/// Scans the workspace root `Cargo.toml` (including `[workspace.dependencies]` and `[patch.*]`)
+/// plus every workspace member `Cargo.toml`, deduplicating paths and failing on read errors (4.4).
+pub fn scan_workspace_raw_manifests(
+    workspace_root: &Path,
+    member_manifests: &[(&str, &Path)],
+    profile_id: Option<&str>,
+    diagnostics: &mut Vec<CheckDiagnostic>,
+) {
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let root_manifest = workspace_root.join("Cargo.toml");
+    let manifests = std::iter::once(("workspace-root", root_manifest.as_path()))
+        .chain(member_manifests.iter().copied());
+    for (label, path) in manifests {
+        let read = crate::rust_scan::resolve_contained_path(workspace_root, path).and_then(|resolved| {
+            if !seen.insert(resolved.clone()) { return Ok(()); }
+            let src = fs::read_to_string(&resolved).map_err(|e| format!("{}: {e}", resolved.display()))?;
+            check_raw_manifest_sources(
+                &src,
+                label,
+                Some(workspace_root),
+                Some(&resolved),
+                profile_id,
+                diagnostics,
+            );
+            Ok::<_, String>(())
+        });
+        if let Err(detail) = read {
+            diagnostics.push(CheckDiagnostic {
+                code: "manifest_read_error".to_string(),
+                refusal_code: None,
+                profile: profile_id.map(ToOwned::to_owned),
+                process: None,
+                package: Some(label.to_string()),
+                detail,
+            });
+        }
+    }
+}
+
+fn local_path_is_contained(path: &Path, root: &Path) -> bool {
+    // Some declared-only fixtures have no materialized workspace. Where
+    // there is a real root, even an unresolved suffix must stay under it.
+    let canonical_root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(error) => {
+            return error.kind() == std::io::ErrorKind::NotFound
+                && !root.is_symlink()
+                && normalize_lexical(path).starts_with(normalize_lexical(root));
+        }
+    };
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(resolved) => {
+                // Only plain descendants stay contained when part of the path is missing.
+                return resolved.starts_with(&canonical_root) && path.strip_prefix(ancestor).is_ok_and(|suffix| {
+                    suffix.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 fn path_escapes_workspace(
     dep_path: &str,
     manifest_path: Option<&Path>,
@@ -1510,39 +1767,75 @@ fn path_escapes_workspace(
     let p = Path::new(dep_path);
     if p.is_absolute() {
         if let Some(ws) = workspace_root {
-            return !normalize_lexical(p).starts_with(normalize_lexical(ws));
+            return !local_path_is_contained(p, ws);
         }
         return true;
     }
     if let (Some(mp), Some(ws)) = (manifest_path, workspace_root) {
         let base = mp.parent().unwrap_or(ws);
-        let resolved = normalize_lexical(&base.join(p));
-        let ws_norm = normalize_lexical(ws);
-        return !resolved.starts_with(&ws_norm);
+        return !local_path_is_contained(&base.join(p), ws);
     }
-    // Without concrete filesystem context (e.g. manifest snippet unit test),
-    // any leading `..` targeting an external sibling like `../asupersync` is rejected
-    // unless clearly an intra-workspace `../fpline-*` or `../xtask` sibling.
-    let mut comps = p.components();
-    if matches!(comps.next(), Some(std::path::Component::ParentDir)) {
-        let rest = dep_path.trim_start_matches("../");
-        if rest.starts_with("fpline-") || rest == "xtask" || rest.starts_with("crates/fpline-") {
-            return false;
+    // Without concrete filesystem context (e.g. standalone manifest snippet):
+    // normalize lexically (preserving leading `..`), count exact leading ParentDir
+    // segments rather than stripping arbitrary `../` prefixes, and allow ONLY exact
+    // intra-workspace crate siblings (`../fpline-*`, `../xtask`, `../../xtask`, or
+    // `../../crates/fpline-*`).
+    let norm = normalize_lexical(p);
+    let mut up_count = 0usize;
+    let mut tail: Vec<&str> = Vec::new();
+    for comp in norm.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                if !tail.is_empty() {
+                    return true;
+                }
+                up_count += 1;
+            }
+            std::path::Component::Normal(s) => {
+                let Some(seg) = s.to_str() else {
+                    return true;
+                };
+                tail.push(seg);
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return true,
         }
-        return true;
     }
-    false
+    let is_allowed_intra_workspace = match up_count {
+        0 => true,
+        1 => tail.len() == 1 && (tail[0].starts_with("fpline-") || tail[0] == "xtask"),
+        2 => {
+            (tail.len() == 1 && tail[0] == "xtask")
+                || (tail.len() == 2 && tail[0] == "crates" && tail[1].starts_with("fpline-"))
+        }
+        _ => false,
+    };
+    !is_allowed_intra_workspace
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
+    let mut is_abs = false;
+    let mut normal_depth = 0usize;
     for comp in path.components() {
         match comp {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                is_abs = true;
+                out.push(comp.as_os_str());
             }
-            other => out.push(other.as_os_str()),
+            std::path::Component::ParentDir => {
+                if normal_depth > 0 {
+                    out.pop();
+                    normal_depth -= 1;
+                } else if !is_abs {
+                    out.push("..");
+                }
+            }
+            std::path::Component::Normal(seg) => {
+                out.push(seg);
+                normal_depth += 1;
+            }
         }
     }
     out
@@ -1606,12 +1899,13 @@ pub fn parse_git_source_rev(source: &str) -> Result<(String, String), String> {
     Ok((normalize_git_url(repo_url), rev.to_string()))
 }
 
-/// Verifies unmodified sibling rider text (`LICENSE:12-62` and `LICENSE:18-44`) by BLAKE3.
+/// Verifies the unmodified sibling rider `LICENSE` file by exact whole-file BLAKE3 (4.3).
+/// Any change anywhere in the file (not just L12-62 or L18-44) is rejected as `Modified`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RiderCheckResult {
-    NotRider,
-    UnmodifiedRider,
-    ModifiedRider,
+    Absent,
+    Unmodified,
+    Modified,
 }
 
 pub fn verify_rider_license_text(text: &str) -> RiderCheckResult {
@@ -1622,39 +1916,14 @@ pub fn verify_rider_license_text(text: &str) -> RiderCheckResult {
         || normalized.contains("OpenAI, L.L.C.")
         || normalized.contains("Anthropic, PBC");
     if !mentions_rider {
-        return RiderCheckResult::NotRider;
+        return RiderCheckResult::Absent;
     }
 
-    // Check exact full file digest first (fast path).
     if blake3_hex(normalized.as_bytes()) == RIDER_FULL_LICENSE_BLAKE3 {
-        return RiderCheckResult::UnmodifiedRider;
-    }
-
-    // Check exact rider block (L12-62) and core rider clauses (L18-44).
-    let l12_ok = extract_inclusive_block(&normalized, RIDER_L12_START, RIDER_L62_END)
-        .map(|blk| blake3_hex(blk.as_bytes()) == RIDER_L12_62_BLAKE3)
-        .unwrap_or(false);
-    let l18_ok = extract_inclusive_block(&normalized, RIDER_L18_START, RIDER_L44_END)
-        .map(|blk| blake3_hex(blk.as_bytes()) == RIDER_L18_44_BLAKE3)
-        .unwrap_or(false);
-
-    if l12_ok && l18_ok {
-        RiderCheckResult::UnmodifiedRider
+        RiderCheckResult::Unmodified
     } else {
-        RiderCheckResult::ModifiedRider
+        RiderCheckResult::Modified
     }
-}
-
-fn extract_inclusive_block(text: &str, start_marker: &str, end_marker: &str) -> Option<String> {
-    let start_idx = text.find(start_marker)?;
-    let tail = &text[start_idx..];
-    let end_rel = tail.find(end_marker)?;
-    let end_idx = end_rel + end_marker.len();
-    let mut block = tail[..end_idx].to_string();
-    if !block.ends_with('\n') {
-        block.push('\n');
-    }
-    Some(block)
 }
 
 /// Resolves a crate's §42.3 layer (checking an optional loaded budgets map first,
@@ -1945,8 +2214,9 @@ fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Scans Rust source code of a first-party `fpline-*` crate for `#![feature(...)]`
-/// and `unsafe` usages. Returns findings that lack an explicit ADR exception.
+/// Scans Rust source code of a first-party `fpline-*` crate for `#![feature(...)]`,
+/// `cfg_attr(..., feature(...))`, and `unsafe` usages. Returns findings that lack an
+/// explicit `Status: Accepted` ADR exception with required structural fields (4.6).
 pub fn scan_first_party_l3_source(
     crate_name: &str,
     file_label: &str,
@@ -1955,50 +2225,109 @@ pub fn scan_first_party_l3_source(
 ) -> Vec<L3Finding> {
     let tokens = lex_rust_code(src);
     let mut findings = Vec::new();
-    let mut current_fn: Option<String> = None;
+    let mut brace_depth: usize = 0;
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut pending_fn: Option<(String, usize)> = None;
+    let mut fn_stack: Vec<(String, usize)> = Vec::new();
 
     for idx in 0..tokens.len() {
-        // Track enclosing `fn <name>` for ADR function matching.
-        if matches!(&tokens[idx].kind, RustTokKind::Ident(id) if id == "fn")
-            && let Some(RustToken {
-                kind: RustTokKind::Ident(fn_name),
-                ..
-            }) = tokens.get(idx + 1)
-        {
-            current_fn = Some(fn_name.clone());
+        // Track enclosing `fn <name>` scopes and reset when the function closes (4.6).
+        match &tokens[idx].kind {
+            RustTokKind::Ident(id) if id == "fn" => {
+                if let Some(RustToken {
+                    kind: RustTokKind::Ident(fn_name),
+                    ..
+                }) = tokens.get(idx + 1)
+                {
+                    pending_fn = Some((fn_name.clone(), brace_depth));
+                }
+            }
+            RustTokKind::Punct('(') => {
+                paren_depth += 1;
+            }
+            RustTokKind::Punct(')') => {
+                paren_depth = paren_depth.saturating_sub(1);
+            }
+            RustTokKind::Punct('[') => {
+                bracket_depth += 1;
+            }
+            RustTokKind::Punct(']') => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+            RustTokKind::Punct('{') => {
+                brace_depth += 1;
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && let Some((name, decl_depth)) = pending_fn.as_ref()
+                    && *decl_depth + 1 == brace_depth
+                {
+                    fn_stack.push((name.clone(), brace_depth));
+                    pending_fn = None;
+                }
+            }
+            RustTokKind::Punct('}') => {
+                while fn_stack
+                    .last()
+                    .is_some_and(|(_, body_depth)| *body_depth == brace_depth)
+                {
+                    fn_stack.pop();
+                }
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            RustTokKind::Punct(';')
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && pending_fn
+                        .as_ref()
+                        .is_some_and(|(_, decl_depth)| *decl_depth == brace_depth) =>
+            {
+                pending_fn = None;
+            }
+            _ => {}
         }
 
-        // Detect `#![feature(...)]`
-        if matches!(tokens[idx].kind, RustTokKind::Punct('#'))
-            && matches!(
+        // Detect inner `#![...]` and outer `#[...]` attributes containing `feature(...)`
+        // (including multi-feature lists `#![feature(a, b)]` and `cfg_attr(..., feature(...))`).
+        if matches!(tokens[idx].kind, RustTokKind::Punct('#')) {
+            let bracket_open = if matches!(
                 tokens.get(idx + 1).map(|t| &t.kind),
                 Some(RustTokKind::Punct('!'))
-            )
-            && matches!(
+            ) && matches!(
                 tokens.get(idx + 2).map(|t| &t.kind),
                 Some(RustTokKind::Punct('['))
-            )
-            && matches!(
-                tokens.get(idx + 3).map(|t| &t.kind),
-                Some(RustTokKind::Ident(id)) if id == "feature"
-            )
-            && matches!(
-                tokens.get(idx + 4).map(|t| &t.kind),
-                Some(RustTokKind::Punct('('))
-            )
-        {
-            let feature_name = match tokens.get(idx + 5).map(|t| &t.kind) {
-                Some(RustTokKind::Ident(f)) => Some(f.clone()),
-                _ => None,
+            ) {
+                Some(idx + 2)
+            } else if matches!(
+                tokens.get(idx + 1).map(|t| &t.kind),
+                Some(RustTokKind::Punct('['))
+            ) {
+                Some(idx + 1)
+            } else {
+                None
             };
-            if !adr_authorizes_l3(adrs, crate_name, feature_name.as_deref()) {
-                findings.push(L3Finding {
-                    crate_name: crate_name.to_string(),
-                    file: file_label.to_string(),
-                    line: tokens[idx].line,
-                    kind: "feature_attr".to_string(),
-                    item_name: feature_name,
-                });
+            if let Some(open_pos) = bracket_open
+                && let Some(close_pos) = find_matching_delim(&tokens, open_pos, '[', ']')
+            {
+                let attr_slice = &tokens[open_pos + 1..close_pos];
+                let mut extracted = Vec::new();
+                extract_feature_attrs(attr_slice, &mut extracted);
+                for (feature_name, feat_line) in extracted {
+                    if !adr_authorizes_l3(
+                        adrs,
+                        crate_name,
+                        "feature_attr",
+                        feature_name.as_deref(),
+                    ) {
+                        findings.push(L3Finding {
+                            crate_name: crate_name.to_string(),
+                            file: file_label.to_string(),
+                            line: feat_line,
+                            kind: "feature_attr".to_string(),
+                            item_name: feature_name,
+                        });
+                    }
+                }
             }
         }
 
@@ -2006,18 +2335,19 @@ pub fn scan_first_party_l3_source(
         // `unsafe extern`, or Edition 2024 `#[unsafe(...)]`).
         // Note: `unsafe_code` (as in `#![forbid(unsafe_code)]`) is a distinct identifier.
         if matches!(&tokens[idx].kind, RustTokKind::Ident(id) if id == "unsafe") {
+            let current_fn = fn_stack.last().map(|(n, _)| n.clone());
             let target_fn = if matches!(
                 tokens.get(idx + 1).map(|t| &t.kind),
                 Some(RustTokKind::Ident(id)) if id == "fn"
             ) {
                 match tokens.get(idx + 2).map(|t| &t.kind) {
                     Some(RustTokKind::Ident(fn_name)) => Some(fn_name.clone()),
-                    _ => current_fn.clone(),
+                    _ => current_fn,
                 }
             } else {
-                current_fn.clone()
+                current_fn
             };
-            if !adr_authorizes_l3(adrs, crate_name, target_fn.as_deref()) {
+            if !adr_authorizes_l3(adrs, crate_name, "unsafe_code", target_fn.as_deref()) {
                 findings.push(L3Finding {
                     crate_name: crate_name.to_string(),
                     file: file_label.to_string(),
@@ -2032,24 +2362,220 @@ pub fn scan_first_party_l3_source(
     findings
 }
 
-/// An ADR under `docs/adr/` authorizes a specific L-3 exception only if it explicitly names:
-/// 1. the `fpline-*` crate name,
-/// 2. the specific function or feature name, and
-/// 3. a proof test (`proof_test` / `proof test`).
-fn adr_authorizes_l3(adrs: &[String], crate_name: &str, item_name: Option<&str>) -> bool {
+fn find_matching_delim(
+    tokens: &[RustToken],
+    open_pos: usize,
+    open_ch: char,
+    close_ch: char,
+) -> Option<usize> {
+    if !matches!(tokens.get(open_pos).map(|t| &t.kind), Some(RustTokKind::Punct(c)) if *c == open_ch) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, tok) in tokens.iter().enumerate().skip(open_pos) {
+        match tok.kind {
+            RustTokKind::Punct(c) if c == open_ch => depth += 1,
+            RustTokKind::Punct(c) if c == close_ch => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(tokens: &[RustToken]) -> Vec<&[RustToken]> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, tok) in tokens.iter().enumerate() {
+        match tok.kind {
+            RustTokKind::Punct('(' | '[' | '{') => depth += 1,
+            RustTokKind::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            RustTokKind::Punct(',') if depth == 0 => {
+                parts.push(&tokens[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        parts.push(&tokens[start..]);
+    }
+    parts
+}
+
+/// Extracts every feature identifier from `feature(a, b, ...)` and recursively from
+/// `cfg_attr(predicate, attr1, attr2, ...)` meta items. Ignores Cargo `feature = "..."` predicates.
+fn extract_feature_attrs(
+    attr_tokens: &[RustToken],
+    out: &mut Vec<(Option<String>, usize)>,
+) {
+    for item in split_top_level_commas(attr_tokens) {
+        if item.is_empty() {
+            continue;
+        }
+        // Strip leading path prefixes like `core::prelude::...` or `::` if any.
+        let mut head = 0usize;
+        while head + 2 < item.len()
+            && matches!(item[head + 1].kind, RustTokKind::Punct(':'))
+            && matches!(item[head + 2].kind, RustTokKind::Punct(':'))
+        {
+            head += 3;
+        }
+        let sub = &item[head..];
+        let Some(RustToken {
+            kind: RustTokKind::Ident(ident),
+            line: ident_line,
+        }) = sub.first()
+        else {
+            continue;
+        };
+        if !matches!(sub.get(1).map(|t| &t.kind), Some(RustTokKind::Punct('('))) {
+            continue;
+        }
+        let Some(close_rel) = find_matching_delim(sub, 1, '(', ')') else {
+            continue;
+        };
+        let inner = &sub[2..close_rel];
+        if ident == "feature" {
+            let mut found_any = false;
+            for arg in split_top_level_commas(inner) {
+                if arg.is_empty() {
+                    continue;
+                }
+                if let Some(RustToken {
+                    kind: RustTokKind::Ident(f),
+                    line: fl,
+                }) = arg.first()
+                {
+                    out.push((Some(f.clone()), *fl));
+                    found_any = true;
+                } else {
+                    out.push((None, *ident_line));
+                    found_any = true;
+                }
+            }
+            if !found_any {
+                out.push((None, *ident_line));
+            }
+        } else if ident == "cfg_attr" {
+            let args = split_top_level_commas(inner);
+            // args[0] is the cfg predicate (e.g., `feature = "foo"`, `all()`, `unix`).
+            // args[1..] are the conditionally applied attributes.
+            for attr_arg in args.iter().skip(1) {
+                extract_feature_attrs(attr_arg, out);
+            }
+        }
+    }
+}
+
+/// Parses structured ADR fields (`Status`, `Crate`, `Function`, `Feature`, `Item`, `Proof Test`)
+/// and returns `true` ONLY if the ADR has `Status: Accepted` and explicitly names the exact
+/// crate, exact target function/feature matching `finding_kind`, and a concrete proof test (4.6).
+fn adr_authorizes_l3(
+    adrs: &[String],
+    crate_name: &str,
+    finding_kind: &str,
+    item_name: Option<&str>,
+) -> bool {
     let Some(item) = item_name else {
         return false;
     };
     for doc in adrs {
-        let lower = doc.to_ascii_lowercase();
-        if doc.contains(crate_name)
-            && doc.contains(item)
-            && (lower.contains("proof_test") || lower.contains("proof test"))
-        {
+        if adr_doc_authorizes_l3(doc, crate_name, finding_kind, item) {
             return true;
         }
     }
     false
+}
+
+fn adr_doc_authorizes_l3(doc: &str, crate_name: &str, finding_kind: &str, item: &str) -> bool {
+    let mut status_accepted = false;
+    let mut crates: BTreeSet<String> = BTreeSet::new();
+    let mut functions: BTreeSet<String> = BTreeSet::new();
+    let mut features: BTreeSet<String> = BTreeSet::new();
+    let mut items: BTreeSet<String> = BTreeSet::new();
+    let mut has_concrete_proof_test = false;
+
+    for raw_line in doc.lines() {
+        let trimmed = raw_line.trim();
+        let without_bullet = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .unwrap_or(trimmed)
+            .trim();
+        // Support `Key: Value`, `**Key:** Value`, and `**Key**: Value`.
+        let cleaned = without_bullet.replace("**", "");
+        let Some((raw_key, raw_val)) = cleaned.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase().replace('-', "_");
+        let val = raw_val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "status" => {
+                let first_word = val
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .find(|w| !w.is_empty())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                status_accepted = first_word == "accepted";
+            }
+            "crate" | "crates" => {
+                for tok in extract_adr_field_tokens(val) {
+                    crates.insert(tok);
+                }
+            }
+            "function" | "functions" => {
+                for tok in extract_adr_field_tokens(val) {
+                    functions.insert(tok);
+                }
+            }
+            "feature" | "features" => {
+                for tok in extract_adr_field_tokens(val) {
+                    features.insert(tok);
+                }
+            }
+            "item" => {
+                for tok in extract_adr_field_tokens(val) {
+                    items.insert(tok);
+                }
+            }
+            "proof_test" | "proof test" | "proof_tests" | "proof tests" => {
+                let concrete = extract_adr_field_tokens(val).into_iter().any(|t| {
+                    let tl = t.to_ascii_lowercase();
+                    !tl.is_empty() && !matches!(tl.as_str(), "tbd" | "todo" | "none" | "n/a" | "-")
+                });
+                if concrete {
+                    has_concrete_proof_test = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !status_accepted || !has_concrete_proof_test || !crates.contains(crate_name) {
+        return false;
+    }
+    match finding_kind {
+        "unsafe_code" => functions.contains(item) || items.contains(item),
+        "feature_attr" => features.contains(item) || items.contains(item),
+        _ => false,
+    }
+}
+
+fn extract_adr_field_tokens(val: &str) -> Vec<String> {
+    val.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .map(|s| s.trim_matches(|c: char| c == '`' || c == '\'' || c == '"'))
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 pub fn load_adrs(adr_dir: &Path) -> Vec<String> {
@@ -2078,51 +2604,50 @@ pub fn scan_first_party_l3_dir(
 ) {
     let adrs = adr_dir.map(load_adrs).unwrap_or_default();
     let mut rs_files = Vec::new();
-    collect_rs_files(source_root, &mut rs_files);
+    let scan_error = |detail| CheckDiagnostic {
+        code: "l3_source_scan_error".into(),
+        refusal_code: None,
+        profile: profile_id.map(ToOwned::to_owned),
+        process: None,
+        package: None,
+        detail,
+    };
+    if let Err(error) = crate::rust_scan::collect_rs_files_sorted(source_root, &mut rs_files) {
+        diagnostics.push(scan_error(error));
+        return;
+    }
     rs_files.sort();
     for file in rs_files {
         let Some(crate_name) = infer_fpline_crate_name(&file) else {
             continue;
         };
-        if let Ok(src) = fs::read_to_string(&file) {
-            let label = file.to_string_lossy().to_string();
-            for finding in scan_first_party_l3_source(&crate_name, &label, &src, &adrs) {
-                let code = if finding.kind == "feature_attr" {
-                    "first_party_feature"
-                } else {
-                    "first_party_unsafe"
-                };
-                diagnostics.push(CheckDiagnostic {
-                    code: code.to_string(),
-                    refusal_code: None,
-                    profile: profile_id.map(ToOwned::to_owned),
-                    process: None,
-                    package: Some(finding.crate_name.clone()),
-                    detail: format!(
-                        "L-3 violation ({}) in {} ({}:{}, item={:?}) with no ADR naming function and proof test",
-                        finding.kind, finding.crate_name, finding.file, finding.line, finding.item_name
-                    ),
-                });
-            }
-        }
-    }
-}
-
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && (name == "target" || name == ".git")
-            {
+        let source = crate::rust_scan::resolve_contained_path(source_root, &file)
+            .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+        let src = match source {
+            Ok(src) => src,
+            Err(error) => {
+                diagnostics.push(scan_error(format!("failed to read {}: {error}", file.display())));
                 continue;
             }
-            collect_rs_files(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-            out.push(p);
+        };
+        let label = file.to_string_lossy().to_string();
+        for finding in scan_first_party_l3_source(&crate_name, &label, &src, &adrs) {
+            let code = if finding.kind == "feature_attr" {
+                "first_party_feature"
+            } else {
+                "first_party_unsafe"
+            };
+            diagnostics.push(CheckDiagnostic {
+                code: code.to_string(),
+                refusal_code: None,
+                profile: profile_id.map(ToOwned::to_owned),
+                process: None,
+                package: Some(finding.crate_name.clone()),
+                detail: format!(
+                    "L-3 violation ({}) in {} ({}:{}, item={:?}) with no ADR naming function and proof test",
+                    finding.kind, finding.crate_name, finding.file, finding.line, finding.item_name
+                ),
+            });
         }
     }
 }
@@ -2166,6 +2691,27 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
         .profile
         .map(|p| p.id.clone())
         .unwrap_or_else(|| "workspace".to_string());
+
+    if let Err(detail) = meta.validate_resolved_graph() {
+        let diagnostic = CheckDiagnostic {
+            code: "incomplete_resolved_graph".into(),
+            refusal_code: None,
+            profile: Some(profile_id.clone()),
+            process: None,
+            package: None,
+            detail,
+        };
+        return CheckReport {
+            profile_id,
+            manifest_digest: opts.profiles_manifest.map(|m| m.canonical_digest.clone()),
+            profile_row_digest: opts.profile.map(BuildProfile::row_digest),
+            resolved_graph_digest: String::new(),
+            lock_digest: opts.lock_digest.clone(),
+            diagnostics: vec![diagnostic],
+            refusal_codes,
+            normalized_inventory: Vec::new(),
+        };
+    }
 
     // 1. Validate M0 manifest pair requirement & non-empty declared manifest.
     if let Some(pm) = opts.profiles_manifest {
@@ -2222,22 +2768,19 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
     // Map process_name -> (root_pkg_id, uses_runtime)
     let mut process_roots: Vec<(String, String, bool)> = Vec::new();
     if let Some(prof) = opts.profile {
-        for bin in &prof.binaries {
-            let spec = prof.process.get(bin);
-            let pkg_name = spec.map(|s| s.package.as_str()).unwrap_or(bin.as_str());
-            let uses_runtime = spec.map(|s| s.uses_runtime).unwrap_or(true);
-            if let Some(pid) = find_root_package_id(meta, pkg_name, bin) {
-                process_roots.push((bin.clone(), pid, uses_runtime));
-            } else if !opts.allow_missing_runtime {
+        for (bin, spec) in &prof.process {
+            if let Ok(pid) = meta.profile_package_id(&spec.package) {
+                process_roots.push((bin.clone(), pid.to_owned(), spec.uses_runtime));
+            } else {
                 diagnostics.push(CheckDiagnostic {
                     code: "missing_profile_binary_package".to_string(),
                     refusal_code: None,
                     profile: Some(prof.id.clone()),
                     process: Some(bin.clone()),
-                    package: Some(pkg_name.to_string()),
+                    package: Some(spec.package.clone()),
                     detail: format!(
-                        "profile '{}': binary '{bin}' (package '{pkg_name}') not found in resolved cargo metadata",
-                        prof.id
+                        "profile '{}': binary '{bin}' has no unambiguous resolved workspace package '{}'",
+                        prof.id, spec.package,
                     ),
                 });
             }
@@ -2269,8 +2812,12 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
         let traversal = traverse_process_closure(meta, root_pkg_id, check_dev_edges, is_lab_profile, is_satellite);
 
         // Collect normalized identities for this process's checked closure.
-        let mut asupersync_ids: BTreeSet<PackageIdentity> = BTreeSet::new();
-        let mut fsqlite_ids: BTreeSet<PackageIdentity> = BTreeSet::new();
+        // Reuses `check_ci::is_covered_package_name` so INT-AS-001 covers both top-level
+        // and subcrate names (`asupersync*`, `fsqlite*`) without a third matcher (4.5).
+        let mut asupersync_by_crate: BTreeMap<String, BTreeSet<PackageIdentity>> = BTreeMap::new();
+        let mut asupersync_sources: BTreeSet<String> = BTreeSet::new();
+        let mut fsqlite_by_crate: BTreeMap<String, BTreeSet<PackageIdentity>> = BTreeMap::new();
+        let mut fsqlite_sources: BTreeSet<(String, String)> = BTreeSet::new();
         let mut fnx_ids: BTreeSet<PackageIdentity> = BTreeSet::new();
 
         for (pkg_id, info) in &traversal.checked_packages {
@@ -2307,13 +2854,13 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
             entry.features.sort();
             entry.features.dedup();
 
-            // (1) Source policy check (crates.io + immutable 40-hex git rev only; no local sibling path).
+            // (1) Source policy check (crates.io + immutable 40-hex git rev only; no local sibling path;
+            // allow-git enforced even under --satellite per 4.4).
             check_package_source(
                 pkg,
                 &meta.workspace_members,
                 &meta.workspace_root,
                 opts.deny_policy,
-                is_satellite,
                 &profile_id,
                 proc_name,
                 &mut diagnostics,
@@ -2502,19 +3049,35 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
                 }
             }
 
-            // Track INT-AS-001 (a) and (b) foundation identities.
-            if pkg.name == "asupersync" {
-                asupersync_ids.insert(identity.clone());
-            } else if pkg.name == "fsqlite" {
-                fsqlite_ids.insert(identity.clone());
+            // Track INT-AS-001 (a) and (b) foundation identities (including `asupersync-*` / `fsqlite-*`
+            // subcrates via `check_ci::is_covered_package_name`, 4.5).
+            if crate::check_ci::is_covered_package_name(&pkg.name) {
+                if lower_name.starts_with("asupersync") {
+                    asupersync_by_crate
+                        .entry(lower_name.clone())
+                        .or_default()
+                        .insert(identity.clone());
+                    asupersync_sources.insert(identity.source.clone());
+                } else if lower_name.starts_with("fsqlite") {
+                    fsqlite_by_crate
+                        .entry(lower_name.clone())
+                        .or_default()
+                        .insert(identity.clone());
+                    fsqlite_sources.insert((identity.source.clone(), identity.pin.clone()));
+                }
             } else if pkg.name == "fnx" || pkg.name == "fnx-runtime" {
                 fnx_ids.insert(identity.clone());
             }
         }
 
-        // INT-AS-001 (a): One-package-id sentinel for `asupersync` -> FPLINE-REF-501 (exit 8).
-        if asupersync_ids.len() > 1 {
-            let rendered: Vec<String> = asupersync_ids.iter().map(PackageIdentity::display).collect();
+        // INT-AS-001 (a): One-package-id sentinel for `asupersync` and `asupersync-*` -> FPLINE-REF-501 (exit 8).
+        let asupersync_dup_crate = asupersync_by_crate.values().any(|ids| ids.len() > 1);
+        let asupersync_mixed_sources = asupersync_sources.len() > 1;
+        if asupersync_dup_crate || asupersync_mixed_sources {
+            let rendered: Vec<String> = asupersync_by_crate
+                .values()
+                .flat_map(|ids| ids.iter().map(PackageIdentity::display))
+                .collect();
             refusal_codes.insert(REFUSAL_SECOND_ASUPERSYNC_ID.to_string());
             diagnostics.push(CheckDiagnostic {
                 code: "second_asupersync_id".to_string(),
@@ -2523,12 +3086,14 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
                 process: Some(proc_name.clone()),
                 package: Some("asupersync".to_string()),
                 detail: format!(
-                    "{REFUSAL_SECOND_ASUPERSYNC_ID} ({REFUSAL_SECOND_ASUPERSYNC_TITLE}, exit {EXIT_REFUSAL_501}): process '{proc_name}' resolved {} distinct asupersync identities: [{}]",
-                    asupersync_ids.len(),
+                    "{REFUSAL_SECOND_ASUPERSYNC_ID} ({REFUSAL_SECOND_ASUPERSYNC_TITLE}, exit {EXIT_REFUSAL_501}): process '{proc_name}' resolved multiple asupersync/subcrate identities or origins: [{}]",
                     rendered.join("; ")
                 ),
             });
-        } else if *uses_runtime && asupersync_ids.is_empty() && !opts.allow_missing_runtime {
+        } else if *uses_runtime
+            && !asupersync_by_crate.contains_key("asupersync")
+            && !opts.allow_missing_runtime
+        {
             diagnostics.push(CheckDiagnostic {
                 code: "missing_asupersync_runtime".to_string(),
                 refusal_code: None,
@@ -2541,9 +3106,14 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
             });
         }
 
-        // INT-AS-001 (b): fsqlite & fnx uniqueness and lawful presence/absence.
-        if fsqlite_ids.len() > 1 {
-            let rendered: Vec<String> = fsqlite_ids.iter().map(PackageIdentity::display).collect();
+        // INT-AS-001 (b): fsqlite / fsqlite-* & fnx uniqueness and lawful presence/absence.
+        let fsqlite_dup_crate = fsqlite_by_crate.values().any(|ids| ids.len() > 1);
+        let fsqlite_mixed_sources = fsqlite_sources.len() > 1;
+        if fsqlite_dup_crate || fsqlite_mixed_sources {
+            let rendered: Vec<String> = fsqlite_by_crate
+                .values()
+                .flat_map(|ids| ids.iter().map(PackageIdentity::display))
+                .collect();
             diagnostics.push(CheckDiagnostic {
                 code: "duplicate_fsqlite_id".to_string(),
                 refusal_code: None,
@@ -2551,8 +3121,7 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
                 process: Some(proc_name.clone()),
                 package: Some("fsqlite".to_string()),
                 detail: format!(
-                    "INT-AS-001 (b): process '{proc_name}' resolved {} distinct fsqlite identities: [{}]",
-                    fsqlite_ids.len(),
+                    "INT-AS-001 (b): process '{proc_name}' resolved multiple fsqlite/subcrate identities or origins: [{}]",
                     rendered.join("; ")
                 ),
             });
@@ -2579,28 +3148,33 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
                 .features
                 .values()
                 .any(|fs| fs.iter().any(|f| f == "fsqlite" || f == "projection-fsqlite"));
+            let has_any_fsqlite = !fsqlite_by_crate.is_empty();
 
-            if kill_fsql && !fsqlite_ids.is_empty() {
+            if kill_fsql && has_any_fsqlite {
+                let names: Vec<&str> = fsqlite_by_crate.keys().map(String::as_str).collect();
                 diagnostics.push(CheckDiagnostic {
                     code: "unlawful_fsqlite_on_kill_fsql".to_string(),
                     refusal_code: None,
                     profile: Some(prof.id.clone()),
                     process: Some(proc_name.clone()),
-                    package: Some("fsqlite".to_string()),
+                    package: Some(names[0].to_string()),
                     detail: format!(
-                        "INT-AS-001 (b): profile '{}' has KILL-FSQL active, so fsqlite must be absent",
-                        prof.id
+                        "INT-AS-001 (b): profile '{}' has KILL-FSQL active, so fsqlite/subcrates ({}) must be absent",
+                        prof.id,
+                        names.join(", ")
                     ),
                 });
-            } else if !fsql_feature_declared && !fsqlite_ids.is_empty() && !is_satellite {
+            } else if !fsql_feature_declared && has_any_fsqlite && !is_satellite {
+                let names: Vec<&str> = fsqlite_by_crate.keys().map(String::as_str).collect();
                 diagnostics.push(CheckDiagnostic {
                     code: "unadmitted_fsqlite_activation".to_string(),
                     refusal_code: None,
                     profile: Some(prof.id.clone()),
                     process: Some(proc_name.clone()),
-                    package: Some("fsqlite".to_string()),
+                    package: Some(names[0].to_string()),
                     detail: format!(
-                        "INT-AS-001 (b): fsqlite is present in process '{proc_name}' without a shipped feature declaring it in profile '{}'",
+                        "INT-AS-001 (b): fsqlite/subcrate(s) ({}) present in process '{proc_name}' without a shipped feature declaring fsqlite in profile '{}'",
+                        names.join(", "),
                         prof.id
                     ),
                 });
@@ -2625,13 +3199,18 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
 
     // Build order-independent normalized inventory & resolved graph digest.
     let normalized_inventory: Vec<NormalizedPackageEntry> = inventory_map.into_values().collect();
-    let resolved_graph_digest = compute_inventory_digest(&normalized_inventory);
+    let mut resolved_graph_digest = String::new();
+    if opts.profile.is_none_or(|p| process_roots.len() == p.process.len()) {
+        resolved_graph_digest = compute_inventory_digest(&normalized_inventory);
+    }
 
     let manifest_digest = opts.profiles_manifest.map(|m| m.canonical_digest.clone());
     let profile_row_digest = opts.profile.map(BuildProfile::row_digest);
 
     // 4. Verify ProfileReceipt binding (BDF-008: manifest, row, resolved graph, lock, isolated mode).
-    if let Some(receipt) = opts.receipt {
+    if let Some(receipt) = opts.receipt
+        && !resolved_graph_digest.is_empty()
+    {
         verify_profile_receipt(
             receipt,
             &profile_id,
@@ -2654,26 +3233,6 @@ pub fn evaluate_profile_deps(meta: &CargoMetadata, opts: &EvalOptions<'_>) -> Ch
         refusal_codes,
         normalized_inventory,
     }
-}
-
-fn find_root_package_id(meta: &CargoMetadata, pkg_name: &str, bin_name: &str) -> Option<String> {
-    // Prefer exact workspace package name match, then bin target match.
-    for (id, pkg) in &meta.packages {
-        if pkg.name == pkg_name && meta.workspace_members.contains(id) {
-            return Some(id.clone());
-        }
-    }
-    for (id, pkg) in &meta.packages {
-        if pkg.name == pkg_name {
-            return Some(id.clone());
-        }
-    }
-    for (id, pkg) in &meta.packages {
-        if pkg.bin_targets.iter().any(|b| b == bin_name) {
-            return Some(id.clone());
-        }
-    }
-    None
 }
 
 struct ClosureTraversal {
@@ -2909,7 +3468,6 @@ fn check_package_source(
     workspace_members: &BTreeSet<String>,
     workspace_root: &str,
     deny_policy: &DenyPolicy,
-    is_satellite: bool,
     profile_id: &str,
     proc_name: &str,
     diagnostics: &mut Vec<CheckDiagnostic>,
@@ -2920,9 +3478,7 @@ fn check_package_source(
             let path_inside_ws = if workspace_root.is_empty() || pkg.manifest_path.is_empty() {
                 in_ws
             } else {
-                let mp = normalize_lexical(Path::new(&pkg.manifest_path));
-                let ws = normalize_lexical(Path::new(workspace_root));
-                mp.starts_with(&ws)
+                local_path_is_contained(Path::new(&pkg.manifest_path), Path::new(workspace_root))
             };
             if !in_ws || !path_inside_ws || pkg.manifest_path.contains("/../") {
                 diagnostics.push(CheckDiagnostic {
@@ -2969,7 +3525,8 @@ fn check_package_source(
                 });
             }
             Ok((repo_url, _rev)) => {
-                if !is_satellite && !deny_policy.allow_git.contains(&repo_url) {
+                // `allow-git` is enforced for ALL profiles including `--satellite` (4.4).
+                if !deny_policy.allow_git.contains(&repo_url) {
                     diagnostics.push(CheckDiagnostic {
                         code: "unapproved_git_repo".to_string(),
                         refusal_code: None,
@@ -2997,8 +3554,18 @@ fn check_package_source(
     }
 }
 
+fn expr_mentions_rider_ref(expr: &str) -> bool {
+    tokenize_spdx(expr)
+        .iter()
+        .any(|tok| matches!(tok, SpdxTok::Ident(id) if id == RIDER_LICENSE_REF))
+}
+
 /// Checks SPDX licence and/or rider `LICENSE` file. Returns `true` when the package
-/// carries the unmodified OpenAI/Anthropic rider.
+/// carries the unmodified OpenAI/Anthropic rider and is explicitly admitted by name
+/// in `deny.toml` (`[[licenses.clarify]]` + `[[licenses.exceptions]]`).
+///
+/// Always checks the `LICENSE` file whenever a crate declares `RIDER_LICENSE_REF` OR
+/// specifies any `license_file` at all (4.3).
 fn check_package_license(
     pkg: &MetaPackage,
     deny_policy: &DenyPolicy,
@@ -3006,32 +3573,32 @@ fn check_package_license(
     proc_name: &str,
     diagnostics: &mut Vec<CheckDiagnostic>,
 ) -> bool {
-    if let Some(expr) = &pkg.license
-        && !expr.trim().is_empty()
-    {
-        if spdx_expression_allowed(expr, &deny_policy.allowed_licenses) {
-            return expr == RIDER_LICENSE_REF;
-        }
-        diagnostics.push(CheckDiagnostic {
-            code: "unapproved_licence".to_string(),
-            refusal_code: None,
-            profile: Some(profile_id.to_string()),
-            process: Some(proc_name.to_string()),
-            package: Some(pkg.name.clone()),
-            detail: format!(
-                "package '{}' has unapproved SPDX licence expression '{expr}'",
-                pkg.name
-            ),
-        });
-        return false;
-    }
+    let license_expr = pkg
+        .license
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let declares_rider_ref = license_expr.is_some_and(expr_mentions_rider_ref);
+    let license_file = pkg
+        .license_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    if let Some(lic_file) = &pkg.license_file {
-        let resolved_path = resolve_license_file_path(&pkg.manifest_path, lic_file);
+    let crate_admitted_for_rider = deny_policy.clarified_rider_crates.contains(&pkg.name)
+        && deny_policy.rider_exception_crates.contains(&pkg.name);
+
+    // Non-rider global allow-list: RIDER_LICENSE_REF is never globally allowed (4.3).
+    let mut non_rider_allowed = deny_policy.allowed_licenses.clone();
+    non_rider_allowed.remove(RIDER_LICENSE_REF);
+
+    if declares_rider_ref || license_file.is_some() {
+        let lic_rel = license_file.unwrap_or("LICENSE");
+        let resolved_path = resolve_license_file_path(&pkg.manifest_path, lic_rel);
         match fs::read_to_string(&resolved_path) {
             Ok(text) => match verify_rider_license_text(&text) {
-                RiderCheckResult::UnmodifiedRider => {
-                    if !deny_policy.allowed_licenses.contains(RIDER_LICENSE_REF) {
+                RiderCheckResult::Unmodified => {
+                    if !crate_admitted_for_rider {
                         diagnostics.push(CheckDiagnostic {
                             code: "unapproved_licence".to_string(),
                             refusal_code: None,
@@ -3039,14 +3606,33 @@ fn check_package_license(
                             process: Some(proc_name.to_string()),
                             package: Some(pkg.name.clone()),
                             detail: format!(
-                                "package '{}' carries rider licence but '{RIDER_LICENSE_REF}' is not in deny.toml [licenses].allow",
+                                "package '{}' carries rider licence '{RIDER_LICENSE_REF}' but is not explicitly admitted by name in deny.toml [[licenses.clarify]] and [[licenses.exceptions]]",
                                 pkg.name
                             ),
                         });
+                        return false;
+                    }
+                    if let Some(expr) = license_expr {
+                        let mut named_allowed = non_rider_allowed.clone();
+                        named_allowed.insert(RIDER_LICENSE_REF.to_string());
+                        if !spdx_expression_allowed(expr, &named_allowed) {
+                            diagnostics.push(CheckDiagnostic {
+                                code: "unapproved_licence".to_string(),
+                                refusal_code: None,
+                                profile: Some(profile_id.to_string()),
+                                process: Some(proc_name.to_string()),
+                                package: Some(pkg.name.clone()),
+                                detail: format!(
+                                    "package '{}' has unapproved SPDX licence expression '{expr}'",
+                                    pkg.name
+                                ),
+                            });
+                            return false;
+                        }
                     }
                     return true;
                 }
-                RiderCheckResult::ModifiedRider => {
+                RiderCheckResult::Modified => {
                     diagnostics.push(CheckDiagnostic {
                         code: "modified_rider_text".to_string(),
                         refusal_code: None,
@@ -3054,27 +3640,46 @@ fn check_package_license(
                         process: Some(proc_name.to_string()),
                         package: Some(pkg.name.clone()),
                         detail: format!(
-                            "package '{}' carries modified OpenAI/Anthropic rider text in '{}' (must match unmodified frankensim/LICENSE:18-44 BLAKE3 {RIDER_L18_44_BLAKE3})",
+                            "package '{}' carries modified OpenAI/Anthropic rider text in '{}' (full-file BLAKE3 must equal {RIDER_FULL_LICENSE_BLAKE3})",
                             pkg.name,
                             resolved_path.display()
                         ),
                     });
                     return false;
                 }
-                RiderCheckResult::NotRider => {
-                    diagnostics.push(CheckDiagnostic {
-                        code: "unapproved_licence".to_string(),
-                        refusal_code: None,
-                        profile: Some(profile_id.to_string()),
-                        process: Some(proc_name.to_string()),
-                        package: Some(pkg.name.clone()),
-                        detail: format!(
-                            "package '{}' uses custom license_file '{}' without approved SPDX expression or unmodified rider",
-                            pkg.name,
-                            resolved_path.display()
-                        ),
-                    });
-                    return false;
+                RiderCheckResult::Absent => {
+                    if declares_rider_ref {
+                        diagnostics.push(CheckDiagnostic {
+                            code: "unapproved_licence".to_string(),
+                            refusal_code: None,
+                            profile: Some(profile_id.to_string()),
+                            process: Some(proc_name.to_string()),
+                            package: Some(pkg.name.clone()),
+                            detail: format!(
+                                "package '{}' declares '{RIDER_LICENSE_REF}' but '{}' does not match unmodified rider text",
+                                pkg.name,
+                                resolved_path.display()
+                            ),
+                        });
+                        return false;
+                    }
+                    if license_expr.is_none() {
+                        diagnostics.push(CheckDiagnostic {
+                            code: "unapproved_licence".to_string(),
+                            refusal_code: None,
+                            profile: Some(profile_id.to_string()),
+                            process: Some(proc_name.to_string()),
+                            package: Some(pkg.name.clone()),
+                            detail: format!(
+                                "package '{}' uses custom license_file '{}' without approved SPDX expression or unmodified rider",
+                                pkg.name,
+                                resolved_path.display()
+                            ),
+                        });
+                        return false;
+                    }
+                    // Has a non-rider SPDX expression AND a non-rider license_file (e.g. LICENSE-MIT):
+                    // fall through to evaluate the SPDX expression against non_rider_allowed.
                 }
             },
             Err(e) => {
@@ -3093,6 +3698,24 @@ fn check_package_license(
                 return false;
             }
         }
+    }
+
+    if let Some(expr) = license_expr {
+        if spdx_expression_allowed(expr, &non_rider_allowed) {
+            return false;
+        }
+        diagnostics.push(CheckDiagnostic {
+            code: "unapproved_licence".to_string(),
+            refusal_code: None,
+            profile: Some(profile_id.to_string()),
+            process: Some(proc_name.to_string()),
+            package: Some(pkg.name.clone()),
+            detail: format!(
+                "package '{}' has unapproved SPDX licence expression '{expr}'",
+                pkg.name
+            ),
+        });
+        return false;
     }
 
     diagnostics.push(CheckDiagnostic {
@@ -3210,7 +3833,7 @@ fn verify_profile_receipt(
         || receipt
             .cargo_argv
             .iter()
-            .any(|a| a == "--workspace" || a == "--all")
+            .any(|a| a == "--workspace" || a == "--all" || a == "--all-features")
     {
         diagnostics.push(CheckDiagnostic {
             code: "workspace_union_invocation".to_string(),
@@ -3219,7 +3842,7 @@ fn verify_profile_receipt(
             process: None,
             package: None,
             detail: format!(
-                "profile '{profile_id}': expected invocation_mode='isolated' without --workspace, observed mode='{}' argv={:?}",
+                "profile '{profile_id}': expected invocation_mode='isolated' without --workspace/--all/--all-features, observed mode='{}' argv={:?}",
                 receipt.invocation_mode, receipt.cargo_argv
             ),
         });
@@ -3313,17 +3936,56 @@ fn verify_profile_receipt(
     }
 }
 
-/// Validates that `deny.toml` itself complies with BD-004's static policy baseline.
+/// Validates that `deny.toml` itself complies with BD-004's static policy baseline (4.1, 4.3, 4.7).
 pub fn validate_deny_policy_baseline(policy: &DenyPolicy, diagnostics: &mut Vec<CheckDiagnostic>) {
-    if !policy.allowed_licenses.contains(RIDER_LICENSE_REF) {
+    if policy.graph_all_features != Some(false) {
         diagnostics.push(CheckDiagnostic {
-            code: "deny_policy_missing_rider".to_string(),
+            code: "deny_policy_all_features_enabled".to_string(),
             refusal_code: None,
             profile: None,
             process: None,
             package: None,
             detail: format!(
-                "deny.toml [licenses].allow must include '{RIDER_LICENSE_REF}'"
+                "deny.toml [graph].all-features must be false (found {:?})",
+                policy.graph_all_features
+            ),
+        });
+    }
+    if policy.allowed_licenses.contains(RIDER_LICENSE_REF) {
+        diagnostics.push(CheckDiagnostic {
+            code: "deny_policy_global_rider_allow".to_string(),
+            refusal_code: None,
+            profile: None,
+            process: None,
+            package: None,
+            detail: format!(
+                "deny.toml [licenses].allow must NOT globally allow '{RIDER_LICENSE_REF}'; admit only per named crate via [[licenses.exceptions]] + full-file [[licenses.clarify]]"
+            ),
+        });
+    }
+    if policy.bans_wildcards.as_deref() != Some("deny") {
+        diagnostics.push(CheckDiagnostic {
+            code: "deny_policy_weak_wildcards".to_string(),
+            refusal_code: None,
+            profile: None,
+            process: None,
+            package: None,
+            detail: format!(
+                "deny.toml [bans].wildcards must be 'deny' (found {:?})",
+                policy.bans_wildcards
+            ),
+        });
+    }
+    if policy.bans_allow_wildcard_paths != Some(true) {
+        diagnostics.push(CheckDiagnostic {
+            code: "deny_policy_missing_allow_wildcard_paths".to_string(),
+            refusal_code: None,
+            profile: None,
+            process: None,
+            package: None,
+            detail: format!(
+                "deny.toml [bans].allow-wildcard-paths must be true so workspace path deps pass while wildcards='deny' (found {:?})",
+                policy.bans_allow_wildcard_paths
             ),
         });
     }
@@ -3366,16 +4028,28 @@ pub fn validate_deny_policy_baseline(policy: &DenyPolicy, diagnostics: &mut Vec<
             ),
         });
     }
-    for required_clarify in ["xtask", "asupersync", "fsqlite"] {
-        if !policy.clarified_rider_crates.contains(required_clarify) {
+    for required_crate in REQUIRED_RIDER_CRATES {
+        if !policy.clarified_rider_crates.contains(*required_crate) {
             diagnostics.push(CheckDiagnostic {
                 code: "deny_policy_missing_rider_clarify".to_string(),
                 refusal_code: None,
                 profile: None,
                 process: None,
-                package: Some(required_clarify.to_string()),
+                package: Some((*required_crate).to_string()),
                 detail: format!(
-                    "deny.toml [[licenses.clarify]] must pin '{required_clarify}' to '{RIDER_LICENSE_REF}' with hash 0x{RIDER_CARGO_DENY_HASH:08x}"
+                    "deny.toml [[licenses.clarify]] must pin '{required_crate}' to '{RIDER_LICENSE_REF}' with full-file hash 0x{RIDER_CARGO_DENY_HASH:08x}"
+                ),
+            });
+        }
+        if !policy.rider_exception_crates.contains(*required_crate) {
+            diagnostics.push(CheckDiagnostic {
+                code: "deny_policy_missing_rider_exception".to_string(),
+                refusal_code: None,
+                profile: None,
+                process: None,
+                package: Some((*required_crate).to_string()),
+                detail: format!(
+                    "deny.toml [[licenses.exceptions]] must explicitly allow '{RIDER_LICENSE_REF}' for named crate '{required_crate}'"
                 ),
             });
         }
@@ -3407,11 +4081,51 @@ pub struct FixtureCheckSummary {
     pub failures: Vec<String>,
 }
 
+fn collect_fixture_rel_files(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut files = Vec::new();
+    crate::rust_scan::collect_contained_files(root, &mut files, |_| false, |_| true)?;
+    let root_manifest = root.join("manifest.json");
+    files.iter().filter(|path| **path != root_manifest).map(|path| {
+        let relative = path.strip_prefix(root).map_err(|e| format!("failed to strip prefix {}: {e}", path.display()))?;
+        Ok(relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
+    }).collect()
+}
+
+fn resolve_fixture_entry(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let path = Path::new(relative);
+    if relative.is_empty() || path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err(format!("fixture entry must be a relative path without parent components: {relative:?}"));
+    }
+    crate::rust_scan::resolve_contained_path(root, &root.join(path))
+}
+
+fn read_stack_lock_fd_as_00_checksum(stack_lock_path: &Path) -> Result<String, String> {
+    let src = fs::read_to_string(stack_lock_path)
+        .map_err(|e| format!("failed to read {}: {e}", stack_lock_path.display()))?;
+    let root = parse_toml(&src)?;
+    let arr = root
+        .get("foundation")
+        .and_then(TomlValue::as_array)
+        .ok_or_else(|| "franken-stack.lock missing [[foundation]] array".to_string())?;
+    for item in arr {
+        if let Some(t) = item.as_table()
+            && t.get("id").and_then(TomlValue::as_str) == Some("FD-AS-00")
+        {
+            return t
+                .get("checksum")
+                .and_then(TomlValue::as_str)
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| "franken-stack.lock FD-AS-00 missing checksum".to_string());
+        }
+    }
+    Err("franken-stack.lock missing FD-AS-00 foundation row".to_string())
+}
+
 pub fn verify_fixture_suite(
     fixture_dir: &Path,
     deny_path: &Path,
 ) -> Result<FixtureCheckSummary, String> {
-    let manifest_path = fixture_dir.join("manifest.json");
+    let manifest_path = resolve_fixture_entry(fixture_dir, "manifest.json")?;
     let manifest_src = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
     let manifest = parse_json(&manifest_src)?;
@@ -3423,12 +4137,13 @@ pub fn verify_fixture_suite(
     let deny_src = fs::read_to_string(deny_path)
         .map_err(|e| format!("failed to read {}: {e}", deny_path.display()))?;
     let deny_policy = parse_deny_toml(&deny_src)?;
-    let extra_layers = load_budget_layers(&repo_root.join("registries/budgets.toml"));
+    let budgets_path = resolve_fixture_entry(repo_root, "registries/budgets.toml")?;
+    let extra_layers = load_budget_layers(&budgets_path);
 
     let mut failures = Vec::new();
     let mut total_files_pinned = 0usize;
 
-    // 1. Verify every pinned file BLAKE3 digest.
+    // 1. Verify every pinned file BLAKE3 digest AND fail on any unpinned file under fixture_dir (4.7).
     let files_obj = manifest
         .get("pinned_files")
         .and_then(JsonValue::as_object)
@@ -3438,8 +4153,9 @@ pub fn verify_fixture_suite(
         let expected = expected_val
             .as_str()
             .ok_or_else(|| format!("pinned_files['{rel_path}'] must be a string"))?;
-        let full = fixture_dir.join(rel_path);
-        match fs::read(&full) {
+        let bytes = resolve_fixture_entry(fixture_dir, rel_path)
+            .and_then(|path| fs::read(path).map_err(|e| e.to_string()));
+        match bytes {
             Ok(bytes) => {
                 let observed = blake3_digest(&bytes);
                 if observed != expected {
@@ -3451,18 +4167,127 @@ pub fn verify_fixture_suite(
             Err(e) => {
                 failures.push(format!(
                     "fixture file missing '{}': {e}",
-                    full.display()
+                    fixture_dir.join(rel_path).display()
                 ));
             }
         }
     }
+    let disk_files = collect_fixture_rel_files(fixture_dir)?;
+    for rel_path in &disk_files {
+        if !files_obj.contains_key(rel_path) {
+            failures.push(format!(
+                "unpinned fixture file '{rel_path}' under {} (every fixture file must be pinned in manifest.json)",
+                fixture_dir.display()
+            ));
+        }
+    }
 
-    // 2. Run every hand-authored fixture case and compare against expected verdict & exit.
+    // 2. Compute and assert top-level digests (1..4 here; 5 & 6 after running clean cases) (4.7).
+    let live_profiles_path = resolve_fixture_entry(repo_root, "registries/build_profiles.toml")
+        .map_err(|e| format!("top-level build profiles: {e}"))?;
+    let live_profiles_src = fs::read_to_string(&live_profiles_path)
+        .map_err(|e| format!("top-level build profiles: failed to read {}: {e}", live_profiles_path.display()))?;
+    let live_profiles = parse_build_profiles_toml(&live_profiles_src)?;
+
+    // Top-level digest 1: fd_as_00.checksum cross-checked against constant, locks, and franken-stack.lock.
+    match manifest
+        .get("fd_as_00")
+        .and_then(|v| v.get("checksum"))
+        .and_then(JsonValue::as_str)
+    {
+        Some(declared_cs) => {
+            if declared_cs != FD_AS_00_CHECKSUM {
+                failures.push(format!(
+                    "top-level digest mismatch 'fd_as_00.checksum': declared={declared_cs}, expected={FD_AS_00_CHECKSUM}"
+                ));
+            }
+            let stack_lock_path = resolve_fixture_entry(repo_root, "franken-stack.lock")?;
+            match read_stack_lock_fd_as_00_checksum(&stack_lock_path) {
+                Ok(sl_cs) if sl_cs != declared_cs => {
+                    failures.push(format!(
+                        "top-level digest mismatch 'fd_as_00.checksum' vs franken-stack.lock: declared={declared_cs}, stack_lock={sl_cs}"
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => failures.push(format!("top-level digest check 'fd_as_00.checksum': {e}")),
+            }
+            for lock_rel in ["locks/m0.lock", "locks/m0-kill-fsql.lock"] {
+                match resolve_fixture_entry(fixture_dir, lock_rel).and_then(|path| load_cargo_lock(&path)) {
+                    Ok((cs_map, _)) => {
+                        let key = (
+                            "asupersync".to_string(),
+                            "0.7.0".to_string(),
+                            "registry+https://github.com/rust-lang/crates.io-index".to_string(),
+                        );
+                        match cs_map.get(&key) {
+                            Some(lk_cs) if lk_cs != declared_cs => {
+                                failures.push(format!(
+                                    "top-level digest mismatch 'fd_as_00.checksum' vs {lock_rel}: declared={declared_cs}, lock={lk_cs}"
+                                ));
+                            }
+                            None => failures.push(format!(
+                                "top-level digest check 'fd_as_00.checksum': {lock_rel} missing asupersync 0.7.0 checksum"
+                            )),
+                            Some(_) => {}
+                        }
+                    }
+                    Err(e) => failures.push(format!(
+                        "top-level digest check 'fd_as_00.checksum': {e}"
+                    )),
+                }
+            }
+        }
+        None => failures.push("manifest.json missing top-level 'fd_as_00.checksum'".to_string()),
+    }
+
+    // Top-level digest 2: manifest_canonical_digest.
+    match manifest
+        .get("manifest_canonical_digest")
+        .and_then(JsonValue::as_str)
+    {
+        Some(declared) => {
+            if declared != live_profiles.canonical_digest {
+                failures.push(format!(
+                    "top-level digest mismatch 'manifest_canonical_digest': declared={declared}, computed={}",
+                    live_profiles.canonical_digest
+                ));
+            }
+        }
+        None => failures.push("manifest.json missing top-level 'manifest_canonical_digest'".to_string()),
+    }
+
+    // Top-level digests 3 & 4: m0_row_digest and m0_kill_fsql_row_digest.
+    for (field, prof_id) in [
+        ("m0_row_digest", "m0"),
+        ("m0_kill_fsql_row_digest", "m0-kill-fsql"),
+    ] {
+        match (
+            manifest.get(field).and_then(JsonValue::as_str),
+            live_profiles.profiles.get(prof_id),
+        ) {
+            (Some(declared), Some(prof)) => {
+                let computed = prof.row_digest();
+                if declared != computed {
+                    failures.push(format!(
+                        "top-level digest mismatch '{field}': declared={declared}, computed={computed}"
+                    ));
+                }
+            }
+            (None, _) => failures.push(format!("manifest.json missing top-level '{field}'")),
+            (_, None) => failures.push(format!(
+                "top-level digest check '{field}': build_profiles.toml missing profile '{prof_id}'"
+            )),
+        }
+    }
+
+    // 3. Run every hand-authored fixture case and assert EXACT verdict, exit, diagnostics & refusals (4.7).
     let cases = manifest
         .get("cases")
         .and_then(JsonValue::as_array)
         .ok_or_else(|| "fixture manifest missing 'cases' array".to_string())?;
     let mut total_cases = 0usize;
+    let mut observed_m0_graph_digest: Option<String> = None;
+    let mut observed_m0_kill_graph_digest: Option<String> = None;
 
     for case in cases {
         total_cases += 1;
@@ -3481,18 +4306,49 @@ pub fn verify_fixture_suite(
                 _ => None,
             })
             .unwrap_or(0);
-        let expected_refusal = case.get("expected_refusal").and_then(JsonValue::as_str);
-        let expected_diag = case.get("expected_diagnostic").and_then(JsonValue::as_str);
+
+        let expected_diags: BTreeSet<String> = match case.get("expected_diagnostics") {
+            Some(v) => match v.as_array() {
+                Some(arr) => arr
+                    .iter()
+                    .filter_map(JsonValue::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect(),
+                None => {
+                    failures.push(format!(
+                        "case '{case_id}': 'expected_diagnostics' must be an array of strings"
+                    ));
+                    BTreeSet::new()
+                }
+            },
+            None => {
+                failures.push(format!(
+                    "case '{case_id}': missing required exact 'expected_diagnostics' array"
+                ));
+                BTreeSet::new()
+            }
+        };
+        let expected_refusals: BTreeSet<String> = case
+            .get("expected_refusals")
+            .and_then(JsonValue::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(JsonValue::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let profiles_rel = case
             .get("profiles")
             .and_then(JsonValue::as_str)
             .unwrap_or("registries/build_profiles.toml");
-        let profiles_path = if profiles_rel.starts_with("registries/") {
-            repo_root.join(profiles_rel)
+        let profiles_root = if profiles_rel.starts_with("registries/") {
+            repo_root
         } else {
-            fixture_dir.join(profiles_rel)
+            fixture_dir
         };
+        let profiles_path = resolve_fixture_entry(profiles_root, profiles_rel)?;
         let profile_id = case.get("profile_id").and_then(JsonValue::as_str);
         let require_m0_pair = case
             .get("require_m0_pair")
@@ -3517,7 +4373,7 @@ pub fn verify_fixture_suite(
             .get("metadata")
             .and_then(JsonValue::as_str)
             .ok_or_else(|| format!("case '{case_id}' missing 'metadata'"))?;
-        let meta_src = fs::read_to_string(fixture_dir.join(meta_rel))
+        let meta_src = fs::read_to_string(resolve_fixture_entry(fixture_dir, meta_rel)?)
             .map_err(|e| format!("case '{case_id}': read metadata '{meta_rel}': {e}"))?;
         let meta = parse_cargo_metadata_json(&meta_src, Some(fixture_dir))
             .map_err(|e| format!("case '{case_id}': parse metadata: {e}"))?;
@@ -3525,17 +4381,15 @@ pub fn verify_fixture_suite(
         let (lock_checksums, lock_digest) = if let Some(lock_rel) =
             case.get("lock").and_then(JsonValue::as_str)
         {
-            let lock_src = fs::read_to_string(fixture_dir.join(lock_rel))
-                .map_err(|e| format!("case '{case_id}': read lock '{lock_rel}': {e}"))?;
-            let cs = parse_cargo_lock_checksums(&lock_src)
-                .map_err(|e| format!("case '{case_id}': parse lock: {e}"))?;
-            (cs, Some(blake3_digest(lock_src.as_bytes())))
+            let (cs, dig) = load_cargo_lock(&resolve_fixture_entry(fixture_dir, lock_rel)?)
+                .map_err(|e| format!("case '{case_id}': {e}"))?;
+            (cs, Some(dig))
         } else {
             (BTreeMap::new(), None)
         };
 
         let receipt = if let Some(rcpt_rel) = case.get("receipt").and_then(JsonValue::as_str) {
-            let rcpt_src = fs::read_to_string(fixture_dir.join(rcpt_rel))
+            let rcpt_src = fs::read_to_string(resolve_fixture_entry(fixture_dir, rcpt_rel)?)
                 .map_err(|e| format!("case '{case_id}': read receipt '{rcpt_rel}': {e}"))?;
             Some(
                 parse_profile_receipt_json(&rcpt_src)
@@ -3563,7 +4417,7 @@ pub fn verify_fixture_suite(
         );
 
         if let Some(man_rel) = case.get("raw_manifest").and_then(JsonValue::as_str) {
-            let man_src = fs::read_to_string(fixture_dir.join(man_rel))
+            let man_src = fs::read_to_string(resolve_fixture_entry(fixture_dir, man_rel)?)
                 .map_err(|e| format!("case '{case_id}': read raw_manifest '{man_rel}': {e}"))?;
             check_raw_manifest_sources(
                 &man_src,
@@ -3577,11 +4431,17 @@ pub fn verify_fixture_suite(
 
         if let Some(src_rel) = case.get("source_root").and_then(JsonValue::as_str) {
             scan_first_party_l3_dir(
-                &fixture_dir.join(src_rel),
+                &resolve_fixture_entry(fixture_dir, src_rel)?,
                 None,
                 profile_id,
                 &mut report.diagnostics,
             );
+        }
+
+        if case_id == "m0_isolated_clean" {
+            observed_m0_graph_digest = Some(report.resolved_graph_digest.clone());
+        } else if case_id == "m0_kill_fsql_lawful_absence" {
+            observed_m0_kill_graph_digest = Some(report.resolved_graph_digest.clone());
         }
 
         let obs_verdict = if report.passed() { "PASS" } else { "FAIL" };
@@ -3592,25 +4452,45 @@ pub fn verify_fixture_suite(
                 report.diagnostics
             ));
         }
-        if let Some(exp_ref) = expected_refusal
-            && !report.refusal_codes.contains(exp_ref)
-        {
+
+        let obs_diags: BTreeSet<String> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.code.clone())
+            .collect();
+        if obs_diags != expected_diags {
             failures.push(format!(
-                "case '{case_id}': expected refusal '{exp_ref}', observed {:?}",
+                "case '{case_id}': exact diagnostic set mismatch: expected={expected_diags:?}, observed={obs_diags:?}"
+            ));
+        }
+        if report.refusal_codes != expected_refusals {
+            failures.push(format!(
+                "case '{case_id}': exact refusal set mismatch: expected={expected_refusals:?}, observed={:?}",
                 report.refusal_codes
             ));
         }
-        if let Some(exp_d) = expected_diag
-            && !report.has_diagnostic(exp_d)
-        {
-            failures.push(format!(
-                "case '{case_id}': expected diagnostic '{exp_d}', observed {:?}",
-                report
-                    .diagnostics
-                    .iter()
-                    .map(|d| d.code.as_str())
-                    .collect::<Vec<_>>()
-            ));
+    }
+
+    // Top-level digests 5 & 6: m0_resolved_graph_digest and m0_kill_fsql_resolved_graph_digest (4.7).
+    for (field, observed_opt) in [
+        ("m0_resolved_graph_digest", observed_m0_graph_digest),
+        ("m0_kill_fsql_resolved_graph_digest", observed_m0_kill_graph_digest),
+    ] {
+        match (
+            manifest.get(field).and_then(JsonValue::as_str),
+            observed_opt,
+        ) {
+            (Some(declared), Some(computed)) => {
+                if declared != computed {
+                    failures.push(format!(
+                        "top-level digest mismatch '{field}': declared={declared}, computed={computed}"
+                    ));
+                }
+            }
+            (None, _) => failures.push(format!("manifest.json missing top-level '{field}'")),
+            (_, None) => failures.push(format!(
+                "top-level digest check '{field}': corresponding clean case did not run"
+            )),
         }
     }
 
@@ -3629,6 +4509,7 @@ struct CliArgs {
     deny_path: PathBuf,
     profiles_path: PathBuf,
     profile_id: Option<String>,
+    live_profiles: bool,
     metadata_path: Option<PathBuf>,
     fixture_root: Option<PathBuf>,
     lock_path: Option<PathBuf>,
@@ -3654,6 +4535,7 @@ fn print_help() {
     eprintln!("  --deny <PATH>              Path to deny.toml (default: deny.toml)");
     eprintln!("  --profiles <PATH>          Path to build_profiles.toml (default: registries/build_profiles.toml)");
     eprintln!("  --profile <ID>             Evaluate a specific declared profile (e.g. m0, m0-kill-fsql)");
+    eprintln!("  --live-profiles            Resolve and check every declared profile (or --profile <ID>)");
     eprintln!("  --metadata <PATH>          Evaluate a pinned cargo metadata JSON instead of live cargo metadata");
     eprintln!("  --fixture-root <PATH>      Base directory for ${{FIXTURE_ROOT}} expansion in metadata fixtures");
     eprintln!("  --lock <PATH>              Path to Cargo.lock for checksum & lock_digest binding");
@@ -3676,6 +4558,7 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         deny_path: PathBuf::from("deny.toml"),
         profiles_path: PathBuf::from("registries/build_profiles.toml"),
         profile_id: None,
+        live_profiles: false,
         metadata_path: None,
         fixture_root: None,
         lock_path: None,
@@ -3709,6 +4592,7 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliArgs>, String> {
             "--deny" => cfg.deny_path = PathBuf::from(next_val(&mut i, "--deny")?),
             "--profiles" => cfg.profiles_path = PathBuf::from(next_val(&mut i, "--profiles")?),
             "--profile" => cfg.profile_id = Some(next_val(&mut i, "--profile")?),
+            "--live-profiles" => cfg.live_profiles = true,
             "--metadata" => cfg.metadata_path = Some(PathBuf::from(next_val(&mut i, "--metadata")?)),
             "--fixture-root" => {
                 cfg.fixture_root = Some(PathBuf::from(next_val(&mut i, "--fixture-root")?))
@@ -3862,6 +4746,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
+    if cfg.live_profiles || (cfg.profile_id.is_some() && cfg.metadata_path.is_none()) {
+        return live::run(&cfg, &profiles_manifest, &deny_policy, pre_diagnostics);
+    }
+
     let selected_profile = if let Some(pid) = &cfg.profile_id {
         match profiles_manifest.profiles.get(pid) {
             Some(p) => {
@@ -3910,26 +4798,22 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
 
+    // Treat ANY Cargo.lock read or parse error as a hard failure (4.7).
     let (lock_checksums, lock_digest) = if let Some(lp) = &cfg.lock_path {
-        match fs::read_to_string(lp) {
-            Ok(src) => {
-                let digest = blake3_digest(src.as_bytes());
-                let cs = parse_cargo_lock_checksums(&src).unwrap_or_default();
-                (cs, Some(digest))
-            }
+        match load_cargo_lock(lp) {
+            Ok((cs, dig)) => (cs, Some(dig)),
             Err(e) => {
-                eprintln!("check-deps: failed to read lock {}: {e}", lp.display());
+                eprintln!("check-deps: {e}");
                 return ExitCode::from(1);
             }
         }
     } else if is_live_workspace && Path::new("Cargo.lock").exists() {
-        match fs::read_to_string("Cargo.lock") {
-            Ok(src) => {
-                let digest = blake3_digest(src.as_bytes());
-                let cs = parse_cargo_lock_checksums(&src).unwrap_or_default();
-                (cs, Some(digest))
+        match load_cargo_lock(Path::new("Cargo.lock")) {
+            Ok((cs, dig)) => (cs, Some(dig)),
+            Err(e) => {
+                eprintln!("check-deps: {e}");
+                return ExitCode::from(1);
             }
-            Err(_) => (BTreeMap::new(), None),
         }
     } else {
         (BTreeMap::new(), None)
@@ -3986,7 +4870,12 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     if !cfg.raw_manifests.is_empty() {
         for mp in &cfg.raw_manifests {
-            match fs::read_to_string(mp) {
+            let checked = if is_live_workspace {
+                crate::rust_scan::resolve_contained_path(ws_root_path.as_deref().unwrap_or_else(|| Path::new(".")), mp)
+            } else {
+                Ok(mp.clone())
+            };
+            match checked.and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string())) {
                 Ok(src) => check_raw_manifest_sources(
                     &src,
                     &mp.to_string_lossy(),
@@ -4006,34 +4895,30 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     } else if is_live_workspace {
-        for pkg in meta.packages.values() {
-            if meta.workspace_members.contains(&pkg.id) && !pkg.manifest_path.is_empty() {
-                let mp = Path::new(&pkg.manifest_path);
-                if let Ok(src) = fs::read_to_string(mp) {
-                    check_raw_manifest_sources(
-                        &src,
-                        &pkg.name,
-                        ws_root_path.as_deref(),
-                        Some(mp),
-                        cfg.profile_id.as_deref(),
-                        &mut report.diagnostics,
-                    );
-                }
-            }
-        }
-    }
-
-    // L-3 first-party `#![feature]` and `unsafe` scan.
-    if let Some(src_root) = &cfg.source_root {
-        scan_first_party_l3_dir(
-            src_root,
-            Some(cfg.adr_dir.as_path()),
+        let ws_root = ws_root_path.as_deref().unwrap_or_else(|| Path::new("."));
+        let member_manifests: Vec<(&str, &Path)> = meta
+            .packages
+            .values()
+            .filter(|pkg| meta.workspace_members.contains(&pkg.id) && !pkg.manifest_path.is_empty())
+            .map(|pkg| (pkg.name.as_str(), Path::new(pkg.manifest_path.as_str())))
+            .collect();
+        scan_workspace_raw_manifests(
+            ws_root,
+            &member_manifests,
             cfg.profile_id.as_deref(),
             &mut report.diagnostics,
         );
-    } else if is_live_workspace && Path::new("crates").is_dir() {
+    }
+
+    // L-3 first-party `#![feature]` and `unsafe` scan.
+    let live_crates = Path::new("crates");
+    let scan_root = cfg.source_root.as_deref().or_else(|| {
+        (is_live_workspace && !matches!(fs::symlink_metadata(live_crates),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound)).then_some(live_crates)
+    });
+    if let Some(src_root) = scan_root {
         scan_first_party_l3_dir(
-            Path::new("crates"),
+            src_root,
             Some(cfg.adr_dir.as_path()),
             cfg.profile_id.as_deref(),
             &mut report.diagnostics,
@@ -4066,10 +4951,12 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 fn invoke_live_cargo_metadata() -> Result<CargoMetadata, String> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--offline"])
-        .output()
-        .map_err(|e| format!("failed to spawn `cargo metadata`: {e}"))?;
+    let output = timed_output(
+        Command::new("cargo").args(["metadata", "--format-version", "1", "--offline"]),
+        CARGO_METADATA_OFFLINE_TIMEOUT,
+        ProcessIo::Capture,
+    )
+    .map_err(|e| format!("failed to execute `cargo metadata`: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
@@ -4114,16 +5001,105 @@ mod tests {
         parse_build_profiles_toml(&src).expect("repo build_profiles.toml must parse cleanly")
     }
 
+    #[test]
+    fn resolved_metadata_requires_unique_and_complete_graph_ids() {
+        let snapshot = |members: &str, packages: &str, nodes: &str| {
+            format!(r#"{{"workspace_members":[{members}],"packages":[{packages}],"resolve":{{"root":"a","nodes":[{nodes}]}}}}"#)
+        };
+        let a = r#"{"id":"a","name":"a","version":"1.0.0"}"#;
+        let b = r#"{"id":"b","name":"b","version":"1.0.0"}"#;
+        let packages = format!("{a},{b}");
+        let a_node = r#"{"id":"a","dependencies":["b"]}"#;
+        let nodes = format!(r#"{a_node},{{"id":"b"}}"#);
+        assert!(parse_cargo_metadata_json(&snapshot(r#""a""#, &packages, &nodes), None).is_ok());
+        for (raw, expected) in [
+            (snapshot(r#""a""#, a, a_node), "`b` missing from packages"),
+            (snapshot(r#""a""#, &packages, a_node), "`b` missing from resolve.nodes"),
+            (snapshot(r#""a","c""#, &packages, &nodes), "`c` missing from packages"),
+            (snapshot(r#""a""#, &packages, &format!(r#"{nodes},{{"id":"c"}}"#)), "`c` missing from packages"),
+            (snapshot(r#""a""#, &format!("{packages},{a}"), &nodes), "duplicate cargo metadata package"),
+            (snapshot(r#""a""#, &packages, &format!("{nodes},{a_node}")), "duplicate cargo metadata resolve node"),
+        ] {
+            let error = parse_cargo_metadata_json(&raw, None).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn resolved_metadata_rejects_disagreeing_dependency_lists() {
+        let snapshot = |edges: &str| format!(concat!(
+            r#"{{"workspace_members":["a"],"packages":[{{"id":"a","name":"a","version":"1.0.0"}},"#,
+            r#"{{"id":"b","name":"b","version":"1.0.0"}}],"resolve":{{"root":"a","nodes":[{{"id":"a",{}}},{{"id":"b"}}]}}}}"#,
+        ), edges);
+        for edges in [
+            r#""dependencies":["b"]"#,
+            r#""deps":[{"pkg":"b","name":"b"}]"#,
+            r#""dependencies":["b"],"deps":[{"pkg":"b","name":"b"}]"#,
+        ] {
+            let meta = parse_cargo_metadata_json(&snapshot(edges), None).unwrap();
+            assert_eq!(meta.resolve_nodes["a"].deps[0].pkg_id, "b");
+        }
+        for (edges, diagnostic) in [
+            (r#""dependencies":["b"],"deps":[]"#, "disagreeing dependency IDs"),
+            (r#""dependencies":[],"deps":[{"pkg":"b","name":"b"}]"#, "disagreeing dependency IDs"),
+            (r#""dependencies":["b"],"deps":null"#, "invalid deps array"),
+            (r#""dependencies":null,"deps":[]"#, "invalid dependencies array"),
+            (r#""dependencies":[false],"deps":[]"#, "invalid dependency ID"),
+        ] {
+            let error = parse_cargo_metadata_json(&snapshot(edges), None).unwrap_err();
+            assert!(error.contains(diagnostic), "{edges}: {error}");
+        }
+    }
+
+    #[test]
+    fn dependency_report_with_no_resolved_graph_refuses_digest() {
+        let deny = load_repo_deny_policy();
+        let profiles = load_repo_build_profiles();
+        let opts = EvalOptions {
+            profile: profiles.profiles.get("m0"),
+            profiles_manifest: Some(&profiles),
+            require_m0_pair: true,
+            workspace_union_flag: false,
+            satellite_mode: false,
+            lock_checksums: &BTreeMap::new(),
+            lock_digest: None,
+            receipt: None,
+            deny_policy: &deny,
+            extra_layers: &BTreeMap::new(),
+            allow_missing_runtime: false,
+        };
+        let mut meta = mk_m0_clean_metadata(true);
+        let clean = evaluate_profile_deps(&meta, &opts);
+        assert!(clean.passed(), "{:?}", clean.diagnostics);
+        assert!(!clean.resolved_graph_digest.is_empty());
+        let mut partial = meta.clone();
+        let cli = partial.profile_package_id("fpline-cli").unwrap().to_owned();
+        partial.packages.remove(&cli);
+        partial.workspace_members.remove(&cli);
+        partial.resolve_nodes.remove(&cli);
+        let refused = evaluate_profile_deps(&partial, &opts);
+        assert!(refused.diagnostics.iter().any(|d| {
+            d.code == "missing_profile_binary_package" && d.package.as_deref() == Some("fpline-cli")
+        }));
+        assert_eq!(refused.to_json_value().get("resolved_graph_digest"), Some(&JsonValue::Null));
+
+        meta.resolve_nodes.clear();
+        let refused = evaluate_profile_deps(&meta, &opts);
+        assert!(!refused.passed());
+        assert_eq!(refused.diagnostics[0].code, "incomplete_resolved_graph");
+        assert_eq!(refused.to_json_value().get("resolved_graph_digest"), Some(&JsonValue::Null));
+    }
+
     fn mk_pkg(
         id: &str,
         name: &str,
         version: &str,
         source: Option<&str>,
         checksum: Option<&str>,
-        license: Option<&str>,
-        license_file: Option<&str>,
+        licensing: (Option<&str>, Option<&str>),
         manifest_path: &str,
     ) -> MetaPackage {
+        let (license, license_file) = licensing;
         MetaPackage {
             id: id.to_string(),
             name: name.to_string(),
@@ -4165,8 +5141,7 @@ mod tests {
             "0.0.1",
             None,
             None,
-            None,
-            Some(&license_abs),
+            (None, Some(&license_abs)),
             &format!("{ws_root}/crates/fpline-service/Cargo.toml"),
         );
         svc.bin_targets.push("fplined".to_string());
@@ -4178,8 +5153,7 @@ mod tests {
             "0.0.1",
             None,
             None,
-            None,
-            Some(&license_abs),
+            (None, Some(&license_abs)),
             &format!("{ws_root}/crates/fpline-cli/Cargo.toml"),
         );
         cli.bin_targets.push("fpline".to_string());
@@ -4193,8 +5167,7 @@ mod tests {
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/crates/fpline-runtime/Cargo.toml"),
             ),
         );
@@ -4206,8 +5179,7 @@ mod tests {
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/crates/fpline-projection/Cargo.toml"),
             ),
         );
@@ -4219,8 +5191,7 @@ mod tests {
                 "0.7.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 Some(FD_AS_00_CHECKSUM),
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync/Cargo.toml",
             ),
         );
@@ -4295,8 +5266,7 @@ mod tests {
                     "0.5.1",
                     Some(fsql_src),
                     None,
-                    None,
-                    Some(&license_abs),
+                    (None, Some(&license_abs)),
                     "/virtual/fsqlite/Cargo.toml",
                 ),
             );
@@ -4344,6 +5314,34 @@ mod tests {
         }
     }
 
+    fn assert_exact_diagnostics(report: &CheckReport, expected: &[&str]) {
+        let obs: BTreeSet<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        let exp: BTreeSet<&str> = expected.iter().copied().collect();
+        assert_eq!(
+            obs, exp,
+            "exact diagnostic set mismatch (expected={exp:?}, observed={obs:?}, full={:?})",
+            report.diagnostics
+        );
+    }
+
+    fn assert_exact_diag_vec(diags: &[CheckDiagnostic], expected: &[&str]) {
+        let obs: BTreeSet<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+        let exp: BTreeSet<&str> = expected.iter().copied().collect();
+        assert_eq!(
+            obs, exp,
+            "exact diagnostic vec mismatch (expected={exp:?}, observed={obs:?}, full={diags:?})"
+        );
+    }
+
+    fn assert_exact_refusals(report: &CheckReport, expected: &[&str]) {
+        let obs: BTreeSet<&str> = report.refusal_codes.iter().map(String::as_str).collect();
+        let exp: BTreeSet<&str> = expected.iter().copied().collect();
+        assert_eq!(
+            obs, exp,
+            "exact refusal set mismatch (expected={exp:?}, observed={obs:?})"
+        );
+    }
+
     // ------------------------------------------------------------------------
     // Repo LICENSE BLAKE3 pin check (BLAKE3 reference vectors live in crate::hash)
     // ------------------------------------------------------------------------
@@ -4355,80 +5353,97 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // BD-004 named unit tests
+    // BD-004 named unit tests (exact diagnostic sets throughout, 4.7)
     // ------------------------------------------------------------------------
 
     #[test]
     fn floating_source() {
-        let mut diags = Vec::new();
-        let manifest = r#"
-[package]
-name = "fpline-projection"
-version = "0.0.1"
-
-[dependencies]
-fsqlite = { git = "https://github.com/Dicklesworthstone/frankensqlite", branch = "main" }
-"#;
-        check_raw_manifest_sources(manifest, "fpline-projection", None, None, Some("m0"), &mut diags);
-        assert!(
-            diags.iter().any(|d| d.code == "floating_source"),
-            "floating branch must be rejected: {diags:?}"
-        );
-
-        // Also test metadata-level git+?branch=main source.
-        let mut meta = mk_m0_clean_metadata(false);
-        let bad_id = "git+https://github.com/Dicklesworthstone/frankensqlite?branch=main#fsqlite@0.5.1";
-        meta.packages.insert(
-            bad_id.to_string(),
-            mk_pkg(
-                bad_id,
-                "fsqlite",
-                "0.5.1",
-                Some("git+https://github.com/Dicklesworthstone/frankensqlite?branch=main#2fd94f0f70000000000000000000000000000001"),
-                None,
-                Some("MIT"),
-                None,
-                "/virtual/fsqlite/Cargo.toml",
+        for (label, dep_line) in [
+            (
+                "branch",
+                r#"fsqlite = { git = "https://github.com/Dicklesworthstone/frankensqlite", branch = "main" }"#,
             ),
-        );
-        meta.resolve_nodes.insert(
-            bad_id.to_string(),
-            ResolveNode {
-                id: bad_id.to_string(),
-                features: vec![],
-                deps: vec![],
-            },
-        );
-        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
-        meta.resolve_nodes
-            .get_mut(svc_id)
-            .expect("svc node")
-            .deps
-            .push(ResolveEdge {
-                pkg_id: bad_id.to_string(),
-                name: "fsqlite".to_string(),
-                kinds: vec![None],
-            });
+            (
+                "tag",
+                r#"fsqlite = { git = "https://github.com/Dicklesworthstone/frankensqlite", tag = "v0.5.1" }"#,
+            ),
+            (
+                "bare",
+                r#"fsqlite = { git = "https://github.com/Dicklesworthstone/frankensqlite" }"#,
+            ),
+        ] {
+            let mut diags = Vec::new();
+            let manifest = format!(
+                "[package]\nname = \"fpline-projection\"\nversion = \"0.0.1\"\n\n[dependencies]\n{dep_line}\n"
+            );
+            check_raw_manifest_sources(
+                &manifest,
+                "fpline-projection",
+                None,
+                None,
+                Some("m0"),
+                &mut diags,
+            );
+            assert_exact_diag_vec(&diags, &["floating_source"]);
+            assert!(
+                diags[0].detail.contains("fsqlite"),
+                "{label} diagnostic must name fsqlite: {:?}",
+                diags[0]
+            );
+        }
+
+        // Metadata-level isolated required-git-spec negatives on the ALLOWED frankensqlite repo:
+        // `?branch=`, `?tag=`, and bare unpinned URL MUST each emit ONLY `floating_source` (4.4).
         let deny = load_repo_deny_policy();
         let pm = load_repo_build_profiles();
-        let report = evaluate_profile_deps(
-            &meta,
-            &EvalOptions {
-                profile: pm.profiles.get("m0"),
-                profiles_manifest: Some(&pm),
-                require_m0_pair: true,
-                workspace_union_flag: false,
-                satellite_mode: false,
-                lock_checksums: &BTreeMap::new(),
-                lock_digest: None,
-                receipt: None,
-                deny_policy: &deny,
-                extra_layers: &BTreeMap::new(),
-                allow_missing_runtime: false,
-            },
-        );
-        assert!(!report.passed());
-        assert!(report.has_diagnostic("floating_source"));
+        let fsql_id = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite@0.5.1";
+        for bad_src in [
+            "git+https://github.com/Dicklesworthstone/frankensqlite?branch=main#2fd94f0f70000000000000000000000000000001",
+            "git+https://github.com/Dicklesworthstone/frankensqlite?tag=v0.5.1#2fd94f0f70000000000000000000000000000001",
+            "git+https://github.com/Dicklesworthstone/frankensqlite#2fd94f0f70000000000000000000000000000001",
+        ] {
+            let mut meta = mk_m0_clean_metadata(true);
+            meta.packages.get_mut(fsql_id).expect("fsqlite pkg").source = Some(bad_src.to_string());
+            let report = evaluate_profile_deps(
+                &meta,
+                &EvalOptions {
+                    profile: pm.profiles.get("m0"),
+                    profiles_manifest: Some(&pm),
+                    require_m0_pair: true,
+                    workspace_union_flag: false,
+                    satellite_mode: false,
+                    lock_checksums: &BTreeMap::new(),
+                    lock_digest: None,
+                    receipt: None,
+                    deny_policy: &deny,
+                    extra_layers: &BTreeMap::new(),
+                    allow_missing_runtime: false,
+                },
+            );
+            assert!(!report.passed());
+            assert_exact_diagnostics(&report, &["floating_source"]);
+            assert_exact_refusals(&report, &[]);
+        }
+    }
+
+    #[test]
+    fn raw_manifest_unresolved_parent_segments_cannot_escape_workspace() {
+        let root = std::env::temp_dir().join(format!("fpline-deps-unresolved-path-{}", std::process::id()));
+        fs::create_dir_all(root.join("crates/existing")).unwrap();
+        fs::write(root.join("Cargo.toml"), r#"
+[workspace]
+members = []
+
+[workspace.dependencies]
+escaping = { path = "crates/missing/../../../sibling" }
+missing_inside = { path = "crates/missing/inside" }
+existing_inside = { path = "crates/existing/../existing" }
+"#).unwrap();
+
+        let mut diagnostics = Vec::new();
+        scan_workspace_raw_manifests(&root, &[], None, &mut diagnostics);
+        assert_exact_diag_vec(&diagnostics, &["local_sibling_path"]);
+        assert_eq!(diagnostics[0].package.as_deref(), Some("escaping"));
     }
 
     #[test]
@@ -4443,10 +5458,7 @@ version = "0.0.1"
 asupersync = { path = "../asupersync" }
 "#;
         check_raw_manifest_sources(manifest, "fpline-runtime", None, None, Some("m0"), &mut diags);
-        assert!(
-            diags.iter().any(|d| d.code == "local_sibling_path"),
-            "local sibling path '../asupersync' must be rejected: {diags:?}"
-        );
+        assert_exact_diag_vec(&diags, &["local_sibling_path"]);
 
         // Also test metadata-level local sibling path outside workspace_root.
         let mut meta = mk_m0_clean_metadata(false);
@@ -4459,8 +5471,7 @@ asupersync = { path = "../asupersync" }
                 "0.7.0",
                 None,
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/outside/asupersync/Cargo.toml",
             ),
         );
@@ -4496,52 +5507,53 @@ asupersync = { path = "../asupersync" }
                 allow_missing_runtime: false,
             },
         );
-        assert!(report.has_diagnostic("local_sibling_path"));
+        assert!(!report.passed());
+        assert_exact_diagnostics(&report, &["local_sibling_path"]);
+        assert_exact_refusals(&report, &[]);
     }
 
     #[test]
     fn runtime_duplicate() {
-        let mut meta = mk_m0_clean_metadata(true);
         let license_abs = repo_root().join("LICENSE").to_string_lossy().to_string();
-        // Second asupersync at the exact same semver 0.7.0 from a pinned git rev.
-        let as_git_src = "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#9c64d5d890000000000000000000000000000000";
-        let as_git_id = "git+https://github.com/Dicklesworthstone/asupersync?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0";
-        meta.packages.insert(
-            as_git_id.to_string(),
+        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
+        let pm = load_repo_build_profiles();
+
+        // Case A: Two distinct asupersync semvers from crates.io -> ONLY `second_asupersync_id` + FPLINE-REF-501 (exit 8).
+        let mut meta_a = mk_m0_clean_metadata(true);
+        let as062_id = "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2";
+        meta_a.packages.insert(
+            as062_id.to_string(),
             mk_pkg(
-                as_git_id,
+                as062_id,
                 "asupersync",
-                "0.7.0",
-                Some(as_git_src),
-                None,
-                None,
-                Some(&license_abs),
-                "/virtual/asupersync-git/Cargo.toml",
+                "0.6.2",
+                Some("registry+https://github.com/rust-lang/crates.io-index"),
+                Some("0000000000000000000000000000000000000000000000000000000000000620"),
+                (None, Some(&license_abs)),
+                "/virtual/asupersync-0.6.2/Cargo.toml",
             ),
         );
-        meta.resolve_nodes.insert(
-            as_git_id.to_string(),
+        meta_a.resolve_nodes.insert(
+            as062_id.to_string(),
             ResolveNode {
-                id: as_git_id.to_string(),
+                id: as062_id.to_string(),
                 features: vec![],
                 deps: vec![],
             },
         );
-        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
-        meta.resolve_nodes
+        meta_a
+            .resolve_nodes
             .get_mut(svc_id)
             .expect("svc node")
             .deps
             .push(ResolveEdge {
-                pkg_id: as_git_id.to_string(),
+                pkg_id: as062_id.to_string(),
                 name: "asupersync_alt".to_string(),
                 kinds: vec![None],
             });
-
         let deny = load_repo_deny_policy();
-        let pm = load_repo_build_profiles();
-        let report = evaluate_profile_deps(
-            &meta,
+        let r_a = evaluate_profile_deps(
+            &meta_a,
             &EvalOptions {
                 profile: pm.profiles.get("m0"),
                 profiles_manifest: Some(&pm),
@@ -4556,10 +5568,65 @@ asupersync = { path = "../asupersync" }
                 allow_missing_runtime: false,
             },
         );
-        assert!(!report.passed());
-        assert_eq!(report.exit_code(), 8, "FPLINE-REF-501 must exit 8");
-        assert!(report.refusal_codes.contains(REFUSAL_SECOND_ASUPERSYNC_ID));
-        assert!(report.has_diagnostic("second_asupersync_id"));
+        assert!(!r_a.passed());
+        assert_eq!(r_a.exit_code(), 8, "FPLINE-REF-501 must exit 8");
+        assert_exact_refusals(&r_a, &[REFUSAL_SECOND_ASUPERSYNC_ID]);
+        assert_exact_diagnostics(&r_a, &["second_asupersync_id"]);
+
+        // Case B: Exact same semver 0.7.0 from crates.io + allowed pinned git rev -> ONLY `second_asupersync_id` + FPLINE-REF-501.
+        let mut meta_b = mk_m0_clean_metadata(true);
+        let as_git_src = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=9c64d5d890000000000000000000000000000000#9c64d5d890000000000000000000000000000000";
+        let as_git_id = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=9c64d5d890000000000000000000000000000000#asupersync@0.7.0";
+        meta_b.packages.insert(
+            as_git_id.to_string(),
+            mk_pkg(
+                as_git_id,
+                "asupersync",
+                "0.7.0",
+                Some(as_git_src),
+                None,
+                (None, Some(&license_abs)),
+                "/virtual/asupersync-git/Cargo.toml",
+            ),
+        );
+        meta_b.resolve_nodes.insert(
+            as_git_id.to_string(),
+            ResolveNode {
+                id: as_git_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        meta_b
+            .resolve_nodes
+            .get_mut(svc_id)
+            .expect("svc node")
+            .deps
+            .push(ResolveEdge {
+                pkg_id: as_git_id.to_string(),
+                name: "asupersync_alt".to_string(),
+                kinds: vec![None],
+            });
+        let r_b = evaluate_profile_deps(
+            &meta_b,
+            &EvalOptions {
+                profile: pm.profiles.get("m0"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert!(!r_b.passed());
+        assert_eq!(r_b.exit_code(), 8);
+        assert_exact_refusals(&r_b, &[REFUSAL_SECOND_ASUPERSYNC_ID]);
+        assert_exact_diagnostics(&r_b, &["second_asupersync_id"]);
     }
 
     #[test]
@@ -4569,17 +5636,16 @@ asupersync = { path = "../asupersync" }
 
         // Case A: direct tokio normal dependency.
         let mut meta_direct = mk_m0_clean_metadata(false);
-        let tok_id = "registry+https://github.com/rust-lang/crates.io-index#tokio@1.40.0";
+        let tok_id = "registry+https://github.com/rust-lang/crates.io-index#tokio@1.54.1";
         meta_direct.packages.insert(
             tok_id.to_string(),
             mk_pkg(
                 tok_id,
                 "tokio",
-                "1.40.0",
+                "1.54.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/tokio/Cargo.toml",
             ),
         );
@@ -4619,7 +5685,7 @@ asupersync = { path = "../asupersync" }
             },
         );
         assert!(!r_direct.passed());
-        assert!(r_direct.has_diagnostic("l4_banned_crate"));
+        assert_exact_diagnostics(&r_direct, &["l4_banned_crate"]);
 
         // Case B: tokio through a build dependency of a transitive crate.
         let mut meta_build = mk_m0_clean_metadata(false);
@@ -4632,8 +5698,7 @@ asupersync = { path = "../asupersync" }
                 "0.2.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/some-helper/Cargo.toml",
             ),
         );
@@ -4642,11 +5707,10 @@ asupersync = { path = "../asupersync" }
             mk_pkg(
                 tok_id,
                 "tokio",
-                "1.40.0",
+                "1.54.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/tokio/Cargo.toml",
             ),
         );
@@ -4697,7 +5761,7 @@ asupersync = { path = "../asupersync" }
             },
         );
         assert!(!r_build.passed());
-        assert!(r_build.has_diagnostic("l4_banned_crate"));
+        assert_exact_diagnostics(&r_build, &["l4_banned_crate"]);
     }
 
     #[test]
@@ -4712,8 +5776,7 @@ asupersync = { path = "../asupersync" }
                 "2.0.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("Apache-2.0 OR MIT"),
-                None,
+                (Some("Apache-2.0 OR MIT"), None),
                 "/virtual/smol/Cargo.toml",
             ),
         );
@@ -4755,7 +5818,7 @@ asupersync = { path = "../asupersync" }
             },
         );
         assert!(!report.passed());
-        assert!(report.has_diagnostic("smol_banned"));
+        assert_exact_diagnostics(&report, &["smol_banned"]);
     }
 
     #[test]
@@ -4778,8 +5841,7 @@ asupersync = { path = "../asupersync" }
                     "0.0.1",
                     None,
                     None,
-                    None,
-                    Some(&license_abs),
+                    (None, Some(&license_abs)),
                     &format!("{ws_root}/crates/{crate_name}/Cargo.toml"),
                 ),
             );
@@ -4791,8 +5853,7 @@ asupersync = { path = "../asupersync" }
                     "1.10.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT OR Apache-2.0"),
-                    None,
+                    (Some("MIT OR Apache-2.0"), None),
                     "/virtual/rayon/Cargo.toml",
                 ),
             );
@@ -4872,7 +5933,7 @@ asupersync = { path = "../asupersync" }
             &mk_prof("k-test", "fpline-claim", vec!["normal", "build"]),
         );
         assert!(!r_k.passed());
-        assert!(r_k.has_diagnostic("rayon_in_k_or_e"));
+        assert_exact_diagnostics(&r_k, &["rayon_in_k_or_e"]);
 
         // E crate (`fpline-hydro`) -> rejected.
         let r_e = make_single(
@@ -4880,7 +5941,7 @@ asupersync = { path = "../asupersync" }
             &mk_prof("e-test", "fpline-hydro", vec!["normal", "build"]),
         );
         assert!(!r_e.passed());
-        assert!(r_e.has_diagnostic("rayon_in_k_or_e"));
+        assert_exact_diagnostics(&r_e, &["rayon_in_k_or_e"]);
 
         // T lab profile (`fpline-lab`) -> allowed.
         let r_t = make_single(
@@ -4888,6 +5949,7 @@ asupersync = { path = "../asupersync" }
             &mk_prof("t-lab", "fpline-lab", vec!["normal", "build", "lab-only"]),
         );
         assert!(r_t.passed(), "rayon must be allowed in T lab profile: {:?}", r_t.diagnostics);
+        assert_exact_diagnostics(&r_t, &[]);
     }
 
     #[test]
@@ -4904,8 +5966,7 @@ asupersync = { path = "../asupersync" }
             "0.0.1",
             None,
             None,
-            None,
-            Some(&license_abs),
+            (None, Some(&license_abs)),
             &format!("{ws_root}/crates/fpline-time/Cargo.toml"),
         );
         time_pkg.dependencies.push(DirectDep {
@@ -4924,8 +5985,7 @@ asupersync = { path = "../asupersync" }
                 "0.4.38",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT OR Apache-2.0"),
-                None,
+                (Some("MIT OR Apache-2.0"), None),
                 "/virtual/chrono/Cargo.toml",
             ),
         );
@@ -4977,7 +6037,58 @@ asupersync = { path = "../asupersync" }
             },
         );
         assert!(!report.passed());
-        assert!(report.has_diagnostic("chrono_or_time_direct"));
+        assert_exact_diagnostics(&report, &["chrono_or_time_direct"]);
+    }
+
+    #[test]
+    fn l3_source_scan_refuses_incomplete_reads() {
+        let root = std::env::temp_dir().join(format!("fpline-bd004-l3-io-{}", std::process::id()));
+        let crate_dir = root.join("fpline-io-check");
+        fs::create_dir_all(&crate_dir).unwrap();
+        let source = crate_dir.join("lib.rs");
+        fs::write(&source, "pub fn pass() {}\n").unwrap();
+
+        let scan = |path: &Path| {
+            let mut diagnostics = Vec::new();
+            scan_first_party_l3_dir(path, None, None, &mut diagnostics);
+            diagnostics
+        };
+        assert!(scan(&root).is_empty());
+        assert_eq!(scan(&source)[0].code, "l3_source_scan_error");
+        fs::write(&source, [0xff]).unwrap();
+        let diagnostics = scan(&root);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "l3_source_scan_error");
+        assert!(diagnostics[0].detail.contains("lib.rs"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_and_dependency_paths_must_resolve_in_the_workspace() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("fpline-deps-path-root-{}", std::process::id()));
+        let root = tmp.join("workspace");
+        let stored = root.join("stored");
+        let external = tmp.join("other");
+        for dir in [&stored, &external] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\nname = \"fixture\"\n").unwrap();
+        }
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        let good = root.join("good");
+        let other = root.join("other");
+        symlink(&stored, &good).unwrap();
+        symlink(&external, &other).unwrap();
+        let mut diagnostics = Vec::new();
+        let good_manifest = good.join("Cargo.toml");
+        scan_workspace_raw_manifests(&root, &[("good", &good_manifest)], None, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let other_manifest = other.join("Cargo.toml");
+        scan_workspace_raw_manifests(&root, &[("other", &other_manifest)], None, &mut diagnostics);
+        assert!(diagnostics.iter().any(|d| d.code == "manifest_read_error" && d.detail.contains("outside")));
+        let root_manifest = root.join("Cargo.toml");
+        assert!(!path_escapes_workspace("good", Some(&root_manifest), Some(&root)));
+        assert!(path_escapes_workspace("other", Some(&root_manifest), Some(&root)));
     }
 
     #[test]
@@ -4997,8 +6108,8 @@ pub fn convert_raw(ptr: *const u64) -> u64 {
         assert_eq!(findings[0].kind, "unsafe_code");
         assert_eq!(findings[0].item_name.as_deref(), Some("convert_raw"));
 
-        // With an ADR naming crate + function + proof_test -> admitted.
-        let adr = "# ADR-L3-01\nCrate: fpline-units\nFunction: convert_raw\nproof_test: units_convert_raw_miri\n".to_string();
+        // With an Accepted ADR carrying all required structural fields -> admitted.
+        let adr = "# ADR-L3-01\n- **Status:** Accepted\n- **Crate:** fpline-units\n- **Function:** convert_raw\n- **Proof Test:** units_convert_raw_miri\n".to_string();
         let findings_with_adr = scan_first_party_l3_source(
             "fpline-units",
             "crates/fpline-units/src/lib.rs",
@@ -5017,6 +6128,7 @@ pub fn convert_raw(ptr: *const u64) -> u64 {
         );
         assert_eq!(feat_findings.len(), 1);
         assert_eq!(feat_findings[0].kind, "feature_attr");
+        assert_eq!(feat_findings[0].item_name.as_deref(), Some("generic_const_exprs"));
 
         // `#![forbid(unsafe_code)]`, comments, and strings mentioning `unsafe` -> clean.
         let clean_src = r##"
@@ -5043,18 +6155,28 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
     #[test]
     fn rider_integrity_and_unapproved_licence() {
         let orig = fs::read_to_string(repo_root().join("LICENSE")).expect("LICENSE");
-        assert_eq!(verify_rider_license_text(&orig), RiderCheckResult::UnmodifiedRider);
+        assert_eq!(verify_rider_license_text(&orig), RiderCheckResult::Unmodified);
 
         // Single-word modification inside the rider block MUST be rejected.
-        let mutated = orig.replace("Anthropic, PBC", "Anthropic, Inc");
-        assert_eq!(verify_rider_license_text(&mutated), RiderCheckResult::ModifiedRider);
+        let mutated_inside = orig.replace("Anthropic, PBC", "Anthropic, Inc");
+        assert_eq!(verify_rider_license_text(&mutated_inside), RiderCheckResult::Modified);
 
-        // Unapproved SPDX licence (`GPL-3.0`) MUST be rejected.
+        // Modification OUTSIDE L12-62 (e.g. copyright year or warranty text) MUST ALSO be rejected (4.3).
+        let mutated_outside_head = orig.replace("Copyright (c) 2026 Jeffrey Emanuel", "Copyright (c) 2025 Jeffrey Emanuel");
+        assert_eq!(verify_rider_license_text(&mutated_outside_head), RiderCheckResult::Modified);
+        let mutated_outside_tail = format!("{orig}\nExtra unauthorized trailing clause.\n");
+        assert_eq!(verify_rider_license_text(&mutated_outside_tail), RiderCheckResult::Modified);
+
+        // Unapproved SPDX licence (`GPL-3.0`) and global rider LicenseRef MUST be rejected.
         let deny = load_repo_deny_policy();
         assert!(spdx_expression_allowed("MIT OR Apache-2.0", &deny.allowed_licenses));
         assert!(spdx_expression_allowed("MIT AND BSD-3-Clause", &deny.allowed_licenses));
         assert!(!spdx_expression_allowed("GPL-3.0", &deny.allowed_licenses));
         assert!(!spdx_expression_allowed("MIT AND GPL-3.0", &deny.allowed_licenses));
+        assert!(
+            !deny.allowed_licenses.contains(RIDER_LICENSE_REF),
+            "deny.toml must NOT globally allow {RIDER_LICENSE_REF}"
+        );
     }
 
     #[test]
@@ -5062,7 +6184,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
         let deny = load_repo_deny_policy();
         let mut diags = Vec::new();
         validate_deny_policy_baseline(&deny, &mut diags);
-        assert!(diags.is_empty(), "deny.toml baseline failed: {diags:?}");
+        assert_exact_diag_vec(&diags, &[]);
     }
 
     #[test]
@@ -5089,6 +6211,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
             },
         );
         assert!(r_kill.passed(), "KILL-FSQL lawful absence must pass: {:?}", r_kill.diagnostics);
+        assert_exact_diagnostics(&r_kill, &[]);
 
         // Off-profile ftui-runtime `asupersync-executor` activation MUST fail.
         let mut meta_ftui = mk_m0_clean_metadata(false);
@@ -5101,8 +6224,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.11.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/ftui-runtime/Cargo.toml",
             ),
         );
@@ -5142,7 +6264,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
             },
         );
         assert!(!r_ftui.passed());
-        assert!(r_ftui.has_diagnostic("unadmitted_feature_activation"));
+        assert_exact_diagnostics(&r_ftui, &["unadmitted_feature_activation"]);
     }
 
     #[test]
@@ -5165,8 +6287,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/satellites/fpline-mcp/Cargo.toml"),
             ),
         );
@@ -5178,8 +6299,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.14.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/fastmcp/Cargo.toml",
             ),
         );
@@ -5191,8 +6311,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.6.2",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 Some("0000000000000000000000000000000000000000000000000000000000000620"),
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync-0.6.2/Cargo.toml",
             ),
         );
@@ -5283,6 +6402,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
             },
         );
         assert!(r_sat.passed(), "isolated satellite must pass: {:?}", r_sat.diagnostics);
+        assert_exact_diagnostics(&r_sat, &[]);
 
         // Now leak `fpline-mcp` into main `fplined` -> fails with satellite_in_main_graph AND FPLINE-REF-501!
         let mut main_meta = mk_m0_clean_metadata(false);
@@ -5323,8 +6443,8 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
         );
         assert!(!r_leak.passed());
         assert_eq!(r_leak.exit_code(), 8);
-        assert!(r_leak.has_diagnostic("satellite_in_main_graph"));
-        assert!(r_leak.refusal_codes.contains(REFUSAL_SECOND_ASUPERSYNC_ID));
+        assert_exact_diagnostics(&r_leak, &["satellite_in_main_graph", "second_asupersync_id"]);
+        assert_exact_refusals(&r_leak, &[REFUSAL_SECOND_ASUPERSYNC_ID]);
     }
 
     #[test]
@@ -5353,6 +6473,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
             },
         );
         assert!(r_m0.passed(), "clean m0 must pass: {:?}", r_m0.diagnostics);
+        assert_exact_diagnostics(&r_m0, &[]);
 
         let r_kill = evaluate_profile_deps(
             &meta_kill,
@@ -5371,6 +6492,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
             },
         );
         assert!(r_kill.passed(), "clean m0-kill-fsql must pass: {:?}", r_kill.diagnostics);
+        assert_exact_diagnostics(&r_kill, &[]);
 
         // 1. Remove fallback row (`m0-kill-fsql`) -> rejected naming `m0-kill-fsql`.
         let only_m0_toml = r#"
@@ -5409,7 +6531,7 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
             },
         );
         assert!(!r_missing_fb.passed());
-        assert!(r_missing_fb.has_diagnostic("missing_required_profile"));
+        assert_exact_diagnostics(&r_missing_fb, &["missing_required_profile"]);
         assert!(
             r_missing_fb
                 .diagnostics
@@ -5417,7 +6539,7 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
                 .any(|d| d.profile.as_deref() == Some("m0-kill-fsql"))
         );
 
-        // 2. Exchange graph receipts (`m0` receives `m0-kill-fsql`'s resolved_graph_digest) -> rejected with expected & observed digests!
+        // 2. Exchange graph receipts -> rejected with exact `resolved_graph_digest_mismatch`.
         let swapped_receipt = ProfileReceipt {
             profile_id: "m0".to_string(),
             invocation_mode: "isolated".to_string(),
@@ -5445,18 +6567,13 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
             },
         );
         assert!(!r_swapped.passed());
-        assert!(r_swapped.has_diagnostic("resolved_graph_digest_mismatch"));
-        let detail = &r_swapped
-            .diagnostics
-            .iter()
-            .find(|d| d.code == "resolved_graph_digest_mismatch")
-            .expect("mismatch diag")
-            .detail;
+        assert_exact_diagnostics(&r_swapped, &["resolved_graph_digest_mismatch"]);
+        let detail = &r_swapped.diagnostics[0].detail;
         assert!(detail.contains("m0"));
         assert!(detail.contains(&r_kill.resolved_graph_digest));
         assert!(detail.contains(&r_m0.resolved_graph_digest));
 
-        // 3. Change declared features while retaining old receipt -> rejected with profile_row_digest_mismatch & declared_features_drift!
+        // 3. Change declared features while retaining old receipt -> exact row & feature drift.
         let mut drifted_pm = pm.clone();
         drifted_pm
             .profiles
@@ -5493,10 +6610,12 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
             },
         );
         assert!(!r_drift.passed());
-        assert!(r_drift.has_diagnostic("profile_row_digest_mismatch"));
-        assert!(r_drift.has_diagnostic("declared_features_drift"));
+        assert_exact_diagnostics(
+            &r_drift,
+            &["declared_features_drift", "profile_row_digest_mismatch"],
+        );
 
-        // 4. Run a workspace-union profile -> rejected!
+        // 4. Run a workspace-union profile -> rejected with exact `workspace_union_invocation`.
         let union_receipt = ProfileReceipt {
             profile_id: "m0".to_string(),
             invocation_mode: "workspace-union".to_string(),
@@ -5524,7 +6643,7 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
             },
         );
         assert!(!r_union.passed());
-        assert!(r_union.has_diagnostic("workspace_union_invocation"));
+        assert_exact_diagnostics(&r_union, &["workspace_union_invocation"]);
 
         // 5. Empty schema-only build_profiles.toml cannot pass as profile evidence.
         let empty_pm = parse_build_profiles_toml("schema = 1\n").expect("schema-only parses");
@@ -5545,7 +6664,10 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
             },
         );
         assert!(!r_empty.passed());
-        assert!(r_empty.has_diagnostic("empty_profile_manifest"));
+        assert_exact_diagnostics(
+            &r_empty,
+            &["empty_profile_manifest", "missing_required_profile"],
+        );
     }
 
     // ------------------------------------------------------------------------
@@ -5555,8 +6677,6 @@ fpline = { os_user = "fpline-operator", role = "cli", package = "fpline-cli", us
     #[test]
     fn prop_reordering_preserves_normalized_evidence() {
         let deny = load_repo_deny_policy();
-        // Two build_profiles.toml strings with reversed profile order, reversed array elements,
-        // and reordered table keys.
         let toml_a = fs::read_to_string(repo_root().join("registries/build_profiles.toml"))
             .expect("read build_profiles.toml");
         let toml_b = r#"
@@ -5607,7 +6727,6 @@ fpline-service = ["projection-fsqlite", "m0"]
             pm_b.profiles["m0-kill-fsql"].row_digest()
         );
 
-        // Permute resolve node deps and feature arrays across 16 deterministic rotations.
         let base_meta = mk_m0_clean_metadata(true);
         let base_report = evaluate_profile_deps(
             &base_meta,
@@ -5626,6 +6745,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             },
         );
         assert!(base_report.passed());
+        assert_exact_diagnostics(&base_report, &[]);
 
         for perm in 1..=16usize {
             let mut permuted = base_meta.clone();
@@ -5656,6 +6776,7 @@ fpline-service = ["projection-fsqlite", "m0"]
                 },
             );
             assert!(r.passed());
+            assert_exact_diagnostics(&r, &[]);
             assert_eq!(r.resolved_graph_digest, base_report.resolved_graph_digest);
             assert_eq!(r.normalized_inventory, base_report.normalized_inventory);
         }
@@ -5665,7 +6786,6 @@ fpline-service = ["projection-fsqlite", "m0"]
     fn prop_activating_absent_optional_package_fails() {
         let deny = load_repo_deny_policy();
         let pm = load_repo_build_profiles();
-        let license_abs = repo_root().join("LICENSE").to_string_lossy().to_string();
 
         // Case 1: Turn lawfully absent `fsqlite` on `m0-kill-fsql` into an active feature -> MUST FAIL.
         let meta_fsql_on_kill = mk_m0_clean_metadata(true);
@@ -5686,10 +6806,12 @@ fpline-service = ["projection-fsqlite", "m0"]
             },
         );
         assert!(!r1.passed());
-        assert!(r1.has_diagnostic("unlawful_fsqlite_on_kill_fsql"));
-        assert!(r1.has_diagnostic("unadmitted_feature_activation"));
+        assert_exact_diagnostics(
+            &r1,
+            &["unadmitted_feature_activation", "unlawful_fsqlite_on_kill_fsql"],
+        );
 
-        // Case 2: Turn lawfully absent `fnx` on M0 into an active package -> MUST FAIL.
+        // Case 2: Turn lawfully absent `fnx` on M0 into an active package -> MUST FAIL with ONLY `pre_fnx_activation`.
         let mut meta_fnx = mk_m0_clean_metadata(true);
         let fnx_id = "registry+https://github.com/rust-lang/crates.io-index#fnx-runtime@0.4.1";
         meta_fnx.packages.insert(
@@ -5700,8 +6822,7 @@ fpline-service = ["projection-fsqlite", "m0"]
                 "0.4.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                None,
-                Some(&license_abs),
+                (Some("MIT"), None),
                 "/virtual/fnx-runtime/Cargo.toml",
             ),
         );
@@ -5741,7 +6862,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             },
         );
         assert!(!r2.passed());
-        assert!(r2.has_diagnostic("pre_fnx_activation"));
+        assert_exact_diagnostics(&r2, &["pre_fnx_activation"]);
     }
 
     #[test]
@@ -5761,8 +6882,7 @@ fpline-service = ["projection-fsqlite", "m0"]
                     "1.0.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT"),
-                    None,
+                    (Some("MIT"), None),
                     &format!("/virtual/{banned}/Cargo.toml"),
                 ),
             );
@@ -5796,7 +6916,12 @@ fpline-service = ["projection-fsqlite", "m0"]
                     kinds: vec![Some("dev".to_string())],
                 });
 
-            // Normal edge in production profile -> FAILS.
+            let expected_diag = if banned == "smol" {
+                "smol_banned"
+            } else {
+                "l4_banned_crate"
+            };
+
             let r_norm = evaluate_profile_deps(
                 &meta_normal,
                 &EvalOptions {
@@ -5814,8 +6939,8 @@ fpline-service = ["projection-fsqlite", "m0"]
                 },
             );
             assert!(!r_norm.passed(), "{banned} as normal dep must fail");
+            assert_exact_diagnostics(&r_norm, &[expected_diag]);
 
-            // Dev-only edge in production profile (edge_classes_allowed = ["normal", "build"]) -> PASSES.
             let r_dev_prod = evaluate_profile_deps(
                 &meta_dev,
                 &EvalOptions {
@@ -5837,8 +6962,8 @@ fpline-service = ["projection-fsqlite", "m0"]
                 "{banned} as dev-only edge in production profile must pass: {:?}",
                 r_dev_prod.diagnostics
             );
+            assert_exact_diagnostics(&r_dev_prod, &[]);
 
-            // Dev-only edge in a profile that explicitly checks dev edges -> STILL FAILS.
             let mut dev_profile = pm.profiles["m0-kill-fsql"].clone();
             dev_profile.edge_classes_allowed.push("dev".to_string());
             let r_dev_checked = evaluate_profile_deps(
@@ -5857,11 +6982,1238 @@ fpline-service = ["projection-fsqlite", "m0"]
                     allow_missing_runtime: false,
                 },
             );
+            assert!(!r_dev_checked.passed());
+            assert_exact_diagnostics(&r_dev_checked, &[expected_diag]);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // REVIEW-falsepass-8 guard-deletion regression tests (4.1–4.7)
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn deny_policy_baseline_rejects_global_rider_missing_wildcards_all_features_or_active_crate() {
+        let base = load_repo_deny_policy();
+
+        // 4.1: removing wildcards = "deny" or allow-wildcard-paths = true fails baseline.
+        let mut p_no_wc = base.clone();
+        p_no_wc.bans_wildcards = Some("allow".to_string());
+        let mut d = Vec::new();
+        validate_deny_policy_baseline(&p_no_wc, &mut d);
+        assert_exact_diag_vec(&d, &["deny_policy_weak_wildcards"]);
+
+        let mut p_no_awp = base.clone();
+        p_no_awp.bans_allow_wildcard_paths = None;
+        let mut d = Vec::new();
+        validate_deny_policy_baseline(&p_no_awp, &mut d);
+        assert_exact_diag_vec(&d, &["deny_policy_missing_allow_wildcard_paths"]);
+
+        // 4.3: restoring global allow for RIDER_LICENSE_REF fails baseline.
+        let mut p_global = base.clone();
+        p_global.allowed_licenses.insert(RIDER_LICENSE_REF.to_string());
+        let mut d = Vec::new();
+        validate_deny_policy_baseline(&p_global, &mut d);
+        assert_exact_diag_vec(&d, &["deny_policy_global_rider_allow"]);
+
+        // 4.3: dropping clarify OR exception for ANY active fpline-* crate fails baseline.
+        for active in ["fpline-core", "fpline-formats", "fpline-units", "fpline-money"] {
+            let mut p_no_clarify = base.clone();
+            p_no_clarify.clarified_rider_crates.remove(active);
+            let mut d = Vec::new();
+            validate_deny_policy_baseline(&p_no_clarify, &mut d);
+            assert_exact_diag_vec(&d, &["deny_policy_missing_rider_clarify"]);
+            assert_eq!(d[0].package.as_deref(), Some(active));
+
+            let mut p_no_exc = base.clone();
+            p_no_exc.rider_exception_crates.remove(active);
+            let mut d = Vec::new();
+            validate_deny_policy_baseline(&p_no_exc, &mut d);
+            assert_exact_diag_vec(&d, &["deny_policy_missing_rider_exception"]);
+            assert_eq!(d[0].package.as_deref(), Some(active));
+        }
+
+        // 4.7: setting [graph].all-features = true fails baseline.
+        let mut p_af = base.clone();
+        p_af.graph_all_features = Some(true);
+        let mut d = Vec::new();
+        validate_deny_policy_baseline(&p_af, &mut d);
+        assert_exact_diag_vec(&d, &["deny_policy_all_features_enabled"]);
+    }
+
+    #[test]
+    fn rider_whole_file_and_license_file_enforcement() {
+        let deny = load_repo_deny_policy();
+        let pm = load_repo_build_profiles();
+        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
+        let orig_lic = fs::read_to_string(repo_root().join("LICENSE")).expect("LICENSE");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "fpline-bd004-rider-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        // Modified outside L12-62 (header line 3) written to disk.
+        let mod_lic_path = tmp_dir.join("MOD_LICENSE");
+        fs::write(
+            &mod_lic_path,
+            orig_lic.replace("Copyright (c) 2026", "Copyright (c) 2025"),
+        )
+        .expect("write mod license");
+        let unmod_lic_path = tmp_dir.join("UNMOD_LICENSE");
+        fs::write(&unmod_lic_path, &orig_lic).expect("write unmod license");
+
+        let eval_with_pkg = |pkg: MetaPackage| -> CheckReport {
+            let mut meta = mk_m0_clean_metadata(false);
+            let pid = pkg.id.clone();
+            meta.packages.insert(pid.clone(), pkg);
+            meta.resolve_nodes.insert(
+                pid.clone(),
+                ResolveNode {
+                    id: pid.clone(),
+                    features: vec![],
+                    deps: vec![],
+                },
+            );
+            meta.resolve_nodes
+                .get_mut(svc_id)
+                .expect("svc")
+                .deps
+                .push(ResolveEdge {
+                    pkg_id: pid,
+                    name: "probe".to_string(),
+                    kinds: vec![None],
+                });
+            evaluate_profile_deps(
+                &meta,
+                &EvalOptions {
+                    profile: pm.profiles.get("m0-kill-fsql"),
+                    profiles_manifest: Some(&pm),
+                    require_m0_pair: true,
+                    workspace_union_flag: false,
+                    satellite_mode: false,
+                    lock_checksums: &BTreeMap::new(),
+                    lock_digest: None,
+                    receipt: None,
+                    deny_policy: &deny,
+                    extra_layers: &BTreeMap::new(),
+                    allow_missing_runtime: false,
+                },
+            )
+        };
+
+        // Case 1: Unlisted crate declaring RIDER_LICENSE_REF with unmodified LICENSE -> REJECTED (`unapproved_licence`).
+        let r1 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#rogue-rider@0.1.0",
+            "rogue-rider",
+            "0.1.0",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF), Some(unmod_lic_path.to_str().expect("utf8"))),
+            "/virtual/rogue-rider/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r1, &["unapproved_licence"]);
+
+        // Case 2: Named crate declaring RIDER_LICENSE_REF with NO license_file and missing LICENSE -> `unreadable_license_file`.
+        let r2 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#fpline-core@0.0.1",
+            "fpline-core",
+            "0.0.1",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF), None),
+            &format!("{}/nonexistent_crate/Cargo.toml", tmp_dir.display()),
+        ));
+        assert_exact_diagnostics(&r2, &["unreadable_license_file"]);
+
+        // Case 3: Named crate declaring RIDER_LICENSE_REF with LICENSE modified outside L12-62 -> `modified_rider_text`.
+        let r3 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#fpline-core@0.0.1",
+            "fpline-core",
+            "0.0.1",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some(RIDER_LICENSE_REF), Some(mod_lic_path.to_str().expect("utf8"))),
+            "/virtual/fpline-core/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r3, &["modified_rider_text"]);
+
+        // Case 4: Crate declaring `license = "MIT"` AND `license_file` pointing to modified rider -> MUST STILL CHECK license_file and emit `modified_rider_text`!
+        let r4 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#disguised-rider@0.1.0",
+            "disguised-rider",
+            "0.1.0",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some("MIT"), Some(mod_lic_path.to_str().expect("utf8"))),
+            "/virtual/disguised-rider/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r4, &["modified_rider_text"]);
+
+        // Case 5: Unlisted crate declaring `license = "MIT"` AND `license_file` pointing to unmodified rider -> REJECTED (`unapproved_licence`).
+        let r5 = eval_with_pkg(mk_pkg(
+            "registry+https://github.com/rust-lang/crates.io-index#unlisted-rider@0.1.0",
+            "unlisted-rider",
+            "0.1.0",
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None,
+            (Some("MIT"), Some(unmod_lic_path.to_str().expect("utf8"))),
+            "/virtual/unlisted-rider/Cargo.toml",
+        ));
+        assert_exact_diagnostics(&r5, &["unapproved_licence"]);
+    }
+
+    #[test]
+    fn sources_isolated_git_specs_unknown_registry_root_manifest_satellite_and_path_escape() {
+        let deny = load_repo_deny_policy();
+        let pm = load_repo_build_profiles();
+        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
+
+        // 4.4 (a): Unknown registry unit test -> exact `unapproved_registry`.
+        let mut meta_reg = mk_m0_clean_metadata(false);
+        let reg_id = "registry+https://example.invalid/cargo-index#alt-reg-crate@0.1.0";
+        meta_reg.packages.insert(
+            reg_id.to_string(),
+            mk_pkg(
+                reg_id,
+                "alt-reg-crate",
+                "0.1.0",
+                Some("registry+https://example.invalid/cargo-index"),
+                None,
+                (Some("MIT"), None),
+                "/virtual/alt-reg-crate/Cargo.toml",
+            ),
+        );
+        meta_reg.resolve_nodes.insert(
+            reg_id.to_string(),
+            ResolveNode {
+                id: reg_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        meta_reg
+            .resolve_nodes
+            .get_mut(svc_id)
+            .expect("svc")
+            .deps
+            .push(ResolveEdge {
+                pkg_id: reg_id.to_string(),
+                name: "alt_reg_crate".to_string(),
+                kinds: vec![None],
+            });
+        let r_reg = evaluate_profile_deps(
+            &meta_reg,
+            &EvalOptions {
+                profile: pm.profiles.get("m0-kill-fsql"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert!(!r_reg.passed());
+        assert_exact_diagnostics(&r_reg, &["unapproved_registry"]);
+
+        // 4.4 (b): Virtual root Cargo.toml with [workspace.dependencies] and [patch.*] is scanned.
+        let tmp_ws = std::env::temp_dir().join(format!(
+            "fpline-bd004-root-manifest-{}",
+            std::process::id()
+        ));
+        let member_dir = tmp_ws.join("crates/fpline-core");
+        fs::create_dir_all(&member_dir).expect("mkdir member");
+        fs::write(
+            tmp_ws.join("Cargo.toml"),
+            r#"
+[workspace]
+resolver = "3"
+members = ["crates/fpline-core"]
+
+[workspace.dependencies]
+ws-float = { git = "https://github.com/Dicklesworthstone/frankensqlite", branch = "main" }
+
+[patch.crates-io]
+asupersync = { path = "../outside-asupersync" }
+"#,
+        )
+        .expect("write root Cargo.toml");
+        fs::write(
+            member_dir.join("Cargo.toml"),
+            "[package]\nname = \"fpline-core\"\nversion = \"0.0.1\"\nedition = \"2024\"\n",
+        )
+        .expect("write member Cargo.toml");
+
+        let mut root_diags = Vec::new();
+        let member_manifest = member_dir.join("Cargo.toml");
+        scan_workspace_raw_manifests(
+            &tmp_ws,
+            &[("fpline-core", member_manifest.as_path())],
+            None,
+            &mut root_diags,
+        );
+        assert_exact_diag_vec(&root_diags, &["floating_source", "local_sibling_path"]);
+
+        // 4.4 (c): `--satellite` STILL enforces `allow-git` (cannot bypass with unlisted repo even with 40-hex rev).
+        let ws_root = repo_root().to_string_lossy().to_string();
+        let license_abs = repo_root().join("LICENSE").to_string_lossy().to_string();
+        let mcp_id = "path+file:///ws/satellites/fpline-mcp#fpline-mcp@0.0.1";
+        let bad_git_src = "git+https://github.com/example/unlisted-sat?rev=0123456789abcdef0123456789abcdef01234567#0123456789abcdef0123456789abcdef01234567";
+        let bad_git_id = "git+https://github.com/example/unlisted-sat?rev=0123456789abcdef0123456789abcdef01234567#unlisted-sat@0.1.0";
+        let as062_id = "registry+https://github.com/rust-lang/crates.io-index#asupersync@0.6.2";
+
+        let mut sat_pkgs = BTreeMap::new();
+        sat_pkgs.insert(
+            mcp_id.to_string(),
+            mk_pkg(
+                mcp_id,
+                "fpline-mcp",
+                "0.0.1",
+                None,
+                None,
+                (None, Some(&license_abs)),
+                &format!("{ws_root}/satellites/fpline-mcp/Cargo.toml"),
+            ),
+        );
+        sat_pkgs.insert(
+            as062_id.to_string(),
+            mk_pkg(
+                as062_id,
+                "asupersync",
+                "0.6.2",
+                Some("registry+https://github.com/rust-lang/crates.io-index"),
+                None,
+                (None, Some(&license_abs)),
+                "/virtual/asupersync-0.6.2/Cargo.toml",
+            ),
+        );
+        sat_pkgs.insert(
+            bad_git_id.to_string(),
+            mk_pkg(
+                bad_git_id,
+                "unlisted-sat",
+                "0.1.0",
+                Some(bad_git_src),
+                None,
+                (Some("MIT"), None),
+                "/virtual/unlisted-sat/Cargo.toml",
+            ),
+        );
+        let mut sat_nodes = BTreeMap::new();
+        sat_nodes.insert(
+            mcp_id.to_string(),
+            ResolveNode {
+                id: mcp_id.to_string(),
+                features: vec![],
+                deps: vec![
+                    ResolveEdge {
+                        pkg_id: as062_id.to_string(),
+                        name: "asupersync".to_string(),
+                        kinds: vec![None],
+                    },
+                    ResolveEdge {
+                        pkg_id: bad_git_id.to_string(),
+                        name: "unlisted_sat".to_string(),
+                        kinds: vec![None],
+                    },
+                ],
+            },
+        );
+        sat_nodes.insert(
+            as062_id.to_string(),
+            ResolveNode {
+                id: as062_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        sat_nodes.insert(
+            bad_git_id.to_string(),
+            ResolveNode {
+                id: bad_git_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        let mut sat_ws = BTreeSet::new();
+        sat_ws.insert(mcp_id.to_string());
+        let sat_meta = CargoMetadata {
+            workspace_root: ws_root,
+            workspace_members: sat_ws,
+            packages: sat_pkgs,
+            resolve_root: Some(mcp_id.to_string()),
+            resolve_nodes: sat_nodes,
+        };
+        let mut proc_map = BTreeMap::new();
+        proc_map.insert(
+            "fpline-mcp".to_string(),
+            ProcessSpec {
+                os_user: "fpline-mcp".to_string(),
+                role: "satellite".to_string(),
+                package: "fpline-mcp".to_string(),
+                uses_runtime: true,
+                satellite: true,
+            },
+        );
+        let sat_prof = BuildProfile {
+            id: "sat-mcp".to_string(),
+            binaries: vec!["fpline-mcp".to_string()],
+            features: BTreeMap::new(),
+            target_triple: "x86_64-unknown-linux-gnu".to_string(),
+            milestone: "M1".to_string(),
+            fallbacks: vec![],
+            process: proc_map,
+            edge_classes_allowed: vec![
+                "normal".to_string(),
+                "build".to_string(),
+                "separate-process".to_string(),
+            ],
+        };
+        let r_sat = evaluate_profile_deps(
+            &sat_meta,
+            &EvalOptions {
+                profile: Some(&sat_prof),
+                profiles_manifest: None,
+                require_m0_pair: false,
+                workspace_union_flag: false,
+                satellite_mode: true,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert!(!r_sat.passed());
+        assert_exact_diagnostics(&r_sat, &["unapproved_git_repo"]);
+
+        // 4.4 (d): `path_escapes_workspace` multi-`../` and nested traversal regression checks.
+        for escaping in [
+            "../asupersync",
+            "../../asupersync",
+            "../../../fpline-core",
+            "../../../../xtask",
+            "../../../crates/fpline-core",
+            "../fpline-core/../../asupersync",
+            "./../../asupersync",
+            "sub/../../asupersync",
+        ] {
             assert!(
-                !r_dev_checked.passed(),
-                "{banned} must still fail in a profile that checks dev edges"
+                path_escapes_workspace(escaping, None, None),
+                "expected '{escaping}' to be classified as escaping workspace"
             );
         }
+        for intra in [
+            "../fpline-core",
+            "../xtask",
+            "../../xtask",
+            "../../crates/fpline-units",
+            "sub/crate",
+        ] {
+            assert!(
+                !path_escapes_workspace(intra, None, None),
+                "expected '{intra}' to be allowed as intra-workspace path"
+            );
+        }
+    }
+
+    #[test]
+    fn table_driven_l4_unconditional_and_direct_bans_fail_when_entry_removed() {
+        // Explicit independent expectation table covering EVERY entry in L4_UNCONDITIONAL_BANS
+        // and L4_DIRECT_ONLY_BANS (`time` included). Uses empty `denied_crates` so deleting ANY
+        // single entry from `L4_UNCONDITIONAL_BANS` or `L4_DIRECT_ONLY_BANS` fails its case (4.5).
+        const EXPECTED_UNCONDITIONAL: &[&str] = &[
+            "tokio", "hyper", "reqwest", "axum", "async-std", "smol", "rusqlite", "sqlx",
+            "arrow", "parquet", "polars", "petgraph", "ort", "fastembed", "tantivy",
+            "highs", "highs-sys", "rand",
+        ];
+        const EXPECTED_DIRECT_ONLY: &[&str] = &["chrono", "time"];
+
+        let actual_uncond: BTreeSet<&str> = L4_UNCONDITIONAL_BANS.iter().copied().collect();
+        let expected_uncond: BTreeSet<&str> = EXPECTED_UNCONDITIONAL.iter().copied().collect();
+        assert_eq!(actual_uncond, expected_uncond);
+
+        let actual_direct: BTreeSet<&str> = L4_DIRECT_ONLY_BANS.iter().copied().collect();
+        let expected_direct: BTreeSet<&str> = EXPECTED_DIRECT_ONLY.iter().copied().collect();
+        assert_eq!(actual_direct, expected_direct);
+
+        let mut policy_no_deny_bans = load_repo_deny_policy();
+        policy_no_deny_bans.denied_crates.clear();
+        let pm = load_repo_build_profiles();
+        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
+
+        for banned in EXPECTED_UNCONDITIONAL {
+            let mut meta = mk_m0_clean_metadata(false);
+            let bid = format!("registry+https://github.com/rust-lang/crates.io-index#{banned}@1.0.0");
+            meta.packages.insert(
+                bid.clone(),
+                mk_pkg(
+                    &bid,
+                    banned,
+                    "1.0.0",
+                    Some("registry+https://github.com/rust-lang/crates.io-index"),
+                    None,
+                    (Some("MIT"), None),
+                    &format!("/virtual/{banned}/Cargo.toml"),
+                ),
+            );
+            meta.resolve_nodes.insert(
+                bid.clone(),
+                ResolveNode {
+                    id: bid.clone(),
+                    features: vec![],
+                    deps: vec![],
+                },
+            );
+            meta.resolve_nodes
+                .get_mut(svc_id)
+                .expect("svc")
+                .deps
+                .push(ResolveEdge {
+                    pkg_id: bid,
+                    name: banned.replace('-', "_"),
+                    kinds: vec![None],
+                });
+            let r = evaluate_profile_deps(
+                &meta,
+                &EvalOptions {
+                    profile: pm.profiles.get("m0-kill-fsql"),
+                    profiles_manifest: Some(&pm),
+                    require_m0_pair: true,
+                    workspace_union_flag: false,
+                    satellite_mode: false,
+                    lock_checksums: &BTreeMap::new(),
+                    lock_digest: None,
+                    receipt: None,
+                    deny_policy: &policy_no_deny_bans,
+                    extra_layers: &BTreeMap::new(),
+                    allow_missing_runtime: false,
+                },
+            );
+            let exp_code = if *banned == "smol" {
+                "smol_banned"
+            } else {
+                "l4_banned_crate"
+            };
+            assert!(!r.passed(), "L4_UNCONDITIONAL_BANS entry '{banned}' must fail");
+            assert_exact_diagnostics(&r, &[exp_code]);
+        }
+
+        // Table-driven direct-only bans (`chrono` AND `time`).
+        let ws_root = repo_root().to_string_lossy().to_string();
+        let license_abs = repo_root().join("LICENSE").to_string_lossy().to_string();
+        let time_id = "path+file:///ws/crates/fpline-time#fpline-time@0.0.1";
+        for direct_banned in EXPECTED_DIRECT_ONLY {
+            let dep_id =
+                format!("registry+https://github.com/rust-lang/crates.io-index#{direct_banned}@0.3.0");
+            let mut time_pkg = mk_pkg(
+                time_id,
+                "fpline-time",
+                "0.0.1",
+                None,
+                None,
+                (None, Some(&license_abs)),
+                &format!("{ws_root}/crates/fpline-time/Cargo.toml"),
+            );
+            time_pkg.dependencies.push(DirectDep {
+                name: (*direct_banned).to_string(),
+                kind: None,
+                optional: false,
+            });
+            let mut packages = BTreeMap::new();
+            packages.insert(time_id.to_string(), time_pkg);
+            packages.insert(
+                dep_id.clone(),
+                mk_pkg(
+                    &dep_id,
+                    direct_banned,
+                    "0.3.0",
+                    Some("registry+https://github.com/rust-lang/crates.io-index"),
+                    None,
+                    (Some("MIT OR Apache-2.0"), None),
+                    &format!("/virtual/{direct_banned}/Cargo.toml"),
+                ),
+            );
+            let mut nodes = BTreeMap::new();
+            nodes.insert(
+                time_id.to_string(),
+                ResolveNode {
+                    id: time_id.to_string(),
+                    features: vec![],
+                    deps: vec![ResolveEdge {
+                        pkg_id: dep_id.clone(),
+                        name: (*direct_banned).to_string(),
+                        kinds: vec![None],
+                    }],
+                },
+            );
+            nodes.insert(
+                dep_id,
+                ResolveNode {
+                    id: format!(
+                        "registry+https://github.com/rust-lang/crates.io-index#{direct_banned}@0.3.0"
+                    ),
+                    features: vec![],
+                    deps: vec![],
+                },
+            );
+            let mut ws_members = BTreeSet::new();
+            ws_members.insert(time_id.to_string());
+            let meta = CargoMetadata {
+                workspace_root: ws_root.clone(),
+                workspace_members: ws_members,
+                packages,
+                resolve_root: Some(time_id.to_string()),
+                resolve_nodes: nodes,
+            };
+            let r = evaluate_profile_deps(
+                &meta,
+                &EvalOptions {
+                    profile: None,
+                    profiles_manifest: None,
+                    require_m0_pair: false,
+                    workspace_union_flag: false,
+                    satellite_mode: false,
+                    lock_checksums: &BTreeMap::new(),
+                    lock_digest: None,
+                    receipt: None,
+                    deny_policy: &policy_no_deny_bans,
+                    extra_layers: &BTreeMap::new(),
+                    allow_missing_runtime: true,
+                },
+            );
+            assert!(!r.passed(), "L4_DIRECT_ONLY_BANS entry '{direct_banned}' must fail");
+            assert_exact_diagnostics(&r, &["chrono_or_time_direct"]);
+
+            // Transitive-only usage (via non-fpline helper crate) is NOT banned by direct-only rule.
+            let mut meta_trans = mk_m0_clean_metadata(false);
+            let helper_id = "registry+https://github.com/rust-lang/crates.io-index#third-helper@0.1.0";
+            let tid =
+                format!("registry+https://github.com/rust-lang/crates.io-index#{direct_banned}@0.3.0");
+            meta_trans.packages.insert(
+                helper_id.to_string(),
+                mk_pkg(
+                    helper_id,
+                    "third-helper",
+                    "0.1.0",
+                    Some("registry+https://github.com/rust-lang/crates.io-index"),
+                    None,
+                    (Some("MIT"), None),
+                    "/virtual/third-helper/Cargo.toml",
+                ),
+            );
+            meta_trans.packages.insert(
+                tid.clone(),
+                mk_pkg(
+                    &tid,
+                    direct_banned,
+                    "0.3.0",
+                    Some("registry+https://github.com/rust-lang/crates.io-index"),
+                    None,
+                    (Some("MIT"), None),
+                    &format!("/virtual/{direct_banned}/Cargo.toml"),
+                ),
+            );
+            meta_trans.resolve_nodes.insert(
+                tid.clone(),
+                ResolveNode {
+                    id: tid.clone(),
+                    features: vec![],
+                    deps: vec![],
+                },
+            );
+            meta_trans.resolve_nodes.insert(
+                helper_id.to_string(),
+                ResolveNode {
+                    id: helper_id.to_string(),
+                    features: vec![],
+                    deps: vec![ResolveEdge {
+                        pkg_id: tid,
+                        name: (*direct_banned).to_string(),
+                        kinds: vec![None],
+                    }],
+                },
+            );
+            meta_trans
+                .resolve_nodes
+                .get_mut(svc_id)
+                .expect("svc")
+                .deps
+                .push(ResolveEdge {
+                    pkg_id: helper_id.to_string(),
+                    name: "third_helper".to_string(),
+                    kinds: vec![None],
+                });
+            let r_trans = evaluate_profile_deps(
+                &meta_trans,
+                &EvalOptions {
+                    profile: pm.profiles.get("m0-kill-fsql"),
+                    profiles_manifest: Some(&pm),
+                    require_m0_pair: true,
+                    workspace_union_flag: false,
+                    satellite_mode: false,
+                    lock_checksums: &BTreeMap::new(),
+                    lock_digest: None,
+                    receipt: None,
+                    deny_policy: &policy_no_deny_bans,
+                    extra_layers: &BTreeMap::new(),
+                    allow_missing_runtime: false,
+                },
+            );
+            assert!(
+                r_trans.passed(),
+                "transitive '{direct_banned}' must pass: {:?}",
+                r_trans.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn int_as_001_catches_fsqlite_and_asupersync_subcrates() {
+        let deny = load_repo_deny_policy();
+        let pm = load_repo_build_profiles();
+        let svc_id = "path+file:///ws/crates/fpline-service#fpline-service@0.0.1";
+        let fsql_src = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#2fd94f0f70000000000000000000000000000001";
+
+        // 1. Clean m0 with BOTH `fsqlite` and `fsqlite-core` from the SAME pinned rev passes!
+        let mut meta_same_rev = mk_m0_clean_metadata(true);
+        let fc_id = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000001#fsqlite-core@0.5.1";
+        meta_same_rev.packages.insert(
+            fc_id.to_string(),
+            mk_pkg(
+                fc_id,
+                "fsqlite-core",
+                "0.5.1",
+                Some(fsql_src),
+                None,
+                (Some("MIT"), None),
+                "/virtual/fsqlite-core/Cargo.toml",
+            ),
+        );
+        meta_same_rev.resolve_nodes.insert(
+            fc_id.to_string(),
+            ResolveNode {
+                id: fc_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        meta_same_rev
+            .resolve_nodes
+            .get_mut(svc_id)
+            .expect("svc")
+            .deps
+            .push(ResolveEdge {
+                pkg_id: fc_id.to_string(),
+                name: "fsqlite_core".to_string(),
+                kinds: vec![None],
+            });
+        let r_clean = evaluate_profile_deps(
+            &meta_same_rev,
+            &EvalOptions {
+                profile: pm.profiles.get("m0"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert!(r_clean.passed(), "same-rev fsqlite + fsqlite-core must pass: {:?}", r_clean.diagnostics);
+
+        // 2. `fsqlite-core` alone (without top-level `fsqlite`) on `m0-kill-fsql` -> `unlawful_fsqlite_on_kill_fsql`!
+        let mut meta_kill_sub = mk_m0_clean_metadata(false);
+        meta_kill_sub.packages.insert(
+            fc_id.to_string(),
+            mk_pkg(
+                fc_id,
+                "fsqlite-core",
+                "0.5.1",
+                Some(fsql_src),
+                None,
+                (Some("MIT"), None),
+                "/virtual/fsqlite-core/Cargo.toml",
+            ),
+        );
+        meta_kill_sub.resolve_nodes.insert(
+            fc_id.to_string(),
+            ResolveNode {
+                id: fc_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        meta_kill_sub
+            .resolve_nodes
+            .get_mut(svc_id)
+            .expect("svc")
+            .deps
+            .push(ResolveEdge {
+                pkg_id: fc_id.to_string(),
+                name: "fsqlite_core".to_string(),
+                kinds: vec![None],
+            });
+        let r_kill_sub = evaluate_profile_deps(
+            &meta_kill_sub,
+            &EvalOptions {
+                profile: pm.profiles.get("m0-kill-fsql"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert_exact_diagnostics(&r_kill_sub, &["unlawful_fsqlite_on_kill_fsql"]);
+
+        // 3. `fsqlite` at rev A + `fsqlite-core` at rev B -> `duplicate_fsqlite_id`!
+        let mut meta_fsql_dup = mk_m0_clean_metadata(true);
+        let fc_alt_src = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000002#2fd94f0f70000000000000000000000000000002";
+        let fc_alt_id = "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f70000000000000000000000000000002#fsqlite-core@0.5.1";
+        meta_fsql_dup.packages.insert(
+            fc_alt_id.to_string(),
+            mk_pkg(
+                fc_alt_id,
+                "fsqlite-core",
+                "0.5.1",
+                Some(fc_alt_src),
+                None,
+                (Some("MIT"), None),
+                "/virtual/fsqlite-core-alt/Cargo.toml",
+            ),
+        );
+        meta_fsql_dup.resolve_nodes.insert(
+            fc_alt_id.to_string(),
+            ResolveNode {
+                id: fc_alt_id.to_string(),
+                features: vec![],
+                deps: vec![],
+            },
+        );
+        meta_fsql_dup
+            .resolve_nodes
+            .get_mut(svc_id)
+            .expect("svc")
+            .deps
+            .push(ResolveEdge {
+                pkg_id: fc_alt_id.to_string(),
+                name: "fsqlite_core".to_string(),
+                kinds: vec![None],
+            });
+        let r_fsql_dup = evaluate_profile_deps(
+            &meta_fsql_dup,
+            &EvalOptions {
+                profile: pm.profiles.get("m0"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert_exact_diagnostics(&r_fsql_dup, &["duplicate_fsqlite_id"]);
+
+        // 4. Duplicate `asupersync-macros` subcrate -> `second_asupersync_id` + FPLINE-REF-501 (exit 8)!
+        let mut meta_as_sub = mk_m0_clean_metadata(false);
+        let am1 = "registry+https://github.com/rust-lang/crates.io-index#asupersync-macros@0.7.0";
+        let am2 = "registry+https://github.com/rust-lang/crates.io-index#asupersync-macros@0.6.2";
+        for (id, ver) in [(am1, "0.7.0"), (am2, "0.6.2")] {
+            meta_as_sub.packages.insert(
+                id.to_string(),
+                mk_pkg(
+                    id,
+                    "asupersync-macros",
+                    ver,
+                    Some("registry+https://github.com/rust-lang/crates.io-index"),
+                    None,
+                    (Some("MIT"), None),
+                    &format!("/virtual/asupersync-macros-{ver}/Cargo.toml"),
+                ),
+            );
+            meta_as_sub.resolve_nodes.insert(
+                id.to_string(),
+                ResolveNode {
+                    id: id.to_string(),
+                    features: vec![],
+                    deps: vec![],
+                },
+            );
+            meta_as_sub
+                .resolve_nodes
+                .get_mut(svc_id)
+                .expect("svc")
+                .deps
+                .push(ResolveEdge {
+                    pkg_id: id.to_string(),
+                    name: "asupersync_macros".to_string(),
+                    kinds: vec![None],
+                });
+        }
+        let r_as_sub = evaluate_profile_deps(
+            &meta_as_sub,
+            &EvalOptions {
+                profile: pm.profiles.get("m0-kill-fsql"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: None,
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert_eq!(r_as_sub.exit_code(), 8);
+        assert_exact_refusals(&r_as_sub, &[REFUSAL_SECOND_ASUPERSYNC_ID]);
+        assert_exact_diagnostics(&r_as_sub, &["second_asupersync_id"]);
+    }
+
+    #[test]
+    fn l3_scanner_adr_status_multi_feature_cfg_attr_and_fn_scope_reset() {
+        let unsafe_src = "pub fn convert_raw(p: *const u64) -> u64 { unsafe { *p } }\n";
+
+        // 4.6 (a): Non-Accepted, missing-Status, prose-only, TBD proof_test, substring collision, and cross-kind ADRs MUST NOT authorize.
+        for bad_adr in [
+            "# ADR-L3-01\nStatus: Draft\nCrate: fpline-units\nFunction: convert_raw\nProof Test: miri_t\n",
+            "# ADR-L3-01\nStatus: Proposed\nCrate: fpline-units\nFunction: convert_raw\nProof Test: miri_t\n",
+            "# ADR-L3-01\nStatus: Superseded\nCrate: fpline-units\nFunction: convert_raw\nProof Test: miri_t\n",
+            "# ADR-L3-01\nCrate: fpline-units\nFunction: convert_raw\nProof Test: miri_t\n",
+            "# ADR-L3-01\nStatus: Accepted\nIn fpline-units we discussed convert_raw and a proof test.\n",
+            "# ADR-L3-01\nStatus: Accepted\nCrate: fpline-units\nFunction: convert_raw\nProof Test: TBD\n",
+            "# ADR-L3-01\nStatus: Accepted\nCrate: fpline-units-extra\nFunction: convert_raw\nProof Test: miri_t\n",
+            "# ADR-L3-01\nStatus: Accepted\nCrate: fpline-units\nFunction: convert_raw_v2\nProof Test: miri_t\n",
+            "# ADR-L3-01\nStatus: Accepted\nCrate: fpline-units\nFeature: convert_raw\nProof Test: miri_t\n",
+        ] {
+            let f = scan_first_party_l3_source("fpline-units", "lib.rs", unsafe_src, &[bad_adr.to_string()]);
+            assert_eq!(f.len(), 1, "bad ADR must NOT authorize unsafe: {bad_adr}");
+        }
+
+        // 4.6 (b): Multi-feature `#![feature(a, b)]` and `cfg_attr(..., feature(...))`!
+        let feat_adr = "# ADR-L3-02\n- **Status:** Accepted\n- **Crate:** `fpline-units`\n- **Feature:** `allowed_feat`\n- **Proof Test:** `units_feat_proof`\n".to_string();
+        let multi_feat_src = "#![feature(allowed_feat, sneaky_feat)]\npub fn ok() {}\n";
+        let mf = scan_first_party_l3_source("fpline-units", "lib.rs", multi_feat_src, std::slice::from_ref(&feat_adr));
+        assert_eq!(mf.len(), 1, "second feature in #![feature(a, b)] must be caught: {mf:?}");
+        assert_eq!(mf[0].kind, "feature_attr");
+        assert_eq!(mf[0].item_name.as_deref(), Some("sneaky_feat"));
+
+        let cfg_attr_src = r#"
+#![cfg_attr(all(), feature(allowed_feat, cfg_sneaky))]
+#![cfg_attr(any(unix, windows), allow(dead_code), cfg_attr(all(), feature(nested_sneaky)))]
+#![cfg_attr(feature = "cargo_feat", allow(dead_code))]
+#[cfg_attr(all(), feature(outer_sneaky))]
+pub fn ok() {}
+"#;
+        let cf = scan_first_party_l3_source("fpline-units", "lib.rs", cfg_attr_src, &[feat_adr]);
+        let caught_feats: Vec<Option<&str>> = cf.iter().map(|x| x.item_name.as_deref()).collect();
+        assert_eq!(
+            caught_feats,
+            vec![Some("cfg_sneaky"), Some("nested_sneaky"), Some("outer_sneaky")],
+            "cfg_attr feature extraction mismatch: {cf:?}"
+        );
+
+        // 4.6 (c): `current_fn` MUST reset when the function closes (and on bodyless `;` decls).
+        let fn_adr = "# ADR-L3-03\n- **Status:** Accepted\n- **Crate:** fpline-units\n- **Function:** authorized_fn\n- **Proof Test:** units_auth_proof\n".to_string();
+        let post_close_src = r#"
+pub fn authorized_fn(p: *const u64) -> u64 {
+    unsafe { *p }
+}
+pub struct Foo;
+unsafe impl Send for Foo {}
+pub const BAD: usize = unsafe { 1 };
+trait T {
+    fn authorized_fn();
+}
+pub const ALSO_BAD: usize = unsafe { 2 };
+"#;
+        let pc = scan_first_party_l3_source("fpline-units", "lib.rs", post_close_src, &[fn_adr]);
+        assert_eq!(
+            pc.len(),
+            3,
+            "all 3 unsafe items outside authorized_fn body must be caught: {pc:?}"
+        );
+        assert!(pc.iter().all(|x| x.item_name.is_none()), "none may inherit authorized_fn: {pc:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fixture_discovery_reads_its_canonical_tree_and_refuses_outside_links() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("fpline-fixture-paths-{}", std::process::id()));
+        let fixture = base.join("fixtures");
+        let real = fixture.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let item = real.join("data.txt");
+        fs::write(&item, "fixture data").unwrap();
+        fs::write(fixture.join("manifest.json"), "{}").unwrap();
+        symlink(&real, fixture.join("z-alias")).unwrap();
+        let mut physical_entries = Vec::new();
+        crate::rust_scan::collect_contained_files(&fixture, &mut physical_entries, |_| false, |_| true).unwrap();
+        assert_eq!(physical_entries, [fixture.join("manifest.json"), item.clone()]);
+        symlink(&fixture, real.join("ancestor")).unwrap();
+        assert_eq!(collect_fixture_rel_files(&fixture).unwrap(), BTreeSet::from(["real/data.txt".into()]));
+        assert_eq!(resolve_fixture_entry(&fixture, "z-alias/data.txt").unwrap(), item.canonicalize().unwrap());
+
+        for invalid in ["real/../real/data.txt", item.to_str().unwrap()] {
+            assert!(resolve_fixture_entry(&fixture, invalid).unwrap_err().contains("must be a relative path"));
+        }
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("benign.txt"), "outside the declared root").unwrap();
+        symlink(outside, fixture.join("outside-alias")).unwrap();
+        assert!(collect_fixture_rel_files(&fixture).unwrap_err().contains("resolves outside"));
+        assert!(resolve_fixture_entry(&fixture, "outside-alias/benign.txt").unwrap_err().contains("resolves outside"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fixture_suite_refuses_repository_inputs_linked_outside_the_repository() {
+        use std::os::unix::fs::symlink;
+        let root = repo_root();
+        let fixture = root.join("data/fixtures/bd-004");
+        let inputs = ["registries/budgets.toml", "registries/build_profiles.toml", "franken-stack.lock"];
+        let temp = std::env::temp_dir().join(format!("fpline-fixture-repo-inputs-{}", std::process::id()));
+        for (index, outside) in std::iter::once(None).chain(inputs.map(Some)).enumerate() {
+            let repo = temp.join(index.to_string());
+            fs::create_dir_all(repo.join("registries")).unwrap();
+            let deny = repo.join("deny.toml");
+            fs::copy(root.join("deny.toml"), &deny).unwrap();
+            for input in inputs {
+                if outside == Some(input) {
+                    symlink(root.join(input), repo.join(input)).unwrap();
+                } else {
+                    fs::copy(root.join(input), repo.join(input)).unwrap();
+                }
+            }
+            let result = verify_fixture_suite(&fixture, &deny);
+            if let Some(input) = outside {
+                let error = result.expect_err("linked repository input must be refused");
+                assert!(error.contains(input) && error.contains("resolves outside"), "{error}");
+                if input == "registries/build_profiles.toml" {
+                    // Case-specific profile reads also reject this link.
+                    assert!(error.starts_with("top-level build profiles: "), "{error}");
+                }
+            } else {
+                let summary = result.expect("contained inputs must run the fixture suite");
+                assert!(summary.failures.is_empty(), "{:?}", summary.failures);
+            }
+        }
+    }
+
+    #[test]
+    fn verify_fixture_suite_rejects_unpinned_file_drifted_top_digests_and_extra_diags() {
+        fn copy_dir_recursive(src: &Path, dst: &Path) {
+            fs::create_dir_all(dst).expect("mkdir dst");
+            for entry in fs::read_dir(src).expect("readdir") {
+                let entry = entry.expect("entry");
+                let sp = entry.path();
+                let dp = dst.join(entry.file_name());
+                if sp.is_dir() {
+                    copy_dir_recursive(&sp, &dp);
+                } else {
+                    fs::copy(&sp, &dp).expect("copy file");
+                }
+            }
+        }
+
+        let root = repo_root();
+        let deny_path = root.join("deny.toml");
+        let tmp_fix = std::env::temp_dir().join(format!(
+            "fpline-bd004-fixture-neg-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_fix);
+        copy_dir_recursive(&root.join("data/fixtures/bd-004"), &tmp_fix);
+
+        // Baseline copy passes cleanly.
+        let clean = verify_fixture_suite(&tmp_fix, &deny_path).expect("clean copy runs");
+        assert!(clean.failures.is_empty(), "clean copy failed: {:?}", clean.failures);
+
+        // 4.7 (a): Adding an unpinned file MUST fail.
+        let extra_file = tmp_fix.join("unpinned_sneak.txt");
+        fs::write(&extra_file, "sneak").expect("write extra");
+        let s_unpinned = verify_fixture_suite(&tmp_fix, &deny_path).expect("unpinned runs");
+        assert!(
+            s_unpinned
+                .failures
+                .iter()
+                .any(|f| f.contains("unpinned fixture file 'unpinned_sneak.txt'")),
+            "unpinned file must be reported: {:?}",
+            s_unpinned.failures
+        );
+        let _ = fs::remove_file(&extra_file);
+
+        // 4.7 (b): Mutating EACH of the 6 top-level digests individually MUST fail naming that key!
+        let orig_manifest = fs::read_to_string(tmp_fix.join("manifest.json")).expect("read manifest");
+        let bad_b3 = "blake3:0000000000000000000000000000000000000000000000000000000000000000";
+        let bad_cs = "0000000000000000000000000000000000000000000000000000000000000000";
+        for (key, old_val, new_val) in [
+            ("fd_as_00.checksum", FD_AS_00_CHECKSUM, bad_cs),
+            (
+                "manifest_canonical_digest",
+                "blake3:f182eb11a218239b97048c23c75883c94989d95391a73164046c2f15b6096a67",
+                bad_b3,
+            ),
+            (
+                "m0_row_digest",
+                "blake3:3fa57ac5d8255a98ab326367949d5ec1a224f0715ba143649e93c5d215008599",
+                bad_b3,
+            ),
+            (
+                "m0_kill_fsql_row_digest",
+                "blake3:94b4fb6dccb49fe0826b19200b40e6aa69f284a0f164dfb682530e8c37465164",
+                bad_b3,
+            ),
+            (
+                "m0_resolved_graph_digest",
+                "blake3:ef73c24c484ca1deba0560ee2ac01582417c56d6f87a9e2f89313384116a8353",
+                bad_b3,
+            ),
+            (
+                "m0_kill_fsql_resolved_graph_digest",
+                "blake3:b79f52624fe9d23b0c62af756de77fcafde53f06d22981479bea1162c195b7fa",
+                bad_b3,
+            ),
+        ] {
+            let mutated = orig_manifest.replacen(old_val, new_val, 1);
+            assert_ne!(mutated, orig_manifest, "failed to mutate {key}");
+            fs::write(tmp_fix.join("manifest.json"), &mutated).expect("write mutated manifest");
+            let s = verify_fixture_suite(&tmp_fix, &deny_path).expect("mutated manifest runs");
+            assert!(
+                s.failures.iter().any(|f| f.contains(key)),
+                "mutating top-level digest '{key}' must fail naming '{key}': {:?}",
+                s.failures
+            );
+        }
+
+        // 4.7 (c): Exact diagnostic set check rejects subset/extra mismatch in manifest.json.
+        let subset_manifest = orig_manifest.replacen(
+            "\"expected_diagnostics\": [\n        \"second_asupersync_id\",\n        \"unapproved_git_repo\"\n      ]",
+            "\"expected_diagnostics\": [\n        \"second_asupersync_id\"\n      ]",
+            1,
+        );
+        assert_ne!(subset_manifest, orig_manifest);
+        fs::write(tmp_fix.join("manifest.json"), &subset_manifest).expect("write subset manifest");
+        let s_diag = verify_fixture_suite(&tmp_fix, &deny_path).expect("subset manifest runs");
+        assert!(
+            s_diag
+                .failures
+                .iter()
+                .any(|f| f.contains("exact diagnostic set mismatch")),
+            "subset diagnostic list must fail exact check: {:?}",
+            s_diag.failures
+        );
+
+        let _ = fs::remove_dir_all(&tmp_fix);
+    }
+
+    #[test]
+    fn cargo_lock_read_and_parse_errors_fail() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "fpline-bd004-lock-err-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+
+        // Missing file -> Err.
+        let missing = tmp_dir.join("does_not_exist.lock");
+        assert!(load_cargo_lock(&missing).is_err());
+
+        // Invalid TOML syntax -> Err.
+        let bad_toml = tmp_dir.join("broken_syntax.lock");
+        fs::write(&bad_toml, "[[package\nname = \"oops\"\n").expect("write broken");
+        assert!(load_cargo_lock(&bad_toml).is_err());
+
+        // Valid TOML but non-array `package` -> Err.
+        let bad_shape = tmp_dir.join("bad_shape.lock");
+        fs::write(&bad_shape, "version = 4\npackage = \"not-an-array\"\n").expect("write bad shape");
+        assert!(load_cargo_lock(&bad_shape).is_err());
+
+        // Garbage TOML with neither version nor package -> Err.
+        let garbage = tmp_dir.join("garbage.lock");
+        fs::write(&garbage, "unrelated = 42\n").expect("write garbage");
+        assert!(load_cargo_lock(&garbage).is_err());
+    }
+
+    #[test]
+    fn receipt_with_all_features_rejected() {
+        let deny = load_repo_deny_policy();
+        let pm = load_repo_build_profiles();
+        let lock_digest = blake3_digest(b"lock-v1");
+        let meta_m0 = mk_m0_clean_metadata(true);
+        let r_base = evaluate_profile_deps(
+            &meta_m0,
+            &EvalOptions {
+                profile: pm.profiles.get("m0"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: Some(lock_digest.clone()),
+                receipt: None,
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert!(r_base.passed());
+
+        let af_receipt = ProfileReceipt {
+            profile_id: "m0".to_string(),
+            invocation_mode: "isolated".to_string(),
+            cargo_argv: vec![
+                "cargo".to_string(),
+                "metadata".to_string(),
+                "--format-version".to_string(),
+                "1".to_string(),
+                "--all-features".to_string(),
+            ],
+            manifest_digest: pm.canonical_digest.clone(),
+            profile_row_digest: pm.profiles["m0"].row_digest(),
+            resolved_graph_digest: r_base.resolved_graph_digest.clone(),
+            lock_digest,
+            declared_features: pm.profiles["m0"].features.clone(),
+        };
+        let r_af = evaluate_profile_deps(
+            &meta_m0,
+            &EvalOptions {
+                profile: pm.profiles.get("m0"),
+                profiles_manifest: Some(&pm),
+                require_m0_pair: true,
+                workspace_union_flag: false,
+                satellite_mode: false,
+                lock_checksums: &BTreeMap::new(),
+                lock_digest: r_base.lock_digest.clone(),
+                receipt: Some(&af_receipt),
+                deny_policy: &deny,
+                extra_layers: &BTreeMap::new(),
+                allow_missing_runtime: false,
+            },
+        );
+        assert!(!r_af.passed());
+        assert_exact_diagnostics(&r_af, &["workspace_union_invocation"]);
     }
 
     // ------------------------------------------------------------------------
@@ -5876,13 +8228,13 @@ fpline-service = ["projection-fsqlite", "m0"]
         let summary = verify_fixture_suite(&fixture_dir, &deny_path)
             .expect("fixture suite verification must execute cleanly");
         assert!(
-            summary.total_files_pinned >= 10,
-            "expected at least 10 BLAKE3-pinned fixture files, got {}",
+            summary.total_files_pinned >= 90,
+            "expected all BD-004 fixture files pinned (>= 90), got {}",
             summary.total_files_pinned
         );
         assert!(
-            summary.total_cases >= 12,
-            "expected at least 12 hand-authored fixture cases, got {}",
+            summary.total_cases >= 24,
+            "expected >= 24 hand-authored fixture cases, got {}",
             summary.total_cases
         );
         assert!(

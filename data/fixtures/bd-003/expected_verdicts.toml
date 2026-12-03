@@ -219,3 +219,18 @@ expected_exit = 1
 expected_checks = ["check-scope::removed_scope_requires_adr"]
 expected_substrings = ["fpline-units", "class 4"]
 fault_class = "removed_scope_without_adr"
+
+[[case]]
+id = "seeded_authz_nonconsumer"
+check = "check-scope"
+profile = "m0"
+profiles_file = "build_profiles.toml"
+metadata = "seeded/authz_nonconsumer.json"
+fixture_root = "workspace_clean"
+variances = "variances_clean.toml"
+adr_dir = "adrs"
+expected_verdict = "FAIL"
+expected_exit = 1
+expected_checks = ["check-scope::missing_first_consumer_bead"]
+expected_substrings = ["consumer BD-017 has no dependency path to an authoring bead of fpline-authz"]
+fault_class = "nonconsuming_bead"

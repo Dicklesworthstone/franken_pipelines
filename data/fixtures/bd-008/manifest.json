@@ -47,7 +47,7 @@
     },
     {
       "path": "adr_rng_01_missing_truncation.md",
-      "blake3": "blake3:95597f25741c52f6de038fd4c5a85edf685b073710d29b261f593d86f2237d02",
+      "blake3": "blake3:38de09078cffd8e9c88104089efa9effcb2d51026c4562efc479af35a2bc337d",
       "kind": "adr_single",
       "adr_id": "ADR-RNG-01",
       "expected_verdict": "FAIL"
@@ -61,31 +61,31 @@
     },
     {
       "path": "ci_cargo_deny_env_only.yml",
-      "blake3": "blake3:8ff41944f93fd4afd2022cedabb9fcf902d5e033449872116d36682076502e0b",
+      "blake3": "blake3:f338d594cfd47e5e0e40444b01d2bcd6849999dfe231cfad80041f6747c0681f",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_fixture_in_live_ci.yml",
-      "blake3": "blake3:70e0f33de204d839db7780cdc2248bedbfe3aa775e4f55d101620df769aa2ce1",
+      "blake3": "blake3:91a8e3586545f4f37f04a5be4901a49e291166ab25efc42477d520acbc8ab07d",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_missing_cargo_deny_guard.yml",
-      "blake3": "blake3:560c916d6da2f7c3222741ff44bddbb3edb0588f9de5eeaef85456634de9acac",
+      "blake3": "blake3:f565014d387ad75a0fefff50405e24ca5536cca12ff99f2eb016d928340cfc78",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_missing_needs_lane_result.yml",
-      "blake3": "blake3:dc8767f7dc8b7c100505ad4e45570b65fd6101694a43afb97405758abe738de1",
+      "blake3": "blake3:014f6faf0e2d583d5a8e6b823beb1bb6350ceb31c411316be544db3bc26fe1e3",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
     {
       "path": "ci_roster_after_test.yml",
-      "blake3": "blake3:e1c2709f3231be0a6bf3ce0203813688f5a7f390bf0cdafa1e821572f41db8e2",
+      "blake3": "blake3:3ce837934e2475a9cc88aae0b4149df389103e8ef031aaa1ddce1d7feac2ee05",
       "kind": "workflow",
       "expected_verdict": "FAIL"
     },
@@ -103,25 +103,25 @@
     },
     {
       "path": "receipt_empty_checks.json",
-      "blake3": "blake3:a9bf6f0d88c842f1258793d6afac63299473f37285b02076473728db0fe24cd8",
+      "blake3": "blake3:a86073e8991e2310c089f7612f98e6c0ba77de8fc27255305fdf9cd25b89be6e",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     },
     {
       "path": "receipt_l2_stale_lock.json",
-      "blake3": "blake3:8e23583fd7f245ecc8f107b2abc80f156f7a9fd181489cad4b65c85e349be352",
+      "blake3": "blake3:9827ddc72243c78b0fe074f108341fbb742a936a1b122443e4bac034048a7d67",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     },
     {
       "path": "receipt_l3_seeded_fail.json",
-      "blake3": "blake3:8212d0ac0dda7468a6db4629744f36415ff94d4f5dcc76f3be289025ddd91165",
+      "blake3": "blake3:76b44441e3b46862f8f9325ddb44cf104ed1b2fb0455572600a34e5bc0d8652e",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     },
     {
       "path": "receipt_missing_required_check.json",
-      "blake3": "blake3:ea05bc2577a5b9acbf9d58295db5f662b63338ad9ed6efb63250b9a45d71f273",
+      "blake3": "blake3:6f698e2f015514771b1aa90875cf5081e9013efccf35a4971193f7f7b53ea626",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     },
@@ -133,7 +133,7 @@
     },
     {
       "path": "receipt_unadmitted_runner.json",
-      "blake3": "blake3:b911bbf9a4ccbc736a9c0a74464d19d1b35e53ddbac97a6e9728312a453adf04",
+      "blake3": "blake3:d285ba88602d764ba99911e31739e2b870001f6bdc8ca690a5cfc4d60e8b52ed",
       "kind": "receipt_aggregate_fail",
       "expected_verdict": "FAIL"
     }

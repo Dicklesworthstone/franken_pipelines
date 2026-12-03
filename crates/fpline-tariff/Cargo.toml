@@ -1,0 +1,20 @@
+[package]
+name = "fpline-tariff"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Exact, source-bound oil index ceiling calculations"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-money = { path = "../fpline-money" }
+fpline-time = { path = "../fpline-time" }
+
+[dev-dependencies]
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true

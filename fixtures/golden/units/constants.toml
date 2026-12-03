@@ -1,0 +1,111 @@
+# Exact constants from the cited definitions. Derived ratios use the definitions above.
+# Illustrative gas bases: EIA Natural Gas Monthly Appendix A. Heat content requires a Claim.
+schema = "fpline.units.constants/1"
+
+[[constants]]
+id = "CONST-FOOT-M"
+numerator = "381"
+denominator = "1250"
+source = "International yard and pound agreement; plan §38.2"
+
+[[constants]]
+id = "CONST-US-SURVEY-FOOT-M"
+numerator = "1200"
+denominator = "3937"
+source = "85 FR 62698; legacy only, deprecated 2023-01-01"
+
+[[constants]]
+id = "CONST-INCH-M"
+numerator = "127"
+denominator = "5000"
+source = "International inch definition; plan §38.2"
+
+[[constants]]
+id = "CONST-MILE-M"
+numerator = "201168"
+denominator = "125"
+source = "5280 international feet; plan §38.2"
+
+[[constants]]
+id = "CONST-GALLON-M3"
+numerator = "473176473"
+denominator = "125000000000"
+source = "US gallon = 231 cubic international inches; plan §38.2"
+
+[[constants]]
+id = "CONST-BARREL-M3"
+numerator = "9936705933"
+denominator = "62500000000"
+source = "Barrel = 42 US gallons; plan §38.2"
+
+[[constants]]
+id = "CONST-MCF-M3"
+numerator = "55306341"
+denominator = "1953125"
+source = "Mcf = 1000 cubic international feet; no change of gas base"
+
+[[constants]]
+id = "CONST-POUND-KG"
+numerator = "45359237"
+denominator = "100000000"
+source = "International pound definition; plan §38.2"
+
+[[constants]]
+id = "CONST-GRAVITY"
+numerator = "196133"
+denominator = "20000"
+source = "Standard gravity definition; plan §38.2"
+
+[[constants]]
+id = "CONST-PSI-PA"
+numerator = "8896443230521"
+denominator = "1290320000"
+source = "International pound × standard gravity / square inch; plan §38.2"
+
+[[constants]]
+id = "CONST-ATM-PA"
+numerator = "101325"
+denominator = "1"
+source = "Standard atmosphere definition; plan §38.2"
+
+[[constants]]
+id = "CONST-BTU-IT-J"
+numerator = "52752792631"
+denominator = "50000000"
+source = "IT Btu exact definition; NIST SP 811 Appendix B.9 rounded table, plan §38.2"
+
+[[constants]]
+id = "CONST-THERM-BTU"
+numerator = "100000"
+denominator = "1"
+source = "Therm = 100,000 Btu; NIST SP 811 Appendix B.9, plan §38.2"
+
+[[constants]]
+id = "CONST-DTH-BTU"
+numerator = "1000000"
+denominator = "1"
+source = "Dth = 10 therms = 1 MMBtu; plan §38.2"
+
+[[constants]]
+id = "CONST-DTH-IT-GJ"
+numerator = "52752792631"
+denominator = "50000000000"
+source = "One million IT Btu expressed in GJ; plan §38.2 and KA-SUB-03"
+
+[[constants]]
+id = "CONST-RANKINE-K"
+numerator = "5"
+denominator = "9"
+source = "Rankine/Kelvin scale ratio; plan §38.2"
+
+[[constants]]
+id = "CONST-HOUR-S"
+numerator = "3600"
+denominator = "1"
+source = "Physical hour = 3600 seconds; NIST SP 811 Appendix B.9, Time"
+
+[[constants]]
+id = "CONST-HP-MECHANICAL-W"
+numerator = "37284993579113511"
+denominator = "50000000000000"
+source = "550 international ft·lbf/s; NIST SP 811 Appendix B.9, Power; exact foot, pound and standard gravity from plan §38.2"

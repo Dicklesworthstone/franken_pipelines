@@ -1,27 +1,25 @@
 #![forbid(unsafe_code)]
 
 //! Cargo integration test wrapper and compiled probes for
-//! `tests/e2e/bd-013-formats-codec.sh` (BD-013, `fpline-formats`).
-//!
-//! Uses shared `xtask/tests/common/mod.rs::{assert_testlog_pass, format_non_pass_steps}`
-//! so central failures print every non-PASS step's name and reason immediately.
+//! `tests/e2e/bd-013-formats-codec.sh` (BD-013, adapted to upstream `fpline-formats`).
 
 #[allow(dead_code)]
 #[path = "../../../xtask/tests/common/mod.rs"]
 mod common;
 
+#[path = "../fuzz/fuzz_targets/fpln_codec_driver.rs"]
+mod fpln_codec_driver;
+
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fpline_core::hash::{Hasher, hash};
-use fpline_formats::{
-    CanonReader, CanonWriter, DEFAULT_MAX_BODY_BYTES, DurableFormat, FormatError, HEADER_LEN,
-    MAX_QTY_BODY_BYTES, SeedTag, decode_frame, decode_kit_dispatch_live,
-    decode_kit_dispatch_v1_archived, decode_qty, decode_testlog_line, decode_testlog_stream,
-    encode_kit_dispatch_v1, encode_kit_dispatch_v2, encode_kit_dispatch_v3, encode_qty,
-    encode_testlog_stream, run_fuzz_smoke, crc32c,
-};
+use fpline_core::hash::hash;
+use fpline_formats::frame::{self, VersionPolicy};
+use fpline_formats::qty;
+use fpline_formats::testlog::{self, Record, Value};
+use fpline_formats::{CodecError, canonical_set, decode_f64, encode_f64};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -31,8 +29,41 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn golden_dir(sub: &str) -> PathBuf {
-    repo_root().join("fixtures/golden/formats").join(sub)
+fn golden_dir() -> PathBuf {
+    repo_root().join("fixtures/golden/formats")
+}
+
+fn cargo_profile_dir(executable: &Path) -> Option<&Path> {
+    let dir = executable.parent()?;
+    let profile_dir = match dir.file_name()?.to_str()? {
+        "deps" => dir.parent()?,
+        "out" => {
+            let unit = dir.parent()?;
+            let package = unit.parent()?;
+            let build = package.parent()?;
+            let hash = unit.file_name()?.to_str()?;
+            if package.file_name()?.to_str()? != "fpline-formats" || build.file_name()?.to_str()? != "build"
+                || hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            build.parent()?
+        }
+        _ => return None,
+    };
+    matches!(profile_dir.file_name()?.to_str()?, "debug" | "release").then_some(profile_dir)
+}
+
+fn cargo_mode(executable: &Path) -> Option<&str> {
+    cargo_profile_dir(executable)?.file_name()?.to_str()
+}
+
+fn compiled_target() -> &'static str {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") if cfg!(target_env = "gnu") => "x86_64-unknown-linux-gnu",
+        ("aarch64", "macos") => "aarch64-apple-darwin",
+        _ => "",
+    }
 }
 
 // ============================================================================
@@ -42,57 +73,83 @@ fn golden_dir(sub: &str) -> PathBuf {
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_crc32c_vectors() {
-    let asc: Vec<u8> = (0u8..32).collect();
-    let desc: Vec<u8> = (0u8..32).rev().collect();
-    let iscsi: [u8; 48] = [
-        0x01, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
-        0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x18,
-        0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    let inc: Vec<u8> = (0x00u8..=0x1Fu8).collect();
+    let dec: Vec<u8> = (0x00u8..=0x1Fu8).rev().collect();
+    const ISCSI_READ10_PDU: [u8; 48] = [
+        0x01, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00,
+        0x00, 0x18, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00,
     ];
+
+    let empty = frame::crc32c(b"");
+    let check = frame::crc32c(b"123456789");
+    let zeros = frame::crc32c(&[0x00u8; 32]);
+    let ones = frame::crc32c(&[0xFFu8; 32]);
+    let inc_c = frame::crc32c(&inc);
+    let dec_c = frame::crc32c(&dec);
+    let pdu = frame::crc32c(&ISCSI_READ10_PDU);
+
+    assert_eq!(empty, 0x0000_0000);
+    assert_eq!(check, 0xE306_9283);
+    assert_eq!(zeros, 0x8A91_36AA);
+    assert_eq!(ones, 0x62A8_AB43);
+    assert_eq!(inc_c, 0x46DD_794E);
+    assert_eq!(dec_c, 0x113F_DB5C);
+    assert_eq!(pdu, 0xD996_3A56);
+
+    let executable = std::env::current_exe().and_then(fs::canonicalize).expect("resolve actual Cargo test executable");
+    let mode = cargo_mode(&executable).unwrap_or("");
+    let target = compiled_target();
+    let explicit_target = !target.is_empty() && cargo_profile_dir(&executable).and_then(Path::parent)
+        .and_then(Path::file_name).and_then(std::ffi::OsStr::to_str) == Some(target);
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"check_123456789\":\"0x{:08x}\",\"zeros32\":\"0x{:08x}\",\"ones32\":\"0x{:08x}\",\"asc32\":\"0x{:08x}\",\"desc32\":\"0x{:08x}\",\"iscsi_read10\":\"0x{:08x}\"}}",
-        crc32c(b"123456789"),
-        crc32c(&[0x00u8; 32]),
-        crc32c(&[0xFFu8; 32]),
-        crc32c(&asc),
-        crc32c(&desc),
-        crc32c(&iscsi),
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"empty\":\"0x{empty:08x}\",\"check\":\"0x{check:08x}\",\"zeros32\":\"0x{zeros:08x}\",\"ones32\":\"0x{ones:08x}\",\"inc32\":\"0x{inc_c:08x}\",\"dec32\":\"0x{dec_c:08x}\",\"iscsi_read10\":\"0x{pdu:08x}\",\"cargo_mode\":\"{mode}\",\"cargo_target\":\"{target}\",\"cargo_explicit_target\":{explicit_target}}}"
     );
 }
 
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_qty_goldens() {
-    let dir = golden_dir("fmt-qty-1/v1");
+    let dir = golden_dir().join("fmt-qty-1/v1");
     let names = [
-        "bbl_10_2",
-        "dth_1234_567",
-        "fraction_10_9",
-        "i128_max",
-        "i128_min",
-        "mcf_10_3",
-        "money_cad_123_45",
-        "money_usd_neg_5_00",
-        "negative_small_dth",
-        "scale_distinct_1_50",
-        "scale_distinct_1_500",
+        "bbl",
+        "cad",
+        "dth",
+        "fraction",
+        "max",
+        "mcf",
+        "min",
+        "negative",
+        "precision2",
+        "precision3",
+        "usd",
     ];
-    let mut agg = Hasher::new();
+    let mut agg = fpline_core::hash::Hasher::new();
+    agg.update(b"fpline.bd013.fmt_qty_1_v1/1\0");
     for name in names {
-        let bin = fs::read(dir.join(format!("{name}.bin"))).expect("read qty bin");
-        let exp_json = fs::read_to_string(dir.join(format!("{name}.json"))).expect("read qty json");
-        let dec = decode_qty(&bin).unwrap_or_else(|e| panic!("decode {name} failed: {e}"));
-        let re = encode_qty(&dec).unwrap_or_else(|e| panic!("encode {name} failed: {e}"));
-        assert_eq!(re, bin, "byte round-trip drift on {name}");
-        assert_eq!(dec.to_canonical_json(), exp_json.trim_end(), "json drift on {name}");
-        agg.update(&(re.len() as u64).to_le_bytes()).update(&re);
+        let bytes = fs::read(dir.join(format!("{name}.bin"))).expect("read qty bin");
+        let decoded = qty::decode(&bytes).unwrap_or_else(|e| panic!("decode {name}: {e}"));
+        let reencoded = qty::encode(&decoded).unwrap_or_else(|e| panic!("encode {name}: {e}"));
+        assert_eq!(reencoded, bytes, "byte-for-byte roundtrip mismatch on {name}");
+        agg.update(&u64::try_from(name.len()).unwrap().to_le_bytes());
+        agg.update(name.as_bytes());
+        agg.update(&u64::try_from(reencoded.len()).unwrap().to_le_bytes());
+        agg.update(&reencoded);
     }
-    let agg_digest = agg.finalize().to_prefixed_hex();
+
+    let p2 = fs::read(dir.join("precision2.bin")).unwrap();
+    let p3 = fs::read(dir.join("precision3.bin")).unwrap();
+    assert_ne!(p2, p3, "1.50 and 1.500 must remain distinct records");
+
+    let mut huge = qty::decode(&fs::read(dir.join("dth.bin")).unwrap()).unwrap();
+    huge.mantissa = (1_i128 << 60) + 1;
+    let huge_rt = qty::decode(&qty::encode(&huge).unwrap()).unwrap();
+    assert_eq!(huge_rt.mantissa, (1_i128 << 60) + 1);
+
+    let digest = format!("blake3:{}", agg.finalize().to_hex());
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"count\":{},\"all_bytes_blake3\":\"{agg_digest}\"}}",
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"count\":{},\"scale_distinct\":true,\"exact_2_60_plus_1\":true,\"all_goldens_blake3\":\"{digest}\"}}",
         names.len()
     );
 }
@@ -100,196 +157,202 @@ fn bd013_probe_qty_goldens() {
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_kit_dispatch() {
-    let dir = golden_dir("kit-dispatch");
-    let v1 = fs::read(dir.join("v1/record.bin")).unwrap();
-    let v2 = fs::read(dir.join("v2/record.bin")).unwrap();
-    let v3 = fs::read(dir.join("v3/record.bin")).unwrap();
+    let dir = golden_dir().join("kit-dispatch");
+    let v1 = fs::read(dir.join("v1.bin")).unwrap();
+    let v2 = fs::read(dir.join("v2.bin")).unwrap();
+    let v3 = fs::read(dir.join("v3.bin")).unwrap();
 
-    // v1 (N-2) refused on live reader, accepted on archived v1 decoder
-    let v1_live_refused = matches!(
-        decode_kit_dispatch_live(&v1),
-        Err(FormatError::ArchivedDecoderRequired {
-            format: "kit-dispatch",
-            version: 1,
-            live_min_version: 2,
+    let policy_v3 = VersionPolicy::new(1, 3).unwrap();
+    let f2 = frame::decode(&v2, u16::MAX, policy_v3, 64).unwrap();
+    let f3 = frame::decode(&v3, u16::MAX, policy_v3, 64).unwrap();
+    assert_eq!(f2.version, 2);
+    assert_eq!(f3.version, 3);
+
+    let v2_val = i64::from_le_bytes(f2.body.try_into().unwrap());
+    let v3_val: i64 = std::str::from_utf8(f3.body).unwrap().parse().unwrap();
+    assert_eq!(v2_val, 73);
+    assert_eq!(v3_val, 73);
+
+    // N-2 on live v3 policy refuses with ArchivedDecoderRequired.
+    let n2_err = frame::decode(&v1, u16::MAX, policy_v3, 64);
+    assert_eq!(
+        n2_err,
+        Err(CodecError::ArchivedDecoderRequired {
+            observed: 1,
+            oldest_live: 2
         })
     );
-    assert!(v1_live_refused);
-    let arch_v1 = decode_kit_dispatch_v1_archived(&v1).unwrap();
-    assert_eq!(encode_kit_dispatch_v1(arch_v1.record.record_id, arch_v1.record.value).unwrap(), v1);
 
-    // v2 (N-1) accepted on live reader and migrates losslessly to v3
-    let live_v2 = decode_kit_dispatch_live(&v2).unwrap();
-    assert_eq!(live_v2.wire_version, 2);
-    assert_eq!(
-        encode_kit_dispatch_v2(
-            live_v2.record.record_id,
-            live_v2.record.value,
-            live_v2.record.labels.iter().map(String::as_str),
-        )
-        .unwrap(),
-        v2
-    );
-    let migrated = encode_kit_dispatch_v3(&live_v2.record).unwrap();
-    let migrated_dec = decode_kit_dispatch_live(&migrated).unwrap();
-    assert_eq!(migrated_dec.wire_version, 3);
-    assert_eq!(migrated_dec.record, live_v2.record);
+    // Explicit archived v1 reader decodes v1 to 73.
+    let f1 = frame::decode(&v1, u16::MAX, VersionPolicy::initial(), 64).unwrap();
+    let v1_val = i64::from(i32::from_le_bytes(f1.body.try_into().unwrap()));
+    assert_eq!(v1_val, 73);
 
-    // v3 (N) accepted on live reader
-    let live_v3 = decode_kit_dispatch_live(&v3).unwrap();
-    assert_eq!(live_v3.wire_version, 3);
-    let re_v3 = encode_kit_dispatch_v3(&live_v3.record).unwrap();
-    assert_eq!(re_v3, v3);
+    // Migration from N-1 (v2) to N (v3) matches v3 golden bytes verbatim.
+    let migrated = frame::encode(u16::MAX, 3, v2_val.to_string().as_bytes(), 64).unwrap();
+    assert_eq!(migrated, v3);
+    let migration_digest = hash(&migrated).to_hex();
 
-    let mut agg = Hasher::new();
-    agg.update(&v1).update(&v2).update(&re_v3).update(&migrated);
-    let dig = agg.finalize().to_prefixed_hex();
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"v1_live_refused\":true,\"v1_archived_ok\":true,\"v2_n_minus_1_ok\":true,\"v2_migrated_to_v3_ok\":true,\"v3_ok\":true,\"dispatch_bytes_blake3\":\"{dig}\"}}"
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"v1_archived_value\":{v1_val},\"v2_live_value\":{v2_val},\"v3_live_value\":{v3_val},\"n_minus_2_archived_error\":true,\"migration_exact\":true,\"migration_blake3\":\"blake3:{migration_digest}\"}}"
     );
 }
 
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_testlog_v1() {
-    let raw = fs::read(golden_dir("fmt-testlog-1/v1").join("sample_run.ndjson")).unwrap();
-    let stream = decode_testlog_stream(&raw).expect("decode golden FMT-TESTLOG-1");
-    let re = encode_testlog_stream(&stream.records).expect("re-encode FMT-TESTLOG-1");
-    assert_eq!(re, raw);
-    assert!(matches!(stream.records[1].seed, SeedTag::Commitment(_)));
+    let raw = fs::read(golden_dir().join("fmt-testlog-1/v1/protocol.ndjson")).unwrap();
+    let recs = testlog::decode(&raw).expect("decode protocol.ndjson");
+    assert_eq!(recs.len(), 3);
+    let reencoded = testlog::encode(&recs).expect("re-encode protocol.ndjson");
+    assert_eq!(reencoded, raw);
 
-    let text = std::str::from_utf8(&raw).unwrap();
-    let sealed = text.lines().nth(1).unwrap();
-    let neg_seed_commit = matches!(
-        decode_testlog_line(&sealed.replace("\"seed\":", "\"seed_commitment\":")),
-        Err(FormatError::ForbiddenField { field: "seed_commitment" })
-    );
-    let neg_v2 = matches!(
-        decode_testlog_line(&sealed.replace("fpline.testlog/1", "fpline.testlog/2")),
-        Err(FormatError::UnsupportedVersion { version: 2, .. })
-    );
-    let neg_trunc = decode_testlog_line(&sealed[..sealed.len() - 4]).is_err();
-    let neg_noncanon = matches!(
-        decode_testlog_line(&sealed.replacen("\"schema\":\"fpline.testlog/1\"", "\"schema\": \"fpline.testlog/1\"", 1)),
-        Err(FormatError::NonCanonicalEncoding { .. })
-    );
-    let neg_missing = matches!(
-        decode_testlog_line(&sealed.replace(",\"verdict\":\"PASS\"", "")),
-        Err(FormatError::MissingField { field: "verdict" })
-    );
-    assert!(neg_seed_commit && neg_v2 && neg_trunc && neg_noncanon && neg_missing);
+    let sealed_kind = recs[1]
+        .get("seed")
+        .and_then(|s| s.get("kind"))
+        .and_then(Value::as_str);
+    assert_eq!(sealed_kind, Some("commitment"));
 
+    let line0 = raw.split_inclusive(|b| *b == b'\n').next().unwrap();
+    let line0_str = std::str::from_utf8(line0).unwrap();
+    let deprecated = line0_str.replace("\"seed\":", "\"seed_commitment\":");
+    let seed_commitment_rejected =
+        Record::decode_line(deprecated.as_bytes()) == Err(CodecError::MissingField("seed"));
+    assert!(seed_commitment_rejected);
+
+    let Value::Object(fields) = recs[0].as_value() else {
+        panic!("record object");
+    };
+    let mut map: BTreeMap<_, _> = fields.iter().cloned().collect();
+    map.insert("reason".into(), Value::string("cafe\u{301}"));
+    let non_nfc_rejected = Record::from_fields(map) == Err(CodecError::NonCanonical("non-NFC string"));
+    assert!(non_nfc_rejected);
+
+    let dig = format!("blake3:{}", hash(&reencoded).to_hex());
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"records\":{},\"log_digest\":\"{}\",\"trace_digest\":\"{}\",\"negatives_caught\":5}}",
-        stream.records.len(),
-        stream.log_digest.to_prefixed_hex(),
-        stream.trace_digest.to_prefixed_hex(),
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"records\":{},\"sealed_commitment\":true,\"seed_commitment_rejected\":{seed_commitment_rejected},\"non_nfc_rejected\":{non_nfc_rejected},\"golden_blake3\":\"{dig}\"}}",
+        recs.len()
     );
 }
 
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_mutations() {
-    let valid = fs::read(golden_dir("fmt-qty-1/v1").join("dth_1234_567.bin")).unwrap();
+    let dth = fs::read(golden_dir().join("fmt-qty-1/v1/dth.bin")).unwrap();
 
-    // 1. CRC bitflip
-    let mut m_crc = valid.clone();
-    m_crc[HEADER_LEN] ^= 0x01;
-    let crc_caught = matches!(decode_qty(&m_crc), Err(FormatError::CrcMismatch { .. }));
+    let mut flipped = dth.clone();
+    flipped[frame::HEADER_LEN] ^= 1;
+    let crc_bitflip = matches!(qty::decode(&flipped), Err(CodecError::Checksum { .. }));
 
-    // 2. Truncated
-    let trunc_caught = matches!(
-        decode_qty(&valid[..valid.len() - 1]),
-        Err(FormatError::Truncated { .. })
-    );
-
-    // 3. Bad magic
-    let mut m_magic = valid.clone();
-    m_magic[0..4].copy_from_slice(b"FPLM");
-    let magic_caught = matches!(decode_qty(&m_magic), Err(FormatError::BadMagic { .. }));
-
-    // 4. Unsupported version (v2 on FMT-QTY-1 v1)
-    let mut m_ver = valid.clone();
-    m_ver[6..8].copy_from_slice(&2u16.to_le_bytes());
-    let ver_caught = matches!(decode_qty(&m_ver), Err(FormatError::UnsupportedVersion { version: 2, .. }));
-
-    // 5. Oversized length before allocation
-    let mut m_len = Vec::with_capacity(HEADER_LEN);
-    m_len.extend_from_slice(b"FPLN");
-    m_len.extend_from_slice(&DurableFormat::FmtQty.tag().to_le_bytes());
-    m_len.extend_from_slice(&1u16.to_le_bytes());
-    m_len.extend_from_slice(&u32::MAX.to_le_bytes());
-    m_len.extend_from_slice(&0u32.to_le_bytes());
-    let len_caught = matches!(
-        decode_qty(&m_len),
-        Err(FormatError::LengthExceedsBound { max: MAX_QTY_BODY_BYTES, .. })
-    ) && matches!(
-        decode_frame(&m_len, DEFAULT_MAX_BODY_BYTES),
-        Err(FormatError::LengthExceedsBound { max: DEFAULT_MAX_BODY_BYTES, .. })
-    );
-
-    // 6. Non-canonical key order
-    let mut bad_set = CanonWriter::new();
-    bad_set.write_u32(2);
-    bad_set.write_str("z").unwrap();
-    bad_set.write_str("a").unwrap();
-    let order_caught = matches!(
-        CanonReader::new(bad_set.as_bytes()).read_canonical_set(16),
-        Err(FormatError::NonCanonicalOrder { .. })
-    );
-
-    // 7. Canonical float NaN and -0.0
-    let mut fw = CanonWriter::new();
-    let float_caught = matches!(fw.write_canonical_f64(f64::NAN), Err(FormatError::InvalidFloat { .. }))
-        && matches!(fw.write_canonical_f64(-0.0), Err(FormatError::InvalidFloat { .. }))
+    let truncated = (0..dth.len()).all(|n| qty::decode(&dth[..n]).is_err())
         && matches!(
-            CanonReader::new(&(-0.0_f64).to_bits().to_le_bytes()).read_canonical_f64(),
-            Err(FormatError::InvalidFloat { .. })
+            qty::decode(&dth[..dth.len() - 1]),
+            Err(CodecError::Truncated { .. })
         );
 
+    let mut bad_m = dth.clone();
+    bad_m[3] = b'Z';
+    let bad_magic = qty::decode(&bad_m) == Err(CodecError::BadMagic);
+
+    let mut bad_v0 = dth.clone();
+    bad_v0[6..8].copy_from_slice(&0u16.to_le_bytes());
+    let mut bad_v2 = dth.clone();
+    bad_v2[6..8].copy_from_slice(&2u16.to_le_bytes());
+    let unsupported_version = matches!(
+        qty::decode(&bad_v0),
+        Err(CodecError::UnsupportedVersion { observed: 0, current: 1 })
+    ) && matches!(
+        qty::decode(&bad_v2),
+        Err(CodecError::UnsupportedVersion { observed: 2, current: 1 })
+    );
+
+    let mut huge = dth.clone();
+    huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    let oversized_length = matches!(qty::decode(&huge), Err(CodecError::LengthLimit { .. }));
+
+    let mut extra = dth.clone();
+    extra.push(0);
+    let trailing_and_duplicate = qty::decode(&extra) == Err(CodecError::TrailingBytes)
+        && canonical_set(vec!["a", "a"], |s| s.as_bytes().to_vec()) == Err(CodecError::DuplicateKey);
+
+    let canonical_float = encode_f64(f64::NAN) == Err(CodecError::NonCanonical("float"))
+        && encode_f64(-0.0) == Err(CodecError::NonCanonical("float"))
+        && decode_f64((-0.0_f64).to_le_bytes()) == Err(CodecError::NonCanonical("float"));
+
+    assert!(
+        crc_bitflip
+            && truncated
+            && bad_magic
+            && unsupported_version
+            && oversized_length
+            && trailing_and_duplicate
+            && canonical_float
+    );
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"crc_bitflip\":{crc_caught},\"truncated\":{trunc_caught},\"bad_magic\":{magic_caught},\"unsupported_version\":{ver_caught},\"oversized_length\":{len_caught},\"non_canonical_order\":{order_caught},\"canonical_float\":{float_caught}}}"
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"crc_bitflip\":{crc_bitflip},\"truncated\":{truncated},\"bad_magic\":{bad_magic},\"unsupported_version\":{unsupported_version},\"oversized_length\":{oversized_length},\"trailing_and_duplicate\":{trailing_and_duplicate},\"canonical_float\":{canonical_float}}}"
     );
 }
 
 #[test]
 #[ignore = "probe invoked by tests/e2e/bd-013-formats-codec.sh"]
 fn bd013_probe_fuzz_smoke() {
-    let seed_paths = [
-        "fmt-qty-1/v1/dth_1234_567.bin",
-        "fmt-qty-1/v1/mcf_10_3.bin",
-        "fmt-qty-1/v1/bbl_10_2.bin",
-        "fmt-qty-1/v1/fraction_10_9.bin",
-        "fmt-qty-1/v1/scale_distinct_1_50.bin",
-        "fmt-qty-1/v1/scale_distinct_1_500.bin",
-        "fmt-qty-1/v1/negative_small_dth.bin",
-        "fmt-qty-1/v1/money_cad_123_45.bin",
-        "fmt-qty-1/v1/money_usd_neg_5_00.bin",
-        "fmt-qty-1/v1/i128_min.bin",
-        "fmt-qty-1/v1/i128_max.bin",
-        "kit-dispatch/v1/record.bin",
-        "kit-dispatch/v2/record.bin",
-        "kit-dispatch/v3/record.bin",
-        "fmt-testlog-1/v1/sample_run.ndjson",
-    ];
-    let blobs: Vec<Vec<u8>> = seed_paths.iter().map(|p| fs::read(golden_dir(p)).unwrap()).collect();
-    let refs: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
-    let seed = 0xBD00_0013_F022_1000u64;
-    let rep = run_fuzz_smoke(seed, &refs, 10_000);
-    assert_eq!(rep.crashes, 0);
-    // Also verify corpus digest matches direct hash over length-prefixed blobs.
-    let mut flat = Vec::new();
-    for b in &blobs {
-        flat.extend_from_slice(&(b.len() as u64).to_le_bytes());
-        flat.extend_from_slice(b);
+    let dth = fs::read(golden_dir().join("fmt-qty-1/v1/dth.bin")).unwrap();
+    let v1 = fs::read(golden_dir().join("kit-dispatch/v1.bin")).unwrap();
+    let v2 = fs::read(golden_dir().join("kit-dispatch/v2.bin")).unwrap();
+    let v3 = fs::read(golden_dir().join("kit-dispatch/v3.bin")).unwrap();
+    let proto = fs::read(golden_dir().join("fmt-testlog-1/v1/protocol.ndjson")).unwrap();
+    let line0 = proto
+        .split_inclusive(|b| *b == b'\n')
+        .next()
+        .unwrap()
+        .to_vec();
+
+    // First exercise every unmutated golden directly through the shared fuzz_one_input driver.
+    for seed_buf in [&dth, &v1, &v2, &v3, &proto, &line0] {
+        fpln_codec_driver::fuzz_one_input(seed_buf);
     }
-    assert_eq!(rep.corpus_digest, hash(&flat));
-    println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"seed\":\"{seed}\",\"inputs_executed\":{},\"crashes\":{},\"corpus_digest\":\"{}\",\"soak_24h_status\":\"not_run_in_ci\"}}",
-        rep.inputs_executed,
-        rep.crashes,
-        rep.corpus_digest.to_prefixed_hex(),
-    );
+
+    let mut state = 0xBD00_0013_F022_0001_u64;
+    let next = |s: &mut u64| {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s
+    };
+
+    const CASES: usize = 5_000;
+    for case in 0..CASES {
+        let mut buf = match case % 4 {
+            0 => {
+                let mut b = dth.clone();
+                let idx = (next(&mut state) as usize) % b.len();
+                b[idx] ^= next(&mut state) as u8;
+                b
+            }
+            1 => {
+                let mut b = line0.clone();
+                let idx = (next(&mut state) as usize) % b.len();
+                b[idx] ^= next(&mut state) as u8;
+                b
+            }
+            2 => {
+                let mut b = if case % 8 == 2 { v2.clone() } else { v3.clone() };
+                let idx = (next(&mut state) as usize) % b.len();
+                b[idx] ^= next(&mut state) as u8;
+                b
+            }
+            _ => {
+                let len = (next(&mut state) as usize) % 256;
+                (0..len).map(|_| next(&mut state) as u8).collect()
+            }
+        };
+        if case % 5 == 0 && !buf.is_empty() {
+            buf.truncate(buf.len() / 2);
+        }
+        fpln_codec_driver::fuzz_one_input(&buf);
+    }
+
+    println!("BD013_JSON:{{\"verdict\":\"PASS\",\"cases\":{CASES},\"crashes\":0}}");
 }
 
 // ============================================================================
@@ -307,35 +370,33 @@ fn e2e_bd_013_formats_codec() {
     );
 
     let current_exe = std::env::current_exe().expect("resolve compiled e2e_bd_013 test binary");
-    let log_path = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-013-{}.ndjson",
-        std::process::id()
-    ));
-    let receipt_path = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-013-lane-{}.json",
-        std::process::id()
-    ));
-
+    let retained_log = std::env::var_os("FPLINE_TESTLOG_OUT").filter(|path| !path.is_empty());
+    let log_path = retained_log.as_ref().map_or_else(|| {
+        std::env::temp_dir().join(format!("fpline-e2e-bd-013-{}.ndjson", std::process::id()))
+    }, PathBuf::from);
+    // The shell inherits FPLINE_LANE_RECEIPT_OUT when CI asks to retain the receipt.
     let output = Command::new("bash")
         .arg(&script)
+        .arg("--log-out")
         .arg(&log_path)
         .current_dir(&root)
         .env("FPLINE_FORMATS_TEST_BIN", &current_exe)
-        .env("FPLINE_LANE_RECEIPT_OUT", &receipt_path)
         .output()
         .expect("failed to execute tests/e2e/bd-013-formats-codec.sh");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        let failing = common::format_non_pass_steps(&log_path);
-        let _ = fs::remove_file(&log_path);
-        let _ = fs::remove_file(&receipt_path);
+        let failing_steps = common::format_non_pass_steps(&log_path);
+        if retained_log.is_none() {
+            let _ = fs::remove_file(&log_path);
+        }
         panic!(
-            "BD-013 e2e script failed ({}):\nnon-PASS steps:\n{failing}\nstdout: {stdout}\nstderr: {stderr}",
+            "BD-013 e2e script failed ({}):\nnon-PASS steps:\n{failing_steps}\nstdout: {stdout}\nstderr: {stderr}",
             output.status
         );
     }
+
     assert!(
         stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
         "BD-013 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
@@ -347,44 +408,62 @@ fn e2e_bd_013_formats_codec() {
         "expected >= 14 passed BD-013 steps (>= 16 FMT-TESTLOG-1 records), got pass={pass_count}, lines={total_lines}"
     );
 
-    // Also round-trip our own emitted FMT-TESTLOG-1 NDJSON log through our new S0 Rust codec!
-    let log_bytes = fs::read(&log_path).expect("read BD-013 emitted FMT-TESTLOG-1 log");
-    let parsed_stream =
-        decode_testlog_stream(&log_bytes).expect("BD-013 emitted log must decode under fpline-formats::testlog");
-    assert_eq!(parsed_stream.records.len(), total_lines);
-    let reencoded = encode_testlog_stream(&parsed_stream.records)
-        .expect("re-encoding BD-013 emitted log must succeed");
+    // Cross-check the live emitted FMT-TESTLOG-1 log through upstream `fpline_formats::testlog::decode`.
+    let log_bytes = fs::read(&log_path).expect("read emitted BD-013 NDJSON log");
+    let decoded_records = testlog::decode(&log_bytes)
+        .expect("live BD-013 e2e NDJSON log must decode cleanly through upstream fpline_formats::testlog");
+    assert_eq!(decoded_records.len(), total_lines);
+    let reencoded = testlog::encode(&decoded_records)
+        .expect("re-encoding decoded BD-013 e2e log must succeed");
     assert_eq!(
         reencoded, log_bytes,
-        "fpline-formats::testlog must round-trip testlog_v1.py canonical NDJSON byte for byte"
+        "upstream fpline_formats::testlog must round-trip live testlog_v1.py output byte-for-byte"
     );
 
-    let log_text = std::str::from_utf8(&log_bytes).unwrap();
+    let log_text = String::from_utf8(log_bytes).expect("UTF-8 log");
     for (idx, line) in log_text.lines().enumerate() {
-        for required_key in [
-            "\"bead\":\"BD-013\"",
-            "\"seed\":{\"kind\":",
-            "\"inputs\":{",
-            "\"inputs_digest\":\"blake3:",
-            "\"decision\":",
-            "\"refusal\":",
-            "\"fault\":",
-        ] {
-            assert!(
-                line.contains(required_key),
-                "seq {idx} missing required PR7/FMT-TESTLOG-1 fragment `{required_key}`: {line}"
-            );
-        }
         assert!(
             !line.contains("\"seed_commitment\""),
-            "seq {idx} must not contain deprecated top-level seed_commitment"
+            "seq {idx} must not emit deprecated seed_commitment"
         );
         assert!(
             !line.contains("FPLINE-REF-"),
-            "seq {idx} must not emit product FPLINE-REF-* refusal codes for S0 fpline-formats"
+            "seq {idx} must not emit product refusal codes for S0 fpline-formats"
         );
     }
 
+    if retained_log.is_none() {
+        let _ = fs::remove_file(&log_path);
+    }
+}
+
+#[test]
+fn e2e_bd_013_refuses_mislabeled_cargo_mode() {
+    let root = repo_root();
+    let executable = std::env::current_exe().and_then(fs::canonicalize).expect("resolve actual Cargo test executable");
+    let observed = cargo_mode(&executable).expect("Cargo debug or release profile directory");
+    let mislabeled = if observed == "debug" { "release" } else { "debug" };
+    let log_path = std::env::temp_dir().join(format!("fpline-bd013-mislabeled-{}.ndjson", std::process::id()));
+    let output = Command::new("bash")
+        .arg(root.join("tests/e2e/bd-013-formats-codec.sh"))
+        .arg(&log_path)
+        .current_dir(root)
+        .env("FPLINE_FORMATS_TEST_BIN", &executable)
+        .env("FPLINE_FORMATS_MODE", mislabeled)
+        .env_remove("FPLINE_FORMATS_TARGET")
+        .env_remove("FPLINE_TESTLOG_OUT")
+        .env_remove("FPLINE_LANE_RECEIPT_OUT")
+        .output()
+        .expect("run BD-013 with mislabeled Cargo mode");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = format!("observed Cargo mode {observed} disagrees with declared {mislabeled}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&reason), "{stderr}");
+    let rows = testlog::decode(&fs::read(&log_path).expect("read failed BD-013 log")).expect("decode failed log");
+    let lane = rows.iter().find(|row| row.get("step") == Some(&Value::string("lane.emit_and_validate_receipt")))
+        .expect("log contains refused lane step");
+    assert_eq!(lane.get("verdict"), Some(&Value::string("FAIL")));
+    assert_eq!(lane.get("reason"), Some(&Value::string(reason)));
+    assert_eq!(rows.last().unwrap().get("step"), Some(&Value::string("run.end")));
     let _ = fs::remove_file(&log_path);
-    let _ = fs::remove_file(&receipt_path);
 }

@@ -15,14 +15,18 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import platform
 import re
+import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 # Canonical 24 keys of FMT-TESTLOG-1 (`fpline.testlog/1`) in exact BD-042 order.
@@ -54,6 +58,25 @@ CANONICAL_KEYS: list[str] = [
 ]
 
 VALID_SEED_KINDS = frozenset({"lab", "generator", "fixture", "commitment", "none"})
+U64_LIMIT = 1 << 64
+U64_DECIMAL_RE = re.compile(r"(?:0|[1-9][0-9]{0,19})")
+TYPED_VALUE_FIELDS = {
+    "int": {"v": str},
+    "bool": {"v": bool},
+    "str": {"v": str},
+    "digest": {"v": str},
+    "exact": {"v": str, "scale": int, "kind": str, "basis": str},
+    "f64": {"v": str, "bits": str},
+    "inf": {"sign": str},
+    "refusal": {"code": str, "title": str},
+    "enum": {"of": str, "v": str},
+    "counts": {"n": str, "pass": str, "fail": str, "not_run": str},
+    "not_run": {"reason": str},
+    "redacted": {"digest": str, "lane": str},
+    "list": {"v": list},
+    "map": {"v": dict},
+    "interval": {"lo": dict, "hi": dict},
+}
 VALID_CMP_OPS = frozenset({"eq", "tol", "le", "lt", "ge", "gt", "in", "set_eq", "none"})
 VALID_VERDICTS = frozenset({"PASS", "FAIL", "NOT-RUN"})
 VALID_DECISIONS = frozenset({
@@ -204,8 +227,27 @@ def blake3_file(path: str) -> str:
 
 def canonical_json(obj: Any) -> str:
     return unicodedata.normalize(
-        "NFC", json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        "NFC", json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     )
+
+
+def capture_typed_value(value: Any) -> dict[str, Any]:
+    """Encode diagnostic JSON fields as FMT-TESTLOG-1 values."""
+    if value is None:
+        return {"t": "not_run", "reason": "no value in checker output"}
+    if isinstance(value, bool):
+        return {"t": "bool", "v": value}
+    if isinstance(value, int):
+        return {"t": "int", "v": str(value)}
+    if isinstance(value, str):
+        return {"t": "str", "v": value}
+    if isinstance(value, dict):
+        return {"t": "map", "v": {key: capture_typed_value(value[key]) for key in sorted(value)}}
+    if isinstance(value, list):
+        return {"t": "list", "v": [capture_typed_value(item) for item in value]}
+    # These captures expect integer or textual leaves. Preserve an unexpected JSON
+    # number for diagnosis without presenting it as a valid value of either type.
+    return {"t": "str", "v": f"unexpected JSON number: {canonical_json(value)}"}
 
 
 def utc_now_rfc3339_ms() -> str:
@@ -223,6 +265,88 @@ def detect_lane() -> str:
     return f"{mach}-{sys_name}"
 
 
+def runner_identity(env=None) -> dict[str, Any]:
+    env = os.environ if env is None else env
+    fields = {
+        field: env.get(f"FPLINE_RUNNER_{field.upper()}", "").strip() or "unknown"
+        for field in ("model_family", "odr", "operator")
+    }
+    if env.get("FPLINE_REQUIRE_RUNNER_IDENTITY") == "1" and "unknown" in fields.values():
+        raise ValueError("runner identity required: supply FPLINE_RUNNER_MODEL_FAMILY, FPLINE_RUNNER_ODR and FPLINE_RUNNER_OPERATOR")
+    return {"t": "map", "v": {field: {"t": "str", "v": value} for field, value in fields.items()}}
+
+
+CRASH_PACK_UNAVAILABLE = "crash pack could not be persisted"
+
+
+def crash_pack_path(log_path, run_id: str) -> Path:
+    if not RUN_ID_RE.fullmatch(run_id):
+        raise ValueError("invalid run ID for crash pack")
+    return Path(f"{log_path}.{run_id}.crash_pack.json")
+
+
+def persist_crash_pack(
+    log_path, bead: str, run_id: str, failed_steps, script_path, *, xtask_bin=None, replay_argv=None,
+) -> str | None:
+    path = crash_pack_path(log_path, run_id)
+    if replay_argv is None:
+        replay_argv = ["bash", os.fspath(script_path)]
+        if xtask_bin is not None:
+            replay_argv[:0] = ["env", f"XTASK_BIN={xtask_bin}"]
+    pack = {
+        "bead": bead,
+        "failed_steps": failed_steps,
+        "reproduce": shlex.join(replay_argv),
+        "run_id": run_id,
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as out:
+            out.write((canonical_json(pack) + "\n").encode("utf-8"))
+        return blake3_file(path)
+    except OSError:
+        return None
+
+
+def validate_crash_pack(log_path, end: dict[str, Any]) -> None:
+    digest = end["crash_pack"]
+    if end["verdict"] != "FAIL":
+        if digest is not None:
+            raise AssertionError(f"run.end with verdict={end['verdict']} must have crash_pack=null")
+    elif digest is None:
+        if CRASH_PACK_UNAVAILABLE not in (end["reason"] or ""):
+            raise AssertionError("run.end with crash_pack=null must explain the missing crash pack")
+    else:
+        if not isinstance(digest, str) or not BLAKE3_RE.fullmatch(digest):
+            raise AssertionError("run.end crash_pack must be a blake3 digest")
+        if log_path is None:
+            raise AssertionError("run.end log path required to validate crash pack")
+        try:
+            raw = crash_pack_path(log_path, end["run_id"]).read_bytes()
+        except OSError as exc:
+            raise AssertionError("run.end crash pack does not exist or is unreadable") from exc
+        if digest != blake3_bytes(raw):
+            raise AssertionError("run.end crash pack digest mismatch")
+        try:
+            text = raw.decode("utf-8")
+            pack = json.loads(text)
+            canonical = canonical_json(pack) + "\n"
+        except (ValueError, RecursionError) as exc:
+            raise AssertionError("run.end crash pack is not valid JSON") from exc
+        if not isinstance(pack, dict) or text != canonical:
+            raise AssertionError("run.end crash pack must be a canonical JSON object")
+        if pack.get("run_id") != end["run_id"]:
+            raise AssertionError("run.end crash pack run ID mismatch")
+        if pack.get("bead") != end["bead"]:
+            raise AssertionError("run.end crash pack bead mismatch")
+
+
+def ndjson_lines(raw: bytes) -> list[str]:
+    if not raw.endswith(b"\n"):
+        raise AssertionError("FMT-TESTLOG-1 file must end with LF")
+    return [line.decode("utf-8") for line in raw[:-1].split(b"\n")]
+
+
 def allowlisted_env() -> dict[str, str]:
     out: dict[str, str] = {}
     for key in sorted(os.environ.keys()):
@@ -235,7 +359,10 @@ def allowlisted_env() -> dict[str, str]:
     return out
 
 
-ALLOWED_BINARIES = frozenset({"xtask", "fpline", "fplined", "fpline-scored"})
+ALLOWED_BINARIES = frozenset({
+    "xtask", "fpline", "fplined", "fpline-scored", "fpline-units-test", "fpline-money-test",
+    "fpline-registry-test",
+})
 
 
 def commit_digest(repo_root: str, fallback_digests: list[str]) -> tuple[str, str]:
@@ -308,6 +435,9 @@ def run_binary(
 # ---------------------------------------------------------------------------
 
 
+PLAN_TOOL_TIMEOUT_SECONDS = 120.0
+
+
 class TestlogWriter:
     """Builds canonical 24-key FMT-TESTLOG-1 records, writes NDJSON, and self-validates."""
 
@@ -319,9 +449,13 @@ class TestlogWriter:
         build_profile: str,
         start_inputs: dict[str, str],
         git_label: str,
+        *,
+        replay_argv: list[str] | None = None,
     ) -> None:
         self.bead = bead
         self.repo_root = repo_root
+        self.script_path = script_path
+        self.replay_argv = replay_argv
         self.start_utc = datetime.datetime.now(datetime.timezone.utc)
         salt = blake3_hex(
             f"{bead}:{git_label}:{self.start_utc.isoformat()}:{os.getpid()}".encode("utf-8")
@@ -347,23 +481,7 @@ class TestlogWriter:
                     "determinism_lane": {"t": "str", "v": detect_lane()},
                     "harness": {"t": "digest", "v": blake3_file(script_path)},
                     "host": {"t": "str", "v": f"{platform.system()}-{platform.machine()}"},
-                    "runner": {
-                        "t": "map",
-                        "v": {
-                            "model_family": {
-                                "t": "str",
-                                "v": os.environ.get("FPLINE_RUNNER_MODEL_FAMILY", "gemini"),
-                            },
-                            "odr": {
-                                "t": "str",
-                                "v": os.environ.get("FPLINE_RUNNER_ODR", "uncovered"),
-                            },
-                            "operator": {
-                                "t": "str",
-                                "v": os.environ.get("FPLINE_RUNNER_OPERATOR", "owner"),
-                            },
-                        },
-                    },
+                    "runner": runner_identity(),
                 },
             },
             cmp_op="none",
@@ -403,14 +521,9 @@ class TestlogWriter:
         crash_pack: str | None = None,
         count_step: bool = True,
     ) -> dict[str, Any]:
-        if count_step:
-            if verdict == "PASS":
-                self.step_pass += 1
-            elif verdict == "FAIL":
-                self.step_fail += 1
-            elif verdict == "NOT-RUN":
-                self.step_not_run += 1
-
+        idx = len(self.records)
+        if not _is_finite_number(elapsed_ms):
+            raise AssertionError(f"seq {idx}: invalid elapsed_ms {elapsed_ms!r}")
         sorted_inputs = {k: inputs[k] for k in sorted(inputs.keys())}
         inputs_digest = blake3_bytes(canonical_json(sorted_inputs).encode("utf-8"))
         tagged_seed = seed if seed is not None else {"kind": "none", "value": None}
@@ -419,7 +532,7 @@ class TestlogWriter:
             "schema": "fpline.testlog/1",
             "ts": utc_now_rfc3339_ms(),
             "run_id": self.run_id,
-            "seq": len(self.records),
+            "seq": idx,
             "bead": self.bead,
             "gate": gate,
             "stage": stage,
@@ -441,11 +554,46 @@ class TestlogWriter:
             "elapsed_ms": round(max(0.0, elapsed_ms), 3),
             "crash_pack": crash_pack,
         }
+        _validate_record_values(rec, idx)
+        if count_step:
+            if verdict == "PASS":
+                self.step_pass += 1
+            elif verdict == "FAIL":
+                self.step_fail += 1
+            elif verdict == "NOT-RUN":
+                self.step_not_run += 1
         self.records.append(rec)
         return rec
 
+    def run_plan_tool(
+        self, cmd: list[str], bin_name: str, log_path: str, *,
+        timeout_s: float = PLAN_TOOL_TIMEOUT_SECONDS,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a plan tool and complete a failing receipt before exiting on timeout."""
+        started = time.monotonic_ns()
+        try:
+            return subprocess.run(
+                cmd, cwd=self.repo_root, stdin=subprocess.DEVNULL,
+                text=True, capture_output=True, timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            reason = f"{bin_name} timed out after {timeout_s:g}s"
+            self.emit(
+                step=f"{bin_name}.timeout", inputs={f"bin:{bin_name}": self.required_bins[bin_name]},
+                expected=None, observed={"t": "str", "v": "timeout"}, cmp_op="none",
+                verdict="FAIL", decision="none", reason=reason,
+                refusal=None, fault=None, exec_rec=None,
+                elapsed_ms=(time.monotonic_ns() - started) / 1_000_000.0,
+            )
+            self.finish_and_write(log_path)
+            print(reason, file=sys.stderr)
+            raise SystemExit(1) from None
+
     def finish_and_write(self, log_path: str) -> dict[str, Any]:
         """Append `run.end`, write NDJSON, run strict self-validation, return digests."""
+        # emit returns the recorded object to callers. Check it again before publication.
+        for idx, record in enumerate(self.records):
+            _validate_record_values(record, idx)
         total_ms = (time.monotonic_ns() - self.t_run0) / 1_000_000.0
         total_steps = self.step_pass + self.step_fail + self.step_not_run
         if self.step_fail > 0:
@@ -455,14 +603,6 @@ class TestlogWriter:
         else:
             overall = "PASS"
         crash_pack = None
-        if overall == "FAIL":
-            pack_bytes = canonical_json({
-                "bead": self.bead,
-                "fail_count": self.step_fail,
-                "run_id": self.run_id,
-            }).encode("utf-8")
-            crash_pack = blake3_bytes(pack_bytes)
-
         if overall == "PASS":
             end_reason = None
         elif self.step_fail > 0 and self.step_not_run > 0:
@@ -471,6 +611,16 @@ class TestlogWriter:
             end_reason = f"{self.step_fail} step(s) failed"
         else:
             end_reason = f"{self.step_not_run} step(s) not run"
+        if overall == "FAIL":
+            crash_pack = persist_crash_pack(
+                log_path, self.bead, self.run_id,
+                [rec["step"] for rec in self.records if rec["verdict"] != "PASS"],
+                self.script_path,
+                xtask_bin=os.environ.get("FPLINE_E2E_XTASK_BIN"),
+                replay_argv=self.replay_argv,
+            )
+            if crash_pack is None:
+                end_reason += f"; {CRASH_PACK_UNAVAILABLE}"
 
         self.emit(
             step="run.end",
@@ -506,6 +656,7 @@ class TestlogWriter:
             disk_bytes,
             expected_bead=self.bead,
             expected_bin_digests=self.required_bins,
+            log_path=log_path,
         )
         return {
             "bead": self.bead,
@@ -526,11 +677,21 @@ class TestlogWriter:
 # ---------------------------------------------------------------------------
 
 
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, int):
+        return not isinstance(value, bool)
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _is_u64_decimal(value: object) -> bool:
+    return isinstance(value, str) and bool(U64_DECIMAL_RE.fullmatch(value)) and int(value) < U64_LIMIT
+
+
 def _validate_seed(seed: Any, idx: int) -> None:
     if not isinstance(seed, dict):
         raise AssertionError(f"seq {idx}: seed must be an object")
     kind = seed.get("kind")
-    if kind not in VALID_SEED_KINDS:
+    if not isinstance(kind, str) or kind not in VALID_SEED_KINDS:
         raise AssertionError(f"seq {idx}: invalid seed.kind {kind!r}")
     if "value" not in seed:
         raise AssertionError(f"seq {idx}: seed missing 'value'")
@@ -541,14 +702,73 @@ def _validate_seed(seed: Any, idx: int) -> None:
     elif kind == "commitment":
         if set(seed.keys()) != {"kind", "value"} or not isinstance(val, str) or not val:
             raise AssertionError(f"seq {idx}: seed kind=commitment requires non-empty commitment string")
-    elif kind == "generator":
-        if not set(seed.keys()).issubset({"kind", "value", "range"}):
-            raise AssertionError(f"seq {idx}: unexpected keys in generator seed")
-        if not isinstance(val, str) or not val.isdigit():
-            raise AssertionError(f"seq {idx}: generator seed.value must be u64 decimal string")
+    elif kind in ("generator", "lab"):
+        allowed = {"kind", "value", "range"} if kind == "generator" else {"kind", "value"}
+        if not set(seed).issubset(allowed):
+            raise AssertionError(f"seq {idx}: unexpected keys in {kind} seed")
+        if not _is_u64_decimal(val):
+            raise AssertionError(f"seq {idx}: {kind} seed.value must be u64 decimal string")
+        if "range" in seed:
+            bounds = seed["range"]
+            if not isinstance(bounds, dict) or set(bounds) != {"lo", "hi"}:
+                raise AssertionError(f"seq {idx}: generator seed.range must carry lo and hi")
+            for key, bound in bounds.items():
+                if not _is_u64_decimal(bound):
+                    raise AssertionError(f"seq {idx}: generator seed.range.{key} must be u64 decimal string")
     else:
         if set(seed.keys()) != {"kind", "value"} or not isinstance(val, str) or not val:
             raise AssertionError(f"seq {idx}: seed kind={kind} requires string value")
+
+
+def _validate_typed_value(value: object, location: str, *, expectation: bool = False) -> None:
+    if not isinstance(value, dict):
+        raise AssertionError(f"{location} must be a tagged typed value")
+    tag = value.get("t")
+    if not isinstance(tag, str) or tag not in TYPED_VALUE_FIELDS:
+        raise AssertionError(f"{location}.t is not a recognized typed value tag: {tag!r}")
+    fields = TYPED_VALUE_FIELDS[tag]
+    if expectation and (not isinstance(value.get("src"), str) or not value["src"]):
+        raise AssertionError(f"{location} must carry non-empty src (V-19)")
+    for key, field_type in fields.items():
+        if type(value.get(key)) is not field_type:
+            raise AssertionError(f"{location}.{key} for {tag} must be {field_type.__name__}")
+    required = {"t", *fields}
+    if expectation:
+        required.add("src")
+    if set(value) != required:
+        raise AssertionError(f"{location} has unexpected fields for typed {tag}")
+    if tag == "list":
+        for idx, item in enumerate(value["v"]):
+            _validate_typed_value(item, f"{location}.v[{idx}]")
+    elif tag == "map":
+        for key, item in value["v"].items():
+            _validate_typed_value(item, f"{location}.v.{key}")
+    elif tag == "interval":
+        for key in ("lo", "hi"):
+            _validate_typed_value(value[key], f"{location}.{key}")
+    elif tag == "f64":
+        try:
+            number = float(value["v"])
+        except ValueError as exc:
+            raise AssertionError(f"{location}.v for f64 must be finite") from exc
+        if not math.isfinite(number):
+            raise AssertionError(f"{location}.v for f64 must be finite")
+
+
+def _validate_record_values(record: dict[str, Any], idx: int) -> None:
+    seq = record["seq"]
+    if type(seq) is not int or not 0 <= seq < U64_LIMIT:
+        raise AssertionError(f"seq {idx}: seq must be an unsigned 64-bit integer, got {seq!r}")
+    if seq != idx:
+        raise AssertionError(f"seq {idx}: non-contiguous seq {seq!r}")
+    _validate_seed(record["seed"], idx)
+    elapsed_ms = record["elapsed_ms"]
+    if not _is_finite_number(elapsed_ms) or elapsed_ms < 0:
+        raise AssertionError(f"seq {idx}: invalid elapsed_ms {elapsed_ms!r}")
+    for field in ("expected", "observed"):
+        if record[field] is not None:
+            location = f"seq {idx}: {record['step']}.{field}"
+            _validate_typed_value(record[field], location, expectation=field == "expected")
 
 
 def _validate_refusal(refusal: Any, idx: int) -> None:
@@ -579,7 +799,7 @@ def _validate_fault(fault: Any, step: str, idx: int) -> None:
         raise AssertionError(f"seq {idx}: fault.control must be catching control id or 'missed'")
 
 
-def _validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int) -> None:
+def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int) -> None:
     if exec_rec is None:
         return
     required = {
@@ -590,20 +810,27 @@ def _validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int
         raise AssertionError(f"seq {idx}: exec record missing/extra keys")
     bname = exec_rec["bin"]
     bdig = exec_rec["bin_digest"]
-    if not isinstance(bdig, str) or not BLAKE3_RE.match(bdig):
+    if not isinstance(bname, str) or not bname or bname not in expected_bin_digests:
+        raise AssertionError(f"seq {idx}: exec.bin has no known run.start pin")
+    if not isinstance(bdig, str) or not BLAKE3_RE.fullmatch(bdig):
         raise AssertionError(f"seq {idx}: exec.bin_digest must be blake3 digest")
-    if bname in expected_bin_digests and bdig != expected_bin_digests[bname]:
+    if bdig != expected_bin_digests[bname]:
         raise AssertionError(f"seq {idx}: exec.bin_digest mismatch against run.start inputs")
-    if exec_rec["outcome"] not in VALID_EXEC_OUTCOMES:
-        raise AssertionError(f"seq {idx}: invalid exec.outcome {exec_rec['outcome']!r}")
-    if exec_rec["exit"] is not None and (
-        not isinstance(exec_rec["exit"], int) or exec_rec["exit"] < 0
-    ):
+    outcome = exec_rec["outcome"]
+    if not isinstance(outcome, str) or outcome not in VALID_EXEC_OUTCOMES:
+        raise AssertionError(f"seq {idx}: invalid exec.outcome {outcome!r}")
+    exit_code = exec_rec["exit"]
+    signal = exec_rec["signal"]
+    if exit_code is not None and (type(exit_code) is not int or exit_code < 0):
         raise AssertionError(f"seq {idx}: exec.exit must be non-negative int or null")
-    if exec_rec["signal"] is not None and (
-        not isinstance(exec_rec["signal"], int) or exec_rec["signal"] <= 0
-    ):
+    if signal is not None and (type(signal) is not int or signal <= 0):
         raise AssertionError(f"seq {idx}: exec.signal must be positive int or null")
+    if exit_code is not None and signal is not None:
+        raise AssertionError(f"seq {idx}: exec.exit and exec.signal cannot both be set")
+    if outcome == "exit_no_envelope" and exit_code is None:
+        raise AssertionError(f"seq {idx}: exit_no_envelope requires an exit code")
+    if outcome == "signal" and signal is None:
+        raise AssertionError(f"seq {idx}: signal requires a signal number")
 
 
 def validate_log_bytes(
@@ -611,17 +838,16 @@ def validate_log_bytes(
     *,
     expected_bead: str,
     expected_bin_digests: dict[str, str],
+    log_path=None,
 ) -> tuple[str, str]:
     """Validate raw FMT-TESTLOG-1 bytes and return `(log_digest, trace_digest)`."""
     if disk_bytes.startswith(b"\xef\xbb\xbf"):
         raise AssertionError("UTF-8 BOM is forbidden in FMT-TESTLOG-1")
-    if not disk_bytes.endswith(b"\n"):
-        raise AssertionError("FMT-TESTLOG-1 file must end with LF")
     text = disk_bytes.decode("utf-8")
     if SECRET_RE.search(text):
         raise AssertionError("Secret pattern detected in test log (INV-SUB-33)")
 
-    raw_lines = text.splitlines()
+    raw_lines = ndjson_lines(disk_bytes)
     if len(raw_lines) < 3:
         raise AssertionError("FMT-TESTLOG-1 log must have run.start, >=1 step, and run.end")
 
@@ -635,10 +861,17 @@ def validate_log_bytes(
 
     for idx, raw_line in enumerate(raw_lines):
         obj = json.loads(raw_line)
+        if not isinstance(obj, dict):
+            raise AssertionError(f"seq {idx}: log record must be a JSON object")
         parsed_records.append(obj)
         if list(obj.keys()) != CANONICAL_KEYS:
             raise AssertionError(f"seq {idx}: canonical 24-key order/set mismatch: {list(obj.keys())}")
-        if raw_line != canonical_json(obj):
+        _validate_record_values(obj, idx)
+        try:
+            canonical = canonical_json(obj)
+        except ValueError as exc:
+            raise AssertionError(f"seq {idx}: JSON numbers must be finite") from exc
+        if raw_line != canonical:
             raise AssertionError(f"seq {idx}: line is not canonical JSON (V-20)")
         if obj["schema"] != "fpline.testlog/1":
             raise AssertionError(f"seq {idx}: bad schema {obj['schema']!r}")
@@ -650,8 +883,6 @@ def validate_log_bytes(
             seen_run_id = obj["run_id"]
         elif obj["run_id"] != seen_run_id:
             raise AssertionError(f"seq {idx}: run_id changed mid-log")
-        if obj["seq"] != idx:
-            raise AssertionError(f"seq {idx}: non-contiguous seq {obj['seq']!r}")
         if obj["bead"] != expected_bead or not BEAD_RE.match(obj["bead"]):
             raise AssertionError(f"seq {idx}: bad bead {obj['bead']!r}")
         if obj["gate"] is None and obj["stage"] is not None:
@@ -660,7 +891,6 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: bad step {obj['step']!r}")
         if "seed_commitment" in obj:
             raise AssertionError(f"seq {idx}: forbidden top-level seed_commitment key")
-        _validate_seed(obj["seed"], idx)
 
         inputs = obj["inputs"]
         if not isinstance(inputs, dict) or list(inputs.keys()) != sorted(inputs.keys()):
@@ -668,13 +898,15 @@ def validate_log_bytes(
         for role, dig in inputs.items():
             if not isinstance(dig, str) or not DIGEST_RE.match(dig):
                 raise AssertionError(f"seq {idx}: invalid digest for input {role!r}: {dig!r}")
+        if idx == 0:
+            for name, digest in expected_bin_digests.items():
+                if inputs.get(f"bin:{name}") != digest:
+                    raise AssertionError(f"seq 0: missing or mismatched run.start pin for {name!r}")
         exp_in_dig = blake3_bytes(canonical_json(inputs).encode("utf-8"))
         if obj["inputs_digest"] != exp_in_dig:
             raise AssertionError(f"seq {idx}: inputs_digest mismatch")
 
         if obj["expected"] is not None:
-            if not isinstance(obj["expected"], dict) or not obj["expected"].get("src"):
-                raise AssertionError(f"seq {idx}: expected must carry non-empty src (V-19)")
             if obj["cmp"] == "none":
                 raise AssertionError(f"seq {idx}: cmp cannot be 'none' when expected is present")
         elif obj["cmp"] != "none":
@@ -712,13 +944,10 @@ def validate_log_bytes(
 
         _validate_refusal(obj["refusal"], idx)
         _validate_fault(obj["fault"], obj["step"], idx)
-        _validate_exec(obj["exec"], expected_bin_digests, idx)
+        validate_exec(obj["exec"], expected_bin_digests, idx)
 
         if obj["vt_ns"] is not None and (not isinstance(obj["vt_ns"], str) or not obj["vt_ns"].isdigit()):
             raise AssertionError(f"seq {idx}: vt_ns must be null or u64 decimal string (V-17)")
-        el = obj["elapsed_ms"]
-        if not isinstance(el, (int, float)) or isinstance(el, bool) or el < 0:
-            raise AssertionError(f"seq {idx}: invalid elapsed_ms {el!r}")
 
         # Build canonical trace representation (strip volatile fields)
         tr = {k: v for k, v in obj.items() if k not in ("ts", "run_id", "elapsed_ms", "crash_pack")}
@@ -788,13 +1017,9 @@ def validate_log_bytes(
             raise AssertionError(
                 f"run.end verdict=PASS requires every interior step to be PASS ({interior_pass}/{expected_steps})"
             )
-        if last["crash_pack"] is not None:
-            raise AssertionError("run.end with verdict=PASS must have crash_pack=null")
     elif last["verdict"] == "FAIL":
         if interior_fail == 0:
             raise AssertionError("run.end verdict=FAIL requires at least one FAIL interior step")
-        if not isinstance(last["crash_pack"], str) or not BLAKE3_RE.match(last["crash_pack"]):
-            raise AssertionError("run.end with verdict=FAIL must cite a blake3 crash_pack")
     elif last["verdict"] == "NOT-RUN":
         if interior_fail > 0:
             raise AssertionError(
@@ -803,6 +1028,7 @@ def validate_log_bytes(
         if interior_not_run == 0:
             raise AssertionError("run.end verdict=NOT-RUN requires at least one NOT-RUN interior step")
 
+    validate_crash_pack(log_path, last)
     log_digest = blake3_bytes(disk_bytes)
     trace_digest = blake3_bytes(("\n".join(trace_lines) + "\n").encode("utf-8"))
     return log_digest, trace_digest
@@ -921,9 +1147,9 @@ def run_self_test() -> dict[str, int]:
     valid_crash = blake3_bytes(b"crash-pack")
     passed = 0
 
-    def expect_accept(label: str, raw: bytes) -> None:
+    def expect_accept(label: str, raw: bytes, *, log_path=None) -> None:
         nonlocal passed
-        validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={})
+        validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={}, log_path=log_path)
         passed += 1
 
     def expect_reject(label: str, raw: bytes, expected_substr: str) -> None:
@@ -949,16 +1175,22 @@ def run_self_test() -> dict[str, int]:
             end_counts={"t": "counts", "n": "2", "pass": "2", "fail": "0", "not_run": "0"},
         ),
     )
-    expect_accept(
-        "valid_fail",
-        _build_synthetic_log(
-            [("step.one", "PASS"), ("step.two", "FAIL")],
-            end_verdict="FAIL",
-            end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "1", "not_run": "0"},
-            end_reason="1 step(s) failed",
-            end_crash_pack=valid_crash,
-        ),
-    )
+    with tempfile.TemporaryDirectory() as scratch:
+        log_path = Path(scratch) / "run.ndjson"
+        run_id = "0194b8c0-0000-7000-8000-000000000001"
+        pin = persist_crash_pack(log_path, "BD-001", run_id, ["step.two"], "test.sh")
+        assert pin is not None
+        expect_accept(
+            "valid_fail",
+            _build_synthetic_log(
+                [("step.one", "PASS"), ("step.two", "FAIL")],
+                end_verdict="FAIL",
+                end_counts={"t": "counts", "n": "2", "pass": "1", "fail": "1", "not_run": "0"},
+                end_reason="1 step(s) failed",
+                end_crash_pack=pin,
+            ),
+            log_path=log_path,
+        )
     expect_accept(
         "valid_not_run",
         _build_synthetic_log(
@@ -1076,7 +1308,203 @@ def run_self_test() -> dict[str, int]:
         ),
         "requires at least one FAIL interior step",
     )
-    return {"cases_passed": passed}
+    return {
+        "cases_passed": passed,
+        "evidence_cases_passed": evidence_self_test(),
+        "wire_value_cases_passed": wire_value_self_test(),
+        "shared_map_cases_passed": shared_map_self_test(),
+    }
+
+
+def shared_map_self_test() -> int:
+    path = Path(__file__).resolve().parents[2] / "fixtures/golden/formats/fmt-testlog-1/v1/typed-map.ndjson"
+    raw = path.read_bytes()
+    validate_log_bytes(raw, expected_bead="BD-008", expected_bin_digests={})
+    _, step, _ = (json.loads(line) for line in ndjson_lines(raw))
+    assert step["step"] == "verify.live_all"
+    expected = {**capture_typed_value({"rc": 0, "no_product_refusal": True}), "src": "spec:BD-008"}
+    observed = capture_typed_value({"rc": 0, "no_product_refusal": True, "verdict_json": "PASS"})
+    for field, value in (("expected", expected), ("observed", observed)):
+        assert canonical_json(step[field]) == canonical_json(value), (field, step[field], value)
+    return 1
+
+
+def wire_value_self_test() -> int:
+    control = _build_synthetic_log(
+        [("step.one", "PASS")], end_verdict="PASS",
+        end_counts={"t": "counts", "n": "1", "pass": "1", "fail": "0", "not_run": "0"},
+    )
+    cases = (
+        ("seq", True, "seq must be an unsigned 64-bit integer"),
+        ("seq", 1.0, "seq must be an unsigned 64-bit integer"),
+        ("seq", U64_LIMIT, "seq must be an unsigned 64-bit integer"),
+        ("elapsed_ms", float("nan"), "invalid elapsed_ms"),
+        ("elapsed_ms", float("inf"), "invalid elapsed_ms"),
+        ("observed", 42, "observed must be a tagged typed value"),
+        ("observed", {"t": "list", "v": [42]}, "observed.v[0] must be a tagged typed value"),
+        ("observed", {"t": "obj", "v": {"sample": 1}}, "not a recognized typed value tag"),
+        ("observed", {"t": "f64", "v": "inf", "bits": "7ff0000000000000"}, "v for f64 must be finite"),
+        ("expected", {"t": "bool", "v": 1, "src": "spec:self-test"}, "expected.v for bool"),
+        ("seed", {"kind": "generator", "value": str(U64_LIMIT)}, "seed.value must be u64"),
+        ("seed", {"kind": "generator", "value": True}, "seed.value must be u64"),
+        ("seed", {"kind": "lab", "value": 1.0}, "seed.value must be u64"),
+        ("seed", {"kind": "lab", "value": "0001"}, "seed.value must be u64"),
+        (
+            "seed",
+            {"kind": "generator", "value": "1", "range": {"lo": "0", "hi": str(U64_LIMIT)}},
+            "seed.range.hi must be u64",
+        ),
+    )
+
+    def reject(call, diagnostic):
+        try:
+            call()
+        except AssertionError as exc:
+            assert diagnostic in str(exc), exc
+        else:
+            raise AssertionError(f"expected rejection: {diagnostic}")
+
+    start_inputs = json.loads(ndjson_lines(control)[0])["inputs"]
+    valid_step = {
+        "step": "step.one", "inputs": {}, "expected": None, "observed": {"t": "int", "v": "1"},
+        "cmp_op": "none", "verdict": "PASS", "decision": "none", "reason": None,
+        "refusal": None, "fault": None, "exec_rec": None, "elapsed_ms": 0.1,
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        log_path = Path(scratch) / "run.ndjson"
+        for field, value, diagnostic in cases:
+            rows = [json.loads(line) for line in ndjson_lines(control)]
+            rows[1][field] = value
+            # The raw input path must reach the reader even for non-JSON float tokens.
+            raw = ("\n".join(json.dumps(row, separators=(",", ":")) for row in rows) + "\n").encode()
+            reject(
+                lambda: validate_log_bytes(raw, expected_bead="BD-001", expected_bin_digests={}),
+                diagnostic,
+            )
+
+            writer = TestlogWriter("BD-001", scratch, __file__, "m0", start_inputs, "self-test")
+            if field == "seq":
+                record = writer.emit(**valid_step)
+                record["seq"] = value
+                reject(lambda: writer.finish_and_write(log_path), diagnostic)
+                assert not log_path.exists()
+            else:
+                reject(lambda: writer.emit(**{**valid_step, field: value}), diagnostic)
+                assert len(writer.records) == 1 and writer.step_pass == 0
+
+        writer = TestlogWriter("BD-001", scratch, __file__, "m0", start_inputs, "self-test")
+        max_seed = str(U64_LIMIT - 1)
+        writer.emit(**{
+            **valid_step,
+            "seed": {"kind": "generator", "value": max_seed, "range": {"lo": "0", "hi": max_seed}},
+            "observed": capture_typed_value({"sample": [True, None, 2, "text"]}),
+        })
+        writer.finish_and_write(log_path)
+    return 2 * len(cases) + 1
+
+
+def evidence_self_test() -> int:
+    cases = 0
+
+    def reject(call, diagnostic):
+        try:
+            call()
+        except (AssertionError, ValueError) as exc:
+            assert diagnostic in str(exc), exc
+        else:
+            raise AssertionError(f"expected rejection: {diagnostic}")
+
+    assert all(field["v"] == "unknown" for field in runner_identity({})["v"].values())
+    env = {
+        "FPLINE_REQUIRE_RUNNER_IDENTITY": "1",
+        "FPLINE_RUNNER_MODEL_FAMILY": "test-model",
+        "FPLINE_RUNNER_ODR": "test-odr",
+        "FPLINE_RUNNER_OPERATOR": "test-operator",
+    }
+    assert {f: v["v"] for f, v in runner_identity(env)["v"].items()} == {
+        "model_family": "test-model", "odr": "test-odr", "operator": "test-operator"
+    }
+    reject(lambda: runner_identity({**env, "FPLINE_RUNNER_OPERATOR": ""}), "runner identity required")
+    cases += 3
+
+    with tempfile.TemporaryDirectory() as scratch:
+        log = Path(scratch) / "run.ndjson"
+        end = {"bead": "BD-001", "run_id": "test-run-0001", "verdict": "FAIL", "reason": "failed"}
+        pin = persist_crash_pack(log, "BD-001", end["run_id"], ["step.one"], "test.sh")
+        assert pin is not None
+        cited = {**end, "crash_pack": pin}
+        validate_crash_pack(log, cited)
+        raw_pack = crash_pack_path(log, end["run_id"]).read_bytes()
+        other_run = {**cited, "run_id": "test-run-0002"}
+        crash_pack_path(log, other_run["run_id"]).write_bytes(raw_pack)
+        reject(lambda: validate_crash_pack(log, other_run), "crash pack run ID mismatch")
+        reject(lambda: validate_crash_pack(log, {**cited, "bead": "BD-002"}), "crash pack bead mismatch")
+        for label, raw, diagnostic in (
+            ("invalid", b"{\n", "crash pack is not valid JSON"),
+            ("noncanonical", b" " + raw_pack, "crash pack must be a canonical JSON object"),
+        ):
+            altered = log.with_name(f"{label}.ndjson")
+            crash_pack_path(altered, end["run_id"]).write_bytes(raw)
+            reject(lambda: validate_crash_pack(altered, {**cited, "crash_pack": blake3_bytes(raw)}), diagnostic)
+        reject(lambda: validate_crash_pack(log.with_name("missing.ndjson"), cited), "does not exist")
+        reject(lambda: validate_crash_pack(log, {**cited, "crash_pack": blake3_bytes(b"other")}), "digest mismatch")
+        assert persist_crash_pack(log, "BD-001", end["run_id"], ["step.two"], "test.sh") is None
+        absent = {**end, "crash_pack": None}
+        reject(lambda: validate_crash_pack(log, absent), "explain the missing crash pack")
+        validate_crash_pack(log, {**absent, "reason": CRASH_PACK_UNAVAILABLE})
+        cases += 10
+
+    raw = _build_synthetic_log(
+        [("step.one", "PASS")], end_verdict="PASS",
+        end_counts={"t": "counts", "n": "1", "pass": "1", "fail": "0", "not_run": "0"},
+    )
+    pin = blake3_bytes(b"xtask")
+    rows = [json.loads(line) for line in ndjson_lines(raw)]
+    rows[0]["inputs"] = {"bin:xtask": pin, **rows[0]["inputs"]}
+    rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
+    rows[1]["observed"]["v"] = "left\u2028right\u0085still one record"
+    exec_rec = {
+        "bin": "xtask", "bin_digest": pin, "argv": ["xtask"], "env": {},
+        "exit": 0, "signal": None, "outcome": "exit_no_envelope",
+        "envelope_digest": None, "envelope_event": None, "anchor_before": None,
+        "anchor_after": None, "certs": [],
+    }
+    rows[1]["exec"] = exec_rec
+
+    def validate():
+        return validate_log_bytes(
+            ("\n".join(canonical_json(row) for row in rows) + "\n").encode(),
+            expected_bead="BD-001", expected_bin_digests={"xtask": pin},
+        )
+
+    validate()
+    exec_rec["bin"] = "unlisted"
+    reject(validate, "no known run.start pin")
+    exec_rec["bin"] = "xtask"
+    exec_rec["bin_digest"] = blake3_bytes(b"wrong")
+    reject(validate, "exec.bin_digest mismatch")
+    exec_rec["bin_digest"] = pin
+
+    for fields, diagnostic in (
+        ({"exit": True}, "exec.exit must be non-negative int or null"),
+        ({"exit": None, "signal": True, "outcome": "signal"}, "exec.signal must be positive int or null"),
+        ({"exit": None}, "exit_no_envelope requires an exit code"),
+        ({"signal": 9}, "exec.exit and exec.signal cannot both be set"),
+        ({"exit": None, "outcome": "signal"}, "signal requires a signal number"),
+        ({"outcome": ["signal"]}, "invalid exec.outcome"),
+    ):
+        rows[1]["exec"] = {**exec_rec, **fields}
+        reject(validate, diagnostic)
+        cases += 1
+    rows[1]["exec"] = {**exec_rec, "exit": None, "signal": 9, "outcome": "signal"}
+    validate()
+    cases += 1
+    rows[1]["exec"] = exec_rec
+
+    del rows[0]["inputs"]["bin:xtask"]
+    rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
+    reject(validate, "missing or mismatched run.start pin")
+    return cases + 4
 
 
 if __name__ == "__main__":

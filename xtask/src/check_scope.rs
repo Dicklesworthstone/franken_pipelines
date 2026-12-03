@@ -9,296 +9,44 @@
 //! Counts every crate honestly (including `xtask` itself, zero exemptions).
 //! Emits CI diagnostics only (exit 0 pass, 1 fail, 2 CLI usage; never `FPLINE-REF-*`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::check_budgets::{BudgetRegistry, BudgetRow, Milestone, load_budgets_from_path, validate_contract_file};
+use crate::check_budgets::{BudgetRegistry, BudgetRow, Milestone, checked_governing_loc, load_budgets_from_path, validate_contract_filled};
 use crate::check_deps::{
     BuildProfile, CargoMetadata, MetaPackage, RiderCheckResult, parse_cargo_metadata_json,
     verify_rider_license_text,
 };
 use crate::check_layers::{
-    CommonProfileArgs, ParsedBudgetAmendAdr, is_bead_id, is_first_party_pkg, jnum, jobj, jopt,
-    jstr, load_budget_amend_adrs, load_build_profiles, load_metadata_for_profile,
+    CommonProfileArgs, ParsedBudgetAmendAdr, extract_bullet_field, is_approved_status_value, is_bead_id,
+    is_first_party_pkg, jnum, jobj, jopt, jstr, load_budget_amend_adrs, load_build_profiles,
+    inactive_profile_row, live_activation_metadata, load_metadata_for_profile, profile_rows_verdict,
+    reachable_resolved_ids, read_adr_markdown, read_contained_adr,
+    select_profile_root_ids, visible_markdown_lines,
 };
 use crate::hash::blake3::prefixed_digest as blake3_digest;
 use crate::json::Json as JsonValue;
+use crate::rust_scan::{collect_rs_files_sorted, data_include_targets};
+#[cfg(test)]
+use crate::rust_scan::count_non_test_rust_loc_str;
+pub use crate::rust_scan::count_crate_non_test_loc;
 use crate::toml_lite::{self, Value as TomlValue};
 
 const FRANKENSIM_CRATE_NAMES: &[&str] = &[
     "frankensim", "fs-matdb", "fs-thermochem", "fs-evidence", "fs-eproc", "fs-voi",
     "fs-robust", "fs-sparse", "fs-surrogate", "fs-ladder", "fs-exec", "fs-gasnet",
-    "fs-core", "fs-sim",
+    "fs-core", "fs-sim", "fs-blake3", "fs-math",
 ];
 
 const FRANKENSIM_RUST_IMPORTS: &[&str] = &[
     "frankensim", "fs_matdb", "fs_thermochem", "fs_evidence", "fs_eproc", "fs_voi",
     "fs_robust", "fs_sparse", "fs_surrogate", "fs_ladder", "fs_exec", "fs_gasnet",
+    "fs_blake3", "fs_math",
 ];
 
-// ============================================================================
-// Non-test Rust LOC counter (lexer-aware, split-invariant)
-// ============================================================================
-
-/// Counts non-test Rust LOC in `src` (excluding blanks, comments, `#![cfg(test)]` files,
-/// and `#[cfg(test)]` / `#[test]` items while keeping `#[cfg(not(test))]`).
-/// Returns `(non_test_loc, out_of_line_test_mod_names)`.
-pub fn count_non_test_rust_loc_str(src: &str) -> (u64, Vec<String>) {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Skip { None, AwaitingItem, InBraces(usize) }
-
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let (mut i, mut loc, mut line_code) = (0usize, 0u64, false);
-    let (mut skip, mut saw_mod, mut mod_ident) = (Skip::None, false, String::new());
-    let mut test_mods = Vec::new();
-
-    while i < len {
-        let b = bytes[i];
-        if b == b'\n' {
-            if skip == Skip::None && line_code { loc += 1; }
-            line_code = false;
-            i += 1;
-            continue;
-        }
-        if matches!(b, b'\r' | b' ' | b'\t') { i += 1; continue; }
-
-        // Line comment `//`
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            i += 2;
-            while i < len && bytes[i] != b'\n' { i += 1; }
-            continue;
-        }
-        // Nested block comment `/* ... */`
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i += 2;
-            let mut depth = 1usize;
-            while i < len && depth > 0 {
-                if bytes[i] == b'\n' {
-                    if skip == Skip::None && line_code { loc += 1; }
-                    line_code = false;
-                    i += 1;
-                } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    depth += 1; i += 2;
-                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    depth -= 1; i += 2;
-                } else { i += 1; }
-            }
-            continue;
-        }
-        // Raw strings `r#"..."#`, `br#"..."#`, `cr#"..."#`
-        if let Some(end) = try_skip_raw_string(bytes, i) {
-            if skip == Skip::None { count_literal_lines(&bytes[i..end], &mut line_code, &mut loc); }
-            i = end;
-            continue;
-        }
-        // Quoted strings `"..."`, `b"..."`, `c"..."`
-        if b == b'"' || (matches!(b, b'b' | b'c') && bytes.get(i + 1) == Some(&b'"')) {
-            let start = i;
-            i += if b == b'"' { 1 } else { 2 };
-            while i < len {
-                if bytes[i] == b'\\' { i = (i + 2).min(len); }
-                else if bytes[i] == b'"' { i += 1; break; }
-                else { i += 1; }
-            }
-            if skip == Skip::None { count_literal_lines(&bytes[start..i], &mut line_code, &mut loc); }
-            continue;
-        }
-        // Single-scalar / escaped char literal (never mistakes `<'a, 'b>` lifetimes)
-        if let Some(end) = try_skip_char_literal(bytes, i) {
-            if skip == Skip::None { line_code = true; }
-            i = end;
-            continue;
-        }
-        // Attributes `#![...]` / `#[...]`
-        if b == b'#' {
-            let inner = bytes.get(i + 1) == Some(&b'!') && bytes.get(i + 2) == Some(&b'[');
-            let outer = bytes.get(i + 1) == Some(&b'[');
-            if inner || outer {
-                let open = if inner { i + 2 } else { i + 1 };
-                let end = scan_balanced_brackets(bytes, open);
-                let attr = &src[open + 1..end.saturating_sub(1)];
-                if inner && is_test_cfg_attr(attr) { return (0, test_mods); }
-                if skip == Skip::None && outer && is_test_cfg_attr(attr) {
-                    skip = Skip::AwaitingItem;
-                    saw_mod = false;
-                    mod_ident.clear();
-                    i = end;
-                    continue;
-                }
-                if skip == Skip::None { count_literal_lines(&bytes[i..end], &mut line_code, &mut loc); }
-                i = end;
-                continue;
-            }
-        }
-
-        match skip {
-            Skip::AwaitingItem => {
-                if b == b'{' {
-                    skip = Skip::InBraces(1); saw_mod = false; mod_ident.clear(); i += 1;
-                } else if b == b';' {
-                    if saw_mod && !mod_ident.is_empty() { test_mods.push(mod_ident.clone()); }
-                    skip = Skip::None; saw_mod = false; mod_ident.clear(); i += 1;
-                } else if b.is_ascii_alphabetic() || b == b'_' {
-                    let s = i;
-                    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
-                    let w = &src[s..i];
-                    if w == "mod" { saw_mod = true; mod_ident.clear(); }
-                    else if saw_mod && mod_ident.is_empty() { mod_ident = w.to_string(); }
-                } else { i += 1; }
-            }
-            Skip::InBraces(d) => {
-                skip = match b {
-                    b'{' => Skip::InBraces(d + 1),
-                    b'}' if d <= 1 => Skip::None,
-                    b'}' => Skip::InBraces(d - 1),
-                    _ => Skip::InBraces(d),
-                };
-                i += 1;
-            }
-            Skip::None => { line_code = true; i += 1; }
-        }
-    }
-    if skip == Skip::None && line_code { loc += 1; }
-    test_mods.sort();
-    test_mods.dedup();
-    (loc, test_mods)
-}
-
-fn count_literal_lines(slice: &[u8], line_code: &mut bool, loc: &mut u64) {
-    *line_code = true;
-    for &b in slice {
-        if b == b'\n' {
-            if *line_code { *loc += 1; }
-            *line_code = true;
-        }
-    }
-}
-
-fn try_skip_raw_string(bytes: &[u8], pos: usize) -> Option<usize> {
-    let mut j = pos + usize::from(matches!(bytes[pos], b'b' | b'c'));
-    if bytes.get(j) != Some(&b'r') { return None; }
-    j += 1;
-    let hashes = bytes[j..].iter().take_while(|&&c| c == b'#').count();
-    j += hashes;
-    if bytes.get(j) != Some(&b'"') { return None; }
-    j += 1;
-    while j < bytes.len() {
-        if bytes[j] == b'"' && bytes[j + 1..].len() >= hashes && bytes[j + 1..j + 1 + hashes].iter().all(|&c| c == b'#') {
-            return Some(j + 1 + hashes);
-        }
-        j += 1;
-    }
-    Some(bytes.len())
-}
-
-fn try_skip_char_literal(bytes: &[u8], pos: usize) -> Option<usize> {
-    let j = pos + usize::from(bytes[pos] == b'b' && bytes.get(pos + 1) == Some(&b'\''));
-    if bytes.get(j) != Some(&b'\'') || j + 1 >= bytes.len() { return None; }
-    if bytes[j + 1] == b'\\' {
-        let mut k = (j + 3).min(bytes.len());
-        while k < bytes.len() && bytes[k] != b'\'' && bytes[k] != b'\n' && (k - j) <= 12 { k += 1; }
-        return (bytes.get(k) == Some(&b'\'')).then_some(k + 1);
-    }
-    let tail = std::str::from_utf8(&bytes[j + 1..]).ok()?;
-    let ch = tail.chars().next()?;
-    if matches!(ch, '\'' | '\n' | '\r') { return None; }
-    let end = j + 1 + ch.len_utf8();
-    (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
-}
-
-fn scan_balanced_brackets(bytes: &[u8], open: usize) -> usize {
-    let (mut i, mut depth) = (open + 1, 1usize);
-    while i < bytes.len() && depth > 0 {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' { i = (i + 2).min(bytes.len()); }
-                    else if bytes[i] == b'"' { i += 1; break; }
-                    else { i += 1; }
-                }
-            }
-            b'[' => { depth += 1; i += 1; }
-            b']' => { depth -= 1; i += 1; }
-            _ => i += 1,
-        }
-    }
-    i
-}
-
-fn is_test_cfg_attr(raw: &str) -> bool {
-    let c: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
-    if c == "test" || c.ends_with("::test") { return true; }
-    c.strip_prefix("cfg(").and_then(|s| s.strip_suffix(')')).is_some_and(cfg_requires_test)
-}
-
-fn cfg_requires_test(expr: &str) -> bool {
-    if expr == "test" { return true; }
-    if expr.starts_with("not(") { return false; }
-    let Some(inner) = expr.strip_prefix("all(").and_then(|s| s.strip_suffix(')')) else { return false };
-    let (mut depth, mut start) = (0usize, 0usize);
-    for (idx, ch) in inner.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                if cfg_requires_test(&inner[start..idx]) { return true; }
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    cfg_requires_test(&inner[start..])
-}
-
-pub fn count_crate_non_test_loc(crate_dir: &Path) -> Result<(u64, Vec<PathBuf>), String> {
-    let mut files = Vec::new();
-    let src_dir = crate_dir.join("src");
-    if src_dir.is_dir() { collect_rs_files_sorted(&src_dir, &mut files)?; }
-    let build_rs = crate_dir.join("build.rs");
-    if build_rs.is_file() { files.push(build_rs); }
-    files.sort();
-    files.dedup();
-
-    let (mut excl_files, mut excl_dirs, mut per_file) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
-    for p in &files {
-        let text = fs::read_to_string(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
-        let (loc, mods) = count_non_test_rust_loc_str(&text);
-        per_file.insert(p.clone(), loc);
-        if let Some(parent) = p.parent() {
-            for m in mods {
-                excl_files.insert(parent.join(format!("{m}.rs")));
-                excl_dirs.insert(parent.join(m));
-            }
-        }
-    }
-
-    let (mut total, mut counted) = (0u64, Vec::new());
-    for p in files {
-        if excl_files.contains(&p) || excl_dirs.iter().any(|d| p.starts_with(d)) { continue; }
-        total += per_file[&p];
-        counted.push(p);
-    }
-    Ok((total, counted))
-}
-
-fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| format!("failed to read {}: {e}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
-    paths.sort();
-    for p in paths {
-        if p.is_dir() { collect_rs_files_sorted(&p, out)?; }
-        else if p.extension().and_then(|e| e.to_str()) == Some("rs") { out.push(p); }
-    }
-    Ok(())
-}
 
 // ============================================================================
 // Variance classes (§42.4) and Budget Threshold Evaluation (PR2)
@@ -525,6 +273,8 @@ pub struct ClosureInspectionReport {
     pub milestone: String,
     pub certifies_rider_free: bool,
     pub rider_note: String,
+    pub dev_only_edges: &'static str,
+    pub excluded_edge_kinds: &'static [&'static str],
     pub covered_dependencies: Vec<CoveredDependency>,
     pub lifts_inspected: usize,
     pub source_files_inspected: usize,
@@ -536,6 +286,8 @@ impl ClosureInspectionReport {
         jobj([
             ("certifies_rider_free", JsonValue::Bool(self.certifies_rider_free)),
             ("covered_dependencies", JsonValue::Array(self.covered_dependencies.iter().map(CoveredDependency::to_json_value).collect())),
+            ("dev_only_edges", jstr(self.dev_only_edges)),
+            ("excluded_edge_kinds", JsonValue::Array(self.excluded_edge_kinds.iter().copied().map(jstr).collect())),
             ("frankensim_violations", jnum(self.frankensim_violations)),
             ("lifts_inspected", jnum(self.lifts_inspected)),
             ("milestone", jstr(&self.milestone)),
@@ -603,7 +355,7 @@ fn is_covered_d12_pkg(pkg: &MetaPackage, repo_root: &Path) -> Option<String> {
         let p = if !pkg.manifest_path.is_empty() {
             Path::new(&pkg.manifest_path).parent().map(|d| d.join(lf)).unwrap_or_else(|| repo_root.join(lf))
         } else { repo_root.join(lf) };
-        if fs::read_to_string(&p).ok().is_some_and(|t| verify_rider_license_text(&t) != RiderCheckResult::NotRider) {
+        if fs::read_to_string(&p).ok().is_some_and(|t| verify_rider_license_text(&t) != RiderCheckResult::Absent) {
             return Some(format!("D-12 covered licence_file `{lf}` matches sibling rider text"));
         }
     }
@@ -612,6 +364,7 @@ fn is_covered_d12_pkg(pkg: &MetaPackage, repo_root: &Path) -> Option<String> {
 
 pub fn scan_text_for_copied_frankensim(text: &str, is_cargo_toml: bool) -> Vec<(usize, String)> {
     let mut hits = Vec::new();
+    let mut block_depth = 0usize;
     for (idx, line) in text.lines().enumerate() {
         let (ln, trimmed) = (idx + 1, line.trim());
         let lower = trimmed.to_ascii_lowercase();
@@ -623,15 +376,25 @@ pub fn scan_text_for_copied_frankensim(text: &str, is_cargo_toml: bool) -> Vec<(
             }
             continue;
         }
-        if lower.contains("provenance:") && (lower.contains("frankensim") || FRANKENSIM_CRATE_NAMES.iter().any(|c| lower.contains(c))) {
-            hits.push((ln, format!("§41.7 provenance header cites frankensim (`{trimmed}`)")));
-        } else if lower.contains("copied from frankensim") || lower.contains("lifted from frankensim")
-            || lower.contains("origin: frankensim") || lower.contains("source: frankensim")
-            || (lower.contains("copyright") && lower.contains("frankensim"))
-            || lower.contains("frankensim/crates/")
-        {
-            hits.push((ln, format!("copied frankensim origin marker (`{trimmed}`)")));
-        } else if !trimmed.starts_with("//") {
+        let starts_in_comment = block_depth > 0 || trimmed.starts_with("//") || trimmed.starts_with("/*");
+        let is_doc_template_example = trimmed.starts_with("///")
+            && trimmed.contains("`//! Provenance:")
+            && trimmed.contains("<source>");
+        if starts_in_comment && !is_doc_template_example {
+            if lower.contains("provenance:")
+                && (lower.contains("frankensim") || FRANKENSIM_CRATE_NAMES.iter().any(|c| lower.contains(c)))
+            {
+                hits.push((ln, format!("§41.7 provenance header cites frankensim (`{trimmed}`)")));
+            } else if lower.contains("copied from frankensim")
+                || lower.contains("lifted from frankensim")
+                || lower.contains("origin: frankensim")
+                || lower.contains("source: frankensim")
+                || (lower.contains("copyright") && lower.contains("frankensim"))
+                || lower.contains("frankensim/crates/")
+            {
+                hits.push((ln, format!("copied frankensim origin marker (`{trimmed}`)")));
+            }
+        } else if !starts_in_comment {
             for imp in FRANKENSIM_RUST_IMPORTS {
                 if lower.starts_with(&format!("use {imp}")) || lower.contains(&format!(" use {imp}::"))
                     || lower.contains(&format!(" use {imp};")) || lower.starts_with(&format!("extern crate {imp}"))
@@ -639,6 +402,52 @@ pub fn scan_text_for_copied_frankensim(text: &str, is_cargo_toml: bool) -> Vec<(
                     hits.push((ln, format!("Rust import references frankensim `{imp}` (`{trimmed}`)")));
                     break;
                 }
+            }
+        }
+        // Update nested /* ... */ block-comment depth (ignoring line comments, char & string literals).
+        let bytes = trimmed.as_bytes();
+        let mut i = 0usize;
+        let mut in_str = false;
+        while i < bytes.len() {
+            if block_depth == 0 {
+                if in_str {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        in_str = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                        i += 4;
+                        continue;
+                    }
+                    if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+                        i += 3;
+                        continue;
+                    }
+                }
+                if bytes[i] == b'"' {
+                    in_str = true;
+                    i += 1;
+                    continue;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                    break;
+                }
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+            } else if block_depth > 0 && i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
             }
         }
     }
@@ -659,17 +468,31 @@ fn contains_ident_token(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn load_lifts_rows(path: &Path) -> Vec<(String, String, String)> {
-    let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
-    let Ok(doc) = toml_lite::parse(&text) else { return Vec::new() };
+fn load_lifts_rows(path: &Path) -> Result<Vec<(String, String, String)>, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read lifts registry {}: {e}", path.display()))?;
+    let doc = toml_lite::parse(&text)
+        .map_err(|e| format!("failed to parse lifts registry {}: {e}", path.display()))?;
     let root = doc.root;
-    root.get("lift").and_then(TomlValue::as_array).unwrap_or(&[]).iter().filter_map(|item| {
-        let t = item.as_table()?;
+    let Some(arr_val) = root.get("lift") else {
+        return Ok(Vec::new());
+    };
+    let arr = arr_val
+        .as_array()
+        .ok_or_else(|| format!("lifts registry {}: `lift` must be an array of tables", path.display()))?;
+    let mut rows = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let t = item
+            .as_table()
+            .ok_or_else(|| format!("lifts registry {}: lift[{idx}] must be a table", path.display()))?;
         let s = t.get("source").and_then(TomlValue::as_str).unwrap_or("").to_string();
         let tgt = t.get("target").and_then(TomlValue::as_str).unwrap_or("").to_string();
         let lic = t.get("licence").and_then(TomlValue::as_str).unwrap_or("").to_string();
-        (!s.is_empty() || !tgt.is_empty()).then_some((s, tgt, lic))
-    }).collect()
+        if !s.is_empty() || !tgt.is_empty() {
+            rows.push((s, tgt, lic));
+        }
+    }
+    Ok(rows)
 }
 
 // ============================================================================
@@ -692,25 +515,273 @@ pub struct ScopeEvalOptions<'a> {
     pub extra_closures: &'a [(&'a str, &'a CargoMetadata)],
 }
 
-fn extract_earliest_consuming_bead(contract_path: &Path) -> Option<String> {
-    fs::read_to_string(contract_path).ok()?.lines().find(|l| l.contains("Earliest consuming bead"))?
-        .split(|c: char| c.is_whitespace() || matches!(c, '`' | '(' | ')' | ',' | ':'))
-        .find(|t| is_bead_id(t))
-        .map(ToOwned::to_owned)
+fn bead_ids_in_line(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| c.is_whitespace() || matches!(c, '`' | '(' | ')' | ',' | ':' | ';' | '.'))
+        .filter(|t| is_bead_id(t))
 }
 
-fn scope_change_adr_exists(adr_dir: &Path, adr_ref: &str) -> bool {
+struct ConsumerDeclaration<'a> {
+    plan_id: &'a str,
+    tracker_id: Option<&'a str>,
+    authors: BTreeSet<&'a str>,
+}
+
+fn extract_consumer_declaration(text: &str) -> Result<ConsumerDeclaration<'_>, String> {
+    let mut declaration = None;
+    let mut authoring_beads = BTreeSet::new();
+    let mut preamble = true;
+    for line in crate::check_layers::visible_markdown_lines(text) {
+        if line.starts_with("## ") {
+            preamble = false;
+        }
+        if preamble && line.starts_with("# ") {
+            authoring_beads.extend(bead_ids_in_line(line));
+        }
+        let Some((label, value)) = line.strip_prefix("- ").and_then(|field| field.split_once(':')) else { continue };
+        let label = label.trim_end().trim_matches('*').trim();
+        if preamble && matches!(label, "Bead" | "Beads" | "Bead ID" | "Authoring bead" | "Authoring beads") {
+            authoring_beads.extend(bead_ids_in_line(value));
+        }
+        if matches!(label, "Earliest consuming bead" | "Earliest consuming bead (§42.4 timing rule)")
+            && declaration.replace(value.trim_start_matches("**").trim()).is_some()
+        {
+            return Err("expected exactly one visible Earliest consuming bead declaration".into());
+        }
+    }
+    let Some(declaration) = declaration else {
+        return Err("expected exactly one visible Earliest consuming bead declaration".into());
+    };
+    let (id, suffix) = if let Some(quoted) = declaration.strip_prefix('`') {
+        quoted.split_once('`').ok_or("consumer bead code span is not closed")?
+    } else {
+        declaration.split_once(char::is_whitespace).unwrap_or((declaration, ""))
+    };
+    if !is_bead_id(id) || authoring_beads.contains(id) {
+        return Err("Earliest consuming bead must name a BD-nnn distinct from the authoring bead".into());
+    }
+    let suffix = suffix.trim();
+    let bead_key = if suffix.is_empty() { None } else {
+        Some(suffix.strip_prefix("(`").and_then(|suffix| suffix.strip_suffix("`)"))
+            .filter(|key| !key.is_empty())
+            .ok_or("invalid tracker ID beside Earliest consuming bead")?)
+    };
+    if authoring_beads.is_empty() {
+        return Err("CONTRACT.md needs a visible authoring bead declaration".into());
+    }
+    Ok(ConsumerDeclaration { plan_id: id, tracker_id: bead_key, authors: authoring_beads })
+}
+
+#[derive(Debug)]
+struct ConsumerBead {
+    tracker_id: String,
+    milestone: Milestone,
+    text: String,
+}
+
+#[derive(Debug, Default)]
+struct ConsumerCatalog {
+    beads: BTreeMap<String, ConsumerBead>,
+    dependencies: BTreeMap<String, Vec<String>>,
+}
+
+impl ConsumerCatalog {
+    fn ancestors<'a>(&'a self, consumer: &'a str) -> BTreeSet<&'a str> {
+        let mut visited = BTreeSet::new();
+        let mut pending = vec![consumer];
+        while let Some(id) = pending.pop() {
+            for next in self.dependencies.get(id).into_iter().flatten().map(String::as_str) {
+                if next != consumer && visited.insert(next) {
+                    pending.push(next);
+                }
+            }
+        }
+        visited
+    }
+}
+
+fn parse_consumer_catalog(text: &str) -> Result<ConsumerCatalog, String> {
+    let mut catalog = ConsumerCatalog::default();
+    for (line_no, line) in text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+        let row = crate::json::parse(line).map_err(|e| format!("bead export row {}: {e}", line_no + 1))?;
+        let tracker_id = row.get("id").and_then(JsonValue::as_str).filter(|id| !id.is_empty())
+            .ok_or_else(|| format!("bead export row {} has no tracker ID", line_no + 1))?;
+        let mut dependencies = Vec::new();
+        if let Some(raw) = row.get("dependencies") {
+            let edges = raw.as_array().ok_or_else(|| format!("invalid dependencies for {tracker_id}"))?;
+            for edge in edges {
+                let kind = edge.get("type").and_then(JsonValue::as_str);
+                let source = edge.get("issue_id").and_then(JsonValue::as_str);
+                let target = edge.get("depends_on_id").and_then(JsonValue::as_str).filter(|id| !id.is_empty());
+                let (Some(kind), Some(target)) = (kind, target) else {
+                    return Err(format!("invalid dependency edge for {tracker_id}"));
+                };
+                if source != Some(tracker_id) {
+                    return Err(format!("dependency edge source differs from {tracker_id}"));
+                }
+                if kind == "blocks" {
+                    dependencies.push(target.to_owned());
+                }
+            }
+        }
+        if catalog.dependencies.insert(tracker_id.to_owned(), dependencies).is_some() {
+            return Err(format!("duplicate tracker ID {tracker_id}"));
+        }
+
+        let Some(plan_id) = row.get("external_ref").and_then(JsonValue::as_str).filter(|id| is_bead_id(id)) else { continue };
+        let mut milestones = row.get("labels").and_then(JsonValue::as_array).into_iter().flatten()
+            .filter_map(JsonValue::as_str).filter_map(|label| Milestone::parse(&label.to_ascii_uppercase()));
+        let milestone = milestones.next().ok_or_else(|| format!("checked-in bead {plan_id} lacks its milestone"))?;
+        let text = ["title", "description", "acceptance_criteria", "acceptance", "design", "notes"]
+            .into_iter().filter_map(|field| row.get(field).and_then(JsonValue::as_str))
+            .collect::<Vec<_>>().join("\n").to_ascii_lowercase();
+        let bead = ConsumerBead { tracker_id: tracker_id.to_owned(), milestone, text };
+        if milestones.next().is_some() || catalog.beads.insert(plan_id.to_owned(), bead).is_some() {
+            return Err(format!("checked-in bead {plan_id} has ambiguous identity or milestone"));
+        }
+    }
+    if catalog.beads.is_empty() {
+        return Err("checked-in bead export has no BD-nnn records".into());
+    }
+    for (source, edges) in &catalog.dependencies {
+        if let Some(missing) = edges.iter().find(|id| !catalog.dependencies.contains_key(*id)) {
+            return Err(format!("dependency {source} points to missing tracker ID {missing}"));
+        }
+    }
+    Ok(catalog)
+}
+
+fn load_consumer_catalog(root: &Path) -> Result<ConsumerCatalog, String> {
+    let export = root.join(".beads/issues.jsonl");
+    if matches!(fs::symlink_metadata(&export), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(format!(
+            "{} absent. rch excludes .beads/ unless overlaid. Use a clean overlay with an rch client that has the namespace fix, or ask the owner to narrow the exclusion to the Beads database, WAL and lock files.",
+            export.display(),
+        ));
+    }
+    let path = crate::rust_scan::resolve_contained_path(root, &export)?;
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", export.display()))?;
+    parse_consumer_catalog(&text).map_err(|e| format!("invalid {}: {e}", export.display()))
+}
+
+fn eligible_consumer(
+    contract: &str, catalog: &ConsumerCatalog, crate_name: &str, first_ship: Milestone,
+) -> Result<String, String> {
+    let ConsumerDeclaration { plan_id: id, tracker_id, authors } = extract_consumer_declaration(contract)?;
+    let bead = catalog.beads.get(id)
+        .ok_or_else(|| format!("consumer {id} is absent from the checked-in bead export"))?;
+    if tracker_id.is_some_and(|key| key != bead.tracker_id) {
+        return Err(format!("consumer {id} does not match tracker ID {}", bead.tracker_id));
+    }
+    if bead.milestone != first_ship {
+        return Err(format!("consumer {id} is {}, but the crate first ships at {first_ship}", bead.milestone));
+    }
+    let author_trackers = authors.iter().map(|author| {
+        catalog.beads.get(*author).map(|bead| bead.tracker_id.as_str())
+            .ok_or_else(|| format!("authoring bead {author} is absent from the checked-in bead export"))
+    }).collect::<Result<BTreeSet<_>, _>>()?;
+    let ancestors = catalog.ancestors(&bead.tracker_id);
+    if ancestors.is_disjoint(&author_trackers) {
+        return Err(format!("consumer {id} has no dependency path to an authoring bead of {crate_name}"));
+    }
+    let short = crate_name.strip_prefix("fpline-").unwrap_or(crate_name);
+    let mentions_crate = |bead: &ConsumerBead| {
+        contains_ident_token(&bead.text, crate_name)
+            || bead.text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word| word == short)
+    };
+    if !mentions_crate(bead) {
+        return Err(format!("consumer {id} does not mention {crate_name} in the checked-in bead export"));
+    }
+    if let Some((earlier_id, _)) = catalog.beads.iter().find(|(plan_id, candidate)| {
+        ancestors.contains(candidate.tracker_id.as_str())
+            && candidate.milestone == first_ship
+            && !authors.contains(plan_id.as_str())
+            && mentions_crate(candidate)
+            && !catalog.ancestors(&candidate.tracker_id).is_disjoint(&author_trackers)
+    }) {
+        return Err(format!("consumer {id} depends on earlier eligible consumer {earlier_id} of {crate_name}"));
+    }
+    Ok(id.to_owned())
+}
+
+fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
+    let fname = path.file_name().and_then(|x| x.to_str()).unwrap_or("");
+    let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("");
+    let ref_stem = adr_ref.strip_suffix(".md").unwrap_or(adr_ref);
+    if fname == adr_ref
+        || stem == ref_stem
+        || stem.starts_with(&format!("{ref_stem}-"))
+        || stem.starts_with(&format!("{ref_stem}_"))
+    {
+        return true;
+    }
+    // Check explicit top heading or Record ID field in preamble (never arbitrary prose substring).
+    for line in visible_markdown_lines(body).take(25) {
+        if line.starts_with("## ") {
+            break;
+        }
+        if line.starts_with("# ")
+            && line
+                .split(|ch: char| ch.is_whitespace() || matches!(ch, '`' | ':' | '(' | ')' | ','))
+                .any(|tok| tok == ref_stem)
+        {
+            return true;
+        }
+        let lower = line.to_ascii_lowercase();
+        if (lower.contains("record id") || lower.contains("adr id"))
+            && line
+                .split(|ch: char| ch.is_whitespace() || matches!(ch, '`' | ':' | '(' | ')' | ',' | '*'))
+                .any(|tok| tok == ref_stem)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn approves_scope_removal(body: &str, crate_name: &str) -> bool {
+    let mut fields = BTreeMap::new();
+    for line in visible_markdown_lines(body).take_while(|line| !line.starts_with("## ")) {
+        let field = extract_bullet_field(line)
+            .or_else(|| line.strip_prefix("- ").unwrap_or(line).split_once(':'));
+        let Some((label, value)) = field else { continue };
+        let label = label.trim().to_ascii_lowercase();
+        if matches!(label.as_str(), "status" | "crate" | "decision")
+            && fields.insert(label, value.trim().trim_matches('`')).is_some()
+        {
+            return false;
+        }
+    }
+    fields.get("status").is_some_and(|value| is_approved_status_value(value))
+        && fields.get("crate") == Some(&crate_name)
+        && fields.get("decision").is_some_and(|value| value.eq_ignore_ascii_case("remove scope"))
+}
+
+fn approved_scope_change_adr_exists(adr_dir: &Path, adr_ref: &str, crate_name: &str) -> Result<bool, String> {
     let c = adr_ref.trim();
-    if c.is_empty() || c.contains('<') { return false; }
-    if adr_dir.join(c).is_file() || adr_dir.join(format!("{c}.md")).is_file() { return true; }
-    fs::read_dir(adr_dir).ok().into_iter().flatten().filter_map(Result::ok).any(|e| {
-        let p = e.path();
-        p.is_file()
-            && p.extension().and_then(|x| x.to_str()) == Some("md")
-            && p.file_name().and_then(|x| x.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-            && (p.file_name().and_then(|x| x.to_str()).is_some_and(|n| n.starts_with(c))
-                || fs::read_to_string(&p).ok().is_some_and(|b| b.contains(c)))
-    })
+    if Path::new(c).file_name().and_then(|name| name.to_str()) != Some(c)
+        || c.contains('<') || c.contains("..")
+    {
+        return Ok(false);
+    }
+    let direct_candidates = [adr_dir.join(c), adr_dir.join(format!("{c}.md"))];
+    for p in direct_candidates {
+        if p.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("BUDGET-AMEND-template.md")) {
+            continue;
+        }
+        match fs::symlink_metadata(&p) {
+            Ok(_) => {
+                if let Some(body) = read_contained_adr(adr_dir, &p)? {
+                    return Ok(approves_scope_removal(&body, crate_name));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("failed to inspect ADR {}: {error}", p.display())),
+        }
+    }
+    Ok(read_adr_markdown(adr_dir)?.iter().any(|(path, body)| {
+        adr_file_identifies_ref(path, body, c) && approves_scope_removal(body, crate_name)
+    }))
 }
 
 /// Exact Gregorian UTC date `YYYY-MM-DD` (Howard Hinnant's civil-from-days algorithm).
@@ -735,7 +806,29 @@ fn crate_dir_for_package(pkg: &MetaPackage, repo_root: &Path) -> PathBuf {
     if pkg.name == "xtask" { repo_root.join("xtask") } else { repo_root.join("crates").join(&pkg.name) }
 }
 
-pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>) -> ProfileScopeReport {
+fn reachable_ids_for_extra_closure(cm: &CargoMetadata, profile: &BuildProfile) -> BTreeSet<String> {
+    if cm.resolve_nodes.is_empty() {
+        return cm.packages.keys().cloned().collect();
+    }
+    let mut roots = BTreeSet::new();
+    if let Some(rr) = &cm.resolve_root {
+        roots.insert(rr.clone());
+    } else if !cm.workspace_members.is_empty() {
+        roots.extend(cm.workspace_members.iter().cloned());
+    } else {
+        roots.extend(
+            cm.packages
+                .iter()
+                .filter(|(_, p)| is_first_party_pkg(p, cm))
+                .map(|(id, _)| id.clone()),
+        );
+    }
+    reachable_resolved_ids(cm, &roots, profile)
+}
+
+fn evaluate_profile_scope_with_catalog(
+    meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>, consumers: &ConsumerCatalog,
+) -> ProfileScopeReport {
     let mut diags = Vec::new();
     let (profile, pid, inv) = (opts.profile, opts.profile.id.as_str(), opts.invocation);
     let profile_ms = Milestone::parse(&profile.milestone).unwrap_or(Milestone::M0);
@@ -750,14 +843,38 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         ));
     }
 
-    let fp_pkgs: BTreeMap<String, &MetaPackage> = meta.packages.values()
+    // REVIEW-falsepass-4 3.2: filter primary metadata to the profile's reachable closure
+    // (same reachability graph as `check_layers`) and also budget first-party crates from
+    // `--tool-metadata` (`opts.extra_closures`) so tool crates like `xtask` cannot escape LOC budgeting.
+    let primary_roots = select_profile_root_ids(meta, profile);
+    let primary_reachable = if meta.resolve_nodes.is_empty() {
+        meta.packages.keys().cloned().collect()
+    } else {
+        reachable_resolved_ids(meta, &primary_roots, profile)
+    };
+    let mut fp_pkgs: BTreeMap<String, (&MetaPackage, bool)> = primary_reachable
+        .iter()
+        .filter_map(|id| meta.packages.get(id))
         .filter(|p| is_first_party_pkg(p, meta))
-        .map(|p| (p.name.clone(), p))
+        .map(|p| (p.name.clone(), (p, false)))
         .collect();
+
+    let mut extra_closures_reachable: Vec<(&str, &CargoMetadata, BTreeSet<String>)> = Vec::new();
+    for &(ck, cm) in opts.extra_closures {
+        let reach = reachable_ids_for_extra_closure(cm, profile);
+        for id in &reach {
+            if let Some(p) = cm.packages.get(id)
+                && is_first_party_pkg(p, cm)
+            {
+                fp_pkgs.entry(p.name.clone()).or_insert((p, true));
+            }
+        }
+        extra_closures_reachable.push((ck, cm, reach));
+    }
 
     let (mut usages, mut total_loc, mut total_gov, mut files_inspected, mut fsim_hits) = (Vec::new(), 0u64, 0u64, 0usize, 0usize);
 
-    for (cn, pkg) in &fp_pkgs {
+    for (cn, (pkg, is_extra_closure)) in &fp_pkgs {
         let Some(row) = row_by_name.get(cn) else {
             diags.push(ScopeDiagnostic::new(
                 "FAIL", pid, inv, "check-scope::crate_not_in_budgets", cn, "§42.2 L-5 / L-7",
@@ -765,7 +882,7 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
             ));
             continue;
         };
-        if !profile.is_lab_only() && row.first_ship > profile_ms {
+        if !*is_extra_closure && !profile.is_lab_only() && row.first_ship > profile_ms {
             diags.push(ScopeDiagnostic::new(
                 "FAIL", pid, inv, "check-scope::ineligible_milestone_consumer", cn,
                 "§42.4 timing rule (eligible first-consumer evidence required)",
@@ -774,57 +891,160 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         }
 
         let cdir = crate_dir_for_package(pkg, opts.repo_root);
+        let cdir = match crate::rust_scan::resolve_contained_path(opts.repo_root, &cdir) {
+            Ok(path) => path,
+            Err(error) => {
+                diags.push(ScopeDiagnostic::new(
+                    "FAIL", pid, inv, "check-scope::crate_dir_missing", cn, "§42.4 / §45.7", error,
+                ));
+                continue;
+            }
+        };
+        let cdir_exists = cdir.is_dir();
+        if !cdir_exists {
+            // REVIEW-falsepass-4 3.4: nonexistent crate directory must FAIL, never silently measure 0 LOC.
+            diags.push(ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::crate_dir_missing", cn,
+                "§42.4 / §45.7 (crate directory must exist for LOC budgeting and source closure scan)",
+                format!("crate directory for `{cn}` does not exist at {}", cdir.display()),
+            ));
+        }
+
         let cpath = cdir.join("CONTRACT.md");
-        let earliest_bead = if cpath.is_file() {
-            if let Err(errs) = validate_contract_file(&cpath, true) {
-                let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
-                diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
+        let contract = crate::rust_scan::resolve_contained_path(opts.repo_root, &cpath)
+            .and_then(|path| fs::read_to_string(path).map_err(|e| e.to_string()));
+        let earliest_bead = match contract {
+            Ok(text) => {
+                if let Err(errs) = validate_contract_filled(&text) {
+                    let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+                    diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
+                }
+                match eligible_consumer(&text, consumers, cn, row.first_ship) {
+                    Ok(bead) => Some(bead),
+                    Err(error) => {
+                        diags.push(ScopeDiagnostic::new(
+                            "FAIL", pid, inv, "check-scope::missing_first_consumer_bead", cn,
+                            "§42.4 timing rule", format!("CONTRACT.md: {error}"),
+                        ));
+                        None
+                    }
+                }
             }
-            let bead = extract_earliest_consuming_bead(&cpath);
-            if bead.is_none() {
-                diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::missing_first_consumer_bead", cn, "§42.4 timing rule", "CONTRACT.md does not name a valid earliest consuming bead (`BD-nnn`)"));
+            Err(error) => {
+                diags.push(ScopeDiagnostic::new(
+                    "FAIL", pid, inv, "check-scope::contract_missing", cn,
+                    "§0.2 / L-5 / §42.4 (every active crate requires a ten-section CONTRACT.md)",
+                    format!("CONTRACT.md at {}: {error}", cpath.display()),
+                ));
+                None
             }
-            bead
-        } else { None };
+        };
 
         let (measured_loc, scanned) = if let Some(ov) = opts.loc_overrides.and_then(|m| m.get(cn)) {
             (*ov, Vec::new())
-        } else if cdir.is_dir() {
+        } else if cdir_exists {
             match count_crate_non_test_loc(&cdir) {
                 Ok(res) => res,
                 Err(e) => { diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::loc_scan_error", cn, "§42.4", e)); (0, Vec::new()) }
             }
         } else { (0, Vec::new()) };
 
-        // §45.7 copied-frankensim source scan (src, build.rs, Cargo.toml, tests/)
-        if cdir.is_dir() {
+        // §45.7 copied-frankensim scan covers Rust sources, manifests and static data includes.
+        if cdir_exists {
             let mut to_scan = scanned;
-            if cdir.join("Cargo.toml").is_file() { to_scan.push(cdir.join("Cargo.toml")); }
-            if cdir.join("tests").is_dir() { let _ = collect_rs_files_sorted(&cdir.join("tests"), &mut to_scan); }
-            to_scan.sort();
-            to_scan.dedup();
-            files_inspected += to_scan.len();
-            if is_m0_m2 {
-                for fp in &to_scan {
-                    let Ok(text) = fs::read_to_string(fp) else { continue };
-                    let is_toml = fp.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"));
-                    for (ln, reason) in scan_text_for_copied_frankensim(&text, is_toml) {
-                        fsim_hits += 1;
-                        diags.push(ScopeDiagnostic::new(
-                            "FAIL", pid, inv, "check-scope::frankensim_copied_in_m0_m2", cn,
-                            "§45.7 / B7 D-12 / L2-01 (no frankensim code, linked or copied, in M0-M2 closures)",
-                            format!("{}:{ln}: {reason}", fp.display()),
-                        ));
+            let scan_error = |detail| ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::source_scan_error", cn, "§45.7", detail,
+            );
+            let manifest = cdir.join("Cargo.toml");
+            match manifest.try_exists() {
+                Ok(true) => to_scan.push(manifest),
+                Ok(false) => {}
+                Err(error) => diags.push(scan_error(format!("failed to inspect {}: {error}", manifest.display()))),
+            }
+            let tests = cdir.join("tests");
+            match tests.try_exists() {
+                Ok(true) => {
+                    if let Err(error) = crate::rust_scan::resolve_contained_path(opts.repo_root, &tests)
+                        .and_then(|path| collect_rs_files_sorted(&path, &mut to_scan))
+                    {
+                        diags.push(scan_error(error));
                     }
+                }
+                Ok(false) => {}
+                Err(error) => diags.push(scan_error(format!("failed to inspect {}: {error}", tests.display()))),
+            }
+            to_scan.sort();
+            let mut pending: VecDeque<_> = to_scan.into_iter().map(|path| (path, false)).collect();
+            let mut visited = BTreeSet::new();
+            while let Some((fp, is_data)) = pending.pop_front() {
+                let checked = match crate::rust_scan::resolve_contained_path(opts.repo_root, &fp) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        diags.push(scan_error(error));
+                        continue;
+                    }
+                };
+                if !visited.insert(checked.clone()) {
+                    continue;
+                }
+                let content = if is_data {
+                    // Binary assets can contain readable provenance. Invalid UTF-8 in the
+                    // rest of the asset must neither hide that marker nor fail the read.
+                    fs::read(&checked).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                } else {
+                    fs::read_to_string(&checked)
+                };
+                let text = match content {
+                    Ok(text) => text,
+                    Err(error) => {
+                        diags.push(scan_error(format!("failed to read {}: {error}", fp.display())));
+                        continue;
+                    }
+                };
+                files_inspected += 1;
+                if !is_data && fp.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    for include in data_include_targets(&text, &fp, &cdir) {
+                        match include {
+                            Ok(path) => pending.push_back((path, true)),
+                            Err(detail) => diags.push(ScopeDiagnostic::new(
+                                "FAIL", pid, inv, "check-scope::unresolved_data_include", cn, "§45.7", detail,
+                            )),
+                        }
+                    }
+                }
+                if !is_m0_m2 { continue; }
+                let is_toml = fp.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"));
+                for (ln, reason) in scan_text_for_copied_frankensim(&text, is_toml) {
+                    fsim_hits += 1;
+                    diags.push(ScopeDiagnostic::new(
+                        "FAIL", pid, inv, "check-scope::frankensim_copied_in_m0_m2", cn,
+                        "§45.7 / B7 D-12 / L2-01 (no frankensim code, linked or copied, in M0-M2 closures)",
+                        format!("{}:{ln}: {reason}", fp.display()),
+                    ));
                 }
             }
         }
 
-        let gov_loc = (row.kloc_target * 1000.0).round() as u64;
-        total_loc += measured_loc;
-        total_gov += gov_loc;
-        let valid_adr = opts.budget_adrs.iter().find(|a| a.crate_name == *cn && a.is_valid_amendment());
-        let thr = evaluate_threshold(measured_loc, gov_loc, valid_adr.is_some());
+        let Some(gov_loc) = checked_governing_loc(row.kloc_target) else {
+            diags.push(ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::invalid_governing_loc", cn, "§42.4",
+                "governing budget does not map to representable positive LOC",
+            ));
+            continue;
+        };
+        match total_loc.checked_add(measured_loc).zip(total_gov.checked_add(gov_loc)) {
+            Some((loc, gov)) => { total_loc = loc; total_gov = gov; }
+            None => diags.push(ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::loc_total_overflow", cn, "§42.4",
+                "LOC totals exceed the representable range",
+            )),
+        }
+        // REVIEW-falsepass-4 3.5: BUDGET-AMEND ADR must be approved AND propose enough kLOC to cover measured_loc.
+        let covering_adr = opts
+            .budget_adrs
+            .iter()
+            .find(|a| a.crate_name == *cn && a.covers_measured_loc(measured_loc, row.kloc_target));
+        let thr = evaluate_threshold(measured_loc, gov_loc, covering_adr.is_some());
         let ratio = if gov_loc > 0 { (measured_loc as f64 / gov_loc as f64) * 100.0 } else { 100.0 };
 
         match thr {
@@ -833,11 +1053,21 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
                 "§42.4 / §57.7 rule 4 / PR2 (hard block at >= 115% of governing budget, even with BUDGET-AMEND ADR)",
                 format!("crate `{cn}` has {measured_loc} non-test LOC ({ratio:.2}% of governing {gov_loc} LOC), hitting or exceeding 1.15x ceiling"),
             )),
-            ThresholdVerdict::FailNoAdr => diags.push(ScopeDiagnostic::new(
-                "FAIL", pid, inv, "check-scope::over_budget_no_adr", cn,
-                "§0.7 rule 3 / §42.4 (100% requires a reasoned BUDGET-AMEND ADR)",
-                format!("crate `{cn}` has {measured_loc} non-test LOC ({ratio:.2}% of {gov_loc} LOC) with no valid BUDGET-AMEND ADR"),
-            )),
+            ThresholdVerdict::FailNoAdr => {
+                let extra_reason = if let Some(cand) = opts.budget_adrs.iter().find(|a| a.crate_name == *cn) {
+                    format!(
+                        " (found {} with status=`{}` and proposed_kloc={:?}, which is not an approved covering amendment)",
+                        cand.record_id, cand.status, cand.proposed_kloc
+                    )
+                } else {
+                    String::new()
+                };
+                diags.push(ScopeDiagnostic::new(
+                    "FAIL", pid, inv, "check-scope::over_budget_no_adr", cn,
+                    "§0.7 rule 3 / §42.4 (100% requires an approved covering BUDGET-AMEND ADR)",
+                    format!("crate `{cn}` has {measured_loc} non-test LOC ({ratio:.2}% of {gov_loc} LOC) with no approved covering BUDGET-AMEND ADR{extra_reason}"),
+                ));
+            }
             ThresholdVerdict::Warn => diags.push(ScopeDiagnostic::new(
                 "WARN", pid, inv, "check-scope::warning_threshold_80pct", cn,
                 "§42.4 (complexity warning at >= 80% of target)",
@@ -846,7 +1076,7 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
             ThresholdVerdict::PassAmended | ThresholdVerdict::Pass => {}
         }
 
-        let variance = (thr == ThresholdVerdict::Pass).then(|| {
+        let variance = (measured_loc < gov_loc || opts.variances.contains_key(cn)).then(|| {
             let rec = opts.variances.get(cn).cloned().unwrap_or_else(|| VarianceRecord::unexplained(cn));
             match rec.class {
                 VarianceClass::Fulfilled | VarianceClass::ChangedEstimate if rec.evidence.trim().is_empty() => {
@@ -855,9 +1085,13 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
                 VarianceClass::DeferredIntegration if rec.deferred_slice.is_none() || rec.evidence.trim().is_empty() => {
                     diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::variance_missing_deferred_slice", cn, "§42.4 class 3", "class 3 (deferred_integration) requires non-empty `deferred_slice` and `evidence`"));
                 }
-                VarianceClass::RemovedScope if !rec.scope_change_adr.as_deref().is_some_and(|r| scope_change_adr_exists(opts.adr_dir, r)) => {
-                    diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::removed_scope_requires_adr", cn, "§42.4 class 4 (only low-LOC class requiring scope-change ADR)", format!("crate `{cn}` class 4 (removed_scope) lacks a valid scope-change ADR in {}", opts.adr_dir.display())));
-                }
+                VarianceClass::RemovedScope => match rec.scope_change_adr.as_deref()
+                    .map(|reference| approved_scope_change_adr_exists(opts.adr_dir, reference, cn)).transpose()
+                {
+                    Ok(Some(true)) => {}
+                    Ok(_) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::removed_scope_requires_adr", cn, "§42.4 class 4 (only low-LOC class requiring approved scope-change ADR)", format!("crate `{cn}` class 4 (removed_scope) requires an approved ADR naming that Crate and Decision: remove scope in {}", opts.adr_dir.display()))),
+                    Err(error) => diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::scope_change_adr_scan_failed", cn, "§42.4 class 4", error)),
+                },
                 _ => {}
             }
             rec
@@ -867,16 +1101,20 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
             crate_name: cn.clone(), layer: row.layer.as_str().into(), first_ship: row.first_ship.as_str().into(),
             earliest_consuming_bead: earliest_bead, profile_id: profile.id.clone(), non_test_loc: measured_loc,
             governing_budget_loc: gov_loc, kloc_target: row.kloc_target, ratio_pct: ratio, threshold: thr,
-            budget_amend_adr: valid_adr.map(|a| a.record_id.clone()), variance,
+            budget_amend_adr: covering_adr.map(|a| a.record_id.clone()), variance,
         });
     }
 
-    // §45.7 Closure inspection (build, test, tool closures + lifts.toml)
+    // §45.7 Closure inspection (profile reachable build closure + extra tool/test closures + lifts.toml)
     let mut covered_set = BTreeSet::new();
-    let mut closures: Vec<(&str, &CargoMetadata)> = vec![("build", meta)];
-    closures.extend_from_slice(opts.extra_closures);
-    for (ck, cm) in closures {
-        for pkg in cm.packages.values() {
+    let mut closure_views: Vec<(&str, &CargoMetadata, &BTreeSet<String>)> =
+        vec![("build", meta, &primary_reachable)];
+    for (ck, cm, reach) in &extra_closures_reachable {
+        closure_views.push((ck, cm, reach));
+    }
+    for (ck, cm, reach) in closure_views {
+        for id in reach {
+            let Some(pkg) = cm.packages.get(id) else { continue };
             if let Some(reason) = is_covered_d12_pkg(pkg, opts.repo_root) {
                 covered_set.insert(CoveredDependency {
                     name: pkg.name.clone(), version: pkg.version.clone(),
@@ -895,7 +1133,18 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
         }
     }
 
-    let lifts = load_lifts_rows(opts.lifts_path);
+    // REVIEW-falsepass-4 3.4: missing or corrupt lifts.toml MUST fail, never silently return 0 lifts.
+    let lifts = match load_lifts_rows(opts.lifts_path) {
+        Ok(rows) => rows,
+        Err(err) => {
+            diags.push(ScopeDiagnostic::new(
+                "FAIL", pid, inv, "check-scope::lifts_load_error", pid,
+                "§45.7 / §41.7 / B7 D-12 (registries/lifts.toml must exist and parse cleanly)",
+                err,
+            ));
+            Vec::new()
+        }
+    };
     for (src, tgt, lic) in &lifts {
         let lower = src.to_ascii_lowercase();
         let cites_fsim = lower.contains("frankensim") || FRANKENSIM_CRATE_NAMES.iter().any(|c| lower.contains(c));
@@ -919,11 +1168,18 @@ pub fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>)
     let warns = diags.iter().filter(|d| d.severity == "WARN").count();
     let verdict = if fails == 0 { "PASS" } else { "FAIL" }.to_string();
 
+    let includes_dev = profile.allows_edge_class("dev") || profile.is_lab_only();
     let closure = ClosureInspectionReport {
         profile_id: profile.id.clone(),
         milestone: profile.milestone.clone(),
         certifies_rider_free: false,
         rider_note: "Does not certify closure free of the sibling rider: asupersync and fsqlite carry the same rider text (OPEN-001 (b) gates covered work).".into(),
+        dev_only_edges: if includes_dev {
+            "inspected in the supplied resolved profile metadata"
+        } else {
+            "out of scope for this normal/build profile; no separate test closure resolved"
+        },
+        excluded_edge_kinds: if includes_dev { &[] } else { &["dev"] },
         covered_dependencies: covered_set.into_iter().collect(),
         lifts_inspected: lifts.len(),
         source_files_inspected: files_inspected,
@@ -954,6 +1210,8 @@ fn build_gate_record_json(
         ("claim_kind", jstr("ci_diagnostic")),
         ("date", jstr(current_utc_date())),
         ("determinism_class", jstr("Exact")),
+        ("dev_only_edges", jstr(closure.dev_only_edges)),
+        ("excluded_edge_kinds", JsonValue::Array(closure.excluded_edge_kinds.iter().copied().map(jstr).collect())),
         ("gate_id", jstr("GATE-SCOPE-01")),
         ("lifts_digest", lifts_dig.map_or(JsonValue::Null, jstr)),
         ("measured", jobj([
@@ -993,13 +1251,15 @@ fn print_help() {
     eprintln!(
         "Usage: xtask check-scope [--budgets <p>] [--profiles <p>] [--profile <id>] \
          [--metadata [<id>=]<p>] [--metadata-dir <d>] [--tool-metadata <p>] [--fixture-root <d>] \
-         [--repo-root <d>] [--adr-dir <d>] [--variances <p>] [--lifts <p>] [--live] [--json]"
+         [--repo-root <d>] [--consumer-catalog-root <d>] [--adr-dir <d>] [--variances <p>] [--lifts <p>] \
+         [--live] [--json]"
     );
 }
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut common = CommonProfileArgs::default();
     let (mut tool_meta_paths, mut variances_path, mut lifts_path) = (Vec::new(), None, None);
+    let mut consumer_catalog_root = None;
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -1021,6 +1281,10 @@ pub fn run(args: &[String]) -> ExitCode {
                 Ok(v) => lifts_path = Some(PathBuf::from(v)),
                 Err(e) => { eprintln!("check-scope: {e}"); return ExitCode::from(2); }
             },
+            "--consumer-catalog-root" => match next_val(&mut i) {
+                Ok(v) => consumer_catalog_root = Some(PathBuf::from(v)),
+                Err(e) => { eprintln!("check-scope: {e}"); return ExitCode::from(2); }
+            },
             _ => match common.parse_one(args, &mut i) {
                 Ok(true) => {}
                 Ok(false) => { eprintln!("check-scope: unknown argument `{flag}`"); print_help(); return ExitCode::from(2); }
@@ -1028,6 +1292,10 @@ pub fn run(args: &[String]) -> ExitCode {
             },
         }
         i += 1;
+    }
+    if common.allow_live && consumer_catalog_root.is_some() {
+        eprintln!("check-scope: --consumer-catalog-root is mutually exclusive with --live");
+        return ExitCode::from(2);
     }
 
     let budgets_dig = match fs::read(&common.budgets_path) {
@@ -1060,10 +1328,31 @@ pub fn run(args: &[String]) -> ExitCode {
         None => BTreeMap::new(),
     };
 
-    let adr_dir = common.adr_dir();
+    let adr_dir = match common.checked_adr_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("check-scope::adr_scan_failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let lifts_resolved = lifts_path.unwrap_or_else(|| common.repo_root.join("registries/lifts.toml"));
-    let budget_adrs = load_budget_amend_adrs(&adr_dir);
+    let budget_adrs = match load_budget_amend_adrs(&adr_dir) {
+        Ok(adrs) => adrs,
+        Err(error) => {
+            eprintln!("check-scope::adr_scan_failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let stack_dig = fs::read(common.repo_root.join("franken-stack.lock")).ok().map(|b| blake3_digest(&b));
+    // Fixture callers can explicitly name a separate checked-in catalog.
+    let catalog_root = consumer_catalog_root.as_deref().unwrap_or(&common.repo_root);
+    let consumers = match load_consumer_catalog(catalog_root) {
+        Ok(consumers) => consumers,
+        Err(error) => {
+            eprintln!("check-scope: first-consumer evidence unavailable: {error}");
+            return ExitCode::from(1);
+        }
+    };
 
     let mut extra_metas = Vec::new();
     for tp in &tool_meta_paths {
@@ -1078,24 +1367,35 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let extra_refs: Vec<(&str, &CargoMetadata)> = extra_metas.iter().map(|m| ("tool", m)).collect();
 
-    let (mut reports, mut overall_pass) = (Vec::new(), true);
+    let activation = match live_activation_metadata(common.allow_live, &common.repo_root) {
+        Ok(catalog) => catalog,
+        Err(error) => { eprintln!("check-scope: locked workspace metadata: {error}"); return ExitCode::FAILURE; }
+    };
+    let mut reports = Vec::new();
     for pid in &target_ids {
         let profile = &manifest.profiles[pid];
+        if let Some(row) = inactive_profile_row(activation.as_ref(), profile, "profile") {
+            if !common.json_mode { println!("[NOT-ACTIVE] check-scope {}", row.to_canonical_json()); }
+            reports.push(row);
+            continue;
+        }
         let report = match load_metadata_for_profile(
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
         ) {
-            Ok((meta, inv)) => evaluate_profile_scope(&meta, &ScopeEvalOptions {
+            Ok((meta, inv)) => evaluate_profile_scope_with_catalog(&meta, &ScopeEvalOptions {
                 profile, invocation: &inv, registry: &registry, variances: &variances,
                 budget_adrs: &budget_adrs, adr_dir: &adr_dir, repo_root: &common.repo_root,
                 lifts_path: &lifts_resolved, budgets_digest: &budgets_dig,
                 profiles_digest: &manifest.canonical_digest, stack_lock_digest: stack_dig.as_deref(),
                 loc_overrides: None, extra_closures: &extra_refs,
-            }),
+            }, &consumers),
             Err(err) => {
                 let empty_ci = ClosureInspectionReport {
                     profile_id: profile.id.clone(), milestone: profile.milestone.clone(),
                     certifies_rider_free: false, rider_note: "unresolved invocation".into(),
+                    dev_only_edges: "unresolved; no closure inspected",
+                    excluded_edge_kinds: &[],
                     covered_dependencies: vec![], lifts_inspected: 0, source_files_inspected: 0, frankensim_violations: 0,
                 };
                 let gr = build_gate_record_json(
@@ -1114,31 +1414,38 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         };
-        if report.verdict != "PASS" { overall_pass = false; }
-        reports.push(report);
-    }
-
-    if common.json_mode {
-        let root = jobj([
-            ("budgets_digest", jstr(&budgets_dig)),
-            ("check", jstr("check-scope")),
-            ("profiles", JsonValue::Array(reports.iter().map(ProfileScopeReport::to_json_value).collect())),
-            ("profiles_digest", jstr(&manifest.canonical_digest)),
-            ("verdict", jstr(if overall_pass { "PASS" } else { "FAIL" })),
-        ]);
-        println!("{}", root.to_canonical_json());
-    } else {
-        for r in &reports {
-            if r.verdict == "PASS" {
+        if !common.json_mode {
+            if report.verdict == "PASS" {
                 println!("[PASS] check-scope profile={} milestone={} crates={} covered_deps={} invocation=\"{}\"",
-                    r.profile_id, r.milestone, r.crates.len(), r.closure_inspection.covered_dependencies.len(), r.invocation);
+                    report.profile_id, report.milestone, report.crates.len(), report.closure_inspection.covered_dependencies.len(), report.invocation);
             }
-            for d in &r.diagnostics {
-                if d.severity == "FAIL" { eprintln!("{}", d.format_human()); } else { println!("{}", d.format_human()); }
+            for diagnostic in &report.diagnostics {
+                if diagnostic.severity == "FAIL" { eprintln!("{}", diagnostic.format_human()); }
+                else { println!("{}", diagnostic.format_human()); }
             }
         }
+        reports.push(report.to_json_value());
     }
-    if overall_pass { ExitCode::SUCCESS } else { ExitCode::from(1) }
+
+    let verdict = profile_rows_verdict(&reports);
+    if common.json_mode {
+        let evidence = match (common.allow_live, extra_metas.is_empty()) {
+            (true, true) => "live",
+            (true, false) => "live_with_tool_metadata",
+            (false, _) => "fixture",
+        };
+        let root = jobj([
+            ("activation_history", if common.allow_live { jstr("current_workspace_snapshot_only") } else { JsonValue::Null }),
+            ("budgets_digest", jstr(&budgets_dig)),
+            ("check", jstr("check-scope")),
+            ("evidence_class", jstr(evidence)),
+            ("profiles", JsonValue::Array(reports)),
+            ("profiles_digest", jstr(&manifest.canonical_digest)),
+            ("verdict", jstr(verdict)),
+        ]);
+        println!("{}", root.to_canonical_json());
+    }
+    if verdict == "FAIL" { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 // ============================================================================
@@ -1148,7 +1455,7 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::check_deps::{ProcessSpec, ResolveNode};
+    use crate::check_deps::{ProcessSpec, ResolveEdge, ResolveNode};
     use crate::check_layers::parse_budget_amend_adr;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1164,6 +1471,190 @@ mod tests {
     fn load_repo_budgets() -> BudgetRegistry {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("registries/budgets.toml");
         load_budgets_from_path(&path, None).expect("load repo registries/budgets.toml")
+    }
+
+    #[test]
+    fn live_scope_rejects_an_explicit_consumer_catalog_root() {
+        let root = temp_test_dir("live-catalog-root");
+        let missing_budget = root.join("missing.toml");
+        let args = ["--live", "--consumer-catalog-root", root.to_str().unwrap(),
+            "--budgets", missing_budget.to_str().unwrap()].map(str::to_owned);
+        assert_eq!(run(&args), ExitCode::from(2));
+    }
+
+    fn sample_contract_md() -> String {
+        let template = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("CONTRACT.md"))
+            .expect("read xtask/CONTRACT.md template for unit test");
+        let (_, sections) = template.split_once("\n## Purpose\n").unwrap();
+        format!("# Scope unit fixture\n\n- **Authoring bead:** `BD-012`\n- **Earliest consuming bead:** `BD-013`\n\n## Purpose\n{sections}")
+    }
+
+    const SAMPLE_CONSUMERS: &str = concat!(
+        r#"{"id":"fpl-bd-001-gvy","external_ref":"BD-001","labels":["m0"]}"#, "\n",
+        r#"{"id":"fpl-bd-002-demo","external_ref":"BD-002","labels":["m0"],"title":"xtask","dependencies":[{"issue_id":"fpl-bd-002-demo","depends_on_id":"fpl-bd-001-gvy","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-012-odd","external_ref":"BD-012","labels":["m0"]}"#, "\n",
+        r#"{"id":"fpl-bd-013-u8u","external_ref":"BD-013","labels":["m0"],"description":"fpline-core fpline-units fpline-service fpline-hydro fpline-runtime xtask","dependencies":[{"issue_id":"fpl-bd-013-u8u","depends_on_id":"fpl-bd-012-odd","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-014-demo","external_ref":"BD-014","labels":["m0"],"acceptance_criteria":"use core types","dependencies":[{"issue_id":"fpl-bd-014-demo","depends_on_id":"fpl-bd-013-u8u","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-015-demo","external_ref":"BD-015","labels":["m0"],"notes":"use fpline-core"}"#, "\n",
+        r#"{"id":"fpl-bd-016-demo","external_ref":"BD-016","labels":["m0"],"design":"calculate a score","dependencies":[{"issue_id":"fpl-bd-016-demo","depends_on_id":"fpl-bd-012-odd","type":"blocks"}]}"#, "\n",
+        r#"{"id":"fpl-bd-100-demo","external_ref":"BD-100","labels":["m1"]}"#, "\n",
+    );
+
+    fn evaluate_profile_scope(meta: &CargoMetadata, opts: &ScopeEvalOptions<'_>) -> ProfileScopeReport {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        evaluate_profile_scope_with_catalog(meta, opts, &catalog)
+    }
+
+    #[test]
+    fn first_consumer_requires_one_visible_declaration_distinct_from_authorship() {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        let author = "- **Authoring bead:** `BD-012`";
+        let short = "- **Earliest consuming bead:** `BD-013` (`fpl-bd-013-u8u`)";
+        let long = "- **Earliest consuming bead (§42.4 timing rule):** `BD-013`";
+        let visible = |body: &str| eligible_consumer(body, &catalog, "fpline-core", Milestone::M0);
+        assert_eq!(visible(&format!("{author}\n{short}")).unwrap(), "BD-013");
+        assert_eq!(visible(&format!("{author}\n{long}")).unwrap(), "BD-013");
+        assert!(visible(short).unwrap_err().contains("visible authoring bead"));
+        let invented = short.replace("BD-013", "BD-999");
+        for hidden in [
+            format!("<!--\n{short}\n-->\n"),
+            format!("<!-- one --> <!--\n{short}\n-->\n"),
+            format!("```md\n{short}\n```\n"),
+            format!("~~~\n    ~~~\n{short}\n~~~\n"),
+            format!("    {short}\n"),
+            format!("Free prose: {short}\n"),
+            "- **Example Earliest consuming bead:** `BD-013`\n".to_owned(),
+            "# A contract (BD-013)\n".to_owned(),
+            "- Bead: BD-013\n".to_owned(),
+            format!("{short}\n{long}\n"),
+            format!("{short}\n- Earliest consuming bead: BD-001\n"),
+        ] {
+            assert!(visible(&format!("{author}\n{hidden}")).is_err(), "{hidden:?}");
+        }
+        for declared_author in ["# A contract (BD-013)", "- **Beads:** BD-012, BD-013"] {
+            assert!(visible(&format!("{declared_author}\n{short}")).unwrap_err().contains("distinct from the authoring bead"));
+        }
+        let accompanying_docs = format!(
+            "# A contract (BD-012)\n<!--\n{invented}\n-->\n~~~markdown\n{invented}\n~~~\n{short}\n"
+        );
+        assert_eq!(visible(&accompanying_docs).unwrap(), "BD-013");
+    }
+
+    #[test]
+    fn first_consumer_binds_to_a_known_bead_in_the_first_ship_milestone() {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        let check = |id| eligible_consumer(
+            &format!("- Authoring bead: BD-012\n- Earliest consuming bead: {id}"),
+            &catalog, "fpline-core", Milestone::M0,
+        );
+        assert_eq!(check("BD-013").unwrap(), "BD-013");
+        assert!(check("BD-999").unwrap_err().contains("absent from the checked-in bead export"));
+        assert!(check("BD-100").unwrap_err().contains("crate first ships at M0"));
+        assert!(check("`BD-013` (`fpl-bd-001-gvy`)").unwrap_err().contains("does not match tracker ID"));
+
+        assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("[\"m0\"]", "[]"))
+            .unwrap_err().contains("lacks its milestone"));
+        assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("[\"m0\"]", "[\"m0\",\"m1\"]"))
+            .unwrap_err().contains("ambiguous identity or milestone"));
+        assert!(parse_consumer_catalog(&SAMPLE_CONSUMERS.replace("\"BD-012\"", "\"BD-001\""))
+            .unwrap_err().contains("ambiguous identity or milestone"));
+    }
+
+    #[test]
+    fn first_consumer_requires_both_a_dependency_path_and_a_crate_mention() {
+        let catalog = parse_consumer_catalog(SAMPLE_CONSUMERS).unwrap();
+        let check = |id| eligible_consumer(
+            &format!("- Authors ignored as prose\n- Authoring bead: BD-012\n- Earliest consuming bead: {id}"),
+            &catalog, "fpline-core", Milestone::M0,
+        );
+        assert_eq!(check("BD-013").unwrap(), "BD-013");
+        assert!(check("BD-014").unwrap_err().contains("earlier eligible consumer BD-013"));
+        // An intermediate bead with no crate mention is still a dependency,
+        // but it does not outrank a real consumer later on that path.
+        let without_mention = SAMPLE_CONSUMERS.replace(
+            "fpline-core fpline-units fpline-service", "fpline-units fpline-service",
+        );
+        let transitive_catalog = parse_consumer_catalog(&without_mention).unwrap();
+        let contract = "- Authoring bead: BD-012\n- Earliest consuming bead: BD-014";
+        assert_eq!(eligible_consumer(contract, &transitive_catalog, "fpline-core", Milestone::M0).unwrap(), "BD-014");
+        assert!(check("BD-015").unwrap_err().contains("has no dependency path"));
+        assert!(check("BD-016").unwrap_err().contains("does not mention fpline-core"));
+        let missing_dep = SAMPLE_CONSUMERS.replace(
+            "\"depends_on_id\":\"fpl-bd-012-odd\"", "\"depends_on_id\":\"absent\"",
+        );
+        assert!(parse_consumer_catalog(&missing_dep).unwrap_err().contains("points to missing tracker ID"));
+    }
+
+    #[test]
+    fn missing_first_consumer_evidence_requires_the_export() {
+        let root = temp_test_dir("missing-consumer-export");
+        let export = root.join(".beads/issues.jsonl");
+        let error = load_consumer_catalog(&root).unwrap_err();
+        assert!(error.contains(&format!("{} absent", export.display())), "{error}");
+        assert!(error.contains("rch excludes .beads/ unless overlaid"), "{error}");
+        assert!(error.contains("clean overlay with an rch client that has the namespace fix"), "{error}");
+        assert!(error.contains("narrow the exclusion to the Beads database, WAL and lock files"), "{error}");
+    }
+
+    #[test]
+    fn first_consumer_accepts_checked_in_evidence_and_rejects_unrelated_m0_bead() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let catalog = load_consumer_catalog(root)?;
+        let fixture = root.join("data/fixtures/bd-003/workspace_clean/crates/fpline-core/CONTRACT.md");
+        let core = fs::read_to_string(&fixture)
+            .map_err(|e| format!("failed to read {}: {e}", fixture.display()))?;
+        let check = |text| eligible_consumer(text, &catalog, "fpline-core", Milestone::M0);
+        assert_eq!(check(&core)?, "BD-013");
+        let unrelated = core.replace("`BD-013`", "`BD-232` (`fpl-bd-232-ze8`)");
+        assert!(check(&unrelated).unwrap_err().contains("has no dependency path"));
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_consumers_cannot_be_replaced_by_a_later_eligible_bead() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let catalog = load_consumer_catalog(root)?;
+        let registry = load_repo_budgets();
+        for row in registry.crates.iter().filter(|row| row.status == crate::check_budgets::CrateStatus::Active) {
+            let path = root.join(row.contract.as_ref().expect("active budget contract path"));
+            let body = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            eligible_consumer(&body, &catalog, &row.crate_name, row.first_ship)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        for (name, first, later) in [
+            ("fpline-core", "BD-013", "BD-014"),
+            ("fpline-formats", "BD-014", "BD-015"),
+        ] {
+            let path = root.join("crates").join(name).join("CONTRACT.md");
+            let original = fs::read_to_string(path).map_err(|error| error.to_string())?;
+            assert_eq!(eligible_consumer(&original, &catalog, name, Milestone::M0)?, first);
+            let declared = format!("`{first}` (`{}`)", catalog.beads[first].tracker_id);
+            let replacement = format!("`{later}` (`{}`)", catalog.beads[later].tracker_id);
+            let mutated = original.replacen(&declared, &replacement, 1);
+            assert_ne!(mutated, original);
+            let refusal = eligible_consumer(&mutated, &catalog, name, Milestone::M0).unwrap_err();
+            assert!(refusal.contains(&format!("earlier eligible consumer {first}")), "{refusal}");
+        }
+        Ok(())
+    }
+
+    fn make_valid_test_crate(tmp: &Path, crate_name: &str) -> PathBuf {
+        let cdir = tmp.join("crates").join(crate_name);
+        fs::create_dir_all(cdir.join("src")).unwrap();
+        fs::write(
+            cdir.join("Cargo.toml"),
+            format!("[package]\nname = \"{crate_name}\"\nversion = \"0.0.1\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(cdir.join("src/lib.rs"), "pub fn ok() -> u64 { 1 }\n").unwrap();
+        fs::write(cdir.join("CONTRACT.md"), sample_contract_md()).unwrap();
+        cdir
+    }
+
+    fn write_empty_lifts(tmp: &Path) -> PathBuf {
+        let p = tmp.join("lifts.toml");
+        fs::write(&p, "schema_version = 2\n").unwrap();
+        p
     }
 
     fn sample_m0_profile() -> BuildProfile {
@@ -1206,19 +1697,84 @@ mod tests {
     }
 
     #[test]
+    fn scope_rejects_overflow_of_measured_loc_total() {
+        let registry = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("loc-total");
+        let lifts = write_empty_lifts(&tmp);
+        let core = make_valid_test_crate(&tmp, "fpline-core");
+        let units = make_valid_test_crate(&tmp, "fpline-units");
+        let mut meta = single_crate_meta("fpline-core", &core);
+        let more = single_crate_meta("fpline-units", &units);
+        meta.workspace_members.extend(more.workspace_members);
+        meta.packages.extend(more.packages);
+        meta.resolve_nodes.extend(more.resolve_nodes);
+        meta.resolve_root = None;
+        let scan = |core_loc| {
+            let overrides = BTreeMap::from([("fpline-core".into(), core_loc), ("fpline-units".into(), 1)]);
+            evaluate_profile_scope(&meta, &ScopeEvalOptions {
+                profile: &profile, invocation: "unit-loc-total", registry: &registry, variances: &BTreeMap::new(),
+                budget_adrs: &[], adr_dir: &tmp, repo_root: &tmp, lifts_path: &lifts,
+                budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
+                loc_overrides: Some(&overrides), extra_closures: &[],
+            })
+        };
+        let baseline = scan(1);
+        assert_eq!(baseline.verdict, "PASS", "{:?}", baseline.diagnostics);
+        assert_eq!(baseline.crates.len(), 2);
+        let overflow = scan(u64::MAX);
+        assert_eq!(overflow.verdict, "FAIL");
+        assert!(overflow.diagnostics.iter().any(|d| d.check == "check-scope::loc_total_overflow"));
+    }
+
+    #[test]
+    fn source_scope_counts_only_successful_reads() {
+        let registry = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("source-scan-io");
+        let crate_dir = make_valid_test_crate(&tmp, "fpline-units");
+        let meta = single_crate_meta("fpline-units", &crate_dir);
+        let lifts = write_empty_lifts(&tmp);
+        let scan = || evaluate_profile_scope(&meta, &ScopeEvalOptions {
+            profile: &profile, invocation: "unit-source-io", registry: &registry, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &tmp, repo_root: &tmp, lifts_path: &lifts,
+            budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        let baseline = scan();
+        assert_eq!(baseline.verdict, "PASS", "{:?}", baseline.diagnostics);
+        let test_dir = crate_dir.join("tests");
+        fs::create_dir_all(&test_dir).unwrap();
+        let extra = test_dir.join("extra.rs");
+        fs::write(&extra, "pub fn test_helper() {}\n").unwrap();
+        let clean = scan();
+        assert_eq!(clean.verdict, "PASS", "{:?}", clean.diagnostics);
+        assert_eq!(clean.closure_inspection.source_files_inspected, baseline.closure_inspection.source_files_inspected + 1);
+        fs::write(extra, [0xff]).unwrap();
+        let failed = scan();
+        assert!(failed.diagnostics.iter().any(|d| d.check == "check-scope::source_scan_error"));
+        assert_eq!(failed.verdict, "FAIL");
+        assert_eq!(failed.closure_inspection.source_files_inspected, baseline.closure_inspection.source_files_inspected);
+    }
+
+    #[test]
     fn scope_thresholds() {
         let reg = load_repo_budgets();
         let profile = sample_m0_profile();
-        let meta = single_crate_meta("fpline-units", Path::new("/nonexistent/fpline-units"));
+        let tmp = temp_test_dir("thr");
+        let cdir = make_valid_test_crate(&tmp, "fpline-units");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let meta = single_crate_meta("fpline-units", &cdir);
         let variances = BTreeMap::new();
-        let empty = Path::new("/nonexistent");
-        let adr = valid_adr_for("fpline-units", 10.0, 11.0);
+        let adr = valid_adr_for("fpline-units", 10.0, 12.0);
 
         let run_case = |loc: u64, adrs: &[ParsedBudgetAmendAdr]| -> ProfileScopeReport {
             let ov = BTreeMap::from([("fpline-units".to_string(), loc)]);
             let report = evaluate_profile_scope(&meta, &ScopeEvalOptions {
                 profile: &profile, invocation: "unit-thresholds", registry: &reg, variances: &variances,
-                budget_adrs: adrs, adr_dir: empty, repo_root: empty, lifts_path: empty,
+                budget_adrs: adrs, adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
                 budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
                 loc_overrides: Some(&ov), extra_closures: &[],
             });
@@ -1230,38 +1786,52 @@ mod tests {
 
         assert_eq!(run_case(7_900, &[]).crates[0].threshold, ThresholdVerdict::Pass);
         let r80 = run_case(8_000, &[]);
-        assert_eq!(r80.verdict, "PASS");
+        assert_eq!(r80.verdict, "PASS", "unexpected: {:?}", r80.diagnostics);
         assert_eq!(r80.crates[0].threshold, ThresholdVerdict::Warn);
         assert_eq!(run_case(10_000, &[]).verdict, "FAIL");
         let r100_adr = run_case(10_000, std::slice::from_ref(&adr));
-        assert_eq!(r100_adr.verdict, "PASS");
+        assert_eq!(r100_adr.verdict, "PASS", "unexpected: {:?}", r100_adr.diagnostics);
         assert_eq!(r100_adr.crates[0].threshold, ThresholdVerdict::PassAmended);
-        // PR2: exact 115% and 116% BLOCK even with a valid BUDGET-AMEND ADR.
+        for current_kloc in [None, Some(1.0), Some(10.0004)] {
+            let mutant = ParsedBudgetAmendAdr { current_kloc, ..adr.clone() };
+            let report = run_case(10_000, &[mutant]);
+            assert_eq!(report.verdict, "FAIL", "amendment starting at {current_kloc:?}");
+            assert_eq!(report.crates[0].threshold, ThresholdVerdict::FailNoAdr);
+            assert!(report.diagnostics.iter().any(|d| d.check == "check-scope::over_budget_no_adr"));
+        }
+        // PR2: exact 115% and 116% BLOCK even with a valid covering BUDGET-AMEND ADR.
         let r115 = run_case(11_500, std::slice::from_ref(&adr));
         assert_eq!(r115.verdict, "FAIL");
         assert_eq!(r115.crates[0].threshold, ThresholdVerdict::BlockCeiling);
+        assert_eq!(r115.crates[0].budget_amend_adr.as_deref(), Some("BUDGET-AMEND-001"));
         let r116 = run_case(11_600, std::slice::from_ref(&adr));
         assert_eq!(r116.verdict, "FAIL");
         assert_eq!(r116.crates[0].threshold, ThresholdVerdict::BlockCeiling);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn under_budget_unclassified() {
         let reg = load_repo_budgets();
         let profile = sample_m0_profile();
-        let meta = single_crate_meta("fpline-units", Path::new("/nonexistent/fpline-units"));
-        let empty = Path::new("/nonexistent");
+        let tmp = temp_test_dir("under");
+        let cdir = make_valid_test_crate(&tmp, "fpline-units");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let meta = single_crate_meta("fpline-units", &cdir);
         let ov = BTreeMap::from([("fpline-units".to_string(), 4_000)]);
         let report = evaluate_profile_scope(&meta, &ScopeEvalOptions {
             profile: &profile, invocation: "unit-under-budget", registry: &reg, variances: &BTreeMap::new(),
-            budget_adrs: &[], adr_dir: empty, repo_root: empty, lifts_path: empty,
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
             budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
             loc_overrides: Some(&ov), extra_closures: &[],
         });
-        assert_eq!(report.verdict, "PASS");
+        assert_eq!(report.verdict, "PASS", "unexpected: {:?}", report.diagnostics);
         let v = report.crates[0].variance.as_ref().unwrap();
         assert_eq!(v.class, VarianceClass::Unexplained);
         assert!(v.open);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1269,19 +1839,22 @@ mod tests {
         let reg = load_repo_budgets();
         let profile = sample_m0_profile();
         let tmp = temp_test_dir("var");
+        let cdir = make_valid_test_crate(&tmp, "fpline-units");
+        let lifts = write_empty_lifts(&tmp);
         let adr_dir = tmp.join("docs/adr");
         fs::create_dir_all(&adr_dir).unwrap();
-        let meta = single_crate_meta("fpline-units", Path::new("/nonexistent/fpline-units"));
-        let ov = BTreeMap::from([("fpline-units".to_string(), 3_500)]);
-        let eval_var = |toml_s: &str| {
+        let meta = single_crate_meta("fpline-units", &cdir);
+        let eval_at = |toml_s: &str, loc| {
             let v = parse_variances_toml(toml_s).unwrap();
+            let ov = BTreeMap::from([("fpline-units".to_string(), loc)]);
             evaluate_profile_scope(&meta, &ScopeEvalOptions {
                 profile: &profile, invocation: "var", registry: &reg, variances: &v, budget_adrs: &[],
-                adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &tmp.join("lifts.toml"),
+                adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
                 budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
                 loc_overrides: Some(&ov), extra_closures: &[],
             })
         };
+        let eval_var = |toml_s| eval_at(toml_s, 3_500);
 
         assert_eq!(eval_var("[[variance]]\ncrate = \"fpline-units\"\nclass = 1\nevidence = \"reused leaf\"\n").verdict, "PASS");
         assert_eq!(eval_var("[[variance]]\ncrate = \"fpline-units\"\nclass = 3\nevidence = \"deferred\"\n").verdict, "FAIL");
@@ -1289,8 +1862,47 @@ mod tests {
 
         let v4 = "[[variance]]\ncrate = \"fpline-units\"\nclass = 4\nevidence = \"removed\"\nscope_change_adr = \"ADR-SCOPE-001\"\n";
         assert_eq!(eval_var(v4).verdict, "FAIL");
-        fs::write(adr_dir.join("ADR-SCOPE-001.md"), "# ADR-SCOPE-001\n").unwrap();
-        assert_eq!(eval_var(v4).verdict, "PASS");
+        for measured in [8_000, 9_000, 10_000, 11_500] {
+            let report = eval_at(v4, measured);
+            assert!(report.diagnostics.iter().any(|d| d.check == "check-scope::removed_scope_requires_adr"));
+        }
+        let warn = eval_at("", 8_000);
+        assert_eq!(warn.verdict, "PASS");
+        assert_eq!(warn.crates[0].threshold, ThresholdVerdict::Warn);
+        assert_eq!(warn.crates[0].variance.as_ref().unwrap().class, VarianceClass::Unexplained);
+
+        // Missing Status, proposed, rejected, or prose-only substring MUST fail (REVIEW-falsepass-4 3.5).
+        let matches_units = "- **Crate:** `fpline-units`\n- **Decision:** `remove scope`\n";
+        let adr = adr_dir.join("ADR-SCOPE-001.md");
+        for status in ["", "- **Status:** rejected\n", "- **Status:** proposed\n"] {
+            fs::write(&adr, format!("# ADR-SCOPE-001\n{status}{matches_units}")).unwrap();
+            assert_eq!(eval_var(v4).verdict, "FAIL", "{status:?}");
+        }
+        for fields in [
+            "- **Crate:** `xtask`\n- **Decision:** `remove scope`\n",
+            "- **Crate:** `fpline-units`\n- **Decision:** `raise budget`\n",
+            "- **Crate:** `fpline-units`\n<!--\n- **Decision:** `remove scope`\n-->\n",
+        ] {
+            fs::write(&adr, format!("# ADR-SCOPE-001\n- **Status:** approved\n{fields}")).unwrap();
+            assert_eq!(eval_var(v4).verdict, "FAIL", "{fields:?}");
+        }
+        let budget_amend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/adr/BUDGET-AMEND-001.md");
+        fs::copy(budget_amend, adr_dir.join("BUDGET-AMEND-001.md")).unwrap();
+        let wrong_ref = v4.replace("ADR-SCOPE-001", "BUDGET-AMEND-001");
+        assert!(eval_var(&wrong_ref).diagnostics.iter().any(|d| d.check == "check-scope::removed_scope_requires_adr"));
+        fs::write(&adr, format!("# ADR-SCOPE-001\n- **Status:** approved\n{matches_units}")).unwrap();
+        assert_eq!(eval_var(v4).verdict, "PASS", "approved scope ADR must pass");
+        assert_eq!(eval_at(v4, 8_000).verdict, "PASS", "approved scope ADR at the warning threshold");
+
+        let fallback_ref = v4.replace("ADR-SCOPE-001", "ADR-SCOPE-002");
+        fs::write(adr_dir.join("scope-change-record.md"), format!("# ADR-SCOPE-002\n- **Status:** approved\n{matches_units}")).unwrap();
+        assert_eq!(eval_var(&fallback_ref).verdict, "PASS");
+        fs::write(adr_dir.join("000-unreadable.md"), [0xff]).unwrap();
+        let scan_error = eval_var(&fallback_ref);
+        assert_eq!(scan_error.verdict, "FAIL");
+        assert!(scan_error.diagnostics.iter().any(|d| d.check == "check-scope::scope_change_adr_scan_failed"
+            && d.message.contains("000-unreadable.md")));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1308,34 +1920,465 @@ mod tests {
         let (l2, _) = count_crate_non_test_loc(&tmp.join("two")).unwrap();
         assert_eq!(l1, l2);
         assert_eq!(l1, 8);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    // ========================================================================
+    // REVIEW-falsepass-4 3.1: Five LOC counter & target-walker failing cases
+    // ========================================================================
+
+    #[test]
+    fn loc_nested_inner_cfg_test_does_not_zero_file() {
+        // Case 1: nested `#![cfg(test)]` inside a module block MUST NOT zero prior production LOC.
+        let mut prod = String::new();
+        for n in 0..200 {
+            prod.push_str(&format!("pub fn prod_{n}() -> u64 {{ {n} }}\n"));
+        }
+        let with_inner_mod = format!(
+            "{prod}\nmod tests {{\n    #![cfg(test)]\n    #[test]\n    fn t() {{ assert_eq!(super::prod_0(), 0); }}\n}}\n"
+        );
+        let (loc1, _) = count_non_test_rust_loc_str(&with_inner_mod);
+        assert_eq!(loc1, 200, "nested mod tests {{ #![cfg(test)] }} must count all 200 prod lines");
+
+        let with_outer_and_inner = format!(
+            "{prod}\n#[cfg(test)]\nmod tests {{\n    #![cfg(test)]\n    #[test]\n    fn t() {{ assert_eq!(super::prod_0(), 0); }}\n}}\n"
+        );
+        let (loc2, _) = count_non_test_rust_loc_str(&with_outer_and_inner);
+        assert_eq!(loc2, 200, "#[cfg(test)] mod tests {{ #![cfg(test)] }} must count all 200 prod lines");
+
+        // File-level `#![cfg(test)]` at brace depth 0 still counts 0 LOC.
+        let whole_test_file = "#![cfg(test)]\nmod helper;\npub fn test_only() -> u64 { 42 }\n";
+        let (loc3, mods3) = count_non_test_rust_loc_str(whole_test_file);
+        assert_eq!(loc3, 0);
+        assert_eq!(mods3, vec!["helper".to_string()]);
+    }
+
+    #[test]
+    fn loc_cfg_test_comma_items_do_not_swallow_next_item() {
+        // Case 2: `#[cfg(test)]` on comma-terminated struct fields, generic fields, trailing fields
+        // before `}`, enum variants, and function parameters MUST NOT swallow the next production item.
+        let src = r#"
+pub struct State {
+    #[cfg(test)]
+    pub hook: u32,
+    #[cfg(test)]
+    pub map: BTreeMap<String, [u8; 32]>,
+    pub real: u32,
+    #[cfg(test)]
+    pub last_hook: u32
+}
+pub enum Mode {
+    #[cfg(test)]
+    Mock { a: u32, b: u32 },
+    #[cfg(test)]
+    Tuple(u32, u32),
+    Real,
+}
+pub fn handle(#[cfg(test)] h: u32, x: u32) -> u32 {
+    x + 1
+}
+pub fn handle_last(x: u32, #[cfg(test)] h: u32) -> u32 {
+    x + 2
+}
+"#;
+        let (loc, _) = count_non_test_rust_loc_str(src);
+        // Expected non-test lines:
+        // pub struct State { (1) + pub real: u32, (1) + } (1)
+        // + pub enum Mode { (1) + Real, (1) + } (1)
+        // + pub fn handle(..., x: u32) -> u32 { (1) + x + 1 (1) + } (1)
+        // + pub fn handle_last(x: u32, ...) -> u32 { (1) + x + 2 (1) + } (1)
+        // Total = 12.
+        assert_eq!(loc, 12, "comma/brace/paren-terminated #[cfg(test)] items must not swallow production code");
+    }
+
+    #[test]
+    fn loc_cfg_test_array_semicolon_and_use_braces_and_raw_strings() {
+        // Case 3: `;` inside `[u8; 32]` / `where T: Into<[u8; 4]>` / `const BUF: [u8; 32]`
+        // MUST NOT exit skip early; `#[cfg(test)] use foo::{\n bar,\n};` MUST NOT count trailing `;`;
+        // blank interior lines in raw strings and `#[doc = r#"]"#]` MUST be lexed accurately.
+        let mut test_body = String::new();
+        for n in 0..100 {
+            test_body.push_str(&format!("    let _x{n} = {n};\n"));
+        }
+        let src = format!(
+            "#[doc = r#\"]\"#]\n\
+             pub fn real_fn() -> &'static str {{\n\
+                 r#\"\n\n\n\"#\n\
+             }}\n\
+             #[cfg(test)]\n\
+             fn helper<T>(key: [u8; 32]) -> usize\n\
+             where\n\
+                 T: Into<[u8; 4]>,\n\
+             {{\n\
+             {test_body}\
+                 key.len()\n\
+             }}\n\
+             #[cfg(test)]\n\
+             const BUF: [u8; 32] = [0; 32];\n\
+             #[cfg(test)]\n\
+             use std::fmt::{{\n\
+                 Debug,\n\
+                 Display,\n\
+             }};\n"
+        );
+        let (loc, _) = count_non_test_rust_loc_str(&src);
+        // Non-test lines:
+        // 1: #[doc = r#"]"#]
+        // 2: pub fn real_fn() -> &'static str {
+        // 3: r#"
+        // (two blank lines inside raw string -> NOT counted)
+        // 4: "#
+        // 5: }
+        assert_eq!(loc, 5, "array semicolons, use braces, raw-string blanks, and doc raw-strings must count exactly 5 LOC");
+    }
+
+    #[test]
+    fn loc_out_of_line_test_mod_follows_rustc_resolution() {
+        // Case 4: `#[cfg(test)] mod tests;` in `src/foo.rs` resolves to `src/foo/tests.rs`
+        // (and `src/foo/tests/**`), NEVER dropping unrelated production `src/tests.rs`.
+        let tmp = temp_test_dir("rustc-mod");
+        fs::create_dir_all(tmp.join("src/foo/tests")).unwrap();
+        fs::write(tmp.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.0.1\"\nedition = \"2024\"\n").unwrap();
+        fs::write(tmp.join("src/lib.rs"), "pub mod foo;\npub mod tests;\n").unwrap();
+        fs::write(tmp.join("src/foo.rs"), "pub fn f() -> u32 { 1 }\n#[cfg(test)]\nmod tests;\n").unwrap();
+        fs::write(tmp.join("src/foo/tests.rs"), "pub fn test_helper() {\n    let a = 1;\n    let b = 2;\n    assert_eq!(a + b, 3);\n}\n").unwrap();
+        fs::write(tmp.join("src/foo/tests/extra.rs"), "pub fn deep_test() -> u32 { 99 }\n").unwrap();
+        // Production module named `src/tests.rs` (5 lines of production code)
+        fs::write(tmp.join("src/tests.rs"), "pub fn prod_diagnostics() -> u32 {\n    let x = 10;\n    let y = 20;\n    x + y\n}\n").unwrap();
+
+        let (loc, counted) = count_crate_non_test_loc(&tmp).expect("count rustc-mod");
+        // Expected: lib.rs (2) + foo.rs (1) + src/tests.rs (5) = 8 LOC.
+        assert_eq!(loc, 8, "src/foo/tests.rs must be excluded while src/tests.rs is counted; counted={counted:?}");
+        assert!(counted.iter().any(|p| p.ends_with("src/tests.rs")), "production src/tests.rs must be counted");
+        assert!(!counted.iter().any(|p| p.ends_with("src/foo/tests.rs")), "test src/foo/tests.rs must be excluded");
+        assert!(!counted.iter().any(|p| p.ends_with("src/foo/tests/extra.rs")), "test src/foo/tests/extra.rs must be excluded");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn loc_walks_custom_lib_bin_build_path_and_include() {
+        // Case 5: `[lib] path`, `[[bin]] path`, `package.build`, `#[path = "..."] mod`, and `include!`
+        // outside `src/` MUST all be walked and counted (previously measured 0 LOC).
+        let tmp = temp_test_dir("custom-targets");
+        for sub in ["lib", "bins", "scripts", "ext", "gen"] {
+            fs::create_dir_all(tmp.join(sub)).unwrap();
+        }
+        fs::write(
+            tmp.join("Cargo.toml"),
+            "[package]\nname = \"custom\"\nversion = \"0.0.1\"\nedition = \"2024\"\nbuild = \"scripts/gen.rs\"\n\
+             [lib]\npath = \"lib/engine.rs\"\n\
+             [[bin]]\nname = \"cli\"\npath = \"bins/cli.rs\"\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("lib/engine.rs"),
+            "#[path = \"../ext/extra_mod.rs\"]\npub mod extra_mod;\ninclude!(\"../gen/table.rs\");\npub fn core_fn() -> u32 { 1 }\n",
+        )
+        .unwrap(); // 4 LOC
+        fs::write(tmp.join("bins/cli.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap(); // 3 LOC
+        fs::write(tmp.join("scripts/gen.rs"), "fn main() {}\n").unwrap(); // 1 LOC
+        fs::write(tmp.join("ext/extra_mod.rs"), "pub fn ext() -> u32 {\n    42\n}\n").unwrap(); // 3 LOC
+        fs::write(tmp.join("gen/table.rs"), "pub const TBL: [u8; 2] = [1, 2];\n").unwrap(); // 1 LOC
+
+        let (loc, counted) = count_crate_non_test_loc(&tmp).expect("count custom targets");
+        assert_eq!(loc, 12, "all 5 non-src files must be counted (4+3+1+3+1=12); counted={counted:?}");
+        for suffix in ["lib/engine.rs", "bins/cli.rs", "scripts/gen.rs", "ext/extra_mod.rs", "gen/table.rs"] {
+            assert!(counted.iter().any(|p| p.ends_with(suffix)), "missing {suffix} in {counted:?}");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    // ========================================================================
+    // REVIEW-falsepass-4 3.2, 3.4, 3.5 tests
+    // ========================================================================
+
+    #[test]
+    fn scope_filters_to_profile_reachable_closure_and_budgets_tool_metadata() {
+        // 3.2: (a) unreachable M3 crate in `meta.packages` must NOT be dragged into M0 profile;
+        //      (b) `--tool-metadata` (`extra_closures`) MUST enter the LOC budget loop.
+        let reg = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("closure-tool");
+        let svc_dir = make_valid_test_crate(&tmp, "fpline-service");
+        let hydro_dir = make_valid_test_crate(&tmp, "fpline-hydro");
+        let xtask_dir = make_valid_test_crate(&tmp, "xtask");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+
+        let mut meta = single_crate_meta("fpline-service", &svc_dir);
+        let hydro_id = format!("path+file://{}#fpline-hydro@0.0.1", hydro_dir.display());
+        meta.packages.insert(hydro_id.clone(), MetaPackage {
+            id: hydro_id.clone(), name: "fpline-hydro".into(), version: "0.0.1".into(), source: None, checksum: None,
+            license: None, license_file: None, manifest_path: hydro_dir.join("Cargo.toml").to_string_lossy().into(),
+            links: None, has_build_script: false, bin_targets: vec![], dependencies: vec![], declared_features: BTreeMap::new(),
+        });
+        meta.workspace_members.insert(hydro_id.clone());
+        meta.resolve_nodes.insert(hydro_id, ResolveNode { id: format!("path+file://{}#fpline-hydro@0.0.1", hydro_dir.display()), features: vec![], deps: vec![] });
+
+        // Primary M0 evaluation: fpline-hydro is NOT reachable from fpline-service -> must NOT fail M0!
+        let r_m0 = evaluate_profile_scope(&meta, &ScopeEvalOptions {
+            profile: &profile, invocation: "m0-filtered", registry: &reg, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        assert_eq!(r_m0.verdict, "PASS", "unreachable fpline-hydro must not break M0: {:?}", r_m0.diagnostics);
+        assert!(!r_m0.crates.iter().any(|c| c.crate_name == "fpline-hydro"));
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let live_budgets = fs::read_to_string(repo.join("registries/budgets.toml")).unwrap();
+        let xtask_row = live_budgets.split("\n[[crate]]\n")
+            .find(|row| row.lines().any(|line| line == "crate = \"xtask\""))
+            .expect("live xtask row");
+        let planted_row = xtask_row.lines().filter(|line| !line.starts_with("budget_amend = "))
+            .map(|line| if line.starts_with("kloc_target = ") { "kloc_target = 1.0" } else { line })
+            .collect::<Vec<_>>().join("\n");
+        let planted_budgets = tmp.join("budgets.toml");
+        fs::write(&planted_budgets, live_budgets.replacen(xtask_row, &planted_row, 1)).unwrap();
+        let planted = load_budgets_from_path(&planted_budgets, None).expect("load planted budget registry");
+        let row = planted.by_name("xtask").unwrap();
+        assert_eq!(row.kloc_target, 1.0);
+        assert!(row.budget_amend.is_none());
+
+        // Attach xtask through tool metadata with the same measured LOC for both registries.
+        let tool_meta = single_crate_meta("xtask", &xtask_dir);
+        let ov = BTreeMap::from([("xtask".to_string(), 28_000)]);
+        let tool_opts = ScopeEvalOptions {
+            profile: &profile, invocation: "m0-with-tool", registry: &planted, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: Some(&ov), extra_closures: &[("tool", &tool_meta)],
+        };
+        let r_tool = evaluate_profile_scope(&meta, &tool_opts);
+        assert_eq!(r_tool.verdict, "FAIL", "over-budget xtask in --tool-metadata must fail check-scope");
+        assert!(
+            r_tool.diagnostics.iter().any(|d| d.check == "check-scope::ceiling_exceeded" && d.crate_name == "xtask"),
+            "expected ceiling_exceeded for xtask in --tool-metadata, got: {:?}",
+            r_tool.diagnostics
+        );
+        let r_live = evaluate_profile_scope(&meta, &ScopeEvalOptions { registry: &reg, ..tool_opts });
+        assert_eq!(r_live.verdict, "PASS", "{:?}", r_live.diagnostics);
+        assert_eq!(r_live.crates.iter().find(|row| row.crate_name == "xtask").unwrap().governing_budget_loc, 32_000);
+        assert!(r_live.diagnostics.iter().any(|d| d.check == "check-scope::warning_threshold_80pct"
+            && d.crate_name == "xtask" && d.severity == "WARN"), "{:?}", r_live.diagnostics);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn neg_missing_contract_crate_dir_and_corrupt_lifts_all_fail() {
+        // REVIEW-falsepass-4 3.4: all three silent-PASS fallbacks MUST fail with explicit diagnostics.
+        let reg = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("fallbacks");
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let good_lifts = write_empty_lifts(&tmp);
+
+        // 1. Missing CONTRACT.md -> check-scope::contract_missing
+        let c_noc = make_valid_test_crate(&tmp, "fpline-units");
+        fs::remove_file(c_noc.join("CONTRACT.md")).unwrap();
+        let r1 = evaluate_profile_scope(&single_crate_meta("fpline-units", &c_noc), &ScopeEvalOptions {
+            profile: &profile, invocation: "no-contract", registry: &reg, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &good_lifts,
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        assert_eq!(r1.verdict, "FAIL");
+        assert!(r1.diagnostics.iter().any(|d| d.check == "check-scope::contract_missing" && d.crate_name == "fpline-units"));
+
+        // 2. Missing crate directory -> check-scope::crate_dir_missing
+        let missing_dir = tmp.join("does-not-exist/fpline-units");
+        let r2 = evaluate_profile_scope(&single_crate_meta("fpline-units", &missing_dir), &ScopeEvalOptions {
+            profile: &profile, invocation: "no-dir", registry: &reg, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &good_lifts,
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        assert_eq!(r2.verdict, "FAIL");
+        assert!(r2.diagnostics.iter().any(|d| d.check == "check-scope::crate_dir_missing" && d.crate_name == "fpline-units"));
+
+        // 3a. Missing lifts.toml -> check-scope::lifts_load_error
+        let c_ok = make_valid_test_crate(&tmp, "fpline-core");
+        let r3a = evaluate_profile_scope(&single_crate_meta("fpline-core", &c_ok), &ScopeEvalOptions {
+            profile: &profile, invocation: "missing-lifts", registry: &reg, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &tmp.join("missing-lifts.toml"),
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        assert_eq!(r3a.verdict, "FAIL");
+        assert!(r3a.diagnostics.iter().any(|d| d.check == "check-scope::lifts_load_error"));
+
+        // 3b. Syntactically corrupt lifts.toml -> check-scope::lifts_load_error
+        let bad_lifts = tmp.join("corrupt-lifts.toml");
+        fs::write(&bad_lifts, "[[lift]\nsource = \"unterminated\n").unwrap();
+        let r3b = evaluate_profile_scope(&single_crate_meta("fpline-core", &c_ok), &ScopeEvalOptions {
+            profile: &profile, invocation: "corrupt-lifts", registry: &reg, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &bad_lifts,
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        });
+        assert_eq!(r3b.verdict, "FAIL");
+        assert!(r3b.diagnostics.iter().any(|d| d.check == "check-scope::lifts_load_error"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn neg_unapproved_and_insufficient_adrs_rejected_in_check_scope() {
+        // REVIEW-falsepass-4 3.5: proposed BUDGET-AMEND, insufficient proposed_kloc, and
+        // rejected/prose-only scope-change ADRs MUST all be rejected by check-scope.
+        let reg = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let tmp = temp_test_dir("adr-strict");
+        let cdir = make_valid_test_crate(&tmp, "fpline-units");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let meta = single_crate_meta("fpline-units", &cdir);
+
+        let proposed_md = "# `BUDGET-AMEND-010`\n- **Record ID:** `BUDGET-AMEND-010`\n- **Status:** `proposed`\n\
+                           - **Crate:** `fpline-units`\n- **Current kLOC:** `10.0`\n- **Proposed kLOC:** `11.0`\n\
+                           - **Raise-or-Split:** `raise`\n- **Consuming beads affected:** `BD-014`\n\n## Reason\nPending.\n";
+        let proposed_adr = parse_budget_amend_adr(proposed_md, Path::new("BUDGET-AMEND-010.md")).unwrap();
+
+        let tiny_md = "# `BUDGET-AMEND-011`\n- **Record ID:** `BUDGET-AMEND-011`\n- **Status:** `approved`\n\
+                       - **Crate:** `fpline-units`\n- **Current kLOC:** `10.0`\n- **Proposed kLOC:** `0.1`\n\
+                       - **Raise-or-Split:** `raise`\n- **Consuming beads affected:** `BD-014`\n\n## Reason\nToo small.\n";
+        let tiny_adr = parse_budget_amend_adr(tiny_md, Path::new("BUDGET-AMEND-011.md")).unwrap();
+
+        let ov_over = BTreeMap::from([("fpline-units".to_string(), 10_500)]);
+        for (tag, adrs) in [
+            ("proposed", vec![proposed_adr]),
+            ("insufficient_kloc", vec![tiny_adr]),
+        ] {
+            let r = evaluate_profile_scope(&meta, &ScopeEvalOptions {
+                profile: &profile, invocation: tag, registry: &reg, variances: &BTreeMap::new(),
+                budget_adrs: &adrs, adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
+                budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+                loc_overrides: Some(&ov_over), extra_closures: &[],
+            });
+            assert_eq!(r.verdict, "FAIL", "case {tag} must fail over-budget check");
+            assert!(r.diagnostics.iter().any(|d| d.check == "check-scope::over_budget_no_adr"));
+            assert_eq!(r.crates[0].budget_amend_adr, None);
+        }
+
+        // Prose-only mention of ADR-SCOPE-002 in an unrelated approved file must NOT satisfy class 4.
+        fs::write(
+            adr_dir.join("ADR-OTHER-999.md"),
+            "# ADR-OTHER-999\n- **Status:** `approved`\n\n## Notes\nWe rejected ADR-SCOPE-002 earlier.\n",
+        ).unwrap();
+        let ov_under = BTreeMap::from([("fpline-units".to_string(), 3_500)]);
+        let v4 = parse_variances_toml(
+            "[[variance]]\ncrate = \"fpline-units\"\nclass = 4\nevidence = \"removed\"\nscope_change_adr = \"ADR-SCOPE-002\"\n",
+        ).unwrap();
+        let r_prose = evaluate_profile_scope(&meta, &ScopeEvalOptions {
+            profile: &profile, invocation: "prose-only", registry: &reg, variances: &v4,
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
+            budgets_digest: "blake3:t", profiles_digest: "blake3:t", stack_lock_digest: None,
+            loc_overrides: Some(&ov_under), extra_closures: &[],
+        });
+        assert_eq!(r_prose.verdict, "FAIL");
+        assert!(r_prose.diagnostics.iter().any(|d| d.check == "check-scope::removed_scope_requires_adr"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn neg_copied_frankensim_in_m0_crate_caught() {
         let reg = load_repo_budgets();
         let tmp = temp_test_dir("copied-fsim");
-        let cdir = tmp.join("crates/fpline-core");
-        fs::create_dir_all(cdir.join("src")).unwrap();
-        fs::write(cdir.join("Cargo.toml"), "[package]\nname = \"fpline-core\"\nversion = \"0.0.1\"\n").unwrap();
+        let cdir = make_valid_test_crate(&tmp, "fpline-core");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
         fs::write(cdir.join("src/lifted_hash.rs"), "//! Provenance: frankensim crates/fs-core/src/hash.rs @ deadbeef; licence Rider\npub fn h() -> u64 { 1 }\n").unwrap();
         let report = evaluate_profile_scope(&single_crate_meta("fpline-core", &cdir), &ScopeEvalOptions {
             profile: &sample_m0_profile(), invocation: "copied-fsim", registry: &reg, variances: &BTreeMap::new(),
-            budget_adrs: &[], adr_dir: &tmp.join("docs/adr"), repo_root: &tmp, lifts_path: &tmp.join("lifts.toml"),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
             budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
             loc_overrides: None, extra_closures: &[],
         });
         assert_eq!(report.verdict, "FAIL");
         assert!(report.diagnostics.iter().any(|d| d.check == "check-scope::frankensim_copied_in_m0_m2" && d.crate_name == "fpline-core"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn closure_scan_reads_static_text_and_binary_includes() {
+        let reg = load_repo_budgets();
+        let tmp = temp_test_dir("included-fixture-fsim");
+        let cdir = make_valid_test_crate(&tmp, "fpline-core");
+        let lifts = write_empty_lifts(&tmp);
+        let meta = single_crate_meta("fpline-core", &cdir);
+        let profile = sample_m0_profile();
+        let fixtures = cdir.join("fixtures");
+        fs::create_dir_all(&fixtures).unwrap();
+        fs::write(
+            cdir.join("src/lib.rs"),
+            r#"pub const TEXT: &str = include_str!(/* path */ "../fixtures/example.txt");
+pub const BYTES: &[u8] = include_bytes! /* trivia */ (concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/record.bin") /* fixture origin */);
+"#,
+        ).unwrap();
+        let text = fixtures.join("example.txt");
+        let binary = fixtures.join("record.bin");
+        fs::write(&text, "ordinary fixture\n").unwrap();
+        fs::write(&binary, [0xff, 0x00, 0xfe]).unwrap();
+        let opts = ScopeEvalOptions {
+            profile: &profile, invocation: "included-fixture-fsim", registry: &reg,
+            variances: &BTreeMap::new(), budget_adrs: &[], adr_dir: &tmp,
+            repo_root: &tmp, lifts_path: &lifts, budgets_digest: "blake3:test",
+            profiles_digest: "blake3:test", stack_lock_digest: None,
+            loc_overrides: None, extra_closures: &[],
+        };
+        let clean = evaluate_profile_scope(&meta, &opts);
+        assert_eq!(clean.verdict, "PASS", "{:?}", clean.diagnostics);
+        assert_eq!(clean.crates[0].non_test_loc, 2, "embedded data must not count as Rust LOC");
+        assert_eq!(clean.closure_inspection.source_files_inspected, 4);
+        let closure = clean.closure_inspection.to_json_value();
+        assert_eq!(closure.get("excluded_edge_kinds"), Some(&JsonValue::Array(vec![jstr("dev")])));
+        assert_eq!(
+            closure.get("dev_only_edges").and_then(JsonValue::as_str),
+            Some("out of scope for this normal/build profile; no separate test closure resolved"),
+        );
+
+        let marker = b"//! Provenance: frankensim illustrative copied-source marker\n";
+        fs::write(&text, marker).unwrap();
+        fs::write(&binary, [&[0xff, b'\n'][..], marker.as_slice()].concat()).unwrap();
+        let rejected = evaluate_profile_scope(&meta, &opts);
+        assert_eq!(rejected.verdict, "FAIL");
+        assert_eq!(rejected.closure_inspection.frankensim_violations, 2, "{:?}", rejected.diagnostics);
+        for file in ["example.txt", "record.bin"] {
+            assert!(rejected.diagnostics.iter().any(|d| {
+                d.check == "check-scope::frankensim_copied_in_m0_m2" && d.message.contains(file)
+            }), "{:?}", rejected.diagnostics);
+        }
+
+        fs::write(
+            cdir.join("src/lib.rs"),
+            r#"#[doc = include_str!(fixture_path!())]
+pub const BYTES: &[u8] = r#include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), fixture_name!()));
+"#,
+        ).unwrap();
+        let unresolved = evaluate_profile_scope(&meta, &opts);
+        assert_eq!(unresolved.verdict, "FAIL");
+        let include_errors = unresolved.diagnostics.iter()
+            .filter(|d| d.check == "check-scope::unresolved_data_include")
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(include_errors.len(), 2, "{:?}", unresolved.diagnostics);
+        assert!(include_errors.iter().any(|msg| msg.contains("lib.rs:1:") && msg.contains("include_str!")));
+        assert!(include_errors.iter().any(|msg| msg.contains("lib.rs:2:") && msg.contains("include_bytes!")));
     }
 
     #[test]
     fn closure_inspection_records_d12_and_blocks_linked_frankensim() {
         let reg = load_repo_budgets();
         let tmp = temp_test_dir("d12");
-        let cdir = tmp.join("crates/fpline-runtime");
-        fs::create_dir_all(cdir.join("src")).unwrap();
-        fs::write(cdir.join("src/lib.rs"), "pub fn init() {}\n").unwrap();
+        let cdir = make_valid_test_crate(&tmp, "fpline-runtime");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
         let mut meta = single_crate_meta("fpline-runtime", &cdir);
+        let root_id = meta.resolve_root.clone().unwrap();
         meta.packages.insert("reg#asupersync@0.7.0".into(), MetaPackage {
             id: "reg#asupersync@0.7.0".into(), name: "asupersync".into(), version: "0.7.0".into(),
             source: Some("registry+https://github.com/rust-lang/crates.io-index".into()), checksum: None,
@@ -1343,20 +2386,22 @@ mod tests {
             manifest_path: String::new(), links: None, has_build_script: false, bin_targets: vec![],
             dependencies: vec![], declared_features: BTreeMap::new(),
         });
+        meta.resolve_nodes.insert("reg#asupersync@0.7.0".into(), ResolveNode { id: "reg#asupersync@0.7.0".into(), features: vec![], deps: vec![] });
+        meta.resolve_nodes.get_mut(&root_id).unwrap().deps.push(ResolveEdge {
+            pkg_id: "reg#asupersync@0.7.0".into(), name: "asupersync".into(), kinds: vec![None],
+        });
         let profile = sample_m0_profile();
         let empty_var = BTreeMap::new();
-        let adr_dir = tmp.join("docs/adr");
-        let lifts_path = tmp.join("lifts.toml");
         let run_eval = |m: &CargoMetadata, inv: &'static str| {
             evaluate_profile_scope(m, &ScopeEvalOptions {
                 profile: &profile, invocation: inv, registry: &reg, variances: &empty_var,
-                budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts_path,
+                budget_adrs: &[], adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts,
                 budgets_digest: "blake3:test", profiles_digest: "blake3:test", stack_lock_digest: None,
                 loc_overrides: None, extra_closures: &[],
             })
         };
         let clean = run_eval(&meta, "d12-clean");
-        assert_eq!(clean.verdict, "PASS");
+        assert_eq!(clean.verdict, "PASS", "unexpected: {:?}", clean.diagnostics);
         assert!(!clean.closure_inspection.certifies_rider_free);
         assert!(clean.closure_inspection.covered_dependencies.iter().any(|c| c.name == "asupersync"));
 
@@ -1366,9 +2411,78 @@ mod tests {
             checksum: None, license: None, license_file: None, manifest_path: String::new(),
             links: None, has_build_script: false, bin_targets: vec![], dependencies: vec![], declared_features: BTreeMap::new(),
         });
+        meta.resolve_nodes.insert("git#fs-matdb@0.1.0".into(), ResolveNode { id: "git#fs-matdb@0.1.0".into(), features: vec![], deps: vec![] });
+        meta.resolve_nodes.get_mut(&root_id).unwrap().deps.push(ResolveEdge {
+            pkg_id: "git#fs-matdb@0.1.0".into(), name: "fs_matdb".into(), kinds: vec![None],
+        });
         let bad = run_eval(&meta, "d12-fsim");
         assert_eq!(bad.verdict, "FAIL");
         assert!(bad.diagnostics.iter().any(|d| d.check == "check-scope::frankensim_linked_in_m0_m2"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn bd012_no_frankensim_in_closure() {
+        use crate::check_deps::DirectDep;
+        use crate::check_layers::{LayerEvalOptions, evaluate_profile_layers};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let registry = load_repo_budgets();
+        let profile = sample_m0_profile();
+        let adr_dir = root.join("docs/adr");
+        let lifts = root.join("registries/lifts.toml");
+        let baseline = single_crate_meta("fpline-core", &root.join("crates/fpline-core"));
+        let core_id = baseline.resolve_root.as_ref().unwrap();
+        let invocation = "bd012_no_frankensim_in_closure";
+        let layers = |meta: &CargoMetadata| evaluate_profile_layers(meta, &LayerEvalOptions {
+            profile: &profile, invocation, registry: &registry, repo_root: root,
+            adr_dir: &adr_dir, check_contracts_on_disk: true,
+        });
+        let scope = |meta: &CargoMetadata| evaluate_profile_scope(meta, &ScopeEvalOptions {
+            profile: &profile, invocation, registry: &registry, variances: &BTreeMap::new(),
+            budget_adrs: &[], adr_dir: &adr_dir, repo_root: root, lifts_path: &lifts,
+            budgets_digest: "blake3:test", profiles_digest: "blake3:test",
+            stack_lock_digest: None, loc_overrides: None, extra_closures: &[],
+        });
+        let clean_layers = layers(&baseline);
+        let clean_scope = scope(&baseline);
+        assert_eq!(clean_layers.verdict, "PASS", "{:?}", clean_layers.diagnostics);
+        assert_eq!(clean_scope.verdict, "PASS", "{:?}", clean_scope.diagnostics);
+
+        for name in ["fs-blake3", "fs-math"] {
+            let mut planted = baseline.clone();
+            let registry_source = "registry+https://github.com/rust-lang/crates.io-index";
+            let id = format!("{registry_source}#{name}@0.1.0");
+            // Synthetic Cargo resolution data. Neither package is fetched or built.
+            planted.packages.insert(id.clone(), MetaPackage {
+                id: id.clone(), name: name.into(), version: "0.1.0".into(),
+                source: Some(registry_source.into()),
+                checksum: None, license: None, license_file: None, manifest_path: String::new(),
+                links: None, has_build_script: false, bin_targets: vec![],
+                dependencies: vec![], declared_features: BTreeMap::new(),
+            });
+            planted.resolve_nodes.insert(id.clone(), ResolveNode {
+                id: id.clone(), features: vec![], deps: vec![],
+            });
+            planted.packages.get_mut(core_id).unwrap().dependencies.push(DirectDep {
+                name: name.into(), kind: None, optional: false,
+            });
+            planted.resolve_nodes.get_mut(core_id).unwrap().deps.push(ResolveEdge {
+                pkg_id: id, name: name.replace('-', "_"), kinds: vec![None],
+            });
+
+            let layer_result = layers(&planted);
+            assert_eq!(layer_result.verdict, "FAIL", "{name}");
+            assert!(layer_result.diagnostics.iter().any(|d| {
+                d.check == "check-layers::s0_external_dep" && d.from_crate == "fpline-core"
+                    && d.to_crate.as_deref() == Some(name)
+            }), "{name}: {:?}", layer_result.diagnostics);
+            let scope_result = scope(&planted);
+            assert_eq!(scope_result.verdict, "FAIL", "{name}");
+            assert!(scope_result.diagnostics.iter().any(|d| {
+                d.check == "check-scope::frankensim_linked_in_m0_m2" && d.crate_name == name
+            }), "{name}: {:?}", scope_result.diagnostics);
+        }
     }
 
     #[test]
@@ -1377,24 +2491,190 @@ mod tests {
         let mut reg_rev = reg.clone();
         reg_rev.crates.reverse();
         let profile = sample_m0_profile();
-        let meta = single_crate_meta("fpline-units", Path::new("/nonexistent/fpline-units"));
-        let empty = Path::new("/nonexistent");
+        let tmp = temp_test_dir("order-xtask");
+        let cdir = make_valid_test_crate(&tmp, "fpline-units");
+        let lifts = write_empty_lifts(&tmp);
+        let adr_dir = tmp.join("docs/adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let meta = single_crate_meta("fpline-units", &cdir);
         let ov = BTreeMap::from([("fpline-units".to_string(), 8_500)]);
         let r1 = evaluate_profile_scope(&meta, &ScopeEvalOptions {
             profile: &profile, invocation: "ord", registry: &reg, variances: &BTreeMap::new(), budget_adrs: &[],
-            adr_dir: empty, repo_root: empty, lifts_path: empty, budgets_digest: "blake3:t",
+            adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts, budgets_digest: "blake3:t",
             profiles_digest: "blake3:t", stack_lock_digest: None, loc_overrides: Some(&ov), extra_closures: &[],
         });
         let r2 = evaluate_profile_scope(&meta, &ScopeEvalOptions {
             profile: &profile, invocation: "ord", registry: &reg_rev, variances: &BTreeMap::new(), budget_adrs: &[],
-            adr_dir: empty, repo_root: empty, lifts_path: empty, budgets_digest: "blake3:t",
+            adr_dir: &adr_dir, repo_root: &tmp, lifts_path: &lifts, budgets_digest: "blake3:t",
             profiles_digest: "blake3:t", stack_lock_digest: None, loc_overrides: Some(&ov), extra_closures: &[],
         });
         assert_eq!(r1.to_json_value().to_canonical_json(), r2.to_json_value().to_canonical_json());
+        let _ = fs::remove_dir_all(&tmp);
 
-        // Honest count of `xtask` itself with zero exemptions (message 40185 rule 3).
+        // REVIEW-falsepass-4 3.2 + msg 40663: Honest count AND independent budget-verdict
+        // oracle for live `xtask` against live `registries/budgets.toml` and `docs/adr`.
+        // Tests verify the checker is correct (without hardcoding BLOCK); CI's live gate
+        // enforces repo compliance.
         let xtask_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = xtask_dir.parent().expect("repo root");
         let (xtask_loc, files) = count_crate_non_test_loc(xtask_dir).expect("count live xtask");
         assert!(xtask_loc > 0 && !files.is_empty());
+
+        // Independently parse `xtask`'s `kloc_target` directly from `registries/budgets.toml`.
+        let budgets_raw = fs::read_to_string(repo_root.join("registries/budgets.toml"))
+            .expect("read live registries/budgets.toml");
+        let mut expected_kloc: Option<f64> = None;
+        for block in budgets_raw.split("[[crate]]").skip(1) {
+            let mut is_xtask = false;
+            let mut kloc = None;
+            for line in block.lines() {
+                let t = line.trim();
+                if t == r#"crate = "xtask""# {
+                    is_xtask = true;
+                } else if let Some(rest) = t.strip_prefix("kloc_target")
+                    && let Some((_, val)) = rest.split_once('=')
+                {
+                    kloc = val.trim().parse::<f64>().ok();
+                }
+            }
+            if is_xtask {
+                expected_kloc = kloc;
+                break;
+            }
+        }
+        let expected_kloc = expected_kloc.expect("xtask kloc_target in budgets.toml");
+        let expected_gov_loc = (expected_kloc * 1000.0).round() as u64;
+
+        // Independently scan `docs/adr/BUDGET-AMEND*.md` for any approved/accepted covering ADR.
+        let mut has_accepted_covering_amend = false;
+        let adr_dir_live = repo_root.join("docs/adr");
+        if let Ok(entries) = fs::read_dir(&adr_dir_live) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !fname.starts_with("BUDGET-AMEND")
+                    || !fname.ends_with(".md")
+                    || fname.eq_ignore_ascii_case("BUDGET-AMEND-template.md")
+                {
+                    continue;
+                }
+                let Ok(body) = fs::read_to_string(&p) else { continue };
+                let mut adr_crate = String::new();
+                let mut adr_status = String::new();
+                let mut adr_current: Option<f64> = None;
+                let mut adr_proposed: Option<f64> = None;
+                for raw in body.lines() {
+                    let t = raw.trim().trim_start_matches('-').trim();
+                    let lower = t.to_ascii_lowercase();
+                    if (lower.starts_with("**crate:**") || lower.starts_with("crate:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        adr_crate = v.replace(['`', '*'], "").trim().to_string();
+                    } else if (lower.starts_with("**status:**") || lower.starts_with("status:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        adr_status = v.replace(['`', '*'], "").trim().to_ascii_lowercase();
+                    } else if (lower.starts_with("**current kloc:**") || lower.starts_with("current kloc:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        adr_current = v.replace(['`', '*'], "").trim().parse().ok();
+                    } else if (lower.starts_with("**proposed kloc:**") || lower.starts_with("proposed kloc:"))
+                        && let Some((_, v)) = t.split_once(':')
+                    {
+                        let clean = v.replace(['`', '*'], "");
+                        adr_proposed = clean.split_whitespace().next().and_then(|s| s.parse::<f64>().ok());
+                    }
+                }
+                let status_approved = (adr_status.starts_with("approved") || adr_status.starts_with("accepted"))
+                    && !["proposed", "rejected", "superseded", "draft", "candidate", "pending", "denied", "not", "revoked"]
+                        .iter()
+                        .any(|bad| adr_status.contains(bad));
+                let covers = adr_proposed.is_some_and(|pk| {
+                    let p_loc = (pk * 1000.0).round() as u64;
+                    pk > 0.0 && p_loc >= xtask_loc && p_loc > expected_gov_loc
+                });
+                if adr_crate == "xtask" && status_approved && covers && adr_current == Some(expected_kloc) {
+                    has_accepted_covering_amend = true;
+                }
+            }
+        }
+
+        // Independent threshold & verdict derivation (0.8x warn, 1.0x ADR gate, 1.15x hard ceiling).
+        let (lhs, gov) = (u128::from(xtask_loc) * 100, u128::from(expected_gov_loc));
+        let (expected_threshold, expected_verdict) = if expected_gov_loc == 0 || lhs >= gov * 115 {
+            (ThresholdVerdict::BlockCeiling, "FAIL")
+        } else if lhs >= gov * 100 {
+            if has_accepted_covering_amend {
+                (ThresholdVerdict::PassAmended, "PASS")
+            } else {
+                (ThresholdVerdict::FailNoAdr, "FAIL")
+            }
+        } else if lhs >= gov * 80 {
+            (ThresholdVerdict::Warn, "PASS")
+        } else {
+            (ThresholdVerdict::Pass, "PASS")
+        };
+
+        let live_adrs = load_budget_amend_adrs(&adr_dir_live).unwrap();
+        let xtask_meta = single_crate_meta("xtask", xtask_dir);
+        let live_report = evaluate_profile_scope(&xtask_meta, &ScopeEvalOptions {
+            profile: &profile,
+            invocation: "live-xtask-budget-check",
+            registry: &reg,
+            variances: &BTreeMap::new(),
+            budget_adrs: &live_adrs,
+            adr_dir: &adr_dir_live,
+            repo_root,
+            lifts_path: &repo_root.join("registries/lifts.toml"),
+            budgets_digest: "blake3:live",
+            profiles_digest: "blake3:live",
+            stack_lock_digest: None,
+            loc_overrides: None,
+            extra_closures: &[],
+        });
+        let usage = live_report
+            .crates
+            .iter()
+            .find(|c| c.crate_name == "xtask")
+            .expect("xtask usage row");
+        assert_eq!(usage.non_test_loc, xtask_loc);
+        assert_eq!(usage.governing_budget_loc, expected_gov_loc);
+        assert_eq!(usage.threshold, expected_threshold);
+        assert_eq!(
+            live_report.verdict,
+            expected_verdict,
+            "live xtask verdict mismatch: measured={} gov={} expected_threshold={} diags={:?}",
+            usage.non_test_loc,
+            usage.governing_budget_loc,
+            expected_threshold.as_str(),
+            live_report.diagnostics
+        );
+        let loc_str = xtask_loc.to_string();
+        match expected_threshold {
+            ThresholdVerdict::BlockCeiling => assert!(
+                live_report.diagnostics.iter().any(|d| d.severity == "FAIL"
+                    && d.check == "check-scope::ceiling_exceeded"
+                    && d.crate_name == "xtask"
+                    && d.message.contains(&loc_str)),
+                "expected check-scope::ceiling_exceeded diagnostic citing xtask and {loc_str}, got {:?}",
+                live_report.diagnostics
+            ),
+            ThresholdVerdict::FailNoAdr => assert!(
+                live_report.diagnostics.iter().any(|d| d.severity == "FAIL"
+                    && d.check == "check-scope::over_budget_no_adr"
+                    && d.crate_name == "xtask"
+                    && d.message.contains(&loc_str)),
+                "expected check-scope::over_budget_no_adr diagnostic citing xtask and {loc_str}, got {:?}",
+                live_report.diagnostics
+            ),
+            ThresholdVerdict::Warn => assert!(
+                live_report.diagnostics.iter().any(|d| d.severity == "WARN"
+                    && d.check == "check-scope::warning_threshold_80pct"
+                    && d.crate_name == "xtask"),
+                "expected check-scope::warning_threshold_80pct diagnostic for xtask, got {:?}",
+                live_report.diagnostics
+            ),
+            ThresholdVerdict::Pass | ThresholdVerdict::PassAmended => {}
+        }
     }
 }

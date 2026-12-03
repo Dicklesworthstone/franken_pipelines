@@ -7,20 +7,23 @@
 //! Std-only; reuses `crate::check_budgets` (BD-002) and `crate::check_deps` (BD-004).
 //! Emits CI diagnostics only (exit 0 pass, 1 fail, 2 CLI usage; never `FPLINE-REF-*`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::check_budgets::{
-    BudgetRegistry, BudgetRow, CrateStatus, Layer, Milestone, load_budgets_from_path,
+    BudgetRegistry, BudgetRow, CrateStatus, Layer, Milestone, checked_governing_loc, load_budgets_from_path,
     validate_contract_file,
 };
 use crate::check_deps::{
     BuildProfile, BuildProfilesManifest, CargoMetadata, MetaPackage,
     parse_build_profiles_toml, parse_cargo_metadata_json,
 };
+use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, timed_output};
 use crate::json::Json as JsonValue;
+use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata, profile_activation};
 
 const K_LEAF_ADAPTERS: &[(&str, &[&str])] = &[
     ("fpline-materials", &["fs-matdb"]),
@@ -89,6 +92,15 @@ impl CommonProfileArgs {
         self.adr_dir.clone().unwrap_or_else(|| self.repo_root.join("docs/adr"))
     }
 
+    pub(crate) fn checked_adr_dir(&self) -> Result<PathBuf, String> {
+        let path = self.adr_dir();
+        if self.adr_dir.is_some() {
+            Ok(path)
+        } else {
+            crate::rust_scan::resolve_contained_path(&self.repo_root, &path)
+        }
+    }
+
     /// Consumes a shared flag at `args[*i]`, advancing `*i` past consumed arguments.
     /// Returns `Ok(true)` if handled, `Ok(false)` if unknown, `Err(msg)` if missing value.
     pub(crate) fn parse_one(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
@@ -115,6 +127,9 @@ impl CommonProfileArgs {
             "--live" => self.allow_live = true,
             "--json" => self.json_mode = true,
             _ => return Ok(false),
+        }
+        if self.allow_live && (!self.metadata_map.is_empty() || self.metadata_dir.is_some()) {
+            return Err("--live is mutually exclusive with --metadata and --metadata-dir".into());
         }
         Ok(true)
     }
@@ -289,35 +304,165 @@ pub struct ParsedBudgetAmendAdr {
 
 impl ParsedBudgetAmendAdr {
     pub fn is_valid_amendment(&self) -> bool {
-        self.record_id.starts_with("BUDGET-AMEND-")
-            && self.record_id.len() > "BUDGET-AMEND-".len()
+        crate::check_budgets::is_valid_budget_amend_ref(&self.record_id)
             && !self.record_id.contains("NNN")
             && !self.crate_name.is_empty()
             && !self.crate_name.contains('<')
             && matches!(self.raise_or_split.as_deref(), Some("raise") | Some("split"))
             && self.reason.as_deref().is_some_and(|r| !r.trim().is_empty())
             && !self.consuming_beads.is_empty()
-            && !matches!(self.status.as_str(), "rejected" | "superseded")
+            && self.proposed_kloc.and_then(checked_governing_loc).is_some()
+            && self.status.eq_ignore_ascii_case("approved")
+    }
+
+    pub fn covers_measured_loc(&self, measured_loc: u64, governing_kloc: f64) -> bool {
+        if !self.is_valid_amendment() || self.current_kloc != Some(governing_kloc) {
+            return false;
+        }
+        let Some(governing_loc) = checked_governing_loc(governing_kloc) else {
+            return false;
+        };
+        let Some(proposed_loc) = self.proposed_kloc.and_then(checked_governing_loc) else {
+            return false;
+        };
+        if proposed_loc < measured_loc {
+            return false;
+        }
+        if self.raise_or_split.as_deref() == Some("raise") && proposed_loc <= governing_loc {
+            return false;
+        }
+        true
     }
 }
 
+pub(crate) fn is_approved_status_value(raw: &str) -> bool {
+    let head = raw
+        .split("*(")
+        .next()
+        .unwrap_or(raw)
+        .split(';')
+        .next()
+        .unwrap_or(raw)
+        .split('(')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .trim_matches('`')
+        .trim()
+        .to_ascii_lowercase();
+    if head.is_empty() {
+        return false;
+    }
+    let words: Vec<&str> = head
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "rejected" | "superseded" | "proposed" | "draft" | "candidate" | "pending" | "denied" | "not" | "revoked"
+        )
+    }) {
+        return false;
+    }
+    matches!(words[0], "approved" | "accepted")
+}
+
+pub(crate) fn parse_adr_status(markdown: &str) -> Option<String> {
+    for (idx, raw_line) in markdown.lines().enumerate() {
+        let line = raw_line.trim();
+        if idx > 0 && line.starts_with("## ") {
+            break;
+        }
+        if idx >= 40 {
+            break;
+        }
+        if let Some(status) = extract_adr_status_field(line) {
+            return Some(status.to_string());
+        }
+    }
+    None
+}
+
+fn extract_adr_status_field(line: &str) -> Option<&str> {
+    if let Some((label, value)) = extract_bullet_field(line)
+        && label.eq_ignore_ascii_case("status")
+    {
+        return Some(value);
+    }
+    let plain = markdown_list_item_body(line).unwrap_or(line).trim();
+    let (label, value) = plain.split_once(':')?;
+    label.trim().trim_matches('*').eq_ignore_ascii_case("status").then(|| value.trim())
+}
+
+pub(crate) fn has_approved_adr_status(markdown: &str) -> bool {
+    parse_adr_status(markdown).is_some_and(|s| is_approved_status_value(&s))
+}
+
 pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<ParsedBudgetAmendAdr> {
-    let (mut record_id, mut status, mut crate_name) = (String::new(), "proposed".to_string(), String::new());
+    let (mut record_id, mut status, mut crate_name) = (String::new(), String::new(), String::new());
     let (mut current_kloc, mut proposed_kloc, mut raise_or_split) = (None, None, None);
     let mut consuming_beads = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut scalar_indent = None;
+    let mut blank_since_field = false;
 
-    for line in markdown.lines().map(str::trim) {
-        let Some((label, raw_val)) = extract_bullet_field(line) else { continue };
-        let val = raw_val.split("*(").next().unwrap_or(raw_val).trim().trim_matches('`').trim();
-        match label.to_ascii_lowercase().as_str() {
-            "record id" => record_id = val.to_string(),
-            "status" => if let Some(t) = val.split_whitespace().next() { status = t.to_ascii_lowercase(); },
-            "crate" => crate_name = val.to_string(),
-            "current kloc" => current_kloc = parse_leading_f64(val),
-            "proposed kloc" => proposed_kloc = parse_leading_f64(val),
-            "raise-or-split" => raise_or_split = val.split_whitespace().next().map(str::to_ascii_lowercase),
+    for markdown_line in markdown_content_lines(markdown) {
+        let line = markdown_line.visible.trim();
+        let indent = markdown_line.visible.len() - markdown_line.visible.trim_start().len();
+        let heading = line.starts_with("## ") && !markdown_indented_code(&markdown_line.visible);
+        if heading && scalar_indent.is_none_or(|field_indent| indent <= field_indent) {
+            break;
+        }
+
+        for comment in &markdown_line.comments {
+            if let Some(label) = budget_metadata_label(comment)
+                && !seen.insert(label)
+            {
+                return None;
+            }
+        }
+        if line.is_empty() {
+            blank_since_field |= markdown_line.comments.is_empty();
+            continue;
+        }
+        let label = budget_metadata_label(line);
+        let field = extract_bullet_field(line)
+            .or_else(|| extract_adr_status_field(line).map(|value| ("status", value)));
+        let peer_item = markdown_list_item_body(line).is_some();
+        if scalar_indent.is_some_and(|field_indent| {
+            indent > field_indent || (!blank_since_field && !peer_item && field.is_none())
+        }) {
+            return None;
+        }
+        scalar_indent = None;
+        blank_since_field = false;
+        if markdown_indented_code(&markdown_line.visible) {
+            continue;
+        }
+        if !markdown_line.comments.is_empty() && (field.is_some() || label.is_some() || peer_item) {
+            return None;
+        }
+        let Some(label) = label else { continue };
+        if !seen.insert(label) {
+            return None;
+        }
+        let (_, raw_val) = field?;
+        if label != "consuming beads affected" {
+            scalar_indent = Some(indent);
+        }
+        match label {
+            "record id" => record_id = budget_field_atom(raw_val)?.to_string(),
+            "status" => status = budget_field_atom(raw_val)?.to_string(),
+            "crate" => crate_name = budget_field_atom(raw_val)?.to_string(),
+            "current kloc" => current_kloc = Some(parse_budget_kloc(raw_val)?),
+            "proposed kloc" => proposed_kloc = Some(parse_budget_kloc(raw_val)?),
+            "raise-or-split" => raise_or_split = Some(budget_field_atom(raw_val)?.to_ascii_lowercase()),
             "consuming beads affected" => {
-                for tok in val.split(|c: char| c == ',' || c.is_whitespace()) {
+                for tok in raw_val.split(|c: char| c == ',' || c.is_whitespace()) {
                     let t = tok.trim_matches(|c: char| matches!(c, '`' | ';' | '.'));
                     if is_bead_id(t) { consuming_beads.push(t.to_string()); }
                 }
@@ -341,32 +486,48 @@ pub fn parse_budget_amend_adr(markdown: &str, source_path: &Path) -> Option<Pars
     })
 }
 
-fn sorted_md_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension().and_then(|e| e.to_str()) == Some("md")
-                && p.file_name().and_then(|s| s.to_str()).is_some_and(|n| !n.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
-        })
-        .collect();
-    paths.sort();
-    paths
+pub(crate) fn read_adr_markdown(dir: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let canonical = dir.canonicalize().map_err(|e| format!("failed to resolve ADR directory {}: {e}", dir.display()))?;
+    let entries = fs::read_dir(&canonical).map_err(|e| format!("failed to read ADR directory {}: {e}", dir.display()))?;
+    let paths = crate::rust_scan::sort_directory_entries(entries.map(|entry| entry.map(|entry| entry.path())))
+        .map_err(|e| format!("failed to enumerate ADR directory {}: {e}", dir.display()))?;
+    let mut documents = Vec::new();
+    for path in paths {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("md")
+            || path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("BUDGET-AMEND-template.md"))
+        {
+            continue;
+        }
+        if let Some(text) = read_contained_adr(&canonical, &path)? {
+            documents.push((path, text));
+        }
+    }
+    Ok(documents)
 }
 
-pub fn load_budget_amend_adrs(adr_dir: &Path) -> Vec<ParsedBudgetAmendAdr> {
-    sorted_md_files(adr_dir)
-        .into_iter()
-        .filter_map(|p| fs::read_to_string(&p).ok().and_then(|t| parse_budget_amend_adr(&t, &p)))
-        .collect()
+pub(crate) fn read_contained_adr(root: &Path, path: &Path) -> Result<Option<String>, String> {
+    let resolved = crate::rust_scan::resolve_contained_path(root, path)?;
+    let metadata = fs::metadata(&resolved).map_err(|e| format!("failed to inspect ADR {}: {e}", path.display()))?;
+    if metadata.is_dir() { return Ok(None); }
+    if !metadata.is_file() { return Err(format!("ADR {} is not a regular file", path.display())); }
+    fs::read_to_string(resolved).map(Some).map_err(|e| format!("failed to read ADR {}: {e}", path.display()))
 }
 
-fn load_hub_adr_allowed_edges(adr_dir: &Path) -> BTreeSet<String> {
+pub fn load_budget_amend_adrs(adr_dir: &Path) -> Result<Vec<ParsedBudgetAmendAdr>, String> {
+    Ok(parse_budget_amend_documents(&read_adr_markdown(adr_dir)?))
+}
+
+fn parse_budget_amend_documents(documents: &[(PathBuf, String)]) -> Vec<ParsedBudgetAmendAdr> {
+    documents.iter().filter_map(|(path, text)| parse_budget_amend_adr(text, path)).collect()
+}
+
+fn hub_adr_allowed_edges(documents: &[(PathBuf, String)]) -> BTreeSet<String> {
     let mut allowed = BTreeSet::new();
-    for path in sorted_md_files(adr_dir) {
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+    for (_, text) in documents {
+        // REVIEW-falsepass-4 3.5: only approved/accepted ADRs may lift a §42.3 fpline-hub deny.
+        if !has_approved_adr_status(text) {
+            continue;
+        }
         for line in text.lines().map(str::trim) {
             if let Some(rest) = line.strip_prefix("fpline-hub-edge:") {
                 let target = rest.trim().trim_matches('`');
@@ -383,14 +544,135 @@ fn load_hub_adr_allowed_edges(adr_dir: &Path) -> BTreeSet<String> {
     allowed
 }
 
-fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {
-    let rest = line.strip_prefix("- **").or_else(|| line.strip_prefix("* **"))?;
+pub(crate) fn visible_markdown_lines(text: &str) -> impl Iterator<Item = &str> {
+    markdown_content_lines(text).filter_map(|line| line.before_comment.map(str::trim))
+}
+
+struct MarkdownContentLine<'a> {
+    before_comment: Option<&'a str>,
+    visible: Cow<'a, str>,
+    comments: Vec<&'a str>,
+}
+
+fn markdown_indented_code(line: &str) -> bool {
+    line.starts_with("    ") || line.starts_with('\t')
+}
+
+fn markdown_content_lines(text: &str) -> impl Iterator<Item = MarkdownContentLine<'_>> {
+    let mut comment = false;
+    let mut fence: Option<(u8, usize)> = None;
+    text.lines().filter_map(move |raw| {
+        if let Some((marker, length)) = fence {
+            let line = raw.trim_start_matches(' ');
+            if raw.len() - line.len() > 3 { return None; }
+            let count = line.bytes().take_while(|byte| *byte == marker).count();
+            if count >= length && line[count..].trim().is_empty() { fence = None; }
+            return None;
+        }
+        let mut comments = Vec::new();
+        let after_open_comment = if comment {
+            let Some((hidden, rest)) = raw.split_once("-->") else {
+                return Some(MarkdownContentLine {
+                    before_comment: None,
+                    visible: Cow::Borrowed(""),
+                    comments: vec![raw],
+                });
+            };
+            comment = false;
+            comments.push(hidden);
+            rest
+        } else {
+            raw
+        };
+        if markdown_indented_code(after_open_comment) {
+            return Some(MarkdownContentLine {
+                before_comment: None,
+                visible: Cow::Borrowed(after_open_comment),
+                comments,
+            });
+        }
+        let line = after_open_comment.trim();
+        if let Some(marker @ (b'`' | b'~')) = line.as_bytes().first().copied() {
+            let count = line.bytes().take_while(|byte| *byte == marker).count();
+            if count >= 3 {
+                fence = Some((marker, count));
+                return Some(MarkdownContentLine {
+                    before_comment: None,
+                    visible: Cow::Borrowed(after_open_comment),
+                    comments,
+                });
+            }
+        }
+        let (before_comment, visible) = if let Some((before, after)) = after_open_comment.split_once("<!--") {
+            let mut visible = before.to_owned();
+            let mut rest = after;
+            loop {
+                let Some((hidden, tail)) = rest.split_once("-->") else {
+                    comments.push(rest);
+                    comment = true;
+                    break;
+                };
+                comments.push(hidden);
+                if let Some((before, after)) = tail.split_once("<!--") {
+                    visible.push_str(before);
+                    rest = after;
+                } else {
+                    visible.push_str(tail);
+                    break;
+                }
+            }
+            (before, Cow::Owned(visible))
+        } else {
+            (after_open_comment, Cow::Borrowed(after_open_comment))
+        };
+        Some(MarkdownContentLine { before_comment: Some(before_comment), visible, comments })
+    })
+}
+
+fn markdown_list_item_body(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let marker_end = match *bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            if digits > 9 || !matches!(bytes.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let rest = &line[marker_end..];
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start())
+}
+
+fn budget_metadata_label(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    let line = markdown_list_item_body(line).unwrap_or(line);
+    let (label, _) = line.split_once(':')?;
+    let label = label.trim().trim_matches('*').trim();
+    ["record id", "status", "crate", "current kloc", "proposed kloc", "raise-or-split", "consuming beads affected"]
+        .into_iter().find(|key| label.eq_ignore_ascii_case(key))
+}
+
+pub(crate) fn extract_bullet_field(line: &str) -> Option<(&str, &str)> {
+    let rest = markdown_list_item_body(line)?.strip_prefix("**")?;
     let (label, val) = rest.split_once(":**")?;
     Some((label, val.trim()))
 }
 
-fn parse_leading_f64(s: &str) -> Option<f64> {
-    s.split_whitespace().next()?.trim_matches(|c: char| matches!(c, '`' | ',')).parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+fn budget_field_atom(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let atom = if let Some(quoted) = value.strip_prefix('`') {
+        quoted.strip_suffix('`')?
+    } else {
+        value
+    };
+    (!atom.is_empty() && !atom.contains(|ch: char| ch == '`' || ch.is_whitespace())).then_some(atom)
+}
+
+fn parse_budget_kloc(value: &str) -> Option<f64> {
+    budget_field_atom(value)?.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn extract_section_body(markdown: &str, heading_prefix: &str) -> Option<String> {
@@ -566,7 +848,7 @@ fn edge_kind_in_profile(kind: &Option<String>, profile: &BuildProfile) -> bool {
     }
 }
 
-fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfile) -> BTreeSet<String> {
+pub(crate) fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfile) -> BTreeSet<String> {
     let wanted_pkgs: BTreeSet<&str> = profile.process.values().map(|p| p.package.as_str()).collect();
     let wanted_bins: BTreeSet<&str> = profile.binaries.iter().map(String::as_str).collect();
     let mut roots: BTreeSet<String> = meta
@@ -587,7 +869,18 @@ fn select_profile_root_ids(meta: &CargoMetadata, profile: &BuildProfile) -> BTre
     roots
 }
 
-fn reachable_resolved_ids(meta: &CargoMetadata, roots: &BTreeSet<String>, profile: &BuildProfile) -> BTreeSet<String> {
+pub(crate) fn require_all_profile_roots(meta: &CargoMetadata, profile: &BuildProfile) -> Result<(), String> {
+    if profile.process.is_empty() {
+        return Err(format!("profile `{}` has no declared processes", profile.id));
+    }
+    for (process, spec) in &profile.process {
+        meta.profile_package_id(&spec.package)
+            .map_err(|error| format!("profile `{}` process `{process}`: {error}", profile.id))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn reachable_resolved_ids(meta: &CargoMetadata, roots: &BTreeSet<String>, profile: &BuildProfile) -> BTreeSet<String> {
     let mut visited = BTreeSet::new();
     let mut q: VecDeque<String> = roots.iter().cloned().collect();
     while let Some(curr) = q.pop_front() {
@@ -723,8 +1016,18 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
 
     let row_by_name: BTreeMap<String, &BudgetRow> = opts.registry.crates.iter().map(|r| (r.crate_name.clone(), r)).collect();
     let layer_by_name = crate_layer_map(opts.registry);
-    let budget_adrs = load_budget_amend_adrs(opts.adr_dir);
-    let hub_adr_edges = load_hub_adr_allowed_edges(opts.adr_dir);
+    let adr_documents = match read_adr_markdown(opts.adr_dir) {
+        Ok(documents) => documents,
+        Err(error) => {
+            diags.push(LayerDiagnostic::new(
+                pid, inv, "PR2", "check-layers::adr_scan_failed", pid, "profile", None, None,
+                "§0.7 / §42.4 (ADR evidence must be readable)", error,
+            ));
+            Vec::new()
+        }
+    };
+    let budget_adrs = parse_budget_amend_documents(&adr_documents);
+    let hub_adr_edges = hub_adr_allowed_edges(&adr_documents);
     let allow_lists = compute_milestone_allow_lists(opts.registry, profile_ms, &hub_adr_edges);
 
     let roots = select_profile_root_ids(meta, profile);
@@ -770,7 +1073,7 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
                 } else {
                     row.contract.as_ref().map(|r| opts.repo_root.join(r)).unwrap_or_else(|| default_contract_path(opts.repo_root, &pkg.name))
                 };
-                check_contract_file_l5(&pkg.name, row.layer, &cpath, pid, inv, &mut diags);
+                check_contract_file_l5(opts.repo_root, &pkg.name, row.layer, &cpath, pid, inv, &mut diags);
             }
             Some(_) => {}
         }
@@ -780,7 +1083,7 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
             if row.status == CrateStatus::Active && !checked_l5.contains(&row.crate_name) {
                 let cpath = row.contract.as_ref().map(|r| opts.repo_root.join(r))
                     .unwrap_or_else(|| default_contract_path(opts.repo_root, &row.crate_name));
-                check_contract_file_l5(&row.crate_name, row.layer, &cpath, pid, inv, &mut diags);
+                check_contract_file_l5(opts.repo_root, &row.crate_name, row.layer, &cpath, pid, inv, &mut diags);
             }
         }
     }
@@ -987,6 +1290,7 @@ fn default_contract_path(repo_root: &Path, crate_name: &str) -> PathBuf {
 }
 
 fn check_contract_file_l5(
+    root: &Path,
     crate_name: &str,
     layer: Layer,
     path: &Path,
@@ -994,13 +1298,16 @@ fn check_contract_file_l5(
     inv: &str,
     diags: &mut Vec<LayerDiagnostic>,
 ) {
-    if !path.is_file() {
+    let contained = crate::rust_scan::resolve_contained_path(root, path);
+    let Ok(path) = contained else {
         diags.push(LayerDiagnostic::new(
             pid, inv, "L-5", "check-layers::l5_contract_missing", crate_name, layer.as_str(), None, None,
             "§42.2 L-5 (every active crate has a ten-section CONTRACT.md)",
-            format!("active crate `{crate_name}` is missing CONTRACT.md at {}", path.display()),
+            format!("active crate `{crate_name}` has no readable in-workspace CONTRACT.md: {}", contained.unwrap_err()),
         ));
-    } else if let Err(errs) = validate_contract_file(path, true) {
+        return;
+    };
+    if let Err(errs) = validate_contract_file(&path, true) {
         let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
         diags.push(LayerDiagnostic::new(
             pid, inv, "L-5", "check-layers::l5_contract_invalid", crate_name, layer.as_str(), None, None,
@@ -1153,6 +1460,97 @@ pub fn load_build_profiles(path: &Path) -> Result<BuildProfilesManifest, String>
     Ok(manifest)
 }
 
+/// Build the exact `cargo metadata` argv for a `BuildProfile`, honoring `profile.features`
+/// with `--no-default-features` so each profile resolves in isolation (A-04 / A-08 / §40.2,
+/// REVIEW-falsepass-4 3.3).
+pub fn build_live_cargo_metadata_args(profile: &BuildProfile) -> Vec<String> {
+    let mut args = vec![
+        "metadata".to_string(),
+        "--format-version".to_string(),
+        "1".to_string(),
+        "--filter-platform".to_string(),
+        profile.target_triple.clone(),
+        "--no-default-features".to_string(),
+    ];
+    let mut feat_specs: Vec<String> = Vec::new();
+    for (pkg, feats) in &profile.features {
+        let mut sorted = feats.clone();
+        sorted.sort();
+        sorted.dedup();
+        for f in sorted {
+            let trimmed = f.trim();
+            if !trimmed.is_empty() {
+                feat_specs.push(format!("{pkg}/{trimmed}"));
+            }
+        }
+    }
+    feat_specs.sort();
+    feat_specs.dedup();
+    if !feat_specs.is_empty() {
+        args.push("--features".to_string());
+        args.push(feat_specs.join(","));
+    }
+    args
+}
+
+pub(crate) fn load_locked_profile_metadata(
+    profile: &BuildProfile,
+    repo_root: &Path,
+) -> Result<(String, String), String> {
+    let mut cargo_args = build_live_cargo_metadata_args(profile);
+    cargo_args.push("--locked".to_owned());
+    let invocation = format!("cargo {} [profile:{}]", cargo_args.join(" "), profile.id);
+    let cargo_bin = std::env::var_os("CARGO").unwrap_or_else(|| std::ffi::OsString::from("cargo"));
+    let output = timed_output(
+        Command::new(cargo_bin).args(&cargo_args).current_dir(repo_root),
+        CARGO_METADATA_ONLINE_TIMEOUT,
+        ProcessIo::Capture,
+    )
+    .map_err(|error| format!("failed to execute `{invocation}`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("`{invocation}` failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let raw = String::from_utf8(output.stdout)
+        .map_err(|error| format!("non-UTF-8 output from `{invocation}`: {error}"))?;
+    Ok((raw, invocation))
+}
+
+pub(crate) fn live_activation_metadata(
+    live: bool,
+    repo_root: &Path,
+) -> Result<Option<LockedWorkspaceMetadata>, String> {
+    live.then(|| load_locked_workspace_metadata(repo_root)).transpose()
+}
+
+pub(crate) fn inactive_profile_row(
+    catalog: Option<&LockedWorkspaceMetadata>,
+    profile: &BuildProfile,
+    id_key: &'static str,
+) -> Option<JsonValue> {
+    let proof = profile_activation(profile, catalog?).inactive_proof(&profile.id)?;
+    Some(jobj([
+        (id_key, jstr(&profile.id)),
+        ("milestone", jstr(&profile.milestone)),
+        ("verdict", jstr("NOT-ACTIVE")),
+        ("activation", proof.missing),
+        ("activation_digest", jstr(proof.digest)),
+        ("reason", jstr(proof.reason)),
+        ("reason_code", jstr("profile_not_active")),
+    ]))
+}
+
+pub(crate) fn profile_rows_verdict(rows: &[JsonValue]) -> &'static str {
+    if rows.is_empty() || rows.iter().any(|row| {
+        !matches!(row.get("verdict").and_then(JsonValue::as_str), Some("PASS" | "WARN" | "NOT-ACTIVE"))
+    }) {
+        "FAIL"
+    } else if rows.iter().any(|row| row.get("verdict").and_then(JsonValue::as_str) == Some("NOT-ACTIVE")) {
+        "NOT-ACTIVE"
+    } else {
+        "PASS"
+    }
+}
+
 pub fn load_metadata_for_profile(
     profile: &BuildProfile,
     metadata_map: &BTreeMap<String, PathBuf>,
@@ -1161,34 +1559,25 @@ pub fn load_metadata_for_profile(
     allow_live_cargo: bool,
     repo_root: &Path,
 ) -> Result<(CargoMetadata, String), String> {
+    let validate = |raw: &str, root: Option<&Path>, invocation| {
+        let meta = parse_cargo_metadata_json(raw, root)?;
+        require_all_profile_roots(&meta, profile)?;
+        Ok((meta, invocation))
+    };
     if let Some(path) = metadata_map.get(&profile.id).or_else(|| metadata_map.get("*")) {
         let raw = fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        return Ok((parse_cargo_metadata_json(&raw, fixture_root)?, format!("fixture:{} [profile:{}]", path.display(), profile.id)));
+        return validate(&raw, fixture_root, format!("fixture:{} [profile:{}]", path.display(), profile.id));
     }
     if let Some(dir) = metadata_dir {
         let cand = dir.join(format!("{}.json", profile.id));
         if cand.is_file() {
             let raw = fs::read_to_string(&cand).map_err(|e| format!("failed to read {}: {e}", cand.display()))?;
-            return Ok((parse_cargo_metadata_json(&raw, fixture_root)?, format!("fixture:{} [profile:{}]", cand.display(), profile.id)));
+            return validate(&raw, fixture_root, format!("fixture:{} [profile:{}]", cand.display(), profile.id));
         }
     }
     if allow_live_cargo {
-        let inv = format!("cargo metadata --format-version 1 --filter-platform {} [profile:{}]", profile.target_triple, profile.id);
-        let out = Command::new("cargo")
-            .args(["metadata", "--format-version", "1", "--filter-platform", &profile.target_triple])
-            .current_dir(repo_root)
-            .output()
-            .map_err(|e| format!("failed to execute `{inv}`: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("`{inv}` failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        let raw = String::from_utf8(out.stdout).map_err(|e| format!("non-UTF-8 output from `{inv}`: {e}"))?;
-        let meta = parse_cargo_metadata_json(&raw, None)?;
-        let wanted: BTreeSet<&str> = profile.process.values().map(|p| p.package.as_str()).collect();
-        if !wanted.is_empty() && !meta.packages.values().any(|p| wanted.contains(p.name.as_str())) {
-            return Err(format!("profile `{}` packages ({wanted:?}) absent from live workspace `{}`", profile.id, repo_root.display()));
-        }
-        return Ok((meta, inv));
+        let (raw, inv) = load_locked_profile_metadata(profile, repo_root)?;
+        return validate(&raw, None, inv);
     }
     Err(format!("no resolved cargo metadata invocation supplied for profile `{}`", profile.id))
 }
@@ -1238,12 +1627,26 @@ pub fn run(args: &[String]) -> ExitCode {
         Err(e) => { eprintln!("check-layers: {e}"); return ExitCode::from(1); }
     };
 
-    let adr_dir = common.adr_dir();
+    let adr_dir = match common.checked_adr_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("check-layers::adr_scan_failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let activation = match live_activation_metadata(common.allow_live, &common.repo_root) {
+        Ok(catalog) => catalog,
+        Err(error) => { eprintln!("check-layers: locked workspace metadata: {error}"); return ExitCode::FAILURE; }
+    };
     let mut reports = Vec::new();
-    let mut overall_pass = true;
 
     for pid in &target_ids {
         let profile = &manifest.profiles[pid];
+        if let Some(row) = inactive_profile_row(activation.as_ref(), profile, "profile") {
+            if !common.json_mode { println!("[NOT-ACTIVE] check-layers {}", row.to_canonical_json()); }
+            reports.push(row);
+            continue;
+        }
         let report = match load_metadata_for_profile(
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
@@ -1266,29 +1669,30 @@ pub fn run(args: &[String]) -> ExitCode {
                 )],
             },
         };
-        if report.verdict != "PASS" { overall_pass = false; }
-        reports.push(report);
-    }
-
-    if common.json_mode {
-        let root = jobj([
-            ("check", jstr("check-layers")),
-            ("profiles", JsonValue::Array(reports.iter().map(ProfileLayerReport::to_json_value).collect())),
-            ("profiles_digest", jstr(&manifest.canonical_digest)),
-            ("verdict", jstr(if overall_pass { "PASS" } else { "FAIL" })),
-        ]);
-        println!("{}", root.to_canonical_json());
-    } else {
-        for r in &reports {
-            if r.verdict == "PASS" {
+        if !common.json_mode {
+            if report.verdict == "PASS" {
                 println!("[PASS] check-layers profile={} milestone={} packages={} edges={} invocation=\"{}\"",
-                    r.profile_id, r.milestone, r.packages_checked, r.edges_checked, r.invocation);
+                    report.profile_id, report.milestone, report.packages_checked, report.edges_checked, report.invocation);
             } else {
-                for d in &r.diagnostics { eprintln!("{}", d.format_human()); }
+                for diagnostic in &report.diagnostics { eprintln!("{}", diagnostic.format_human()); }
             }
         }
+        reports.push(report.to_json_value());
     }
-    if overall_pass { ExitCode::SUCCESS } else { ExitCode::from(1) }
+
+    let verdict = profile_rows_verdict(&reports);
+    if common.json_mode {
+        let root = jobj([
+            ("activation_history", if common.allow_live { jstr("current_workspace_snapshot_only") } else { JsonValue::Null }),
+            ("check", jstr("check-layers")),
+            ("evidence_class", jstr(if common.allow_live { "live" } else { "fixture" })),
+            ("profiles", JsonValue::Array(reports)),
+            ("profiles_digest", jstr(&manifest.canonical_digest)),
+            ("verdict", jstr(verdict)),
+        ]);
+        println!("{}", root.to_canonical_json());
+    }
+    if verdict == "FAIL" { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 // ============================================================================
@@ -1397,16 +1801,129 @@ mod tests {
         make_profile("m0", "M0", &[("fpline-service", &["m0"]), ("fpline-runtime", &["m0"]), ("fpline-cli", &["m0"])])
     }
 
+    #[test]
+    fn profile_loader_requires_all_declared_process_packages() {
+        let dir = temp_test_dir("missing-process");
+        let path = dir.join("metadata.json");
+        let fixture = BTreeMap::from([("m0".into(), path.clone())]);
+        let profile = clean_m0_profile();
+        let snapshot = |ids: &[&str]| {
+            let members = ids.iter().map(|id| format!("{id:?}")).collect::<Vec<_>>().join(",");
+            let packages = ids.iter().map(|id| format!(r#"{{"id":{id:?},"name":{id:?},"version":"1.0.0"}}"#))
+                .collect::<Vec<_>>().join(",");
+            let nodes = ids.iter().map(|id| format!(r#"{{"id":{id:?}}}"#)).collect::<Vec<_>>().join(",");
+            format!(r#"{{"workspace_members":[{members}],"packages":[{packages}],"resolve":{{"nodes":[{nodes}]}}}}"#)
+        };
+        fs::write(&path, snapshot(&["fpline-service", "fpline-cli"])).unwrap();
+        assert!(load_metadata_for_profile(&profile, &fixture, None, None, false, &dir).is_ok());
+        fs::write(&path, snapshot(&["fpline-service"])).unwrap();
+        let error = load_metadata_for_profile(&profile, &fixture, None, None, false, &dir).unwrap_err();
+        assert!(error.contains("process `fpline`") && error.contains("fpline-cli"), "{error}");
+    }
+
+    #[test]
+    fn live_and_fixture_profile_flags_are_mutually_exclusive() {
+        let parse = |flags: &[&str]| -> Result<(), String> {
+            let args = flags.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            let mut common = CommonProfileArgs::default();
+            let mut i = 0;
+            while i < args.len() {
+                assert!(common.parse_one(&args, &mut i)?);
+                i += 1;
+            }
+            Ok(())
+        };
+        assert!(parse(&["--live"]).is_ok());
+        for fixture in ["--metadata", "--metadata-dir"] {
+            assert!(parse(&[fixture, "fixture-path"]).is_ok());
+            for flags in [
+                ["--live", fixture, "fixture-path"],
+                [fixture, "fixture-path", "--live"],
+            ] {
+                assert!(parse(&flags).unwrap_err().contains("mutually exclusive"));
+            }
+        }
+    }
+
     fn eval(meta: &CargoMetadata, profile: &BuildProfile, reg: &BudgetRegistry) -> ProfileLayerReport {
         let empty = Path::new("/nonexistent-bd003-test");
+        static EMPTY_ADRS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let adr_dir = EMPTY_ADRS.get_or_init(|| temp_test_dir("empty-adrs"));
         let report = evaluate_profile_layers(meta, &LayerEvalOptions {
             profile, invocation: "unit-test-invocation", registry: reg,
-            repo_root: empty, adr_dir: empty, check_contracts_on_disk: false,
+            repo_root: empty, adr_dir, check_contracts_on_disk: false,
         });
         for d in &report.diagnostics {
             assert!(!d.message.contains("FPLINE-REF-") && !d.clause.contains("FPLINE-REF-"), "must never emit FPLINE-REF-*: {d:?}");
         }
         report
+    }
+
+    #[test]
+    fn layers_reports_adr_directory_and_read_failures() {
+        let root = temp_test_dir("adr-io");
+        let adr_dir = root.join("adrs");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let meta = clean_m0_metadata();
+        let profile = clean_m0_profile();
+        let registry = load_repo_budgets();
+        let check = |dir: &Path| evaluate_profile_layers(&meta, &LayerEvalOptions {
+            profile: &profile, invocation: "unit-adr-io", registry: &registry,
+            repo_root: &root, adr_dir: dir, check_contracts_on_disk: false,
+        });
+        assert_eq!(check(&adr_dir).verdict, "PASS");
+        let path = adr_dir.join("ADR-IO.md");
+        fs::write(&path, [0xff]).unwrap();
+        for (dir, detail) in [(&path, "failed to read ADR directory"), (&adr_dir, "failed to read ADR")] {
+            let report = check(dir);
+            assert_eq!(report.verdict, "FAIL");
+            assert!(report.diagnostics.iter().any(|d| d.check == "check-layers::adr_scan_failed" && d.message.contains(detail)));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn default_adr_directory_must_resolve_within_the_repository() {
+        use std::os::unix::fs::symlink;
+        let temp = temp_test_dir("adr-default-root");
+        let root = temp.join("repo");
+        let outside = temp.join("outside");
+        let default = root.join("docs/adr");
+        fs::create_dir_all(&default).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let mut common = CommonProfileArgs { repo_root: root, ..Default::default() };
+        assert_eq!(common.checked_adr_dir().unwrap(), default.canonicalize().unwrap());
+
+        let escaped = temp.join("escaped");
+        fs::create_dir_all(escaped.join("docs")).unwrap();
+        symlink(&outside, escaped.join("docs/adr")).unwrap();
+        common.repo_root = escaped;
+        let error = common.checked_adr_dir().unwrap_err();
+        assert!(error.contains("docs/adr") && error.contains("resolves outside"), "{error}");
+
+        common.adr_dir = Some(outside.clone());
+        assert_eq!(common.checked_adr_dir().unwrap(), outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn adr_scan_accepts_contained_files_and_rejects_outside_links() {
+        use std::os::unix::fs::symlink;
+        let root = temp_test_dir("adr-links");
+        let adr_dir = root.join("adrs");
+        fs::create_dir_all(&adr_dir).unwrap();
+        let approved = "# ADR-HUB-001\n- **Status:** approved\nfpline-hub-edge: fpline-tariff\n";
+        let local = adr_dir.join("local.txt");
+        fs::write(&local, approved).unwrap();
+        symlink(&local, adr_dir.join("inside.md")).unwrap();
+        assert!(hub_adr_allowed_edges(&read_adr_markdown(&adr_dir).unwrap()).contains("fpline-tariff"));
+
+        let outside = root.join("outside.md");
+        fs::write(&outside, approved).unwrap();
+        symlink(outside, adr_dir.join("outside.md")).unwrap();
+        let error = read_adr_markdown(&adr_dir).unwrap_err();
+        assert!(error.contains("outside.md") && error.contains("resolves outside"), "{error}");
+        assert!(load_budget_amend_adrs(&adr_dir).is_err());
     }
 
     #[test]
@@ -1474,7 +1991,10 @@ mod tests {
 
     #[test]
     fn contract_or_budget_missing() {
-        let reg = load_repo_budgets();
+        let mut reg = load_repo_budgets();
+        // This temporary workspace has only these budgeted crates; activation of
+        // unrelated real workspace crates must not add missing fixture contracts.
+        reg.crates.retain(|row| matches!(row.crate_name.as_str(), "fpline-core" | "fpline-formats" | "xtask"));
         let tmp = temp_test_dir("l5");
         let filled = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("xtask/CONTRACT.md")).unwrap();
         for d in ["crates/fpline-core", "crates/fpline-formats", "crates/fpline-unbudgeted", "xtask"] {
@@ -1609,5 +2129,184 @@ mod tests {
         assert!(ke.contains(&"fpline-claim".into()) && ke.contains(&"fpline-hydro".into()));
         let raw = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("registries/budgets.toml")).unwrap();
         assert_eq!(crate_layer_map(&load_budgets_from_str(&raw).unwrap()).len(), 75);
+    }
+
+    #[test]
+    fn live_cargo_metadata_honors_profile_features_isolation() {
+        // REVIEW-falsepass-4 3.3: m0 and m0-kill-fsql must produce distinct cargo metadata argv
+        // with --no-default-features and exact --features tokens.
+        let live_profiles = load_build_profiles(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("registries/build_profiles.toml"),
+        )
+        .expect("load live build_profiles.toml");
+        let args_m0 = build_live_cargo_metadata_args(&live_profiles.profiles["m0"]);
+        let args_kill = build_live_cargo_metadata_args(&live_profiles.profiles["m0-kill-fsql"]);
+        assert_ne!(args_m0, args_kill, "m0 and m0-kill-fsql must not invoke identical cargo metadata");
+        assert!(args_m0.iter().any(|a| a == "--no-default-features"));
+        assert!(args_kill.iter().any(|a| a == "--no-default-features"));
+        let joined_m0 = args_m0.join(" ");
+        let joined_kill = args_kill.join(" ");
+        assert!(joined_m0.contains("fpline-service/projection-fsqlite") && joined_m0.contains("fpline-projection/fsqlite"));
+        assert!(joined_kill.contains("fpline-service/projection-segments") && joined_kill.contains("fpline-projection/segments-only"));
+
+        // Execute real `cargo metadata` through `load_metadata_for_profile(..., allow_live_cargo = true)`
+        // on a temporary virtual workspace with two mutually distinct optional path dependencies
+        // enabled in `default = ["feat-fsql", "feat-seg"]`.
+        let tmp = temp_test_dir("live-feats");
+        for sub in ["app/src", "dep-fsql/src", "dep-seg/src"] {
+            fs::create_dir_all(tmp.join(sub)).unwrap();
+        }
+        fs::write(tmp.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"dep-fsql\", \"dep-seg\"]\n").unwrap();
+        fs::write(tmp.join("dep-fsql/Cargo.toml"), "[package]\nname = \"dep-fsql\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+        fs::write(tmp.join("dep-fsql/src/lib.rs"), "pub fn f() {}\n").unwrap();
+        fs::write(tmp.join("dep-seg/Cargo.toml"), "[package]\nname = \"dep-seg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+        fs::write(tmp.join("dep-seg/src/lib.rs"), "pub fn s() {}\n").unwrap();
+        fs::write(
+            tmp.join("app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             [features]\ndefault = [\"feat-fsql\", \"feat-seg\"]\nfeat-fsql = [\"dep:dep-fsql\"]\nfeat-seg = [\"dep:dep-seg\"]\n\
+             [dependencies]\ndep-fsql = { path = \"../dep-fsql\", optional = true }\ndep-seg = { path = \"../dep-seg\", optional = true }\n",
+        ).unwrap();
+        fs::write(tmp.join("app/src/lib.rs"), "pub fn run() {}\n").unwrap();
+        fs::write(
+            tmp.join("Cargo.lock"),
+            r#"version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+dependencies = ["dep-fsql", "dep-seg"]
+
+[[package]]
+name = "dep-fsql"
+version = "0.1.0"
+
+[[package]]
+name = "dep-seg"
+version = "0.1.0"
+"#,
+        ).unwrap();
+
+        let mk_prof = |id: &str, feat: &str| {
+            let mut procs = BTreeMap::new();
+            procs.insert("app".into(), ProcessSpec { os_user: "u".into(), role: "daemon".into(), package: "app".into(), uses_runtime: false, satellite: false });
+            BuildProfile {
+                id: id.into(),
+                binaries: vec![],
+                features: BTreeMap::from([("app".into(), vec![feat.into()])]),
+                target_triple: "x86_64-unknown-linux-gnu".into(),
+                milestone: "M0".into(),
+                fallbacks: vec![],
+                process: procs,
+                edge_classes_allowed: vec!["normal".into(), "build".into()],
+            }
+        };
+        let p_fsql = mk_prof("prof-fsql", "feat-fsql");
+        let p_seg = mk_prof("prof-seg", "feat-seg");
+        let (meta_fsql, inv_fsql) = load_metadata_for_profile(&p_fsql, &BTreeMap::new(), None, None, true, &tmp).expect("live metadata prof-fsql");
+        let (meta_seg, inv_seg) = load_metadata_for_profile(&p_seg, &BTreeMap::new(), None, None, true, &tmp).expect("live metadata prof-seg");
+        assert!(inv_fsql.contains("--no-default-features") && inv_fsql.contains("app/feat-fsql"));
+        assert!(inv_seg.contains("--no-default-features") && inv_seg.contains("app/feat-seg"));
+
+        let reach_names = |m: &CargoMetadata, p: &BuildProfile| -> BTreeSet<String> {
+            let roots = select_profile_root_ids(m, p);
+            reachable_resolved_ids(m, &roots, p)
+                .into_iter()
+                .filter_map(|id| m.packages.get(&id).map(|pkg| pkg.name.clone()))
+                .collect()
+        };
+        let names_fsql = reach_names(&meta_fsql, &p_fsql);
+        let names_seg = reach_names(&meta_seg, &p_seg);
+        assert!(names_fsql.contains("dep-fsql") && !names_fsql.contains("dep-seg"), "prof-fsql leaked dep-seg: {names_fsql:?}");
+        assert!(names_seg.contains("dep-seg") && !names_seg.contains("dep-fsql"), "prof-seg leaked dep-fsql: {names_seg:?}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn neg_unapproved_hub_edge_adr_rejected_and_approved_accepted() {
+        // REVIEW-falsepass-4 3.5: proposed, rejected, superseded, and statusless hub-edge ADRs
+        // MUST NOT lift the §42.3 fpline-hub boundary deny; only approved/accepted ADRs may.
+        let reg = load_repo_budgets();
+        let mut meta = clean_m0_metadata();
+        let profile = make_profile("m1", "M1", &[("fpline-service", &["m0", "m1"]), ("fpline-runtime", &["m0"]), ("fpline-cli", &["m0"])]);
+        let (cl, tm, mon, fmt, fc, trf, hub) = (
+            ws_id("fpline-claim"), ws_id("fpline-time"), ws_id("fpline-money"),
+            ws_id("fpline-formats"), ws_id("fpline-forecast"), ws_id("fpline-tariff"), ws_id("fpline-hub"),
+        );
+        add_ws_pkg(&mut meta, "fpline-forecast", &[("fpline-claim", &cl)], &[], &[]);
+        add_ws_pkg(&mut meta, "fpline-tariff", &[("fpline-claim", &cl), ("fpline-money", &mon), ("fpline-time", &tm)], &[], &[]);
+        add_ws_pkg(&mut meta, "fpline-hub", &[("fpline-forecast", &fc), ("fpline-formats", &fmt), ("fpline-tariff", &trf)], &[], &[]);
+        let svc = meta.resolve_nodes.get_mut(&ws_id("fpline-service")).unwrap();
+        svc.features.push("m1".into());
+        svc.deps.push(ResolveEdge { pkg_id: hub, name: "fpline_hub".into(), kinds: vec![None] });
+
+        for (tag, md) in [
+            ("proposed", "# ADR-HUB-001\n- **Status:** `proposed`\nfpline-hub-edge: fpline-tariff\n"),
+            ("rejected", "# ADR-HUB-001\n- **Status:** `rejected`\nfpline-hub-edge: fpline-tariff\n"),
+            ("superseded", "# ADR-HUB-001\n- **Status:** `superseded`\nfpline-hub-edge: fpline-tariff\n"),
+            ("candidate", "# ADR-HUB-001\nStatus: implemented candidate\nfpline-hub-edge: fpline-tariff\n"),
+            ("missing_status", "# ADR-HUB-001\nfpline-hub-edge: fpline-tariff\n"),
+        ] {
+            let tmp = temp_test_dir(&format!("hub-{tag}"));
+            let adr_dir = tmp.join("adr");
+            fs::create_dir_all(&adr_dir).unwrap();
+            fs::write(adr_dir.join("ADR-HUB-001.md"), md).unwrap();
+            let r = evaluate_profile_layers(&meta, &LayerEvalOptions {
+                profile: &profile, invocation: "hub-adr-neg", registry: &reg,
+                repo_root: &tmp, adr_dir: &adr_dir, check_contracts_on_disk: false,
+            });
+            assert!(
+                r.diagnostics.iter().any(|d| d.check == "check-layers::forbidden_named_edge" && d.from_crate == "fpline-hub" && d.to_crate.as_deref() == Some("fpline-tariff")),
+                "unapproved hub ADR `{tag}` must NOT lift fpline-hub -> fpline-tariff deny: {:?}",
+                r.diagnostics
+            );
+            let _ = fs::remove_dir_all(&tmp);
+        }
+
+        // Approved ADR lifts the specific fpline-tariff edge.
+        let tmp_ok = temp_test_dir("hub-approved");
+        let adr_dir = tmp_ok.join("adr");
+        fs::create_dir_all(&adr_dir).unwrap();
+        fs::write(adr_dir.join("ADR-HUB-001.md"), "# ADR-HUB-001\n- **Status:** `approved`\nfpline-hub-edge: fpline-tariff\n").unwrap();
+        let r_ok = evaluate_profile_layers(&meta, &LayerEvalOptions {
+            profile: &profile, invocation: "hub-adr-ok", registry: &reg,
+            repo_root: &tmp_ok, adr_dir: &adr_dir, check_contracts_on_disk: false,
+        });
+        assert!(
+            !r_ok.diagnostics.iter().any(|d| d.check == "check-layers::forbidden_named_edge" && d.from_crate == "fpline-hub"),
+            "approved hub ADR should lift fpline-hub -> fpline-tariff: {:?}",
+            r_ok.diagnostics
+        );
+        let _ = fs::remove_dir_all(&tmp_ok);
+    }
+
+    #[test]
+    fn neg_unapproved_or_insufficient_budget_amend_adr_rejected() {
+        // REVIEW-falsepass-4 3.5: BUDGET-AMEND ADRs require approved status and sufficient proposed_kloc.
+        let mk = |status: &str, prop_line: &str| -> Option<ParsedBudgetAmendAdr> {
+            let md = format!(
+                "# `BUDGET-AMEND-009`\n- **Record ID:** `BUDGET-AMEND-009`\n- **Status:** `{status}`\n\
+                 - **Crate:** `fpline-units`\n- **Current kLOC:** `10.0`\n{prop_line}\
+                 - **Raise-or-Split:** `raise`\n- **Consuming beads affected:** `BD-014`\n\n## Reason\nDetails.\n"
+            );
+            parse_budget_amend_adr(&md, Path::new("BUDGET-AMEND-009.md"))
+        };
+        for status in ["proposed", "rejected", "superseded"] {
+            assert!(!mk(status, "- **Proposed kLOC:** `11.0`\n").unwrap().is_valid_amendment());
+        }
+        assert!(mk("implemented candidate", "- **Proposed kLOC:** `11.0`\n").is_none());
+        assert!(!mk("approved", "").unwrap().is_valid_amendment(), "missing Proposed kLOC must be invalid");
+        let oversized = mk("approved", "- **Proposed kLOC:** `100000000000000000.0`\n").unwrap();
+        assert!(oversized.proposed_kloc.is_some());
+        assert!(!oversized.is_valid_amendment());
+        assert!(!oversized.covers_measured_loc(10_500, 10.0));
+
+        let tiny = mk("approved", "- **Proposed kLOC:** `0.1`\n").unwrap();
+        assert!(tiny.is_valid_amendment());
+        assert!(!tiny.covers_measured_loc(10_500, 10.0), "Proposed kLOC 0.1 must NOT cover 10,500 LOC");
+
+        let ok = mk("approved", "- **Proposed kLOC:** `11.0`\n").unwrap();
+        assert!(ok.covers_measured_loc(10_500, 10.0));
+        assert!(!ok.covers_measured_loc(11_100, 10.0));
     }
 }

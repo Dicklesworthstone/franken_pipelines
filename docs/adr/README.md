@@ -24,12 +24,6 @@ Durable architecture decisions for `franken_pipelines` (BD-008, Plan §0.8).
 | [ADR-LEAD-07](ADR-LEAD-07.md) | `record` as the Fifth Verb Class | `planning/draft/ASSEMBLY_NOTES.md:319,336-338,374-375` |
 | [ADR-LEAD-08](ADR-LEAD-08.md) | Lane-Scoped Anchor Rendering (FMT-ANCHOR-1) | `planning/review/R9_LEAD_DECISIONS.md:40-45` (L9-03) |
 
-## Proposed ADRs (Pending Approval)
-
-| ADR | Title | Status | Approver |
-|---|---|---|---|
-| [ADR-SUB-01](ADR-SUB-01.md) | Selection of Pure-Rust `libm = "=0.2.16"` (`det`) and Portable `blake3 = "=1.8.8"` (`FD-CORE-00`) | Accepted (lead approval 2026-11-30) | Lead (PeachKite) |
-
 ## Templates
 
 - [BUDGET-AMEND-template.md](BUDGET-AMEND-template.md) — Required template for LOC or crate-map amendments (L-7, BD-003).

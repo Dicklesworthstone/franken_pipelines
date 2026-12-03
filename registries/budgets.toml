@@ -44,7 +44,8 @@ main_deps = ["core", "formats (checked FMT-QTY-1 adapter)"]
 kloc_target = 10.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-units/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-money"
@@ -54,7 +55,8 @@ main_deps = ["units", "formats (checked FMT-QTY-1 adapter)"]
 kloc_target = 4.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-money/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-time"
@@ -64,7 +66,8 @@ main_deps = ["core"]
 kloc_target = 7.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-time/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-crs"
@@ -84,7 +87,8 @@ main_deps = ["formats"]
 kloc_target = 6.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-registry/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-envelope"
@@ -94,7 +98,8 @@ main_deps = ["registry", "serde"]
 kloc_target = 3.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-envelope/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-runtime"
@@ -144,7 +149,8 @@ main_deps = ["units", "money", "time"]
 kloc_target = 14.0
 first_ship = "M0"
 first_ship_slices = ["M0, including the shared `TransformContract` and calibration transport (§7.4)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-claim/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-authz"
@@ -154,7 +160,8 @@ main_deps = ["claim"]
 kloc_target = 6.0
 first_ship = "M0"
 first_ship_slices = ["M0 (worlds, principals)", "M1 (tokens, walls)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-authz/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-automata"
@@ -174,7 +181,8 @@ main_deps = ["claim"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0, with typed forecast registrations and score representations staged per §10.4–§10.5"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-forecast/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-cos"
@@ -184,7 +192,8 @@ main_deps = ["claim", "money"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-cos/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-regscreen"
@@ -194,7 +203,8 @@ main_deps = ["cos", "claim"]
 kloc_target = 10.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-regscreen/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-ratebase"
@@ -204,7 +214,8 @@ main_deps = ["regscreen", "forecast"]
 kloc_target = 8.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-ratebase/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-tariff"
@@ -214,7 +225,8 @@ main_deps = ["claim", "money", "time"]
 kloc_target = 14.0
 first_ship = "M0"
 first_ship_slices = ["M0 (ceiling slice)", "M1"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-tariff/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-decide"
@@ -514,7 +526,8 @@ main_deps = ["claim", "formats"]
 kloc_target = 16.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-harvest/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-filing"
@@ -524,7 +537,8 @@ main_deps = ["harvest", "xbrl"]
 kloc_target = 18.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-filing/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-xbrl"
@@ -534,7 +548,8 @@ main_deps = ["core"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-xbrl/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-crosswalk"
@@ -544,7 +559,8 @@ main_deps = ["claim", "alignment from M3"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0 (identity slice)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-crosswalk/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-synth"
@@ -674,7 +690,8 @@ main_deps = ["registry", "envelope"]
 kloc_target = 8.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-verbs/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-cli"
@@ -684,7 +701,8 @@ main_deps = ["verbs", "runtime"]
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-cli/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-tui"
@@ -714,7 +732,8 @@ main_deps = ["all, behind milestone-profile features (§42.2)"]
 kloc_target = 10.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-coupon/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-matdb-pack"
@@ -731,11 +750,12 @@ crate = "xtask"
 layer = "T"
 subsystem = "Coupon (checks and scoped bootstrap capture)"
 main_deps = ["std", "capture invokes the pinned external HTTPS client below"]
-kloc_target = 8.0
+kloc_target = 32.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
 status = "active"
 contract = "xtask/CONTRACT.md"
+budget_amend = "BUDGET-AMEND-001"
 
 [[crate]]
 crate = "fpline-mcp"

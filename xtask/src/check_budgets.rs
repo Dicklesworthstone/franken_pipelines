@@ -7,6 +7,7 @@
 //! - BD-003 (`xtask check-layers`, `xtask check-scope`, GATE-SCOPE-01)
 //! - BD-006 (`xtask check-names`, GATE-NAME-01)
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -14,7 +15,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 pub use crate::hash::blake3::hex_digest as blake3_hex;
+use crate::check_layers::{parse_budget_amend_adr, read_contained_adr};
 use crate::json::{self, escape_str as json_escape, Json};
+use crate::profile_activation::{LockedWorkspaceMetadata, load_locked_workspace_metadata};
 use crate::toml_lite::{self, Value as TomlValue};
 
 /// BLAKE3 digest of `data/golden/bd-002/crate-map-42.3.md` extracted verbatim from §42.3.
@@ -81,6 +84,7 @@ pub enum ContractError {
     EmptySection { heading: &'static str, line: usize },
     InvalidDeterminismClass { line: usize },
     UnfilledPlaceholder { line: usize, placeholder: String },
+    UnterminatedHtmlComment { line: usize },
     Io { path: String, message: String },
 }
 
@@ -102,6 +106,7 @@ impl fmt::Display for ContractError {
             Self::UnfilledPlaceholder { line, placeholder } => write!(
                 f, "unfilled template placeholder `{placeholder}` at line {line}"
             ),
+            Self::UnterminatedHtmlComment { line } => write!(f, "unterminated HTML comment opened at line {line}"),
             Self::Io { path, message } => write!(f, "failed to read contract `{path}`: {message}"),
         }
     }
@@ -139,13 +144,55 @@ fn normalize_contract_heading(raw: &str) -> String {
     out.trim_end().to_string()
 }
 
-/// Validates that `markdown` contains each of the ten §0.2 `CONTRACT.md` level-2 headings
-/// once and in exact order. Ignores `## ` lines inside fenced code blocks.
+fn visible_contract_line<'a>(mut text: &'a str, line: usize, comment: &mut Option<usize>) -> Cow<'a, str> {
+    if comment.is_none() && (text.starts_with("    ") || text.starts_with('\t')) {
+        return Cow::Borrowed(text);
+    }
+    if comment.is_some() {
+        let Some((_, tail)) = text.split_once("-->") else { return Cow::Borrowed(""); };
+        *comment = None;
+        text = tail;
+    }
+    let mut visible = String::new();
+    let mut rest = text;
+    while let Some(index) = rest.find(['`', '<']) {
+        visible.push_str(&rest[..index]);
+        rest = &rest[index..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else {
+                *comment = Some(line);
+                return Cow::Owned(visible);
+            };
+            rest = tail;
+        } else if rest.starts_with('`') {
+            let count = rest.bytes().take_while(|&byte| byte == b'`').count();
+            let mut cursor = count;
+            let mut end = count;
+            while let Some(next) = rest[cursor..].find('`') {
+                let start = cursor + next;
+                let length = rest[start..].bytes().take_while(|&byte| byte == b'`').count();
+                cursor = start + length;
+                if length == count { end = cursor; break; }
+            }
+            visible.push_str(&rest[..end]);
+            rest = &rest[end..];
+        } else {
+            visible.push('<');
+            rest = &rest[1..];
+        }
+    }
+    if rest.len() == text.len() { return Cow::Borrowed(text); }
+    visible.push_str(rest);
+    Cow::Owned(visible)
+}
+
+/// Validates the ten §0.2 headings once and in order, outside fences and HTML comments.
 pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, Vec<ContractError>> {
     let mut errors = Vec::new();
     let mut first_seen: [Option<usize>; 10] = [None; 10];
     let mut seen_order: Vec<(usize, usize, String)> = Vec::new();
     let mut in_fence: Option<(char, usize)> = None;
+    let mut comment = None;
     let mut current_slot: Option<usize> = None;
 
     for (idx, raw_line) in markdown.lines().enumerate() {
@@ -164,7 +211,7 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
             }
             continue;
         }
-        if trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~") {
+        if comment.is_none() && (trimmed_start.starts_with("```") || trimmed_start.starts_with("~~~")) {
             let fc = if trimmed_start.starts_with("```") { '`' } else { '~' };
             let flen = trimmed_start.chars().take_while(|&c| c == fc).count();
             in_fence = Some((fc, flen));
@@ -175,7 +222,9 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
             continue;
         }
 
-        if let Some(rest) = line.strip_prefix("## ") {
+        let heading_visible = comment.is_none() && line.starts_with("## ");
+        let visible = visible_contract_line(line, line_no, &mut comment);
+        if let Some(rest) = visible.strip_prefix("## ").filter(|_| heading_visible) {
             let normalized = normalize_contract_heading(rest);
             if let Some(ci) = REQUIRED_CONTRACT_HEADINGS.iter().position(|&h| h == normalized) {
                 if let Some(first_line) = first_seen[ci] {
@@ -194,11 +243,14 @@ pub fn validate_contract_headings(markdown: &str) -> Result<ValidatedContract, V
                 current_slot = None;
             }
         } else if let Some(slot) = current_slot {
-            seen_order[slot].2.push_str(line);
+            seen_order[slot].2.push_str(&visible);
             seen_order[slot].2.push('\n');
         }
     }
 
+    if let Some(line) = comment {
+        errors.push(ContractError::UnterminatedHtmlComment { line });
+    }
     for (i, &heading) in REQUIRED_CONTRACT_HEADINGS.iter().enumerate() {
         if first_seen[i].is_none() {
             errors.push(ContractError::MissingHeading { heading });
@@ -236,6 +288,7 @@ fn find_unfilled_placeholders(markdown: &str) -> Vec<(usize, String)> {
     ];
     let mut found = Vec::new();
     let mut in_fence: Option<(char, usize)> = None;
+    let mut comment = None;
     for (idx, raw_line) in markdown.lines().enumerate() {
         let line_no = idx + 1;
         let line = raw_line.trim_end_matches('\r');
@@ -245,12 +298,14 @@ fn find_unfilled_placeholders(markdown: &str) -> Vec<(usize, String)> {
             if count >= flen && trimmed[count..].trim().is_empty() { in_fence = None; }
             continue;
         }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if comment.is_none() && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
             let fc = if trimmed.starts_with("```") { '`' } else { '~' };
             let flen = trimmed.chars().take_while(|&c| c == fc).count();
             in_fence = Some((fc, flen));
             continue;
         }
+        let visible = visible_contract_line(line, line_no, &mut comment);
+        let line = visible.as_ref();
         let mut line_hits: Vec<String> = Vec::new();
         let mut rest = line;
         while let Some(open) = rest.find('`') {
@@ -484,6 +539,19 @@ impl BudgetRegistry {
         }
         ComputedTotals { by_layer, u_plus_t, by_milestone, total_crates, total_kloc_target, cx_crates_count, cx_kloc_target }
     }
+
+    fn compute_plan_totals(&self, amendments: &[ApprovedBudgetAmendment]) -> ComputedTotals {
+        if amendments.is_empty() {
+            return self.compute_totals();
+        }
+        let mut plan = self.clone();
+        for amendment in amendments {
+            if let Some(row) = plan.crates.iter_mut().find(|row| row.crate_name == amendment.crate_name) {
+                row.kloc_target = amendment.canonical_kloc;
+            }
+        }
+        plan.compute_totals()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,7 +570,7 @@ impl fmt::Display for BudgetError {
 // Validation helpers over shared `crate::toml_lite` for registries/budgets.toml
 // ---------------------------------------------------------------------------
 
-fn is_valid_budget_amend_ref(s: &str) -> bool {
+pub(crate) fn is_valid_budget_amend_ref(s: &str) -> bool {
     s.strip_prefix("BUDGET-AMEND-")
         .is_some_and(|suf| !suf.is_empty() && suf.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
@@ -559,6 +627,12 @@ fn req_nonneg_f64(map: &BTreeMap<String, TomlValue>, k: &str, ctx: &str, errs: &
             0.0
         }
     }
+}
+
+pub(crate) fn checked_governing_loc(kloc: f64) -> Option<u64> {
+    let loc = (kloc * 1000.0).round();
+    // u64::MAX rounds up to 2^64 as f64, so that bound is exclusive.
+    if (1.0..u64::MAX as f64).contains(&loc) { Some(loc as u64) } else { None }
 }
 
 /// Loads and structurally validates a `registries/budgets.toml` document from a TOML string.
@@ -622,6 +696,7 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut rows = Vec::with_capacity(crate_items.len());
 
+    let mut total_governing_loc = 0u64;
     for (row_idx, item) in crate_items.iter().enumerate() {
         let Some(map) = item.as_table() else {
             errors.push(BudgetError::new(format!("crate[{row_idx}]"), "expected `[[crate]]` table"));
@@ -650,8 +725,17 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
         let main_deps = req_nonempty_str_arr(map, "main_deps", &crate_name, &mut errors);
         let kloc_target = match map.get("kloc_target") {
             Some(v) => match v.as_f64() {
-                Some(n) if n > 0.0 => n,
-                _ => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must be positive finite float TARGET)"))); 0.0 }
+                Some(n) => match checked_governing_loc(n) {
+                    Some(loc) => {
+                        match total_governing_loc.checked_add(loc) {
+                            Some(total) => total_governing_loc = total,
+                            None => errors.push(BudgetError::new(&crate_name, "total governing LOC overflows u64")),
+                        }
+                        n
+                    }
+                    None => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must round to positive representable LOC)"))); 0.0 }
+                },
+                None => { errors.push(BudgetError::new(&crate_name, format!("invalid `kloc_target` = {v:?} (must be numeric)"))); 0.0 }
             },
             None => { errors.push(BudgetError::new(&crate_name, "missing required field `kloc_target`")); 0.0 }
         };
@@ -703,85 +787,68 @@ pub fn load_budgets_from_str(toml_text: &str) -> Result<BudgetRegistry, Vec<Budg
     Ok(BudgetRegistry { schema, targets, crates: rows })
 }
 
-/// Verifies on disk that every `status = "active"` row in `registry` points to an existing
-/// relative ten-section `CONTRACT.md` under `repo_root` that passes `validate_contract_filled`.
-pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
+fn workspace_members(repo_root: &Path) -> Result<LockedWorkspaceMetadata, Vec<BudgetError>> {
+    load_locked_workspace_metadata(repo_root)
+        .map_err(|error| vec![BudgetError::new("Cargo.toml", error)])
+}
+
+fn active_contract_path(
+    row: &BudgetRow, repo_root: &Path, workspace: &LockedWorkspaceMetadata,
+) -> Result<PathBuf, BudgetError> {
+    let fail = |message: String| BudgetError::new(&row.crate_name, message);
+    let rel = row.contract.as_deref().filter(|path| is_safe_relative_contract_path(path))
+        .ok_or_else(|| fail("active crate missing a safe relative contract path".into()))?;
+    let package = workspace.package(&row.crate_name).ok_or_else(|| {
+        fail(format!("active crate `{}` absent from Cargo.toml [workspace].members", row.crate_name))
+    })?;
+    let manifest = package.get("manifest_path").and_then(Json::as_str).filter(|path| Path::new(path).is_absolute())
+        .ok_or_else(|| fail("locked Cargo metadata has no absolute member manifest path".into()))?;
+    let root = repo_root.canonicalize().map_err(|error| fail(format!("workspace root: {error}")))?;
+    let manifest = crate::rust_scan::resolve_contained_path(&root, Path::new(manifest)).map_err(fail)?;
+    let member = manifest.parent().ok_or_else(|| fail("member manifest has no directory".into()))?;
+    let expected = member.join("CONTRACT.md");
+    let registered = root.join(rel);
+    if registered != expected {
+        return Err(fail(format!(
+            "active crate contract must be its workspace member CONTRACT.md (expected `{}`, found `{rel}`)",
+            expected.strip_prefix(&root).unwrap_or(&expected).display(),
+        )));
+    }
+    let resolved = crate::rust_scan::resolve_contained_path(member, &registered).map_err(fail)?;
+    if resolved != expected {
+        return Err(fail(format!("active crate contract `{rel}` is a filesystem alias")));
+    }
+    Ok(resolved)
+}
+
+fn active_contract_errors(
+    registry: &BudgetRegistry, repo_root: &Path, workspace: &LockedWorkspaceMetadata,
+) -> Vec<BudgetError> {
     let mut errors = Vec::new();
-    for row in &registry.crates {
-        if row.status != CrateStatus::Active { continue; }
-        let Some(rel_path) = &row.contract else {
-            errors.push(BudgetError::new(&row.crate_name, "active crate missing `contract` path"));
-            continue;
+    for row in registry.active_crates() {
+        let path = match active_contract_path(row, repo_root, workspace) {
+            Ok(path) => path,
+            Err(error) => { errors.push(error); continue; }
         };
-        if !is_safe_relative_contract_path(rel_path) {
-            errors.push(BudgetError::new(&row.crate_name, format!("unsafe `contract` path \"{rel_path}\"")));
-            continue;
-        }
-        let full_path = repo_root.join(rel_path);
-        if let Err(contract_errs) = validate_contract_file(&full_path, true) {
-            for ce in contract_errs {
-                errors.push(BudgetError::new(format!("{} ({rel_path})", row.crate_name), ce.to_string()));
-            }
+        if let Err(contract_errors) = validate_contract_file(&path, true) {
+            errors.extend(contract_errors.into_iter().map(|error| {
+                BudgetError::new(&row.crate_name, error.to_string())
+            }));
         }
     }
+    errors
+}
+
+/// Checks each active row's filled contract at the directory of its locked Cargo workspace member.
+pub fn verify_active_contracts(registry: &BudgetRegistry, repo_root: &Path) -> Result<(), Vec<BudgetError>> {
+    if registry.active_crates().next().is_none() { return Ok(()); }
+    let errors = active_contract_errors(registry, repo_root, &workspace_members(repo_root)?);
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-/// Reads `[workspace].members` from `<repo_root>/Cargo.toml` and returns the set of
-/// member `[package].name` values. Fails closed if `Cargo.toml` or any member manifest
-/// is missing, malformed, or lacks `[package].name`.
-pub fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>, Vec<BudgetError>> {
-    let ws_path = repo_root.join("Cargo.toml");
-    let text = fs::read_to_string(&ws_path)
-        .map_err(|e| vec![BudgetError::new("Cargo.toml", format!("failed to read workspace manifest: {e}"))])?;
-    let doc = toml_lite::parse(&text)
-        .map_err(|e| vec![BudgetError::new("Cargo.toml", format!("failed to parse workspace manifest: {e}"))])?;
-    let members = doc
-        .root
-        .get("workspace")
-        .and_then(TomlValue::as_table)
-        .and_then(|w| w.get("members"))
-        .and_then(TomlValue::as_array)
-        .ok_or_else(|| vec![BudgetError::new("Cargo.toml", "missing `[workspace].members` array")])?;
-
-    let mut errs = Vec::new();
-    let mut names = BTreeSet::new();
-    for item in members {
-        let Some(rel) = item.as_str().filter(|s| !s.trim().is_empty()) else {
-            errs.push(BudgetError::new("Cargo.toml", "workspace member entry must be a non-empty string"));
-            continue;
-        };
-        if !is_safe_relative_contract_path(rel) {
-            errs.push(BudgetError::new("Cargo.toml", format!("unsafe workspace member path `{rel}`")));
-            continue;
-        }
-        let mpath = repo_root.join(rel).join("Cargo.toml");
-        let mtext = match fs::read_to_string(&mpath) {
-            Ok(s) => s,
-            Err(e) => {
-                errs.push(BudgetError::new(rel, format!("failed to read member manifest `{rel}/Cargo.toml`: {e}")));
-                continue;
-            }
-        };
-        let mdoc = match toml_lite::parse(&mtext) {
-            Ok(d) => d,
-            Err(e) => {
-                errs.push(BudgetError::new(rel, format!("failed to parse `{rel}/Cargo.toml`: {e}")));
-                continue;
-            }
-        };
-        match mdoc
-            .root
-            .get("package")
-            .and_then(TomlValue::as_table)
-            .and_then(|p| p.get("name"))
-            .and_then(TomlValue::as_str)
-        {
-            Some(pkg) if !pkg.trim().is_empty() => { names.insert(pkg.to_owned()); }
-            _ => errs.push(BudgetError::new(rel, format!("`{rel}/Cargo.toml` missing `[package].name`"))),
-        }
-    }
-    if errs.is_empty() { Ok(names) } else { Err(errs) }
+#[cfg(test)]
+fn load_workspace_member_names(repo_root: &Path) -> Result<BTreeSet<String>, Vec<BudgetError>> {
+    Ok(workspace_members(repo_root)?.package_names().cloned().collect())
 }
 
 /// Enforces the three-part BD-002 active-set invariant (§42.3, §42.4, L-5):
@@ -798,26 +865,18 @@ pub fn verify_active_set_invariant(registry: &BudgetRegistry, repo_root: &Path) 
             format!("active ({active_count}) + planned ({planned_count}) = {}, expected 75", active_count + planned_count),
         ));
     }
-    match load_workspace_member_names(repo_root) {
-        Ok(ws_members) => {
-            let active_set: BTreeSet<String> = registry.active_crates().map(|r| r.crate_name.clone()).collect();
-            for extra in active_set.difference(&ws_members) {
-                errors.push(BudgetError::new(
-                    extra,
-                    format!("crate `{extra}` is `status = \"active\"` in budgets.toml but absent from Cargo.toml [workspace].members"),
-                ));
-            }
-            for missing in ws_members.difference(&active_set) {
+    match workspace_members(repo_root) {
+        Ok(workspace) => {
+            let active_set: BTreeSet<String> = registry.active_crates().map(|row| row.crate_name.clone()).collect();
+            for missing in workspace.package_names().filter(|name| !active_set.contains(*name)) {
                 errors.push(BudgetError::new(
                     missing,
                     format!("workspace member `{missing}` in Cargo.toml is not `status = \"active\"` in budgets.toml"),
                 ));
             }
+            errors.extend(active_contract_errors(registry, repo_root, &workspace));
         }
-        Err(ws_errs) => errors.extend(ws_errs),
-    }
-    if let Err(c_errs) = verify_active_contracts(registry, repo_root) {
-        errors.extend(c_errs);
+        Err(workspace_errors) => errors.extend(workspace_errors),
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -923,17 +982,63 @@ impl fmt::Display for ReconcileError {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct ApprovedBudgetAmendment {
+    crate_name: String,
+    adr: String,
+    canonical_kloc: f64,
+    governing_kloc: f64,
+}
+
+fn verify_budget_amendment(
+    row: &BudgetRow,
+    canonical_kloc: f64,
+    repo_root: &Path,
+) -> Result<ApprovedBudgetAmendment, String> {
+    let reference = row.budget_amend.as_deref().filter(|reference| is_valid_budget_amend_ref(reference))
+        .ok_or("a changed canonical target requires a valid `budget_amend` reference")?;
+    let adr_dir = crate::rust_scan::resolve_contained_path(repo_root, &repo_root.join("docs/adr"))?;
+    let path = adr_dir.join(format!("{reference}.md"));
+    let markdown = read_contained_adr(&adr_dir, &path)?
+        .ok_or_else(|| format!("ADR {} is not a regular file", path.display()))?;
+    let adr = parse_budget_amend_adr(&markdown, &path)
+        .ok_or_else(|| format!("ADR `{reference}` has missing or ambiguous amendment metadata"))?;
+    if adr.record_id != reference {
+        return Err(format!("ADR `{reference}` Record ID is `{}`", adr.record_id));
+    }
+    if !adr.status.eq_ignore_ascii_case("approved") {
+        return Err(format!("ADR `{reference}` must have Status `approved`, observed `{}`", adr.status));
+    }
+    if adr.crate_name != row.crate_name {
+        return Err(format!("ADR `{reference}` Crate is `{}`, expected `{}`", adr.crate_name, row.crate_name));
+    }
+    if adr.current_kloc != Some(canonical_kloc) {
+        return Err(format!("ADR `{reference}` Current kLOC must equal canonical {canonical_kloc}, observed {:?}", adr.current_kloc));
+    }
+    if adr.proposed_kloc != Some(row.kloc_target) {
+        return Err(format!("ADR `{reference}` Proposed kLOC must equal registry {}, observed {:?}", row.kloc_target, adr.proposed_kloc));
+    }
+    Ok(ApprovedBudgetAmendment {
+        crate_name: row.crate_name.clone(),
+        adr: reference.to_string(),
+        canonical_kloc,
+        governing_kloc: row.kloc_target,
+    })
+}
+
 /// Reconciles every row of `registry` cell by cell (`crate`, `layer`, `subsystem`, `main_deps`,
 /// `kloc_target`, `first_ship`, `first_ship_slices`) against the parsed §42.3 Markdown table.
-pub fn reconcile_against_crate_map(
+fn reconcile_against_crate_map(
     registry: &BudgetRegistry,
     crate_map_md: &str,
     require_exact_75: bool,
-) -> Result<(), Vec<ReconcileError>> {
+    repo_root: &Path,
+) -> Result<Vec<ApprovedBudgetAmendment>, Vec<ReconcileError>> {
     let canonical = parse_crate_map_markdown(crate_map_md).map_err(|msg| {
         vec![ReconcileError { crate_name: "<crate-map>".to_string(), cell: "table".to_string(), message: msg }]
     })?;
     let mut errors = Vec::new();
+    let mut amendments = Vec::new();
     let canon_by_name: BTreeMap<&str, &CanonicalMapRow> = canonical.iter().map(|r| (r.crate_name.as_str(), r)).collect();
     let reg_by_name: BTreeMap<&str, &BudgetRow> = registry.crates.iter().map(|r| (r.crate_name.as_str(), r)).collect();
 
@@ -971,8 +1076,12 @@ pub fn reconcile_against_crate_map(
         if act.main_deps != exp.main_deps {
             push_err(&mut errors, &exp.crate_name, "main_deps", format!("expected {:?}, observed {:?}", exp.main_deps, act.main_deps));
         }
-        if (act.kloc_target - exp.kloc_target).abs() > 1e-9 {
-            push_err(&mut errors, &exp.crate_name, "kloc_target", format!("expected {:.1}, observed {:.1}", exp.kloc_target, act.kloc_target));
+        if act.kloc_target != exp.kloc_target {
+            match verify_budget_amendment(act, exp.kloc_target, repo_root) {
+                Ok(amendment) => amendments.push(amendment),
+                Err(error) => push_err(&mut errors, &exp.crate_name, "kloc_target",
+                    format!("expected {}, observed {}: {error}", exp.kloc_target, act.kloc_target)),
+            }
         }
         if act.first_ship != exp.first_ship {
             push_err(&mut errors, &exp.crate_name, "first_ship", format!("expected `{}`, observed `{}`", exp.first_ship, act.first_ship));
@@ -981,7 +1090,7 @@ pub fn reconcile_against_crate_map(
             push_err(&mut errors, &exp.crate_name, "first_ship_slices", format!("expected {:?}, observed {:?}", exp.first_ship_slices, act.first_ship_slices));
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors) }
+    if errors.is_empty() { Ok(amendments) } else { Err(errors) }
 }
 
 // ---------------------------------------------------------------------------
@@ -1022,7 +1131,15 @@ pub fn verify_digests_manifest(repo_root: &Path, digests_path: &Path) -> Result<
             continue;
         }
         count += 1;
-        match fs::read(repo_root.join(rel)) {
+        if !is_safe_relative_contract_path(rel) {
+            errs.push(format!("unsafe pinned path `{rel}`"));
+            continue;
+        }
+        let path = match crate::rust_scan::resolve_contained_path(repo_root, &repo_root.join(rel)) {
+            Ok(path) => path,
+            Err(error) => { errs.push(error); continue; }
+        };
+        match fs::read(path) {
             Ok(bytes) => {
                 let got_hex = blake3_hex(&bytes);
                 if got_hex != exp_hex {
@@ -1142,10 +1259,14 @@ pub fn resolve_default_contract_targets(
     let reg = load_budgets_from_path(budgets_path, None)
         .map_err(|errs| errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>())?;
     let mut list = vec![(template_path.to_path_buf(), require_filled)];
-    for row in reg.active_crates() {
-        match &row.contract {
-            Some(c) => list.push((PathBuf::from(c), true)),
-            None => return Err(vec![format!("active crate `{}` is missing required `contract` path", row.crate_name)]),
+    if reg.active_crates().next().is_some() {
+        let root = Path::new(".");
+        let workspace = workspace_members(root)
+            .map_err(|errors| errors.into_iter().map(|error| error.to_string()).collect::<Vec<_>>())?;
+        for row in reg.active_crates() {
+            let contract = active_contract_path(row, root, &workspace)
+                .map_err(|error| vec![error.to_string()])?;
+            list.push((contract, true));
         }
     }
     Ok(list)
@@ -1279,27 +1400,23 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Ok(reg) => reg,
         Err(errs) => {
             errors.extend(errs.into_iter().map(|e| e.to_string()));
-            return emit_budgets_result(json_out, &budgets_path, None, &errors);
+            return emit_budgets_result(json_out, &budgets_path, None, &[], &errors);
         }
     };
 
-    if check_active {
-        if let Err(active_errs) = verify_active_set_invariant(&registry, &repo_root) {
-            errors.extend(active_errs.into_iter().map(|e| e.to_string()));
-        }
+    if check_active && let Err(active_errs) = verify_active_set_invariant(&registry, &repo_root) {
+        errors.extend(active_errs.into_iter().map(|e| e.to_string()));
     }
 
-    if verify_pin {
-        if let Err(dig_errs) = verify_digests_manifest(&repo_root, &digests_path) {
-            errors.extend(dig_errs);
-        }
+    if verify_pin && let Err(dig_errs) = verify_digests_manifest(&repo_root, &digests_path) {
+        errors.extend(dig_errs);
     }
 
     let map_bytes = match fs::read(&golden_map_path) {
         Ok(b) => b,
         Err(e) => {
             errors.push(format!("failed to read golden crate map `{}`: {e}", golden_map_path.display()));
-            return emit_budgets_result(json_out, &budgets_path, None, &errors);
+            return emit_budgets_result(json_out, &budgets_path, None, &[], &errors);
         }
     };
     let map_digest = blake3_hex(&map_bytes);
@@ -1313,15 +1430,19 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Ok(s) => s,
         Err(e) => {
             errors.push(format!("golden crate map is not valid UTF-8: {e}"));
-            return emit_budgets_result(json_out, &budgets_path, None, &errors);
+            return emit_budgets_result(json_out, &budgets_path, None, &[], &errors);
         }
     };
 
-    if let Err(rec_errs) = reconcile_against_crate_map(&registry, &map_md, true) {
-        errors.extend(rec_errs.into_iter().map(|e| e.to_string()));
-    }
+    let amendments = match reconcile_against_crate_map(&registry, &map_md, true, &repo_root) {
+        Ok(amendments) => amendments,
+        Err(rec_errs) => {
+            errors.extend(rec_errs.into_iter().map(|e| e.to_string()));
+            Vec::new()
+        }
+    };
 
-    let totals = registry.compute_totals();
+    let totals = registry.compute_plan_totals(&amendments);
     match fs::read_to_string(&golden_totals_path) {
         Ok(totals_json) => {
             if let Err(tot_errs) = verify_totals_against_golden(
@@ -1333,13 +1454,14 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         Err(e) => errors.push(format!("failed to read golden totals `{}`: {e}", golden_totals_path.display())),
     }
 
-    emit_budgets_result(json_out, &budgets_path, Some((&registry, &totals, &map_digest)), &errors)
+    emit_budgets_result(json_out, &budgets_path, Some((&registry, &totals, &map_digest)), &amendments, &errors)
 }
 
 fn emit_budgets_result(
     json_out: bool,
     budgets_path: &Path,
     summary: Option<(&BudgetRegistry, &ComputedTotals, &str)>,
+    amendments: &[ApprovedBudgetAmendment],
     errors: &[String],
 ) -> ExitCode {
     let passed = errors.is_empty();
@@ -1350,8 +1472,13 @@ fn emit_budgets_result(
             let mut active_names: Vec<&str> = reg.active_crates().map(|r| r.crate_name.as_str()).collect();
             active_names.sort();
             let ac_json: Vec<String> = active_names.iter().map(|n| json_escape(n)).collect();
+            let edits = amendments.iter().map(|amendment| format!(
+                "{{\"crate\":{},\"adr\":{},\"canonical_kloc\":{},\"governing_kloc\":{}}}",
+                json_escape(&amendment.crate_name), json_escape(&amendment.adr),
+                amendment.canonical_kloc, amendment.governing_kloc,
+            )).collect::<Vec<_>>().join(",");
             println!(
-                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"{}\",\"crates\":{},\"active\":{},\"planned\":{},\"active_crates\":[{}],\"total_kloc_target\":{:.1},\"m0_crates\":{},\"m0_kloc_target\":{:.1},\"cx_crates\":{},\"cx_kloc_target\":{:.1},\"crate_map_blake3\":\"blake3:{digest}\",\"errors\":[{}]}}",
+                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"{}\",\"crates\":{},\"active\":{},\"planned\":{},\"active_crates\":[{}],\"total_kloc_target\":{:.1},\"m0_crates\":{},\"m0_kloc_target\":{:.1},\"cx_crates\":{},\"cx_kloc_target\":{:.1},\"crate_map_blake3\":\"blake3:{digest}\",\"amendments\":[{edits}],\"errors\":[{}]}}",
                 json_escape(&budgets_path.display().to_string()),
                 if passed { "PASS" } else { "FAIL" },
                 tot.total_crates, reg.active_crates().count(), reg.planned_crates().count(),
@@ -1361,7 +1488,7 @@ fn emit_budgets_result(
             );
         } else {
             println!(
-                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"FAIL\",\"errors\":[{}]}}",
+                "{{\"check\":\"check-budgets\",\"path\":{},\"verdict\":\"FAIL\",\"amendments\":[],\"errors\":[{}]}}",
                 json_escape(&budgets_path.display().to_string()), es.join(",")
             );
         }
@@ -1387,6 +1514,45 @@ fn emit_budgets_result(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn governing_loc_rejects_out_of_range_rows_and_totals() {
+        let row = |name, kloc| format!(
+            "[[crate]]\ncrate = \"{name}\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\nmain_deps = [\"std\"]\nkloc_target = {kloc}\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\nstatus = \"planned\"\n"
+        );
+        let base = format!("schema = 1\n{MIN_TARGETS}");
+        let one = row("fpline-core", "1e16");
+        assert!(load_budgets_from_str(&format!("{base}{one}")).is_ok());
+        assert!(load_budgets_from_str(&format!("{base}{}", row("fpline-core", "1e17")))
+            .unwrap_err().iter().any(|e| e.message.contains("representable LOC")));
+        assert!(load_budgets_from_str(&format!("{base}{one}{}", row("fpline-formats", "1e16")))
+            .unwrap_err().iter().any(|e| e.message.contains("overflows u64")));
+        assert_eq!(checked_governing_loc(10.0), Some(10_000));
+        assert_eq!(checked_governing_loc(0.0001), None);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn checked_pins_require_contained_relative_paths() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("fpline-pins-contained-{}", std::process::id()));
+        let root = tmp.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let bytes = b"same content";
+        fs::write(root.join("inside.txt"), bytes).unwrap();
+        let outside = tmp.join("outside.txt");
+        fs::write(&outside, bytes).unwrap();
+        symlink(root.join("inside.txt"), root.join("link-in")).unwrap();
+        symlink(&outside, root.join("link-out")).unwrap();
+        let pins = root.join("pins");
+        let pin = format!("blake3:{}", blake3_hex(bytes));
+        for rel in ["inside.txt", "link-in"] {
+            fs::write(&pins, format!("{pin}  {rel}\n")).unwrap();
+            assert_eq!(verify_digests_manifest(&root, &pins).unwrap(), 1);
+        }
+        for bad in ["../outside.txt", outside.to_str().unwrap(), "link-out"] {
+            fs::write(&pins, format!("{pin}  {bad}\n")).unwrap();
+            assert!(verify_digests_manifest(&root, &pins).is_err(), "{bad}");
+        }
+    }
     use super::*;
 
     fn repo_root() -> PathBuf {
@@ -1630,7 +1796,9 @@ mod tests {
         assert_eq!(reg.schema, 1);
         assert_eq!(reg.crates.len(), 75);
         assert!(reg.by_name("fpline-authz").is_some(), "fpline-authz must be present");
-        let totals = reg.compute_totals();
+        let map_md = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).expect("read map");
+        let amendments = reconcile_against_crate_map(&reg, &map_md, true, &root).expect("reconcile budgets");
+        let totals = reg.compute_plan_totals(&amendments);
         assert_eq!(totals.total_crates, 75);
         assert_eq!(totals.total_kloc_target, 653.0);
         assert_eq!(totals.by_milestone[&Milestone::M0].crates, 31);
@@ -1656,17 +1824,21 @@ mod tests {
             base.join("Cargo.toml"),
             format!("[workspace]\nresolver = \"3\"\nmembers = [{}]\n", mem_list.join(", ")),
         ).expect("write root Cargo.toml");
+        let mut lock = String::from("version = 4\n");
         for (rel, pkg, contract_opt) in members {
             let mdir = base.join(rel);
-            fs::create_dir_all(&mdir).expect("mkdir member");
+            fs::create_dir_all(mdir.join("src")).expect("mkdir member target directory");
             fs::write(
                 mdir.join("Cargo.toml"),
                 format!("[package]\nname = \"{pkg}\"\nversion = \"0.0.1\"\nedition = \"2024\"\npublish = false\n"),
             ).expect("write member Cargo.toml");
+            fs::write(mdir.join("src/lib.rs"), "//! BD-002 workspace fixture.\n").expect("write library target");
+            lock.push_str(&format!("\n[[package]]\nname = \"{pkg}\"\nversion = \"0.0.1\"\n"));
             if let Some(contract_body) = contract_opt {
                 fs::write(mdir.join("CONTRACT.md"), contract_body).expect("write member CONTRACT.md");
             }
         }
+        fs::write(base.join("Cargo.lock"), &lock).expect("write workspace fixture lock");
     }
 
     #[test]
@@ -1814,7 +1986,7 @@ mod tests {
                 perm.crates.swap(i, j);
             }
             assert_eq!(perm.compute_totals(), base_totals, "totals drifted on trial {trial}");
-            reconcile_against_crate_map(&perm, &map_md, true).expect("reordered rows must reconcile");
+            reconcile_against_crate_map(&perm, &map_md, true, &root).expect("reordered rows must reconcile");
         }
     }
 
@@ -1867,7 +2039,7 @@ mod tests {
             let mut mutated = base.clone();
             mutated.crates.insert(pos, extra.clone());
             for exact in [true, false] {
-                let errs = reconcile_against_crate_map(&mutated, &map_md, exact)
+                let errs = reconcile_against_crate_map(&mutated, &map_md, exact, &root)
                     .expect_err("76th row without BUDGET-AMEND must fail everywhere");
                 assert!(errs.iter().any(|e| e.crate_name == "fpline-undeclared-76th" && e.message.contains("BUDGET-AMEND")));
             }
@@ -1914,9 +2086,105 @@ mod tests {
         let map_md = String::from_utf8(map_bytes).expect("UTF-8 crate map");
         let totals_json = fs::read_to_string(root.join("data/golden/bd-002/totals-42.4.json")).expect("read totals");
         let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), Some(&root)).expect("load budgets");
-        reconcile_against_crate_map(&reg, &map_md, true).expect("cell-by-cell reconciliation must pass");
-        verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), Some(&digest), &totals_json)
+        let amendments = reconcile_against_crate_map(&reg, &map_md, true, &root)
+            .expect("cell-by-cell reconciliation must pass");
+        verify_totals_against_golden(&reg.compute_plan_totals(&amendments), reg.targets.as_ref(), Some(&digest), &totals_json)
             .expect("§42.4 totals must match golden");
+    }
+
+    #[test]
+    fn approved_live_canonical_amendment_preserves_plan_totals() {
+        let root = repo_root();
+        let map = fs::read(root.join("data/golden/bd-002/crate-map-42.3.md")).unwrap();
+        let digest = blake3_hex(&map);
+        assert_eq!(digest, PINNED_CRATE_MAP_BLAKE3);
+        let map = String::from_utf8(map).unwrap();
+        let totals = fs::read_to_string(root.join("data/golden/bd-002/totals-42.4.json")).unwrap();
+        // Keep this test focused on the amendment. The live active-set test also validates contracts.
+        let reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
+        let amendments = reconcile_against_crate_map(&reg, &map, true, &root).expect("approved amendment");
+        assert_eq!(amendments, [ApprovedBudgetAmendment {
+            crate_name: "xtask".into(), adr: "BUDGET-AMEND-001".into(), canonical_kloc: 8.0, governing_kloc: 32.0,
+        }]);
+        assert_eq!(reg.by_name("xtask").unwrap().kloc_target, 32.0);
+        verify_totals_against_golden(&reg.compute_plan_totals(&amendments), reg.targets.as_ref(), Some(&digest), &totals)
+            .expect("amendment must preserve the §42.4 planning totals");
+    }
+
+    #[test]
+    fn canonical_budget_amendments_reject_missing_or_mismatched_evidence() {
+        let root = repo_root();
+        let map = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).unwrap();
+        let mut reg = load_budgets_from_path(&root.join("registries/budgets.toml"), None).unwrap();
+        let adr = fs::read_to_string(root.join("docs/adr/BUDGET-AMEND-001.md")).unwrap();
+        let tmp = std::env::temp_dir().join(format!("fpline-bd002-amend-{}", std::process::id()));
+        let dir = tmp.join("docs/adr");
+        fs::create_dir_all(&dir).unwrap();
+        let row_index = reg.crates.iter().position(|r| r.crate_name == "xtask").unwrap();
+        assert_eq!(reg.crates[row_index].kloc_target, 32.0);
+
+        let reference = reg.crates[row_index].budget_amend.take().expect("amended xtask row");
+        let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("no reference must fail");
+        assert_eq!((errors[0].crate_name.as_str(), errors[0].cell.as_str()), ("xtask", "kloc_target"));
+        assert!(errors[0].message.contains("valid `budget_amend` reference"), "{errors:?}");
+        reg.crates[row_index].budget_amend = Some(reference);
+        let missing = dir.join("BUDGET-AMEND-001.md");
+        assert!(!missing.exists());
+        let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("no ADR file must fail");
+        assert!(errors.iter().any(|e| e.cell == "kloc_target" && e.message.contains("failed to resolve")
+            && e.message.contains("BUDGET-AMEND-001.md")), "{errors:?}");
+
+        for (from, to, diagnostic) in [
+            ("**Status:** `approved`", "**Status:** `proposed`", "must have Status `approved`"),
+            ("**Crate:** `xtask`", "**Crate:** `fpline-core`", "Crate is `fpline-core`"),
+            ("**Current kLOC:** `8.0`", "**Current kLOC:** `8.0000000001`", "Current kLOC must equal canonical 8"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `32.0000000001`", "Proposed kLOC must equal registry 32"),
+            ("**Record ID:** `BUDGET-AMEND-001`", "**Record ID:** `BUDGET-AMEND-002`", "Record ID is `BUDGET-AMEND-002`"),
+            ("**Status:** `approved`", "**Status:** `proposed`\n- **Status:** `approved`", "ambiguous amendment metadata"),
+            ("- **Status:** `approved`", "<!--\n- **Status:** `approved`\n-->", "must have Status `approved`"),
+            ("**Status:** `approved`", "**Status:** approved<!-- note --> pending final approval", "ambiguous amendment metadata"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** 32.0 or 33.0", "ambiguous amendment metadata"),
+            ("**Status:** `approved`", "**Status:** `approved`\n- **Status<!-- note -->:** proposed", "ambiguous amendment metadata"),
+            ("**Status:** `approved`", "**Status:** approved\n  pending final approval", "ambiguous amendment metadata"),
+            ("**Current kLOC:** `8.0`", "**Current kLOC:** `8.0`\n<!--\n- **Current kLOC:** `9.0`\n-->", "ambiguous amendment metadata"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `32.0`\n<!-- - **Proposed kLOC:** `33.0` -->", "ambiguous amendment metadata"),
+            ("**Proposed kLOC:** `32.0`", "**Proposed kLOC:** `32.0`\n    or `33.0`", "ambiguous amendment metadata"),
+        ] {
+            let edited = adr.replacen(from, to, 1);
+            assert_ne!(edited, adr, "mutation must change {from}");
+            fs::write(&missing, edited).unwrap();
+            let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("mutated ADR must fail");
+            assert!(errors.iter().any(|e| e.crate_name == "xtask" && e.cell == "kloc_target"
+                && e.message.contains(diagnostic)), "{diagnostic}: {errors:?}");
+        }
+        for marker in ["- ", "* ", "+ ", "1. ", "1) ", "123456789)\t"] {
+            let alternative = adr.replacen("- **Status:**", &format!("{marker}**Status:**"), 1);
+            fs::write(&missing, alternative).unwrap();
+            reconcile_against_crate_map(&reg, &map, true, &tmp)
+                .unwrap_or_else(|errors| panic!("approved Status with {marker:?}: {errors:?}"));
+
+            let crate_field = "- **Crate:**";
+            for extra in [
+                format!("{marker}**Sta<!-- note -->tus:** proposed"),
+                format!("{marker}**Status:** proposed"),
+                format!("<!-- {marker}**Status:** proposed -->"),
+            ] {
+                let edited = adr.replacen(crate_field, &format!("{extra}\n{crate_field}"), 1);
+                assert_ne!(edited, adr, "missing Crate field insertion point");
+                fs::write(&missing, edited).unwrap();
+                let errors = reconcile_against_crate_map(&reg, &map, true, &tmp)
+                    .expect_err("duplicate Status must fail regardless of its list marker");
+                assert!(errors.iter().any(|e| e.crate_name == "xtask" && e.cell == "kloc_target"
+                    && e.message.contains("ambiguous amendment metadata")), "{extra}: {errors:?}");
+            }
+        }
+        fs::write(&missing, adr).unwrap();
+        reconcile_against_crate_map(&reg, &map, true, &tmp).expect("restored ADR must pass");
+        reg.crates[row_index].layer = Layer::K;
+        let errors = reconcile_against_crate_map(&reg, &map, true, &tmp).expect_err("amendment cannot change layer");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!((errors[0].crate_name.as_str(), errors[0].cell.as_str()), ("xtask", "layer"));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1938,7 +2206,7 @@ mod tests {
         let map_md = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).expect("read map");
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-76th-crate.toml"), None).expect("parse");
         assert_eq!(reg.crates.len(), 76);
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("76th crate must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("76th crate must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-wording" && e.cell == "crate"));
     }
 
@@ -1950,7 +2218,7 @@ mod tests {
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-swapped-milestone.toml"), None).expect("parse");
         verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), None, &totals_json)
             .expect("swapped milestone intentionally preserves all §42.4 totals");
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("swapped milestone must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("swapped milestone must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-core" && e.cell == "first_ship"));
         assert!(errs.iter().any(|e| e.crate_name == "fpline-crs" && e.cell == "first_ship"));
     }
@@ -1963,7 +2231,7 @@ mod tests {
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-equal-opposite-kloc.toml"), None).expect("parse");
         verify_totals_against_golden(&reg.compute_totals(), reg.targets.as_ref(), None, &totals_json)
             .expect("equal-and-opposite kLOC intentionally preserves all §42.4 totals");
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("equal-and-opposite kLOC must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("equal-and-opposite kLOC must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-core" && e.cell == "kloc_target"));
         assert!(errs.iter().any(|e| e.crate_name == "fpline-formats" && e.cell == "kloc_target"));
     }
@@ -1973,7 +2241,7 @@ mod tests {
         let root = repo_root();
         let map_md = fs::read_to_string(root.join("data/golden/bd-002/crate-map-42.3.md")).expect("read map");
         let reg = load_budgets_from_path(&root.join("data/fixtures/bd-002/budgets-dropped-dep-clause.toml"), None).expect("parse");
-        let errs = reconcile_against_crate_map(&reg, &map_md, true).expect_err("dropped dep clause must fail");
+        let errs = reconcile_against_crate_map(&reg, &map_md, true, &root).expect_err("dropped dep clause must fail");
         assert!(errs.iter().any(|e| e.crate_name == "fpline-fa-bridge" && e.cell == "main_deps" && e.message.contains("fpline-books")));
     }
 
@@ -1988,13 +2256,28 @@ mod tests {
         let errs = verify_active_contracts(&reg_missing, &root).expect_err("missing on-disk contract must fail");
         assert!(errs.iter().any(|e| e.context.contains("fpline-core")));
 
-        let reg_incomplete = load_budgets_from_str(&format!(
+        let reg_substituted = load_budgets_from_str(&format!(
             "schema = 1\n{MIN_TARGETS}[[crate]]\ncrate = \"fpline-core\"\nlayer = \"S0\"\nsubsystem = \"Trench\"\n\
              main_deps = [\"std\"]\nkloc_target = 8.0\nfirst_ship = \"M0\"\nfirst_ship_slices = [\"M0\"]\n\
-             status = \"active\"\ncontract = \"data/fixtures/bd-002/contract-omitted-known-gaps.md\"\n"
+             status = \"active\"\ncontract = \"data/fixtures/bd-002/contract-filled.md\"\n"
         )).expect("parses syntactically");
-        let errs2 = verify_active_contracts(&reg_incomplete, &root).expect_err("9-section on-disk contract must fail");
-        assert!(errs2.iter().any(|e| e.context.contains("fpline-core") && e.message.contains("known gaps")));
+        let errs2 = verify_active_contracts(&reg_substituted, &root).expect_err("a filled fixture cannot stand in for the member contract");
+        assert!(errs2.iter().any(|e| e.context.contains("fpline-core") && e.message.contains("workspace member CONTRACT.md")));
+    }
+
+    #[test]
+    fn hidden_contract_heading_and_unterminated_comment_fail() {
+        let filled = fs::read_to_string(repo_root().join("data/fixtures/bd-002/contract-filled.md")).unwrap();
+        let hidden = filled.replace("## Known gaps", "<!--\n## Known gaps\n-->");
+        assert!(validate_contract_filled(&hidden).unwrap_err().contains(
+            &ContractError::MissingHeading { heading: "known gaps" },
+        ));
+        let unterminated = format!("{filled}\n<!-- open");
+        assert!(validate_contract_filled(&unterminated).unwrap_err().iter().any(|error| {
+            matches!(error, ContractError::UnterminatedHtmlComment { .. })
+        }));
+        let literal = format!("{filled}\nThe literal `<!--` is not a comment.\n");
+        assert!(validate_contract_filled(&literal).is_ok());
     }
 
     #[test]

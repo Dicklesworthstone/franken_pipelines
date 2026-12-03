@@ -1,0 +1,8 @@
+BD-035 synthetic source for record-boundary tests; no real filing or regulatory evidence.
+original=10
+resubmitted=11
+received-for-transmission=0
+total-receipts=697.8
+parser-duration=PT8081H
+nil=
+withdrawn=withdrawn

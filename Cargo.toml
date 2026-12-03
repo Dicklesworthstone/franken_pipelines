@@ -4,6 +4,30 @@ members = [
     "xtask",
     "crates/fpline-core",
     "crates/fpline-formats",
+    "crates/fpline-units",
+    "crates/fpline-money",
+    "crates/fpline-time",
+    "crates/fpline-registry",
+    "crates/fpline-envelope",
+    "crates/fpline-claim",
+    "crates/fpline-authz",
+    "crates/fpline-forecast",
+    "crates/fpline-verbs",
+    "crates/fpline-cli",
+    "crates/fpline-xbrl",
+    "crates/fpline-harvest",
+    "crates/fpline-filing",
+    "crates/fpline-cos",
+    "crates/fpline-tariff",
+    "crates/fpline-regscreen",
+    "crates/fpline-ratebase",
+    "crates/fpline-crosswalk",
+    "crates/fpline-coupon",
+]
+exclude = [
+    "crates/fpline-formats/fuzz",
+    "crates/fpline-xbrl/fuzz",
+    "crates/fpline-filing/fuzz",
 ]
 
 [workspace.package]
@@ -12,3 +36,9 @@ edition = "2024"
 publish = false
 license-file = "LICENSE"
 repository = "https://github.com/Dicklesworthstone/franken_pipelines"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"

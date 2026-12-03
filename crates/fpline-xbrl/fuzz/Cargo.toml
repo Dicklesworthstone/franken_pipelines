@@ -1,0 +1,28 @@
+[package]
+name = "fpline-xbrl-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+fpline-xbrl = { path = ".." }
+
+[[bin]]
+name = "vfp_dbf"
+path = "fuzz_targets/vfp_dbf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xbrl_form2"
+path = "fuzz_targets/xbrl_form2.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

@@ -1,0 +1,27 @@
+# Observed upstream data; this does not replace the unavailable qualification pin.
+schema = 1
+repository = "https://github.com/Dicklesworthstone/franken_accounting"
+observed_revision = "e60659d632b92307f7bec163d1999747f9ada9c2"
+bead_requested_revision = "b91345bc5"
+bead_requested_revision_available = false
+qualification = "pending: requested revision returned GitHub 404; these current data are not a KA-SUB-08 witness"
+implementation = "independent; no FA Rust source or runtime dependency is included"
+license = "FA-LICENSE.txt"
+
+[[file]]
+path = "fa-units.toml"
+upstream_path = "registries/units.toml"
+sha256 = "f4c90ea9b45af5a3adc9c6ccb5b9e97e9a00e3e7c5574384613a9d6bcd12dbe3"
+git_blob = "9b533c6cbfacf1594dd6fff725bac61a884b5bcc"
+
+[[file]]
+path = "fa-rounding-laws.toml"
+upstream_path = "registries/rounding_laws.toml"
+sha256 = "64677c165bd34e8bde15c83c8c279671269c8005bcd2c367f45a187037c4ab21"
+git_blob = "447e6ce7e7c08c2d7950012d36bc69269c54881e"
+
+[[file]]
+path = "FA-LICENSE.txt"
+upstream_path = "LICENSE"
+sha256 = "32a82e0a5754e72e51fae44b65a936c831c07376f21c90f5fb9e76897fcc3509"
+git_blob = "3d414da6ff83defe084707be6030866e8a7fb794"

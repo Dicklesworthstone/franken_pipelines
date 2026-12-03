@@ -1,0 +1,20 @@
+[package]
+name = "fpline-filing"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-harvest = { path = "../fpline-harvest" }
+fpline-money = { path = "../fpline-money" }
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+fpline-xbrl = { path = "../fpline-xbrl" }
+
+[lints]
+workspace = true

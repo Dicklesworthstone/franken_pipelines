@@ -5,6 +5,9 @@
 # Honesty rules:
 # - Every parser or codec target owned by a downstream bead stays `status = "planned"` with
 #   `harness = ""` until that owner bead lands the real fuzz harness. Never point at a nonexistent harness.
+# - Mark each production entry point that decodes external input or a durable format with
+#   `#[doc = "fpline-fuzz-entry: <target_id>"]` on its function. The source census uses this
+#   declaration independently of the registry and requires a matching implemented fuzz target.
 # - The 10^3 dry wiring smoke (BD-011), the 24 h codec fuzz run (BD-013), and the 10^6-per-parser
 #   M0 acceptance smoke (BD-103) remain strictly distinct run classes (no pooled denominators).
 # - BD-071 (EBB HTML) stays `planned` and `optional_outside_m0 = true` under OPEN-010 (OPEN-EBB-HARVEST).
@@ -47,6 +50,7 @@ owner_bead = "BD-013"
 kind = "durable_codec"
 status = "implemented"
 harness = "crates/fpline-formats/fuzz/fuzz_targets/fpln_codec.rs"
+corpus_manifest = "fixtures/golden/formats/manifest.json"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -54,20 +58,20 @@ optional_outside_m0 = false
 separate_24h_receipt = true
 smoke_inputs_target = 1000
 closure_inputs_target = 1000000
-corpus_digest = "blake3:684a90f7bbf377345c2ce965e5409d6bb2b312087a73ccc2f67ffd8f5a6e9cbd"
+corpus_digest = "blake3:3dfe83ef264a3d775a7254d4611c459be7d6891477664f1c17b318224244dad3"
 inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "FPLN magic, little-endian, CRC32C, canonical order, FMT-QTY-1, FMT-TESTLOG-1, N and N-1 readers; real harness landed in BD-013, 24 h soak receipt pending external campaign host."
+note = "FPLN magic, little-endian, CRC32C, canonical order, FMT-QTY-1, FMT-TESTLOG-1, N and N-1 readers; cargo-fuzz harness and manifest landed in BD-013, 24 h soak receipt pending external campaign host."
 
 [[target]]
 target_id = "xbrl_form2"
 crate = "fpline-xbrl"
 owner_bead = "BD-053"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-xbrl/fuzz/fuzz_targets/xbrl_form2.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -81,15 +85,15 @@ crashes = 0
 timeouts = 0
 elapsed_ms = 0
 taxonomy_vintages = ["2025-01-01", "2025-04-01", "2026-04-01"]
-note = "Pure-Rust Form 2 XBRL instance and taxonomy reader; retains 2025-01-01 regression fixture distinct from KA-RB-04 2025-04-01 p.520 linkbase and §28.6 2026-04-01 case (BDF-041)."
+note = "Bounded pure-Rust XML/XBRL instance decoder and pinned local taxonomy graph loader with a shared mutation/cargo-fuzz driver. Synthetic seeds exercise decoding, not official vintage acceptance. Independently pinned FERC packages/Keystone oracles, fresh-process replay and million-input campaign remain outstanding; zero execution counts claim no qualification. Frozen census linkbases are never entrypoint fallbacks."
 
 [[target]]
 target_id = "vfp_dbf"
 crate = "fpline-xbrl"
 owner_bead = "BD-053"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-xbrl/fuzz/fuzz_targets/vfp_dbf.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -102,15 +106,15 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust legacy Visual FoxPro DBF reader for 2020 and earlier FERC Form 2 filings."
+note = "Bounded pure-Rust fixed-width FoxPro DBF/FPT subset and shared mutation/cargo-fuzz driver implemented. Official FERC fixtures and the million-input campaign remain outstanding; zero execution counts claim no qualification."
 
 [[target]]
 target_id = "etariff_xml"
 crate = "fpline-filing"
 owner_bead = "BD-063"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-filing/fuzz/fuzz_targets/etariff_xml.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -123,15 +127,15 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust FERC eTariff XML parser across the eight M0 tariff hosts."
+note = "Bounded pure-Rust FERC Export V1 reader, payload validation and version diff with a real fuzz entry point. Synthetic seeds are retained; official eight-host captures, pinned corpus and million-input qualification remain outstanding. Counts record no execution."
 
 [[target]]
 target_id = "cer_csv"
 crate = "fpline-harvest"
 owner_bead = "BD-058"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-harvest/fuzz/fuzz_targets/cer_csv.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -144,15 +148,15 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust CER open-data throughput and capacity CSV parser."
+note = "Bounded exact CER gas CSV parser with a real production-entry cargo-fuzz harness. Valid synthetic capture metadata allows arbitrary bytes to reach schema, quoting, calendar and decimal parsing; assertions check determinism and original byte spans. Synthetic seeds do not constitute official evidence. Corpus qualification and million-input execution remain outstanding; all counts record no execution."
 
 [[target]]
 target_id = "ferc_rss"
 crate = "fpline-harvest"
 owner_bead = "BD-052"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-harvest/fuzz/fuzz_targets/ferc_rss.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -165,7 +169,7 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust FERC eCollection RSS feed parser (650-item rolling window; PR2 deployed M0 parser census)."
+note = "Bounded production FERC eCollection RSS decoder over the official namespace and structured file descriptors. The real cargo-fuzz driver reaches parsing with exact input hashes and synthetic admitted metadata and checks determinism and original byte spans. Synthetic seeds and ordinary smoke tests are not governed fuzz qualification; all execution counters remain zero."
 
 [[target]]
 target_id = "ecfr_xml_json"
@@ -189,12 +193,12 @@ elapsed_ms = 0
 note = "Pure-Rust eCFR versioner API XML/JSON parser (PR2 deployed M0 parser census)."
 
 [[target]]
-target_id = "bls_ppi_fg"
-crate = "fpline-harvest"
-owner_bead = "BD-065"
+target_id = "ecfr_xml"
+crate = "fpline-filing"
+owner_bead = "BD-063"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-filing/fuzz/fuzz_targets/ecfr_xml.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -207,7 +211,28 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust BLS PPI-FG series parser (PR2 deployed M0 parser census)."
+note = "Bounded processed eCFR versioner PART/SECTION XML reader with a real shared decoder driver and four synthetic seeds. Governed acquisition, JSON metadata, official edition fixtures and the million-input campaign remain outstanding. Zero counts assert no execution."
+
+[[target]]
+target_id = "bls_ppi_fg"
+crate = "fpline-filing"
+owner_bead = "BD-065"
+kind = "external_parser"
+status = "implemented"
+harness = "crates/fpline-filing/fuzz/fuzz_targets/bls_ppi_fg.rs"
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "crates/fpline-filing/src/bls.rs::decode_bls_months is deployed. Its cargo-fuzz harness drives the real decoder through a shared driver (determinism across two years and pin-before-parse refusal) with three synthetic response seeds. Official BLS captures, pinned corpus and the million-input campaign remain outstanding; zero counts record no execution."
 
 [[target]]
 target_id = "eia_bulk"
@@ -251,3 +276,24 @@ timeouts = 0
 elapsed_ms = 0
 open_gate = "OPEN-010"
 note = "Optional EBB HTML parser; stays planned and outside M0 acceptance (BD-107) while OPEN-010 (OPEN-EBB-HARVEST) defaults to no collection."
+
+[[target]]
+target_id = "robots_txt"
+crate = "fpline-harvest"
+owner_bead = "BD-049"
+kind = "external_parser"
+status = "implemented"
+harness = "crates/fpline-harvest/fuzz/fuzz_targets/robots_txt.rs"
+profiles = ["m0", "m0-kill-fsql"]
+pure_rust = true
+required_in_m0 = true
+optional_outside_m0 = false
+separate_24h_receipt = false
+smoke_inputs_target = 1000
+closure_inputs_target = 1000000
+corpus_digest = "unpopulated"
+inputs_executed = 0
+crashes = 0
+timeouts = 0
+elapsed_ms = 0
+note = "crates/fpline-harvest/src/robots.rs::RobotsRules::parse is deployed in M0 code and parses untrusted robots.txt bytes. It is crate-private, so its cargo-fuzz harness reaches it through the public PolicyDocuments::from_received_bytes admission path with fixed valid capture metadata, asserting determinism and the admitted-bytes digest, with four synthetic seeds. Required in M0: plan §57.3 BD-103 requires closure for every registered deployed parser (only the BD-071 EBB parser is excepted), so the receipt must include it beyond the explicit eight-name floor. Zero counts record no execution."

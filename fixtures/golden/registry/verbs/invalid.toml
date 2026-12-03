@@ -1,0 +1,16 @@
+registry = "verbs"
+schema_version = 1
+epoch = 1
+
+[[verbs]]
+id = "time.gasday.show"
+class = "write"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "GasDayQueryV1"
+output_schema = "GasDayResultV1"
+refusals = [103, 184, 186]
+idempotency = "none"
+examples = [{ description = "Spring transition", argv = ["fpline", "time", "gasday", "show", "2027-03-13", "--calendar", "CAL-SYNTHETIC-NAESB"] }, { description = "Autumn transition", argv = ["fpline", "time", "gasday", "show", "2027-11-06", "--calendar", "CAL-SYNTHETIC-NAESB"] }]
+mcp_cluster = "time"
+tui_view = "gasday"

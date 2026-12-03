@@ -395,11 +395,11 @@ fn collect_rs_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
                 continue;
             }
             collect_rs_files(root, &p, out);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-            if let Ok(rel) = p.strip_prefix(root) {
-                let norm = rel.to_string_lossy().replace('\\', "/");
-                out.push(norm);
-            }
+        } else if p.extension().and_then(|e| e.to_str()) == Some("rs")
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            let norm = rel.to_string_lossy().replace('\\', "/");
+            out.push(norm);
         }
     }
 }
@@ -1132,15 +1132,17 @@ mod tests {
         );
 
         // L-6: fs-blake3 and fs-math receive no lift row (rider-free implementations used).
-        let mut l6_lifts = lifts.clone();
-        l6_lifts.lifts[0].source = "crates/fs-blake3/src/lib.rs".to_owned();
-        let l6_report = check_workspace_lifts(&dir.join("workspace"), &l6_lifts, "blake3:0".to_owned(), None, false);
-        assert!(!l6_report.passed());
-        assert!(
-            l6_report.diagnostics.iter().any(|d| d.code == "forbidden_m0_lift_source"),
-            "expected forbidden_m0_lift_source for fs-blake3, got: {:?}",
-            l6_report.diagnostics
-        );
+        for source in ["crates/fs-blake3/src/lib.rs", "crates/fs-math/src/det.rs"] {
+            let mut l6_lifts = lifts.clone();
+            l6_lifts.lifts[0].source = source.to_owned();
+            let l6_report = check_workspace_lifts(&dir.join("workspace"), &l6_lifts, "blake3:0".to_owned(), None, false);
+            assert!(!l6_report.passed());
+            assert!(
+                l6_report.diagnostics.iter().any(|d| d.code == "forbidden_m0_lift_source"),
+                "expected forbidden_m0_lift_source for {source}, got: {:?}",
+                l6_report.diagnostics
+            );
+        }
 
         // Missing guard_test must fail
         let mut bad_guard = lifts;
@@ -1210,7 +1212,8 @@ mod tests {
         let lifts = parse_lifts_str(base_lift_toml()).expect("parse base lift");
         let hdr = valid_provenance_line();
 
-        let neg_cases: &[(&str, &str, Option<(&str, &str)>)] = &[
+        type GuardCase = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+        let neg_cases: &[GuardCase] = &[
             (
                 "line-comment",
                 "mod tests {\n    // #[test] fn synthetic_guard_identity() {}\n}\n",

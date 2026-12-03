@@ -1,0 +1,17 @@
+//! Source-bound filing interpretation, with exact values and explicit gaps.
+//!
+//! Pure parsers and schedule mappings consume pinned bytes. Loading a mapping
+//! validates its contract; it does not qualify an official taxonomy or confer
+//! filing authority. Admission requires the separate source-owner handoff.
+#![forbid(unsafe_code)]
+
+pub mod admission;
+pub mod bls;
+pub mod boundary_coverage;
+pub mod dbf;
+pub mod ecfr;
+pub mod etariff;
+pub mod extract;
+pub mod lexical;
+pub mod mapping;
+pub mod quarters;
