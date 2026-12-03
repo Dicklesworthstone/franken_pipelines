@@ -450,3 +450,156 @@ conflicts, disappearing known rows, partial-roster conflicts, later recovery,
 source-capture locator ownership and current-rights revocation. Operational
 acquisition, durable source admission, real complete historical panels and the
 full qualification receipts remain unfinished; BD-052 remains open.
+
+### BD-050 finite harvest plans
+
+HarvestPlan prepares an immutable, finite schedule from exact SourceRequests,
+the existing source catalogue and current policy. One primary source, world,
+material manifest, sender and credential scope covers its complete allowlist.
+Only canonical HTTPS Data endpoints are accepted. The fixed client must match
+the admitted policy capture. Cadence, window, dataset, generation, conditional
+request policy and governor configuration participate in the plan fingerprint.
+
+Dispatch rechecks current source and disclosure permissions before spending the
+shared governor budget. Original confidentiality remains attached to diagnostics.
+Only the initial request may use attempt zero; an allowlisted retry or redirect
+requires the preceding attempt's recorded completion. Attempts bind the declared
+idempotency key, slot and ordinal, so rebuilding a plan or changing its settings
+cannot spend the same work twice. New work requires a new generation. Exact
+endpoint and permission checks also apply to every retry and redirect.
+
+The plan provides deterministic due times and request metadata; it does not run
+a timer, perform a request, resolve credentials or admit response bytes. The
+service must own the source-epoch lock and persist governor state. Tests exercise
+real source-policy guards, shared budgets, checkpoint restoration, repeated
+intent, changed epochs, off-plan endpoints and retained confidentiality.
+
+### BD-050 governed response completion and raw-byte handoff
+
+PreparedRequest binds one real planned governor reservation to a GET with an
+empty request body, a fixed client, identity content encoding and optional
+validators from an accepted prior representation. Validator reuse requires the exact world, source, material,
+credential, client and endpoint scope. Original source labels are retained and
+joined through conditional requests; a later less restrictive policy cannot
+release old private validators or candidate bytes.
+
+ReceivedResponse contains transport-decoded, otherwise unmodified caller-owned
+bytes. Complete nonempty HTTP 200 responses need a bounded body, matching
+Content-Length when supplied, identity encoding and an explicitly supported
+media type for the registered source format. Partial, wrong-endpoint, malformed,
+oversized and incompatible responses yield no candidate or replacement
+validators. HTTP 401 and 403 retain AccessControlPresent 342. Only allowlisted
+response metadata survives; cookies and credential headers are discarded.
+
+Successful capture computes SHA-256 over the exact bytes and retains local
+retrieval, endpoint, safe headers, original request method/body SHA-256, plan and
+source label.
+RawCandidate rechecks current admission and retained restrictions before exposing
+those bytes to the parser or object owner. A conditional 304 or byte-identical
+200 retains the original raw identity and retrieval time while recording a
+separate transport observation. Neither is a new coverage assertion, publisher
+timestamp or available-to-decider event.
+
+Every accounted terminal response or transport failure completes its already
+spent reservation exactly once. Content refusal never refunds a request. Valid
+Retry-After survives other invalid metadata; malformed or ambiguous retry timing
+leaves the reservation pending. All fallible completion and observation work is
+performed on a copied governor before atomic replacement. Observations bind the
+plan, attempt, safe metadata, content/admission disposition and before/after
+governor checkpoint hashes. Late processing may retain the actual earlier
+retrieval time without reversing the governor's monotone processing clock.
+
+These are in-memory handoffs. The transport owns framing validation and disables
+automatic redirects, retries and decompression. The service must keep accepted
+bytes available and durably publish them before persisting their validator
+state, then commit the governor, RawObject and HarvestRun through their owning
+runtime and storage protocols. This module supplies no durable witness, restored
+validator cache, live HTTP client, publication proof or dataset qualification.
+Tests compose the real plan, governor, source guards and RSS parser, with exact
+hash known answers and adversarial content, validators, clocks and revocation.
+
+Observed redirects can be followed only through an explicit Redirect request
+whose exact allowlisted endpoint matches the resolved Location and original
+plan. Each hop rechecks current rights and policy, retains the response's source
+restrictions and spends the next contiguous attempt. A failed target check or
+label join leaves the governor unchanged. Cross-source or unplanned targets do
+not inherit the original request's permission.
+
+Governor recovery accommodates every admitted bounded state, including all
+4,096 pending requests with maximum-length endpoints, feed identifiers and
+pipeline-day bindings. The 32 MiB codec cap covers the compile-time calculated
+worst case; the recovery regression exceeds the former 16 MiB cap and completes
+an original reservation exactly once after restoration.
+
+### BD-051 CER dataset completeness over admitted vintages
+
+CER coverage queries consume the actual parsed replacement history. They name
+the full exact series key, a half-open civil-day range, required volume/energy
+or capacity quantities and the expected schema fingerprint. LatestAtCut selects
+the latest eligible whole issuer vintage. ExactAtCut binds a revision and raw
+SHA-256 for an explicitly labelled historical admitted-vintage read. Publication,
+retrieval, admission availability and authority sequence must fit the cut in
+both modes. A known exact capture forced across a cut boundary refuses 208 after
+current disclosure checks; an unknown capture is not invented as lookahead.
+
+Every requested date is Complete, Missing, Withdrawn, Duplicate or missing named
+required quantities. Zero and signed values remain present data. Exact parsed
+units are checked, schema mismatch refuses 242, and contiguous gaps are listed
+as explicit missing windows. Any gap makes require_complete refuse 201. The
+current result never takes rows from an older replacement to fill its holes.
+
+A separate last_complete witness records the original capture and admission of
+the most recent contiguous complete state for the same series, dates, quantities
+and schema. Repeated captures, decimal spelling changes, row order changes and
+unrelated-series changes cannot refresh that witness. A real intervening change,
+withdrawal, blank or duplicate breaks the sequence; a subsequent reinstatement
+has its own issuer vintage and original coordinates. The old witness remains
+separate from the current result and supplies no fallback values.
+
+Current and retained projections apply the existing CER full-lineage rights,
+field/form and confidentiality checks before returning data or diagnostics.
+The view exposes the complete joined restrictions, source hashes, admission
+witnesses, material sequence and availability for downstream guarded use.
+Implementation, schema, request, exact selected snapshot, cut and outcomes are
+bound in its deterministic identity. Requests are limited to 4,096 civil days
+and retain the existing bounded history limits.
+
+This is a completeness calculation over supplied admitted source evidence. It
+does not authenticate that evidence, admit a new schema fingerprint, publish a
+coverage receipt or infer publication from transport. Freshness enforcement
+requires an admitted source latency policy; the generic quarantine registry,
+durable projections and the official Northwest qualification remain unfinished.
+The parser-backed tests exercise latest and exact reads, gaps, quantities,
+duplicates, withdrawals, amendments, repeated captures, schema pins, cut fences
+and current or retained disclosure restrictions.
+
+### BD-051 guarded CER vintage differences
+
+The vintage-diff read compares two explicitly named issuer revisions and raw
+SHA-256 identities, each at its own operational QueryCut. The request pins one
+exact series key, a half-open civil-day range, required quantities and one schema
+fingerprint. Both complete source histories are guarded together before either
+side can disclose a missing-target, conflict, schema or lookahead diagnostic.
+Known fenced endpoints refuse 208, unresolved same-revision payloads refuse 207,
+and incompatible schemas refuse 242. A missing capture is never evidence that
+the source reported an absent day.
+
+Every day retains both source states and all requested exact decimal values,
+raw tokens and original record locators. The result distinguishes added and
+withdrawn days, populated or blank quantities, numeric changes and changes in
+provenance. Equivalent decimal spellings do not become numeric amendments.
+Duplicate records remain visible as duplicate evidence; no row-order choice
+resolves them, and require_unambiguous refuses 207. A whole vintage that really
+lacks the exact series can be compared with one that introduces it.
+
+The view retains both original capture witnesses, the joined material sources,
+restrictions and admission witnesses, and both distinct cuts. Retained views
+reapply current rights and sender labels. Its deterministic identity binds the
+implementation, exact inputs and requested comparison. lineage_changed compares
+actual retained evidence, so moving a query clock without new eligible evidence
+does not itself count as a lineage change. The range is bounded to 4,096 days.
+
+This read describes evidence changes; it does not admit an amendment, declare
+freshness, establish complete decision coverage, reconstruct historical public
+availability from later retrieval, or publish a durable receipt. The library
+operation is available to consumers; service-backed CLI routing remains open.

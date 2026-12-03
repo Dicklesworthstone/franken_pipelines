@@ -16,7 +16,9 @@ mod error;
 mod identity;
 mod link_plan;
 mod model;
+pub mod plan;
 mod policy;
+pub mod response;
 mod robots;
 mod url;
 
@@ -28,6 +30,7 @@ pub use link_plan::{
     LinkCheckPlanView, LinkCheckResult, LinkDisposition,
 };
 pub use model::*;
+pub use plan::{ConditionalGet, HarvestCadence, HarvestPlan, HarvestPlanSpec, PlannedDispatch};
 pub use policy::{PolicyDocuments, SourcePolicy};
 
 pub const MAX_CATALOG_SOURCES: usize = 2_048;
