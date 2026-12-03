@@ -31,6 +31,7 @@ pub struct FilingTextSource {
     pub historical_reconstruction: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "Keep the public Filing variant's by-value payload type for callers")]
 pub enum UntrustedTextSource {
     Utf8 { admission: UntrustedTextAdmission, span: TextSpan },
     Filing(FilingTextSource),
@@ -108,7 +109,7 @@ impl UntrustedText {
                 UntrustedTextSource::Filing(FilingTextSource {
                     fact: selected.fact().id().clone(), selection_digest: selected.selection_digest(),
                     capture_sha256: selected.fact().source_sha256(), cell: selected.fact().key().cell.clone(),
-                    vintage: selected.fact().key().vintage.clone(), vintage_policy: selected.policy().clone(),
+                    vintage: selected.fact().key().vintage, vintage_policy: selected.policy().clone(),
                     parser: selected.fact().extraction().clone(), scope: selected.scope().clone(), cut: selected.cut().clone(),
                     admission: selected.admission().clone(),
                     material_filing_ids: selected.material_filing_ids().clone(),

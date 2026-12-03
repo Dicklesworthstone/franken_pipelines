@@ -93,8 +93,9 @@ pub fn usage_charge_schedule(
         )?)?;
         inputs.push(segment.rate.clone());
     }
+    let currency = currency.ok_or(ChargeError::Invalid("usage segment count"))?;
     let mut result = finish_charge(ComputedChargeKind::Usage, context, exact,
-        currency, None, rule, inputs, None, None)?;
+        ChargeUnit::Money(currency), rule, inputs, ChargeEvidence::UsageSchedule)?;
     result.usage_segments = ordered.into_iter().cloned().collect();
     Ok(result)
 }

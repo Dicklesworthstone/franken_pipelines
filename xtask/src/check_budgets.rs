@@ -1404,16 +1404,12 @@ pub fn run_check_budgets(args: &[String]) -> ExitCode {
         }
     };
 
-    if check_active {
-        if let Err(active_errs) = verify_active_set_invariant(&registry, &repo_root) {
-            errors.extend(active_errs.into_iter().map(|e| e.to_string()));
-        }
+    if check_active && let Err(active_errs) = verify_active_set_invariant(&registry, &repo_root) {
+        errors.extend(active_errs.into_iter().map(|e| e.to_string()));
     }
 
-    if verify_pin {
-        if let Err(dig_errs) = verify_digests_manifest(&repo_root, &digests_path) {
-            errors.extend(dig_errs);
-        }
+    if verify_pin && let Err(dig_errs) = verify_digests_manifest(&repo_root, &digests_path) {
+        errors.extend(dig_errs);
     }
 
     let map_bytes = match fs::read(&golden_map_path) {

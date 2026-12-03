@@ -132,10 +132,10 @@ impl InputContract {
                     return Err(SurfaceError::InvalidBinding);
                 }
             }
-            if let Some(index) = arg.position {
-                if positions.insert(index, arg.required).is_some() {
-                    return Err(SurfaceError::InvalidBinding);
-                }
+            if let Some(index) = arg.position
+                && positions.insert(index, arg.required).is_some()
+            {
+                return Err(SurfaceError::InvalidBinding);
             }
         }
         let mut optional = false;

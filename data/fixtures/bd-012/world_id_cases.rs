@@ -1,7 +1,7 @@
 //! Test-only loader for the shared core, authz and verbs WorldId corpus.
 #[allow(dead_code)]
 #[path = "../../../xtask/src/toml_lite.rs"]
-mod toml_lite;
+pub(crate) mod toml_lite;
 
 pub const PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

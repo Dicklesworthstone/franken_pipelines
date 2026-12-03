@@ -326,7 +326,7 @@ fn build_sbom(
 
     // Verify activated features on every visited package (first-party against profile.features;
     // third-party / unlisted packages against their declared features, and require resolve node presence).
-    for (pkg_id, _) in &visited {
+    for pkg_id in visited.keys() {
         let Some(pkg) = meta.packages.get(pkg_id) else {
             diags.push(SecurityDiag::ci(
                 "missing_resolved_package", pkg_id,
@@ -945,26 +945,16 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
         "redis://", "rediss://", "mongodb://", "mongodb+srv://", "amqp://", "amqps://",
     ];
 
-    // Split provider prefixes so this source file never contains a secret-shaped literal.
+    // Split the PEM sentinels so this source file does not contain a complete marker.
     let pem_open = ["-----BEG", "IN "].concat();
     let pem_close = ["PRIVATE ", "KEY-----"].concat();
     let pgp_close = ["PRIVATE ", "KEY ", "BLOCK-----"].concat();
-    let aws_p1 = [b'A', b'K', b'I', b'A'];
-    let aws_p2 = [b'A', b'S', b'I', b'A'];
-    let gh_prefixes: [[u8; 4]; 5] = [
-        [b'g', b'h', b'p', b'_'],
-        [b'g', b'h', b'o', b'_'],
-        [b'g', b'h', b'u', b'_'],
-        [b'g', b'h', b's', b'_'],
-        [b'g', b'h', b'r', b'_'],
-    ];
-    let gh_pat_pre = [b'g', b'i', b't', b'h', b'u', b'b', b'_', b'p', b'a', b't', b'_'];
-    let sk_pre = [b's', b'k', b'-'];
-    let stripe_prefixes: [[u8; 8]; 3] = [
-        [b's', b'k', b'_', b'l', b'i', b'v', b'e', b'_'],
-        [b's', b'k', b'_', b't', b'e', b's', b't', b'_'],
-        [b'r', b'k', b'_', b'l', b'i', b'v', b'e', b'_'],
-    ];
+    let aws_p1 = *b"AKIA";
+    let aws_p2 = *b"ASIA";
+    let gh_prefixes = [*b"ghp_", *b"gho_", *b"ghu_", *b"ghs_", *b"ghr_"];
+    let gh_pat_pre = *b"github_pat_";
+    let sk_pre = *b"sk-";
+    let stripe_prefixes = [*b"sk_live_", *b"sk_test_", *b"rk_live_"];
 
     let mut findings = Vec::new();
     let mut push = |cls: &str, refusal: Option<&str>, line_no: usize, matched: &str| {
@@ -984,7 +974,7 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
                 let start = off + rel + scheme.len();
                 let tail = &line[start..];
                 let auth_end = tail
-                    .find(|c: char| matches!(c, '/' | '?' | '#' | ' ' | '\t' | '"' | '\'' | ')' | '>' | ';'))
+                    .find(['/', '?', '#', ' ', '\t', '"', '\'', ')', '>', ';'])
                     .unwrap_or(tail.len());
                 let authority = &tail[..auth_end];
                 if let Some(at_pos) = authority.find('@') {
@@ -1373,7 +1363,7 @@ pub fn scan_untrusted_text_with_config(
             while let Some(pos) = rest.find(scheme) {
                 let after = &rest[pos + scheme.len()..];
                 let authority = after
-                    .split(|c: char| matches!(c, '/' | '?' | '#' | ' ' | '\t' | '"' | '\'' | ')' | '>' | ']' | ',' | ';'))
+                    .split(['/', '?', '#', ' ', '\t', '"', '\'', ')', '>', ']', ',', ';'])
                     .next()
                     .unwrap_or("");
                 if !authority.is_empty() {
@@ -3588,7 +3578,15 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("repo root").to_path_buf()
     }
 
-    fn load_m0_inputs() -> (BuildProfile, CargoMetadata, BTreeMap<(String, String, String), String>, BTreeMap<(String, String), PackageBoundary>, BTreeMap<String, SbomInputRef>) {
+    type SbomFixtureInputs = (
+        BuildProfile,
+        CargoMetadata,
+        BTreeMap<(String, String, String), String>,
+        BTreeMap<(String, String), PackageBoundary>,
+        BTreeMap<String, SbomInputRef>,
+    );
+
+    fn load_m0_inputs() -> SbomFixtureInputs {
         let root = repo_root();
         let prof_p = root.join("registries/build_profiles.toml");
         let meta_p = root.join("data/fixtures/bd-011/m0-closure/metadata-m0.json");

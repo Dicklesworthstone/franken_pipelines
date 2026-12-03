@@ -118,7 +118,7 @@ impl FilingSourceRef {
             return Err(refuse(RefusalCode::AvailabilityLookahead, "INV-CORE-19",
                 "a historical reconstruction cannot become an operational numeric source"));
         }
-        if fact.world() != &parts.world || &selection.scope().world != &parts.world {
+        if fact.world() != &parts.world || selection.scope().world != parts.world {
             return Err(refuse(RefusalCode::WorldMismatch, "NL-2", "filing numerical source world mismatch"));
         }
         if parts.state.cut() != selection.cut() {

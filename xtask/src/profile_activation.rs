@@ -193,7 +193,7 @@ impl ProfileActivation {
         let missing = jobj(vec![
             (
                 "missing_packages",
-                Json::Array(missing_packages.iter().map(|p| jstr(p)).collect()),
+                Json::Array(missing_packages.iter().map(jstr).collect()),
             ),
             (
                 "missing_features",

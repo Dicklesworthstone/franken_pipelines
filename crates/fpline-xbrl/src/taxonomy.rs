@@ -890,11 +890,11 @@ fn validate_target(
             }
         }
         DependencyKind::Locator if anchor.is_none() => return Err(invalid("locator has no XML-id target")),
-        DependencyKind::Import | DependencyKind::Include | DependencyKind::SchemaRef => {
+        DependencyKind::Import | DependencyKind::Include | DependencyKind::SchemaRef
             if document_kind != TaxonomyDocumentKind::Schema
-                || anchor.is_some_and(|anchor| anchor.name.namespace != XS || anchor.name.local != "schema") {
-                return Err(invalid("schema reference does not identify a schema"));
-            }
+                || anchor.is_some_and(|anchor| anchor.name.namespace != XS || anchor.name.local != "schema") =>
+        {
+            return Err(invalid("schema reference does not identify a schema"));
         }
         _ => {}
     }

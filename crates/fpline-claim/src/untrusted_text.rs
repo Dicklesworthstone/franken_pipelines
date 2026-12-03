@@ -104,8 +104,8 @@ impl std::error::Error for UntrustedTextError {}
 
 #[derive(Clone)]
 enum Origin {
-    Utf8 { admission: UntrustedTextAdmission, span: TextSpan },
-    Filing(FilingSelection),
+    Utf8 { admission: Box<UntrustedTextAdmission>, span: TextSpan },
+    Filing(Box<FilingSelection>),
 }
 
 /// Opaque retained data. No unguarded text, quarantine, source IDs, equality or
@@ -154,7 +154,7 @@ impl UntrustedText {
             label: admission.admission.restrictions.label.join(sender)?,
             rights: admission.admission.restrictions.rights.clone(),
         };
-        Self::finish(Origin::Utf8 { admission, span: TextSpan { start: span.start, end: span.end } },
+        Self::finish(Origin::Utf8 { admission: Box::new(admission), span: TextSpan { start: span.start, end: span.end } },
             text.to_owned(), restrictions, patterns)
     }
     fn finish(origin: Origin, text: String, restrictions: SourceRestrictions, patterns: &InjectionPatterns)

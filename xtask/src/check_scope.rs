@@ -354,7 +354,7 @@ fn is_covered_d12_pkg(pkg: &MetaPackage, repo_root: &Path) -> Option<String> {
         let p = if !pkg.manifest_path.is_empty() {
             Path::new(&pkg.manifest_path).parent().map(|d| d.join(lf)).unwrap_or_else(|| repo_root.join(lf))
         } else { repo_root.join(lf) };
-        if fs::read_to_string(&p).ok().is_some_and(|t| verify_rider_license_text(&t) != RiderCheckResult::NotRider) {
+        if fs::read_to_string(&p).ok().is_some_and(|t| verify_rider_license_text(&t) != RiderCheckResult::Absent) {
             return Some(format!("D-12 covered licence_file `{lf}` matches sibling rider text"));
         }
     }

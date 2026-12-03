@@ -110,7 +110,7 @@ impl Warning {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Refusal {
-    code:u16,title:String,why:String,evidence:Vec<String>,fix:Vec<Action>,
+    code:u16,title:Box<str>,why:Box<str>,evidence:Box<[String]>,fix:Vec<Action>,
     retry_after:Option<u64>,also_failing:Vec<Refusal>,
 }
 impl Refusal {
@@ -121,7 +121,8 @@ impl Refusal {
         let title=title.into();let why=why.into();
         token(&title,"refusal title")?;token(&why,"refusal why")?;
         for reference in &evidence {token(reference,"evidence")?;}
-        Ok(Self{code,title,why,evidence,fix,retry_after:None,also_failing:Vec::new()})
+        Ok(Self{code,title:title.into_boxed_str(),why:why.into_boxed_str(),
+            evidence:evidence.into_boxed_slice(),fix,retry_after:None,also_failing:Vec::new()})
     }
     pub fn from_registry(row:&RefusalRow,evidence:Vec<String>,fix:Vec<Action>)
         ->Result<Self,EnvelopeError>
@@ -144,7 +145,7 @@ impl Refusal {
     pub fn title(&self)->&str{&self.title}
     pub fn fix(&self)->&[Action]{&self.fix}
     pub fn registered_exit(&self,row:&RefusalRow)->Result<ExitCode,EnvelopeError>{
-        if row.code!=self.code || row.title!=self.title {
+        if row.code!=self.code || row.title!=self.title.as_ref() {
             return Err(EnvelopeError::RegistryMismatch("refusal identity".into()));
         }
         ExitCode::try_from(row.exit)
@@ -152,8 +153,8 @@ impl Refusal {
     fn to_value(&self)->JsonValue{
         JsonValue::Object(BTreeMap::from([
             ("code".into(),JsonValue::string(format!("FPLINE-REF-{:03}",self.code))),
-            ("title".into(),JsonValue::string(&self.title)),
-            ("why".into(),JsonValue::string(&self.why)),
+            ("title".into(),JsonValue::string(self.title.as_ref())),
+            ("why".into(),JsonValue::string(self.why.as_ref())),
             ("evidence".into(),JsonValue::Array(self.evidence.iter().map(JsonValue::string).collect())),
             ("fix".into(),JsonValue::Array(self.fix.iter().map(Action::to_value).collect())),
             ("retry_after".into(),self.retry_after.map_or(JsonValue::Null,JsonValue::unsigned)),

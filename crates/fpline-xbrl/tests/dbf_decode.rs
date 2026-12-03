@@ -285,7 +285,7 @@ fn unknown_fields_and_unimplemented_nullable_or_variable_semantics_fail() {
     let mut raw = one_numeric(b" 1", 0);
     raw[43] = b'Z';
     assert_eq!(decode_dbf(&raw, None).unwrap_err().kind, E::UnknownFieldType(b'Z'));
-    for kind in [b'I', b'Y', b'D', b'T', b'L', b'B', b'V', b'Q', b'0'] {
+    for kind in *b"IYDTLBVQ0" {
         raw[43] = kind;
         assert_eq!(decode_dbf(&raw, None).unwrap_err().kind, E::UnsupportedFieldType(kind));
     }

@@ -102,10 +102,8 @@ impl GaussianMixture {
         self.check_outcome(outcome)?;
         let support = measure.continuous_atom_support(self.quantity_space())?;
         for component in &self.components {
-            if let MixtureComponent::Atom(atom) = component {
-                if !contains(support, atom) {
-                    return Err(ScoreError::Incompatible("the declared measure omits a positive mixture atom"));
-                }
+            if let MixtureComponent::Atom(atom) = component && !contains(support, atom) {
+                return Err(ScoreError::Incompatible("the declared measure omits a positive mixture atom"));
             }
         }
         let masses = normalized_weights(&self.weights)?;

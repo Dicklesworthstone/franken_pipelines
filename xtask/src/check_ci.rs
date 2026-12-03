@@ -833,10 +833,10 @@ pub(crate) fn validate_single_adr(adr_id: &str, text: &str) -> Vec<String> {
                 errs.push(format!("adr_lead_05_missing_no_dedicated_clause ({adr_id}): must prohibit allocating a dedicated gym-only code"));
             }
         }
-        "ADR-LEAD-08" => {
-            if !text.contains("planning/review/R9_LEAD_DECISIONS.md") || !text.contains("L9-03") {
-                errs.push(format!("adr_provenance_missing ({adr_id}): must cite planning/review/R9_LEAD_DECISIONS.md L9-03"));
-            }
+        "ADR-LEAD-08"
+            if !text.contains("planning/review/R9_LEAD_DECISIONS.md") || !text.contains("L9-03") =>
+        {
+            errs.push(format!("adr_provenance_missing ({adr_id}): must cite planning/review/R9_LEAD_DECISIONS.md L9-03"));
         }
         _ => {}
     }
@@ -970,11 +970,11 @@ pub(crate) fn evaluate_lane_runner(
     roster_label: &str,
     workspace_root: Option<&Path>,
     metadata_override: Option<&Path>,
-    operator: &str,
-    model_family: &str,
+    runner: (&str, &str),
     declared_covered: Option<bool>,
     require_listed: bool,
 ) -> RunnerGateResult {
+    let (operator, model_family) = runner;
     let roster_digest = blake3::prefixed_digest(roster_raw.as_bytes());
     let cov = match workspace_root {
         Some(ws) => match detect_covered_packages(ws, metadata_override) {
@@ -1072,7 +1072,6 @@ pub(crate) fn compute_determinism_digests(
     rev: &str,
     plan_rev: &str,
     lock_dig: &str,
-    toolchain: &str,
     resolved_profiles: &[String],
     lanes_dig: &str,
     rulings_dig: &str,
@@ -1086,7 +1085,7 @@ pub(crate) fn compute_determinism_digests(
     let mut profs = resolved_profiles.to_vec();
     profs.sort();
     let exact = blake3::prefixed_digest(format!(
-        "fpline.ci.exact/1\nrev={rev}\nplan={plan_rev}\nlock={lock_dig}\ntoolchain={toolchain}\nprofiles={}\nlanes={lanes_dig}\nrulings={rulings_dig}\n",
+        "fpline.ci.exact/1\nrev={rev}\nplan={plan_rev}\nlock={lock_dig}\ntoolchain={EXPECTED_TOOLCHAIN}\nprofiles={}\nlanes={lanes_dig}\nrulings={rulings_dig}\n",
         profs.join(",")
     ).as_bytes());
     let bp = blake3::prefixed_digest(format!(
@@ -1668,8 +1667,10 @@ pub fn run(args: &[String]) -> ExitCode {
             errs.extend(validate_adr_dir(&root.join("docs/adr"), &root.join(&golden_p), Some(&root)));
             match fs::read_to_string(root.join(&roster_p)) {
                 Ok(rr) => {
-                    let g = evaluate_lane_runner(&rr, &roster_p.display().to_string(), Some(&root), meta_p.as_deref(), "owner", "gemini", Some(false), false);
-                    if !g.admitted { if let Some(d) = g.diagnostic { errs.push(d); } }
+                    let g = evaluate_lane_runner(&rr, &roster_p.display().to_string(), Some(&root), meta_p.as_deref(), ("owner", "gemini"), Some(false), false);
+                    if !g.admitted && let Some(d) = g.diagnostic {
+                        errs.push(d);
+                    }
                 }
                 Err(e) => errs.push(format!("ci_roster_read: {e}")),
             }
@@ -1703,7 +1704,7 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let raw = match fs::read_to_string(&roster_p) { Ok(s) => s, Err(e) => return emit_result(json_out, "check-runner", &[format!("ci_roster_read: {e}")]) };
             let ws = vals.get("--workspace").map(PathBuf::from).or_else(|| Some(root.clone()));
-            let res = evaluate_lane_runner(&raw, &roster_p.display().to_string(), ws.as_deref(), meta_p.as_deref(), &get("--runner-operator", ""), &get("--runner-model-family", ""), declared_covered, bools.contains("--require-listed"));
+            let res = evaluate_lane_runner(&raw, &roster_p.display().to_string(), ws.as_deref(), meta_p.as_deref(), (&get("--runner-operator", ""), &get("--runner-model-family", "")), declared_covered, bools.contains("--require-listed"));
             if json_out {
                 println!("{{\"check\":\"check-ci\",\"mode\":\"check-runner\",\"admitted\":{},\"derived_covered\":{},\"admission_mode\":{},\"roster_digest\":{},\"covered_crates\":{},\"verdict\":{},\"diagnostic\":{}}}",
                     res.admitted, res.derived_covered, jstr(&res.mode), jstr(&res.roster_digest), str_array(&res.covered_crates_found),
@@ -1736,7 +1737,7 @@ pub fn run(args: &[String]) -> ExitCode {
             let roster_raw = match fs::read_to_string(&roster_p) {
                 Ok(s) => s, Err(e) => return emit_result(json_out, "emit-receipt", &[format!("ci_roster_read ({}): {e}", roster_p.display())]),
             };
-            let gate = evaluate_lane_runner(&roster_raw, &roster_p.display().to_string(), Some(&ws), meta_p.as_deref(), &get("--runner-operator", ""), &get("--runner-model-family", ""), declared_covered, bools.contains("--require-listed"));
+            let gate = evaluate_lane_runner(&roster_raw, &roster_p.display().to_string(), Some(&ws), meta_p.as_deref(), (&get("--runner-operator", ""), &get("--runner-model-family", "")), declared_covered, bools.contains("--require-listed"));
             let profiles_path = get("--profiles", "registries/build_profiles.toml");
             let profiles_raw = match fs::read_to_string(&profiles_path) {
                 Ok(s) => s, Err(e) => return emit_result(json_out, "emit-receipt", &[format!("ci_profiles_read ({profiles_path}): {e}")]),
@@ -1810,7 +1811,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             let ka_dig = get("--ka-sub-12-digest", "");
             let rp_for_hash = resolved_profiles.as_deref().unwrap_or(&[]);
-            let (exact_digest, bitwise_portable_digest) = match compute_determinism_digests(&rev, &plan_rev, &lock_dig, EXPECTED_TOOLCHAIN, rp_for_hash, &lanes_dig, &rulings_dig, &ka_dig) {
+            let (exact_digest, bitwise_portable_digest) = match compute_determinism_digests(&rev, &plan_rev, &lock_dig, rp_for_hash, &lanes_dig, &rulings_dig, &ka_dig) {
                 Ok((exact, bitwise)) => (Some(exact), Some(bitwise)),
                 Err(_) if evidence_class == "live_ci" && final_v == "FAIL" && ka_dig.is_empty() => (None, None),
                 Err(e) => return emit_result(json_out, "emit-receipt", &[e]),
@@ -1836,7 +1837,9 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             let rendered = render_lane_receipt_json(&r);
             if let Err(e) = parse_and_validate_lane_receipt(&rendered, "emitted") { return emit_result(json_out, "emit-receipt", &e); }
-            if let Some(p) = out_p.parent() { if !p.as_os_str().is_empty() { let _ = fs::create_dir_all(p); } }
+            if let Some(p) = out_p.parent() && !p.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(p);
+            }
             if let Err(e) = fs::write(&out_p, format!("{rendered}\n")) { return emit_result(json_out, "emit-receipt", &[format!("ci_receipt_write: {e}")]); }
             if json_out { println!("{rendered}"); } else { println!("check-ci: wrote {} ({final_v})", out_p.display()); }
             ExitCode::SUCCESS
@@ -2237,12 +2240,12 @@ mod tests {
     // --- Finding 8.3 negatives: real KA-SUB-12 divergence breaks aggregate, invalid digest rejected ---
     #[test]
     fn finding_8_3_ka_sub_12_divergence_fails_aggregate() {
-        let bad = compute_determinism_digests("abc1234", "blake3:1", "blake3:2", EXPECTED_TOOLCHAIN, &["m0".into()], "blake3:3", "blake3:4", "not-a-digest");
+        let bad = compute_determinism_digests("abc1234", "blake3:1", "blake3:2", &["m0".into()], "blake3:3", "blake3:4", "not-a-digest");
         assert!(bad.expect_err("invalid KA digest must error").contains("ci_ka_sub_12_digest_invalid"));
 
-        let d_x86 = compute_determinism_digests("abc1234", &format!("blake3:{}", "1".repeat(64)), &format!("blake3:{}", "2".repeat(64)), EXPECTED_TOOLCHAIN, &["m0".into(), "m0-kill-fsql".into()], &format!("blake3:{}", "3".repeat(64)), &format!("blake3:{}", "4".repeat(64)), KA_SUB_12_PIN).expect("valid x86");
+        let d_x86 = compute_determinism_digests("abc1234", &format!("blake3:{}", "1".repeat(64)), &format!("blake3:{}", "2".repeat(64)), &["m0".into(), "m0-kill-fsql".into()], &format!("blake3:{}", "3".repeat(64)), &format!("blake3:{}", "4".repeat(64)), KA_SUB_12_PIN).expect("valid x86");
         let diverged_ka = format!("blake3:{}", "f".repeat(64));
-        let d_arm = compute_determinism_digests("abc1234", &format!("blake3:{}", "1".repeat(64)), &format!("blake3:{}", "2".repeat(64)), EXPECTED_TOOLCHAIN, &["m0".into(), "m0-kill-fsql".into()], &format!("blake3:{}", "3".repeat(64)), &format!("blake3:{}", "4".repeat(64)), &diverged_ka).expect("valid arm");
+        let d_arm = compute_determinism_digests("abc1234", &format!("blake3:{}", "1".repeat(64)), &format!("blake3:{}", "2".repeat(64)), &["m0".into(), "m0-kill-fsql".into()], &format!("blake3:{}", "3".repeat(64)), &format!("blake3:{}", "4".repeat(64)), &diverged_ka).expect("valid arm");
         assert_eq!(d_x86.0, d_arm.0, "exact_digest matches on same static inputs");
         assert_ne!(d_x86.1, d_arm.1, "bitwise_portable_digest MUST diverge when KA-SUB-12 output diverges");
 
@@ -2271,13 +2274,13 @@ mod tests {
 
         let roster = fs::read_to_string(repo_root().join("docs/delivery/roster.toml")).expect("roster");
         // Pure derived mode (no --require-listed): unlisted runner MUST be blocked because fsqlite-core resolved.
-        let g_derived = evaluate_lane_runner(&roster, "roster.toml", Some(&tmp), None, "github-actions", "none", None, false);
+        let g_derived = evaluate_lane_runner(&roster, "roster.toml", Some(&tmp), None, ("github-actions", "none"), None, false);
         assert!(!g_derived.admitted && g_derived.derived_covered);
         assert!(g_derived.covered_crates_found.contains(&"fsqlite-core".to_owned()));
         assert!(g_derived.diagnostic.as_deref().unwrap_or("").contains("ci_runner_absent_from_roster"));
 
         // Declared uncovered contradicting cargo metadata MUST also fail closed.
-        let g_decl = evaluate_lane_runner(&roster, "roster.toml", Some(&tmp), None, "owner", "gemini", Some(false), false);
+        let g_decl = evaluate_lane_runner(&roster, "roster.toml", Some(&tmp), None, ("owner", "gemini"), Some(false), false);
         assert!(!g_decl.admitted && g_decl.derived_covered);
         assert!(g_decl.diagnostic.as_deref().unwrap_or("").contains("ci_covered_crate_without_covered_gate"));
 
@@ -2371,11 +2374,11 @@ mod tests {
         assert_no_product_refusal(&errs);
 
         let roster = fs::read_to_string(repo_root().join("docs/delivery/roster.toml")).expect("roster");
-        let gate = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, "unlisted-party", "unknown-model", Some(true), true);
+        let gate = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, ("unlisted-party", "unknown-model"), Some(true), true);
         assert!(!gate.admitted && gate.diagnostic.as_deref().unwrap_or("").contains("ci_runner_absent_from_roster"));
 
         // M0 uncovered build on unlisted GitHub runner is admitted ONLY when cargo metadata resolves 0 covered packages.
-        let g_m0 = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, "github-actions", "none", Some(false), false);
+        let g_m0 = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, ("github-actions", "none"), Some(false), false);
         assert!(g_m0.admitted && !g_m0.derived_covered && g_m0.covered_crates_found.is_empty());
 
         let cfg = load_live_lanes();
@@ -2400,8 +2403,8 @@ mod tests {
             assert!(!agg.qualified && agg.lanes_missing.len() == 1);
         }
 
-        let d1 = compute_determinism_digests("abc1234", "blake3:1", "blake3:2", EXPECTED_TOOLCHAIN, &["m0".into(), "m0-kill-fsql".into()], "blake3:3", "blake3:4", KA_SUB_12_PIN).expect("d1");
-        let d2 = compute_determinism_digests("abc1234", "blake3:1", "blake3:2", EXPECTED_TOOLCHAIN, &["m0-kill-fsql".into(), "m0".into()], "blake3:3", "blake3:4", KA_SUB_12_PIN).expect("d2");
+        let d1 = compute_determinism_digests("abc1234", "blake3:1", "blake3:2", &["m0".into(), "m0-kill-fsql".into()], "blake3:3", "blake3:4", KA_SUB_12_PIN).expect("d1");
+        let d2 = compute_determinism_digests("abc1234", "blake3:1", "blake3:2", &["m0-kill-fsql".into(), "m0".into()], "blake3:3", "blake3:4", KA_SUB_12_PIN).expect("d2");
         assert_eq!(d1, d2);
         assert!(is_valid_blake3_digest(&d1.0) && is_valid_blake3_digest(&d1.1));
     }

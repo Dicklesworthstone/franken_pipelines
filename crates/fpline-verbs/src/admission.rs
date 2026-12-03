@@ -65,6 +65,7 @@ impl<T> fmt::Debug for Replay<T> {
     }
 }
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant, reason = "Keep NewKey by value in the public admission decision and avoid allocating it on successful admission")]
 pub enum Admission<T> { New(NewKey), AlreadyPrepared(Replay<T>) }
 
 #[derive(Debug)]

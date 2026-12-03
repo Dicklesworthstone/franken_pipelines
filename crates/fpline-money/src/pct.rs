@@ -365,7 +365,7 @@ fn compare_threshold(gap: Rational) -> Ordering {
     let magnitude = gap.numerator().unsigned_abs();
     let whole = magnitude / gap.denominator();
     match whole.cmp(&(THRESHOLD_PERCENTAGE_POINTS as u128)) {
-        Ordering::Equal if magnitude % gap.denominator() != 0 => Ordering::Greater,
+        Ordering::Equal if !magnitude.is_multiple_of(gap.denominator()) => Ordering::Greater,
         ordering => ordering,
     }
 }

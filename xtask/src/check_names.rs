@@ -823,33 +823,33 @@ pub fn check_workspace_names(
                                 });
                                 continue;
                             };
-                            if let Some(noun) = vt.get("noun").and_then(toml_lite::Value::as_str) {
-                                if let Err(d) = crosswalk.check_cli_noun(noun) {
-                                    diags.push(d);
-                                }
+                            if let Some(noun) = vt.get("noun").and_then(toml_lite::Value::as_str)
+                                && let Err(d) = crosswalk.check_cli_noun(noun)
+                            {
+                                diags.push(d);
                             }
                             if let Some(env_vars) = vt.get("env_vars").and_then(toml_lite::Value::as_array) {
                                 for ev in env_vars {
-                                    if let Some(ev_name) = ev.as_str() {
-                                        if let Err(d) = crosswalk.check_env_var(ev_name) {
-                                            diags.push(d);
-                                        }
+                                    if let Some(ev_name) = ev.as_str()
+                                        && let Err(d) = crosswalk.check_env_var(ev_name)
+                                    {
+                                        diags.push(d);
                                     }
                                 }
                             }
-                            if let Some(magic) = vt.get("format_magic").and_then(toml_lite::Value::as_str) {
-                                if let Err(d) = crosswalk.check_format_magic(magic) {
-                                    diags.push(d);
-                                }
+                            if let Some(magic) = vt.get("format_magic").and_then(toml_lite::Value::as_str)
+                                && let Err(d) = crosswalk.check_format_magic(magic)
+                            {
+                                diags.push(d);
                             }
-                            if let Some(owner) = vt.get("crate").and_then(toml_lite::Value::as_str) {
-                                if !matches!(crosswalk.canonicalize_crate_name(owner), CanonicalNameResult::Canonical(_)) {
-                                    diags.push(NameDiagnostic {
-                                        code: "verb_non_canonical_crate",
-                                        subject: owner.to_owned(),
-                                        message: format!("verb owner `{owner}` in `{}` does not resolve to a canonical crate", vp.display()),
-                                    });
-                                }
+                            if let Some(owner) = vt.get("crate").and_then(toml_lite::Value::as_str)
+                                && !matches!(crosswalk.canonicalize_crate_name(owner), CanonicalNameResult::Canonical(_))
+                            {
+                                diags.push(NameDiagnostic {
+                                    code: "verb_non_canonical_crate",
+                                    subject: owner.to_owned(),
+                                    message: format!("verb owner `{owner}` in `{}` does not resolve to a canonical crate", vp.display()),
+                                });
                             }
                         }
                     }

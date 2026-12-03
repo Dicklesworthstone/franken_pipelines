@@ -76,7 +76,7 @@ fn arg(name: &str, kind: ArgumentKind, required: bool, position: Option<usize>) 
 }
 fn bindings(rows: &[Row<'_>]) -> Vec<CommandBinding> {
     rows.iter().map(|row| CommandBinding {
-        verb_id: row.id.into(), handler_id: row.id.replace('.', "_").replace('-', "_"),
+        verb_id: row.id.into(), handler_id: row.id.replace(['.', '-'], "_"),
         description: format!("Inspect synthetic {} inputs.", row.id),
         input: InputContract { id: input_id(row.id), arguments: vec![arg("sample", ArgumentKind::String, false, None)] },
         workflow_ref: matches!(row.class, "prepare" | "record"),
@@ -85,7 +85,7 @@ fn bindings(rows: &[Row<'_>]) -> Vec<CommandBinding> {
 }
 fn argument_count(command: &ParsedCommand) -> usize { command.arguments().len() }
 fn handles(rows: &[Row<'_>]) -> BTreeMap<String, Handle> {
-    rows.iter().map(|row| (row.id.replace('.', "_").replace('-', "_"), argument_count as Handle)).collect()
+    rows.iter().map(|row| (row.id.replace(['.', '-'], "_"), argument_count as Handle)).collect()
 }
 fn outputs() -> Vec<OutputSchema> {
     vec![OutputSchema {

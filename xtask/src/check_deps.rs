@@ -6,8 +6,8 @@
 //! Exit codes:
 //! - `0`: all checks passed cleanly
 //! - `1`: CI diagnostic failure (banned crate, floating source, local sibling path,
-//!        licence/rider denial, L-3 `#![feature]`/`unsafe` violation, unadmitted feature,
-//!        or profile/receipt mismatch)
+//!   licence/rider denial, L-3 `#![feature]`/`unsafe` violation, unadmitted feature,
+//!   or profile/receipt mismatch)
 //! - `2`: CLI usage error
 //! - `3`: a declared live profile could not run because a package, feature or binary is absent
 //! - `8`: product refusal `FPLINE-REF-501` (`SecondAsupersyncId`)
@@ -720,15 +720,14 @@ pub fn parse_deny_toml(src: &str) -> Result<DenyPolicy, String> {
             for item in arr {
                 if let Some(s) = item.as_str() {
                     denied_crates.insert(s.to_ascii_lowercase());
-                } else if let Some(t) = item.as_table() {
-                    if let Some(name) = t
+                } else if let Some(t) = item.as_table()
+                    && let Some(name) = t
                         .get("name")
                         .or_else(|| t.get("crate"))
                         .and_then(TomlValue::as_str)
-                    {
-                        let base = name.split('@').next().unwrap_or(name);
-                        denied_crates.insert(base.to_ascii_lowercase());
-                    }
+                {
+                    let base = name.split('@').next().unwrap_or(name);
+                    denied_crates.insert(base.to_ascii_lowercase());
                 }
             }
         }
@@ -1294,9 +1293,11 @@ fn parse_cargo_metadata(
     Ok(metadata)
 }
 
+type CargoLockChecksums = BTreeMap<(String, String, String), String>;
+
 /// Parses `Cargo.lock` `[[package]]` entries into a `(name, version, source) -> checksum` map.
 /// Fails on invalid TOML or malformed `package` entries (4.7).
-pub fn parse_cargo_lock_checksums(src: &str) -> Result<BTreeMap<(String, String, String), String>, String> {
+pub fn parse_cargo_lock_checksums(src: &str) -> Result<CargoLockChecksums, String> {
     let root = parse_toml(src)?;
     if !root.is_empty() && !root.contains_key("version") && !root.contains_key("package") {
         return Err("Cargo.lock missing both 'version' and '[[package]]'".to_string());
@@ -1332,7 +1333,7 @@ pub fn parse_cargo_lock_checksums(src: &str) -> Result<BTreeMap<(String, String,
 /// Reads and parses a `Cargo.lock` file, failing on any read or parse error (4.7).
 pub fn load_cargo_lock(
     path: &Path,
-) -> Result<(BTreeMap<(String, String, String), String>, String), String> {
+) -> Result<(CargoLockChecksums, String), String> {
     let src = fs::read_to_string(path)
         .map_err(|e| format!("failed to read lock {}: {e}", path.display()))?;
     let checksums = parse_cargo_lock_checksums(&src)
@@ -1899,12 +1900,12 @@ pub fn parse_git_source_rev(source: &str) -> Result<(String, String), String> {
 }
 
 /// Verifies the unmodified sibling rider `LICENSE` file by exact whole-file BLAKE3 (4.3).
-/// Any change anywhere in the file (not just L12-62 or L18-44) is rejected as `ModifiedRider`.
+/// Any change anywhere in the file (not just L12-62 or L18-44) is rejected as `Modified`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RiderCheckResult {
-    NotRider,
-    UnmodifiedRider,
-    ModifiedRider,
+    Absent,
+    Unmodified,
+    Modified,
 }
 
 pub fn verify_rider_license_text(text: &str) -> RiderCheckResult {
@@ -1915,13 +1916,13 @@ pub fn verify_rider_license_text(text: &str) -> RiderCheckResult {
         || normalized.contains("OpenAI, L.L.C.")
         || normalized.contains("Anthropic, PBC");
     if !mentions_rider {
-        return RiderCheckResult::NotRider;
+        return RiderCheckResult::Absent;
     }
 
     if blake3_hex(normalized.as_bytes()) == RIDER_FULL_LICENSE_BLAKE3 {
-        RiderCheckResult::UnmodifiedRider
+        RiderCheckResult::Unmodified
     } else {
-        RiderCheckResult::ModifiedRider
+        RiderCheckResult::Modified
     }
 }
 
@@ -2274,15 +2275,14 @@ pub fn scan_first_party_l3_source(
                 }
                 brace_depth = brace_depth.saturating_sub(1);
             }
-            RustTokKind::Punct(';') => {
+            RustTokKind::Punct(';')
                 if paren_depth == 0
                     && bracket_depth == 0
                     && pending_fn
                         .as_ref()
-                        .is_some_and(|(_, decl_depth)| *decl_depth == brace_depth)
-                {
-                    pending_fn = None;
-                }
+                        .is_some_and(|(_, decl_depth)| *decl_depth == brace_depth) =>
+            {
+                pending_fn = None;
             }
             _ => {}
         }
@@ -2311,7 +2311,7 @@ pub fn scan_first_party_l3_source(
             {
                 let attr_slice = &tokens[open_pos + 1..close_pos];
                 let mut extracted = Vec::new();
-                extract_feature_attrs(attr_slice, tokens[idx].line, &mut extracted);
+                extract_feature_attrs(attr_slice, &mut extracted);
                 for (feature_name, feat_line) in extracted {
                     if !adr_authorizes_l3(
                         adrs,
@@ -2412,7 +2412,6 @@ fn split_top_level_commas(tokens: &[RustToken]) -> Vec<&[RustToken]> {
 /// `cfg_attr(predicate, attr1, attr2, ...)` meta items. Ignores Cargo `feature = "..."` predicates.
 fn extract_feature_attrs(
     attr_tokens: &[RustToken],
-    fallback_line: usize,
     out: &mut Vec<(Option<String>, usize)>,
 ) {
     for item in split_top_level_commas(attr_tokens) {
@@ -2468,7 +2467,7 @@ fn extract_feature_attrs(
             // args[0] is the cfg predicate (e.g., `feature = "foo"`, `all()`, `unix`).
             // args[1..] are the conditionally applied attributes.
             for attr_arg in args.iter().skip(1) {
-                extract_feature_attrs(attr_arg, fallback_line, out);
+                extract_feature_attrs(attr_arg, out);
             }
         }
     }
@@ -3598,7 +3597,7 @@ fn check_package_license(
         let resolved_path = resolve_license_file_path(&pkg.manifest_path, lic_rel);
         match fs::read_to_string(&resolved_path) {
             Ok(text) => match verify_rider_license_text(&text) {
-                RiderCheckResult::UnmodifiedRider => {
+                RiderCheckResult::Unmodified => {
                     if !crate_admitted_for_rider {
                         diagnostics.push(CheckDiagnostic {
                             code: "unapproved_licence".to_string(),
@@ -3633,7 +3632,7 @@ fn check_package_license(
                     }
                     return true;
                 }
-                RiderCheckResult::ModifiedRider => {
+                RiderCheckResult::Modified => {
                     diagnostics.push(CheckDiagnostic {
                         code: "modified_rider_text".to_string(),
                         refusal_code: None,
@@ -3648,7 +3647,7 @@ fn check_package_license(
                     });
                     return false;
                 }
-                RiderCheckResult::NotRider => {
+                RiderCheckResult::Absent => {
                     if declares_rider_ref {
                         diagnostics.push(CheckDiagnostic {
                             code: "unapproved_licence".to_string(),
@@ -5097,10 +5096,10 @@ mod tests {
         version: &str,
         source: Option<&str>,
         checksum: Option<&str>,
-        license: Option<&str>,
-        license_file: Option<&str>,
+        licensing: (Option<&str>, Option<&str>),
         manifest_path: &str,
     ) -> MetaPackage {
+        let (license, license_file) = licensing;
         MetaPackage {
             id: id.to_string(),
             name: name.to_string(),
@@ -5142,8 +5141,7 @@ mod tests {
             "0.0.1",
             None,
             None,
-            None,
-            Some(&license_abs),
+            (None, Some(&license_abs)),
             &format!("{ws_root}/crates/fpline-service/Cargo.toml"),
         );
         svc.bin_targets.push("fplined".to_string());
@@ -5155,8 +5153,7 @@ mod tests {
             "0.0.1",
             None,
             None,
-            None,
-            Some(&license_abs),
+            (None, Some(&license_abs)),
             &format!("{ws_root}/crates/fpline-cli/Cargo.toml"),
         );
         cli.bin_targets.push("fpline".to_string());
@@ -5170,8 +5167,7 @@ mod tests {
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/crates/fpline-runtime/Cargo.toml"),
             ),
         );
@@ -5183,8 +5179,7 @@ mod tests {
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/crates/fpline-projection/Cargo.toml"),
             ),
         );
@@ -5196,8 +5191,7 @@ mod tests {
                 "0.7.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 Some(FD_AS_00_CHECKSUM),
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync/Cargo.toml",
             ),
         );
@@ -5272,8 +5266,7 @@ mod tests {
                     "0.5.1",
                     Some(fsql_src),
                     None,
-                    None,
-                    Some(&license_abs),
+                    (None, Some(&license_abs)),
                     "/virtual/fsqlite/Cargo.toml",
                 ),
             );
@@ -5478,8 +5471,7 @@ asupersync = { path = "../asupersync" }
                 "0.7.0",
                 None,
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/outside/asupersync/Cargo.toml",
             ),
         );
@@ -5537,8 +5529,7 @@ asupersync = { path = "../asupersync" }
                 "0.6.2",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 Some("0000000000000000000000000000000000000000000000000000000000000620"),
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync-0.6.2/Cargo.toml",
             ),
         );
@@ -5594,8 +5585,7 @@ asupersync = { path = "../asupersync" }
                 "0.7.0",
                 Some(as_git_src),
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync-git/Cargo.toml",
             ),
         );
@@ -5655,8 +5645,7 @@ asupersync = { path = "../asupersync" }
                 "1.54.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/tokio/Cargo.toml",
             ),
         );
@@ -5709,8 +5698,7 @@ asupersync = { path = "../asupersync" }
                 "0.2.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/some-helper/Cargo.toml",
             ),
         );
@@ -5722,8 +5710,7 @@ asupersync = { path = "../asupersync" }
                 "1.54.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/tokio/Cargo.toml",
             ),
         );
@@ -5789,8 +5776,7 @@ asupersync = { path = "../asupersync" }
                 "2.0.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("Apache-2.0 OR MIT"),
-                None,
+                (Some("Apache-2.0 OR MIT"), None),
                 "/virtual/smol/Cargo.toml",
             ),
         );
@@ -5855,8 +5841,7 @@ asupersync = { path = "../asupersync" }
                     "0.0.1",
                     None,
                     None,
-                    None,
-                    Some(&license_abs),
+                    (None, Some(&license_abs)),
                     &format!("{ws_root}/crates/{crate_name}/Cargo.toml"),
                 ),
             );
@@ -5868,8 +5853,7 @@ asupersync = { path = "../asupersync" }
                     "1.10.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT OR Apache-2.0"),
-                    None,
+                    (Some("MIT OR Apache-2.0"), None),
                     "/virtual/rayon/Cargo.toml",
                 ),
             );
@@ -5982,8 +5966,7 @@ asupersync = { path = "../asupersync" }
             "0.0.1",
             None,
             None,
-            None,
-            Some(&license_abs),
+            (None, Some(&license_abs)),
             &format!("{ws_root}/crates/fpline-time/Cargo.toml"),
         );
         time_pkg.dependencies.push(DirectDep {
@@ -6002,8 +5985,7 @@ asupersync = { path = "../asupersync" }
                 "0.4.38",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT OR Apache-2.0"),
-                None,
+                (Some("MIT OR Apache-2.0"), None),
                 "/virtual/chrono/Cargo.toml",
             ),
         );
@@ -6173,17 +6155,17 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
     #[test]
     fn rider_integrity_and_unapproved_licence() {
         let orig = fs::read_to_string(repo_root().join("LICENSE")).expect("LICENSE");
-        assert_eq!(verify_rider_license_text(&orig), RiderCheckResult::UnmodifiedRider);
+        assert_eq!(verify_rider_license_text(&orig), RiderCheckResult::Unmodified);
 
         // Single-word modification inside the rider block MUST be rejected.
         let mutated_inside = orig.replace("Anthropic, PBC", "Anthropic, Inc");
-        assert_eq!(verify_rider_license_text(&mutated_inside), RiderCheckResult::ModifiedRider);
+        assert_eq!(verify_rider_license_text(&mutated_inside), RiderCheckResult::Modified);
 
         // Modification OUTSIDE L12-62 (e.g. copyright year or warranty text) MUST ALSO be rejected (4.3).
         let mutated_outside_head = orig.replace("Copyright (c) 2026 Jeffrey Emanuel", "Copyright (c) 2025 Jeffrey Emanuel");
-        assert_eq!(verify_rider_license_text(&mutated_outside_head), RiderCheckResult::ModifiedRider);
+        assert_eq!(verify_rider_license_text(&mutated_outside_head), RiderCheckResult::Modified);
         let mutated_outside_tail = format!("{orig}\nExtra unauthorized trailing clause.\n");
-        assert_eq!(verify_rider_license_text(&mutated_outside_tail), RiderCheckResult::ModifiedRider);
+        assert_eq!(verify_rider_license_text(&mutated_outside_tail), RiderCheckResult::Modified);
 
         // Unapproved SPDX licence (`GPL-3.0`) and global rider LicenseRef MUST be rejected.
         let deny = load_repo_deny_policy();
@@ -6242,8 +6224,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.11.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/ftui-runtime/Cargo.toml",
             ),
         );
@@ -6306,8 +6287,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/satellites/fpline-mcp/Cargo.toml"),
             ),
         );
@@ -6319,8 +6299,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.14.0",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/fastmcp/Cargo.toml",
             ),
         );
@@ -6332,8 +6311,7 @@ pub fn ok<'a>(x: &'a str) -> char { let _ = '\''; x.chars().next().unwrap_or('a'
                 "0.6.2",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 Some("0000000000000000000000000000000000000000000000000000000000000620"),
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync-0.6.2/Cargo.toml",
             ),
         );
@@ -6844,8 +6822,7 @@ fpline-service = ["projection-fsqlite", "m0"]
                 "0.4.1",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/fnx-runtime/Cargo.toml",
             ),
         );
@@ -6905,8 +6882,7 @@ fpline-service = ["projection-fsqlite", "m0"]
                     "1.0.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT"),
-                    None,
+                    (Some("MIT"), None),
                     &format!("/virtual/{banned}/Cargo.toml"),
                 ),
             );
@@ -7132,8 +7108,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             "0.1.0",
             Some("registry+https://github.com/rust-lang/crates.io-index"),
             None,
-            Some(RIDER_LICENSE_REF),
-            Some(unmod_lic_path.to_str().expect("utf8")),
+            (Some(RIDER_LICENSE_REF), Some(unmod_lic_path.to_str().expect("utf8"))),
             "/virtual/rogue-rider/Cargo.toml",
         ));
         assert_exact_diagnostics(&r1, &["unapproved_licence"]);
@@ -7145,8 +7120,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             "0.0.1",
             Some("registry+https://github.com/rust-lang/crates.io-index"),
             None,
-            Some(RIDER_LICENSE_REF),
-            None,
+            (Some(RIDER_LICENSE_REF), None),
             &format!("{}/nonexistent_crate/Cargo.toml", tmp_dir.display()),
         ));
         assert_exact_diagnostics(&r2, &["unreadable_license_file"]);
@@ -7158,8 +7132,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             "0.0.1",
             Some("registry+https://github.com/rust-lang/crates.io-index"),
             None,
-            Some(RIDER_LICENSE_REF),
-            Some(mod_lic_path.to_str().expect("utf8")),
+            (Some(RIDER_LICENSE_REF), Some(mod_lic_path.to_str().expect("utf8"))),
             "/virtual/fpline-core/Cargo.toml",
         ));
         assert_exact_diagnostics(&r3, &["modified_rider_text"]);
@@ -7171,8 +7144,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             "0.1.0",
             Some("registry+https://github.com/rust-lang/crates.io-index"),
             None,
-            Some("MIT"),
-            Some(mod_lic_path.to_str().expect("utf8")),
+            (Some("MIT"), Some(mod_lic_path.to_str().expect("utf8"))),
             "/virtual/disguised-rider/Cargo.toml",
         ));
         assert_exact_diagnostics(&r4, &["modified_rider_text"]);
@@ -7184,8 +7156,7 @@ fpline-service = ["projection-fsqlite", "m0"]
             "0.1.0",
             Some("registry+https://github.com/rust-lang/crates.io-index"),
             None,
-            Some("MIT"),
-            Some(unmod_lic_path.to_str().expect("utf8")),
+            (Some("MIT"), Some(unmod_lic_path.to_str().expect("utf8"))),
             "/virtual/unlisted-rider/Cargo.toml",
         ));
         assert_exact_diagnostics(&r5, &["unapproved_licence"]);
@@ -7208,8 +7179,7 @@ fpline-service = ["projection-fsqlite", "m0"]
                 "0.1.0",
                 Some("registry+https://example.invalid/cargo-index"),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/alt-reg-crate/Cargo.toml",
             ),
         );
@@ -7305,8 +7275,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/satellites/fpline-mcp/Cargo.toml"),
             ),
         );
@@ -7318,8 +7287,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.6.2",
                 Some("registry+https://github.com/rust-lang/crates.io-index"),
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 "/virtual/asupersync-0.6.2/Cargo.toml",
             ),
         );
@@ -7331,8 +7299,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.1.0",
                 Some(bad_git_src),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/unlisted-sat/Cargo.toml",
             ),
         );
@@ -7491,8 +7458,7 @@ asupersync = { path = "../outside-asupersync" }
                     "1.0.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT"),
-                    None,
+                    (Some("MIT"), None),
                     &format!("/virtual/{banned}/Cargo.toml"),
                 ),
             );
@@ -7551,8 +7517,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.0.1",
                 None,
                 None,
-                None,
-                Some(&license_abs),
+                (None, Some(&license_abs)),
                 &format!("{ws_root}/crates/fpline-time/Cargo.toml"),
             );
             time_pkg.dependencies.push(DirectDep {
@@ -7570,8 +7535,7 @@ asupersync = { path = "../outside-asupersync" }
                     "0.3.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT OR Apache-2.0"),
-                    None,
+                    (Some("MIT OR Apache-2.0"), None),
                     &format!("/virtual/{direct_banned}/Cargo.toml"),
                 ),
             );
@@ -7639,8 +7603,7 @@ asupersync = { path = "../outside-asupersync" }
                     "0.1.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT"),
-                    None,
+                    (Some("MIT"), None),
                     "/virtual/third-helper/Cargo.toml",
                 ),
             );
@@ -7652,8 +7615,7 @@ asupersync = { path = "../outside-asupersync" }
                     "0.3.0",
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT"),
-                    None,
+                    (Some("MIT"), None),
                     &format!("/virtual/{direct_banned}/Cargo.toml"),
                 ),
             );
@@ -7729,8 +7691,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.5.1",
                 Some(fsql_src),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/fsqlite-core/Cargo.toml",
             ),
         );
@@ -7780,8 +7741,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.5.1",
                 Some(fsql_src),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/fsqlite-core/Cargo.toml",
             ),
         );
@@ -7833,8 +7793,7 @@ asupersync = { path = "../outside-asupersync" }
                 "0.5.1",
                 Some(fc_alt_src),
                 None,
-                Some("MIT"),
-                None,
+                (Some("MIT"), None),
                 "/virtual/fsqlite-core-alt/Cargo.toml",
             ),
         );
@@ -7887,8 +7846,7 @@ asupersync = { path = "../outside-asupersync" }
                     ver,
                     Some("registry+https://github.com/rust-lang/crates.io-index"),
                     None,
-                    Some("MIT"),
-                    None,
+                    (Some("MIT"), None),
                     &format!("/virtual/asupersync-macros-{ver}/Cargo.toml"),
                 ),
             );
@@ -7955,7 +7913,7 @@ asupersync = { path = "../outside-asupersync" }
         // 4.6 (b): Multi-feature `#![feature(a, b)]` and `cfg_attr(..., feature(...))`!
         let feat_adr = "# ADR-L3-02\n- **Status:** Accepted\n- **Crate:** `fpline-units`\n- **Feature:** `allowed_feat`\n- **Proof Test:** `units_feat_proof`\n".to_string();
         let multi_feat_src = "#![feature(allowed_feat, sneaky_feat)]\npub fn ok() {}\n";
-        let mf = scan_first_party_l3_source("fpline-units", "lib.rs", multi_feat_src, &[feat_adr.clone()]);
+        let mf = scan_first_party_l3_source("fpline-units", "lib.rs", multi_feat_src, std::slice::from_ref(&feat_adr));
         assert_eq!(mf.len(), 1, "second feature in #![feature(a, b)] must be caught: {mf:?}");
         assert_eq!(mf[0].kind, "feature_attr");
         assert_eq!(mf[0].item_name.as_deref(), Some("sneaky_feat"));

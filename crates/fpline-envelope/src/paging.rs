@@ -128,5 +128,5 @@ fn unhex(value:&str)->Result<Vec<u8>,PageError>{
     fn nibble(byte:u8)->Result<u8,PageError>{
         match byte {b'0'..=b'9'=>Ok(byte-b'0'),b'a'..=b'f'=>Ok(byte-b'a'+10),_=>Err(PageError::InvalidToken)}
     }
-    value.as_bytes().chunks_exact(2).map(|p|Ok(nibble(p[0])?<<4|nibble(p[1])?)).collect()
+    value.as_bytes().as_chunks::<2>().0.iter().map(|p|Ok(nibble(p[0])?<<4|nibble(p[1])?)).collect()
 }

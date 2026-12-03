@@ -95,8 +95,8 @@ pub mod blake3 {
 
     fn words_le(bytes: &[u8; BLOCK_LEN]) -> [u32; 16] {
         let mut words = [0u32; 16];
-        for (w, ch) in words.iter_mut().zip(bytes.chunks_exact(4)) {
-            *w = u32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]);
+        for (w, ch) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *w = u32::from_le_bytes(*ch);
         }
         words
     }
@@ -207,8 +207,8 @@ pub mod sha256 {
 
     fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (i, ch) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([ch[0], ch[1], ch[2], ch[3]]);
+        for (i, ch) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*ch);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -234,13 +234,10 @@ pub mod sha256 {
     pub fn hash(data: &[u8]) -> [u8; 32] {
         let mut state = H0;
         let bit_len = (data.len() as u64).wrapping_mul(8);
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(chunk);
-            compress(&mut state, &block);
+        let (chunks, rem) = data.as_chunks::<64>();
+        for chunk in chunks {
+            compress(&mut state, chunk);
         }
-        let rem = chunks.remainder();
         let mut pad = [0u8; 64];
         pad[..rem.len()].copy_from_slice(rem);
         pad[rem.len()] = 0x80;

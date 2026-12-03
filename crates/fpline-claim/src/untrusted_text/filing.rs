@@ -21,7 +21,7 @@ impl FilingSelection {
                 label: self.source_restrictions().label.join(sender)?,
                 rights: self.source_restrictions().rights.clone(),
             };
-            UntrustedText::finish(Origin::Filing(self.clone()), text.clone(), restrictions, patterns)
+            UntrustedText::finish(Origin::Filing(Box::new(self.clone())), text.clone(), restrictions, patterns)
         })
     }
 }

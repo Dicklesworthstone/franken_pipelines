@@ -1010,7 +1010,7 @@ pub(crate) fn check_terms_and_robots(
         });
     }
     let age_secs = now_epoch - t.read_at_epoch;
-    if age_secs < 0 || age_secs > TERMS_MAX_AGE_SECS {
+    if !(0..=TERMS_MAX_AGE_SECS).contains(&age_secs) {
         return Err(RefusalDecision {
             code: Some(REFUSAL_TERMS_UNRESOLVED),
             outcome: "refused{340 TermsUnresolved}".to_owned(),
@@ -1364,7 +1364,7 @@ impl CaptureLogEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FeedState {
     pub(crate) next_seq: u64,
     pub(crate) last_line_sha256: Option<String>,
@@ -1378,25 +1378,6 @@ pub(crate) struct FeedState {
     pub(crate) retry_after_until: Option<String>,
     pub(crate) consecutive_failures: u32,
     pub(crate) last_budget_after: Option<(i64, u32)>,
-}
-
-impl Default for FeedState {
-    fn default() -> Self {
-        Self {
-            next_seq: 0,
-            last_line_sha256: None,
-            fenced: false,
-            drain_pending: false,
-            last_etag: None,
-            last_modified: None,
-            last_object_sha256: None,
-            last_slot: None,
-            cooldown_until: None,
-            retry_after_until: None,
-            consecutive_failures: 0,
-            last_budget_after: None,
-        }
-    }
 }
 
 fn feed_dir(capture_dir: &Path, feed_id: &str) -> Result<PathBuf, String> {
@@ -2062,20 +2043,27 @@ pub(crate) struct PollResult {
     pub(crate) request_sent: bool,
 }
 
+struct CaptureEntryContext<'a> {
+    manifest: &'a CaptureManifest,
+    feed_id: &'a str,
+    host: &'a str,
+    url: &'a str,
+    terms_sha256: Option<&'a str>,
+    client_version: &'a str,
+    now_str: &'a str,
+    budget: u32,
+    jitter_seed: u64,
+}
+
 fn make_base_entry(
     event: &str,
     seq: u64,
     prev: Option<String>,
-    manifest: &CaptureManifest,
-    feed_id: &str,
-    host: &str,
-    url: &str,
-    terms_sha256: Option<String>,
-    client_version: &str,
-    now_str: &str,
-    budget: u32,
-    jitter_seed: u64,
+    context: &CaptureEntryContext<'_>,
 ) -> CaptureLogEntry {
+    let CaptureEntryContext {
+        manifest, feed_id, host, url, terms_sha256, client_version, now_str, budget, jitter_seed,
+    } = *context;
     CaptureLogEntry {
         event: event.to_owned(),
         seq,
@@ -2084,7 +2072,7 @@ fn make_base_entry(
         host: host.to_owned(),
         request_id: format!("req-{feed_id}-{seq:06}"),
         manifest_sha256: manifest.manifest_sha256.clone(),
-        terms_sha256,
+        terms_sha256: terms_sha256.map(str::to_owned),
         client_name: manifest.client.name.clone(),
         client_path: manifest.client.canonical_path.clone(),
         client_version: client_version.to_owned(),
@@ -2179,20 +2167,18 @@ pub(crate) fn poll_feed(
     let terms_opt = load_terms_reading(terms_dir, effective_host).ok();
     let terms_sha = terms_opt.as_ref().map(|t| t.terms_file_sha256.clone());
 
-    let mut entry = make_base_entry(
-        "request",
-        state.next_seq,
-        state.last_line_sha256.clone(),
+    let entry_context = CaptureEntryContext {
         manifest,
-        &feed.id,
-        effective_host,
-        target_url_str,
-        terms_sha,
-        &client_version,
-        &now_str,
-        remaining_budget,
-        opts.jitter_seed,
-    );
+        feed_id: &feed.id,
+        host: effective_host,
+        url: target_url_str,
+        terms_sha256: terms_sha.as_deref(),
+        client_version: &client_version,
+        now_str: &now_str,
+        budget: remaining_budget,
+        jitter_seed: opts.jitter_seed,
+    };
+    let mut entry = make_base_entry("request", state.next_seq, state.last_line_sha256.clone(), &entry_context);
     entry.consecutive_failures = state.consecutive_failures;
     entry.cooldown_until = state.cooldown_until.clone();
     entry.retry_after_until = state.retry_after_until.clone();
@@ -2487,20 +2473,18 @@ pub(crate) fn record_missed_slot(
     let now_str = format_rfc3339_utc_secs(now_epoch);
     let budget = compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?;
 
-    let mut entry = make_base_entry(
-        "gap",
-        state.next_seq,
-        state.last_line_sha256,
+    let entry_context = CaptureEntryContext {
         manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: &feed.url,
+        terms_sha256: None,
+        client_version: &client_version,
+        now_str: &now_str,
         budget,
         jitter_seed,
-    );
+    };
+    let mut entry = make_base_entry("gap", state.next_seq, state.last_line_sha256, &entry_context);
     entry.outcome = "gap{missed_slot}".to_owned();
     entry.slot = Some(slot_utc.to_owned());
     entry.consecutive_failures = state.consecutive_failures;
@@ -2539,20 +2523,18 @@ pub(crate) fn request_fence(
     let now_str = format_rfc3339_utc_secs(now_epoch);
     let budget = compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?;
 
-    let mut entry = make_base_entry(
-        "fence_requested",
-        state.next_seq,
-        state.last_line_sha256,
+    let entry_context = CaptureEntryContext {
         manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: &feed.url,
+        terms_sha256: None,
+        client_version: &client_version,
+        now_str: &now_str,
         budget,
         jitter_seed,
-    );
+    };
+    let mut entry = make_base_entry("fence_requested", state.next_seq, state.last_line_sha256, &entry_context);
     entry.outcome = "skipped{fence_requested}".to_owned();
     entry.consecutive_failures = state.consecutive_failures;
     entry.cooldown_until = state.cooldown_until;
@@ -2597,22 +2579,21 @@ pub(crate) fn complete_fence_drain_and_freeze(
         compute_host_remaining_budget(capture_dir, manifest, &feed.host, now_epoch)?
     };
 
+    let entry_context = CaptureEntryContext {
+        manifest,
+        feed_id: &feed.id,
+        host: &feed.host,
+        url: &feed.url,
+        terms_sha256: None,
+        client_version: &client_version,
+        now_str: &now_str,
+        budget,
+        jitter_seed,
+    };
+
     // Step 1: if fence_requested not yet recorded, append it now.
     if !state.drain_pending {
-        let mut req_entry = make_base_entry(
-            "fence_requested",
-            state.next_seq,
-            last_hash,
-            manifest,
-            &feed.id,
-            &feed.host,
-            &feed.url,
-            None,
-            &client_version,
-            &now_str,
-            budget,
-            jitter_seed,
-        );
+        let mut req_entry = make_base_entry("fence_requested", state.next_seq, last_hash, &entry_context);
         req_entry.outcome = "skipped{fence_requested}".to_owned();
         req_entry.consecutive_failures = state.consecutive_failures;
         req_entry.cooldown_until = state.cooldown_until.clone();
@@ -2629,20 +2610,7 @@ pub(crate) fn complete_fence_drain_and_freeze(
     if record_inflight_timeout && !cursor_written
         && !entries.last().is_some_and(|e| e.event == "gap" && e.outcome == "gap{in_flight_timeout}")
     {
-        let mut drain_entry = make_base_entry(
-            "gap",
-            state.next_seq,
-            last_hash,
-            manifest,
-            &feed.id,
-            &feed.host,
-            &feed.url,
-            None,
-            &client_version,
-            &now_str,
-            budget,
-            jitter_seed,
-        );
+        let mut drain_entry = make_base_entry("gap", state.next_seq, last_hash, &entry_context);
         drain_entry.outcome = "gap{in_flight_timeout}".to_owned();
         drain_entry.consecutive_failures = state.consecutive_failures;
         drain_entry.cooldown_until = state.cooldown_until.clone();
@@ -2656,20 +2624,7 @@ pub(crate) fn complete_fence_drain_and_freeze(
 
     // Preserve a cursor fsynced before a crash, including its original window's budget.
     if !cursor_written {
-        let mut cursor_entry = make_base_entry(
-        "cursor",
-        state.next_seq,
-        last_hash,
-        manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
-        budget,
-        jitter_seed,
-    );
+        let mut cursor_entry = make_base_entry("cursor", state.next_seq, last_hash, &entry_context);
     cursor_entry.outcome = "skipped{cursor_frozen}".to_owned();
     cursor_entry.consecutive_failures = state.consecutive_failures;
     cursor_entry.cooldown_until = state.cooldown_until.clone();
@@ -2682,20 +2637,7 @@ pub(crate) fn complete_fence_drain_and_freeze(
     }
 
     // Step 4: append `fenced` entry.
-    let mut fenced_entry = make_base_entry(
-        "fenced",
-        state.next_seq,
-        last_hash,
-        manifest,
-        &feed.id,
-        &feed.host,
-        &feed.url,
-        None,
-        &client_version,
-        &now_str,
-        budget,
-        jitter_seed,
-    );
+    let mut fenced_entry = make_base_entry("fenced", state.next_seq, last_hash, &entry_context);
     fenced_entry.outcome = "skipped{fenced}".to_owned();
     fenced_entry.consecutive_failures = state.consecutive_failures;
     fenced_entry.cooldown_until = state.cooldown_until;

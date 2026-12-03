@@ -231,10 +231,12 @@ impl AdmittedLegalChargeInput {
         match &spec.operand {
             LegalChargeOperand::Rate { price, .. } if price.mantissa() < 0 => return Err(ChargeError::Invalid("negative filed rate")),
             LegalChargeOperand::Mdq { quantity_per_civil_day } if quantity_per_civil_day.mantissa() < 0 => return Err(ChargeError::Invalid("negative MDQ")),
-            LegalChargeOperand::Fuel { fraction, per } => {
-                if fraction.numerator() < 0 || fraction.numerator().unsigned_abs() > fraction.denominator() || per.kind != "energy" {
-                    return Err(ChargeError::Invalid("fuel requires energy basis and fraction in [0,1]"));
-                }
+            LegalChargeOperand::Fuel { fraction, per }
+                if fraction.numerator() < 0
+                    || fraction.numerator().unsigned_abs() > fraction.denominator()
+                    || per.kind != "energy" =>
+            {
+                return Err(ChargeError::Invalid("fuel requires energy basis and fraction in [0,1]"));
             }
             _ => {}
         }
@@ -420,16 +422,34 @@ impl ComputedCharge {
     }
 }
 
+enum ChargeUnit {
+    Money(Ccy),
+    Energy { per: KindAndBasis, scale: u8 },
+}
+
+enum ChargeEvidence<'a> {
+    Measured(&'a AdmittedReceipt),
+    Period(&'a AccountingPeriod),
+    UsageSchedule,
+}
+
 fn finish_charge(kind: ComputedChargeKind, context: &ChargeContext, exact: Rational,
-    currency: Option<Ccy>, energy: Option<(KindAndBasis, u8)>, rule: &RoundingRule,
-    inputs: Vec<AdmittedLegalChargeInput>, measurement: Option<AdmittedReceipt>,
-    accounting_period: Option<AccountingPeriod>) -> Result<ComputedCharge, ChargeError> {
-    let scale = currency.map(Ccy::minor_scale).or_else(|| energy.as_ref().map(|(_, s)| *s))
-        .ok_or(ChargeError::Invalid("missing charge unit"))?;
+    unit: ChargeUnit, rule: &RoundingRule, inputs: Vec<AdmittedLegalChargeInput>,
+    evidence: ChargeEvidence<'_>) -> Result<ComputedCharge, ChargeError> {
+    let scale = match &unit {
+        ChargeUnit::Money(ccy) => ccy.minor_scale(),
+        ChargeUnit::Energy { scale, .. } => *scale,
+    };
     let rounding_witness = exact.round_scaled(scale, rule.mode())?;
-    let amount = if let Some(ccy) = currency { ChargeAmount::Money(Money::new(ccy, rounding_witness.value)) }
-        else { ChargeAmount::Energy { mantissa: rounding_witness.value, scale,
-            per: energy.ok_or(ChargeError::Invalid("missing fuel basis"))?.0 } };
+    let amount = match unit {
+        ChargeUnit::Money(ccy) => ChargeAmount::Money(Money::new(ccy, rounding_witness.value)),
+        ChargeUnit::Energy { per, scale } => ChargeAmount::Energy { mantissa: rounding_witness.value, scale, per },
+    };
+    let (measurement, accounting_period) = match evidence {
+        ChargeEvidence::Measured(receipt) => (Some(receipt.clone()), None),
+        ChargeEvidence::Period(period) => (None, Some(period.clone())),
+        ChargeEvidence::UsageSchedule => (None, None),
+    };
     let conditions: BTreeSet<_> = inputs.iter().flat_map(|i| i.spec.refund_conditions.iter().cloned()).collect();
     let restrictions = inputs.iter().flat_map(|i| i.spec.restrictions.iter().cloned()).collect();
     let exposures = conditions.iter().map(|c| c.exposure.clone())
@@ -439,7 +459,7 @@ fn finish_charge(kind: ComputedChargeKind, context: &ChargeContext, exact: Ratio
         conditions, restrictions, exposures })
 }
 
-fn price<'a>(input: &'a AdmittedLegalChargeInput, kind: ChargeRateKind) -> Result<&'a Price, ChargeError> {
+fn price(input: &AdmittedLegalChargeInput, kind: ChargeRateKind) -> Result<&Price, ChargeError> {
     match &input.spec.operand {
         LegalChargeOperand::Rate { kind: actual, price } if *actual == kind => Ok(price),
         _ => Err(ChargeError::InputMismatch("wrong legal operand role for this charge")),
@@ -479,8 +499,8 @@ pub fn reservation_charge(context: &ChargeContext, rate: &AdmittedLegalChargeInp
     };
     let days = reservation_days(context, period)?;
     let exact = exact_product(price, quantity)?.checked_mul(Rational::from_integer(i128::from(days)))?;
-    finish_charge(ComputedChargeKind::Reservation, context, exact, Some(price.ccy()), None, rule,
-        vec![rate.clone(), mdq.clone()], None, Some(period.clone()))
+    finish_charge(ComputedChargeKind::Reservation, context, exact, ChargeUnit::Money(price.ccy()), rule,
+        vec![rate.clone(), mdq.clone()], ChargeEvidence::Period(period))
 }
 
 /// Price a complete reservation period whose rate or contractual MDQ changes at
@@ -565,8 +585,9 @@ pub fn reservation_charge_schedule(context: &ChargeContext, segments: &[Reservat
             .checked_mul(Rational::from_integer(i128::from(days)))?)?;
         inputs.extend([segment.rate.clone(), segment.mdq.clone()]);
     }
+    let currency = currency.ok_or(ChargeError::Invalid("missing charge unit"))?;
     let mut result = finish_charge(ComputedChargeKind::Reservation, context, exact,
-        currency, None, rule, inputs, None, Some(period.clone()))?;
+        ChargeUnit::Money(currency), rule, inputs, ChargeEvidence::Period(period))?;
     result.reservation_segments = ordered.into_iter().cloned().collect();
     Ok(result)
 }
@@ -577,7 +598,7 @@ pub fn usage_charge(context: &ChargeContext, rate: &AdmittedLegalChargeInput,
     receipts.check(context)?;
     let price = price(rate, ChargeRateKind::Usage)?;
     finish_charge(ComputedChargeKind::Usage, context, exact_product(price, &receipts.quantity)?,
-        Some(price.ccy()), None, rule, vec![rate.clone()], Some(receipts.clone()), None)
+        ChargeUnit::Money(price.ccy()), rule, vec![rate.clone()], ChargeEvidence::Measured(receipts))
 }
 
 pub fn fuel_charge(context: &ChargeContext, fuel: &AdmittedLegalChargeInput,
@@ -590,7 +611,8 @@ pub fn fuel_charge(context: &ChargeContext, fuel: &AdmittedLegalChargeInput,
     };
     if per != &receipts.quantity.kind_and_basis() { return Err(ChargeError::CurrencyOrBasisMismatch); }
     finish_charge(ComputedChargeKind::FuelInKind, context, receipts.quantity.as_rational()?.checked_mul(fraction)?,
-        None, Some((per.clone(), posting_scale)), rule, vec![fuel.clone()], Some(receipts.clone()), None)
+        ChargeUnit::Energy { per: per.clone(), scale: posting_scale }, rule, vec![fuel.clone()],
+        ChargeEvidence::Measured(receipts))
 }
 
 fn reservation_days(context: &ChargeContext, period: &AccountingPeriod) -> Result<i64, ChargeError> {

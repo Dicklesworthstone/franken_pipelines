@@ -18,12 +18,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-#[allow(dead_code)]
-#[path = "../../../xtask/src/toml_lite.rs"]
-mod toml_lite;
-
 #[path = "../../../data/fixtures/bd-012/world_id_cases.rs"]
 mod world_id_cases;
+
+use world_id_cases::toml_lite;
 
 use fpline_core::det::{atan2, cbrt, cos, exp, ln, pow, sin};
 use fpline_core::determinism::{
@@ -1004,7 +1002,8 @@ fn neg_no_lift_row_and_no_frankensim_deps() {
     );
 
     // Edge matrix — cases that MUST pass with zero lifts:
-    let clean_cases: &[(&str, &str, Option<(&str, &str)>)] = &[
+    type CleanLiftCase = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+    let clean_cases: &[CleanLiftCase] = &[
         (
             "comment_only",
             "# [[lift]] comment only\nschema_version = 2\n",
