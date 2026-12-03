@@ -125,7 +125,8 @@ library probes in isolated subprocesses and emits FMT-TESTLOG-1 log and trace
 digests. Its GB-SUB-1 case computes 2,060,000 Dth from the illustrative 1,030
 Btu/scf Claim and refuses the mixed-base subtraction with 180.
 
-## Qualification boundary
+## Known gaps
 Source-backed registry admission, authority Claim admission, CTL/CPL adapters,
 full temporal-support integration, CLI dispatch and CAS import have their own
 acceptance owners. The arithmetic and refusal probes use illustrative inputs.
+BD-021 owns integrated GATE-UNITS-01 and KA-SUB-08 qualification.
