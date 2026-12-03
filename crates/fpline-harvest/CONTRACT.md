@@ -260,3 +260,72 @@ in-memory ledger, network stub or licensed runtime replacement stands in for
 them. This crate exposes the pure decision boundary those owners can consume.
 Strict Clippy, native tests, UBS and both determinism lanes remain unverified
 until the authorized build environment executes them.
+
+## CER gas parsing and immutable history (partial BD-058)
+
+`cer` adds an exact pure reader for already acquired CER gas captures. The named
+`published_gas_v1` profile binds the actual fourteen-column header for Mainline,
+Foothills and Alliance. A source-backed custom profile must declare its entire
+header list. BOM, LF/CRLF, escaped quotes and embedded quoted CRLF are supported;
+unknown/malformed headers, invalid records and unrepresentable decimals refuse
+atomically. Each row retains full exact series identity, source fields, raw CSV
+lexemes, byte spans, source SHA-256 and a data-record locator. Optional capacity
+energy, commodity and product columns remain typed when explicitly declared.
+Blank observations differ from numeric zero; signed decimal/scientific values
+use checked Rational arithmetic and no floating conversion. Duplicates remain
+visible as duplicates. GJ/d stays the reported daily statistic and is never
+multiplied by gas-day seconds. This increment adds the existing fpline-units
+workspace dependency and no external or runtime dependency.
+
+`check_heat` explains an explicitly admitted fixed or daily convention. It
+preserves the fixed basis at zero volume, reports the exact fixed residual and
+inclusive 0.01 GJ tolerance, and never overwrites reported energy. Exceptions
+must name the exact raw SHA, series, date, record and evidence; no broad Monchy
+year rule is inferred. A caller owns the convention and exception admission.
+
+`CerGasHistory` is an immutable collection of whole CSV replacement vintages.
+The source owner supplies authenticated issuer revision order, publication
+interval/evidence, acquisition time, decision scope and original admission.
+Operational selection requires publication's latest possible time, retrieval,
+admission availability and sequence all to fit the explicit QueryCut. Higher
+issuer revision wins; retrieval time never orders revisions. Different payloads
+at one issuer revision return 207 after current disclosure. Identical payloads
+with different receipts retain all provenance. Missing rows in a replacement
+are withdrawals; older values never fill holes. `last_available` reports the
+latest retained calendar row even when blank, and refuses duplicate latest-day
+observations. First-public metadata means earliest supported publication among
+retained eligible captures, not proof that no earlier public capture existed.
+
+Every history/selected-series projection rechecks the common current rights
+engine, joined labels and all material source hashes. Returning source text
+requires both TypedValue and FreeText, and the exact `cer.gas.series` field on
+every source use. Public naming keeps the existing M0 refusal; hidden inputs
+suppress diagnostics. All old vintages used for first-public/withdrawal evidence
+remain material, including their restrictions, witnesses, maximum admission
+sequence and availability. Opaque Debug output never emits stored source text.
+Parser getters inspect caller-owned bytes; an earlier authorized selection is
+not a continuing disclosure grant. Downstream calculations must recheck the
+full lineage under current rights before exposing any output.
+
+Bounds are 64 MiB per CSV, 500,000 rows, 128 columns, 16 KiB per raw field,
+4,096 vintages and 1,000,000 total history rows. Decimal lexemes are at most 128
+ASCII bytes and decimal/exponent scale is bounded by exact i128/u128 capacity.
+Bounds refuse rather than truncate. Schema, raw bytes, capture clocks, scope,
+admission and source evidence participate in deterministic fingerprints.
+
+`tests/cer_gas.rs` exercises actual-byte excerpts (with capture hashes/ranges in
+fixture sidecars), exact decimals/units, quoted newlines, malformed atomic
+refusals, duplicates and source-specific heat exceptions. `tests/cer_history.rs`
+exercises correction/withdrawal, immutable cuts, publication uncertainty,
+independent time/sequence coordinates, revision conflict, latest blank rows,
+source-lineage rights, text-field permissions, revocation and hidden diagnostics.
+All authority/rights/vintage fixtures are synthetic; the actual-byte excerpts
+are explicitly incomplete and do not supply historical public evidence.
+
+BD-058 remains open: Keystone oil, CER apportionment, EIA weekly/bulk manifests,
+whole-source quarterly capture/archive and governed requester integration,
+publication-proof admission, independent complete-data oracles, source review
+and GATE-02 receipts remain with their owning work. This increment neither
+performs acquisition nor authenticates supplied admissions. BoundaryCoverage
+uses a separately admitted mapping and calendar; this parser does not qualify a
+physical receipt, a calculation Claim, or an operational inflow.

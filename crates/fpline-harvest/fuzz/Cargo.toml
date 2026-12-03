@@ -10,12 +10,20 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 fpline-harvest = { path = ".." }
+fpline-claim = { path = "../../fpline-claim" }
 fpline-core = { path = "../../fpline-core" }
 fpline-time = { path = "../../fpline-time" }
 
 [[bin]]
 name = "robots_txt"
 path = "fuzz_targets/robots_txt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cer_csv"
+path = "fuzz_targets/cer_csv.rs"
 test = false
 doc = false
 bench = false

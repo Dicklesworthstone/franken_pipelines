@@ -134,8 +134,8 @@ target_id = "cer_csv"
 crate = "fpline-harvest"
 owner_bead = "BD-058"
 kind = "external_parser"
-status = "planned"
-harness = ""
+status = "implemented"
+harness = "crates/fpline-harvest/fuzz/fuzz_targets/cer_csv.rs"
 profiles = ["m0", "m0-kill-fsql"]
 pure_rust = true
 required_in_m0 = true
@@ -148,7 +148,7 @@ inputs_executed = 0
 crashes = 0
 timeouts = 0
 elapsed_ms = 0
-note = "Pure-Rust CER open-data throughput and capacity CSV parser."
+note = "Bounded exact CER gas CSV parser with a real production-entry cargo-fuzz harness. Valid synthetic capture metadata allows arbitrary bytes to reach schema, quoting, calendar and decimal parsing; assertions check determinism and original byte spans. Synthetic seeds do not constitute official evidence. Corpus qualification and million-input execution remain outstanding; all counts record no execution."
 
 [[target]]
 target_id = "ferc_rss"

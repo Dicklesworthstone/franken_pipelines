@@ -1,0 +1,44 @@
+{
+  "url": "https://cer-rec.gc.ca/open/energy/throughput-capacity/alliance-throughput-and-capacity.csv",
+  "retrieved_utc": "2026-12-03T01:17:53.289324+00:00",
+  "sha256": "1655814fca7794a66d56c761433aa923e7836b2db506d7f267d9131c405768b1",
+  "bytes": 2244960,
+  "kind": "actual-byte excerpt; not a complete official snapshot",
+  "publisher": "Canada Energy Regulator",
+  "licence_reference": "https://open.canada.ca/en/open-government-licence-canada",
+  "publication_vintage": "unproven; retrieval and HTTP metadata are not independent publication evidence",
+  "header_span": [
+    0,
+    161
+  ],
+  "excerpt_sha256": "75676b83503143dc91ba839f9baf4cd01cb7bd23ea1e720b2519bbb64fee4dbb",
+  "records": [
+    {
+      "original_data_record": 1,
+      "span": [
+        161,
+        313
+      ],
+      "date": "2006-01-01",
+      "point": "Border"
+    },
+    {
+      "original_data_record": 3,
+      "span": [
+        475,
+        626
+      ],
+      "date": "2006-01-02",
+      "point": "Border"
+    },
+    {
+      "original_data_record": 5,
+      "span": [
+        788,
+        940
+      ],
+      "date": "2006-01-03",
+      "point": "Border"
+    }
+  ]
+}

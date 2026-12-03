@@ -1,0 +1,35 @@
+{
+  "url": "https://cer-rec.gc.ca/open/energy/throughput-capacity/tcpl-mainline-throughput-and-capacity.csv",
+  "retrieved_utc": "2026-12-03T01:17:41.740291+00:00",
+  "sha256": "bd536b9c1d5aec2dc4e514d9b33783018b302813d9e8021aa583c971c767d249",
+  "bytes": 19902984,
+  "kind": "actual-byte excerpt; not a complete official snapshot",
+  "publisher": "Canada Energy Regulator",
+  "licence_reference": "https://open.canada.ca/en/open-government-licence-canada",
+  "publication_vintage": "unproven; retrieval and HTTP metadata are not independent publication evidence",
+  "header_span": [
+    0,
+    161
+  ],
+  "excerpt_sha256": "673087d7692ec6941dd5573a4e1fd76672a9b34b21fb74197c354c9042d098f5",
+  "records": [
+    {
+      "original_data_record": 5,
+      "span": [
+        948,
+        1120
+      ],
+      "date": "2006-01-01",
+      "point": "Emerson I"
+    },
+    {
+      "original_data_record": 17,
+      "span": [
+        3166,
+        3339
+      ],
+      "date": "2006-01-02",
+      "point": "Emerson I"
+    }
+  ]
+}

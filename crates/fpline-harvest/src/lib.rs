@@ -9,6 +9,7 @@
 
 mod admission;
 mod catalog;
+pub mod cer;
 mod error;
 mod identity;
 mod link_plan;

@@ -4131,7 +4131,7 @@ mod tests {
             .collect();
         assert_eq!(
             implemented,
-            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml", "bls_ppi_fg", "robots_txt"]),
+            BTreeSet::from(["fpln_codec", "xbrl_form2", "vfp_dbf", "etariff_xml", "ecfr_xml", "bls_ppi_fg", "robots_txt", "cer_csv"]),
             "implemented fuzz targets changed in the live registry",
         );
         assert_eq!(run(&["--check-fuzz", "--fuzz-smoke", "--smoke-inputs", "0"].map(str::to_owned)), ExitCode::from(2));
@@ -4323,14 +4323,14 @@ mod tests {
         // 2. Wired through run_honest_wiring_smoke: fpln_codec becomes EXECUTED while planned targets stay NOT-RUN / 0.
         let mut probes = BTreeMap::new();
         probes.insert("fpln_codec".to_owned(), large_ok.clone());
-        probes.insert("cer_csv".to_owned(), large_ok);
+        probes.insert("ferc_rss".to_owned(), large_ok);
         let (rcpt, diags) = run_honest_wiring_smoke(&reg, &root, 16, 0x11, 5_000, &BTreeMap::new(), &probes);
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
         let rows = rcpt.get("targets").and_then(Json::as_array).expect("targets");
         let codec = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("fpln_codec")).expect("fpln_codec");
         assert_eq!(codec.get("execution_status").and_then(Json::as_str), Some("EXECUTED"));
         assert_eq!(codec.get("inputs_executed").and_then(Json::as_usize), Some(1024));
-        let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("cer_csv")).expect("cer_csv");
+        let planned = rows.iter().find(|r| r.get("target_id").and_then(Json::as_str) == Some("ferc_rss")).expect("ferc_rss");
         assert_eq!(planned.get("execution_status").and_then(Json::as_str), Some("NOT-RUN"));
         assert_eq!(planned.get("inputs_executed").and_then(Json::as_usize), Some(0));
 
@@ -4396,23 +4396,23 @@ mod tests {
 
         // Planned row claiming nonzero inputs_executed -> rejected.
         let planned_nonzero = txt.replacen(
-            "target_id = \"cer_csv\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-058\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 0",
-            "target_id = \"cer_csv\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-058\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 1000",
+            "target_id = \"ferc_rss\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-052\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 0",
+            "target_id = \"ferc_rss\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-052\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"\ninputs_executed = 1000",
             1,
         );
         assert_ne!(planned_nonzero, txt);
         let e_nz = parse_fuzz_registry(&planned_nonzero, Some(&root)).expect_err("planned nonzero counts");
-        assert!(e_nz.iter().any(|d| d.code == "planned_target_nonzero_counts" && d.subject == "cer_csv"), "got: {e_nz:?}");
+        assert!(e_nz.iter().any(|d| d.code == "planned_target_nonzero_counts" && d.subject == "ferc_rss"), "got: {e_nz:?}");
 
         // Planned row claiming populated corpus_digest -> rejected.
         let planned_corpus = txt.replacen(
-            "target_id = \"cer_csv\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-058\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"",
-            "target_id = \"cer_csv\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-058\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            "target_id = \"ferc_rss\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-052\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"unpopulated\"",
+            "target_id = \"ferc_rss\"\ncrate = \"fpline-harvest\"\nowner_bead = \"BD-052\"\nkind = \"external_parser\"\nstatus = \"planned\"\nharness = \"\"\nprofiles = [\"m0\", \"m0-kill-fsql\"]\npure_rust = true\nrequired_in_m0 = true\noptional_outside_m0 = false\nseparate_24h_receipt = false\nsmoke_inputs_target = 1000\nclosure_inputs_target = 1000000\ncorpus_digest = \"blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
             1,
         );
         assert_ne!(planned_corpus, txt);
         let e_pc = parse_fuzz_registry(&planned_corpus, Some(&root)).expect_err("planned populated corpus");
-        assert!(e_pc.iter().any(|d| d.code == "planned_target_populated_corpus" && d.subject == "cer_csv"), "got: {e_pc:?}");
+        assert!(e_pc.iter().any(|d| d.code == "planned_target_populated_corpus" && d.subject == "ferc_rss"), "got: {e_pc:?}");
 
         // Implemented fpln_codec with tampered corpus_digest -> fuzz_corpus_digest_mismatch.
         let bad_digest = txt.replacen(
@@ -4678,10 +4678,11 @@ mod tests {
         for (target, name) in [
             ("fpln_codec", "fpline-formats"), ("ecfr_xml", "fpline-filing"),
             ("bls_ppi_fg", "fpline-filing"), ("robots_txt", "fpline-harvest"),
+            ("cer_csv", "fpline-harvest"),
         ] {
             assert!(discovered.contains(&(target.to_owned(), name.to_owned())), "{discovered:?}");
         }
-        for not_landed in ["cer_csv", "ferc_rss", "ecfr_xml_json", "eia_bulk", "ebb_html"] {
+        for not_landed in ["ferc_rss", "ecfr_xml_json", "eia_bulk", "ebb_html"] {
             assert!(!discovered.iter().any(|(target, _)| target == not_landed), "{discovered:?}");
         }
         // 8157dc6 gave the BLS and robots decoders real harnesses and implemented rows, so the
@@ -4847,9 +4848,9 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
             .expect_err("unregistered deployed parser must fail");
         assert!(errs.iter().any(|d| d.code == "unregistered_parser" && d.subject == "custom_unreg_parser"));
         // Even a known id still marked `planned` is refused if declared deployed without implementing it.
-        let errs2 = reconcile_deployed_parsers(&reg, &[("cer_csv".to_owned(), "fpline-harvest".to_owned())], true)
+        let errs2 = reconcile_deployed_parsers(&reg, &[("ferc_rss".to_owned(), "fpline-harvest".to_owned())], true)
             .expect_err("deployed parser still marked planned must fail");
-        assert!(errs2.iter().any(|d| d.code == "unregistered_parser" && d.subject == "cer_csv"));
+        assert!(errs2.iter().any(|d| d.code == "unregistered_parser" && d.subject == "ferc_rss"));
     }
 
     #[test]
@@ -4899,17 +4900,17 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
 
         // 2a. A planned target with the wrong crate parses but fails the M0 census.
         let wrong_bind = txt.replace(
-            "target_id = \"cer_csv\"\ncrate = \"fpline-harvest\"",
-            "target_id = \"cer_csv\"\ncrate = \"fpline-xbrl\"",
+            "target_id = \"ferc_rss\"\ncrate = \"fpline-harvest\"",
+            "target_id = \"ferc_rss\"\ncrate = \"fpline-xbrl\"",
         );
-        assert_ne!(wrong_bind, txt, "cer_csv binding mutation must not be a no-op");
+        assert_ne!(wrong_bind, txt, "ferc_rss binding mutation must not be a no-op");
         let reg_wrong = parse_fuzz_registry(&wrong_bind, Some(&root)).expect("parses");
         assert_eq!(
-            reg_wrong.targets.iter().find(|t| t.target_id == "cer_csv").expect("cer_csv").crate_name,
+            reg_wrong.targets.iter().find(|t| t.target_id == "ferc_rss").expect("ferc_rss").crate_name,
             "fpline-xbrl"
         );
         let e2 = reconcile_deployed_parsers(&reg_wrong, &deployed, true).expect_err("wrong parser binding must fail");
-        assert!(e2.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "cer_csv"));
+        assert!(e2.iter().any(|d| d.code == "target_wrong_parser_binding" && d.subject == "ferc_rss"));
 
         // 2b. An implemented target's harness must be inside its declared crate.
         let wrong_harness_owner = txt.replace(

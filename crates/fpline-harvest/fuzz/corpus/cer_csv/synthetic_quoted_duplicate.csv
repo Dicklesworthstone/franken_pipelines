@@ -1,0 +1,5 @@
+Date,Day,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Throughput (GJ/d)
+2024-02-29,29,2,2024,"Synthetic, quoted ""company""","Synthetic
+pipeline",Fixture Border,49,-100,South,Export,100,"0.000","0"
+2024-02-29,29,2,2024,"Synthetic, quoted ""company""","Synthetic
+pipeline",Fixture Border,49,-100,South,Export,100,"0.000","0"

@@ -1,0 +1,5 @@
+﻿Date,Day,Month,Year,Company,Pipeline,Key Point,Latitude,Longitude,Direction Of Flow,Trade Type,Capacity (1000 m3/d),Throughput (1000 m3/d),Throughput (GJ/d)
+2006-01-01,1,1,2006,TransCanada PipeLines Limited (TCPL),"TransCanada (TC) Canadian Mainline pipeline
+",Emerson I,49.0018,-97.0571,south,export,20100.0,13228.44,496066.5
+2006-01-02,2,1,2006,TransCanada PipeLines Limited (TCPL),"TransCanada (TC) Canadian Mainline pipeline
+",Emerson I,49.0018,-97.0571,south,export,20100.0,12990.78,487154.25
