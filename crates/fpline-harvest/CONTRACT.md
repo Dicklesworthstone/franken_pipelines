@@ -359,3 +359,44 @@ fuzz counts remain zero. The original 2026-11-27 full-snapshot oracle, complete
 cohort reconciliation, network dispatch, authenticated publication evidence, CAS
 admission and operational CLI integration remain separate unfinished work. This
 is partial BD-052 functionality and claims no KA-DATA-03 or bead closure.
+
+
+### BD-050 shared governor increment
+
+The governor is a pure state machine with injected time, explicit host-class
+backoff parameters and a recorded jitter seed. Its integer credit representation
+implements the exact five planned rate/burst pairs. Schemes, ports, paths and
+workers share one canonical DNS-host bucket. One request may remain pending per
+feed; repeated request ids never spend or authorize another attempt. Approved EBB
+inputs additionally consume a shared per-pipeline, explicitly bound gas-day
+counter capped at sixty, including across hosts and recovery.
+
+Every refusal leaves state unchanged. Reservations spend before dispatch and are
+never refunded by a response or an uncertain outcome. Failed responses increase
+seeded exponential backoff; Retry-After delta-seconds and all three HTTP date forms
+supply an independent lower bound. Six consecutive failures pause the host for
+24 hours and return an alert indication. A successful concurrent response cannot
+erase another response's retry deadline. Transport success and HTTP 304 provide
+no dataset-coverage assertion.
+
+The production admission adapter calls the existing source catalogue under the
+current viewer, rights and source policy before reserving any budget. It retains
+the opaque original admission for another current check before body admission.
+Redirects, retries and instance downloads need fresh exact requests. The future
+service must serialize these checks and actual dispatch/CAS admission with its
+source-epoch lock; a budget record is not a capability or a network receipt.
+
+Canonical bounded checkpoints preserve configuration identity, tokens, injected
+clock, failures, cooldowns, pauses, pending attempts, completed ids and daily
+counts. Restoration rejects corruption, noncanonical encodings, invalid counts,
+unknown hosts and configuration swaps. The checksum is not authentication: only
+the authority owner's committed checkpoint may restore budget state. This codec
+does not create a durable state store, a source-policy authority or a safe retry
+of an unresolved network operation.
+
+The regression suite exercises shared-worker budget bounds, atomic failures,
+restarts, once-only completion, publisher retry dates, failure pauses, EBB daily
+limits and current-policy revocation through the real source-admission engine.
+Network dispatch, persisted HarvestRun/RawObject records, bootstrap fencing and
+the complete GATE-DATA-03 replay remain unfinished. This increment is partial
+BD-050 functionality and records no gate PASS or operational harvester claim.
