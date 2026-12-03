@@ -479,6 +479,18 @@ class Producer:
             return run_lint(args)
         return tl.run_binary("xtask", self.binary, self.bin_digest, [check, *args], str(ROOT), 180)
 
+    def run_live_step(self, step, check, args, inputs, *, profile=None):
+        started = time.monotonic_ns()
+        try:
+            return self.run(check, args)
+        except subprocess.TimeoutExpired as error:
+            self.emit(
+                step, {"verdict": "TIMEOUT", "timeout_seconds": error.timeout}, False, inputs,
+                elapsed=(time.monotonic_ns() - started) / 1_000_000.0, profile=profile, checker=check,
+                reason=f"{check} timed out after {error.timeout:g}s",
+            )
+            return None
+
     def emit(self, step, outcome, passed, inputs, *, exec_rec=None, elapsed=0, row=None, seeded=False,
              profile=None, checker=None, reason=None, refusal=None):
         event = {"outcome": outcome, "profile": profile}
@@ -539,7 +551,10 @@ class Producer:
         self.fixture_side(row, directory / "seeded", inputs | seeded, True)
 
     def live_profiles(self, declared, inputs):
-        proc, exec_rec, elapsed = self.run("profile-activation", [])
+        execution = self.run_live_step("profiles.activation", "profile-activation", [], inputs)
+        if execution is None:
+            return []
+        proc, exec_rec, elapsed = execution
         try:
             if proc.returncode != 0:
                 raise ValueError(proc.stderr or "profile-activation failed")
@@ -559,7 +574,12 @@ class Producer:
             if profile["verdict"] == "NOT-ACTIVE":
                 continue
             for check in LIVE:
-                clean, clean_exec, ms = self.run(check, live_args(check, profile_id))
+                step = live_step(profile_id, check)
+                execution = self.run_live_step(step, check, live_args(check, profile_id), profile_inputs,
+                                               profile=profile_id)
+                if execution is None:
+                    continue
+                clean, clean_exec, ms = execution
                 try:
                     verdict, diagnostics, refusals = observation(check, clean.stdout)
                 except (ValueError, KeyError, TypeError):
@@ -573,7 +593,7 @@ class Producer:
                 outcome = {"exit": clean.returncode, "verdict": verdict, "diagnostics": project_diagnostics(diagnostics),
                            "refusals": refusals, "stdout_digest": digest(clean.stdout.encode()), "resolved_profile": resolved}
                 self.emit(
-                    live_step(profile_id, check), outcome, live_report_passed(check, profile_id, outcome),
+                    step, outcome, live_report_passed(check, profile_id, outcome),
                     profile_inputs, exec_rec=clean_exec, elapsed=ms, profile=profile_id, checker=check,
                     reason=clean.stderr[:350] or None,
                 )
@@ -583,14 +603,17 @@ class Producer:
 def resolved_profile_report(check, stdout, profile_id):
     report = json.loads(stdout)
     rows = (report.get("witness") or {}).get("shipped_profiles", []) if check == "check-flags" else report["profiles"]
-    matches = [r for r in rows if r.get("profile_id") == profile_id and r.get("verdict") in {"PASS", "WARN"}]
+    profile_key = "profile" if check in {"check-layers", "check-scope"} else "profile_id"
+    matches = [r for r in rows if r.get(profile_key) == profile_id]
     if len(matches) != 1:
         return None
     selected = matches[0]
+    if selected.get("verdict") not in {"PASS", "WARN"}:
+        return None
+    bound = {"profile_id": selected[profile_key], "verdict": selected["verdict"]}
     if check == "check-scope":
-        return {k: selected[k] for k in ("profile_id", "verdict", "gate_record", "closure_inspection")}
-    return {"profile_id": selected["profile_id"], "verdict": selected["verdict"],
-            "report_digest": digest(canonical(selected))}
+        return {**bound, "gate_record": selected["gate_record"], "closure_inspection": selected["closure_inspection"]}
+    return {**bound, "report_digest": digest(canonical(selected))}
 
 
 def is_digest(value):
@@ -829,6 +852,8 @@ def assert_admission_controls(pack, raw_log, log_path, rows, binding, declared):
 
 def reconstruction_controls(rows):
     """Exercise the writer and verifier with structural controls, without running a checker."""
+    from unittest.mock import patch
+
     work = Path(tempfile.mkdtemp(prefix="fpline-bd010-self-test-"))
     declared = declared_profiles()
     binding = material_binding(rows, "0" * 40, Path(__file__))
@@ -902,6 +927,50 @@ def reconstruction_controls(rows):
     missing = profile_control("unreadable-without-executions", declared[:1], missing_execs=True)[1]
     assert missing["verdict"] == "FAIL" and missing["denominators"]["live_controls_passed"] == 0
 
+    # Inject a timeout at the subprocess boundary and exercise the real traversal and replay.
+    timeout_producer = copy.deepcopy(base)
+    active_profiles = sorted(declared)
+    activation = {"manifest_digest": manifest_digest, "profiles": [
+        {"profile_id": profile, "verdict": "ACTIVE", "activation": None,
+         "activation_digest": None, "reason": None} for profile in active_profiles
+    ]}
+    timeout_checks = {check: LIVE[check] for check in ("check-security", "check-lifts")}
+    timeout_step = live_step(active_profiles[0], "check-security")
+    security_runs = 0
+
+    def run_control(check, args):
+        nonlocal security_runs
+        if check == "check-security":
+            security_runs += 1
+            if security_runs == 1:
+                raise subprocess.TimeoutExpired(command_argv(check, args), 180, output=b"partial output",
+                                                stderr=b"partial stderr")
+        stdout = canonical(activation if check == "profile-activation" else {"verdict": "PASS", "diagnostics": []})
+        return subprocess.CompletedProcess(command_argv(check, args), 0, stdout, ""), execution(check, args, 0), 0
+
+    with patch.dict(LIVE, timeout_checks, clear=True), patch.object(timeout_producer, "run", side_effect=run_control):
+        timeout_producer.live_profiles(declared, inputs)
+        timeout_log = work / "checker-timeout.ndjson"
+        summary = timeout_producer.writer.finish_and_write(str(timeout_log))
+        timed_pack = evidence_pack(rows, timeout_producer.writer.records, binding, declared,
+                                   summary["log_digest"], summary["trace_digest"])
+        verify_pack(timed_pack, timeout_log.read_bytes(), timeout_log, rows, binding, declared)
+    live_records = [r for r in timeout_producer.writer.records if r["step"].startswith("live.")]
+    assert [r["step"] for r in live_records] == [
+        live_step(profile, check) for profile in active_profiles for check in timeout_checks
+    ]
+    timed_out = live_records[0]
+    assert timed_out["step"] == timeout_step and timed_out["verdict"] == "FAIL"
+    assert all(r["verdict"] == "PASS" for r in live_records[1:])
+    assert timed_out["exec"] is None and timed_out["elapsed_ms"] >= 0
+    assert timed_out["reason"] == "check-security timed out after 180s"
+    assert read_evidence(timed_out) == {
+        "checker": "check-security", "profile": active_profiles[0],
+        "outcome": {"verdict": "TIMEOUT", "timeout_seconds": 180},
+    }
+    assert timed_pack["verdict"] == "FAIL"
+    assert timed_pack["denominators"]["live_controls_passed"] == len(live_records) - 1
+
     def reject_claimed_pass(raw, raw_digest, trace, path):
         claimed_pass = pack | {"log_digest": raw_digest, "trace_digest": trace}
         try:
@@ -945,6 +1014,40 @@ def reconstruction_controls(rows):
     print(f"BD-010 reconstruction controls passed ({len(declared)} profiles, {len(LIVE)} live commands per profile)")
 
 
+def profile_report_adapter_controls():
+    def outcome(check, rows):
+        stdout = canonical({"check": check, "evidence_class": "live", "verdict": "PASS", "profiles": rows})
+        return {"exit": 0, "verdict": "PASS", "diagnostics": [], "refusals": [],
+                "stdout_digest": digest(stdout.encode()), "resolved_profile": resolved_profile_report(check, stdout, "m0")}
+
+    for check, fields in (
+        ("check-layers", {"packages_checked": 10, "edges_checked": 15}),
+        ("check-scope", {"crates": [], "gate_record": {"gate_id": GATE, "selected_branch": "m0", "verdict": "PASS"},
+                         "closure_inspection": {"frankensim_violations": 0, "covered_dependencies": []}}),
+    ):
+        row = {"profile": "m0", "verdict": "PASS", "milestone": "M0", "invocation": "cargo metadata --locked",
+               "diagnostics": [], **fields}
+
+        positive = outcome(check, [row])
+        assert live_report_passed(check, "m0", positive), check
+        expected = {"profile_id": "m0", "verdict": "PASS"}
+        if check == "check-scope":
+            expected.update(gate_record=row["gate_record"], closure_inspection=row["closure_inspection"])
+        else:
+            expected["report_digest"] = digest(canonical(row))
+        assert positive["resolved_profile"] == expected, check
+
+        for case, rows in (
+            ("wrong profile", [{**row, "profile": "m0-kill-fsql"}]),
+            ("missing row", []),
+            ("duplicate rows", [row, row]),
+            ("duplicate with a failing row", [row, {**row, "verdict": "FAIL"}]),
+        ):
+            rejected = outcome(check, rows)
+            assert rejected["resolved_profile"] is None, (check, case)
+            assert not live_report_passed(check, "m0", rejected), (check, case)
+
+
 def self_test():
     rows = load_matrix()
     assert canonical({"revision": "abc", "profiles": []}) == canonical({"profiles": [], "revision": "abc"})
@@ -957,6 +1060,7 @@ def self_test():
         assert not matches_row(row, {**observed, "diagnostics": ["wrong_control"]}, findings, True)
         assert not matches_row(row, {**observed, "diagnostics": [row["diagnostic"], "stack_lock"]}, findings, True)
         assert not matches_row(row, {**observed, "exit": 1 if row["exit"] == 8 else 8}, findings, True)
+    profile_report_adapter_controls()
     reconstruction_controls(rows)
 
 
@@ -1041,7 +1145,7 @@ def main():
             producer.emit(f'fixture.{row["id"]:02d}.setup', {"verdict": "NOT-RUN"}, False, inputs, reason=str(error))
     try:
         producer.live_profiles(declared, inputs)
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except OSError as error:
         producer.emit("profiles.execution", {"verdict": "NOT-RUN"}, False, inputs, reason=str(error))
 
     log_summary = producer.writer.finish_and_write(str(output))
