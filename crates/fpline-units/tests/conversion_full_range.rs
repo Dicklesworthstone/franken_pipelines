@@ -145,7 +145,7 @@ fn terminal_energy_report_retains_distinct_source_precision() {
 #[test]
 fn reversible_conversion_requires_representable_reverse_factors() {
     let fixture = registry();
-    let basis = id("BASE-ENERGY-WIDE-RATIO");
+    let basis = id("BTU-WIDE-RATIO");
     let row = BasisRow::new(
         basis.clone(),
         Unit::Mmbtu,
