@@ -1,0 +1,280 @@
+//! Contract tests for `fpline-coupon` (BD-041): CAS-pinned `FMT-ORACLE-1` oracles,
+//! tamper rejection, tombstoning, Barlow 192.105 & manufactured-network KAs,
+//! composite `K ∧ F` receipts (A-10), RM26-6 known-answer hook, and measured-only rendering.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fpline_coupon::{
+    ClaimKind, CompositeGateReceipt, CouponError, DEFAULT_FIXTURE_BUDGET_BYTES, GateChildReceipt,
+    KaRunner, KaToleranceRow, OracleCaptureRecord, OracleError, OracleStore, ToleranceTable,
+    barlow_192_105_micro_psi, manufactured_network_mass_residual, render_delivery_markdown,
+};
+
+fn scratch_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("fpline-coupon-{label}-{nanos}"));
+    fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+fn base_capture(oracle_id: &str, version: u32, regulation_derived: bool) -> OracleCaptureRecord {
+    OracleCaptureRecord {
+        oracle_id: oracle_id.to_owned(),
+        version,
+        source: "https://www.ecfr.gov/current/title-49/subtitle-B/chapter-I/subchapter-D/part-192/section-192.105".into(),
+        retrieved_at: "2026-11-29T00:00:00Z".into(),
+        publisher_version: "2026-11-01".into(),
+        licence: "US-Federal-Public-Domain".into(),
+        inputs_digest: [0u8; 32],
+        outputs_digest: [0u8; 32],
+        command: "python3 lab_oracles/barlow_exact.py --smys 52000 --wall 0.5 --od 24.0".into(),
+        captured_by: "analyst-alice".into(),
+        reviewer: "reviewer-bob".into(),
+        cohort_ids: vec!["M0-KA".into()],
+        cfr_edition: if regulation_derived {
+            Some("49 CFR 192.105 (2026-10-01)".into())
+        } else {
+            None
+        },
+        regulation_derived,
+        bead_ref: if version > 1 {
+            Some("BD-041-ERR-1".into())
+        } else {
+            None
+        },
+        erratum_reason: if version > 1 {
+            Some("Published CFR erratum clarification".into())
+        } else {
+            None
+        },
+        tombstoned_by_version: None,
+        payload_bytes: 0,
+    }
+}
+
+#[test]
+fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
+    let dir = scratch_dir("oracle");
+    let mut store = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open store");
+
+    // 1. Self-reviewed capture (reviewer == captured_by) MUST be rejected.
+    let mut self_rev = base_capture("OR-SELF", 1, false);
+    self_rev.reviewer = self_rev.captured_by.clone();
+    assert!(matches!(
+        store.pin_oracle(self_rev, b"in", b"100"),
+        Err(OracleError::SelfReviewed { .. })
+    ));
+
+    // 2. Candidate-generated oracle command MUST be rejected.
+    let mut cand = base_capture("OR-CAND", 1, false);
+    cand.command = "fpline ratebase screen --dump".into();
+    assert!(matches!(
+        store.pin_oracle(cand, b"in", b"100"),
+        Err(OracleError::CandidateGenerated { .. })
+    ));
+
+    // 3. Regulation-derived oracle without cfr_edition MUST be rejected (INV-COUP-07).
+    let mut no_cfr = base_capture("OR-REG", 1, true);
+    no_cfr.cfr_edition = None;
+    assert!(matches!(
+        store.pin_oracle(no_cfr, b"in", b"100"),
+        Err(OracleError::MissingCfrEdition { .. })
+    ));
+
+    // 4. Valid v1 pins cleanly, and v2 erratum tombstones v1 while preserving v1 bytes & record!
+    let v1 = store
+        .pin_oracle(base_capture("OR-BARLOW", 1, true), b"52000,500000,24000000,720000,1000000,1000000", b"1560000000")
+        .expect("pin v1");
+    let v2 = store
+        .pin_oracle(base_capture("OR-BARLOW", 2, true), b"52000,500000,24000000,720000,1000000,1000000", b"1560000000")
+        .expect("pin v2");
+    assert_eq!(store.active_version("OR-BARLOW"), Some(2));
+    assert_eq!(
+        store.get_record("OR-BARLOW", 1).unwrap().tombstoned_by_version,
+        Some(2)
+    );
+    assert_eq!(v2.version, 2);
+    // Old version stays verifiable for historical evidence!
+    store
+        .verify_and_read("OR-BARLOW", 1)
+        .expect("v1 historical bytes preserved");
+    assert_eq!(store.verify_all_active().expect("verify active"), 1);
+
+    // 5. Tampering with CAS chunk bytes after pinning MUST be caught by verify_and_read!
+    let chunks_dir = dir.join("chunks");
+    let mut tampered = 0usize;
+    for entry in fs::read_dir(&chunks_dir).expect("read chunks dir") {
+        let p = entry.expect("entry").path();
+        if p.is_file() {
+            let mut data = fs::read(&p).expect("read chunk");
+            if let Some(first) = data.first_mut() {
+                *first ^= 0xFF;
+            }
+            fs::write(&p, data).expect("write tampered chunk");
+            tampered += 1;
+        }
+    }
+    assert!(tampered > 0);
+    assert!(matches!(
+        store.verify_and_read("OR-BARLOW", v1.version),
+        Err(OracleError::TamperedPayload { .. })
+    ));
+}
+
+#[test]
+fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
+    let dir = scratch_dir("ka");
+    let mut store = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open store");
+
+    // Pin Barlow 49 CFR 192.105 oracle: S=52000 psi, t=0.5 in, D=24 in, F=0.72, E=1.0, T=1.0
+    // Exact: P = 2 * 52000 * 0.5 / 24 * 0.72 = 1560.000000 psi -> 1_560_000_000 micro-psi!
+    store
+        .pin_oracle(
+            base_capture("OR-BARLOW-192-105", 1, true),
+            b"52000,500000,24000000,720000,1000000,1000000",
+            b"1560000000",
+        )
+        .expect("pin Barlow");
+
+    // Pin manufactured 3-node loop network mass conservation oracle (residual = 0 micro-MMscfd).
+    store
+        .pin_oracle(
+            base_capture("OR-MFG-NET-01", 1, false),
+            b"receipts=100000000,50000000;deliveries=90000000,55000000;linepack=5000000",
+            b"0",
+        )
+        .expect("pin manufactured network");
+
+    // Pin RM26-6 FERC workpaper NOPR & Final expected values (scale 12 pp) to prove same runner handles them.
+    let mut nopr_cap = base_capture("OR-RM26-6-NOPR", 1, true);
+    nopr_cap.source = "FERC eLibrary 20251120-3018 'Exhibit 1'!C11".into();
+    nopr_cap.cfr_edition = Some("18 CFR 342.3 (2025-11-20)".into());
+    store
+        .pin_oracle(nopr_cap, b"workpaper-nopr-196-156", b"-1423294048624")
+        .expect("pin RM26-6 NOPR");
+
+    let mut final_cap = base_capture("OR-RM26-6-FINAL", 1, true);
+    final_cap.source = "FERC eLibrary 20260424-4000 Exh1!D12".into();
+    final_cap.cfr_edition = Some("18 CFR 342.3 (2026-04-24)".into());
+    store
+        .pin_oracle(final_cap, b"workpaper-final-195-155", b"-547985307557")
+        .expect("pin RM26-6 Final");
+
+    let mut tol = ToleranceTable::default();
+    tol.register(KaToleranceRow {
+        ka_id: "KA-BARLOW-192-105".into(),
+        qoi: "design_pressure_psig".into(),
+        max_abs_error_mantissa: 0,
+        scale: 6,
+        source_rule: "49 CFR 192.105 exact".into(),
+    })
+    .unwrap();
+    tol.register(KaToleranceRow {
+        ka_id: "KA-MFG-NET-01".into(),
+        qoi: "mass_residual_mmscfd".into(),
+        max_abs_error_mantissa: 0,
+        scale: 6,
+        source_rule: "exact conservation".into(),
+    })
+    .unwrap();
+    tol.register(KaToleranceRow {
+        ka_id: "KA-RB-01-NOPR".into(),
+        qoi: "index_adder_pp".into(),
+        max_abs_error_mantissa: 1000, // 1e-9 pp
+        scale: 12,
+        source_rule: "RM26-6 NOPR".into(),
+    })
+    .unwrap();
+
+    // Missing tolerance row refuses FPLINE-REF-187 (INV-COUP-05).
+    let runner = KaRunner::new(&store, &tol);
+    let missing_tol = runner
+        .run_exact_scalar_ka("KA-UNREGISTERED", "OR-BARLOW-192-105", 1, 1, 1, |_| Ok(0))
+        .expect_err("must refuse 187");
+    assert_eq!(missing_tol.refusal_code(), Some("FPLINE-REF-187"));
+
+    // Run Barlow 192.105 KA.
+    let barlow_rec = runner
+        .run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 1, 1, |_| {
+            barlow_192_105_micro_psi(52_000, 500_000, 24_000_000, 720_000, 1_000_000, 1_000_000)
+        })
+        .expect("run Barlow KA");
+    assert!(barlow_rec.passed);
+    assert_eq!(barlow_rec.measured_display, "1560.000000");
+
+    // Run Manufactured 3-node network KA.
+    let net_rec = runner
+        .run_exact_scalar_ka("KA-MFG-NET-01", "OR-MFG-NET-01", 1, 3, 3, |_| {
+            Ok(manufactured_network_mass_residual(
+                &[100_000_000, 50_000_000],
+                &[90_000_000, 55_000_000],
+                5_000_000,
+            ))
+        })
+        .expect("run manufactured network KA");
+    assert!(net_rec.passed);
+
+    // Run RM26-6 NOPR hook (196/156 denominator).
+    let nopr_rec = runner
+        .run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, |_| {
+            Ok(-1_423_294_048_624)
+        })
+        .expect("run RM26-6 NOPR hook");
+    assert!(nopr_rec.passed);
+    assert_eq!(nopr_rec.measured_display, "-1.423294048624");
+
+    // Composite K ∧ F (A-10): a passing F child NEVER masks a failing K child!
+    let failing_k = runner
+        .run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 0, 1, |_| {
+            Ok(1_550_000_000) // wrong answer!
+        })
+        .expect("failing K executes cleanly");
+    assert!(!failing_k.passed);
+
+    let passing_f = GateChildReceipt {
+        gtr_id: "gtr_perf0001".into(),
+        gate_id: "KA-BARLOW-192-105/F".into(),
+        claim_kind: ClaimKind::Performance,
+        oracle_id: None,
+        oracle_version: None,
+        oracle_record_digest: None,
+        passed: true,
+        measured_display: "0.4ms".into(),
+        expected_display: "<= 10ms".into(),
+        max_error_display: "0".into(),
+        denominator_passed: 1,
+        denominator_total: 1,
+        is_target_placeholder: false,
+    };
+
+    let comp = CompositeGateReceipt::compose("GATE-BARLOW-KF", vec![failing_k.clone(), passing_f])
+        .expect("compose K && F");
+    assert!(!comp.passed, "passing F must never mask failing K (A-10)");
+    assert_eq!(comp.children.len(), 2);
+    assert!(!comp.children[0].passed);
+    assert!(comp.children[1].passed);
+
+    // Render docs/delivery/ markdown from measured records.
+    let ok_comp = CompositeGateReceipt::compose("GATE-M0-KA", vec![barlow_rec, net_rec, nopr_rec])
+        .expect("compose passing M0 KA");
+    assert!(ok_comp.passed);
+    let md = render_delivery_markdown(&[ok_comp, comp]).expect("render markdown");
+    assert!(md.contains("1560.000000"));
+    assert!(md.contains("-1.423294048624"));
+    assert!(md.contains("156/196"));
+
+    // Attempting to render a target placeholder as a measurement MUST refuse!
+    let fake_target = GateChildReceipt {
+        is_target_placeholder: true,
+        ..failing_k
+    };
+    assert!(matches!(
+        CompositeGateReceipt::compose("GATE-FAKE", vec![fake_target]),
+        Err(CouponError::TargetUsedAsMeasurement { .. })
+    ));
+}

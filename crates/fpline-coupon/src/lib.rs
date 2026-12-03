@@ -1,5 +1,17 @@
-//! Source-to-kernel replay of candidate Ratebase calculations.
+//! Coupon KA runner, CAS-pinned `FMT-ORACLE-1` oracle store, composite `K ∧ F` gate
+//! receipts, `docs/delivery/` measured-only renderer, and Ratebase source replay (BD-041, BD-078).
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "m0-ratebase")]
 pub mod bls;
+pub mod oracle;
+pub mod runner;
+
+pub use oracle::{
+    DEFAULT_FIXTURE_BUDGET_BYTES, OracleCaptureRecord, OracleError, OracleStore, VerifiedOracle,
+};
+pub use runner::{
+    ClaimKind, CompositeGateReceipt, CouponError, GateChildReceipt, KaRunner, KaToleranceRow,
+    ToleranceTable, barlow_192_105_micro_psi, manufactured_network_mass_residual,
+    render_delivery_markdown,
+};

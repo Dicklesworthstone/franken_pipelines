@@ -1,75 +1,81 @@
-# Ratebase source replay
+# fpline-coupon
 
-- **Authoring bead:** `BD-078` (`fpl-bd-078-6j2`)
-- **Earliest consuming bead:** `BD-082` (`fpl-bd-082-oen`)
+- **Authoring beads:** `BD-041` (`fpl-bd-041-4ep`), `BD-078` (`fpl-bd-078-6j2`)
+- **Earliest consuming bead:** `BD-042` (`fpl-bd-042-c2s`)
 
 ## Purpose
 
-Replay a caller-selected Ratebase notice against supplied BLS release bytes. The
-current implementation covers the source replay for BD-078's annual multiplier
-comparison.
+Coupon qualification harness (`Layer::T`, dev-only):
+1. Content-addressed `FMT-ORACLE-1` pinned oracle store backed by `fpline-object`
+   CAS (`FMT-CAS-1`) where oracles are never regenerated from candidates and
+   superseded versions are tombstoned without deleting historical evidence
+   (`INV-COUP-02`).
+2. Exact-decimal KA runner (`KaRunner`) bound to a registered `ToleranceTable`
+   (`INV-COUP-05`) and composite `K ∧ F` gate receipts (`A-10`).
+3. Measured-only `docs/delivery/` renderer refusing target placeholders.
+4. Ratebase BLS source replay (`m0-ratebase` feature, `bls::reconstruct_from_captures`).
 
 ## Inputs
 
-With the `m0-ratebase` feature enabled, `bls::reconstruct_from_captures` takes a
-pinned notice and two frozen BLS response captures. The two input years and the
-series come from the notice. One capture may supply both years. Each input
-includes its bytes and a `SourcePin` carrying source identity and release
-vintage. The adapter uses `fpline-filing` to decode BLS rows and `fpline-regscreen`
-to reconstruct the multiplier.
+Oracle input/output byte payloads with `OracleCaptureRecord` (`FMT-ORACLE-1`:
+`oracle_id`, `version`, `source`, `retrieved_at`, `publisher_version`, `licence`,
+`command`, `captured_by`, `reviewer`, optional `cfr_edition`, `bead_ref`,
+`erratum_reason`), registered `KaToleranceRow` entries, and (under `m0-ratebase`)
+frozen BLS captures + `NoticeBasis`.
 
 ## Outputs
 
-`bls::monthly_set` returns a typed `MonthlySet` with the original numeric
-tokens, source row locators and preliminary or unmarked status. The replay
-returns `MultiplierReconstruction`. A result retains the mismatch and the
-observed precision when the published and reconstructed multipliers differ.
+`VerifiedOracle`, `GateChildReceipt` (`gtr_...`) with measured values and
+denominators, `CompositeGateReceipt`, rendered measured-only Markdown for
+`docs/delivery/`, and `MultiplierReconstruction` (under `m0-ratebase`).
 
 ## Invariants
 
-The filing decoder checks each raw SHA-256, and the RegScreen kernel checks the
-annual set fingerprints, the cut and the notice's stated precision before
-calculating its six-decimal comparison. The notice selects the series and the
-two years. An observation's source locator is taken from its decoded row.
+- **Anti-circularity (`GATE-COUP-01`):** `reviewer != captured_by`; candidate
+  binary/crate invocations are rejected in capture `command`; `fpline-coupon`
+  is never in any production closure.
+- **Immutability & tombstoning (`INV-COUP-02`):** new versions tombstone older
+  versions while retaining original CAS chunks and capture records.
+- **CFR edition binding (`INV-COUP-07`):** regulation-derived oracles require
+  non-empty `cfr_edition`.
+- **Tolerance discipline (`INV-COUP-05`):** unregistered KA IDs refuse
+  `FPLINE-REF-187`; tolerances cannot be loosened in place.
+- **Composite honesty (`A-10`):** a passing `F` child never masks a failing `K`
+  child; both child receipts survive.
 
 ## Refusals
 
-`ReplayError::Source` carries a filing decoder error, such as a digest mismatch
-or an unsupported monthly input. `ReplayError::Multiplier` carries a RegScreen
-error, such as an annual set fingerprint mismatch or a source outside the
-notice's knowledge cut. A numerical mismatch remains visible in the
-reconstruction for inspection.
+- `OracleError::SelfReviewed`, `CandidateGenerated`, `MissingCfrEdition`,
+  `ErratumMetadataMissing`, `VersionAlreadyExists`, `TamperedPayload`,
+  `FixtureBudgetExceeded`.
+- `CouponError::ToleranceUnregistered` (`FPLINE-REF-187`),
+  `ToleranceLooseningRefused`, `TargetUsedAsMeasurement`,
+  `UnverifiedKnownAnswer`.
+- `ReplayError::Source` / `ReplayError::Multiplier` (under `m0-ratebase`).
 
 ## Determinism class
 
-`Exact` (§43.1). Replay is a function of the supplied bytes, source pins and
-notice. The adapter retains decimal tokens for the kernel's checked exact
-arithmetic and uses no randomness.
+`Exact` (§43.1) using checked integer/fixed-point arithmetic and portable
+BLAKE3 digests.
 
 ## Evidence class of outputs
 
-The caller owns capture rights, source admissions and notice selection. A replay
-result alone provides no known-answer qualification or authority to charge.
-The result is a numerical reconstruction with its source pins. It does not
-establish a legal selection or produce a gate record.
+Lab qualification receipts and verification results (`Layer::T` dev-only).
+Authority `GateRecord` admission onto `CELL-GATE` belongs to `BD-097`.
 
 ## Validity domain
 
-Replay covers the BLS series named by the supplied notice and complete monthly
-sets for the two calendar years preceding its index year. The supplied notice
-governs the release fingerprints, historical cut and precision. The adapter
-uses frozen captures and performs no network acquisition.
+Analytical Barlow 49 CFR 192.105, manufactured network conservation, RM26-6
+exact scalar KA records, and BLS monthly multiplier replay (`m0-ratebase`).
 
 ## Oracles
 
-`tests/bls.rs` exercises the source-byte digest, vintage, decoded row locators,
-two-year reconstruction from one capture, and the notice's fingerprint and
-cut checks. These tests use synthetic BLS response bytes. BD-078 names the
-independent six-decimal comparison across fourteen published versions,
-including the July 2026 multiplier.
+`tests/coupon_ka.rs` (BD-041 provenance, tamper rejection, tombstoning, Barlow
+192.105, manufactured 3-node loop network, RM26-6 NOPR/Final schema, composite
+`K ∧ F`, measured-only Markdown rendering) and `tests/bls.rs` (BD-078).
 
 ## Known gaps
 
-The source replay is partial. The fourteen-version known-answer run and
-its qualification receipt remain open under BD-078. Capture authentication,
-current rights and operative notice selection remain with the caller.
+`CELL-GATE` authority `GateRecord` ledger storage belongs to `BD-097`; full
+14-version BLS notice replay and RM26-6 workpaper ingestion belong to `BD-060`,
+`BD-061`, `BD-065`, and `BD-076`.
