@@ -358,6 +358,8 @@ fn v2_adds_explicit_accuracy_without_reinterpreting_legacy_v1_bytes() {
     restore(&new, &new_act, None);
     let view = fc::view(&old);
     assert_eq!(view.value(), &FilingValueView::Money(amount));
+    let FilingValueView::Money(projected) = view.value() else { panic!("expected legacy money") };
+    assert_eq!(projected.to_parts(), amount.to_parts());
     assert_eq!(view.value().xbrl_accuracy(), None);
     assert_eq!(view.value().xbrl_decimal_places().unwrap(), None);
     for (value, raw, tag) in [

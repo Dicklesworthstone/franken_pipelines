@@ -30,7 +30,13 @@ fn rebuild(fact: &LegalFact, registry: &Registry, previous: Option<&LegalFact>) 
     let restored = LegalFact::restore(fact.id(), fact.world(), saved.body(), registry, previous).unwrap();
     assert!(restored.verify_identity());
     assert_eq!(restored.id(), fact.id());
-    assert_eq!(show(&restored, true), show(fact, true));
+    let actual = show(&restored, true);
+    let expected = show(fact, true);
+    assert_eq!(actual, expected);
+    if let LegalPayloadView::Money(expected) = expected.payload() {
+        let LegalPayloadView::Money(actual) = actual.payload() else { panic!("expected restored money") };
+        assert_eq!(actual.to_parts(), expected.to_parts());
+    }
     assert_eq!(archive(&restored, true).body(), saved.body());
     restored
 }
