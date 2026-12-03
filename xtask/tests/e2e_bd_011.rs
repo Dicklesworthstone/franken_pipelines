@@ -10,7 +10,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[test]
@@ -26,10 +26,17 @@ fn e2e_bd_011_security_pack() {
         script.display()
     );
 
-    let log_path = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-011-{}.ndjson",
-        std::process::id()
-    ));
+    let canonical_root = repo_root.canonicalize().expect("resolve checkout path");
+    let external_temp = [
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+    ]
+    .into_iter()
+    .filter_map(|path| path.canonicalize().ok())
+    .find(|path| path.is_dir() && !path.starts_with(&canonical_root))
+    .expect("BD-011 requires a temporary directory outside the scanned checkout");
+    let log_path = external_temp.join(format!("fpline-e2e-bd-011-{}.ndjson", std::process::id()));
 
     let output = Command::new("bash")
         .arg(&script)
@@ -48,18 +55,26 @@ fn e2e_bd_011_security_pack() {
         common::format_non_pass_steps(&log_path)
     );
     assert!(
-        stdout.contains("\"log_digest\":\"blake3:") && stdout.contains("\"trace_digest\":\"blake3:"),
+        stdout.contains("\"log_digest\":\"blake3:")
+            && stdout.contains("\"trace_digest\":\"blake3:"),
         "BD-011 e2e summary must cite both log_digest and trace_digest; stdout={stdout}"
     );
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 24 && total_lines >= 26,
-        "expected >= 24 passed BD-011 steps (>= 26 FMT-TESTLOG-1 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 29 && total_lines >= 31,
+        "expected >= 29 passed BD-011 steps (>= 31 FMT-TESTLOG-1 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)
         .expect("BD-011 e2e script must emit a readable FMT-TESTLOG-1 NDJSON log");
+    assert!(
+        log_text.lines().any(|line| {
+            line.contains("\"step\":\"mutation.secret_process_temp_disposition\"")
+                && line.contains("\"verdict\":\"PASS\"")
+        }),
+        "missing passing workspace-internal process temp control"
+    );
     for (idx, line) in log_text.lines().enumerate() {
         for required_key in [
             "\"bead\":\"BD-011\"",

@@ -15,6 +15,15 @@ def fpath(rel: str) -> str:
     return os.path.join(REPO_ROOT, rel)
 
 
+def external_temp_root():
+    repo = os.path.realpath(REPO_ROOT)
+    for candidate in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
+        path = os.path.realpath(candidate)
+        if os.path.commonpath((path, repo)) != repo and os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK):
+            return path
+    raise RuntimeError("BD-011 requires a writable scratch directory outside the scanned checkout")
+
+
 with open(fpath("registries/fuzz_targets.toml"), "rb") as registry_file:
     registry_targets = tomllib.load(registry_file)["target"]
 EXPECTED_FUZZ_TARGET_COUNT = len(registry_targets)
@@ -326,23 +335,33 @@ writer.emit(
 )
 
 # 5. Clean secret scan over the checkout and any live evidence beneath it.
+process_temp_tool_state = (
+    ".rch-tmp"
+    if os.path.realpath(tempfile.gettempdir()) == os.path.join(os.path.realpath(REPO_ROOT), ".rch-tmp")
+    else None
+)
 proc, exec_rec, dt = run_redacted(
     "xtask", XTASK_BIN, bin_digest,
     ["check-security", "--scan-secrets", "--root", ".", "--json"],
     REPO_ROOT,
 )
 parsed = parse_json_out(proc)
-ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and len(parsed.get("findings", [])) == 0 and parsed.get("scanned_files", 0) >= 20
+findings = parsed.get("findings", [])
+temp_evidence_ok = "process_temp_tool_state" in parsed and parsed["process_temp_tool_state"] == process_temp_tool_state
+ok = proc.returncode == 0 and parsed.get("verdict") == "PASS" and not findings and parsed.get("scanned_files", 0) >= 20 and temp_evidence_ok
 writer.emit(
     step="secrets.clean_repo_expanded_scan",
     gate="GATE-SEC-01",
     inputs={"fixtures": fixtures_digest, "fuzz_registry": fuzz_digest, "injection_patterns": patterns_digest, "threat_model": threat_digest},
-    expected={"t": "int", "v": "0", "src": "spec:BD-011"},
-    observed={"t": "int", "v": str(len(parsed.get("findings", [])) if proc.returncode == 0 else -1)},
+    expected={**tl.capture_typed_value({"findings": 0, "process_temp_tool_state": process_temp_tool_state}), "src": "spec:BD-011"},
+    observed=tl.capture_typed_value({
+        "findings": len(findings) if parsed else -1,
+        "process_temp_tool_state": parsed.get("process_temp_tool_state", "missing evidence"),
+    }),
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else f"check failed (exit {proc.returncode})",
+    reason=None if ok else f"check failed (exit {proc.returncode}, findings {len(findings)}, tool-state evidence {temp_evidence_ok}): {proc.stderr[:220]}",
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
@@ -373,6 +392,8 @@ ok = (
     and parsed.get("stage") == "scaffold_v0"
     and parsed.get("owner_closure_bead") == "BD-103"
     and parsed.get("eligible_for_m0_release") is False
+    and "process_temp_tool_state" in parsed
+    and parsed["process_temp_tool_state"] == process_temp_tool_state
     and live_sbom_ok
     and sc_honest
     and registered_implemented == expected_implemented
@@ -395,7 +416,7 @@ writer.emit(
 )
 
 # 4b + 7-17. Runtime-constructed harness measurement & negative/refusal controls (zero secret literals in git!)
-with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
+with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-", dir=external_temp_root()) as tmpdir:
     def wtmp(name: str, body: str) -> str:
         p = os.path.join(tmpdir, name)
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -407,6 +428,62 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-") as tmpdir:
         p = wtmp(name, body)
         os.chmod(p, 0o755)
         return p
+
+    # A workspace scan must disclose its RCH temp exclusion, and an explicit
+    # scan of that directory must still find the planted value. Other internal
+    # temp roots must refuse the workspace scan rather than hiding project files.
+    control_root = os.path.join(tmpdir, "process-temp-control")
+    key = "FPLINE_TEST_KEY"
+    marker = "synthetic_process_temp_09231"
+    runtime_secret_markers.append(marker)
+    declared = wtmp("process-temp-control/.rch-tmp/probe.env", f"{key}={marker}\n")
+    main_scan = ["check-security", "--scan-secrets", "--root", control_root, "--json"]
+    saved_tmp = os.environ.get("TMPDIR")
+    try:
+        os.environ["TMPDIR"] = os.path.dirname(declared)
+        tool_proc, _, tool_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
+        explicit_proc, _, explicit_elapsed = run_redacted(
+            "xtask", XTASK_BIN, bin_digest, [*main_scan, os.path.dirname(declared)], REPO_ROOT,
+        )
+        undeclared = wtmp("process-temp-control/project-scratch/probe.env", f"{key}={marker}\n")
+        os.environ["TMPDIR"] = os.path.dirname(undeclared)
+        refusal_proc, control_exec, refusal_elapsed = run_redacted("xtask", XTASK_BIN, bin_digest, main_scan, REPO_ROOT)
+    finally:
+        if saved_tmp is None:
+            os.environ.pop("TMPDIR")
+        else:
+            os.environ["TMPDIR"] = saved_tmp
+
+    tool_scan = parse_json_out(tool_proc)
+    explicit_findings = parse_json_out(explicit_proc).get("findings", [])
+    refusal_code = "secret_scan_internal_temp_root"
+    refused = refusal_proc.returncode == 1 and refusal_code in refusal_proc.stderr
+    caught = (
+        tool_proc.returncode == 0 and tool_scan.get("verdict") == "PASS"
+        and tool_scan.get("process_temp_tool_state") == ".rch-tmp" and tool_scan.get("findings") == []
+        and explicit_proc.returncode == 1 and len(explicit_findings) == 1
+        and explicit_findings[0].get("file") == declared
+        and explicit_findings[0].get("finding_class") == "synthetic_or_env_credential"
+        and refused and not any(proc.secret_leaked for proc in (tool_proc, explicit_proc, refusal_proc))
+    )
+    writer.emit(
+        step="mutation.secret_process_temp_disposition", gate="GATE-SEC-01",
+        inputs={"declared": tl.blake3_file(declared), "undeclared": tl.blake3_file(undeclared)},
+        expected={
+            **tl.capture_typed_value({"tool_state": ".rch-tmp", "explicit_findings": 1, "refused": True}),
+            "src": "spec:BD-011",
+        },
+        observed=tl.capture_typed_value({
+            "tool_state": tool_scan.get("process_temp_tool_state"),
+            "explicit_findings": len(explicit_findings), "refused": refused,
+        }),
+        cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
+        reason=None if caught else f"process-temp control exits {tool_proc.returncode}/{explicit_proc.returncode}/{refusal_proc.returncode}",
+        refusal=None,
+        fault={"class": "workspace_internal_process_temp", "library": fixtures_digest, "trial": 0,
+               "control": "xtask.check-security" if caught else "missed"},
+        exec_rec=control_exec, elapsed_ms=tool_elapsed + explicit_elapsed + refusal_elapsed,
+    )
 
     # Scan each workspace-root artefact independently through the normal discovery path.
     for index, (kind, path) in enumerate([

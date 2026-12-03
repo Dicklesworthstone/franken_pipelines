@@ -1160,13 +1160,45 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
     findings
 }
 
-fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path>) -> Result<(usize, Vec<SecretFinding>), String> {
+const RCH_PROCESS_TEMP_DIR: &str = ".rch-tmp";
+
+struct SecretScan {
+    scanned_files: usize,
+    findings: Vec<SecretFinding>,
+    process_temp_tool_state: Option<&'static str>,
+}
+
+fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path>) -> Result<SecretScan, String> {
     let mut tool_state = Vec::new();
+    let mut process_temp_tool_state = None;
     if let Some(workspace) = workspace {
         let root = workspace.canonicalize().map_err(|e| format!("scan workspace {}: {e}", workspace.display()))?;
         tool_state.extend([".git", "target", ".beads", "node_modules"].map(|dir| root.join(dir)));
         if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
             tool_state.push(crate::rust_scan::clean_path(&root.join(target)));
+        }
+        let temp = std::env::temp_dir();
+        let temp = temp.canonicalize()
+            .map_err(|e| format!("secret_scan_temp_root: {}: {e}", temp.display()))?;
+        if temp.starts_with(&root) {
+            let mut scanned_as_descendant = false;
+            for path in paths {
+                let target = path.canonicalize()
+                    .map_err(|e| format!("scan target `{}`: {e}", path.display()))?;
+                scanned_as_descendant |= temp != target && temp.starts_with(&target);
+            }
+            if temp == root || scanned_as_descendant {
+                if temp != root.join(RCH_PROCESS_TEMP_DIR) || !temp.is_dir() {
+                    return Err(format!(
+                        "secret_scan_internal_temp_root: {} is inside the scanned workspace; use an external process temp directory",
+                        temp.display(),
+                    ));
+                }
+                // Only the active, canonical RCH scratch directory is tool state.
+                // An explicitly supplied scan root is still traversed.
+                tool_state.push(temp);
+                process_temp_tool_state = Some(RCH_PROCESS_TEMP_DIR);
+            }
         }
     }
     let mut files = Vec::new();
@@ -1184,7 +1216,7 @@ fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path
     }
     findings.sort();
     findings.dedup();
-    Ok((files.len(), findings))
+    Ok(SecretScan { scanned_files: files.len(), findings, process_temp_tool_state })
 }
 
 fn collect_scannable_files(path: &Path, tool_state: &[PathBuf], out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -3617,7 +3649,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "scan-secrets" => {
             let targets = if scan_targets.is_empty() { std::slice::from_ref(&root) } else { &scan_targets };
-            let (scanned, findings) = match scan_paths_for_secrets(targets, &salt, Some(&root)) {
+            let SecretScan { scanned_files, findings, process_temp_tool_state } = match scan_paths_for_secrets(targets, &salt, Some(&root)) {
                 Ok(v) => v,
                 Err(e) => { eprintln!("FAIL check-security --scan-secrets: {e}"); return ExitCode::from(1); }
             };
@@ -3632,17 +3664,23 @@ pub fn run(args: &[String]) -> ExitCode {
                 let out = jobj(vec![
                     ("check", jstr("check-security-secrets")),
                     ("findings", Json::Array(findings.iter().map(SecretFinding::to_json_value).collect())),
+                    ("process_temp_tool_state", process_temp_tool_state.map_or(Json::Null, jstr)),
                     ("refusal", refusal),
-                    ("scanned_files", jnum(scanned)),
+                    ("scanned_files", jnum(scanned_files)),
                     ("verdict", jstr(if passed { "PASS" } else { "FAIL" })),
                 ]);
                 println!("{}", out.to_canonical_json());
-            } else if passed {
-                println!("PASS check-security --scan-secrets: scanned={scanned} findings=0");
             } else {
-                eprintln!("FAIL check-security --scan-secrets: findings={} (values redacted)", findings.len());
-                for f in &findings {
-                    eprintln!("  - {} {}:{} digest={}", f.finding_class, f.file, f.line, f.salted_digest);
+                if let Some(dir) = process_temp_tool_state {
+                    println!("check-security --scan-secrets: recursive scan excluded declared process temp tool state {dir}");
+                }
+                if passed {
+                    println!("PASS check-security --scan-secrets: scanned={scanned_files} findings=0");
+                } else {
+                    eprintln!("FAIL check-security --scan-secrets: findings={} (values redacted)", findings.len());
+                    for f in &findings {
+                        eprintln!("  - {} {}:{} digest={}", f.finding_class, f.file, f.line, f.salted_digest);
+                    }
                 }
             }
             if passed { ExitCode::SUCCESS } else if has_ot { ExitCode::from(EXIT_SECURITY_REFUSAL) } else { ExitCode::from(1) }
@@ -3864,14 +3902,18 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let mut clean_scan_roots = vec![root.clone()];
             clean_scan_roots.extend(scan_targets);
-            match scan_paths_for_secrets(&clean_scan_roots, &salt, Some(&root)) {
-                Ok((_, findings)) => {
+            let process_temp_tool_state = match scan_paths_for_secrets(&clean_scan_roots, &salt, Some(&root)) {
+                Ok(SecretScan { findings, process_temp_tool_state, .. }) => {
                     for f in findings {
                         diags.push(SecurityDiag::ci("secret_in_scaffold", f.file, format!("{} at line {} ({})", f.finding_class, f.line, f.salted_digest)));
                     }
+                    process_temp_tool_state
                 }
-                Err(e) => diags.push(SecurityDiag::ci("secret_scan_error", "scaffold", e)),
-            }
+                Err(e) => {
+                    diags.push(SecurityDiag::ci("secret_scan_error", "scaffold", e));
+                    None
+                }
+            };
             let smoke = reg_opt.as_ref().map(|r| {
                 let (s_json, s_diags) = run_honest_wiring_smoke(
                     r,
@@ -3910,6 +3952,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 ("live_workspace_sbom_entries", jnum(live_sbom_entries)),
                 ("live_workspace_sbom_scope", jstr(LIVE_WORKSPACE_SBOM_SCOPE)),
                 ("owner_closure_bead", jstr("BD-103")),
+                ("process_temp_tool_state", process_temp_tool_state.map_or(Json::Null, jstr)),
                 ("profile_census", profile_census),
                 ("registered_implemented_targets", Json::Array(target_roster)),
                 ("scaffold_bead", jstr("BD-011")),
@@ -3919,11 +3962,16 @@ pub fn run(args: &[String]) -> ExitCode {
             ]);
             if json_out {
                 println!("{}", receipt.to_canonical_json());
-            } else if passed {
-                println!("PASS check-security --scaffold-receipt: GATE-SEC-01 scaffold v0 ready for BD-103 handoff");
             } else {
-                eprintln!("FAIL check-security --scaffold-receipt:");
-                for d in &diags { eprintln!("  - {d}"); }
+                if let Some(dir) = process_temp_tool_state {
+                    println!("check-security --scaffold-receipt: recursive scan excluded declared process temp tool state {dir}");
+                }
+                if passed {
+                    println!("PASS check-security --scaffold-receipt: GATE-SEC-01 scaffold v0 ready for BD-103 handoff");
+                } else {
+                    eprintln!("FAIL check-security --scaffold-receipt:");
+                    for d in &diags { eprintln!("  - {d}"); }
+                }
             }
             if passed { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
@@ -4274,7 +4322,7 @@ mod tests {
         let scada_val = ["plc_ctrl_", "x99z88y77"].concat();
         let tmp = std::env::temp_dir().join(format!("fpline-bd011-ot-{}.env", std::process::id()));
         fs::write(&tmp, format!("SCADA_HIST_PASSWORD={scada_val}\n")).expect("write tmp");
-        let findings = scan_paths_for_secrets(std::slice::from_ref(&tmp), "ot-salt", None).expect("scan").1;
+        let findings = scan_paths_for_secrets(std::slice::from_ref(&tmp), "ot-salt", None).expect("scan").findings;
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].refusal_code.as_deref(), Some(REFUSAL_OT_HELD));
         let exit = run(&["--scan-secrets".into(), tmp.display().to_string(), "--json".into()]);
@@ -4324,7 +4372,8 @@ mod tests {
             let mut blob: Vec<u8> = vec![0xFF, 0xFE, 0x80, b'\n'];
             blob.extend_from_slice(format!("{scada_k}={scada_v}\nkey={aws_v}\n").as_bytes());
             fs::write(&tmp, &blob).expect("write non-utf8");
-            let (scanned, findings) = scan_paths_for_secrets(std::slice::from_ref(&tmp), "bin-salt", None).expect("scan non-utf8");
+            let SecretScan { scanned_files: scanned, findings, .. } =
+                scan_paths_for_secrets(std::slice::from_ref(&tmp), "bin-salt", None).expect("scan non-utf8");
             let _ = fs::remove_file(&tmp);
             assert_eq!(scanned, 1);
             assert!(findings.iter().any(|f| f.finding_class == "ot_scada_credential" && f.refusal_code.as_deref() == Some(REFUSAL_OT_HELD)), "got: {findings:?}");
@@ -4441,7 +4490,8 @@ mod tests {
             root.join("data/fixtures/bd-011"),
             root.join("data/golden/bd-011"),
         ];
-        let (scanned, findings) = scan_paths_for_secrets(&targets, "live-repo-salt", None).expect("expanded scan");
+        let SecretScan { scanned_files: scanned, findings, .. } =
+            scan_paths_for_secrets(&targets, "live-repo-salt", None).expect("expanded scan");
         assert!(scanned >= 20, "expected >= 20 scanned repo files, got {scanned}");
         assert!(findings.is_empty(), "live repo expanded secret scan must be clean, got: {findings:?}");
     }
@@ -5757,10 +5807,10 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
         let syn_val = ["stateless_", "9876543210"].concat();
         fs::write(&planted, format!("FPLINE_TEST_KEY={syn_val}\n")).expect("write planted");
 
-        let (_, f1) = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1", None).expect("scan 1");
+        let f1 = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1", None).expect("scan 1").findings;
         assert_eq!(f1.len(), 1, "planted secret must be caught");
         fs::remove_file(&planted).expect("remove planted");
-        let (_, f2) = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1", None).expect("scan 2");
+        let f2 = scan_paths_for_secrets(std::slice::from_ref(&dir), "s1", None).expect("scan 2").findings;
         let _ = fs::remove_dir_all(&dir);
         assert!(f2.is_empty(), "rescanning after secret removal must be completely clean: {f2:?}");
     }
