@@ -7,6 +7,12 @@ also bind, and they win any conflict:
 - cargo only through the rch shim;
 - signal only processes you started.
 
+## Git branch & worktree discipline (mandatory)
+
+- **Never use git worktrees for any reason.** Do not run `git worktree add` or create auxiliary working copies, scratch clones, or per-bead worktrees.
+- **Work directly on `main` in `/Users/jemanuel/projects/franken_pipelines`.** Do not create feature branches for implementation work; commit directly on canonical `main` (and keep `master` mirrored to `main` when pushing to `origin`).
+- **Coordinate edits via Agent Mail file reservations** (`file_reservation_paths`) and explicit `git add <paths>` commits on `main`, never via parallel worktrees.
+
 ## What is the spec
 
 - **The beads are the specification and the task graph** (`br`, prefix `fpl`; the plan id is in `external_ref`,
