@@ -243,18 +243,74 @@ def test_lane_crash_replay():
         assert comparison["gate"] is None and comparison["stage"] is None, comparison
 
 
-def test_lane_crash_replay_uses_executed_cargo():
+def link_entrypoint_checkout(checkout, registries=None):
+    source = Path(REPO_ROOT)
+    scripts = checkout / "tests" / "e2e"
+    scripts.mkdir(parents=True)
+    for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "crates", "data", "deny.toml", "docs",
+                 "fixtures", "franken-stack.lock", "rust-toolchain.toml"):
+        (checkout / name).symlink_to(source / name)
+    (checkout / "registries").symlink_to(registries if registries is not None else source / "registries")
+    for name in ("bd-012-core-determinism.sh", "bd-012-core-determinism.py", "testlog_v1.py"):
+        (scripts / name).symlink_to(source / "tests" / "e2e" / name)
+    return scripts / "bd-012-core-determinism.sh"
+
+
+def test_damaged_oracle_pin_preserves_failure_evidence():
     source = Path(REPO_ROOT)
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
+        registries = root / "registries"
+        registries.mkdir()
+        for path in (source / "registries").iterdir():
+            if path.name != "fd-core-00.toml":
+                (registries / path.name).symlink_to(path)
+        registry_path = source / "registries/fd-core-00.toml"
+        original = registry_path.read_text(encoding="utf-8")
+        old = f'oracle_sha256 = "{PINNED_BLAKE3_VECTORS_SHA256}"'
+        assert original.count(old) == 1
+        (registries / registry_path.name).write_text(
+            original.replace(old, 'oracle_sha256 = "' + "0" * 64 + '"'), encoding="utf-8",
+        )
         checkout = root / "checkout"
-        scripts = checkout / "tests" / "e2e"
-        scripts.mkdir(parents=True)
-        for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "crates", "data", "deny.toml", "docs",
-                     "fixtures", "franken-stack.lock", "registries", "rust-toolchain.toml"):
-            (checkout / name).symlink_to(source / name)
-        for name in ("bd-012-core-determinism.sh", "bd-012-core-determinism.py", "testlog_v1.py"):
-            (scripts / name).symlink_to(source / "tests" / "e2e" / name)
+        script = link_entrypoint_checkout(checkout, registries)
+        log, lane = root / "run.ndjson", root / "lane.json"
+        result = subprocess.run(
+            ["bash", str(script), "--log-out", str(log)], cwd=checkout,
+            env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false", "XTASK_BIN": "",
+                 "FPLINE_LANE_RECEIPT_OUT": str(lane), "FPLINE_BD012_EVIDENCE_DIR": "",
+                 "PYTHONDONTWRITEBYTECODE": "1"},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+        raw = log.read_bytes()
+        rows = [json.loads(line) for line in tl.ndjson_lines(raw)]
+        step, = (row for row in rows if row["step"] == "provenance.lane_and_fd_core_00_pins")
+        diagnostic = "BLAKE3 oracle SHA-256 differs from the FD-CORE-00 registry pin"
+        assert step["verdict"] == "FAIL" and step["decision"] == "refused", step
+        assert step["observed"]["t"] == "map", step
+        assert step["observed"]["v"]["pin_errors"] == {"t": "int", "v": "1"}, step
+        assert diagnostic in step["reason"], step
+        lane_step, = (row for row in rows if row["step"] == "lane.emit_and_validate_receipt")
+        assert lane_step["verdict"] == "FAIL" and diagnostic in lane_step["reason"], lane_step
+        assert json.loads(lane.read_bytes())["verdict"] == "FAIL"
+        end = rows[-1]
+        assert end["step"] == "run.end" and end["verdict"] == "FAIL" and end["crash_pack"], end
+        summary = json.loads(result.stdout)
+        assert summary["verdict"] == "FAIL" and summary["run_id"] == end["run_id"], summary
+        binary_digest = tl.blake3_file("/usr/bin/false")
+        assert tl.validate_log_bytes(
+            raw, expected_bead="BD-012",
+            expected_bin_digests={"fpline_core_test": binary_digest, "cargo": binary_digest},
+            log_path=log,
+        ) == (summary["log_digest"], summary["trace_digest"]), summary
+
+
+def test_lane_crash_replay_uses_executed_cargo():
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        checkout = root / "checkout"
+        script = link_entrypoint_checkout(checkout)
 
         path_bin = root / "path-bin"
         path_bin.mkdir()
@@ -269,7 +325,6 @@ def test_lane_crash_replay_uses_executed_cargo():
                "FPLINE_CORE_TEST_BIN": str(probe), "XTASK_BIN": "", "FPLINE_LANE_RECEIPT_OUT": "",
                "FPLINE_BD012_EVIDENCE_DIR": "",
                "PYTHONDONTWRITEBYTECODE": "1"}
-        script = scripts / "bd-012-core-determinism.sh"
         for index, (command, expected_cargo, expected_exit) in enumerate((
             ("cargo", path_cargo, 23), ("./cargo", local_cargo, 47),
         )):
@@ -333,6 +388,7 @@ def compare_lane_receipts(path_a, path_b, identities, pins):
 
 if sys.argv[1:] == ["--test-lane-identity"]:
     test_registered_blake3_oracle()
+    test_damaged_oracle_pin_preserves_failure_evidence()
     test_lane_identity()
     test_lane_crash_replay()
     test_lane_crash_replay_uses_executed_cargo()
@@ -1472,7 +1528,12 @@ writer.emit(
 #          If --compare-lanes A B is supplied, enforce distinct lanes + equal toolchain.
 # ----------------------------------------------------------------------------
 t0 = tl.time.monotonic_ns()
-identities, pins = lane_contract()
+contract_error = None
+try:
+    identities, pins = lane_contract()
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    identities, pins = {}, {}
+    contract_error = f"invalid_lane_contract: {exc}"
 try:
     active = subprocess.run(
         ["rustup", "show", "active-toolchain"], cwd=REPO_ROOT, capture_output=True,
@@ -1492,7 +1553,10 @@ lane_receipt = {
     "schema": LANE_SCHEMA,
     "verdict": "PASS" if pins_ok and b3_ok and ka_ok else "FAIL",
 }
-_, local_errors = validate_lane_receipt(lane_receipt, identities, pins, "local")
+if contract_error is None:
+    _, local_errors = validate_lane_receipt(lane_receipt, identities, pins, "local")
+else:
+    local_errors = [contract_error]
 if local_errors:
     lane_receipt["verdict"] = "FAIL"
 if RECEIPT_OUT:
@@ -1501,8 +1565,12 @@ if RECEIPT_OUT:
         rf.write(tl.canonical_json(lane_receipt) + "\n")
 
 comparing = bool(COMPARE_A and COMPARE_B)
-if comparing:
-    step_13_name = "lane.compare_distinct_lanes"
+step_13_name = "lane.compare_distinct_lanes" if comparing else "lane.emit_and_validate_receipt"
+if contract_error is not None:
+    lane_inputs = {"fd_core_00_toml": fd_core_toml_digest}
+    lane_errs = [contract_error]
+    observed_lanes = {"lane_contract": {"t": "str", "v": "invalid"}}
+elif comparing:
     comparison = compare_lane_receipts(COMPARE_A, COMPARE_B, identities, pins)
     lane_inputs = comparison["inputs"]
     lane_errs = comparison["errors"]
@@ -1513,7 +1581,6 @@ if comparing:
     observed_lanes["comparison"] = {"t": "str", "v": comparison["comparison"] or "refused"}
     observed_lanes["evidence_class"] = {"t": "str", "v": comparison["evidence_class"]}
 else:
-    step_13_name = "lane.emit_and_validate_receipt"
     lane_inputs = {"lane_receipt": tl.blake3_bytes((tl.canonical_json(lane_receipt) + "\n").encode("utf-8"))}
     lane_errs = local_errors
     observed_lanes = {
