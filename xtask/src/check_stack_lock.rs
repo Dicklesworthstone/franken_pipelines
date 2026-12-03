@@ -19,7 +19,7 @@ use crate::check_deps::{
     ProfileReceipt, REFUSAL_SECOND_ASUPERSYNC_ID, REFUSAL_SECOND_ASUPERSYNC_TITLE, TomlValue,
     build_isolated_unit_graph_args, is_full_40_hex, load_isolated_profile_graph, parse_build_profiles_toml, parse_cargo_lock_checksums,
     parse_cargo_metadata_json, parse_git_source_rev, parse_json, parse_profile_receipt_json,
-    parse_toml,
+    parse_projected_cargo_metadata_json, parse_toml,
 };
 use crate::check_layers::{
     inactive_profile_row, profile_rows_verdict, reachable_resolved_ids, require_all_profile_roots,
@@ -879,7 +879,7 @@ fn evaluate_stack_lock_with_graph(inp: &StackCheckInput<'_>, isolate_live_graph:
 
     // 5. Resolved metadata + lock + inventory + receipt checks.
     if let (Some(meta_src), Some(prof)) = (inp.metadata_src, sel) {
-        let mut meta = match parse_cargo_metadata_json(meta_src, inp.fixture_root) {
+        let mut meta = match parse_projected_cargo_metadata_json(meta_src, inp.fixture_root) {
             Ok(m) => m,
             Err(e) => { add_diag(&mut rep, "metadata_parse_error", None, None, None, e); rep.elapsed_ms = t0.elapsed().as_millis(); return rep; }
         };
@@ -1454,7 +1454,7 @@ pub fn run(args: &[String]) -> ExitCode {
             let mf = validate_build_profiles_schema(&read_req(&pr_p)?)?;
             let pid = prof_id.as_deref().unwrap_or("m0");
             let prof = mf.profiles.get(pid).ok_or_else(|| format!("profile '{pid}' not found"))?;
-            let meta = parse_cargo_metadata_json(&read_req(&mp)?, fix_root.as_deref())?;
+            let meta = parse_projected_cargo_metadata_json(&read_req(&mp)?, fix_root.as_deref())?;
             require_all_profile_roots(&meta, prof)?;
             let lb = fs::read(&lp).map_err(|e| format!("failed reading {}: {e}", lp.display()))?;
             let lcs = parse_cargo_lock_checksums(std::str::from_utf8(&lb).map_err(|e| e.to_string())?)?;

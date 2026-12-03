@@ -902,6 +902,46 @@ run_step(
     fault_control="xtask.check_stack_lock.invocation_binding",
 )
 
+# With the valid Linux receipt unchanged, attach a macOS-only selector to its normal fsqlite edge.
+m0_metadata = json.loads((fixture_dir / "metadata/m0_clean.json").read_bytes())
+[projection] = [
+    node for node in m0_metadata["resolve"]["nodes"] if "/fpline-projection#" in node["id"]
+]
+[fsqlite_edge] = [edge for edge in projection["deps"] if edge["name"] == "fsqlite"]
+[normal_kind] = [kind for kind in fsqlite_edge["dep_kinds"] if kind["kind"] is None]
+normal_kind["target"] = 'cfg(target_os = "macos")'
+selector_metadata = work_base / "metadata_macos_selector.json"
+selector_metadata.write_text(tl.canonical_json(m0_metadata) + "\n", encoding="utf-8")
+selector_args = m0_profile_args.copy()
+selector_args[selector_args.index("--metadata") + 1] = str(selector_metadata)
+
+run_step(
+    step="mutation.metadata_macos_edge_selector",
+    argv_tail=[*selector_args, "--receipt", str(m0_receipt_path)],
+    inputs={
+        **m0_profile_inputs,
+        "metadata": tl.blake3_file(str(selector_metadata)),
+        "receipt": tl.blake3_file(str(m0_receipt_path)),
+    },
+    expected_exit=1,
+    expected_diag="metadata_parse_error",
+    extra_check=lambda report, _: (
+        report.get("resolved_graph_digest") is None
+        and report.get("inventory_digest") is None
+        and any(
+            diagnostic.get("code") == "metadata_parse_error"
+            and all(
+                token in diagnostic.get("detail", "")
+                for token in ("unresolved_dep_target_selector", "fpline-projection", "fsqlite")
+            )
+            for diagnostic in report.get("diagnostics", [])
+        ),
+        "expected the unresolved target selector to reject the projection-to-fsqlite edge before hashing",
+    ),
+    fault_class="bd005.binding.unresolved_dep_target_selector",
+    fault_control="xtask.check_stack_lock.target_closure",
+)
+
 m0_inventory = json.loads((fixture_dir / "inventories/m0_golden.json").read_bytes())
 drifted_inventory = work_base / "inventory_wrong_target.json"
 drifted_inventory.write_text(

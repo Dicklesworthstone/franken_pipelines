@@ -1024,6 +1024,22 @@ pub fn parse_cargo_metadata_json(
     src: &str,
     fixture_root: Option<&Path>,
 ) -> Result<CargoMetadata, String> {
+    parse_cargo_metadata(src, fixture_root, false)
+}
+
+/// The isolated profile projection has already resolved every edge for its target.
+pub(crate) fn parse_projected_cargo_metadata_json(
+    src: &str,
+    fixture_root: Option<&Path>,
+) -> Result<CargoMetadata, String> {
+    parse_cargo_metadata(src, fixture_root, true)
+}
+
+fn parse_cargo_metadata(
+    src: &str,
+    fixture_root: Option<&Path>,
+    require_resolved_targets: bool,
+) -> Result<CargoMetadata, String> {
     let expanded = if let Some(root) = fixture_root {
         let root_str = root.to_string_lossy();
         src.replace("${FIXTURE_ROOT}", &root_str)
@@ -1218,6 +1234,13 @@ pub fn parse_cargo_metadata_json(
                                 kinds.push(None);
                             } else {
                                 for dk in dk_arr {
+                                    if require_resolved_targets
+                                        && dk.get("target").is_some_and(|target| !matches!(target, JsonValue::Null))
+                                    {
+                                        return Err(format!(
+                                            "unresolved_dep_target_selector: resolve edge `{nid}` -> `{pkg_id}` has a non-null dep_kinds target"
+                                        ));
+                                    }
                                     kinds.push(
                                         dk.get("kind")
                                             .and_then(JsonValue::as_str)
