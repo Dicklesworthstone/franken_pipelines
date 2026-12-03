@@ -10,7 +10,7 @@ use super::{
 };
 use fpline_claim::{
     ClaimError, DisclosureForm, Existence, FilingDecisionScope, GuardedOutput,
-    Label, Projected, QueryCut, RecordError, RightsManifest, ScopeId,
+    Label, Projected, QueryCut, RecordError, RefusalCode, RightsManifest, ScopeId,
     SourceRestrictions, SourceSha256, ViewContext, guard, project_filing_calculation,
 };
 use fpline_core::{Digest, hash::hash};
@@ -901,18 +901,35 @@ fn project_payload<T>(
     let mut usage = context.usage.clone();
     usage.form = DisclosureForm::FreeText;
     let text_context = ViewContext { viewer: context.viewer, policy: context.policy, usage: &usage };
-    let allowed = guard(
+    let allowed = inventory_projection(guard(
         Some(GuardedOutput {
             world: &decision.world, label: &joined.label,
             existence: &Existence::ContentOnly,
             digest: hash(b"fpline.ecollection-text-disclosure/1"),
             rights: &joined.rights,
         }), &text_context, || (),
-    )?;
+    ))?;
     if !matches!(allowed, Projected::Visible(())) {
         return Ok(Projected::NotFound);
     }
-    project_filing_calculation(&decision.world, &[], restrictions, sender, context, materialize)
+    inventory_projection(project_filing_calculation(
+        &decision.world, &[], restrictions, sender, context, materialize,
+    ))
+}
+
+fn inventory_projection<T>(
+    result: Result<Projected<T>, ClaimError>,
+) -> Result<Projected<T>, ClaimError> {
+    match result {
+        // The inventory hides existence when any material source denies access.
+        // The shared authorization check has already withheld the payload.
+        Err(ClaimError::Refused(refusal))
+            if refusal.code == RefusalCode::GrantConditionsExceeded && refusal.rule == "G-RIGHTS" =>
+        {
+            Ok(Projected::NotFound)
+        }
+        other => other,
+    }
 }
 
 fn put_text(out: &mut Vec<u8>, text: &str) {
