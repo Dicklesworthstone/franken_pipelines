@@ -201,4 +201,34 @@ fn refusal_rules_validate_blocks_exits_tombstones_and_next_actions() {
     });
     let errs = validate_refusal_rows(&bad_rows).expect_err("must reject tombstone + exit 1 + empty fix");
     assert!(errs.len() >= 3);
+
+    // Shell quoting for next_actions with spaces/special characters.
+    let spaced = BTreeMap::from([("anchor_id".to_owned(), "anc 0001;rm".to_owned())]);
+    let quoted =
+        render_next_actions(&bad_rows[0].fix, &spaced, Some("anc_0001")).expect("render quoted");
+    assert_eq!(
+        quoted[0].cli_command,
+        "fpline doctor check --anchor 'anc 0001;rm'"
+    );
+
+    // Corpus evaluator does not award false credit when an unrelated rule matches a different expected_flag_id.
+    let lint = WordingLint::load(&repo_wording_toml()).expect("load wording.toml");
+    let w009_flag = lint
+        .rules()
+        .iter()
+        .find(|r| r.id == "W-009")
+        .and_then(|r| r.flag_id.clone())
+        .expect("W-009 flag");
+    let mismatched = vec![CorpusSentence {
+        id: "S-MISMATCH".into(),
+        context: RenderContext::Ratebase,
+        should_reject: true,
+        expected_flag_id: Some(w009_flag),
+        subset_tags: vec!["GATE-MISMATCH".into()],
+        segments: vec![TextSegment::Authored(
+            "Pipeline is over-earning on Page 700.".into(),
+        )],
+    }];
+    let score = lint.evaluate_corpus(&mismatched);
+    assert_eq!(score.false_negatives, 1, "unrelated 618 rule must not satisfy expected flag");
 }

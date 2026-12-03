@@ -629,3 +629,52 @@ fn publish_durable_real_os_round_trip_and_backend_manifest() {
     assert_eq!(manifest.support_status, BackendSupportStatus::CandidateOnly);
     assert_eq!(manifest.digest(), manifest.digest());
 }
+
+#[test]
+fn batch_status_state_conflict_retry_and_idempotent_writer_preserve_restarts() {
+    let mut ledger = BatchStatusLedger::new();
+    ledger.submit("CELL-FIL", "bat_retry", "alice").expect("submit");
+    ledger
+        .mark_definite_absent("CELL-FIL", "bat_retry", "alice")
+        .expect("mark absent");
+    // §39.9: retrying a DefiniteAbsent batch under same batch_id returns to InFlight.
+    assert_eq!(
+        ledger.submit("CELL-FIL", "bat_retry", "alice"),
+        Ok(BatchStatus::InFlight)
+    );
+    let d1 = hash::hash(b"commit-1");
+    let d2 = hash::hash(b"commit-2");
+    ledger
+        .mark_committed("CELL-FIL", "bat_retry", "alice", 10, d1)
+        .expect("commit");
+    // Conflicting commit or downgrade to DefiniteAbsent returns StateConflict (not PrincipalMismatch!).
+    assert!(matches!(
+        ledger.mark_committed("CELL-FIL", "bat_retry", "alice", 11, d2),
+        Err(BatchLookupError::StateConflict { .. })
+    ));
+    assert!(matches!(
+        ledger.mark_definite_absent("CELL-FIL", "bat_retry", "alice"),
+        Err(BatchLookupError::StateConflict { .. })
+    ));
+
+    // Idempotent register_writer preserves restart count and sliding window.
+    let mut sup = NodeSupervisor::new();
+    sup.register_writer("CELL-FIL", "writer-fil", 5).expect("reg");
+    let _ = sup
+        .report_writer_failure(
+            "CELL-FIL",
+            1_000_000_000,
+            ChildFailure::TransientPanic {
+                detail: "panic 1".into(),
+            },
+        )
+        .expect("restart 1");
+    assert_eq!(sup.writer_restart_count("CELL-FIL"), 1);
+    sup.register_writer("CELL-FIL", "writer-fil", 6)
+        .expect("idempotent re-register");
+    assert_eq!(
+        sup.writer_restart_count("CELL-FIL"),
+        1,
+        "idempotent re-registration must not erase restart budget"
+    );
+}

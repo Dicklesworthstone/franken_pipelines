@@ -370,7 +370,14 @@ impl WordingLint {
             let rejected = !verdict.passed;
             if item.should_reject {
                 banned_denominator += 1;
-                let is_fn = !rejected;
+                let matched_expected = match item.expected_flag_id.as_deref() {
+                    Some(expected_flag) => verdict
+                        .findings
+                        .iter()
+                        .any(|f| f.flag_id.as_deref() == Some(expected_flag)),
+                    None => rejected,
+                };
+                let is_fn = !matched_expected;
                 if is_fn {
                     false_negatives += 1;
                 }

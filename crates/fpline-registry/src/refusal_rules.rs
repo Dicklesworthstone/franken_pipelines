@@ -159,7 +159,7 @@ pub fn render_next_actions(
                 }
             };
             cli_parts.push(format!("--{name}"));
-            cli_parts.push(resolved.clone());
+            cli_parts.push(shell_quote_arg(&resolved));
             args.insert(name.clone(), resolved);
         }
         actions.push(RenderedNextAction {
@@ -269,5 +269,20 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+fn shell_quote_arg(value: &str) -> String {
+    if value.is_empty() {
+        return "''".to_owned();
+    }
+    let safe = value.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'<' | b'>' | b'+' | b'=')
+    });
+    if safe {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
     }
 }

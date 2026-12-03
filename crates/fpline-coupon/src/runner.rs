@@ -118,6 +118,13 @@ impl CompositeGateReceipt {
                     gate_id: child.gate_id.clone(),
                 });
             }
+            if child.denominator_total == 0 || child.denominator_passed > child.denominator_total {
+                return Err(CouponError::InvalidDenominator {
+                    gate_id: child.gate_id.clone(),
+                    passed: child.denominator_passed,
+                    total: child.denominator_total,
+                });
+            }
             if child.claim_kind == ClaimKind::KnownAnswer
                 && (child.oracle_id.is_none() || child.oracle_record_digest.is_none())
             {
@@ -185,6 +192,11 @@ pub enum CouponError {
     InvalidTolerance(String),
     TargetUsedAsMeasurement { gate_id: String },
     UnverifiedKnownAnswer { gate_id: String },
+    InvalidDenominator {
+        gate_id: String,
+        passed: u64,
+        total: u64,
+    },
     EmptyComposite(String),
     InvalidExpectedEncoding(String),
 }
@@ -218,6 +230,14 @@ impl fmt::Display for CouponError {
             Self::UnverifiedKnownAnswer { gate_id } => {
                 write!(f, "K gate '{gate_id}' lacks a verified FMT-ORACLE-1 capture")
             }
+            Self::InvalidDenominator {
+                gate_id,
+                passed,
+                total,
+            } => write!(
+                f,
+                "gate '{gate_id}' has invalid denominator {passed}/{total} (requires total > 0 and passed <= total)"
+            ),
             Self::EmptyComposite(id) => write!(f, "composite gate '{id}' has no children"),
             Self::InvalidExpectedEncoding(m) => write!(f, "invalid oracle payload encoding: {m}"),
         }
@@ -260,6 +280,13 @@ impl<'a> KaRunner<'a> {
     where
         F: FnOnce(&[u8]) -> Result<i128, String>,
     {
+        if denominator_total == 0 || denominator_passed > denominator_total {
+            return Err(CouponError::InvalidDenominator {
+                gate_id: ka_id.to_owned(),
+                passed: denominator_passed,
+                total: denominator_total,
+            });
+        }
         let tol = self.tolerances.lookup(ka_id)?;
         let verified = self.store.verify_and_read(oracle_id, oracle_version)?;
         let expected_str = std::str::from_utf8(&verified.outputs)
@@ -276,6 +303,11 @@ impl<'a> KaRunner<'a> {
         let abs_diff = measured_mantissa.abs_diff(expected_mantissa);
         let tol_u128 = u128::try_from(tol.max_abs_error_mantissa).unwrap_or(0);
         let passed = abs_diff <= tol_u128;
+        let recorded_passed = if passed {
+            denominator_passed
+        } else {
+            denominator_passed.min(denominator_total.saturating_sub(1))
+        };
 
         let rec_digest = verified.record.record_digest();
         let mut h = Hasher::new();
@@ -297,7 +329,7 @@ impl<'a> KaRunner<'a> {
             measured_display: format_scaled(measured_mantissa, tol.scale),
             expected_display: format_scaled(expected_mantissa, tol.scale),
             max_error_display: format_scaled_u128(abs_diff, tol.scale),
-            denominator_passed,
+            denominator_passed: recorded_passed,
             denominator_total,
             is_target_placeholder: false,
         })
@@ -369,6 +401,12 @@ pub fn barlow_192_105_micro_psi(
     {
         return Err("non-positive Barlow geometry, SMYS, or derating factor".into());
     }
+    if wall_in_micro.saturating_mul(2) >= od_in_micro {
+        return Err("wall thickness must be strictly less than half the outside diameter".into());
+    }
+    if f_micro > 1_000_000 || e_micro > 1_000_000 || t_micro > 1_000_000 {
+        return Err("Barlow design, joint, and temperature factors cannot exceed 1.000000".into());
+    }
     // P * 10^6 = (2 * S * wall_micro * f_micro * e_micro * t_micro) / (od_micro * 10^12)
     // Prefer exact full-precision i128 numerator/denominator without intermediate truncation;
     // fall back to two-stage scaling only if the full numerator would overflow i128.
@@ -401,21 +439,37 @@ pub fn barlow_192_105_micro_psi(
 /// Manufactured 3-node loop gas network steady-state conservation residual (exact micro-MMscfd).
 /// Given receipts `r`, deliveries `d`, and linepack delta `dl`, exact mass conservation requires
 /// `residual = sum(r) - sum(d) - dl == 0`.
+pub fn checked_network_mass_residual(
+    receipts_micro: &[i128],
+    deliveries_micro: &[i128],
+    linepack_delta_micro: i128,
+) -> Result<i128, String> {
+    let mut r = 0i128;
+    for &v in receipts_micro {
+        r = r
+            .checked_add(v)
+            .ok_or_else(|| "receipt sum overflowed i128".to_owned())?;
+    }
+    let mut d = 0i128;
+    for &v in deliveries_micro {
+        d = d
+            .checked_add(v)
+            .ok_or_else(|| "delivery sum overflowed i128".to_owned())?;
+    }
+    r.checked_sub(d)
+        .and_then(|net| net.checked_sub(linepack_delta_micro))
+        .ok_or_else(|| "mass balance residual overflowed i128".to_owned())
+}
+
+/// Convenience wrapper returning the exact residual (or `i128::MAX` on overflow so overflow can never falsely equal 0).
 #[must_use]
 pub fn manufactured_network_mass_residual(
     receipts_micro: &[i128],
     deliveries_micro: &[i128],
     linepack_delta_micro: i128,
 ) -> i128 {
-    let r = receipts_micro
-        .iter()
-        .copied()
-        .fold(0i128, i128::saturating_add);
-    let d = deliveries_micro
-        .iter()
-        .copied()
-        .fold(0i128, i128::saturating_add);
-    r.saturating_sub(d).saturating_sub(linepack_delta_micro)
+    checked_network_mass_residual(receipts_micro, deliveries_micro, linepack_delta_micro)
+        .unwrap_or(i128::MAX)
 }
 
 fn format_scaled(mantissa: i128, scale: u8) -> String {

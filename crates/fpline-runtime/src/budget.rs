@@ -272,6 +272,7 @@ struct BatchRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BatchLookupError {
     PrincipalMismatch { batch_id: String },
+    StateConflict { batch_id: String, detail: String },
 }
 
 impl fmt::Display for BatchLookupError {
@@ -279,6 +280,9 @@ impl fmt::Display for BatchLookupError {
         match self {
             Self::PrincipalMismatch { batch_id } => {
                 write!(f, "principal not authorized to inspect batch `{batch_id}`")
+            }
+            Self::StateConflict { batch_id, detail } => {
+                write!(f, "batch `{batch_id}` monotonic state conflict: {detail}")
             }
         }
     }
@@ -298,11 +302,15 @@ impl BatchStatusLedger {
         principal: &str,
     ) -> Result<BatchStatus, BatchLookupError> {
         let key = (context.to_owned(), batch_id.to_owned());
-        if let Some(existing) = self.records.get(&key) {
+        if let Some(existing) = self.records.get_mut(&key) {
             if existing.principal != principal {
                 return Err(BatchLookupError::PrincipalMismatch {
                     batch_id: batch_id.to_owned(),
                 });
+            }
+            if existing.status == BatchStatus::DefiniteAbsent {
+                // §39.9: a batch proven absent before the durable point may safely retry under the same batch_id.
+                existing.status = BatchStatus::InFlight;
             }
             return Ok(existing.status.clone());
         }
@@ -339,8 +347,11 @@ impl BatchStatusLedger {
                 if existing_seq == seq && existing_digest == digest {
                     return Ok(());
                 }
-                return Err(BatchLookupError::PrincipalMismatch {
+                return Err(BatchLookupError::StateConflict {
                     batch_id: batch_id.to_owned(),
+                    detail: format!(
+                        "already committed at seq {existing_seq} ({existing_digest}), cannot overwrite with seq {seq} ({digest})"
+                    ),
                 });
             }
         }
@@ -368,8 +379,9 @@ impl BatchStatusLedger {
                 });
             }
             if matches!(existing.status, BatchStatus::Committed { .. }) {
-                return Err(BatchLookupError::PrincipalMismatch {
+                return Err(BatchLookupError::StateConflict {
                     batch_id: batch_id.to_owned(),
+                    detail: "cannot mark an already-committed batch as DefiniteAbsent".to_owned(),
                 });
             }
         }

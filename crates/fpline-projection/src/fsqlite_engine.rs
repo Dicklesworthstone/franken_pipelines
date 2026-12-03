@@ -381,9 +381,12 @@ fn worker_apply_batch(
         return Err(err);
     }
 
-    block_on_inline(conn.execute("COMMIT")).map_err(|e| ProjectionError::Backend {
-        detail: format!("fsqlite COMMIT failed: {e}"),
-    })?;
+    if let Err(e) = block_on_inline(conn.execute("COMMIT")) {
+        let _ = block_on_inline(conn.execute("ROLLBACK"));
+        return Err(ProjectionError::Backend {
+            detail: format!("fsqlite COMMIT failed: {e}"),
+        });
+    }
     Ok(())
 }
 

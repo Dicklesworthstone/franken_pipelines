@@ -693,6 +693,14 @@ impl CasStore {
                 observed: manifest.root,
             });
         }
+        let manifest_chunk_digests: Vec<Digest> = manifest.chunks.iter().map(|c| c.digest).collect();
+        if existing.chunks != manifest_chunk_digests {
+            return Err(CasError::Codec(CodecError::InvalidField("manifest.chunks")));
+        }
+        let sum_len: u64 = manifest.chunks.iter().map(|c| u64::from(c.byte_len)).sum();
+        if sum_len != manifest.total_bytes {
+            return Err(CasError::Codec(CodecError::InvalidField("total_bytes")));
+        }
 
         // Verify Merkle root matches manifest chunks and EVERY chunk is durably present.
         let (computed_root, computed_levels) = compute_root_from_chunks(&manifest.chunks);
@@ -823,7 +831,7 @@ impl CasStore {
                     observed,
                 });
             }
-            if chunk_bytes.len() as u32 != chunk.byte_len {
+            if u32::try_from(chunk_bytes.len()) != Ok(chunk.byte_len) {
                 return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
             }
             payload.extend_from_slice(&chunk_bytes);

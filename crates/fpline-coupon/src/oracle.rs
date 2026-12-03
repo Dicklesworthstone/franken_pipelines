@@ -7,18 +7,27 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fpline_core::Digest;
 use fpline_core::hash::Hasher;
+use fpline_formats::frame::{self, VersionPolicy};
 use fpline_object::{CasError, CasStore};
+
+const FMT_ORACLE_INDEX_KIND: u16 = 0x0AC1;
+const ORACLE_INDEX_VERSION: VersionPolicy = VersionPolicy::initial();
+const MAX_ORACLE_INDEX_BYTES: usize = 16 * 1024 * 1024;
+static ORACLE_STAGE_NONCE: AtomicU64 = AtomicU64::new(1);
 
 /// Default M0 fixture-bytes budget (64 MiB).
 pub const DEFAULT_FIXTURE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Candidate binary/crate tokens prohibited in oracle generation commands (anti-circularity).
+/// Candidate binary/crate names prohibited in oracle generation commands (anti-circularity).
 const FORBIDDEN_CANDIDATE_TOKENS: &[&str] = &[
-    "fpline ",
+    "fpline",
     "fplined",
     "fpline-ratebase",
     "fpline-regscreen",
@@ -89,8 +98,22 @@ impl OracleCaptureRecord {
             });
         }
         let lower_cmd = self.command.to_ascii_lowercase();
-        for tok in FORBIDDEN_CANDIDATE_TOKENS {
-            if lower_cmd.contains(tok) {
+        let tokens: Vec<&str> = lower_cmd
+            .split(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '&' | '(' | ')' | '\'' | '"'))
+            .filter(|t| !t.is_empty())
+            .collect();
+        for forbidden in FORBIDDEN_CANDIDATE_TOKENS {
+            let matched = if forbidden.contains(' ') {
+                lower_cmd.contains(forbidden)
+            } else {
+                tokens.iter().any(|t| {
+                    let base = t.rsplit('/').next().unwrap_or(t);
+                    base == *forbidden
+                        || base.strip_suffix(".exe") == Some(*forbidden)
+                        || base.starts_with(&format!("{forbidden}_"))
+                }) || lower_cmd.contains(&format!("{forbidden}-"))
+            };
+            if matched {
                 return Err(OracleError::CandidateGenerated {
                     oracle_id: self.oracle_id.clone(),
                     command: self.command.clone(),
@@ -251,6 +274,7 @@ impl From<CasError> for OracleError {
 
 /// Content-addressed oracle repository backed by `fpline-object::CasStore`.
 pub struct OracleStore {
+    root_dir: PathBuf,
     cas: CasStore,
     records: BTreeMap<(String, u32), OracleCaptureRecord>,
     active_version: BTreeMap<String, u32>,
@@ -261,13 +285,87 @@ pub struct OracleStore {
 impl OracleStore {
     pub fn open(cas_root: &Path, fixture_budget_bytes: u64) -> Result<Self, OracleError> {
         let cas = CasStore::open(cas_root)?;
-        Ok(Self {
+        let mut store = Self {
+            root_dir: cas_root.to_path_buf(),
             cas,
             records: BTreeMap::new(),
             active_version: BTreeMap::new(),
             fixture_budget_bytes,
             fixture_used_bytes: 0,
-        })
+        };
+        store.reload_index()?;
+        Ok(store)
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.root_dir.join("oracles.fpln")
+    }
+
+    fn reload_index(&mut self) -> Result<(), OracleError> {
+        let path = self.index_path();
+        if !path.is_file() {
+            return Ok(());
+        }
+        let raw = fs::read(&path).map_err(|e| OracleError::Cas(format!("read oracle index: {e}")))?;
+        let decoded = frame::decode(
+            &raw,
+            FMT_ORACLE_INDEX_KIND,
+            ORACLE_INDEX_VERSION,
+            MAX_ORACLE_INDEX_BYTES,
+        )
+        .map_err(|e| OracleError::Cas(format!("decode oracle index: {e}")))?;
+        let records = decode_oracle_records(decoded.body)
+            .map_err(|e| OracleError::Cas(format!("parse oracle records: {e}")))?;
+        self.records.clear();
+        self.active_version.clear();
+        self.fixture_used_bytes = 0;
+        for rec in records {
+            rec.validate()?;
+            self.fixture_used_bytes = self.fixture_used_bytes.saturating_add(rec.payload_bytes);
+            if rec.tombstoned_by_version.is_none() {
+                let entry = self
+                    .active_version
+                    .entry(rec.oracle_id.clone())
+                    .or_insert(rec.version);
+                if rec.version > *entry {
+                    *entry = rec.version;
+                }
+            }
+            self.records.insert((rec.oracle_id.clone(), rec.version), rec);
+        }
+        Ok(())
+    }
+
+    fn persist_records(&self, records: &[&OracleCaptureRecord]) -> Result<(), OracleError> {
+        let body = encode_oracle_records(records)?;
+        let framed = frame::encode(
+            FMT_ORACLE_INDEX_KIND,
+            ORACLE_INDEX_VERSION.current(),
+            &body,
+            MAX_ORACLE_INDEX_BYTES,
+        )
+        .map_err(|e| OracleError::Cas(format!("encode oracle index: {e}")))?;
+        let nonce = ORACLE_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.root_dir.join(format!(
+            ".oracles.fpln.staging.{}.{nonce}.tmp",
+            std::process::id()
+        ));
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| OracleError::Cas(format!("open oracle index staging: {e}")))?;
+        f.write_all(&framed)
+            .and_then(|()| f.sync_all())
+            .map_err(|e| OracleError::Cas(format!("write oracle index staging: {e}")))?;
+        drop(f);
+        fs::rename(&tmp, self.index_path())
+            .map_err(|e| OracleError::Cas(format!("rename oracle index: {e}")))?;
+        if let Ok(dir) = File::open(&self.root_dir) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -330,17 +428,21 @@ impl OracleStore {
         record.payload_bytes = added_bytes;
         record.tombstoned_by_version = None;
 
-        // Tombstone prior active version while keeping its bytes and record immutable.
+        // Build candidate index view and persist durably BEFORE mutating in-memory state.
+        let mut next_records = self.records.clone();
         if let Some(&prev_ver) = self.active_version.get(&record.oracle_id)
-            && let Some(prev) = self.records.get_mut(&(record.oracle_id.clone(), prev_ver))
+            && let Some(prev) = next_records.get_mut(&(record.oracle_id.clone(), prev_ver))
         {
             prev.tombstoned_by_version = Some(record.version);
         }
+        next_records.insert(key, record.clone());
+        let refs: Vec<&OracleCaptureRecord> = next_records.values().collect();
+        self.persist_records(&refs)?;
 
-        self.fixture_used_bytes += added_bytes;
+        self.fixture_used_bytes = projected_used;
         self.active_version
             .insert(record.oracle_id.clone(), record.version);
-        self.records.insert(key, record.clone());
+        self.records = next_records;
         Ok(record)
     }
 
@@ -404,4 +506,178 @@ impl OracleStore {
         }
         Ok(verified)
     }
+}
+
+fn push_str(out: &mut Vec<u8>, s: &str) -> Result<(), OracleError> {
+    let len = u32::try_from(s.len())
+        .map_err(|_| OracleError::Cas("oracle index string exceeds u32 bound".to_owned()))?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+fn push_opt_str(out: &mut Vec<u8>, opt: Option<&str>) -> Result<(), OracleError> {
+    match opt {
+        Some(s) => {
+            out.push(1);
+            push_str(out, s)?;
+        }
+        None => out.push(0),
+    }
+    Ok(())
+}
+
+fn encode_oracle_records(records: &[&OracleCaptureRecord]) -> Result<Vec<u8>, OracleError> {
+    let mut out = Vec::new();
+    let count = u32::try_from(records.len())
+        .map_err(|_| OracleError::Cas("oracle record count exceeds u32 bound".to_owned()))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for rec in records {
+        push_str(&mut out, &rec.oracle_id)?;
+        out.extend_from_slice(&rec.version.to_le_bytes());
+        push_str(&mut out, &rec.source)?;
+        push_str(&mut out, &rec.retrieved_at)?;
+        push_str(&mut out, &rec.publisher_version)?;
+        push_str(&mut out, &rec.licence)?;
+        out.extend_from_slice(&rec.inputs_digest);
+        out.extend_from_slice(&rec.outputs_digest);
+        push_str(&mut out, &rec.command)?;
+        push_str(&mut out, &rec.captured_by)?;
+        push_str(&mut out, &rec.reviewer)?;
+        let cohort_len = u32::try_from(rec.cohort_ids.len())
+            .map_err(|_| OracleError::Cas("oracle cohort_ids exceeds u32 bound".to_owned()))?;
+        out.extend_from_slice(&cohort_len.to_le_bytes());
+        for c in &rec.cohort_ids {
+            push_str(&mut out, c)?;
+        }
+        out.push(u8::from(rec.regulation_derived));
+        push_opt_str(&mut out, rec.cfr_edition.as_deref())?;
+        push_opt_str(&mut out, rec.bead_ref.as_deref())?;
+        push_opt_str(&mut out, rec.erratum_reason.as_deref())?;
+        match rec.tombstoned_by_version {
+            Some(v) => {
+                out.push(1);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            None => out.push(0),
+        }
+        out.extend_from_slice(&rec.payload_bytes.to_le_bytes());
+    }
+    Ok(out)
+}
+
+fn read_bytes<'a>(buf: &'a [u8], cur: &mut usize, n: usize) -> Result<&'a [u8], String> {
+    let end = cur.saturating_add(n);
+    if end > buf.len() {
+        return Err(format!("truncated oracle index at offset {cur}"));
+    }
+    let slice = &buf[*cur..end];
+    *cur = end;
+    Ok(slice)
+}
+
+fn read_u8(buf: &[u8], cur: &mut usize) -> Result<u8, String> {
+    Ok(read_bytes(buf, cur, 1)?[0])
+}
+
+fn read_u32(buf: &[u8], cur: &mut usize) -> Result<u32, String> {
+    let b: [u8; 4] = read_bytes(buf, cur, 4)?
+        .try_into()
+        .map_err(|_| "u32 slice".to_owned())?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn read_u64(buf: &[u8], cur: &mut usize) -> Result<u64, String> {
+    let b: [u8; 8] = read_bytes(buf, cur, 8)?
+        .try_into()
+        .map_err(|_| "u64 slice".to_owned())?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn read_str(buf: &[u8], cur: &mut usize) -> Result<String, String> {
+    let len = read_u32(buf, cur)? as usize;
+    let raw = read_bytes(buf, cur, len)?;
+    std::str::from_utf8(raw)
+        .map(ToOwned::to_owned)
+        .map_err(|_| "invalid UTF-8 in oracle index".to_owned())
+}
+
+fn read_opt_str(buf: &[u8], cur: &mut usize) -> Result<Option<String>, String> {
+    match read_u8(buf, cur)? {
+        0 => Ok(None),
+        1 => Ok(Some(read_str(buf, cur)?)),
+        _ => Err("invalid option tag in oracle index".to_owned()),
+    }
+}
+
+fn decode_oracle_records(buf: &[u8]) -> Result<Vec<OracleCaptureRecord>, String> {
+    let mut cur = 0usize;
+    let count = read_u32(buf, &mut cur)? as usize;
+    if count > 100_000 {
+        return Err("oracle index record count exceeds bound".to_owned());
+    }
+    let mut out = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        let oracle_id = read_str(buf, &mut cur)?;
+        let version = read_u32(buf, &mut cur)?;
+        let source = read_str(buf, &mut cur)?;
+        let retrieved_at = read_str(buf, &mut cur)?;
+        let publisher_version = read_str(buf, &mut cur)?;
+        let licence = read_str(buf, &mut cur)?;
+        let inputs_digest: [u8; 32] = read_bytes(buf, &mut cur, 32)?
+            .try_into()
+            .map_err(|_| "inputs_digest".to_owned())?;
+        let outputs_digest: [u8; 32] = read_bytes(buf, &mut cur, 32)?
+            .try_into()
+            .map_err(|_| "outputs_digest".to_owned())?;
+        let command = read_str(buf, &mut cur)?;
+        let captured_by = read_str(buf, &mut cur)?;
+        let reviewer = read_str(buf, &mut cur)?;
+        let cohort_count = read_u32(buf, &mut cur)? as usize;
+        if cohort_count > 4096 {
+            return Err("cohort count exceeds bound".to_owned());
+        }
+        let mut cohort_ids = Vec::with_capacity(cohort_count.min(64));
+        for _ in 0..cohort_count {
+            cohort_ids.push(read_str(buf, &mut cur)?);
+        }
+        let regulation_derived = match read_u8(buf, &mut cur)? {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid bool tag in oracle index".to_owned()),
+        };
+        let cfr_edition = read_opt_str(buf, &mut cur)?;
+        let bead_ref = read_opt_str(buf, &mut cur)?;
+        let erratum_reason = read_opt_str(buf, &mut cur)?;
+        let tombstoned_by_version = match read_u8(buf, &mut cur)? {
+            0 => None,
+            1 => Some(read_u32(buf, &mut cur)?),
+            _ => return Err("invalid tombstone tag in oracle index".to_owned()),
+        };
+        let payload_bytes = read_u64(buf, &mut cur)?;
+        out.push(OracleCaptureRecord {
+            oracle_id,
+            version,
+            source,
+            retrieved_at,
+            publisher_version,
+            licence,
+            inputs_digest,
+            outputs_digest,
+            command,
+            captured_by,
+            reviewer,
+            cohort_ids,
+            cfr_edition,
+            regulation_derived,
+            bead_ref,
+            erratum_reason,
+            tombstoned_by_version,
+            payload_bytes,
+        });
+    }
+    if cur != buf.len() {
+        return Err("trailing bytes in oracle index".to_owned());
+    }
+    Ok(out)
 }

@@ -206,14 +206,24 @@ impl NodeSupervisor {
                 format!("cannot re-register degraded context `{ctx}` without reviewed repair: {reason}"),
             ));
         }
-        if let Some(existing) = self.active_writer_tokens.get(&ctx)
-            && existing != &wid
-        {
-            return Err(RuntimeRefusal::writer_degraded(
-                &ctx,
-                initial_seq,
-                format!("context `{ctx}` already owned by writer `{existing}` (INV-SUB-08)"),
-            ));
+        if let Some(existing) = self.active_writer_tokens.get(&ctx) {
+            if existing != &wid {
+                return Err(RuntimeRefusal::writer_degraded(
+                    &ctx,
+                    initial_seq,
+                    format!("context `{ctx}` already owned by writer `{existing}` (INV-SUB-08)"),
+                ));
+            }
+            // Idempotent re-registration by the same active writer MUST preserve its
+            // generation, restart count, and sliding RestartTracker window.
+            if let Some(entry) = self.writers.get_mut(&ctx)
+                && let WriterStatus::Active {
+                    last_verified_seq, ..
+                } = &mut entry.status
+            {
+                *last_verified_seq = (*last_verified_seq).max(initial_seq);
+                return Ok(());
+            }
         }
         let cfg = RestartConfig::new(
             MAX_RESTARTS_PER_WINDOW,

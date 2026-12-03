@@ -569,6 +569,11 @@ impl LedgerStore {
     ) -> Result<(), LedgerError> {
         let tx_id = tx_id.into();
         let code_rev = code_rev.into();
+        if entries.is_empty() {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: format!("cross-context combiner tx `{tx_id}` must contain at least one entry"),
+            });
+        }
         let mut staged = Vec::with_capacity(entries.len());
         let mut seen_contexts = BTreeSet::new();
         for (ctx, batch_id, producer, mut deltas, mut witnesses) in entries {
@@ -649,12 +654,13 @@ impl LedgerStore {
                 });
             }
             self.validate_witnesses(&batch.witnesses)?;
-            if self.head(batch.context).seq + 1 != batch.seq {
+            let live_head = self.head(batch.context);
+            if live_head.seq + 1 != batch.seq || live_head.digest != batch.prev_hash {
                 return Err(LedgerError::StaleWitness {
                     context: batch.context,
                     subject: "<context-head>".to_owned(),
                     expected_seq: batch.seq - 1,
-                    observed_seq: self.head(batch.context).seq,
+                    observed_seq: live_head.seq,
                 });
             }
             for law in &self.laws {
@@ -812,8 +818,27 @@ impl LedgerStore {
             });
         }
 
-        // Extract verified prefix batches without touching the old segment file.
-        let verified_batches = decode_verified_prefix(&old_bytes, plan.verified_prefix_seq)?;
+        // Extract and cryptographically verify the exact prefix chain without touching the old segment file.
+        let verified_batches = decode_verified_prefix(ctx, &old_bytes, plan.verified_prefix_seq)?;
+        let restored_head = verified_batches.last().map_or(ContextHead::GENESIS, |b| ContextHead {
+            seq: b.seq,
+            digest: b.digest(),
+        });
+        if verified_batches.len() as u64 != plan.verified_prefix_seq
+            || restored_head.seq != plan.verified_prefix_seq
+            || restored_head.digest != plan.verified_head_digest
+        {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: format!(
+                    "verified prefix mismatch on {ctx}: plan expects seq {} ({}), decoded {} batches ending at seq {} ({})",
+                    plan.verified_prefix_seq,
+                    plan.verified_head_digest,
+                    verified_batches.len(),
+                    restored_head.seq,
+                    restored_head.digest
+                ),
+            });
+        }
         let new_gen = self.generations.get(&ctx).copied().unwrap_or(1) + 1;
         let new_seg_name = format!("gen-{new_gen:06}.seg");
         let (new_bytes, _footer) =
@@ -969,7 +994,22 @@ impl LedgerStore {
             let disp = verify_segment_bytes(ctx, &bytes, 0, false);
             match disp {
                 F2Disposition::Healthy { last_seq, .. } => {
-                    let loaded = decode_verified_prefix(&bytes, last_seq)?;
+                    let loaded = decode_verified_prefix(ctx, &bytes, last_seq)?;
+                    if ctx != ContextId::CellQuar
+                        && let Some(first) = loaded.first()
+                    {
+                        if loaded.iter().any(|b| b.producer != first.producer) {
+                            self.degraded.insert(
+                                ctx,
+                                RuntimeRefusal::writer_degraded(
+                                    ctx.as_str(),
+                                    last_seq,
+                                    format!("loaded segment for {ctx} contains mixed producers (INV-SUB-08 violation)"),
+                                ),
+                            );
+                        }
+                        self.owners.entry(ctx).or_insert_with(|| first.producer.clone());
+                    }
                     self.batches.insert(ctx, loaded);
                 }
                 F2Disposition::QuarantinedTornTail {
@@ -980,7 +1020,12 @@ impl LedgerStore {
                     verified_prefix_seq,
                     ..
                 } => {
-                    let loaded = decode_verified_prefix(&bytes, verified_prefix_seq)?;
+                    let loaded = decode_verified_prefix(ctx, &bytes, verified_prefix_seq)?;
+                    if ctx != ContextId::CellQuar
+                        && let Some(first) = loaded.first()
+                    {
+                        self.owners.entry(ctx).or_insert_with(|| first.producer.clone());
+                    }
                     self.batches.insert(ctx, loaded);
                     self.degraded.insert(
                         ctx,
@@ -992,7 +1037,12 @@ impl LedgerStore {
                     );
                 }
                 F2Disposition::RecordedLoss { damaged_seq, .. } => {
-                    let loaded = decode_verified_prefix(&bytes, damaged_seq.saturating_sub(1))?;
+                    let loaded = decode_verified_prefix(ctx, &bytes, damaged_seq.saturating_sub(1))?;
+                    if ctx != ContextId::CellQuar
+                        && let Some(first) = loaded.first()
+                    {
+                        self.owners.entry(ctx).or_insert_with(|| first.producer.clone());
+                    }
                     self.batches.insert(ctx, loaded);
                     self.degraded.insert(
                         ctx,
@@ -1217,9 +1267,15 @@ fn classify_damage(
     }
 }
 
-fn decode_verified_prefix(bytes: &[u8], max_seq: u64) -> Result<Vec<LedgerBatch>, LedgerError> {
+fn decode_verified_prefix(
+    context: ContextId,
+    bytes: &[u8],
+    max_seq: u64,
+) -> Result<Vec<LedgerBatch>, LedgerError> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
+    let mut expected_seq = 1u64;
+    let mut expected_prev = Digest::from_bytes([0u8; 32]);
     while cursor + 4 <= bytes.len() && (out.len() as u64) < max_seq {
         let len = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
         cursor += 4;
@@ -1232,6 +1288,16 @@ fn decode_verified_prefix(bytes: &[u8], max_seq: u64) -> Result<Vec<LedgerBatch>
             break;
         }
         let (batch, _) = LedgerBatch::decode_frame(slice).map_err(LedgerError::Codec)?;
+        if batch.context != context || batch.seq != expected_seq || batch.prev_hash != expected_prev {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: format!(
+                    "prefix hash-chain break on {context}: expected seq {expected_seq} prev {expected_prev}, got ctx {} seq {} prev {}",
+                    batch.context, batch.seq, batch.prev_hash
+                ),
+            });
+        }
+        expected_prev = batch.digest();
+        expected_seq += 1;
         out.push(batch);
     }
     Ok(out)

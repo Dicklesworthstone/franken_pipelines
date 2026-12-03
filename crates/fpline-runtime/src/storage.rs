@@ -348,6 +348,10 @@ impl DurableFs for OsDurableFs {
     }
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static STAGE_NONCE: AtomicU64 = AtomicU64::new(1);
+
 fn validate_final_name(final_name: &str) -> Result<(), PersistFault> {
     if final_name.is_empty()
         || final_name == "."
@@ -420,7 +424,9 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     }
 
     let suffix = &expected_blake3.to_hex()[..16];
-    let temp_path = dir.join(format!(".{final_name}.staging.{suffix}.tmp"));
+    let nonce = STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let temp_path = dir.join(format!(".{final_name}.staging.{suffix}.{pid}.{nonce}.tmp"));
     if fs.exists(&temp_path) {
         let _ = fs.remove_file(&temp_path);
     }

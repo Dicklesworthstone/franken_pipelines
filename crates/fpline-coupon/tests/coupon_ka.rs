@@ -70,11 +70,17 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
         Err(OracleError::SelfReviewed { .. })
     ));
 
-    // 2. Candidate-generated oracle command MUST be rejected.
+    // 2. Candidate-generated oracle command (both bare and path-prefixed) MUST be rejected.
     let mut cand = base_capture("OR-CAND", 1, false);
     cand.command = "fpline ratebase screen --dump".into();
     assert!(matches!(
         store.pin_oracle(cand, b"in", b"100"),
+        Err(OracleError::CandidateGenerated { .. })
+    ));
+    let mut cand_path = base_capture("OR-CAND-PATH", 1, false);
+    cand_path.command = "/usr/local/bin/fpline".into();
+    assert!(matches!(
+        store.pin_oracle(cand_path, b"in", b"100"),
         Err(OracleError::CandidateGenerated { .. })
     ));
 
@@ -104,6 +110,15 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
         .verify_and_read("OR-BARLOW", 1)
         .expect("v1 historical bytes preserved");
     assert_eq!(store.verify_all_active().expect("verify active"), 1);
+
+    // 4b. Reopening OracleStore from disk MUST reload pinned + tombstoned capture records cleanly!
+    let reopened = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("reopen oracle store");
+    assert_eq!(reopened.active_version("OR-BARLOW"), Some(2));
+    assert_eq!(
+        reopened.get_record("OR-BARLOW", 1).unwrap().tombstoned_by_version,
+        Some(2)
+    );
+    assert_eq!(reopened.verify_all_active().expect("verify active after reload"), 1);
 
     // 5. Tampering with CAS chunk bytes after pinning MUST be caught by verify_and_read!
     let chunks_dir = dir.join("chunks");

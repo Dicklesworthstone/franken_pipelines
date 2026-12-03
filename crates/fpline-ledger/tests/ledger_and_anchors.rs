@@ -753,3 +753,59 @@ fn anchors_dangling_refs_adr_lead_08_as_of_and_composable_diffs() {
     .expect_err("dangling reference must refuse anchor publication");
     assert!(matches!(bad_anc, AnchorError::DanglingReference { .. }));
 }
+
+#[test]
+fn public_lane_anchor_diff_filters_private_deltas_and_owner_persists_across_restart() {
+    let dir = temp_ledger_dir("lane-isolation-restart");
+    let lock_dig = hash::hash(b"lock");
+    let tz_dig = hash::hash(b"iana-2026a");
+    {
+        let mut store = LedgerStore::open(&dir, "local_testfs").expect("open 1");
+        let a0 = publish_anchor(&store, "anc_0", 1, 1, 1, tz_dig, lock_dig, "rev1", time_ev(1_700_002_000))
+            .expect("anc0");
+        store
+            .append_batch(
+                ContextId::CellFil,
+                "bat_priv",
+                "fplined-CELL-FIL",
+                "rev1",
+                lock_dig,
+                DurabilityClass::Durable,
+                vec![
+                    simple_delta("ff_pub", "filing", "public", b"pub-data"),
+                    simple_delta("ff_op", "filing", "operator", b"private-operator-data"),
+                ],
+                Vec::new(),
+                Some(time_ev(1_700_002_010)),
+            )
+            .expect("append mixed lanes");
+        let a1 = publish_anchor(&store, "anc_1", 1, 1, 1, tz_dig, lock_dig, "rev1", time_ev(1_700_002_020))
+            .expect("anc1");
+
+        // INV-RB-09: Public lane diff MUST hide operator-lane deltas even inside CELL-FIL!
+        let pub_diff = anchor_diff(&store, &a0, &a1, None, None, Some("public"));
+        assert_eq!(pub_diff.entries.len(), 1);
+        assert_eq!(pub_diff.entries[0].delta.subject, "ff_pub");
+
+        // Operator lane sees both public and operator deltas inside CELL-FIL.
+        let op_diff = anchor_diff(&store, &a0, &a1, None, None, Some("operator"));
+        assert_eq!(op_diff.entries.len(), 2);
+    }
+
+    // INV-SUB-08: Reopening LedgerStore MUST preserve CELL-FIL owner and refuse a rogue writer!
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").expect("reopen");
+    let rogue = reopened
+        .append_batch(
+            ContextId::CellFil,
+            "bat_rogue_after_restart",
+            "rogue-writer",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![simple_delta("ff_rogue", "filing", "public", b"hijack")],
+            Vec::new(),
+            Some(time_ev(1_700_002_030)),
+        )
+        .expect_err("rogue writer after restart must be refused");
+    assert!(matches!(rogue, LedgerError::DuplicateWriter { .. }));
+}

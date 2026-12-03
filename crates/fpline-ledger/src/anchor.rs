@@ -579,11 +579,15 @@ pub fn anchor_diff(
                 if kind_filter.is_some_and(|k| d.kind != k) {
                     continue;
                 }
-                if let Some(lane) = visible_lane
-                    && ctx.is_lane_shared()
-                    && d.lane != lane
-                {
-                    continue;
+                if let Some(lane) = visible_lane {
+                    // Confidentiality invariant (INV-RB-09, ADR-LEAD-08):
+                    // - Public callers ONLY ever observe `d.lane == "public"` across ALL contexts.
+                    // - Lane-shared contexts (`CELL-QUAR`, `CELL-AUD`) strictly isolate every lane.
+                    // - Non-public callers on non-lane-shared contexts observe `"public"` and their own lane,
+                    //   never another private lane's deltas.
+                    if d.lane != lane && (lane == "public" || ctx.is_lane_shared() || d.lane != "public") {
+                        continue;
+                    }
                 }
                 entries.push(DiffEntry {
                     context: ctx,
