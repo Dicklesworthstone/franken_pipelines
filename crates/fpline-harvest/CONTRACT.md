@@ -572,3 +572,34 @@ durable projections and the official Northwest qualification remain unfinished.
 The parser-backed tests exercise latest and exact reads, gaps, quantities,
 duplicates, withdrawals, amendments, repeated captures, schema pins, cut fences
 and current or retained disclosure restrictions.
+
+### BD-051 guarded CER vintage differences
+
+The vintage-diff read compares two explicitly named issuer revisions and raw
+SHA-256 identities, each at its own operational QueryCut. The request pins one
+exact series key, a half-open civil-day range, required quantities and one schema
+fingerprint. Both complete source histories are guarded together before either
+side can disclose a missing-target, conflict, schema or lookahead diagnostic.
+Known fenced endpoints refuse 208, unresolved same-revision payloads refuse 207,
+and incompatible schemas refuse 242. A missing capture is never evidence that
+the source reported an absent day.
+
+Every day retains both source states and all requested exact decimal values,
+raw tokens and original record locators. The result distinguishes added and
+withdrawn days, populated or blank quantities, numeric changes and changes in
+provenance. Equivalent decimal spellings do not become numeric amendments.
+Duplicate records remain visible as duplicate evidence; no row-order choice
+resolves them, and require_unambiguous refuses 207. A whole vintage that really
+lacks the exact series can be compared with one that introduces it.
+
+The view retains both original capture witnesses, the joined material sources,
+restrictions and admission witnesses, and both distinct cuts. Retained views
+reapply current rights and sender labels. Its deterministic identity binds the
+implementation, exact inputs and requested comparison. lineage_changed compares
+actual retained evidence, so moving a query clock without new eligible evidence
+does not itself count as a lineage change. The range is bounded to 4,096 days.
+
+This read describes evidence changes; it does not admit an amendment, declare
+freshness, establish complete decision coverage, reconstruct historical public
+availability from later retrieval, or publish a durable receipt. The library
+operation is available to consumers; service-backed CLI routing remains open.

@@ -17,7 +17,9 @@ use fpline_units::Rational;
 pub use history::{
     CerCoverageDayState, CerCoverageGap, CerCoverageQuantity, CerCoverageRead, CerCoverageRequest,
     CerCoverageView, CerCoverageWitness, CerDayCoverage, CerGasHistory, CerLastAvailable,
-    CerPublication, CerSeriesSnapshot, MAX_CER_COVERAGE_DAYS,
+    CerPublication, CerSeriesSnapshot, CerVintageChange, CerVintageDayDiff, CerVintageDayState,
+    CerVintageDiffRequest, CerVintageDiffView, CerVintageEndpoint, CerVintageObservation,
+    MAX_CER_COVERAGE_DAYS, MAX_CER_VINTAGE_DIFF_DAYS,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
