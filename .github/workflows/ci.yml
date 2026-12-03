@@ -299,6 +299,7 @@ jobs:
           fi
 
       - name: Validate the lane receipt with its BD-013 formats artifact
+        id: validate_lane_receipt
         if: always() && steps.lane_receipt.outcome == 'success'
         shell: bash
         run: |
@@ -306,6 +307,7 @@ jobs:
           "${XTASK_BIN}" check-ci --validate-receipt "ci-receipts/${{ matrix.lane_id }}.json" --json
 
       - name: Upload lane receipt
+        id: upload_lane_receipt
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -355,14 +357,16 @@ jobs:
             --lanes docs/delivery/lanes.toml \
             --out ci-receipts/aggregate.json \
             --json
+          test -s ci-receipts/aggregate.json
 
       - name: Upload aggregate receipt
+        id: upload_aggregate
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ci-aggregate-receipt
           path: ci-receipts/aggregate.json
-          if-no-files-found: warn
+          if-no-files-found: error
 
   plan_lint:
     name: "Plan & Registry Lint (GATE-PLAN-LINT-01 / BD-009)"

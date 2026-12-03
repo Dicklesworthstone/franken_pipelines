@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::check_deps::{parse_build_profiles_toml, parse_cargo_metadata_json};
+use crate::check_layers::visible_markdown_lines;
 use crate::check_roster::{evaluate_roster, parse_roster_str, RunnerVerdict};
 use crate::check_scaffold::EXPECTED_TOOLCHAIN;
 use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, timed_output};
@@ -41,6 +42,12 @@ const COVERED_PREFIXES: &[&str] = &["asupersync", "fsqlite", "frankensim"];
 const WORKSPACE_CLIPPY_COMMAND: &str = "cargo clippy --locked --workspace --all-targets -- -D warnings";
 const CODEC_FUZZ_CHECK_COMMAND: &str = "cargo check --locked --manifest-path crates/fpline-formats/fuzz/Cargo.toml --all-targets";
 const FORMATS_PROBE_COMMAND: &str = r#"cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-formats --test e2e_bd_013 -- --exact e2e_bd_013_formats_codec"#;
+const FOUNDATION_TEST_COMMAND: &str = r#"cargo test --locked --no-fail-fast --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p fpline-registry -p fpline-envelope -p fpline-claim -p fpline-authz -p fpline-forecast -p fpline-verbs -p fpline-cli -p fpline-xbrl -p fpline-harvest -p fpline-filing -p fpline-cos -p fpline-tariff -p fpline-regscreen -p fpline-ratebase -p fpline-crosswalk -p fpline-coupon --features fpline-coupon/m0-ratebase"#;
+const XTASK_TEST_COMMAND: &str = r#"cargo test --locked --target "${{ matrix.target }}" ${{ matrix.cargo_flag }} -p xtask"#;
+const VALIDATE_LANE_COMMAND: &str = r#""${XTASK_BIN}" check-ci --validate-receipt "ci-receipts/${{ matrix.lane_id }}.json" --json"#;
+const VALIDATE_LANE_CONDITION: &str = "always() && steps.lane_receipt.outcome == 'success'";
+const PLAN_PATH: &str = "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md";
+const STACK_LOCK_PATH: &str = "franken-stack.lock";
 const LANE_RESULT_ARG: &str = r#"--lane-job-result "${{ needs.lane.result }}" \"#;
 const PLAN_LINT_RESULT_ARG: &str = r#"--plan-lint-result "${{ needs.plan_lint.result }}" \"#;
 const ALL_ADRS: &[&str] = &[
@@ -586,11 +593,13 @@ fn require_workflow_gate<'a>(
         let Some((key, value)) = property.split_once(':') else { continue };
         let scalar = trim_yaml_scalar(value).trim();
         let condition = scalar.strip_prefix("${{").and_then(|v| v.strip_suffix("}}")).unwrap_or(scalar).trim();
+        let allowed_condition = matches!(condition, "true" | "success()" | "always()")
+            || (gate == "validate_lane_receipt" && condition == VALIDATE_LANE_CONDITION)
+            || (gate == "foundation_contract_tests"
+                && condition == "!cancelled() && steps.roster_gate.outcome == 'success'");
         match trim_yaml_scalar(key) {
             // Required gates permit only the known success conditions used by this workflow.
-            "if" if !matches!(condition, "true" | "success()" | "always()")
-                && !(gate == "foundation_contract_tests"
-                    && condition == "!cancelled() && steps.roster_gate.outcome == 'success'") => {
+            "if" if !allowed_condition => {
                 errors.push(format!("ci_wf_disabled_gate ({label}): {gate} has unsupported if: {value}"));
             }
             "continue-on-error" if condition != "false" => {
@@ -627,6 +636,7 @@ fn required_workflow_steps(
     let Some(&(job_property_indent, _)) = lines.first() else { return BTreeMap::new() };
     require_workflow_gate(workflow_properties(&lines, job_property_indent), label, job, errors);
     let mut found = BTreeMap::new();
+    let mut order = Vec::new();
     if let Some(index) = lines.iter().position(|&(indent, line)| indent == job_property_indent && line == "steps:")
         && let Some(&(step_indent, _)) = lines.get(index + 1)
     {
@@ -639,13 +649,37 @@ fn required_workflow_steps(
             let step = &rest[1..end];
             let properties = || std::iter::once(first_property).chain(workflow_properties(step, step_indent + 2));
             if let Some(id) = properties().find_map(|p| p.strip_prefix("id:").map(trim_yaml_scalar))
-                && step_ids.contains(&id)
+                && let Some(index) = step_ids.iter().position(|step_id| *step_id == id)
             {
+                order.push(index);
                 require_workflow_gate(properties(), label, id, errors);
-                if matches!(id, "lane_receipt" | "verify_aggregate")
+                if matches!(id, "lane_receipt" | "upload_lane_receipt" | "verify_aggregate" | "upload_aggregate")
                     && !properties().any(|property| property == "if: always()")
                 {
                     errors.push(format!("ci_wf_failure_receipt ({label}): {job}.{id} must run after failures"));
+                }
+                if id == "validate_lane_receipt"
+                    && !properties().any(|p| p.strip_prefix("if: ").map(str::trim) == Some(VALIDATE_LANE_CONDITION))
+                {
+                    errors.push(format!("ci_wf_failure_receipt ({label}): {job}.{id} must validate every emitted receipt"));
+                }
+                if matches!(id, "foundation_contract_tests" | "xtask_tests" | "validate_lane_receipt" | "verify_aggregate")
+                    && !properties().any(|property| property == "shell: bash")
+                {
+                    errors.push(format!("ci_wf_check_execution ({label}): {job}.{id} must execute its Bash script"));
+                }
+                if id == "upload_aggregate" {
+                    let with = step.iter()
+                        .skip_while(|&&(indent, line)| indent != step_indent + 2 || line != "with:")
+                        .skip(1)
+                        .take_while(|&&(indent, _)| indent > step_indent + 2);
+                    let inputs = with.filter(|&&(indent, _)| indent == step_indent + 4)
+                        .map(|&(_, line)| line).collect::<Vec<_>>();
+                    if !properties().any(|p| p == "uses: actions/upload-artifact@v4")
+                        || inputs != ["name: ci-aggregate-receipt", "path: ci-receipts/aggregate.json", "if-no-files-found: error"]
+                    {
+                        errors.push(format!("ci_wf_aggregate_artifact ({label}): aggregate receipt upload must fail on missing output"));
+                    }
                 }
                 let run = step.iter().position(|&(indent, line)| indent == step_indent + 2 && line == "run: |")
                     .map_or(&[][..], |n| &step[n + 1..]);
@@ -655,6 +689,9 @@ fn required_workflow_steps(
             }
             rest = &rest[end..];
         }
+    }
+    if order.windows(2).any(|pair| pair[0] >= pair[1]) {
+        errors.push(format!("ci_wf_gate_order ({label}): required steps in {job} are reordered or repeated"));
     }
     for id in step_ids {
         if !found.contains_key(*id) {
@@ -668,12 +705,25 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
     let mut errs = validate_workflow_yaml(raw, lanes, label);
     let clean = strip_yaml_comments(raw);
     let lane = required_workflow_steps(&clean, "lane", &[
-        "workspace_checks", "roster_gate", "scaffold_check", "foundation_contract_tests",
+        "roster_gate", "scaffold_check", "foundation_contract_tests", "workspace_checks",
         "clippy_check", "fuzz_check", "core_tests", "formats_tests", "xtask_tests", "lane_receipt",
+        "validate_lane_receipt", "upload_lane_receipt",
     ], label, &mut errs);
     required_workflow_steps(&clean, "plan_lint", &[], label, &mut errs);
-    let aggregate = required_workflow_steps(&clean, "aggregate", &["verify_aggregate"], label, &mut errs);
+    let aggregate = required_workflow_steps(&clean, "aggregate", &["verify_aggregate", "upload_aggregate"], label, &mut errs);
     let step_lines = |id: &str| lane.get(id).map_or(&[][..], Vec::as_slice);
+    for (step, body) in [
+        ("foundation_contract_tests", &["set -euo pipefail", FOUNDATION_TEST_COMMAND][..]),
+        ("xtask_tests", &[
+            "set -euo pipefail", r#"test "${BD004_REQUIRE_CARGO_DENY}" = "1""#,
+            "command -v cargo-deny >/dev/null 2>&1", XTASK_TEST_COMMAND,
+        ]),
+        ("validate_lane_receipt", &["set -euo pipefail", VALIDATE_LANE_COMMAND]),
+    ] {
+        if step_lines(step) != body {
+            errs.push(format!("ci_wf_check_execution ({label}): missing executable {step} gate"));
+        }
+    }
     for (step, command) in [
         ("clippy_check", WORKSPACE_CLIPPY_COMMAND),
         ("fuzz_check", CODEC_FUZZ_CHECK_COMMAND),
@@ -684,11 +734,14 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
         }
     }
     let checks = step_lines("workspace_checks");
-    if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.windows(6).any(|lines| {
-        lines == ["cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\",
-            "--require-live \\", r#"--candidate-rev "${GITHUB_SHA}" \"#,
-            LANE_RESULT_ARG, PLAN_LINT_RESULT_ARG]
-    })) {
+    let aggregate_body = [
+        "set -euo pipefail", "mkdir -p ci-receipts",
+        "cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\",
+        "--require-live \\", r#"--candidate-rev "${GITHUB_SHA}" \"#,
+        LANE_RESULT_ARG, PLAN_LINT_RESULT_ARG, "--lanes docs/delivery/lanes.toml \\",
+        "--out ci-receipts/aggregate.json \\", "--json", "test -s ci-receipts/aggregate.json",
+    ];
+    if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.as_slice() == aggregate_body) {
         errs.push(format!("ci_wf_live_aggregate ({label}): CI must require live lane receipts"));
     }
     let wrapped = [
@@ -756,9 +809,12 @@ pub(crate) fn validate_single_adr(adr_id: &str, text: &str) -> Vec<String> {
     let mut errs = Vec::new();
     let norm = norm_text(text);
     let sentences: Vec<&str> = norm.split(['.', '\n']).collect();
+    let has_citation = |path: &str, origin: &str| {
+        visible_markdown_lines(text).any(|line| line.contains(path) && line.contains(origin))
+    };
 
     if adr_id.starts_with("ADR-LEAD-0") && adr_id != "ADR-LEAD-08"
-        && (!text.contains("planning/draft/ASSEMBLY_NOTES.md") || !text.contains("Lead decisions on REGISTRIES.md open points"))
+        && !has_citation("planning/draft/ASSEMBLY_NOTES.md", "Lead decisions on REGISTRIES.md open points")
     {
         errs.push(format!("adr_provenance_missing ({adr_id}): must cite planning/draft/ASSEMBLY_NOTES.md lead decisions"));
     }
@@ -803,15 +859,38 @@ pub(crate) fn validate_single_adr(adr_id: &str, text: &str) -> Vec<String> {
             }
         }
         "ADR-LEAD-04" => {
-            if !sentences.iter().any(|s| s.contains("6xx") && s.contains("exit") && s.contains('7')) {
-                errs.push(format!("adr_lead_04_missing_exit7 ({adr_id}): must assign 6xx refusals to exit code 7"));
-            }
-            for s in &sentences {
-                if s.contains("exit") && (s.contains("code 3") || s.contains("exit 3") || s.contains("exits 3"))
-                    && !["not", "never", "no aliasing"].iter().any(|w| s.contains(w))
-                {
-                    errs.push(format!("adr_lead_04_wrong_exit_code ({adr_id}): 6xx refusals must exit 7, never 3"));
+            let mut assigns_exit7 = false;
+            let mut in_decision = false;
+            for line in visible_markdown_lines(text) {
+                if line.starts_with("## ") {
+                    in_decision = line == "## Decision";
+                    continue;
                 }
+                for sentence in norm_text(line).split(['.', ';', ',']) {
+                    let words = sentence.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                        .filter(|word| !word.is_empty()).collect::<Vec<_>>();
+                    if !in_decision && !words.iter().any(|word| matches!(*word, "6xx" | "gym" | "gym-class")) {
+                        continue;
+                    }
+                    for (i, _) in words.iter().enumerate().filter(|(_, word)| matches!(**word, "exit" | "exits")) {
+                        if words[..i].iter().any(|word| matches!(*word, "no" | "not" | "never")) {
+                            continue;
+                        }
+                        let code = words[i + 1..].iter().copied()
+                            .find(|word| !matches!(*word, "with" | "process" | "exit" | "code"));
+                        match code {
+                            Some("7") if in_decision && words.contains(&"6xx") => assigns_exit7 = true,
+                            Some(code) if code.parse::<i64>().is_ok() && code != "7" => {
+                                errs.push(format!("adr_lead_04_wrong_exit_code ({adr_id}): 6xx refusals must exit 7; found {code}"));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if !assigns_exit7 {
+                errs.push(format!("adr_lead_04_missing_exit7 ({adr_id}): decision must assign 6xx refusals to exit code 7"));
             }
         }
         "ADR-LEAD-05" => {
@@ -835,7 +914,7 @@ pub(crate) fn validate_single_adr(adr_id: &str, text: &str) -> Vec<String> {
             }
         }
         "ADR-LEAD-08"
-            if !text.contains("planning/review/R9_LEAD_DECISIONS.md") || !text.contains("L9-03") =>
+            if !has_citation("planning/review/R9_LEAD_DECISIONS.md", "L9-03") =>
         {
             errs.push(format!("adr_provenance_missing ({adr_id}): must cite planning/review/R9_LEAD_DECISIONS.md L9-03"));
         }
@@ -1083,16 +1162,28 @@ pub(crate) fn compute_determinism_digests(
             "ci_ka_sub_12_digest_invalid: expected blake3:<64 hex> KA-SUB-12 output digest, got `{ka_sub_12_output_digest}`"
         ));
     }
-    let mut profs = resolved_profiles.to_vec();
-    profs.sort();
-    let exact = blake3::prefixed_digest(format!(
-        "fpline.ci.exact/1\nrev={rev}\nplan={plan_rev}\nlock={lock_dig}\ntoolchain={EXPECTED_TOOLCHAIN}\nprofiles={}\nlanes={lanes_dig}\nrulings={rulings_dig}\n",
-        profs.join(",")
-    ).as_bytes());
+    let exact = compute_exact_digest(rev, plan_rev, lock_dig, resolved_profiles, lanes_dig, rulings_dig);
     let bp = blake3::prefixed_digest(format!(
         "fpline.ci.bitwise_portable/2\nexact={exact}\nka_sub_12_output={ka_sub_12_output_digest}\n",
     ).as_bytes());
     Ok((exact, bp))
+}
+
+fn compute_exact_digest(
+    rev: &str, plan_rev: &str, lock_dig: &str, resolved_profiles: &[String],
+    lanes_dig: &str, rulings_dig: &str,
+) -> String {
+    let mut profiles = resolved_profiles.to_vec();
+    profiles.sort();
+    blake3::prefixed_digest(format!(
+        "fpline.ci.exact/1\nrev={rev}\nplan={plan_rev}\nlock={lock_dig}\ntoolchain={EXPECTED_TOOLCHAIN}\nprofiles={}\nlanes={lanes_dig}\nrulings={rulings_dig}\n",
+        profiles.join(",")
+    ).as_bytes())
+}
+
+fn read_ci_digest(path: &Path, code: &str) -> Result<String, String> {
+    fs::read(path).map(|bytes| blake3::prefixed_digest(&bytes))
+        .map_err(|error| format!("{code} ({}): {error}", path.display()))
 }
 
 pub(crate) fn parse_checks_kv(raw: &str, label: &str) -> Result<BTreeMap<String, String>, Vec<String>> {
@@ -1528,6 +1619,28 @@ fn require_live_aggregate(agg: &mut AggregateReceipt) {
     }
 }
 
+fn verify_live_aggregate_inputs(
+    agg: &AggregateReceipt, plan: &Path, lock: &Path, lanes: &Path, rulings: &Path,
+) -> Result<(), String> {
+    let plan_digest = read_ci_digest(plan, "ci_plan_read")?;
+    if agg.plan_rev != plan_digest {
+        return Err("ci_agg_stale_plan: live lane plan_rev differs from the checkout plan digest".into());
+    }
+    let lock_digest = read_ci_digest(lock, "ci_stack_lock_read")?;
+    if agg.stack_lock_digest != lock_digest {
+        return Err("ci_agg_stale_lock: live lane stack_lock_digest differs from the checkout lock digest".into());
+    }
+    let lanes_digest = read_ci_digest(lanes, "ci_lanes_read")?;
+    let rulings_digest = read_ci_digest(rulings, "ci_rulings_read")?;
+    let exact = compute_exact_digest(
+        &agg.candidate_rev, &plan_digest, &lock_digest, &agg.resolved_profiles, &lanes_digest, &rulings_digest,
+    );
+    if agg.exact_digest.as_deref() != Some(exact.as_str()) {
+        return Err("ci_agg_exact_unbound: live lane Exact digest differs from the checkout inputs".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_fixtures_dir(fixture_dir: &Path, lanes: &LanesConfig) -> Result<(usize, usize), Vec<String>> {
     let pinned = verify_pinned_manifest(fixture_dir)?;
     let raw = fs::read_to_string(fixture_dir.join("manifest.json")).map_err(|e| vec![format!("ci_fixture_manifest: {e}")])?;
@@ -1750,17 +1863,14 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut resolved_profiles: Option<Vec<String>> = vals.get("--resolved-profiles")
                 .map(|s| s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect::<Vec<_>>())
                 .filter(|v| !v.is_empty());
-            let read_dig = |p: &Path, code: &str| -> Result<String, String> {
-                fs::read(p).map(|b| blake3::prefixed_digest(&b)).map_err(|e| format!("{code} ({}): {e}", p.display()))
-            };
-            let plan_p = PathBuf::from(get("--plan", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"));
-            let lock_p = PathBuf::from(get("--stack-lock", "franken-stack.lock"));
+            let plan_p = PathBuf::from(get("--plan", PLAN_PATH));
+            let lock_p = PathBuf::from(get("--stack-lock", STACK_LOCK_PATH));
             let rulings_p = golden_p.join("lead-rulings.md");
             let (plan_rev, lock_dig, lanes_dig, rulings_dig) = match (
-                read_dig(&plan_p, "ci_plan_read"),
-                read_dig(&lock_p, "ci_stack_lock_read"),
-                read_dig(&lanes_p, "ci_lanes_read"),
-                read_dig(&rulings_p, "ci_rulings_read"),
+                read_ci_digest(&plan_p, "ci_plan_read"),
+                read_ci_digest(&lock_p, "ci_stack_lock_read"),
+                read_ci_digest(&lanes_p, "ci_lanes_read"),
+                read_ci_digest(&rulings_p, "ci_rulings_read"),
             ) {
                 (Ok(a), Ok(b), Ok(c), Ok(d)) => (a, b, c, d),
                 (r1, r2, r3, r4) => {
@@ -1861,7 +1971,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "--aggregate-receipts" => {
             let dir = PathBuf::from(get("--aggregate-receipts", ""));
-            let cfg = match fs::read_to_string(&lanes_p).map_err(|e| vec![format!("ci_lanes_read: {e}")]).and_then(|s| validate_lanes_toml(&s, &lanes_p.display().to_string())) {
+            let lanes_path = root.join(&lanes_p);
+            let cfg = match fs::read_to_string(&lanes_path).map_err(|e| vec![format!("ci_lanes_read: {e}")]).and_then(|s| validate_lanes_toml(&s, &lanes_path.display().to_string())) {
                 Ok(c) => c, Err(es) => return emit_result(json_out, "aggregate-receipts", &es),
             };
             let entries = match fs::read_dir(&dir) { Ok(e) => e, Err(e) => return emit_result(json_out, "aggregate-receipts", &[format!("ci_agg_read_dir: {e}")]) };
@@ -1880,6 +1991,14 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut agg = aggregate_lane_receipts(&receipts, &cfg);
             if bools.contains("--require-live") {
                 require_live_aggregate(&mut agg);
+                if agg.verdict != "FAIL"
+                    && let Err(error) = verify_live_aggregate_inputs(
+                        &agg, &root.join(get("--plan", PLAN_PATH)), &root.join(get("--stack-lock", STACK_LOCK_PATH)),
+                        &lanes_path, &root.join(&golden_p).join("lead-rulings.md"),
+                    )
+                {
+                    read_errs.push(error);
+                }
                 if let Some(digest) = &agg.profiles_digest {
                     let verify = || -> Result<(), String> {
                         if let Some(rev) = vals.get("--candidate-rev") && *rev != agg.candidate_rev {
@@ -1995,6 +2114,49 @@ mod tests {
             assert!(workflow.contains(from), "mutation source drift: {from}");
             let errs = validate_live_workflow(&workflow.replacen(from, to, 1), &cfg, "mutated");
             assert!(errs.iter().any(|e| e.contains(diagnostic)), "{from}: {errs:?}");
+        }
+    }
+
+    #[test]
+    fn live_workflow_rejects_noop_gates_missing_validation_and_early_success() {
+        let cfg = load_live_lanes();
+        let workflow = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        assert!(validate_live_workflow(&workflow, &cfg, "baseline").is_empty());
+        for (command, step) in [
+            (FOUNDATION_TEST_COMMAND, "foundation_contract_tests"),
+            (XTASK_TEST_COMMAND, "xtask_tests"),
+            (VALIDATE_LANE_COMMAND, "validate_lane_receipt"),
+        ] {
+            let mutated = workflow.replacen(command, ":", 1);
+            assert_ne!(mutated, workflow, "{step} mutation is required");
+            let errors = validate_live_workflow(&mutated, &cfg, "noop");
+            assert!(errors.iter().any(|error| error == &format!(
+                "ci_wf_check_execution (noop): missing executable {step} gate",
+            )), "{step}: {errors:?}");
+        }
+        let validate_start = workflow.find("      - name: Validate the lane receipt").unwrap();
+        let validate_end = workflow.find("      - name: Upload lane receipt").unwrap();
+        let validate_step = &workflow[validate_start..validate_end];
+        let missing = workflow.replacen(validate_step, "", 1);
+        let errors = validate_live_workflow(&missing, &cfg, "missing");
+        assert!(errors.iter().any(|error| error == "ci_wf_missing_gate (missing): required step lane.validate_lane_receipt"), "{errors:?}");
+
+        let receipt_step = "      - name: Emit per-lane BDF-010 receipt";
+        let reordered = missing.replacen(receipt_step, &format!("{validate_step}{receipt_step}"), 1);
+        assert!(reordered.contains(validate_step));
+        let errors = validate_live_workflow(&reordered, &cfg, "order");
+        assert_eq!(errors, ["ci_wf_gate_order (order): required steps in lane are reordered or repeated"]);
+
+        let aggregate_start = "          cargo run --locked -p xtask -- check-ci";
+        let early_success = format!("          exit 0\n{aggregate_start}");
+        for (from, to, diagnostic) in [
+            (aggregate_start, early_success.as_str(), "ci_wf_live_aggregate"),
+            ("          test -s ci-receipts/aggregate.json\n", "", "ci_wf_live_aggregate"),
+            ("          if-no-files-found: error", "          if-no-files-found: warn", "ci_wf_aggregate_artifact"),
+        ] {
+            assert!(workflow.contains(from), "mutation source drift: {from}");
+            let errors = validate_live_workflow(&workflow.replacen(from, to, 1), &cfg, "aggregate");
+            assert!(errors.iter().any(|error| error.starts_with(diagnostic)), "{from}: {errors:?}");
         }
     }
 
@@ -2179,6 +2341,52 @@ mod tests {
     }
 
     #[test]
+    fn live_aggregate_rejects_unanimous_stale_plan_and_unbound_exact() {
+        let root = repo_root();
+        let cfg = load_live_lanes();
+        let plan = root.join(PLAN_PATH);
+        let lock = root.join(STACK_LOCK_PATH);
+        let lanes = root.join("docs/delivery/lanes.toml");
+        let rulings = root.join("data/golden/bd-008/lead-rulings.md");
+        let plan_digest = read_ci_digest(&plan, "plan").unwrap();
+        let lock_digest = read_ci_digest(&lock, "lock").unwrap();
+        let lanes_digest = read_ci_digest(&lanes, "lanes").unwrap();
+        let rulings_digest = read_ci_digest(&rulings, "rulings").unwrap();
+        let fixture_digest = Json::Str(blake3::prefixed_digest(b"profile receipt fixture"));
+        let evidence = Json::Object(BTreeMap::from([
+            ("activation_history".into(), Json::Str("current_workspace_snapshot_only".into())),
+            ("profiles_digest".into(), fixture_digest.clone()),
+            ("gate_digests".into(), Json::Object(profile_receipts::GATES.into_iter()
+                .map(|gate| (gate.to_owned(), fixture_digest.clone())).collect())),
+            ("inactive_profiles".into(), Json::Object(BTreeMap::new())),
+        ]));
+        let aggregate = |reported_plan: &str, exact_override: Option<&str>| {
+            let receipts = EXPECTED_LANES.iter().map(|(id, target, mode, _)| {
+                let mut lane = synthetic_green_receipt(id, target, mode);
+                lane.evidence_class = "live_ci".into();
+                lane.candidate_rev = "a".repeat(40);
+                lane.plan_rev = reported_plan.into();
+                lane.stack_lock_digest = lock_digest.clone();
+                lane.profile_receipts = Some(profile_receipts::Evidence::parse(&evidence, &lane.declared_profiles).unwrap());
+                let exact = compute_exact_digest(
+                    &lane.candidate_rev, reported_plan, &lock_digest, &lane.declared_profiles, &lanes_digest, &rulings_digest,
+                );
+                lane.exact_digest = Some(exact_override.map_or(exact, str::to_owned));
+                (format!("{id}.json"), render_lane_receipt_json(&lane))
+            }).collect::<Vec<_>>();
+            let agg = aggregate_lane_receipts(&receipts, &cfg);
+            assert!(agg.qualified, "the four lanes must agree before checkout binding: {:?}", agg.diagnostics);
+            verify_live_aggregate_inputs(&agg, &plan, &lock, &lanes, &rulings)
+        };
+        assert!(aggregate(&plan_digest, None).is_ok());
+        let stale = blake3::prefixed_digest(b"past plan");
+        let error = aggregate(&stale, None).unwrap_err();
+        assert!(error.starts_with("ci_agg_stale_plan:"), "{error}");
+        let error = aggregate(&plan_digest, Some(&stale)).unwrap_err();
+        assert!(error.starts_with("ci_agg_exact_unbound:"), "{error}");
+    }
+
+    #[test]
     fn ci_matrix_missing_release() {
         let raw = fs::read_to_string(repo_root().join("data/fixtures/bd-008/lanes_missing_l4.toml")).expect("fixture");
         let errs = validate_lanes_toml(&raw, "lanes_missing_l4.toml").expect_err("must fail without L4");
@@ -2322,6 +2530,26 @@ mod tests {
     }
 
     // --- Finding 8.8 unmasked ADR guards & missing source files ---
+    #[test]
+    fn lead_adr_requires_operative_exit7_and_visible_provenance() {
+        let root = repo_root();
+        let lead4 = fs::read_to_string(root.join("docs/adr/ADR-LEAD-04.md")).unwrap();
+        assert!(validate_single_adr("ADR-LEAD-04", &lead4).is_empty());
+        let wrong = lead4.replacen("**`7`**", "**`70`**", 1);
+        assert_ne!(wrong, lead4);
+        let errors = validate_single_adr("ADR-LEAD-04", &wrong);
+        assert!(errors.iter().any(|error| error.starts_with("adr_lead_04_wrong_exit_code") && error.ends_with("70")), "{errors:?}");
+
+        let lead8 = fs::read_to_string(root.join("docs/adr/ADR-LEAD-08.md")).unwrap();
+        assert!(validate_single_adr("ADR-LEAD-08", &lead8).is_empty());
+        let origin = lead8.lines().find(|line| line.contains("planning/review/R9_LEAD_DECISIONS.md") && line.contains("L9-03")).unwrap();
+        let hidden = lead8.replacen(origin, &format!("<!--\n{origin}\n-->"), 1);
+        assert_ne!(hidden, lead8);
+        let errors = validate_single_adr("ADR-LEAD-08", &hidden);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("adr_provenance_missing"), "{errors:?}");
+    }
+
     #[test]
     fn lead_adr_and_rng_unmasked_guards() {
         let f1 = fs::read_to_string(repo_root().join("data/fixtures/bd-008/adr_lead_01_bad_rts.md")).expect("f1");
