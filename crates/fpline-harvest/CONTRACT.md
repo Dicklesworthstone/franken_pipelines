@@ -450,3 +450,26 @@ conflicts, disappearing known rows, partial-roster conflicts, later recovery,
 source-capture locator ownership and current-rights revocation. Operational
 acquisition, durable source admission, real complete historical panels and the
 full qualification receipts remain unfinished; BD-052 remains open.
+
+### BD-050 finite harvest plans
+
+HarvestPlan prepares an immutable, finite schedule from exact SourceRequests,
+the existing source catalogue and current policy. One primary source, world,
+material manifest, sender and credential scope covers its complete allowlist.
+Only canonical HTTPS Data endpoints are accepted. The fixed client must match
+the admitted policy capture. Cadence, window, dataset, generation, conditional
+request policy and governor configuration participate in the plan fingerprint.
+
+Dispatch rechecks current source and disclosure permissions before spending the
+shared governor budget. Original confidentiality remains attached to diagnostics.
+Only the initial request may use attempt zero; an allowlisted retry or redirect
+requires the preceding attempt's recorded completion. Attempts bind the declared
+idempotency key, slot and ordinal, so rebuilding a plan or changing its settings
+cannot spend the same work twice. New work requires a new generation. Exact
+endpoint and permission checks also apply to every retry and redirect.
+
+The plan provides deterministic due times and request metadata; it does not run
+a timer, perform a request, resolve credentials or admit response bytes. The
+service must own the source-epoch lock and persist governor state. Tests exercise
+real source-policy guards, shared budgets, checkpoint restoration, repeated
+intent, changed epochs, off-plan endpoints and retained confidentiality.
