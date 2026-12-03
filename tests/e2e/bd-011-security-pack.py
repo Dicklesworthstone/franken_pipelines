@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 import testlog_v1 as tl
@@ -94,6 +95,34 @@ writer = tl.TestlogWriter(
     },
     git_label=git_label,
 )
+
+
+def run_workspace_check(step, args):
+    started = time.monotonic_ns()
+    try:
+        return run_redacted("xtask", XTASK_BIN, bin_digest, args, REPO_ROOT)
+    except subprocess.TimeoutExpired as exc:
+        elapsed_ms = (time.monotonic_ns() - started) / 1_000_000.0
+        reason = f"{step} timed out after {exc.timeout:g}s"
+        writer.emit(
+            step=step,
+            gate="GATE-SEC-01",
+            inputs={"bin:xtask": bin_digest},
+            expected=None,
+            observed={"t": "str", "v": "timeout"},
+            cmp_op="none",
+            verdict="FAIL",
+            decision="none",
+            reason=reason,
+            refusal=None,
+            fault=None,
+            exec_rec=None,
+            elapsed_ms=elapsed_ms,
+        )
+        writer.finish_and_write(LOG_PATH)
+        print(reason, file=sys.stderr)
+        raise SystemExit(1) from None
+
 
 # 0. Parse and compare EVERY pin in data/golden/bd-011/digests.blake3 (all 11 files)
 pin_entries: list[tuple[str, str]] = []
@@ -342,10 +371,10 @@ process_temp_tool_state = (
     else None
 )
 target_dir_tool_state = "target" if os.path.isdir(fpath("target")) else None
-proc, exec_rec, dt = run_redacted(
-    "xtask", XTASK_BIN, bin_digest,
+checkout_scan_step = "secrets.clean_repo_expanded_scan"
+proc, exec_rec, dt = run_workspace_check(
+    checkout_scan_step,
     ["check-security", "--scan-secrets", "--root", ".", "--json"],
-    REPO_ROOT,
 )
 parsed = parse_json_out(proc)
 findings = parsed.get("findings", [])
@@ -378,7 +407,7 @@ if not ok:
         ]
         scan_failure += "; redacted findings=" + json.dumps(redacted, ensure_ascii=True)
 writer.emit(
-    step="secrets.clean_repo_expanded_scan",
+    step=checkout_scan_step,
     gate="GATE-SEC-01",
     inputs={"fixtures": fixtures_digest, "fuzz_registry": fuzz_digest, "injection_patterns": patterns_digest, "threat_model": threat_digest},
     expected={**tl.capture_typed_value({"findings": 0, **tool_state_evidence}), "src": "spec:BD-011"},
@@ -398,10 +427,10 @@ writer.emit(
 )
 
 # 6. Emit GATE-SEC-01 scaffold receipt for BD-103 handoff (including live SBOM digest + honest NOT-RUN smoke)
-proc, exec_rec, dt = run_redacted(
-    "xtask", XTASK_BIN, bin_digest,
+scaffold_step = "scaffold.gate_sec_01_receipt"
+proc, exec_rec, dt = run_workspace_check(
+    scaffold_step,
     ["check-security", "--scaffold-receipt", "--root", ".", "--json"],
-    REPO_ROOT,
 )
 parsed = parse_json_out(proc)
 sc_smoke_targets = (parsed.get("wiring_smoke_1e3") or {}).get("targets", [])
@@ -430,7 +459,7 @@ ok = (
     and census_profiles == {"m0", "m0-kill-fsql"}
 )
 writer.emit(
-    step="scaffold.gate_sec_01_receipt",
+    step=scaffold_step,
     gate="GATE-SEC-01",
     inputs={"fixtures": fixtures_digest, "fuzz_registry": fuzz_digest, "injection_patterns": patterns_digest, "threat_model": threat_digest},
     expected={"t": "str", "v": "PASS:scaffold_v0:BD-103:false:true:true", "src": "spec:BD-011"},
