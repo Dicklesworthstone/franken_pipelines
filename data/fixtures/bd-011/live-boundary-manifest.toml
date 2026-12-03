@@ -10,17 +10,17 @@ schema = 1
 name = "blake3"
 version = "1.8.2"
 c_compilation = true
-assembly = false
+assembly = true
 build_script_compilation = true
-unsafe_ffi_boundary = "pure-rust-forced-fd-core-00:pure+no_sse2+no_sse41+no_avx2+no_avx512+no_neon"
+unsafe_ffi_boundary = "Target- and feature-gated native SIMD paths include C intrinsics and build-script-selected x86-64 .S/.asm objects (build.rs, c/). The locked workspace forces pure, no_sse2, no_sse41, no_avx2, no_avx512 and no_neon (FD-CORE-00)."
 
 [[package]]
 name = "libm"
 version = "0.2.15"
 c_compilation = false
-assembly = false
+assembly = true
 build_script_compilation = true
-unsafe_ffi_boundary = "none"
+unsafe_ffi_boundary = "Feature- and target-gated x86 SSE2 and AArch64 NEON inline assembly (src/math/arch/x86.rs, src/math/arch/aarch64.rs). The locked default resolution selects force-soft-floats, which disables these paths in M0."
 
 [[package]]
 name = "proc-macro2"
@@ -76,7 +76,7 @@ version = "3.2.0"
 c_compilation = false
 assembly = true
 build_script_compilation = true
-unsafe_ffi_boundary = "Rust toolchain probe (build.rs). Unsafe Rust decoding and target-specific SIMD/inlined assembly in the varint path (src/de, src/varint/simd.rs)."
+unsafe_ffi_boundary = "Rust toolchain probe (build.rs). Unsafe Rust decoding and target-specific SIMD/inline assembly in the varint path (src/de, src/varint/simd.rs). The async-fiber feature gates native-ABI context-switch assembly (src/de/async_fiber.rs)."
 
 [[package]]
 name = "crc32fast"
