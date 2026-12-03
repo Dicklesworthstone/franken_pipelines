@@ -5,13 +5,18 @@ edition.workspace = true
 publish.workspace = true
 license-file = "../../LICENSE"
 repository.workspace = true
+description = "fpline robot CLI with offline public discovery, F1 stopped-daemon handling, and Unix-socket fplined transport (BD-045)"
 
 [[bin]]
 name = "fpline"
 path = "src/main.rs"
 
+[features]
+m0 = []
+
 [dependencies]
 fpline-verbs = { path = "../fpline-verbs" }
+fpline-runtime = { path = "../fpline-runtime" }
 
 [lints]
 workspace = true

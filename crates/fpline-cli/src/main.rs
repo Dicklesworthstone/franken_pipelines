@@ -1,12 +1,22 @@
-//! Offline public discovery. No ambient session, private store, or network I/O.
+//! Faceplate robot CLI (`fpline`, BD-045):
+//! - Offline public discovery (`stack show`, `robot-docs`, `--schema`, `--help`) with zero ambient I/O.
+//! - Daemon-backed M0 verbs (`doctor`, `log`, `anchor`, `repair`, `filing`, `tariff`, `cert`, `snapshot`)
+//!   over local Unix socket to `fplined`, enforcing §39.11 F1 stopped-daemon exit 4.
+//! - Designed exits are strictly 0 and 2..=9 (never exit 1), with 1 valid `FMT-ENV-1` line on stdout.
 #![forbid(unsafe_code)]
 mod catalog;
+mod client;
 
 use catalog::{Handler, VERB};
+use fpline_verbs::StackSnapshot as Snapshot;
 use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json};
 use fpline_verbs::{DocsFilter, SurfaceCatalog, SurfaceError};
-use fpline_verbs::StackSnapshot as Snapshot;
-use std::{collections::BTreeMap, io::{self, IsTerminal, Write}, process};
+use std::time::Instant;
+use std::{
+    collections::BTreeMap,
+    io::{self, IsTerminal, Write},
+    process,
+};
 
 type Fields = BTreeMap<String, JsonValue>;
 
@@ -15,31 +25,55 @@ struct Reply {
     data: Fields,
     exit: ExitCode,
     human: String,
+    pre_encoded: Option<Vec<u8>>,
 }
 
 impl Reply {
     fn diagnostic(exit: ExitCode, message: &str) -> Self {
-        // Parser/environment diagnostics have no registered domain refusal code.
+        // Parser/environment diagnostics have no registered domain refusal code and never echo user args.
         Self {
             verb: "faceplate.diagnostic",
             data: BTreeMap::from([
                 ("exit_code".into(), JsonValue::unsigned(exit as u64)),
                 ("diagnostic".into(), JsonValue::string(message)),
             ]),
-            exit, human: message.into(),
+            exit,
+            human: message.into(),
+            pre_encoded: None,
         }
     }
 }
 
 fn invoke(
-    args: &[String], catalog: &SurfaceCatalog<Handler>, snapshot: &Snapshot,
+    args: &[String],
+    catalog: &SurfaceCatalog<Handler>,
+    snapshot: &Snapshot,
 ) -> Result<Reply, SurfaceError> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
+
+    // Check daemon-backed M0 verbs first (never touches ambient files unless a daemon verb was named).
+    match client::parse_daemon_command(&words) {
+        Ok(Some(daemon_inv)) => {
+            let outcome = client::execute_daemon_invocation(&daemon_inv);
+            return Ok(Reply {
+                verb: daemon_inv.verb,
+                data: Fields::new(),
+                exit: outcome.exit,
+                human: outcome.human,
+                pre_encoded: Some(outcome.envelope_line),
+            });
+        }
+        Ok(None) => {}
+        Err(_) => return Err(SurfaceError::InvalidArgument),
+    }
+
     let mut data = Fields::new();
     let (verb, human) = match words.as_slice() {
         ["--help"] | ["stack", "show", "--help"] => {
             let help = catalog.help(VERB)?;
-            let human = format!("fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}");
+            let human = format!(
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing ingest|query, tariff search, cert show, snapshot export-public"
+            );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
         }
@@ -52,8 +86,12 @@ fn invoke(
                 _ => return Err(SurfaceError::InvalidArgument),
             };
             let docs = catalog.robot_docs(filter)?;
-            let human = String::from_utf8(docs.clone()).map_err(|_| SurfaceError::InvalidBinding)?;
-            data.insert("catalog".into(), json::parse(&docs).map_err(|_| SurfaceError::InvalidBinding)?);
+            let human =
+                String::from_utf8(docs.clone()).map_err(|_| SurfaceError::InvalidBinding)?;
+            data.insert(
+                "catalog".into(),
+                json::parse(&docs).map_err(|_| SurfaceError::InvalidBinding)?,
+            );
             ("faceplate.robot_docs", human)
         }
         ["stack", "show", "--schema"] => {
@@ -74,13 +112,25 @@ fn invoke(
             if let Some(JsonValue::Array(rows)) = data.get("rows") {
                 for item in rows {
                     let column = |key| item.get(key).and_then(JsonValue::as_str).unwrap_or("");
-                    human.push_str(&format!("{}  {}  {}  {}\n", column("id"), column("name"), column("pin"), column("admission_gate")));
+                    human.push_str(&format!(
+                        "{}  {}  {}  {}\n",
+                        column("id"),
+                        column("name"),
+                        column("pin"),
+                        column("admission_gate")
+                    ));
                 }
             }
             (VERB, human)
         }
     };
-    Ok(Reply { verb, data, exit: ExitCode::Ok, human })
+    Ok(Reply {
+        verb,
+        data,
+        exit: ExitCode::Ok,
+        human,
+        pre_encoded: None,
+    })
 }
 
 fn output_options() -> Result<(Vec<String>, bool), SurfaceError> {
@@ -91,11 +141,17 @@ fn output_options() -> Result<(Vec<String>, bool), SurfaceError> {
     for (index, raw) in std::env::args_os().skip(1).enumerate() {
         let word = raw.into_string().map_err(|_| SurfaceError::InvalidArgument)?;
         bytes += word.len();
-        if index >= 255 || bytes > json::MAX_BYTES { return Err(SurfaceError::Limit); }
+        if index >= 255 || bytes > json::MAX_BYTES {
+            return Err(SurfaceError::Limit);
+        }
         if options && matches!(word.as_str(), "--human" | "--json") {
-            if human.replace(word == "--human").is_some() { return Err(SurfaceError::DuplicateArgument); }
+            if human.replace(word == "--human").is_some() {
+                return Err(SurfaceError::DuplicateArgument);
+            }
         } else {
-            if word == "--" { options = false; }
+            if word == "--" {
+                options = false;
+            }
             words.push(word);
         }
     }
@@ -104,25 +160,49 @@ fn output_options() -> Result<(Vec<String>, bool), SurfaceError> {
 
 fn run(args: &[String]) -> Reply {
     let Ok(snapshot) = Snapshot::embedded() else {
-        return Reply::diagnostic(ExitCode::FoundationIo, "The embedded foundation snapshot is invalid.");
+        return Reply::diagnostic(
+            ExitCode::FoundationIo,
+            "The embedded foundation snapshot is invalid.",
+        );
     };
     let Ok(catalog) = catalog::build(&snapshot) else {
-        return Reply::diagnostic(ExitCode::FoundationIo, "The embedded command catalog is invalid.");
+        return Reply::diagnostic(
+            ExitCode::FoundationIo,
+            "The embedded command catalog is invalid.",
+        );
     };
-    invoke(args, &catalog, &snapshot).unwrap_or_else(|error| Reply::diagnostic(ExitCode::Usage, &error.to_string()))
+    invoke(args, &catalog, &snapshot)
+        .unwrap_or_else(|error| Reply::diagnostic(ExitCode::Usage, &error.to_string()))
 }
 
 fn main() -> process::ExitCode {
+    let started = Instant::now();
     let (reply, human) = match output_options() {
         Ok((args, human)) => (run(&args), human),
         Err(error) => (Reply::diagnostic(ExitCode::Usage, &error.to_string()), false),
     };
-    let frame = Envelope::result(reply.verb, None, Mode::Shadow, reply.data).and_then(|env| env.encode_line());
+    let bytes = match reply.pre_encoded {
+        Some(raw) => raw,
+        None => {
+            let frame = Envelope::result(reply.verb, None, Mode::Shadow, reply.data)
+                .and_then(|env| env.encode_line());
+            match frame {
+                Ok(b) => b,
+                Err(_) => return process::ExitCode::from(ExitCode::FoundationIo as u8),
+            }
+        }
+    };
     let mut stdout = io::stdout().lock();
-    let Ok(bytes) = frame else { return process::ExitCode::from(ExitCode::FoundationIo as u8); };
     if stdout.write_all(&bytes).and_then(|()| stdout.flush()).is_err() {
         return process::ExitCode::from(ExitCode::FoundationIo as u8);
     }
-    if human { let _ = writeln!(io::stderr().lock(), "{}", reply.human.trim_end()); }
+    if human {
+        let elapsed_us = started.elapsed().as_micros();
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{}\n[slo-sub-06 elapsed_us={elapsed_us}]",
+            reply.human.trim_end()
+        );
+    }
     process::ExitCode::from(reply.exit as u8)
 }

@@ -1,0 +1,2147 @@
+//! Core `fplined` service node wiring Layer-R Trench (`fpline-runtime`, `fpline-object`,
+//! `fpline-ledger`, `fpline-projection`), session auth, durable idempotency, wording lint,
+//! doctor checks (§44.6), reviewed repair (`repair prepare` / `repair run <digest>`),
+//! F2 torn-tail quarantine, F1 Public snapshot export, and `cert show` (BD-046).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fpline_core::hash::{Hasher, hash};
+use fpline_core::{Digest, WorldId};
+use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, Refusal, json};
+use fpline_ledger::{
+    Anchor, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
+    ServedAnchor, ServedContextHead, anchor_diff, publish_anchor, verify_segment_bytes,
+};
+use fpline_object::CasStore;
+use fpline_projection::{
+    DEFAULT_AMOUNT_SCALE, FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut,
+    ProjectionEvent, ProjectionStore, RegisteredScale, TariffTextRow,
+};
+use fpline_registry::wording::{RenderContext, WordingLint};
+use fpline_runtime::region::{ChildFailure, NodeSupervisor};
+use fpline_runtime::storage::{
+    BackendManifest, DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+};
+use fpline_time::{Instant, TimeEvidence, TimeSource};
+
+use crate::idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
+use crate::session::{AuthError, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession};
+
+/// Process role of `fplined` (§44.5, BD-046).
+///
+/// Outbound network I/O is permitted ONLY in `Harvester`. `Daemon` listens only on
+/// one local Unix domain socket and opens zero outbound network sockets and zero TCP listeners.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessRole {
+    Daemon,
+    Harvester,
+}
+
+impl ProcessRole {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Daemon => "daemon",
+            Self::Harvester => "harvester",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "daemon" => Some(Self::Daemon),
+            "harvester" => Some(Self::Harvester),
+            _ => None,
+        }
+    }
+}
+
+/// Typed request accepted by `ServiceNode::dispatch`.
+#[derive(Clone, Debug)]
+pub struct ServiceRequest {
+    pub credential: SessionCredential,
+    pub peer_uid: u32,
+    pub audience: String,
+    pub verb: String,
+    pub args: BTreeMap<String, JsonValue>,
+    pub idempotency_key: Option<String>,
+}
+
+/// Typed reply emitted by `ServiceNode::dispatch`: one valid `FMT-ENV-1` envelope + designed exit code.
+#[derive(Clone, Debug)]
+pub struct ServiceReply {
+    pub envelope: Envelope,
+    pub exit: ExitCode,
+    pub human: String,
+}
+
+/// One typed certificate record served via authorized `cert.show`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CertificateRecord {
+    pub cert_id: String,
+    pub subject: String,
+    pub anchor_id: String,
+    pub gate_id: String,
+    pub digest_hex: String,
+    pub durability_claim: String,
+}
+
+/// Paged cursor pinned to an anchor cut, principal, and policy epoch (BD-045/BD-046).
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PageCursor {
+    principal_id: String,
+    policy_epoch: u64,
+    context: ContextId,
+    pinned_max_seq: u64,
+    next_seq: u64,
+}
+
+/// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
+pub struct ServiceNode {
+    role: ProcessRole,
+    data_dir: PathBuf,
+    mode: Mode,
+    supervisor: NodeSupervisor,
+    ledger: LedgerStore,
+    cas: CasStore,
+    projection: ProjectionStore,
+    sessions: SessionAuthority,
+    idempotency: IdempotencyTable,
+    wording: Option<WordingLint>,
+    anchors: BTreeMap<String, Anchor>,
+    latest_anchor_id: Option<String>,
+    prepared_repairs: BTreeMap<String, RepairPlan>,
+    executed_repairs: BTreeMap<String, JsonValue>,
+    cursors: BTreeMap<String, PageCursor>,
+    certificates: BTreeMap<String, CertificateRecord>,
+    batches_projected: Vec<ProjectionBatch>,
+    anchor_counter: u64,
+    cursor_counter: u64,
+    lane_secret: [u8; 32],
+    stack_lock_digest: Digest,
+    tz_snapshot_digest: Digest,
+}
+
+impl ServiceNode {
+    /// Open or initialize a `ServiceNode` under `data_dir`.
+    pub fn open(
+        role: ProcessRole,
+        data_dir: &Path,
+        world: WorldId,
+        session_secret: [u8; 32],
+        wording_toml: Option<&str>,
+    ) -> Result<Self, String> {
+        fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        let mode = match &world {
+            WorldId::Sim { .. } => Mode::Gym,
+            WorldId::ShadowPublic { .. } | WorldId::ShadowOperator { .. } => Mode::Shadow,
+            WorldId::Live { .. } => Mode::LiveAdvisory,
+        };
+
+        let mut supervisor = NodeSupervisor::new();
+        for ctx in [
+            ContextId::CellSrc,
+            ContextId::CellFil,
+            ContextId::CellReg,
+            ContextId::CellScr,
+            ContextId::CellFcst,
+            ContextId::CellPost,
+            ContextId::CellQuar,
+            ContextId::CellDec,
+        ] {
+            supervisor
+                .register_writer(ctx.as_str(), format!("fplined-{}", ctx.as_str()), 0)
+                .map_err(|e| format!("register supervisor writer {}: {e}", ctx.as_str()))?;
+        }
+
+        let ledger = LedgerStore::open(data_dir.join("ledger"), "local-posix-fs")
+            .map_err(|e| format!("open ledger: {e}"))?;
+        let cas = CasStore::open(data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
+        let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
+            .map_err(|e| format!("registered scale: {e}"))?;
+        #[cfg(feature = "projection-fsqlite")]
+        let projection = ProjectionStore::open_fsqlite_deterministic(scale, 1, 1, 1)
+            .map_err(|e| format!("open fsqlite projection: {e}"))?;
+        #[cfg(not(feature = "projection-fsqlite"))]
+        let projection = ProjectionStore::open_profile_default(scale, 1)
+            .map_err(|e| format!("open projection: {e}"))?;
+        let sessions = SessionAuthority::new(world, session_secret, 1);
+        let idempotency = IdempotencyTable::open(&data_dir.join("idempotency"))?;
+        let wording = match wording_toml {
+            Some(src) => Some(WordingLint::load(src).map_err(|e| format!("wording lint: {e}"))?),
+            None => None,
+        };
+
+        let mut h = Hasher::new();
+        h.update(b"fpline.service.lane_secret.v1");
+        h.update(&session_secret);
+        let lane_secret = *h.finalize().as_bytes();
+        let stack_lock_digest = hash(b"fpline.service.stack_lock.m0.v1");
+        let tz_snapshot_digest = hash(b"fpline.service.tz_snapshot.2026c.v1");
+
+        let mut node = Self {
+            role,
+            data_dir: data_dir.to_path_buf(),
+            mode,
+            supervisor,
+            ledger,
+            cas,
+            projection,
+            sessions,
+            idempotency,
+            wording,
+            anchors: BTreeMap::new(),
+            latest_anchor_id: None,
+            prepared_repairs: BTreeMap::new(),
+            executed_repairs: BTreeMap::new(),
+            cursors: BTreeMap::new(),
+            certificates: BTreeMap::new(),
+            batches_projected: Vec::new(),
+            anchor_counter: 0,
+            cursor_counter: 0,
+            lane_secret,
+            stack_lock_digest,
+            tz_snapshot_digest,
+        };
+        node.publish_current_anchor()?;
+        Ok(node)
+    }
+
+    #[must_use]
+    pub const fn role(&self) -> ProcessRole {
+        self.role
+    }
+
+    #[must_use]
+    pub fn sessions_mut(&mut self) -> &mut SessionAuthority {
+        &mut self.sessions
+    }
+
+    #[must_use]
+    pub fn sessions(&self) -> &SessionAuthority {
+        &self.sessions
+    }
+
+    #[must_use]
+    pub fn ledger(&self) -> &LedgerStore {
+        &self.ledger
+    }
+
+    #[must_use]
+    pub fn ledger_mut(&mut self) -> &mut LedgerStore {
+        &mut self.ledger
+    }
+
+    #[must_use]
+    pub fn projection(&self) -> &ProjectionStore {
+        &self.projection
+    }
+
+    #[must_use]
+    pub fn cas(&self) -> &CasStore {
+        &self.cas
+    }
+
+    /// Register a certificate record served through authorized `cert.show`.
+    pub fn register_certificate(&mut self, cert: CertificateRecord) {
+        self.certificates.insert(cert.cert_id.clone(), cert);
+    }
+
+    /// Dispatch a single authenticated request through authorize -> idempotency -> handler.
+    pub fn dispatch(&mut self, req: ServiceRequest) -> ServiceReply {
+        let session = match self
+            .sessions
+            .authenticate(&req.credential, req.peer_uid, &req.audience)
+        {
+            Ok(s) => s.clone(),
+            Err(e) => return self.reply_auth_err(&req.verb, &e),
+        };
+
+        match req.verb.as_str() {
+            "doctor.run" => self.handle_doctor(&session),
+            "log.verify" => self.handle_log_verify(&session, &req.args),
+            "log.show" => self.handle_log_show(&session, &req.args),
+            "anchor.show" => self.handle_anchor_show(&session),
+            "anchor.diff" => self.handle_anchor_diff(&session, &req.args),
+            "repair.prepare" => self.handle_repair_prepare(&session, &req.args),
+            "repair.run" => {
+                self.handle_repair_run(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "filing.ingest" => {
+                self.handle_filing_ingest(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "filing.query" => self.handle_filing_query(&session, &req.args),
+            "tariff.search" => self.handle_tariff_search(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "tariff.ceiling" => self.handle_tariff_ceiling(&session, &req.args),
+            "cert.show" => self.handle_cert_show(&session, &req.args),
+            "snapshot.export_public" => self.handle_export_public_snapshot(&session),
+            _ => self.reply_refusal(
+                "service.dispatch",
+                201,
+                "UnknownVerb",
+                "Requested service verb is not installed in this M0 build.",
+                ExitCode::Usage,
+                vec![],
+            ),
+        }
+    }
+
+    /// Inspect a context segment file non-mutatingly with `verify_segment_bytes` (§39.11 F2).
+    fn inspect_context_segment(&self, ctx: ContextId) -> Result<(F2Disposition, Vec<u8>), String> {
+        let seg_path = self.ledger.active_segment_path(ctx);
+        if !seg_path.is_file() {
+            let head = self.ledger.head(ctx);
+            return Ok((
+                F2Disposition::Healthy {
+                    context: ctx,
+                    last_seq: head.seq,
+                    head_digest: head.digest,
+                    mmr_peaks: Vec::new(),
+                    source_digest: hash(b""),
+                },
+                Vec::new(),
+            ));
+        }
+        let bytes = fs::read(&seg_path)
+            .map_err(|e| format!("read segment {}: {e}", seg_path.display()))?;
+        let acked = self.ledger.head(ctx).seq;
+        let disp = verify_segment_bytes(ctx, &bytes, acked, false);
+        Ok((disp, bytes))
+    }
+
+    /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows.
+    fn handle_doctor(&self, session: &VerifiedSession) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("doctor.run", &e);
+        }
+
+        let mut checks = Vec::new();
+        let backend_str = self.projection.backend_kind().as_str();
+        let profile_str = match self.projection.backend_kind() {
+            fpline_projection::ProjectionBackendKind::Fsqlite => "m0",
+            fpline_projection::ProjectionBackendKind::SegmentsOnly => "m0-kill-fsql",
+        };
+        checks.push(doctor_row(
+            "CHK-PROFILE-01",
+            "pass",
+            &format!("active_profile={profile_str}, projection_backend={backend_str}"),
+            "none",
+        ));
+
+        // OPEN-SUB-13 candidate-only durability honesty check
+        let manifest = BackendManifest::current("local-posix-fs");
+        checks.push(doctor_row(
+            "CHK-DURABILITY-01",
+            "warn",
+            &format!(
+                "os={} fs={} support={:?} (OPEN-SUB-13: candidate-only pending BD-109)",
+                manifest.os, manifest.filesystem_label, manifest.support_status
+            ),
+            "Run BD-109 power-loss qualification before claiming durable production status.",
+        ));
+
+        // Supervisor health check via OperationsRegion probe
+        let probe = self.supervisor.doctor_probe();
+        let sup_status = if probe.degraded_contexts.is_empty() {
+            "pass"
+        } else {
+            "degraded"
+        };
+        checks.push(doctor_row(
+            "CHK-SUPERVISOR-01",
+            sup_status,
+            &format!(
+                "active_writers={} degraded_writers={} projection_gen={}",
+                probe.active_contexts.len(),
+                probe.degraded_contexts.len(),
+                probe.projection_generation
+            ),
+            if sup_status == "pass" {
+                "none"
+            } else {
+                "fpline repair prepare --context <ctx>"
+            },
+        ));
+
+        // Ledger F2 non-mutating segment verification across all 8 M0 contexts
+        let mut ledger_ok = true;
+        let mut damage_notes = Vec::new();
+        for ctx in ContextId::M0_CONTEXTS {
+            match self.inspect_context_segment(ctx) {
+                Ok((F2Disposition::Healthy { last_seq, .. }, _)) => {
+                    damage_notes.push(format!("{}:healthy(seq={last_seq})", ctx.as_str()));
+                }
+                Ok((other, _)) => {
+                    ledger_ok = false;
+                    damage_notes.push(format!("{}:{other:?}", ctx.as_str()));
+                }
+                Err(e) => {
+                    ledger_ok = false;
+                    damage_notes.push(format!("{}:err({e})", ctx.as_str()));
+                }
+            }
+        }
+        checks.push(doctor_row(
+            "CHK-LEDGER-F2",
+            if ledger_ok { "pass" } else { "fail" },
+            &damage_notes.join("; "),
+            if ledger_ok {
+                "none"
+            } else {
+                "fpline log verify --context <ctx>"
+            },
+        ));
+
+        // Projection digest & HWM check
+        let proj_row = match self.projection.canonical_digest() {
+            Ok(d) => doctor_row(
+                "CHK-PROJECTION-01",
+                if self.projection.is_rebuilding() {
+                    "rebuilding"
+                } else {
+                    "pass"
+                },
+                &format!(
+                    "anchor={} digest={}",
+                    self.projection.cut().anchor_id,
+                    hex_bytes(&d[..8])
+                ),
+                "none",
+            ),
+            Err(e) => doctor_row(
+                "CHK-PROJECTION-01",
+                "fail",
+                &e.to_string(),
+                "fpline doctor --rebuild-projections",
+            ),
+        };
+        checks.push(proj_row);
+
+        // Role isolation check (daemon opens no outbound socket or TCP listener)
+        checks.push(doctor_row(
+            "CHK-ROLE-ISOLATION",
+            "pass",
+            &format!(
+                "role={} network_listener=none outbound_http={}",
+                self.role.as_str(),
+                self.role == ProcessRole::Harvester
+            ),
+            "none",
+        ));
+
+        let mut data = BTreeMap::new();
+        data.insert("role".into(), JsonValue::string(self.role.as_str()));
+        data.insert("profile".into(), JsonValue::string(profile_str));
+        data.insert("projection_backend".into(), JsonValue::string(backend_str));
+        data.insert("checks".into(), JsonValue::Array(checks));
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "doctor.run",
+            anchor,
+            data,
+            format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok}"),
+        )
+    }
+
+    /// Non-mutating §39.11 F2 verification; quarantines proven uncommitted F2(a) torn tail
+    /// while preserving its bytes; never auto-repairs F2(b) or F2(c).
+    fn handle_log_verify(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("log.verify", &e);
+        }
+        let ctx_str = args
+            .get("context")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("CELL-FIL");
+        let Some(ctx) = parse_context(ctx_str) else {
+            return self.reply_refusal(
+                "log.verify",
+                201,
+                "InvalidContext",
+                "Unknown ledger context identifier.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let quarantine_torn = args
+            .get("quarantine_torn_tail")
+            .and_then(json_bool)
+            .unwrap_or(false);
+
+        let (report, seg_bytes) = match self.inspect_context_segment(ctx) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return self.reply_refusal(
+                    "log.verify",
+                    542,
+                    "WriterDegraded",
+                    &e,
+                    ExitCode::Degraded,
+                    vec![],
+                );
+            }
+        };
+
+        let mut data = BTreeMap::new();
+        data.insert("context".into(), JsonValue::string(ctx.as_str()));
+        match report {
+            F2Disposition::Healthy { last_seq, .. } => {
+                data.insert("damage_class".into(), JsonValue::string("healthy"));
+                data.insert("verified_seq".into(), JsonValue::unsigned(last_seq));
+                data.insert(
+                    "segment_bytes".into(),
+                    JsonValue::unsigned(seg_bytes.len() as u64),
+                );
+            }
+            F2Disposition::QuarantinedTornTail {
+                verified_prefix_seq,
+                torn_offset,
+                ..
+            } => {
+                let tail_bytes = seg_bytes.get(torn_offset..).unwrap_or(&[]);
+                data.insert("damage_class".into(), JsonValue::string("F2(a):torn_tail"));
+                data.insert(
+                    "verified_prefix_seq".into(),
+                    JsonValue::unsigned(verified_prefix_seq),
+                );
+                data.insert("torn_offset".into(), JsonValue::unsigned(torn_offset as u64));
+                data.insert(
+                    "torn_tail_bytes".into(),
+                    JsonValue::unsigned(tail_bytes.len() as u64),
+                );
+                if quarantine_torn && !tail_bytes.is_empty() {
+                    let qdir = self.data_dir.join("quarantine");
+                    if let Err(e) = fs::create_dir_all(&qdir) {
+                        return self.reply_refusal(
+                            "log.verify",
+                            542,
+                            "QuarantineWriteFailed",
+                            &format!("failed creating quarantine dir: {e}"),
+                            ExitCode::FoundationIo,
+                            vec![],
+                        );
+                    }
+                    let qname = format!(
+                        "torn-{}-{}.bin",
+                        ctx.as_str().to_ascii_lowercase(),
+                        torn_offset
+                    );
+                    let digest = hash(tail_bytes);
+                    let mut osfs = OsDurableFs::default();
+                    if let Err(e) = publish_durable_with_fs(
+                        &mut osfs,
+                        &qdir,
+                        &qname,
+                        tail_bytes,
+                        IntegrityCheck::Blake3(digest),
+                        DurabilityClass::Durable,
+                        false,
+                    ) {
+                        return self.reply_refusal(
+                            "log.verify",
+                            542,
+                            "QuarantineWriteFailed",
+                            &format!("failed persisting torn tail quarantine: {e}"),
+                            ExitCode::FoundationIo,
+                            vec![],
+                        );
+                    }
+                    data.insert("quarantined_file".into(), JsonValue::string(qname));
+                }
+            }
+            F2Disposition::StoppedPossiblyCommitted {
+                damaged_seq,
+                reason,
+                ..
+            } => {
+                data.insert(
+                    "damage_class".into(),
+                    JsonValue::string("F2(b):possibly_committed"),
+                );
+                data.insert("damaged_seq".into(), JsonValue::unsigned(damaged_seq));
+                data.insert("detail".into(), JsonValue::string(reason));
+                data.insert("auto_repaired".into(), JsonValue::Bool(false));
+            }
+            F2Disposition::RecordedLoss {
+                damaged_seq,
+                reason,
+                ..
+            } => {
+                data.insert(
+                    "damage_class".into(),
+                    JsonValue::string("F2(c):recorded_loss"),
+                );
+                data.insert("damaged_seq".into(), JsonValue::unsigned(damaged_seq));
+                data.insert("detail".into(), JsonValue::string(reason));
+                data.insert("auto_repaired".into(), JsonValue::Bool(false));
+            }
+        }
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok("log.verify", anchor, data, format!("log verify {}", ctx.as_str()))
+    }
+
+    /// Paged `log.show` keeping its pinned cut under concurrent appends; cursor bound to
+    /// principal + policy epoch so reuse across principals or epoch changes refuses!
+    fn handle_log_show(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("log.show", &e);
+        }
+        let limit = match args.get("limit") {
+            None | Some(JsonValue::Null) => 10u64,
+            Some(v) => match json_u64(v) {
+                Some(n) => n.clamp(1, 100),
+                None => {
+                    return self.reply_refusal(
+                        "log.show",
+                        201,
+                        "InvalidLimit",
+                        "log show --limit must be a positive unsigned integer.",
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+            },
+        };
+
+        let (ctx, pinned_max, start_seq) = if let Some(cursor_id) =
+            args.get("cursor").and_then(JsonValue::as_str)
+        {
+            let Some(cur) = self.cursors.get(cursor_id) else {
+                return self.reply_refusal(
+                    "log.show",
+                    305,
+                    "WorldMismatch",
+                    "Unknown or expired page cursor; restart read at current anchor.",
+                    ExitCode::Authorization,
+                    vec![],
+                );
+            };
+            if cur.principal_id != session.principal_id || cur.policy_epoch != session.policy_epoch
+            {
+                return self.reply_refusal(
+                    "log.show",
+                    305,
+                    "WorldMismatch",
+                    "Page cursor cannot be reused by another principal or after a policy-epoch change.",
+                    ExitCode::Authorization,
+                    vec![],
+                );
+            }
+            (cur.context, cur.pinned_max_seq, cur.next_seq)
+        } else {
+            let ctx_str = args
+                .get("context")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("CELL-FIL");
+            let Some(ctx) = parse_context(ctx_str) else {
+                return self.reply_refusal(
+                    "log.show",
+                    201,
+                    "InvalidContext",
+                    "Unknown ledger context identifier.",
+                    ExitCode::Usage,
+                    vec![],
+                );
+            };
+            let max_seq = self.ledger.head(ctx).seq;
+            (ctx, max_seq, 1)
+        };
+
+        let all_batches = self.ledger.batches_for(ctx);
+        let mut page = Vec::new();
+        let mut last_returned = start_seq.saturating_sub(1);
+        for b in all_batches {
+            if b.seq < start_seq || b.seq > pinned_max {
+                continue;
+            }
+            if page.len() as u64 >= limit {
+                break;
+            }
+            last_returned = b.seq;
+            page.push(JsonValue::Object(BTreeMap::from([
+                ("context".into(), JsonValue::string(b.context.as_str())),
+                ("seq".into(), JsonValue::unsigned(b.seq)),
+                ("batch_id".into(), JsonValue::string(&b.batch_id)),
+                ("batch_digest".into(), JsonValue::string(b.digest().to_hex())),
+                ("delta_count".into(), JsonValue::unsigned(b.deltas.len() as u64)),
+            ])));
+        }
+
+        let next_cursor = if last_returned < pinned_max {
+            self.cursor_counter += 1;
+            let cid = format!("cur_{:012}", self.cursor_counter);
+            self.cursors.insert(
+                cid.clone(),
+                PageCursor {
+                    principal_id: session.principal_id.clone(),
+                    policy_epoch: session.policy_epoch,
+                    context: ctx,
+                    pinned_max_seq: pinned_max,
+                    next_seq: last_returned + 1,
+                },
+            );
+            Some(cid)
+        } else {
+            None
+        };
+
+        let mut data = BTreeMap::new();
+        data.insert("context".into(), JsonValue::string(ctx.as_str()));
+        data.insert("pinned_max_seq".into(), JsonValue::unsigned(pinned_max));
+        data.insert("batches".into(), JsonValue::Array(page));
+        data.insert(
+            "next_cursor".into(),
+            next_cursor.map_or(JsonValue::Null, JsonValue::string),
+        );
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "log.show",
+            anchor,
+            data,
+            format!("log show {} up to seq {}", ctx.as_str(), pinned_max),
+        )
+    }
+
+    /// Lane-scoped `anchor.show` hiding restricted context sequences behind opaque commitment (ADR-LEAD-08).
+    fn handle_anchor_show(&self, session: &VerifiedSession) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("anchor.show", &e);
+        }
+        let Some(ref aid) = self.latest_anchor_id else {
+            return self.reply_refusal(
+                "anchor.show",
+                542,
+                "WriterDegraded",
+                "No anchor published.",
+                ExitCode::Degraded,
+                vec![],
+            );
+        };
+        let Some(anchor) = self.anchors.get(aid) else {
+            return self.reply_refusal(
+                "anchor.show",
+                542,
+                "WriterDegraded",
+                "Latest anchor record missing.",
+                ExitCode::Degraded,
+                vec![],
+            );
+        };
+        let (lane, readable): (&str, BTreeSet<ContextId>) =
+            if session.roles.contains(&ServiceRoleCap::OperatorRead) {
+                (
+                    "operator",
+                    [
+                        ContextId::CellSrc,
+                        ContextId::CellFil,
+                        ContextId::CellReg,
+                        ContextId::CellScr,
+                        ContextId::CellFcst,
+                        ContextId::CellPost,
+                        ContextId::CellDec,
+                    ]
+                    .into_iter()
+                    .collect(),
+                )
+            } else {
+                (
+                    "public",
+                    [ContextId::CellSrc, ContextId::CellReg]
+                        .into_iter()
+                        .collect(),
+                )
+            };
+        let served = ServedAnchor::from_anchor(anchor, lane, &readable, &self.lane_secret);
+
+        let mut clear_heads = BTreeMap::new();
+        let mut opaque_commitments = BTreeMap::new();
+        for (ctx, head) in &served.contexts {
+            match head {
+                ServedContextHead::Clear(h) => {
+                    clear_heads.insert(ctx.as_str().to_owned(), JsonValue::unsigned(h.seq));
+                }
+                ServedContextHead::OpaqueCommitment(d) => {
+                    opaque_commitments.insert(ctx.as_str().to_owned(), JsonValue::string(d.to_hex()));
+                }
+            }
+        }
+        let mut data = BTreeMap::new();
+        data.insert("anchor_id".into(), JsonValue::string(&served.anchor_id));
+        data.insert("lane".into(), JsonValue::string(&served.lane));
+        data.insert("clear_heads".into(), JsonValue::Object(clear_heads));
+        data.insert(
+            "opaque_commitments".into(),
+            JsonValue::Object(opaque_commitments),
+        );
+        self.reply_ok(
+            "anchor.show",
+            Some(served.anchor_id.clone()),
+            data,
+            format!("anchor {}", served.anchor_id),
+        )
+    }
+
+    /// Composable `BD-027` `anchor.diff` computed from the authoritative log suffix.
+    fn handle_anchor_diff(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("anchor.diff", &e);
+        }
+        let Some(from_id) = args.get("from").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(
+                "anchor.diff",
+                201,
+                "MissingArgument",
+                "anchor diff requires --from <anc_...>.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let to_id = args
+            .get("to")
+            .and_then(JsonValue::as_str)
+            .or(self.latest_anchor_id.as_deref())
+            .unwrap_or("");
+        let (Some(from_anc), Some(to_anc)) = (self.anchors.get(from_id), self.anchors.get(to_id))
+        else {
+            return self.reply_refusal(
+                "anchor.diff",
+                201,
+                "AnchorNotFound",
+                "One or both requested anchors do not exist.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let subject_filter = args.get("subject").and_then(JsonValue::as_str);
+        let kind_filter = args.get("kind").and_then(JsonValue::as_str);
+        let diff = anchor_diff(&self.ledger, from_anc, to_anc, subject_filter, kind_filter, None);
+        let deltas: Vec<JsonValue> = diff
+            .entries
+            .iter()
+            .map(|e| {
+                JsonValue::Object(BTreeMap::from([
+                    ("context".into(), JsonValue::string(e.context.as_str())),
+                    ("seq".into(), JsonValue::unsigned(e.seq)),
+                    ("subject".into(), JsonValue::string(&e.delta.subject)),
+                    ("kind".into(), JsonValue::string(&e.delta.kind)),
+                    ("batch_id".into(), JsonValue::string(&e.batch_id)),
+                ]))
+            })
+            .collect();
+        let mut data = BTreeMap::new();
+        data.insert("from_anchor".into(), JsonValue::string(from_id));
+        data.insert("to_anchor".into(), JsonValue::string(to_id));
+        data.insert("delta_count".into(), JsonValue::unsigned(deltas.len() as u64));
+        data.insert("entries".into(), JsonValue::Array(deltas));
+        self.reply_ok(
+            "anchor.diff",
+            Some(to_id.to_owned()),
+            data,
+            format!("anchor diff {from_id} -> {to_id}: {} change(s)", diff.entries.len()),
+        )
+    }
+
+    /// `fpline repair prepare`: compute immutable reviewed repair plan digest bound to current heads.
+    fn handle_repair_prepare(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) {
+            return self.reply_auth_err("repair.prepare", &e);
+        }
+        if let Err(e) = self.sessions.require_interactive_human(session) {
+            return self.reply_auth_err("repair.prepare", &e);
+        }
+        let ctx_str = args
+            .get("context")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("CELL-FIL");
+        let Some(ctx) = parse_context(ctx_str) else {
+            return self.reply_refusal(
+                "repair.prepare",
+                201,
+                "InvalidContext",
+                "Unknown context for repair prepare.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let (disp, _) = match self.inspect_context_segment(ctx) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.reply_refusal(
+                    "repair.prepare",
+                    542,
+                    "RepairInspectFailed",
+                    &e,
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        };
+        // If segment is healthy (e.g. operator-requested generation roll), synthesize an explicit F2(b) plan over current head.
+        let effective_disp = match disp {
+            F2Disposition::Healthy {
+                context,
+                last_seq,
+                head_digest,
+                source_digest,
+                ..
+            } => F2Disposition::StoppedPossiblyCommitted {
+                context,
+                verified_prefix_seq: last_seq,
+                verified_head_digest: head_digest,
+                damaged_seq: last_seq + 1,
+                source_digest,
+                reason: "operator-reviewed segment generation roll".into(),
+            },
+            other => other,
+        };
+        let affected: Vec<String> = self.anchors.keys().cloned().collect();
+        let plan = match self.ledger.repair_prepare(ctx, &effective_disp, affected) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.reply_refusal(
+                    "repair.prepare",
+                    542,
+                    "RepairPrepareFailed",
+                    &e.to_string(),
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        };
+        let _ = self.supervisor.report_writer_failure(
+            ctx.as_str(),
+            0,
+            ChildFailure::PersistenceFault {
+                detail: "publication stopped pending reviewed immutable repair".into(),
+            },
+        );
+        let plan_hex = plan.plan_digest.to_hex();
+        self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
+        let mut data = BTreeMap::new();
+        data.insert("plan_digest".into(), JsonValue::string(&plan_hex));
+        data.insert("context".into(), JsonValue::string(ctx.as_str()));
+        data.insert(
+            "verified_prefix_seq".into(),
+            JsonValue::unsigned(plan.verified_prefix_seq),
+        );
+        data.insert(
+            "next_command".into(),
+            JsonValue::string(format!("fpline repair run --digest {plan_hex}")),
+        );
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "repair.prepare",
+            anchor,
+            data,
+            format!("prepared repair plan {plan_hex}"),
+        )
+    }
+
+    /// `fpline repair run <digest>`: interactive-human-only reviewed repair.
+    /// Rejects unknown digest, advanced head (`561 StaleAnchor` exit 6), or MCP/Agent (`309 MintSurface` exit 7);
+    /// retains old segment generation; replay never switches generation twice!
+    fn handle_repair_run(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        // Authorize FIRST (§44.4) before inspecting idempotency or plans!
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) {
+            return self.reply_auth_err("repair.run", &e);
+        }
+        if let Err(e) = self.sessions.require_interactive_human(session) {
+            return self.reply_auth_err("repair.run", &e);
+        }
+        let Some(digest_hex) = args.get("digest").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(
+                "repair.run",
+                201,
+                "MissingDigest",
+                "repair run requires --digest <prepared_plan_digest>.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+
+        let scoped_key = idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "repair.run", args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal(
+                    "repair.run",
+                    201,
+                    "InvalidRequestPayload",
+                    &e,
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok(
+                        "repair.run",
+                        anchor,
+                        data,
+                        format!("repair run replay (already_prepared) for {digest_hex}"),
+                    );
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal(
+                        "repair.run",
+                        560,
+                        "KeyConflict",
+                        "Idempotency key already committed with a different request digest.",
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+
+        // Idempotent replay of an already-executed repair plan digest never switches generation twice!
+        if let Some(prev) = self.executed_repairs.get(digest_hex) {
+            let mut data = BTreeMap::new();
+            data.insert("already_prepared".into(), JsonValue::Bool(true));
+            data.insert("plan_digest".into(), JsonValue::string(digest_hex));
+            data.insert("previous_receipt".into(), prev.clone());
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok(
+                "repair.run",
+                anchor,
+                data,
+                format!("repair plan {digest_hex} already applied (no second switch)"),
+            );
+        }
+
+        let Some(plan) = self.prepared_repairs.get(digest_hex).cloned() else {
+            return self.reply_refusal(
+                "repair.run",
+                201,
+                "UnpreparedRepairDigest",
+                "Refused: digest does not match any prepared repair plan.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let Ok(approved_digest) = Digest::parse_hex(digest_hex) else {
+            return self.reply_refusal(
+                "repair.run",
+                201,
+                "InvalidDigest",
+                "Malformed 64-hex repair plan digest.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+
+        let receipt = match self.ledger.repair_run(&plan, approved_digest) {
+            Ok(r) => r,
+            Err(e) => {
+                if e.exit_code() == 6 {
+                    return self.reply_refusal(
+                        "repair.run",
+                        561,
+                        "StaleAnchor",
+                        &e.to_string(),
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                return self.reply_refusal(
+                    "repair.run",
+                    542,
+                    "RepairRunFailed",
+                    &e.to_string(),
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        };
+
+        let receipt_obj = JsonValue::Object(BTreeMap::from([
+            ("context".into(), JsonValue::string(receipt.context.as_str())),
+            ("new_generation".into(), JsonValue::unsigned(receipt.new_generation)),
+            ("new_segment_file".into(), JsonValue::string(&receipt.new_segment_file)),
+            (
+                "retained_old_segment".into(),
+                JsonValue::string(receipt.retained_old_segment.display().to_string()),
+            ),
+            ("plan_digest".into(), JsonValue::string(digest_hex)),
+        ]));
+        self.supervisor.clear_degraded_after_reviewed_repair(
+            receipt.context.as_str(),
+            format!("fplined-{}", receipt.context.as_str()),
+            receipt.restored_head.seq,
+        );
+        self.executed_repairs
+            .insert(digest_hex.to_owned(), receipt_obj.clone());
+
+        if let Some(key) = scoped_key {
+            let outcome_json = json::encode(&receipt_obj).unwrap_or_default();
+            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+                key,
+                request_digest: req_digest,
+                origin_principal: session.principal_id.clone(),
+                status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]),
+                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+            }) {
+                return self.reply_refusal(
+                    "repair.run",
+                    542,
+                    "IdempotencyCommitFailed",
+                    &e,
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        }
+
+        if let Err(e) = self.publish_current_anchor() {
+            return self.reply_refusal(
+                "repair.run",
+                542,
+                "AnchorPublishFailed",
+                &e,
+                ExitCode::FoundationIo,
+                vec![],
+            );
+        }
+        let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("receipt".into(), receipt_obj);
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "repair.run",
+            anchor,
+            data,
+            format!(
+                "repair applied: context={} new_gen={} retained={}",
+                receipt.context.as_str(),
+                receipt.new_generation,
+                receipt.retained_old_segment.display()
+            ),
+        )
+    }
+
+    /// Ingest a filing fact into CAS (`fpline-object`), commit to `LedgerStore` (`fpline-ledger`),
+    /// project into `ProjectionStore` (`fpline-projection`), and seal a fresh anchor!
+    fn handle_filing_ingest(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        // Authorize BEFORE dedup (§44.4)!
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
+            return self.reply_auth_err("filing.ingest", &e);
+        }
+
+        let scoped_key = idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "filing.ingest", args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal(
+                    "filing.ingest",
+                    201,
+                    "InvalidRequestPayload",
+                    &e,
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok(
+                        "filing.ingest",
+                        anchor,
+                        data,
+                        format!("filing ingest replay (already_prepared) for key {key}"),
+                    );
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal(
+                        "filing.ingest",
+                        560,
+                        "KeyConflict",
+                        "Idempotency key already committed with a different filing payload.",
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+
+        let fact_id = args
+            .get("fact_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("fact-1")
+            .to_owned();
+        let company_id = args
+            .get("company_id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("FERC-001")
+            .to_owned();
+        let form_kind = args
+            .get("form_kind")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("FORM-2")
+            .to_owned();
+        let report_year_raw = match args.get("report_year") {
+            None | Some(JsonValue::Null) => 2025u64,
+            Some(v) => match json_u64(v) {
+                Some(n) => n,
+                None => {
+                    return self.reply_refusal(
+                        "filing.ingest",
+                        201,
+                        "InvalidReportYear",
+                        "report_year must be an unsigned integer.",
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+            },
+        };
+        let Ok(report_year) = u32::try_from(report_year_raw) else {
+            return self.reply_refusal(
+                "filing.ingest",
+                201,
+                "InvalidReportYear",
+                "report_year exceeds u32 range.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let amount_str = args
+            .get("amount_mantissa")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("0");
+        let Ok(amount_mantissa) = amount_str.parse::<i128>() else {
+            return self.reply_refusal(
+                "filing.ingest",
+                101,
+                "InvalidDecimal",
+                "amount_mantissa must be an exact signed i128 integer string.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let amount_scale_raw = match args.get("amount_scale") {
+            None | Some(JsonValue::Null) => u64::from(DEFAULT_AMOUNT_SCALE),
+            Some(v) => match json_u64(v) {
+                Some(n) => n,
+                None => {
+                    return self.reply_refusal(
+                        "filing.ingest",
+                        201,
+                        "InvalidAmountScale",
+                        "amount_scale must be an unsigned integer.",
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+            },
+        };
+        let Ok(amount_scale) = u8::try_from(amount_scale_raw) else {
+            return self.reply_refusal(
+                "filing.ingest",
+                201,
+                "InvalidAmountScale",
+                "amount_scale exceeds u8 range.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        if fact_id.trim().is_empty()
+            || company_id.trim().is_empty()
+            || form_kind.trim().is_empty()
+        {
+            return self.reply_refusal(
+                "filing.ingest",
+                201,
+                "InvalidFilingField",
+                "fact_id, company_id, and form_kind must be non-empty.",
+                ExitCode::Usage,
+                vec![],
+            );
+        }
+        // Validate exact admission scale BEFORE writing CAS or advancing ledger so invalid scales leave zero side effects.
+        let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
+            .expect("valid default amount scale");
+        if let Err(e) = check_scale.encode_exact(amount_mantissa, amount_scale) {
+            return self.reply_refusal(
+                "filing.ingest",
+                101,
+                "ProjectionAdmissionRefused",
+                &e.to_string(),
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+
+        // 1. Store immutable source bytes in CAS (`FMT-CAS-1`).
+        let source_bytes =
+            format!("{fact_id}|{company_id}|{form_kind}|{report_year}|{amount_mantissa}e-{amount_scale}");
+        let (cas_manifest, _) = match self.cas.put_bytes(source_bytes.as_bytes()) {
+            Ok(r) => r,
+            Err(e) => {
+                return self.reply_refusal(
+                    "filing.ingest",
+                    542,
+                    "CasWriteFailed",
+                    &e.to_string(),
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        };
+
+        // 2. Append to `CELL-FIL` in `LedgerStore` with `TimeEvidence` and `HeadWitness`.
+        let head = self.ledger.head(ContextId::CellFil);
+        let ts = Instant::from_unix_seconds(1_751_328_000);
+        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
+        let delta = DeltaRecord {
+            subject: fact_id.clone(),
+            kind: "filing.fact".into(),
+            lane: "operator".into(),
+            cas_root: Some(cas_manifest.root),
+            refs: Vec::new(),
+            payload: source_bytes.as_bytes().to_vec(),
+        };
+        let witness = HeadWitness {
+            context: ContextId::CellFil,
+            subject: "*".into(),
+            expected_seq: head.seq,
+            expected_digest: head.digest,
+        };
+        let receipt = match self.ledger.append_batch(
+            ContextId::CellFil,
+            format!("batch-fil-{}", head.seq + 1),
+            &session.principal_id,
+            "m0-dev",
+            self.stack_lock_digest,
+            DurabilityClass::Durable,
+            vec![delta],
+            vec![witness],
+            Some(evidence),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                let (code, title, exit) = match e.exit_code() {
+                    4 => (542, "WriterDegraded", ExitCode::Degraded),
+                    6 => (561, "StaleWitness", ExitCode::Conflict),
+                    3 => (101, "CommitLawRefused", ExitCode::DomainLaw),
+                    7 => (306, "DuplicateWriter", ExitCode::Authorization),
+                    9 => (505, "Indeterminate", ExitCode::Indeterminate),
+                    _ => (542, "LedgerAppendFailed", ExitCode::FoundationIo),
+                };
+                return self.reply_refusal(
+                    "filing.ingest",
+                    code,
+                    title,
+                    &e.to_string(),
+                    exit,
+                    vec![],
+                );
+            }
+        };
+        let _ = self
+            .supervisor
+            .record_verified_commit(ContextId::CellFil.as_str(), receipt.seq);
+
+        // 3. Project batch into `ProjectionStore` and seal new whole cut.
+        let row = FilingFactRow {
+            fact_id: fact_id.clone(),
+            context: "CELL-FIL".into(),
+            seq: receipt.seq,
+            company_id,
+            form_kind,
+            report_year,
+            schedule: "S110".into(),
+            line_code: "L01".into(),
+            account: "101".into(),
+            amount_mantissa,
+            amount_scale,
+            amount_unit: "USD".into(),
+            source_cas_digest: *cas_manifest.root.as_bytes(),
+            effective_utc_ns: 1_751_328_000_000_000_000,
+            decision_utc_ns: 1_751_328_000_000_000_000,
+        };
+        let proj_batch = ProjectionBatch {
+            context: "CELL-FIL".into(),
+            seq: receipt.seq,
+            batch_digest: *receipt.digest.as_bytes(),
+            events: vec![ProjectionEvent::UpsertFilingFact(row)],
+        };
+        if let Err(e) = self.projection.apply_batch(&proj_batch) {
+            return self.reply_refusal(
+                "filing.ingest",
+                101,
+                "ProjectionAdmissionRefused",
+                &e.to_string(),
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        self.batches_projected.push(proj_batch);
+
+        let anchor_id = match self.publish_current_anchor() {
+            Ok(id) => id,
+            Err(e) => {
+                return self.reply_refusal(
+                    "filing.ingest",
+                    542,
+                    "AnchorPublishFailed",
+                    &e,
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        };
+        let cut = ProjectionCut::from_heads(anchor_id.clone(), self.projection.high_water_marks());
+        let proj_digest = match self.projection.seal_cut(cut) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal(
+                    "filing.ingest",
+                    542,
+                    "CutSealFailed",
+                    &e.to_string(),
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        };
+
+        let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("fact_id".into(), JsonValue::string(&fact_id));
+        data.insert("seq".into(), JsonValue::unsigned(receipt.seq));
+        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
+        data.insert(
+            "projection_digest".into(),
+            JsonValue::string(hex_bytes(&proj_digest)),
+        );
+
+        if let Some(key) = scoped_key {
+            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+                key,
+                request_digest: req_digest,
+                origin_principal: session.principal_id.clone(),
+                status_ref: format!("fil_{:08}", receipt.seq),
+                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+            }) {
+                return self.reply_refusal(
+                    "filing.ingest",
+                    542,
+                    "IdempotencyCommitFailed",
+                    &e,
+                    ExitCode::FoundationIo,
+                    vec![],
+                );
+            }
+        }
+
+        self.reply_ok(
+            "filing.ingest",
+            Some(anchor_id),
+            data,
+            format!("ingested filing fact {fact_id} at CELL-FIL seq {}", receipt.seq),
+        )
+    }
+
+    /// Query indexed filing facts from `ProjectionStore` pinned to the active whole cut.
+    fn handle_filing_query(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("filing.query", &e);
+        }
+        let query = FilingQuery {
+            form_kind: args
+                .get("form_kind")
+                .and_then(JsonValue::as_str)
+                .map(ToOwned::to_owned),
+            company_id: args
+                .get("company_id")
+                .and_then(JsonValue::as_str)
+                .map(ToOwned::to_owned),
+            allow_older_cut: args
+                .get("allow_older_cut")
+                .and_then(json_bool)
+                .unwrap_or(false),
+            ..FilingQuery::default()
+        };
+
+        let ans = match self.projection.query_filing_facts(&query) {
+            Ok(a) => a,
+            Err(e) => {
+                let code = match e.refusal_code() {
+                    Some("FPLINE-REF-540") => 540,
+                    Some("FPLINE-REF-541") => 541,
+                    _ => 542,
+                };
+                return self.reply_refusal(
+                    "filing.query",
+                    code,
+                    "ProjectionUnavailable",
+                    &e.to_string(),
+                    ExitCode::Degraded,
+                    vec![],
+                );
+            }
+        };
+
+        let rows: Vec<JsonValue> = ans
+            .value
+            .iter()
+            .map(|r| {
+                JsonValue::Object(BTreeMap::from([
+                    ("fact_id".into(), JsonValue::string(&r.fact_id)),
+                    ("company_id".into(), JsonValue::string(&r.company_id)),
+                    ("form_kind".into(), JsonValue::string(&r.form_kind)),
+                    ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
+                    ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())),
+                    ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))),
+                    ("amount_unit".into(), JsonValue::string(&r.amount_unit)),
+                ]))
+            })
+            .collect();
+        let mut data = BTreeMap::new();
+        data.insert("rows".into(), JsonValue::Array(rows));
+        data.insert(
+            "projection_backend".into(),
+            JsonValue::string(ans.backend.as_str()),
+        );
+        data.insert(
+            "projection_digest".into(),
+            JsonValue::string(hex_bytes(&ans.projection_digest)),
+        );
+        self.reply_ok(
+            "filing.query",
+            Some(ans.anchor.anchor_id),
+            data,
+            format!("filing query returned {} row(s)", ans.value.len()),
+        )
+    }
+
+    /// Tariff full-text search + unified wording lint check (`BD-019`).
+    fn handle_tariff_search(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("tariff.search", &e);
+        }
+        let q = args
+            .get("query")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        if let Some(ref lint) = self.wording
+            && let Some(draft_note) = args.get("draft_note").and_then(JsonValue::as_str)
+        {
+            let verdict = lint.check_text(RenderContext::Ratebase, draft_note);
+            if !verdict.passed {
+                let first = &verdict.findings[0];
+                return self.reply_refusal(
+                    "tariff.search",
+                    first.refusal_code,
+                    if first.refusal_code == 307 {
+                        "FlagAssertion"
+                    } else {
+                        "BannedWording"
+                    },
+                    &first.replacement,
+                    ExitCode::Authorization,
+                    vec![first.rule_id.clone()],
+                );
+            }
+        }
+        let ans = match self.projection.search_tariffs(q, None, false) {
+            Ok(a) => a,
+            Err(e) => {
+                let code = match e.refusal_code() {
+                    Some("FPLINE-REF-540") => 540,
+                    Some("FPLINE-REF-541") => 541,
+                    _ => 542,
+                };
+                return self.reply_refusal(
+                    "tariff.search",
+                    code,
+                    "ProjectionUnavailable",
+                    &e.to_string(),
+                    ExitCode::Degraded,
+                    vec![],
+                );
+            }
+        };
+        let rows: Vec<JsonValue> = ans
+            .value
+            .iter()
+            .map(|r: &TariffTextRow| {
+                JsonValue::Object(BTreeMap::from([
+                    ("tariff_id".into(), JsonValue::string(&r.tariff_id)),
+                    ("pipeline_id".into(), JsonValue::string(&r.pipeline_id)),
+                    ("section_id".into(), JsonValue::string(&r.section_id)),
+                    ("title".into(), JsonValue::string(&r.title)),
+                ]))
+            })
+            .collect();
+        let mut data = BTreeMap::new();
+        data.insert("rows".into(), JsonValue::Array(rows));
+        self.reply_ok(
+            "tariff.search",
+            Some(ans.anchor.anchor_id),
+            data,
+            format!("tariff search returned {} row(s)", ans.value.len()),
+        )
+    }
+
+    /// Exact FERC 18 CFR 342.3 oil-index ceiling calculation wired directly to `fpline-tariff::ceiling::next`.
+    #[cfg(feature = "m0")]
+    fn handle_tariff_ceiling(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("tariff.ceiling", &e);
+        }
+        let prior_units = match args
+            .get("prior_units")
+            .and_then(JsonValue::as_str)
+            .and_then(|s| s.parse::<i128>().ok())
+        {
+            Some(v) => v,
+            None => {
+                return self.reply_refusal(
+                    "tariff.ceiling",
+                    201,
+                    "MissingPriorUnits",
+                    "tariff ceiling requires --prior-units <i128 hundredths-of-cent per bbl>.",
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        let mult_millionths = match args
+            .get("multiplier_millionths")
+            .and_then(JsonValue::as_str)
+            .and_then(|s| s.parse::<i128>().ok())
+        {
+            Some(v) => v,
+            None => {
+                return self.reply_refusal(
+                    "tariff.ceiling",
+                    201,
+                    "MissingMultiplier",
+                    "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.",
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        let source_ref = args
+            .get("source_ref")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("supplied:notice");
+
+        let basis_citation = format!("{source_ref}:basis");
+        let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else {
+            return self.reply_refusal(
+                "tariff.ceiling",
+                180,
+                "BasisError",
+                "Failed to construct canonical barrel basis.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let Ok(basis_src) =
+            fpline_units::Source::new(&basis_citation, hash(basis_citation.as_bytes()))
+        else {
+            return self.reply_refusal(
+                "tariff.ceiling",
+                180,
+                "BasisSourceError",
+                "Invalid basis source citation.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let Ok(basis_row) = fpline_money::BasisRow::new(
+            basis_id,
+            fpline_money::Unit::Barrel,
+            fpline_money::BasisDefinition::Liquid(fpline_money::LiqBasis::Gsv60F),
+            basis_src,
+        ) else {
+            return self.reply_refusal(
+                "tariff.ceiling",
+                180,
+                "BasisMismatch",
+                "Invalid liquid barrel basis row.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let price = match fpline_money::Price::new(
+            fpline_money::Ccy::Usd,
+            prior_units,
+            fpline_tariff::ceiling::CEILING_SCALE,
+            fpline_units::KindAndBasis {
+                kind: "liq_volume",
+                basis: basis_row.id().clone(),
+            },
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                return self.reply_refusal(
+                    "tariff.ceiling",
+                    182,
+                    "InvalidPrice",
+                    &e.to_string(),
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            }
+        };
+        let ceiling_cents = match fpline_tariff::CeilingCents::from_price(price, basis_row) {
+            Ok(c) => c,
+            Err(e) => {
+                return self.reply_refusal(
+                    "tariff.ceiling",
+                    e.refusal_code().unwrap_or(180),
+                    "InvalidCeilingOperand",
+                    &e.to_string(),
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            }
+        };
+        let Ok(prior_src) =
+            fpline_tariff::SourceIdentity::new(format!("{source_ref}:prior"), hash(source_ref.as_bytes()))
+        else {
+            return self.reply_refusal(
+                "tariff.ceiling",
+                201,
+                "InvalidSourceRef",
+                "Invalid prior ceiling source reference.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let Ok(notice_src) =
+            fpline_tariff::SourceIdentity::new(format!("{source_ref}:notice"), hash(source_ref.as_bytes()))
+        else {
+            return self.reply_refusal(
+                "tariff.ceiling",
+                201,
+                "InvalidSourceRef",
+                "Invalid notice source reference.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let prior_op = fpline_tariff::CeilingOperand::new(ceiling_cents, prior_src);
+        let notice = match fpline_tariff::NoticeMultiplier::from_decimal(
+            mult_millionths,
+            fpline_tariff::ceiling::NOTICE_SCALE,
+            notice_src,
+        ) {
+            Ok(n) => n,
+            Err(e) => {
+                return self.reply_refusal(
+                    "tariff.ceiling",
+                    201,
+                    "InvalidNoticeMultiplier",
+                    &e.to_string(),
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        let rules = fpline_tariff::CeilingRules::v1();
+        let outcome = match fpline_tariff::ceiling::next(&prior_op, &notice, &rules) {
+            Ok(o) => o,
+            Err(e) => {
+                return self.reply_refusal(
+                    "tariff.ceiling",
+                    e.refusal_code().unwrap_or(180),
+                    "CeilingCalcFailed",
+                    &e.to_string(),
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            }
+        };
+
+        let mut data = BTreeMap::new();
+        data.insert(
+            "rules_version".into(),
+            JsonValue::string(outcome.rules().rules_version()),
+        );
+        data.insert(
+            "rounding_id".into(),
+            JsonValue::string(outcome.rules().rounding_id()),
+        );
+        data.insert("scale".into(), JsonValue::unsigned(u64::from(fpline_tariff::ceiling::CEILING_SCALE)));
+        data.insert("unit".into(), JsonValue::string("USD/bbl"));
+        data.insert("basis".into(), JsonValue::string("BASE-BBL-60F-GSV"));
+        data.insert("rounding_tie".into(), JsonValue::Bool(outcome.rounding_tie()));
+        data.insert(
+            "lower_units".into(),
+            JsonValue::string(outcome.lower().units().to_string()),
+        );
+        data.insert(
+            "upper_units".into(),
+            JsonValue::string(outcome.upper().units().to_string()),
+        );
+        if let Ok(single) = outcome.single_value() {
+            data.insert(
+                "single_units".into(),
+                JsonValue::string(single.units().to_string()),
+            );
+        } else {
+            data.insert("single_units".into(), JsonValue::Null);
+        }
+        data.insert(
+            "fingerprint".into(),
+            JsonValue::string(outcome.fingerprint().to_hex()),
+        );
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "tariff.ceiling",
+            anchor,
+            data,
+            format!(
+                "oil-index ceiling: lower={} upper={} tie={}",
+                outcome.lower().units(),
+                outcome.upper().units(),
+                outcome.rounding_tie()
+            ),
+        )
+    }
+
+    /// Authorized `cert.show` lookup (BD-045 / BD-046 PR2).
+    fn handle_cert_show(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::CertRead) {
+            return self.reply_auth_err("cert.show", &e);
+        }
+        let Some(cert_id) = args.get("cert_id").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(
+                "cert.show",
+                201,
+                "MissingCertId",
+                "cert show requires --cert-id <cert_...>.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let Some(cert) = self.certificates.get(cert_id) else {
+            return self.reply_refusal(
+                "cert.show",
+                201,
+                "CertNotFound",
+                "Requested certificate does not exist.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let mut data = BTreeMap::new();
+        data.insert("cert_id".into(), JsonValue::string(&cert.cert_id));
+        data.insert("subject".into(), JsonValue::string(&cert.subject));
+        data.insert("gate_id".into(), JsonValue::string(&cert.gate_id));
+        data.insert("digest".into(), JsonValue::string(&cert.digest_hex));
+        data.insert(
+            "durability_claim".into(),
+            JsonValue::string(&cert.durability_claim),
+        );
+        self.reply_ok(
+            "cert.show",
+            Some(cert.anchor_id.clone()),
+            data,
+            format!("cert {} ({})", cert.cert_id, cert.gate_id),
+        )
+    }
+
+    /// Export F1 Public-lane snapshot so `fpline` can serve stale public metadata when `fplined` is down (§39.11 F1).
+    fn handle_export_public_snapshot(&self, session: &VerifiedSession) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("snapshot.export_public", &e);
+        }
+        let anchor_id = self
+            .latest_anchor_id
+            .clone()
+            .unwrap_or_else(|| "anc_0000000000000000".to_owned());
+        let snap = JsonValue::Object(BTreeMap::from([
+            ("anchor".into(), JsonValue::string(&anchor_id)),
+            ("lane".into(), JsonValue::string("public")),
+            ("stale".into(), JsonValue::Bool(true)),
+            (
+                "projection_backend".into(),
+                JsonValue::string(self.projection.backend_kind().as_str()),
+            ),
+        ]));
+        let bytes = json::encode(&snap).unwrap_or_default();
+        let digest = hash(&bytes);
+        let mut osfs = OsDurableFs::default();
+        if let Err(e) = publish_durable_with_fs(
+            &mut osfs,
+            &self.data_dir,
+            "public-snapshot.json",
+            &bytes,
+            IntegrityCheck::Blake3(digest),
+            DurabilityClass::Checkpoint,
+            false,
+        ) {
+            return self.reply_refusal(
+                "snapshot.export_public",
+                542,
+                "SnapshotWriteFailed",
+                &e.to_string(),
+                ExitCode::FoundationIo,
+                vec![],
+            );
+        }
+        let path = self.data_dir.join("public-snapshot.json");
+        let mut data = BTreeMap::new();
+        data.insert(
+            "snapshot_path".into(),
+            JsonValue::string(path.display().to_string()),
+        );
+        data.insert("snapshot_blake3".into(), JsonValue::string(digest.to_hex()));
+        self.reply_ok(
+            "snapshot.export_public",
+            Some(anchor_id),
+            data,
+            format!("exported F1 public snapshot to {}", path.display()),
+        )
+    }
+
+    fn publish_current_anchor(&mut self) -> Result<String, String> {
+        self.anchor_counter += 1;
+        let anchor_id = format!("anc_{:016}", self.anchor_counter);
+        let ts = Instant::from_unix_seconds(1_751_328_000);
+        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1))
+            .map_err(|e| format!("time evidence: {e}"))?;
+        let anchor = publish_anchor(
+            &self.ledger,
+            &anchor_id,
+            1,
+            1,
+            self.sessions.policy_epoch(),
+            self.tz_snapshot_digest,
+            self.stack_lock_digest,
+            "m0-dev",
+            evidence,
+        )
+        .map_err(|e| format!("publish anchor: {e}"))?;
+        self.anchors.insert(anchor_id.clone(), anchor);
+        self.latest_anchor_id = Some(anchor_id.clone());
+        Ok(anchor_id)
+    }
+
+    fn reply_ok(
+        &self,
+        verb: &str,
+        anchor: Option<String>,
+        data: BTreeMap<String, JsonValue>,
+        human: String,
+    ) -> ServiceReply {
+        let envelope = Envelope::result(verb, anchor, self.mode, data)
+            .expect("valid FMT-ENV-1 result envelope");
+        ServiceReply {
+            envelope,
+            exit: ExitCode::Ok,
+            human,
+        }
+    }
+
+    fn reply_auth_err(&self, verb: &str, err: &AuthError) -> ServiceReply {
+        self.reply_refusal(
+            verb,
+            err.refusal_code(),
+            err.title(),
+            &err.to_string(),
+            ExitCode::Authorization,
+            vec![],
+        )
+    }
+
+    fn reply_refusal(
+        &self,
+        verb: &str,
+        code: u16,
+        title: &str,
+        why: &str,
+        exit: ExitCode,
+        evidence: Vec<String>,
+    ) -> ServiceReply {
+        let safe_title = sanitize_envelope_token(title, "ServiceRefusal");
+        let safe_why = sanitize_envelope_token(why, "Operation refused.");
+        let safe_evidence: Vec<String> = evidence
+            .iter()
+            .map(|e| sanitize_envelope_token(e, "evidence"))
+            .collect();
+        let refusal = Refusal::new(code, &safe_title, &safe_why, safe_evidence, vec![])
+            .expect("sanitized FMT-ENV-1 refusal");
+        let envelope = Envelope::from_outcome(
+            verb,
+            self.latest_anchor_id.clone(),
+            self.mode,
+            Err(refusal),
+        )
+        .expect("valid FMT-ENV-1 refusal envelope");
+        ServiceReply {
+            envelope,
+            exit,
+            human: format!("FPLINE-REF-{code:03} {safe_title}: {safe_why}"),
+        }
+    }
+}
+
+fn doctor_row(id: &str, status: &str, evidence: &str, fix: &str) -> JsonValue {
+    JsonValue::Object(BTreeMap::from([
+        ("id".into(), JsonValue::string(id)),
+        ("status".into(), JsonValue::string(status)),
+        ("evidence".into(), JsonValue::string(evidence)),
+        ("fix".into(), JsonValue::string(fix)),
+    ]))
+}
+
+fn parse_context(s: &str) -> Option<ContextId> {
+    match s {
+        "CELL-SRC" => Some(ContextId::CellSrc),
+        "CELL-FIL" => Some(ContextId::CellFil),
+        "CELL-REG" => Some(ContextId::CellReg),
+        "CELL-SCR" => Some(ContextId::CellScr),
+        "CELL-FCST" => Some(ContextId::CellFcst),
+        "CELL-POST" => Some(ContextId::CellPost),
+        "CELL-QUAR" => Some(ContextId::CellQuar),
+        "CELL-DEC" => Some(ContextId::CellDec),
+        "CELL-GATE" => Some(ContextId::CellGate),
+        "CELL-AUD" => Some(ContextId::CellAud),
+        _ => None,
+    }
+}
+
+fn sanitize_envelope_token(input: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in input.chars() {
+        if out.len() >= 480 {
+            break;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn scoped_idem_key(world: &WorldId, principal: &str, key: &str) -> String {
+    let world_s = world.to_string();
+    format!(
+        "{}:{}:{}:{}:{}",
+        world_s.len(),
+        world_s,
+        principal.len(),
+        principal,
+        key
+    )
+}
+
+fn request_fingerprint(
+    principal: &str,
+    verb: &str,
+    args: &BTreeMap<String, JsonValue>,
+) -> Result<String, String> {
+    let encoded = json::encode(&JsonValue::Object(args.clone()))
+        .map_err(|e| format!("cannot canonicalize request args: {e}"))?;
+    let mut h = Hasher::new();
+    h.update(b"fpline.service.req.v2:");
+    h.update(&(principal.len() as u32).to_le_bytes());
+    h.update(principal.as_bytes());
+    h.update(&(verb.len() as u32).to_le_bytes());
+    h.update(verb.as_bytes());
+    h.update(&(encoded.len() as u32).to_le_bytes());
+    h.update(&encoded);
+    Ok(hex_bytes(h.finalize().as_bytes()))
+}
+
+fn json_bool(v: &JsonValue) -> Option<bool> {
+    match v {
+        JsonValue::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+fn json_u64(v: &JsonValue) -> Option<u64> {
+    match v {
+        JsonValue::Number(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}

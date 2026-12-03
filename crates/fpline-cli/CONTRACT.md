@@ -1,66 +1,74 @@
-# fpline-cli
+# fpline-cli (`fpline`)
 
-- **Authoring bead:** `BD-045`
+- **Authoring bead:** `BD-045` (`fpl-bd-045-q8j`)
 - **Earliest consuming bead:** `BD-046` (`fpl-bd-046-k82`)
 
 ## Purpose
 
-Expose installed Faceplate commands through the `fpline` binary. This BD-045
-slice serves the public, build-time foundation policy snapshot and its schemas.
+Expose Faceplate commands through the `fpline` binary (`Layer::U`):
+1. Offline public discovery (`fpline stack show`, `fpline robot-docs`,
+   `--schema`, `--help`) with zero ambient I/O.
+2. Daemon-backed M0 commands (`doctor`, `log show|verify`, `anchor show|diff`,
+   `repair prepare|run`, `filing ingest|query`, `tariff search`, `cert show`,
+   `snapshot export-public`) over a local Unix domain socket to `fplined`
+   without linking `fpline-service`.
+3. §39.11 F1 stopped-daemon handling: serves only a pre-exported stale Public
+   snapshot when explicitly provided for `anchor show`, and refuses every other
+   read and write with exit `4` and a schema-valid `FMT-ENV-1` refusal envelope.
 
 ## Inputs
 
-`fpline stack show [--row ID]`, `fpline stack show --schema`,
-`fpline stack show --help`, and `fpline robot-docs [--verb ID | --noun NAME |
---cluster NAME]`. The row argument is an enum generated from the embedded
-`franken-stack.lock`. Output selection accepts `--json` or `--human`.
+CLI arguments plus `--json` / `--human`, optional `--socket` (`FPLINE_SOCKET`),
+`--credential-id` (`FPLINE_CREDENTIAL_ID`), `--token` (`FPLINE_TOKEN`),
+`--idempotency-key`, and `--public-snapshot` (`FPLINE_PUBLIC_SNAPSHOT`).
 
 ## Outputs
 
-One flushed FMT-ENV-1 terminal line on stdout. TTY or explicit human output
-adds text on stderr. The stack result includes the public row fields, exact
-source digest, stale marker and access-record status. Help and discovery return
-their own metadata envelopes. `--schema` returns the stack result envelope
-schema under `data.schema`.
+One flushed `FMT-ENV-1` terminal NDJSON line on stdout carrying the ten
+hard-false flags. Human summaries and SLO-SUB-06 wall-clock microsecond timings appear
+exclusively on stderr when `--human` or a TTY is active. Designed exits are
+`0` and `2..=9` (never `1`).
 
 ## Invariants
 
-The binary reads no ambient files, session, wall clock or network. Snapshot
-rows are sorted and only the explicit public columns are copied. Current
-entitlement and existence of private runtime records are never consulted.
-The schema, argument parsing, row enum, help and discovery use one joined
-catalog. Protected flags use the shared hard-false envelope type.
+- Offline discovery reads no ambient files, session, wall clock, or network.
+- `fpline-cli` depends only on `fpline-verbs` and `fpline-runtime` (never
+  `fpline-service`).
+- Malformed or uninstalled invocations exit `2` without echoing untrusted user
+  arguments.
+- Stopped-daemon calls exit `4` (`FPLINE-REF-542`) with a fix hint instead of
+  guessing or returning partial data.
 
 ## Refusals
 
-Invalid input exits 2 with a `faceplate.diagnostic` parser result. A malformed
-embedded catalog or snapshot exits 5. A diagnostic carries no submitted
-argument or domain refusal code. Broken stdout exits 5 and can leave a
-truncated response. A missing terminal frame has no valid outcome.
+- Exit `2`: usage / parser diagnostics (`faceplate.diagnostic`).
+- Exit `4`: `FPLINE-REF-542` when `fplined` is down (§39.11 F1).
+- Exit `5`: local I/O or embedded catalog corruption.
+- Exit `9`: `FPLINE-REF-505` if daemon socket drops mid-reply (status unknown).
+- All domain/auth/conflict exits (`3`, `4`, `6`, `7`, `8`, `9`) pass through
+  verbatim from `fplined`'s terminal envelope.
 
 ## Determinism class
 
-Exact on a given embedded lock and catalog. No request creates or changes state.
+`Exact` on offline build snapshots; daemon replies preserve the anchor and
+determinism class reported by `fplined`.
 
 ## Evidence class of outputs
 
-Build metadata about authored policy pins. A gate name identifies a dependency
-on that gate. It confers no admission or production-verification status.
+CLI transport and discovery wrapper; carries `FMT-ENV-1` hard-false flags.
 
 ## Validity domain
 
-Public metadata in this build only. Shadow is the offline framing mode.
-`anchor` is null because no runtime snapshot was read. The source content digest
-identifies the public build snapshot independently of service availability.
+M0 BuildProfiles `m0` and `m0-kill-fsql` (feature `m0`), offline public build
+metadata, and local Unix-socket `fplined` RPCs.
 
 ## Oracles
 
-`tests/offline.rs` runs the real binary, checks the shared stream decoder,
-compares the rows and digest with the lock, and exercises schema discovery,
-output selection, unknown options, private-looking arguments and shell delimiters.
+`tests/offline.rs` (embedded lock rows, digest, schema, discovery, negative
+argument non-echo) and `tests/daemon_f1.rs` (stopped-daemon exit 4 across
+reads/writes and stale F1 Public snapshot serving).
 
 ## Known gaps
 
-BD-045 remains open for daemon transport, anchored snapshots, service reads
-and writes, eligible refusal continuations, pagination, timings and integration
-qualification. The build-local catalog describes the installed command slice.
+Reference-host SLO-SUB-06 qualification belongs to `BD-282`; full abnormal
+transport matrix (`KA-SUB-18`) belongs to `BD-183`.
