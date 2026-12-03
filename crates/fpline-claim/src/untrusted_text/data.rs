@@ -102,7 +102,7 @@ impl UntrustedText {
         let (source_ref, source) = match &self.origin {
             Origin::Utf8 { admission, span } => (
                 admission.source_ref.as_str().to_owned(),
-                UntrustedTextSource::Utf8 { admission: admission.clone(), span: *span },
+                UntrustedTextSource::Utf8 { admission: admission.as_ref().clone(), span: *span },
             ),
             Origin::Filing(selected) => (
                 selected.fact().id().as_str().to_owned(),
