@@ -34,30 +34,29 @@ impl OutputClass {
 /// same exhaustive pattern check used on production outputs.
 ///
 /// ```compile_fail,E0027
-/// use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 /// mod classifier {
+///     use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 ///     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/determinism/field_classes.rs"));
+///     pub struct Output {
+///         pub amount: i128,
+///         pub unclassified: u64,
+///     }
+///     classify_output_fields!(Output, Exact, { amount: Exact });
 /// }
-/// use classifier::classify_output_fields;
-/// pub struct Output {
-///     pub amount: i128,
-///     pub unclassified: u64,
-/// }
-/// classify_output_fields!(Output, Exact, { amount: Exact });
 /// ```
 ///
 /// ```
 /// use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 /// mod classifier {
+///     use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 ///     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/determinism/field_classes.rs"));
+///     pub struct Output {
+///         pub amount: i128,
+///         pub digest: [u8; 32],
+///     }
+///     classify_output_fields!(Output, BitwisePortable, { amount: Exact, digest: BitwisePortable });
 /// }
-/// use classifier::classify_output_fields;
-/// pub struct Output {
-///     pub amount: i128,
-///     pub digest: [u8; 32],
-/// }
-/// classify_output_fields!(Output, BitwisePortable, { amount: Exact, digest: BitwisePortable });
-/// assert_eq!(Output::FIELD_CLASSES, &[
+/// assert_eq!(classifier::Output::FIELD_CLASSES, &[
 ///     ("amount", OutputClass::Exact),
 ///     ("digest", OutputClass::BitwisePortable),
 /// ]);
