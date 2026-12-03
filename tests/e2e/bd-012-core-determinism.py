@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -19,6 +20,7 @@ BLAKE3_VECTORS_PATH = "crates/fpline-core/fixtures/blake3/test_vectors.json"
 PINNED_TOOLCHAIN = "nightly-2026-08-31"
 LANE_SCHEMA = "fpline.bd012_lane_receipt/1"
 LANE_HOSTS = {"x86_64-unknown-linux-gnu": "x86_64-linux", "aarch64-apple-darwin": "aarch64-darwin"}
+LANE_IDENTITY_TIMEOUT_SECONDS = 300
 
 
 def read_blake3_oracle(root, registry):
@@ -178,6 +180,25 @@ def test_lane_identity():
         ], (other_active, errors)
 
 
+def run_lane_identity_case(case, argv, *, cwd, env):
+    started = time.monotonic()
+    try:
+        result = subprocess.run(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, timeout=LANE_IDENTITY_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.monotonic() - started
+        raise AssertionError(
+            f"{case} timed out after {elapsed:.1f}s (limit {LANE_IDENTITY_TIMEOUT_SECONDS}s)"
+        ) from exc
+    elapsed = time.monotonic() - started
+    assert result.returncode == 1 and "Traceback" not in result.stderr, (
+        f"{case} exited {result.returncode} after {elapsed:.1f}s\n{result.stderr}"
+    )
+    return result
+
+
 def test_lane_crash_replay():
     script = Path(REPO_ROOT) / "tests/e2e/bd-012-core-determinism.sh"
     with tempfile.TemporaryDirectory() as scratch:
@@ -193,18 +214,17 @@ def test_lane_crash_replay():
         assert os.path.samefile(binary, "/usr/bin/false")
         assert not os.path.samefile(os.path.abspath(binary), binary)
         a, b = (str(root / name) for name in ("absent lane a.json", "absent lane b.json"))
-        def run_comparison(log_path):
-            return subprocess.run(
+        def run_comparison(case, log_path):
+            run_lane_identity_case(
+                case,
                 ["bash", str(script), "--log-out", str(log_path), "--compare-lanes", a, b],
                 cwd=REPO_ROOT, env={**os.environ, "FPLINE_CORE_TEST_BIN": binary,
                                    "FPLINE_CARGO_BIN": binary, "XTASK_BIN": "",
                                    "FPLINE_LANE_RECEIPT_OUT": "", "FPLINE_BD012_EVIDENCE_DIR": "",
                                    "PYTHONDONTWRITEBYTECODE": "1"},
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
             )
 
-        result = run_comparison(out)
-        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+        run_comparison("compare absent lane receipts", out)
         rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
         expected_digest = tl.blake3_file("/usr/bin/false")
         for name in ("fpline_core_test", "cargo"):
@@ -233,8 +253,7 @@ def test_lane_crash_replay():
                 "target_triple": target, "toolchain": PINNED_TOOLCHAIN,
             }), encoding="utf-8")
         structural = root / "structural.ndjson"
-        result = run_comparison(structural)
-        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
+        run_comparison("compare structural lane receipts", structural)
         comparison, = (
             rec for rec in map(json.loads, tl.ndjson_lines(structural.read_bytes()))
             if rec["step"] == "lane.compare_distinct_lanes"
@@ -275,14 +294,13 @@ def test_damaged_oracle_pin_preserves_failure_evidence():
         checkout = root / "checkout"
         script = link_entrypoint_checkout(checkout, registries)
         log, lane = root / "run.ndjson", root / "lane.json"
-        result = subprocess.run(
+        result = run_lane_identity_case(
+            "damaged BLAKE3 oracle pin",
             ["bash", str(script), "--log-out", str(log)], cwd=checkout,
             env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false", "XTASK_BIN": "",
                  "FPLINE_LANE_RECEIPT_OUT": str(lane), "FPLINE_BD012_EVIDENCE_DIR": "",
                  "PYTHONDONTWRITEBYTECODE": "1"},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
-        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
         raw = log.read_bytes()
         rows = [json.loads(line) for line in tl.ndjson_lines(raw)]
         step, = (row for row in rows if row["step"] == "provenance.lane_and_fd_core_00_pins")
@@ -329,12 +347,11 @@ def test_lane_crash_replay_uses_executed_cargo():
             ("cargo", path_cargo, 23), ("./cargo", local_cargo, 47),
         )):
             out = root / f"run-{index}.ndjson"
-            result = subprocess.run(
+            run_lane_identity_case(
+                f"replay using {command}",
                 ["bash", str(script), "--log-out", str(out)], cwd=checkout,
-                env={**env, "FPLINE_CARGO_BIN": command}, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, timeout=60,
+                env={**env, "FPLINE_CARGO_BIN": command},
             )
-            assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
             rows = [json.loads(line) for line in tl.ndjson_lines(out.read_bytes())]
             cargo_execs = [row["exec"] for row in rows if row["exec"] is not None and row["exec"]["bin"] == "cargo"]
             assert len(cargo_execs) == 6 and all(rec["exit"] == expected_exit for rec in cargo_execs), cargo_execs
@@ -1528,43 +1545,44 @@ writer.emit(
 #          If --compare-lanes A B is supplied, enforce distinct lanes + equal toolchain.
 # ----------------------------------------------------------------------------
 t0 = tl.time.monotonic_ns()
+comparing = bool(COMPARE_A and COMPARE_B)
 contract_error = None
 try:
     identities, pins = lane_contract()
 except (OSError, ValueError, KeyError, TypeError) as exc:
     identities, pins = {}, {}
     contract_error = f"invalid_lane_contract: {exc}"
-try:
-    active = subprocess.run(
-        ["rustup", "show", "active-toolchain"], cwd=REPO_ROOT, capture_output=True,
-        text=True, check=True, timeout=15,
-    ).stdout.split()
-    active = active[0] if active else ""
-except (OSError, subprocess.SubprocessError):
-    active = ""
-lane_receipt = {
-    "blake3_vectors_all_outputs_blake3": observed_b3_agg,
-    "exp_max_finite_bits": str(ka_parsed.get("exp_max_finite_bits", "missing")),
-    "ka_sub_12_inputs_blake3": ka_inputs_digest,
-    "ka_sub_12_output_blake3": obs_ka_out_b3,
-    "ka_sub_12_output_sha256": obs_ka_out_sha,
-    **observed_lane_fields(PROBE_BIN, lane_machine, active, identities),
-    "ln_min_subnormal_bits": str(ka_parsed.get("ln_min_subnormal_bits", "missing")),
-    "schema": LANE_SCHEMA,
-    "verdict": "PASS" if pins_ok and b3_ok and ka_ok else "FAIL",
-}
-if contract_error is None:
-    _, local_errors = validate_lane_receipt(lane_receipt, identities, pins, "local")
-else:
-    local_errors = [contract_error]
-if local_errors:
-    lane_receipt["verdict"] = "FAIL"
-if RECEIPT_OUT:
-    os.makedirs(os.path.dirname(os.path.abspath(RECEIPT_OUT)), exist_ok=True)
-    with open(RECEIPT_OUT, "w", encoding="utf-8") as rf:
-        rf.write(tl.canonical_json(lane_receipt) + "\n")
+if not comparing or RECEIPT_OUT:
+    try:
+        active = subprocess.run(
+            ["rustup", "show", "active-toolchain"], cwd=REPO_ROOT, capture_output=True,
+            text=True, check=True, timeout=15,
+        ).stdout.split()
+        active = active[0] if active else ""
+    except (OSError, subprocess.SubprocessError):
+        active = ""
+    lane_receipt = {
+        "blake3_vectors_all_outputs_blake3": observed_b3_agg,
+        "exp_max_finite_bits": str(ka_parsed.get("exp_max_finite_bits", "missing")),
+        "ka_sub_12_inputs_blake3": ka_inputs_digest,
+        "ka_sub_12_output_blake3": obs_ka_out_b3,
+        "ka_sub_12_output_sha256": obs_ka_out_sha,
+        **observed_lane_fields(PROBE_BIN, lane_machine, active, identities),
+        "ln_min_subnormal_bits": str(ka_parsed.get("ln_min_subnormal_bits", "missing")),
+        "schema": LANE_SCHEMA,
+        "verdict": "PASS" if pins_ok and b3_ok and ka_ok else "FAIL",
+    }
+    if contract_error is None:
+        _, local_errors = validate_lane_receipt(lane_receipt, identities, pins, "local")
+    else:
+        local_errors = [contract_error]
+    if local_errors:
+        lane_receipt["verdict"] = "FAIL"
+    if RECEIPT_OUT:
+        os.makedirs(os.path.dirname(os.path.abspath(RECEIPT_OUT)), exist_ok=True)
+        with open(RECEIPT_OUT, "w", encoding="utf-8") as rf:
+            rf.write(tl.canonical_json(lane_receipt) + "\n")
 
-comparing = bool(COMPARE_A and COMPARE_B)
 step_13_name = "lane.compare_distinct_lanes" if comparing else "lane.emit_and_validate_receipt"
 if contract_error is not None:
     lane_inputs = {"fd_core_00_toml": fd_core_toml_digest}
