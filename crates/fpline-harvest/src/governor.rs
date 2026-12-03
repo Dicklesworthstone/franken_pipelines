@@ -325,39 +325,53 @@ impl Governor {
         request: &SourceRequest, request_id: Digest, pipeline_day: Option<PipelineDay>,
         context: &ViewContext<'_>) -> Result<Projected<Result<GovernedDispatch, HarvestError>>, ClaimError>
     {
-        let admitted = match catalog.admit(request, policy, context)? {
+        self.dispatch_visible(
+            catalog.admit(request, policy, context)?,
+            |admitted| admitted.project(catalog, policy, context),
+            |governor, admitted, view| {
+                if view.data.operation != SourceOperation::Acquire {
+                    return Err(HarvestError::invalid("governor", "dispatch requires acquisition"));
+                }
+                let host = host_for(&view.data.endpoint).map_err(HarvestError::Governor)?;
+                let class = governor.config.hosts.get(&host).ok_or(GovernorError::UnknownHost)
+                    .map_err(HarvestError::Governor)?.class;
+                let state = policy.states.get(&view.data.source_key)
+                    .ok_or(crate::SourceRefusal::TermsUnresolved)?;
+                match (&state.route, class, &pipeline_day) {
+                    (SourceRoute::EbbArchive { operator, .. } | SourceRoute::CustomerIndex { operator, .. },
+                        HostClass::Ebb, Some(day)) if day.pipeline == operator.as_str() => {}
+                    (SourceRoute::EbbArchive { .. } | SourceRoute::CustomerIndex { .. }, _, _)
+                        | (_, HostClass::Ebb, _) => return Err(HarvestError::Governor(GovernorError::InvalidDay)),
+                    (_, _, None) => {}
+                    _ => return Err(HarvestError::Governor(GovernorError::InvalidDay)),
+                }
+                let reservation = governor.reserve(BudgetRequest { request_id, binding: view.fingerprint,
+                    endpoint: view.data.endpoint, feed: view.data.source_key, pipeline_day },
+                    context.viewer.at()).map_err(HarvestError::Governor)?;
+                Ok(GovernedDispatch { reservation, admission: admitted })
+            },
+        )
+    }
+
+    fn dispatch_visible<A>(
+        &mut self,
+        admission: Projected<Result<A, HarvestError>>,
+        project: impl FnOnce(&A) -> Result<Projected<Result<AdmissionView, HarvestError>>, ClaimError>,
+        dispatch: impl FnOnce(&mut Self, A, AdmissionView) -> Result<GovernedDispatch, HarvestError>,
+    ) -> Result<Projected<Result<GovernedDispatch, HarvestError>>, ClaimError> {
+        let admitted = match admission {
             Projected::NotFound => return Ok(Projected::NotFound),
+            Projected::Redacted { digest, lane } => return Ok(Projected::Redacted { digest, lane }),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(value)) => value,
         };
-        let view = match admitted.project(catalog, policy, context)? {
+        let view = match project(&admitted)? {
             Projected::NotFound => return Ok(Projected::NotFound),
+            Projected::Redacted { digest, lane } => return Ok(Projected::Redacted { digest, lane }),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(value)) => value,
         };
-        if view.data.operation != SourceOperation::Acquire {
-            return Ok(Projected::Visible(Err(HarvestError::invalid("governor", "dispatch requires acquisition"))));
-        }
-        let result = (|| {
-            let host = host_for(&view.data.endpoint).map_err(HarvestError::Governor)?;
-            let class = self.config.hosts.get(&host).ok_or(GovernorError::UnknownHost)
-                .map_err(HarvestError::Governor)?.class;
-            let state = policy.states.get(&view.data.source_key)
-                .ok_or(crate::SourceRefusal::TermsUnresolved)?;
-            match (&state.route, class, &pipeline_day) {
-                (SourceRoute::EbbArchive { operator, .. } | SourceRoute::CustomerIndex { operator, .. },
-                    HostClass::Ebb, Some(day)) if day.pipeline == operator.as_str() => {}
-                (SourceRoute::EbbArchive { .. } | SourceRoute::CustomerIndex { .. }, _, _)
-                    | (_, HostClass::Ebb, _) => return Err(HarvestError::Governor(GovernorError::InvalidDay)),
-                (_, _, None) => {}
-                _ => return Err(HarvestError::Governor(GovernorError::InvalidDay)),
-            }
-            let reservation = self.reserve(BudgetRequest { request_id, binding: view.fingerprint,
-                endpoint: view.data.endpoint, feed: view.data.source_key, pipeline_day },
-                context.viewer.at()).map_err(HarvestError::Governor)?;
-            Ok(GovernedDispatch { reservation, admission: admitted })
-        })();
-        Ok(Projected::Visible(result))
+        Ok(Projected::Visible(dispatch(self, admitted, view)))
     }
 }
 
@@ -377,6 +391,53 @@ impl GovernedDispatch {
     pub fn revalidate(&self, catalog: &SourceCatalog, policy: &SourcePolicy,
         context: &ViewContext<'_>) -> Result<Projected<Result<AdmissionView, HarvestError>>, ClaimError>
     { self.admission.project(catalog, policy, context) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Governor, GovernorConfig, HostClass, HostConfig};
+    use fpline_claim::Projected;
+    use fpline_core::hash::hash;
+    use fpline_time::Instant;
+
+    #[test]
+    fn dispatch_redactions_keep_their_identity_and_do_not_spend_budget() {
+        let config = GovernorConfig::new(
+            vec![HostConfig {
+                host: "example.invalid".into(),
+                class: HostClass::FederalBulk,
+                initial_backoff_seconds: 2,
+                maximum_backoff_seconds: 16,
+            }],
+            hash(b"governor test seed"),
+        ).unwrap();
+        let mut governor = Governor::new(config, Instant::from_unix_seconds(0));
+        let before = governor.checkpoint().unwrap();
+
+        // Source admission currently uses ContentOnly, which suppresses hidden
+        // records as NotFound. Exercise both redacted outcomes at the dispatch boundary.
+        let digest = hash(b"redacted admission");
+        let lane = hash(b"admission lane");
+        let result = governor.dispatch_visible::<()>(
+            Projected::Redacted { digest, lane },
+            |_| panic!("redacted admission must not be projected"),
+            |_, _, _| panic!("redacted admission must not dispatch"),
+        ).unwrap();
+        assert!(matches!(result, Projected::Redacted { digest: found, lane: scope }
+            if found == digest && scope == lane));
+        assert_eq!(governor.checkpoint().unwrap(), before);
+
+        let digest = hash(b"redacted projection");
+        let lane = hash(b"projection lane");
+        let result = governor.dispatch_visible(
+            Projected::Visible(Ok(())),
+            |_| Ok(Projected::Redacted { digest, lane }),
+            |_, _, _| panic!("redacted projection must not dispatch"),
+        ).unwrap();
+        assert!(matches!(result, Projected::Redacted { digest: found, lane: scope }
+            if found == digest && scope == lane));
+        assert_eq!(governor.checkpoint().unwrap(), before);
+    }
 }
 
 fn bounded(value: &str) -> Result<(), GovernorError> {
