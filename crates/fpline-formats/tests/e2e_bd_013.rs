@@ -33,6 +33,39 @@ fn golden_dir() -> PathBuf {
     repo_root().join("fixtures/golden/formats")
 }
 
+fn cargo_profile_dir(executable: &Path) -> Option<&Path> {
+    let dir = executable.parent()?;
+    let profile_dir = match dir.file_name()?.to_str()? {
+        "deps" => dir.parent()?,
+        "out" => {
+            let unit = dir.parent()?;
+            let package = unit.parent()?;
+            let build = package.parent()?;
+            let hash = unit.file_name()?.to_str()?;
+            if package.file_name()?.to_str()? != "fpline-formats" || build.file_name()?.to_str()? != "build"
+                || hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            build.parent()?
+        }
+        _ => return None,
+    };
+    matches!(profile_dir.file_name()?.to_str()?, "debug" | "release").then_some(profile_dir)
+}
+
+fn cargo_mode(executable: &Path) -> Option<&str> {
+    cargo_profile_dir(executable)?.file_name()?.to_str()
+}
+
+fn compiled_target() -> &'static str {
+    match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") if cfg!(target_env = "gnu") => "x86_64-unknown-linux-gnu",
+        ("aarch64", "macos") => "aarch64-apple-darwin",
+        _ => "",
+    }
+}
+
 // ============================================================================
 // Ignored compiled probes invoked by `tests/e2e/bd-013-formats-codec.sh`
 // ============================================================================
@@ -65,8 +98,13 @@ fn bd013_probe_crc32c_vectors() {
     assert_eq!(dec_c, 0x113F_DB5C);
     assert_eq!(pdu, 0xD996_3A56);
 
+    let executable = std::env::current_exe().and_then(fs::canonicalize).expect("resolve actual Cargo test executable");
+    let mode = cargo_mode(&executable).unwrap_or("");
+    let target = compiled_target();
+    let explicit_target = !target.is_empty() && cargo_profile_dir(&executable).and_then(Path::parent)
+        .and_then(Path::file_name).and_then(std::ffi::OsStr::to_str) == Some(target);
     println!(
-        "BD013_JSON:{{\"verdict\":\"PASS\",\"empty\":\"0x{empty:08x}\",\"check\":\"0x{check:08x}\",\"zeros32\":\"0x{zeros:08x}\",\"ones32\":\"0x{ones:08x}\",\"inc32\":\"0x{inc_c:08x}\",\"dec32\":\"0x{dec_c:08x}\",\"iscsi_read10\":\"0x{pdu:08x}\"}}"
+        "BD013_JSON:{{\"verdict\":\"PASS\",\"empty\":\"0x{empty:08x}\",\"check\":\"0x{check:08x}\",\"zeros32\":\"0x{zeros:08x}\",\"ones32\":\"0x{ones:08x}\",\"inc32\":\"0x{inc_c:08x}\",\"dec32\":\"0x{dec_c:08x}\",\"iscsi_read10\":\"0x{pdu:08x}\",\"cargo_mode\":\"{mode}\",\"cargo_target\":\"{target}\",\"cargo_explicit_target\":{explicit_target}}}"
     );
 }
 
@@ -332,13 +370,14 @@ fn e2e_bd_013_formats_codec() {
     );
 
     let current_exe = std::env::current_exe().expect("resolve compiled e2e_bd_013 test binary");
-    let log_path = std::env::temp_dir().join(format!(
-        "fpline-e2e-bd-013-{}.ndjson",
-        std::process::id()
-    ));
+    let retained_log = std::env::var_os("FPLINE_TESTLOG_OUT").filter(|path| !path.is_empty());
+    let log_path = retained_log.as_ref().map_or_else(|| {
+        std::env::temp_dir().join(format!("fpline-e2e-bd-013-{}.ndjson", std::process::id()))
+    }, PathBuf::from);
     // The shell inherits FPLINE_LANE_RECEIPT_OUT when CI asks to retain the receipt.
     let output = Command::new("bash")
         .arg(&script)
+        .arg("--log-out")
         .arg(&log_path)
         .current_dir(&root)
         .env("FPLINE_FORMATS_TEST_BIN", &current_exe)
@@ -349,7 +388,9 @@ fn e2e_bd_013_formats_codec() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
         let failing_steps = common::format_non_pass_steps(&log_path);
-        let _ = fs::remove_file(&log_path);
+        if retained_log.is_none() {
+            let _ = fs::remove_file(&log_path);
+        }
         panic!(
             "BD-013 e2e script failed ({}):\nnon-PASS steps:\n{failing_steps}\nstdout: {stdout}\nstderr: {stderr}",
             output.status
@@ -391,5 +432,38 @@ fn e2e_bd_013_formats_codec() {
         );
     }
 
+    if retained_log.is_none() {
+        let _ = fs::remove_file(&log_path);
+    }
+}
+
+#[test]
+fn e2e_bd_013_refuses_mislabeled_cargo_mode() {
+    let root = repo_root();
+    let executable = std::env::current_exe().and_then(fs::canonicalize).expect("resolve actual Cargo test executable");
+    let observed = cargo_mode(&executable).expect("Cargo debug or release profile directory");
+    let mislabeled = if observed == "debug" { "release" } else { "debug" };
+    let log_path = std::env::temp_dir().join(format!("fpline-bd013-mislabeled-{}.ndjson", std::process::id()));
+    let output = Command::new("bash")
+        .arg(root.join("tests/e2e/bd-013-formats-codec.sh"))
+        .arg(&log_path)
+        .current_dir(root)
+        .env("FPLINE_FORMATS_TEST_BIN", &executable)
+        .env("FPLINE_FORMATS_MODE", mislabeled)
+        .env_remove("FPLINE_FORMATS_TARGET")
+        .env_remove("FPLINE_TESTLOG_OUT")
+        .env_remove("FPLINE_LANE_RECEIPT_OUT")
+        .output()
+        .expect("run BD-013 with mislabeled Cargo mode");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let reason = format!("observed Cargo mode {observed} disagrees with declared {mislabeled}");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&reason), "{stderr}");
+    let rows = testlog::decode(&fs::read(&log_path).expect("read failed BD-013 log")).expect("decode failed log");
+    let lane = rows.iter().find(|row| row.get("step") == Some(&Value::string("lane.emit_and_validate_receipt")))
+        .expect("log contains refused lane step");
+    assert_eq!(lane.get("verdict"), Some(&Value::string("FAIL")));
+    assert_eq!(lane.get("reason"), Some(&Value::string(reason)));
+    assert_eq!(rows.last().unwrap().get("step"), Some(&Value::string("run.end")));
     let _ = fs::remove_file(&log_path);
 }

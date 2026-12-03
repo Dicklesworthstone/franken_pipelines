@@ -333,6 +333,8 @@ try:
         "results_provenance": "workflow_reported",
         "check_layers_receipt_digest": proof_digest,
     }
+    with open(fpath("registries/fuzz_targets.toml"), "rb") as fh:
+        (codec,) = (row for row in tomllib.load(fh)["target"] if row["target_id"] == "fpln_codec")
     formats_fixture = {
         **{key: control.get(key) for key in ("candidate_rev", "stack_lock_digest", "toolchain", "lane_id", "target", "mode")},
         "schema": "fpline.bd013_lane_receipt/2",
@@ -340,6 +342,9 @@ try:
         "verdict": "PASS",
         "encoded_outputs": FORMATS_OUTPUTS_FIXTURE,
         "formats_output_digest": FORMATS_OUT_DIGEST,
+        "corpus_digest": codec["corpus_digest"],
+        "crc32c_check": "0xe3069283",
+        "crc32c_iscsi_read10": "0xd9963a56",
     }
     formats_dir = os.path.join(evidence_dir, "L1-formats")
     os.makedirs(formats_dir)
@@ -362,6 +367,15 @@ try:
         "candidate_rev does not match",
         {**formats_fixture, "candidate_rev": "2" * 40},
     ))
+    for field, value in (
+        ("corpus_digest", tl.blake3_bytes(b"another corpus")),
+        ("crc32c_check", "0xe3069282"),
+        ("crc32c_iscsi_read10", "0xd9963a55"),
+    ):
+        receipt_cases.append((
+            f"negative.workflow_reported_receipt_formats_{field}", control, profiles_bytes,
+            f"{field} does not match", {**formats_fixture, field: value},
+        ))
     formats_digest_mismatch = (
         f"ci_formats_receipt ({formats_path}): formats output digest disagrees with the encoded output manifest"
     )

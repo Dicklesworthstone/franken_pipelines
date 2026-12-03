@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
 
 import testlog_v1 as tl
 
@@ -565,6 +566,16 @@ if not (crc_ok and qty_ok and kd_ok and tl_ok):
 for key in ("fmt_qty_1_v1", "fmt_testlog_1_v1", "kit_dispatch_v3"):
     if not tl.BLAKE3_RE.fullmatch(encoded_outputs[key]):
         lane_errs.append(f"invalid encoded output digest for {key}")
+mode = crc_obs.get("cargo_mode") or None
+target = crc_obs.get("cargo_target") or None
+if RECEIPT_OUT and (mode is None or target is None):
+    lane_errs.append("lane receipt requires a known Cargo profile and compiled target")
+for field, observed in (("mode", mode), ("target", target)):
+    declared = os.environ.get(f"FPLINE_FORMATS_{field.upper()}")
+    if declared is not None and declared != observed:
+        lane_errs.append(f"observed Cargo {field} {observed} disagrees with declared {declared}")
+if os.environ.get("FPLINE_FORMATS_TARGET") is not None and crc_obs.get("cargo_explicit_target") is not True:
+    lane_errs.append("Cargo output does not identify the declared explicit target")
 lane_ok = not lane_errs
 lane_receipt = {
     "candidate_rev": git_label,
@@ -577,18 +588,13 @@ lane_receipt = {
     ) if lane_ok else None,
     "lane_id": os.environ.get("FPLINE_FORMATS_LANE_ID"),
     "lane_machine": tl.detect_lane(),
-    "mode": os.environ.get("FPLINE_FORMATS_MODE"),
+    "mode": mode,
     "schema": "fpline.bd013_lane_receipt/2",
     "stack_lock_digest": stack_lock_digest,
-    "target": os.environ.get("FPLINE_FORMATS_TARGET"),
+    "target": target,
     "toolchain": os.environ.get("FPLINE_FORMATS_TOOLCHAIN"),
     "verdict": "PASS" if lane_ok else "FAIL",
 }
-if RECEIPT_OUT:
-    os.makedirs(os.path.dirname(os.path.abspath(RECEIPT_OUT)), exist_ok=True)
-    with open(RECEIPT_OUT, "w", encoding="utf-8") as rf:
-        rf.write(tl.canonical_json(lane_receipt) + "\n")
-
 dt_lane = (tl.time.monotonic_ns() - t0) / 1_000_000.0
 lane_receipt_digest = tl.blake3_bytes(tl.canonical_json(lane_receipt).encode("utf-8"))
 
@@ -611,6 +617,12 @@ writer.emit(
 
 receipt = writer.finish_and_write(LOG_PATH)
 print(tl.canonical_json(receipt))
+if RECEIPT_OUT:
+    receipt_path = Path(RECEIPT_OUT)
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    summary = {**receipt, "candidate_rev": git_label, "lane_id": lane_receipt["lane_id"]}
+    receipt_path.with_name("testlog-summary.json").write_text(tl.canonical_json(summary) + "\n", encoding="utf-8")
+    receipt_path.write_text(tl.canonical_json(lane_receipt) + "\n", encoding="utf-8")
 if (
     receipt["verdict"] != "PASS"
     or receipt.get("steps_not_run", 1) != 0

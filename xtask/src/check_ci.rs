@@ -15,7 +15,7 @@ use crate::check_deps::{parse_build_profiles_toml, parse_cargo_metadata_json};
 use crate::check_layers::visible_markdown_lines;
 use crate::check_roster::{evaluate_roster, parse_roster_str, RunnerVerdict};
 use crate::check_scaffold::EXPECTED_TOOLCHAIN;
-use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, timed_output};
+use crate::check_security::{CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo, parse_fuzz_registry, timed_output, verify_target_corpus_on_disk};
 use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, escape_str as jstr, opt_str, str_array, Json};
 use crate::toml_lite::{self, Value};
@@ -686,7 +686,7 @@ fn required_workflow_steps(
                 }
                 let mut commands = Vec::new();
                 if let Some(run) = step.iter().position(|&(indent, line)| indent == step_indent + 2 && line == "run: |") {
-                    if id == "workspace_checks" {
+                    if matches!(id, "workspace_checks" | "formats_tests") {
                         // A YAML-looking comment inside the quoted Bash argument
                         // can change shell parsing, so check this body as written.
                         let header = source_lines[lines.len() - rest.len() + 1 + run];
@@ -802,6 +802,15 @@ pub(crate) fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str
             "set -euo pipefail", r#"test "${BD004_REQUIRE_CARGO_DENY}" = "1""#,
             "command -v cargo-deny >/dev/null 2>&1", XTASK_TEST_COMMAND,
         ]),
+        ("formats_tests", &[
+            "set -euo pipefail",
+            r#"export FPLINE_LANE_RECEIPT_OUT="${GITHUB_WORKSPACE}/ci-receipts/${{ matrix.lane_id }}-formats/receipt.json""#,
+            r#"export FPLINE_TESTLOG_OUT="${FPLINE_LANE_RECEIPT_OUT%/*}/testlog.ndjson""#,
+            FORMATS_PROBE_COMMAND,
+            r#"test -s "${FPLINE_LANE_RECEIPT_OUT}""#,
+            r#"test -s "${FPLINE_TESTLOG_OUT}""#,
+            r#"test -s "${FPLINE_LANE_RECEIPT_OUT%/*}/testlog-summary.json""#,
+        ]),
         ("validate_lane_receipt", &["set -euo pipefail", VALIDATE_LANE_COMMAND]),
     ] {
         if step_lines(step) != body {
@@ -811,7 +820,6 @@ pub(crate) fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str
     for (step, command) in [
         ("clippy_check", WORKSPACE_CLIPPY_COMMAND),
         ("fuzz_check", CODEC_FUZZ_CHECK_COMMAND),
-        ("formats_tests", FORMATS_PROBE_COMMAND),
     ] {
         if !step_lines(step).iter().any(|line| line == command) {
             errs.push(format!("ci_wf_check_execution ({label}): missing executable {step} gate"));
@@ -1301,7 +1309,33 @@ fn layers_receipt_digest(lane_path: &Path, lane_id: &str, profiles: &[String]) -
     Ok(blake3::prefixed_digest(&bytes))
 }
 
-fn read_formats_output_digest(lane_path: &Path, lane: &LaneReceipt) -> Result<String, String> {
+fn formats_corpus_digest(root: &Path) -> Result<String, String> {
+    let registry = fs::read_to_string(root.join("registries/fuzz_targets.toml")).map_err(|e| e.to_string())?;
+    let registry = parse_fuzz_registry(&registry, None)
+        .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
+    let row = registry.targets.into_iter().find(|row| row.target_id == "fpln_codec" && row.status == "implemented")
+        .ok_or("missing implemented fpln_codec corpus registration")?;
+    verify_target_corpus_on_disk(root, &row.target_id, &row.corpus_manifest, &row.corpus_dir, &row.corpus_digest)
+        .map_err(|error| error.to_string())?;
+    Ok(row.corpus_digest)
+}
+
+fn crc32c_reference(bytes: &[u8]) -> String {
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let carry = crc & 1;
+            crc >>= 1;
+            if carry != 0 {
+                crc ^= 0x82f6_3b78; // Reflected Castagnoli polynomial.
+            }
+        }
+    }
+    format!("0x{:08x}", !crc)
+}
+
+fn read_formats_output_digest(root: &Path, lane_path: &Path, lane: &LaneReceipt) -> Result<String, String> {
     if !EXPECTED_LANES.iter().any(|(id, ..)| *id == lane.lane_id) {
         return Err(format!("ci_formats_receipt_lane: unknown lane {:?}", lane.lane_id));
     }
@@ -1325,6 +1359,22 @@ fn read_formats_output_digest(lane_path: &Path, lane: &LaneReceipt) -> Result<St
             return Err(error(&format!("{key} does not match {expected}")));
         }
     }
+    const ISCSI_READ10_PDU: [u8; 48] = [
+        0x01, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00,
+        0x00, 0x18, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00,
+    ];
+    let corpus_digest = formats_corpus_digest(root).map_err(|e| error(&e))?;
+    for (key, expected) in [
+        ("corpus_digest", corpus_digest),
+        ("crc32c_check", crc32c_reference(b"123456789")),
+        ("crc32c_iscsi_read10", crc32c_reference(&ISCSI_READ10_PDU)),
+    ] {
+        if receipt.get(key).and_then(Json::as_str) != Some(expected.as_str()) {
+            return Err(error(&format!("{key} does not match {expected}")));
+        }
+    }
     let outputs = receipt.get("encoded_outputs").and_then(Json::as_object)
         .ok_or_else(|| error("missing encoded outputs"))?;
     if outputs.len() != 4 || outputs.get("schema").and_then(Json::as_str) != Some("fpline.bd013_encoded_outputs/1")
@@ -1340,7 +1390,7 @@ fn read_formats_output_digest(lane_path: &Path, lane: &LaneReceipt) -> Result<St
     Ok(digest)
 }
 
-fn read_verified_lane_receipt(path: &Path) -> Result<(String, LaneReceipt), Vec<String>> {
+fn read_verified_lane_receipt(root: &Path, path: &Path) -> Result<(String, LaneReceipt), Vec<String>> {
     let raw = fs::read_to_string(path)
         .map_err(|error| vec![format!("ci_receipt_read ({}): {error}", path.display())])?;
     let lane = parse_lane_receipt(&raw, &path.display().to_string(), true)?;
@@ -1358,7 +1408,7 @@ fn read_verified_lane_receipt(path: &Path) -> Result<(String, LaneReceipt), Vec<
         }
     }
     if lane.evidence_class == "live_ci" && let Some(expected) = &lane.formats_output_digest
-        && read_formats_output_digest(path, &lane).map_err(|error| vec![error])? != *expected
+        && read_formats_output_digest(root, path, &lane).map_err(|error| vec![error])? != *expected
     {
         return Err(vec![format!("ci_formats_receipt_digest ({}): formats artifact differs from lane receipt", path.display())]);
     }
@@ -1996,7 +2046,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     .or(gate.diagnostic).or(activation_diagnostic),
             };
             if r.evidence_class == "live_ci" && r.verdict != "FAIL" {
-                match read_formats_output_digest(&out_p, &r) {
+                match read_formats_output_digest(&root, &out_p, &r) {
                     Ok(digest) => r.formats_output_digest = Some(digest),
                     Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
                 }
@@ -2012,7 +2062,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         "--validate-receipt" => {
             let p = PathBuf::from(get("--validate-receipt", ""));
-            let errs = read_verified_lane_receipt(&p).and_then(|(_, lane)| {
+            let errs = read_verified_lane_receipt(&root, &p).and_then(|(_, lane)| {
                 if let Some(evidence) = lane.profile_receipts {
                     let workspace = vals.get("--workspace").map_or(root.as_path(), Path::new);
                     let manifest = root.join(get("--profiles", "registries/build_profiles.toml"));
@@ -2038,7 +2088,7 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut receipts = Vec::new();
             let mut read_errs = Vec::new();
             for p in paths {
-                match read_verified_lane_receipt(&p) {
+                match read_verified_lane_receipt(&root, &p) {
                     Ok((raw, _)) => receipts.push((p.display().to_string(), raw)),
                     Err(errors) => read_errs.extend(errors),
                 }
@@ -2255,6 +2305,18 @@ mod tests {
                 "ci_wf_check_execution (echoed): missing executable {step} gate",
             )), "{step}: {errors:?}");
         }
+    }
+
+    #[test]
+    fn live_workflow_refuses_formats_command_in_dead_branch() {
+        let cfg = load_live_lanes();
+        let workflow = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        assert!(validate_live_workflow(&workflow, &cfg, "live").is_empty());
+        let line = format!("          {FORMATS_PROBE_COMMAND}");
+        let changed = workflow.replacen(&line, &format!("          if false; then\n  {line}\n          fi"), 1);
+        assert_ne!(changed, workflow);
+        let errors = validate_live_workflow(&changed, &cfg, "dead formats");
+        assert!(errors.iter().any(|error| error == "ci_wf_check_execution (dead formats): missing executable formats_tests gate"), "{errors:?}");
     }
 
     #[test]

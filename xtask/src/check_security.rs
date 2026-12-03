@@ -2454,6 +2454,26 @@ struct FuzzCampaign {
     profile_id: String,
     run_class: String,
     targets: BTreeMap<String, String>,
+    soak: Option<SoakIdentity>,
+}
+
+#[derive(PartialEq, Eq)]
+struct SoakIdentity {
+    seed: u64,
+    decoder_version: String,
+}
+
+impl SoakIdentity {
+    fn parse(doc: &Json) -> Result<Self, &'static str> {
+        let seed = match doc.get("seed") {
+            Some(Json::Number(value)) => value.parse::<u64>().ok(),
+            _ => None,
+        }.ok_or("BD-013 soak requires an unsigned integer seed")?;
+        let decoder_version = doc.get("decoder_version").and_then(Json::as_str)
+            .filter(|version| !version.trim().is_empty() && version.trim() == *version)
+            .ok_or("BD-013 soak requires a nonempty decoder_version")?;
+        Ok(Self { seed, decoder_version: decoder_version.to_owned() })
+    }
 }
 
 impl FuzzCampaign {
@@ -2471,12 +2491,15 @@ impl FuzzCampaign {
                 .map(|digest| (target.clone(), digest.to_owned()))
                 .ok_or_else(|| format!("invalid campaign corpus digest for `{target}`"))
         }).collect::<Result<_, _>>()?;
+        let run_class = field("run_class")?;
+        let soak = (run_class == "bd013_codec_24h").then(|| SoakIdentity::parse(&doc)).transpose()?;
         Ok(Self {
             digest: blake3::prefixed_digest(src.as_bytes()),
             candidate_rev: field("candidate_rev")?.into(),
             profile_id: field("profile_id")?.into(),
-            run_class: field("run_class")?.into(),
+            run_class: run_class.into(),
             targets,
+            soak,
         })
     }
 
@@ -2495,6 +2518,15 @@ fn validate_fuzz_run_receipt_json(
     let run_class = doc.get("run_class").and_then(Json::as_str).unwrap_or("");
     if !matches!(run_class, "wiring_smoke_1e3" | "bd013_codec_24h" | "bd103_acceptance_1e6") {
         diags.push(SecurityDiag::ci("run_class_conflation", "run_class", format!("invalid or missing run_class `{run_class}`")));
+    }
+    if run_class == "bd013_codec_24h" {
+        match SoakIdentity::parse(&doc) {
+            Err(detail) => diags.push(SecurityDiag::ci("fuzz_receipt_soak_identity", "receipt", detail)),
+            Ok(identity) if campaign.and_then(|artifact| artifact.soak.as_ref()) != Some(&identity) =>
+                diags.push(SecurityDiag::ci("fuzz_receipt_soak_binding", "receipt",
+                    "BD-013 soak seed and decoder_version must match the supplied campaign")),
+            Ok(_) => {}
+        }
     }
     if doc.get("pooled_inputs").is_some() || doc.get("pooled_denominator").and_then(Json::as_bool) == Some(true) {
         diags.push(SecurityDiag::ci("pooled_parser_denominator", "receipt", "pooled parser denominators are forbidden; report inputs_executed per target"));
@@ -4874,16 +4906,24 @@ mod tests {
         registry
     }
 
-    fn test_campaign(reg: &FuzzRegistry, run_class: &str) -> FuzzCampaign {
+    fn test_campaign_json(reg: &FuzzRegistry, run_class: &str) -> Json {
         let targets = reg.targets.iter().filter(|row| is_valid_blake3_digest(&row.corpus_digest))
             .map(|row| (row.target_id.clone(), jstr(&row.corpus_digest))).collect();
-        FuzzCampaign::parse(&jobj(vec![
+        let mut fields = vec![
             ("schema", jstr("fpline.fuzz_campaign/1")),
             ("candidate_rev", jstr("ab".repeat(20))),
             ("profile_id", jstr("m0")),
             ("run_class", jstr(run_class)),
             ("targets", Json::Object(targets)),
-        ]).to_canonical_json()).unwrap()
+        ];
+        if run_class == "bd013_codec_24h" {
+            fields.extend([("seed", jnum(42)), ("decoder_version", jstr("fpline-formats 0.0.1"))]);
+        }
+        jobj(fields)
+    }
+
+    fn test_campaign(reg: &FuzzRegistry, run_class: &str) -> FuzzCampaign {
+        FuzzCampaign::parse(&test_campaign_json(reg, run_class).to_canonical_json()).unwrap()
     }
 
     fn bind_test_campaign(raw: &str, campaign: &FuzzCampaign) -> String {
@@ -4891,6 +4931,10 @@ mod tests {
         receipt.insert("profile_id".into(), jstr(&campaign.profile_id));
         receipt.insert("candidate_rev".into(), jstr(&campaign.candidate_rev));
         receipt.insert("campaign_digest".into(), jstr(&campaign.digest));
+        if let Some(soak) = &campaign.soak {
+            receipt.insert("seed".into(), jnum(soak.seed));
+            receipt.insert("decoder_version".into(), jstr(&soak.decoder_version));
+        }
         if let Some(Json::Array(rows)) = receipt.get_mut("targets") {
             for row in rows {
                 let Json::Object(target) = row else { panic!("target object") };
@@ -5127,6 +5171,36 @@ mod tests {
             r#"{"run_class":"wiring_smoke_1e3","targets":[{"target_id":"fpln_codec","execution_status":false,"inputs_executed":1000,"crashes":0,"timeouts":0}]}"#,
         ).expect_err("non-string execution_status must fail");
         assert!(e_non_str.iter().any(|d| d.code == "fuzz_receipt_bad_execution_status" && d.subject == "fpln_codec"));
+    }
+
+    #[test]
+    fn bd013_soak_requires_seed_and_decoder_version_from_campaign() {
+        let reg = test_campaign_registry(live_fuzz_registry());
+        let Json::Object(pinned) = test_campaign_json(&reg, "bd013_codec_24h") else { unreachable!() };
+        let campaign = FuzzCampaign::parse(&Json::Object(pinned.clone()).to_canonical_json()).unwrap();
+        let raw = bind_test_campaign(
+            r#"{"run_class":"bd013_codec_24h","targets":[{"target_id":"fpln_codec","inputs_executed":50000,"crashes":0,"timeouts":0,"elapsed_ms":86400000}]}"#,
+            &campaign,
+        );
+        validate_fuzz_run_receipt_json(&raw, &reg, Some(&campaign)).unwrap();
+        let Json::Object(receipt) = json::parse(&raw).unwrap() else { unreachable!() };
+        for (field, mismatch) in [("seed", jnum(43)), ("decoder_version", jstr("another decoder"))] {
+            let mut missing = pinned.clone();
+            assert!(missing.remove(field).is_some());
+            let diagnostic = FuzzCampaign::parse(&Json::Object(missing).to_canonical_json()).err().unwrap();
+            assert!(diagnostic.contains(field), "{diagnostic}");
+            let mut missing = receipt.clone();
+            assert!(missing.remove(field).is_some());
+            let errors = validate_fuzz_run_receipt_json(&Json::Object(missing).to_canonical_json(), &reg, Some(&campaign)).unwrap_err();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].code, "fuzz_receipt_soak_identity");
+            assert!(errors[0].detail.contains(field), "{errors:?}");
+            let mut changed = receipt.clone();
+            changed.insert(field.into(), mismatch);
+            let errors = validate_fuzz_run_receipt_json(&Json::Object(changed).to_canonical_json(), &reg, Some(&campaign)).unwrap_err();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].code, "fuzz_receipt_soak_binding");
+        }
     }
 
     #[test]
