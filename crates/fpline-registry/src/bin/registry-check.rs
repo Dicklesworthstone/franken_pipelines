@@ -29,7 +29,7 @@ impl Failure {
         }
     }
 }
-const USAGE: &str = "registry-check <file.toml> [--canonical | --digest] [--expect-digest <blake3>] [--tolerance <id>]\n\nLoads and validates one registry. Default output is canonical TOML with a digest comment.\n--digest prints the BLAKE3 of the canonical bytes only. --expect-digest refuses a mismatch.\n--tolerance requires a registered tolerance and returns FPLINE-REF-187/exit 3 if absent.\n";
+const USAGE: &str = "registry-check <file.toml> [--canonical | --digest] [--expect-digest <blake3>] [--expect-epoch <epoch>] [--tolerance <id> --expect-rule <blake3>]\n\nLoads and validates one registry. Default output is canonical TOML with a digest comment.\n--digest prints the BLAKE3 of the canonical bytes only. --expect-digest refuses a mismatch.\n--tolerance requires registry digest and epoch pins. A resolved rule requires its own canonical row digest. An absent ID returns FPLINE-REF-187/exit 3.\n";
 
 fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
     let mut iter = args.iter();
@@ -44,6 +44,8 @@ fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
     let mut digest_only = false;
     let mut output_option = false;
     let mut expected = None;
+    let mut expected_epoch = None;
+    let mut expected_rule = None;
     let mut tolerance = None;
     fn text<'a>(value: Option<&'a OsString>, option: &str) -> Result<&'a str, Failure> {
         value
@@ -59,16 +61,24 @@ fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
                 output_option = true;
                 digest_only = flag == "--digest";
             }
-            Some("--expect-digest") => {
-                if expected.is_some() {
-                    return Err(Failure::usage("--expect-digest specified more than once"));
+            Some(flag @ ("--expect-digest" | "--expect-rule")) => {
+                let pin = if flag == "--expect-digest" { &mut expected } else { &mut expected_rule };
+                if pin.is_some() {
+                    return Err(Failure::usage(format!("{flag} specified more than once")));
                 }
-                let value = text(iter.next(), "--expect-digest")?;
-                expected = Some(
+                let value = text(iter.next(), flag)?;
+                *pin = Some(
                     value
                         .parse::<Digest>()
                         .map_err(|e| Failure::usage(e.to_string()))?,
                 );
+            }
+            Some("--expect-epoch") => {
+                if expected_epoch.is_some() {
+                    return Err(Failure::usage("--expect-epoch specified more than once"));
+                }
+                expected_epoch = Some(text(iter.next(), "--expect-epoch")?.parse::<u64>()
+                    .map_err(|_| Failure::usage("--expect-epoch needs an unsigned integer"))?);
             }
             Some("--tolerance") => {
                 if tolerance.is_some() {
@@ -78,6 +88,12 @@ fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
             }
             _ => return Err(Failure::usage("unknown option; use registry-check --help")),
         }
+    }
+    if tolerance.is_some() && (expected.is_none() || expected_epoch.is_none()) {
+        return Err(Failure::usage("--tolerance requires --expect-digest and --expect-epoch"));
+    }
+    if expected_rule.is_some() && tolerance.is_none() {
+        return Err(Failure::usage("--expect-rule requires --tolerance"));
     }
     let file = File::open(&path).map_err(|e| Failure::usage(format!("{}: {e}", path.display())))?;
     let mut bytes = Vec::new();
@@ -96,11 +112,18 @@ fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
             registry.digest()
         )));
     }
+    if expected_epoch.is_some_and(|epoch| epoch != registry.epoch()) {
+        return Err(Failure::usage(format!("registry epoch mismatch: observed {}", registry.epoch())));
+    }
     if let Some(id) = tolerance {
-        registry.tolerance(&id).map_err(|e| Failure {
+        let row = registry.tolerance(&id).map_err(|e| Failure {
             code: e.exit_code(),
             message: e.to_string(),
         })?;
+        let expected_rule = expected_rule.ok_or_else(|| Failure::usage("resolved tolerance requires --expect-rule"))?;
+        if expected_rule != row.content_digest() {
+            return Err(Failure::usage(format!("tolerance {id} canonical row digest mismatch: observed {}", row.content_digest())));
+        }
     }
     if digest_only {
         output(out, &format!("{}\n", registry.digest()))

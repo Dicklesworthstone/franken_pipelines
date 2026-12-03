@@ -194,6 +194,7 @@ pub struct GasDayCalendarRow {
     pub naesb: bool,
     pub qualification: CalendarQualification,
     pub tz_release: String,
+    /// BLAKE3 of the named zone's raw TZif, before snapshot assembly.
     pub tz_digest: Digest,
     pub cycles: Vec<CycleRow>,
     pub source: Citation,
@@ -227,6 +228,13 @@ pub struct ToleranceRow {
     pub class: DeterminismClass,
     pub source: Citation,
     pub owner: String,
+    pub(crate) content_digest: Digest,
+}
+impl ToleranceRow {
+    /// BLAKE3 of the full canonical row, including its identity and source.
+    pub const fn content_digest(&self) -> Digest {
+        self.content_digest
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Latency {

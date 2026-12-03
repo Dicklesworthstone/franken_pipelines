@@ -198,14 +198,11 @@ fn duplicate_identity_never_overrides_either_row() {
     let f = fixture("units");
     let first = f.input.split("\n[[units]]\n").nth(1).unwrap();
     let source = format!("{}\n[[units]]\n{first}", f.input);
-    assert_eq!(
-        invalid("units", &source, "id").kind,
-        ErrorKind::DuplicateIdentity
-    );
-    assert_eq!(
-        invalid("units", &reverse_rows(&source), "id").kind,
-        ErrorKind::DuplicateIdentity
-    );
+    for input in [&source, &reverse_rows(&source)] {
+        let error = invalid("units", input, "id");
+        assert_eq!((error.kind, error.row.as_str(), error.field.as_str()),
+            (ErrorKind::DuplicateIdentity, "Dth", "id"));
+    }
     let same_mode = changed(VERBS, r#"["G", "S", "L"]"#, r#"["G", "S", "G"]"#);
     assert_eq!(
         invalid("verbs", &same_mode, "modes").kind,
@@ -221,6 +218,7 @@ fn typed_units_bases_and_lossless_rationals() {
     let dth = units.iter().find(|r| r.id == "Dth").unwrap();
     assert_eq!(dth.kind, UnitKind::Energy);
     assert_eq!(dth.target_scale, 3);
+    assert_eq!(dth.rounding, "ROUND-HALF-EVEN");
     assert_eq!(dth.exact_si.numerator(), 52_752_792_631);
     assert_eq!(dth.exact_si.denominator(), 50);
     let registry = Registry::load("bases", fixture("bases").input).unwrap();
@@ -242,7 +240,13 @@ fn typed_units_bases_and_lossless_rationals() {
     assert_eq!(*water, WaterBasis::Dry);
     assert_eq!(ca.source.origin, EvidenceOrigin::Synthetic);
 
-    let old = r#"numerator = "52752792631", denominator = "50""#;
+    let old_dth = r#"numerator = "52752792631", denominator = "50""#;
+    let wrong_dth = changed(fixture("units").input, old_dth, r#"numerator = "1", denominator = "1""#);
+    let error = invalid("units", &wrong_dth, "exact_si");
+    assert_eq!(error.row, "Dth");
+    assert!(error.message.contains("canonical IT conversion"));
+
+    let old = r#"numerator = "55306341", denominator = "1953125""#;
     let large = format!(
         r#"numerator = "{}", denominator = "{}""#,
         i128::MAX,
@@ -253,7 +257,7 @@ fn typed_units_bases_and_lossless_rationals() {
     let Rows::Units(rows) = loaded.rows() else {
         panic!("wrong kind");
     };
-    let ratio = rows.iter().find(|r| r.id == "Dth").unwrap().exact_si;
+    let ratio = rows.iter().find(|r| r.id == "Mcf").unwrap().exact_si;
     assert_eq!(ratio.numerator(), i128::MAX);
     assert_eq!(ratio.denominator(), u128::MAX);
     for value in [
@@ -270,6 +274,25 @@ fn typed_units_bases_and_lossless_rationals() {
         );
     }
 }
+#[test]
+fn calendar_requires_all_five_cycles_and_naesb_start() {
+    let source = fixture("gas_day_calendars").input;
+    let cycles = source.lines().find(|line| line.starts_with("cycles = ")).unwrap();
+    let (first_four, _) = cycles.rsplit_once(r#", { id = "ID3""#).unwrap();
+    let missing = changed(source, cycles, &format!("{first_four}]"));
+    let early = changed(source, r#"start = "09:00""#, r#"start = "08:00""#);
+    for (input, field, message) in [
+        (missing, "cycles", "exactly the five distinct TIM/EVE/ID1/ID2/ID3 cycles are required"),
+        (early, "start", "NAESB calendar requires 09:00 America/Chicago"),
+    ] {
+        let error = invalid("gas_day_calendars", &input, field);
+        assert_eq!(error.kind, ErrorKind::InvalidValue);
+        assert_eq!(error.row, "CAL-SYNTHETIC-NAESB");
+        assert_eq!(error.field, field);
+        assert_eq!(error.message, message);
+    }
+}
+
 #[test]
 fn calendar_coordinates_and_applicability_survive_loading() {
     let loaded = Registry::load("calendars", fixture("gas_day_calendars").input).unwrap();
@@ -402,6 +425,11 @@ fn source_permissions_are_typed_scoped_and_cross_referenced() {
         panic!("wrong kind");
     };
     assert_eq!(sources[0].source_key, "cer.throughput.foothills");
+    let without_host = changed(f.input, &sources[0].url_template, "https://:443/report");
+    let error = invalid("source_schema", &without_host, "url_template");
+    assert_eq!(error.kind, ErrorKind::InvalidValue);
+    assert_eq!(error.row, sources[0].source_key);
+    assert_eq!(error.field, "url_template");
     assert_eq!(sources[0].access_terms, access_terms[0].id);
     assert_eq!(access_terms[0].automated_access, AutomatedAccess::Unknown);
     assert_eq!(access_terms[0].access_method, AccessMethod::ManualImport);
@@ -707,6 +735,10 @@ fn registry_check_cli_runs_on_all_seven_families() {
     }
     let (miss_code, miss_out, miss_err) = invoke(&[
         root.join("tolerances/input.toml").into_os_string(),
+        OsString::from("--expect-digest"),
+        OsString::from(digest("tolerances")),
+        OsString::from("--expect-epoch"),
+        OsString::from("1"),
         OsString::from("--tolerance"),
         OsString::from("TOL-NOPE"),
     ]);

@@ -361,6 +361,7 @@ def allowlisted_env() -> dict[str, str]:
 
 ALLOWED_BINARIES = frozenset({
     "xtask", "fpline", "fplined", "fpline-scored", "fpline-units-test", "fpline-money-test",
+    "fpline-registry-test",
 })
 
 

@@ -197,6 +197,7 @@ version = "0.0.1"
 dependencies = [
  "fpline-core",
  "fpline-formats",
+ "fpline-time",
 ]
 
 [[package]]

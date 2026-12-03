@@ -11,5 +11,8 @@ autobins = false
 fpline-core = { path = "../fpline-core" }
 fpline-formats = { path = "../fpline-formats" }
 
+[dev-dependencies]
+fpline-time = { path = "../fpline-time" }
+
 [lints]
 workspace = true

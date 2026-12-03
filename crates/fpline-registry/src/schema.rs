@@ -367,6 +367,8 @@ fn url(r: &Reader<'_>, field: &str) -> Result<String, RegistryError> {
         .ok_or_else(|| r.invalid(field, "expected HTTPS URL"))?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty()
+        || authority.starts_with(':')
+        || authority.starts_with("[]")
         || authority.contains('@')
         || authority.contains('{')
         || authority.contains('}')
@@ -420,10 +422,14 @@ pub(crate) fn unit(r: Reader<'_>) -> Result<UnitRow, RegistryError> {
             "unit target scale disagrees with the units contract",
         ));
     }
+    let exact_si = positive_ratio(&r, "exact_si")?;
+    if id == "Dth" && (exact_si.numerator(), exact_si.denominator()) != (52_752_792_631, 50) {
+        return Err(r.invalid("exact_si", "Dth requires the canonical IT conversion to joules"));
+    }
     Ok(UnitRow {
         id,
         kind,
-        exact_si: positive_ratio(&r, "exact_si")?,
+        exact_si,
         representation: r.enumeration("representation", Representation::parse)?,
         target_scale: scale as u8,
         rounding: prefixed(&r, "rounding", "ROUND-")?,
@@ -703,6 +709,7 @@ pub(crate) fn tolerance(r: Reader<'_>) -> Result<ToleranceRow, RegistryError> {
         class,
         source: citation(r.child("source")?)?,
         owner: r.string("owner")?,
+        content_digest: hash(toml::canonical(r.table).as_bytes()),
     })
 }
 

@@ -77,8 +77,12 @@ A gas-day row has `id, scope, jurisdiction, effective, zone, start, naesb,
 qualification, tz_release, tz_digest, cycles, source`.
 Qualification is synthetic, unverified or reviewed. Synthetic and reviewed
 labels must respectively retain synthetic or captured source origins.
-The zone is a canonical IANA name and tz_digest is a BLAKE3 reference to a
-snapshot. The actual snapshot lookup and calendar arithmetic are separate.
+The zone is a canonical IANA name. `tz_digest` pins the raw TZif bytes for that
+zone. Verify those bytes with `ZoneFile::new`, then verify the separate
+release-and-zone manifest digest with `ZoneDatabase::from_files`. Pass its
+verified snapshot to `GasDayCalendar::new`. The 2026c Chicago fixture pins raw
+TZif `c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05`
+and uses snapshot `484a148e6f79f6a40aaba0029ae622447b3ac9dfce8820db66a766714c2abe50`.
 NAESB rows start at 09:00 America/Chicago.
 
 The cycles array contains exactly the five distinct IDs TIM/EVE/ID1/ID2/ID3,
@@ -205,7 +209,7 @@ notation. Epoch, schema, registry family and every data field are in the hash.
 
 ```text
 registry-check fixtures/golden/registry/units/input.toml
-registry-check fixtures/golden/registry/tolerances/input.toml --tolerance TOL-KA-SUB-01
+registry-check fixtures/golden/registry/tolerances/input.toml --tolerance TOL-KA-SUB-01 --expect-digest <registry-blake3> --expect-epoch 1 --expect-rule <canonical-row-blake3>
 registry-check registry.toml --digest --expect-digest <blake3>
 ```
 
@@ -213,3 +217,9 @@ Default output is canonical TOML with a nonhashed digest comment. --digest
 prints only the digest. Loading this default output yields the same canonical
 bytes and digest because comments are not semantic data. Input and canonical
 output each have the same 4 MiB bound.
+
+Raw `Registry::tolerance` lookup inspects loaded data. The comparison entry
+point requires a trusted canonical registry digest and epoch. A resolved rule
+also has to match its trusted canonical row digest, which includes its QoI,
+kind, value, class, source and owner. An absent rule in a pinned catalog returns
+FPLINE-REF-187 with exit 3.
