@@ -1,20 +1,25 @@
-//! Forecast registration ledger, blinded high-entropy commitments, independent pre-resolution
-//! time receipts, append-only resolution, and late-registration refusal (`FPLINE-REF-608`, BD-038).
+//! Forecast registration ledger, blinded high-entropy commitments (`fpline.fc.v1`),
+//! independent pre-resolution time receipts, target-bound append-only resolution & correction,
+//! derived nowcast classification, and `FPLINE-REF-608` (`LateRegistration`, exit 7, BD-038).
 //!
 //! Pure sans-I/O kernel (Layer K): never touches ambient clocks, RNG, filesystem, or network.
-//! Callers supply fresh 256-bit blinding nonces from `OperationsRegion` and independent time
-//! receipts (RFC 3161 TSA or transparency-log checkpoint proofs) before outcome disclosure.
+//! Callers supply fresh 256-bit blinding nonces from `OperationsRegion` and pinned
+//! pre-resolution timestamp proof bytes (RFC 3161 TSA or transparency-log checkpoint).
 
 use std::fmt;
 
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
-use fpline_core::hash::{Digest, Hasher};
+use fpline_core::hash::{Digest, Hasher, hash};
 use fpline_core::{CanonicalF64, WorldId};
 
 use crate::{
     Bernoulli, CentralInterval, CoverageDiagnostic, EventSpace, Gaussian, Probability,
     QuantitySpace, Score, ScoreError, TargetScale, TargetValue,
 };
+
+/// Domain-separation prefix mandated by BD-038 for blinded forecast commitments:
+/// `commitment_digest = BLAKE3("fpline.fc.v1" || nonce_32 || canonical_record_bytes)`.
+pub const COMMITMENT_DOMAIN_PREFIX: &[u8] = b"fpline.fc.v1";
 
 /// Estimand class required by R5 E-05 / BD-038.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -97,18 +102,18 @@ impl RegisteredLaw {
         }
     }
 
-    fn write_canonical(&self, h: &mut Hasher) {
+    fn write_canonical_bytes(&self, out: &mut Vec<u8>) {
         match self {
             Self::Gaussian {
                 space,
                 mean,
                 std_dev,
             } => {
-                h.update(&[1]);
-                push_lp(h, space.quantity());
-                push_lp(h, space.unit());
-                h.update(&mean.to_le_bytes());
-                h.update(&std_dev.to_le_bytes());
+                out.push(1);
+                push_lp_vec(out, space.quantity());
+                push_lp_vec(out, space.unit());
+                out.extend_from_slice(&mean.to_le_bytes());
+                out.extend_from_slice(&std_dev.to_le_bytes());
             }
             Self::CentralInterval {
                 space,
@@ -116,17 +121,17 @@ impl RegisteredLaw {
                 upper,
                 alpha,
             } => {
-                h.update(&[2]);
-                push_lp(h, space.quantity());
-                push_lp(h, space.unit());
-                h.update(&lower.to_le_bytes());
-                h.update(&upper.to_le_bytes());
-                h.update(&alpha.value().to_le_bytes());
+                out.push(2);
+                push_lp_vec(out, space.quantity());
+                push_lp_vec(out, space.unit());
+                out.extend_from_slice(&lower.to_le_bytes());
+                out.extend_from_slice(&upper.to_le_bytes());
+                out.extend_from_slice(&alpha.value().to_le_bytes());
             }
             Self::Bernoulli { event, probability } => {
-                h.update(&[3]);
-                push_lp(h, event.id());
-                h.update(&probability.value().to_le_bytes());
+                out.push(3);
+                push_lp_vec(out, event.id());
+                out.extend_from_slice(&probability.value().to_le_bytes());
             }
         }
     }
@@ -145,18 +150,20 @@ pub enum ForecastOutcome {
     },
 }
 
-/// Frozen `ForecastRegistration` (`fc_...`) before blinding and commitment (BD-038, §10.4).
+/// Frozen `ForecastRegistration` before blinding and commitment (BD-038, §10.4).
 ///
-/// Freezes the disclosure search & identity rule (never a guessed cutoff date) so early
-/// public disclosures such as Form 3-Q are detected cleanly at resolution time.
+/// Freezes the target respondent, target-period start timestamp (used to derive `Nowcast`
+/// automatically whenever the pre-resolution receipt is on or after `target_start_unix_secs`),
+/// and disclosure search rule (never a guessed cutoff date).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForecastRegistration {
-    pub registration_id: String,
     pub world: WorldId,
     pub question_id: String,
+    pub respondent_id: String,
     pub anchor_id: String,
     pub author_principal: String,
     pub estimand: ForecastEstimand,
+    pub target_start_unix_secs: i64,
     pub disclosure_search_rule: String,
     pub law: RegisteredLaw,
     pub source_digests: Vec<Digest>,
@@ -164,70 +171,81 @@ pub struct ForecastRegistration {
 }
 
 impl ForecastRegistration {
-    /// Construct and validate a frozen registration, deriving its canonical `fc_<hex16>` ID.
+    /// Construct and validate a frozen registration.
     #[allow(clippy::too_many_arguments)]
     pub fn freeze(
         world: WorldId,
         question_id: impl Into<String>,
+        respondent_id: impl Into<String>,
         anchor_id: impl Into<String>,
         author_principal: impl Into<String>,
         estimand: ForecastEstimand,
+        target_start_unix_secs: i64,
         disclosure_search_rule: impl Into<String>,
         law: RegisteredLaw,
         mut source_digests: Vec<Digest>,
         is_nowcast_at_issue: bool,
     ) -> Result<Self, LedgerForecastError> {
         let question_id = question_id.into();
+        let respondent_id = respondent_id.into();
         let anchor_id = anchor_id.into();
         let author_principal = author_principal.into();
         let disclosure_search_rule = disclosure_search_rule.into();
         if question_id.trim().is_empty()
+            || respondent_id.trim().is_empty()
             || !anchor_id.starts_with("anc_")
             || author_principal.trim().is_empty()
             || disclosure_search_rule.trim().is_empty()
+            || target_start_unix_secs <= 0
         {
             return Err(LedgerForecastError::InvalidRegistration(
-                "question_id, anc_-prefixed anchor_id, author_principal, and disclosure_search_rule are required",
+                "question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, and disclosure_search_rule are required",
             ));
         }
         law.validate()?;
         source_digests.sort();
         source_digests.dedup();
-        let mut reg = Self {
-            registration_id: String::new(),
+        Ok(Self {
             world,
             question_id,
+            respondent_id,
             anchor_id,
             author_principal,
             estimand,
+            target_start_unix_secs,
             disclosure_search_rule,
             law,
             source_digests,
             is_nowcast_at_issue,
-        };
-        let dig = reg.record_digest();
-        reg.registration_id = format!("fc_{}", &dig.to_hex()[..16]);
-        Ok(reg)
+        })
     }
 
-    /// Collision-free canonical BLAKE3 digest over the frozen registration payload.
+    /// Canonical byte serialization hashed inside `BLAKE3("fpline.fc.v1" || nonce || canonical_record_bytes)`.
+    #[must_use]
+    pub fn canonical_record_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"fpline.forecast.registration.v2\0");
+        push_lp_vec(&mut out, &self.world.to_string());
+        push_lp_vec(&mut out, &self.question_id);
+        push_lp_vec(&mut out, &self.respondent_id);
+        push_lp_vec(&mut out, &self.anchor_id);
+        push_lp_vec(&mut out, &self.author_principal);
+        push_lp_vec(&mut out, self.estimand.as_str());
+        out.extend_from_slice(&self.target_start_unix_secs.to_le_bytes());
+        push_lp_vec(&mut out, &self.disclosure_search_rule);
+        self.law.write_canonical_bytes(&mut out);
+        out.extend_from_slice(&(self.source_digests.len() as u64).to_le_bytes());
+        for d in &self.source_digests {
+            out.extend_from_slice(d.as_bytes());
+        }
+        out.push(u8::from(self.is_nowcast_at_issue));
+        out
+    }
+
+    /// Collision-free canonical BLAKE3 digest over `canonical_record_bytes()`.
     #[must_use]
     pub fn record_digest(&self) -> Digest {
-        let mut h = Hasher::new();
-        h.update(b"fpline.forecast.registration.v1\0");
-        push_lp(&mut h, &self.world.to_string());
-        push_lp(&mut h, &self.question_id);
-        push_lp(&mut h, &self.anchor_id);
-        push_lp(&mut h, &self.author_principal);
-        push_lp(&mut h, self.estimand.as_str());
-        push_lp(&mut h, &self.disclosure_search_rule);
-        self.law.write_canonical(&mut h);
-        h.update(&(self.source_digests.len() as u64).to_le_bytes());
-        for d in &self.source_digests {
-            h.update(d.as_bytes());
-        }
-        h.update(&[u8::from(self.is_nowcast_at_issue)]);
-        h.finalize()
+        hash(&self.canonical_record_bytes())
     }
 }
 
@@ -256,39 +274,43 @@ impl BlindingNonce {
 }
 
 /// Blinded cryptographic commitment published before outcome disclosure (BD-038).
+///
+/// Uses the exact BD-038 commitment formula:
+/// `commitment_digest = BLAKE3("fpline.fc.v1" || nonce || canonical_record_bytes)`.
+/// The public `registration_id` (`fc_<hex16>`) is derived strictly from `commitment_digest`
+/// so public projections never leak an unblinded fingerprint of the registration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlindedCommitment {
     pub registration_id: String,
-    pub record_digest: Digest,
     pub commitment_digest: Digest,
 }
 
 impl BlindedCommitment {
     #[must_use]
     pub fn commit(registration: &ForecastRegistration, nonce: BlindingNonce) -> Self {
-        let record_digest = registration.record_digest();
-        let commitment_digest = compute_blinded_digest(record_digest, nonce);
+        let canonical = registration.canonical_record_bytes();
+        let commitment_digest = compute_blinded_digest(nonce, &canonical);
+        let registration_id = format!("fc_{}", &commitment_digest.to_hex()[..16]);
         Self {
-            registration_id: registration.registration_id.clone(),
-            record_digest,
+            registration_id,
             commitment_digest,
         }
     }
 
-    /// Independently verify that `(registration, nonce)` opens `self.commitment_digest`.
+    /// Independently verify that `(registration, nonce)` opens `self.commitment_digest`
+    /// and that `self.registration_id` matches the blinded commitment prefix (preventing relabelling).
     pub fn verify_reveal(
         &self,
         registration: &ForecastRegistration,
         nonce: BlindingNonce,
     ) -> Result<(), LedgerForecastError> {
-        let record_digest = registration.record_digest();
-        if registration.registration_id != self.registration_id
-            || record_digest != self.record_digest
-        {
+        let canonical = registration.canonical_record_bytes();
+        let recomputed = compute_blinded_digest(nonce, &canonical);
+        if recomputed != self.commitment_digest {
             return Err(LedgerForecastError::CommitmentMismatch);
         }
-        let recomputed = compute_blinded_digest(record_digest, nonce);
-        if recomputed != self.commitment_digest {
+        let expected_id = format!("fc_{}", &recomputed.to_hex()[..16]);
+        if self.registration_id != expected_id {
             return Err(LedgerForecastError::CommitmentMismatch);
         }
         Ok(())
@@ -313,11 +335,19 @@ pub enum TimeReceiptKind {
     },
 }
 
-/// Verified pre-resolution timestamp receipt bound to one `BlindedCommitment`.
+/// Pinned pre-resolution timestamp proof bound to one `BlindedCommitment` and a non-zero trust anchor.
+///
+/// Offline verification verifies that:
+/// 1. `commitment_digest == commitment.commitment_digest`;
+/// 2. `trust_anchor_digest` is non-zero;
+/// 3. `proof_bytes` is non-empty, hashes to `token_digest` / `inclusion_proof_digest`, and
+///    explicitly contains the 32-byte `commitment_digest` imprint (raw or lowercase hex).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IndependentTimeReceipt {
     pub commitment_digest: Digest,
     pub receipt_unix_secs: i64,
+    pub trust_anchor_digest: Digest,
+    pub proof_bytes: Vec<u8>,
     pub kind: TimeReceiptKind,
 }
 
@@ -334,6 +364,24 @@ impl IndependentTimeReceipt {
                 "independent time receipt timestamp must be positive unix seconds",
             ));
         }
+        if self.trust_anchor_digest.as_bytes() == &[0u8; 32] {
+            return Err(LedgerForecastError::InvalidReceipt(
+                "independent time receipt requires non-zero pinned trust_anchor_digest",
+            ));
+        }
+        if self.proof_bytes.is_empty() {
+            return Err(LedgerForecastError::InvalidReceipt(
+                "independent time receipt requires non-empty pinned proof_bytes",
+            ));
+        }
+        let proof_hash = hash(&self.proof_bytes);
+        let raw_imprint = commitment.commitment_digest.as_bytes();
+        let hex_imprint = commitment.commitment_digest.to_hex();
+        let binds_imprint = contains_subslice(&self.proof_bytes, raw_imprint)
+            || contains_subslice(&self.proof_bytes, hex_imprint.as_bytes());
+        if !binds_imprint {
+            return Err(LedgerForecastError::ReceiptBindingMismatch);
+        }
         match &self.kind {
             TimeReceiptKind::Rfc3161Tsa {
                 authority_id,
@@ -343,6 +391,9 @@ impl IndependentTimeReceipt {
                     return Err(LedgerForecastError::InvalidReceipt(
                         "RFC 3161 TSA receipt requires non-empty authority_id and non-zero token_digest",
                     ));
+                }
+                if *token_digest != proof_hash {
+                    return Err(LedgerForecastError::ReceiptBindingMismatch);
                 }
             }
             TimeReceiptKind::TransparencyLog {
@@ -355,6 +406,9 @@ impl IndependentTimeReceipt {
                         "transparency-log receipt requires non-empty log_id and non-zero inclusion_proof_digest",
                     ));
                 }
+                if *inclusion_proof_digest != proof_hash {
+                    return Err(LedgerForecastError::ReceiptBindingMismatch);
+                }
             }
         }
         Ok(())
@@ -365,23 +419,30 @@ impl ClassifiedOutput for IndependentTimeReceipt {
     const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
 }
 
-/// Earliest public disclosure evidence attached at resolution time (§10.4).
+/// Earliest public disclosure evidence attached at resolution time, explicitly bound to
+/// `(question_id, respondent_id)` so another respondent's outcome can never score this registration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DisclosureEvidence {
+    pub question_id: String,
+    pub respondent_id: String,
     pub earliest_public_disclosure_unix_secs: i64,
     pub disclosure_locator: String,
     pub observation_source_digest: Digest,
 }
 
-/// Final scoring disposition of a resolved registration (BD-038).
+/// Final or corrected scoring disposition of a resolved registration (BD-038 AC1/AC3).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolutionDisposition {
-    /// Committed strictly before earliest public disclosure and not flagged nowcast-at-issue.
+    /// Committed strictly before both `target_start_unix_secs` and earliest public disclosure.
     Counted,
-    /// Committed before final filing, but partial public data (e.g. Form 3-Q) was already known at issue.
+    /// Committed strictly before disclosure, but on/after `target_start_unix_secs` or flagged nowcast.
     Nowcast,
     /// Target event undefined, withdrawn, or voided under frozen search rule.
     Void { reason: String },
+    /// Withheld from scoring pending audit or late/missing reveal.
+    Withheld { reason: String },
+    /// Excluded from counted scorecard after post-resolution audit/erratum.
+    Uncounted { reason: String },
 }
 
 impl ResolutionDisposition {
@@ -391,6 +452,18 @@ impl ResolutionDisposition {
             Self::Counted => "counted",
             Self::Nowcast => "nowcast",
             Self::Void { .. } => "void",
+            Self::Withheld { .. } => "withheld",
+            Self::Uncounted { .. } => "uncounted",
+        }
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Void { reason } | Self::Withheld { reason } | Self::Uncounted { reason } => {
+                Some(reason.as_str())
+            }
+            Self::Counted | Self::Nowcast => None,
         }
     }
 }
@@ -405,6 +478,53 @@ pub struct ForecastResolution {
     pub secondary_log_score: Option<Score>,
     pub coverage_diagnostic: Option<CoverageDiagnostic>,
     pub resolution_digest: Digest,
+}
+
+/// Append-only post-resolution correction record chaining `prior_resolution_digest` (BD-038 AC3).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForecastCorrection {
+    pub registration_id: String,
+    pub prior_resolution_digest: Digest,
+    pub new_disposition: ResolutionDisposition,
+    pub evidence_digest: Digest,
+    pub correction_digest: Digest,
+}
+
+/// Append a non-destructive disposition correction (e.g. `Counted -> Uncounted` or `Withheld`)
+/// chained cryptographically to `prior.resolution_digest`.
+pub fn correct_resolution(
+    prior: &ForecastResolution,
+    new_disposition: ResolutionDisposition,
+    evidence_digest: Digest,
+) -> Result<ForecastCorrection, LedgerForecastError> {
+    if evidence_digest.as_bytes() == &[0u8; 32] {
+        return Err(LedgerForecastError::InvalidReceipt(
+            "correction requires non-zero evidence_digest",
+        ));
+    }
+    if let Some(reason) = new_disposition.reason()
+        && reason.trim().is_empty()
+    {
+        return Err(LedgerForecastError::InvalidRegistration(
+            "correction disposition reason must not be empty",
+        ));
+    }
+    let mut h = Hasher::new();
+    h.update(b"fpline.forecast.correction.v1\0");
+    push_lp_hasher(&mut h, &prior.registration_id);
+    h.update(prior.resolution_digest.as_bytes());
+    push_lp_hasher(&mut h, new_disposition.as_str());
+    if let Some(reason) = new_disposition.reason() {
+        push_lp_hasher(&mut h, reason.trim());
+    }
+    h.update(evidence_digest.as_bytes());
+    Ok(ForecastCorrection {
+        registration_id: prior.registration_id.clone(),
+        prior_resolution_digest: prior.resolution_digest,
+        new_disposition,
+        evidence_digest,
+        correction_digest: h.finalize(),
+    })
 }
 
 /// Typed errors for `BD-038` forecast registration & resolution (incl. `FPLINE-REF-608`).
@@ -430,21 +550,26 @@ impl LedgerForecastError {
     #[must_use]
     pub const fn refusal_code(&self) -> u16 {
         match self {
-            Self::LateRegistration { .. } => 608,
-            Self::Score(_) | Self::OutcomeLawMismatch(_) => 617,
-            Self::InvalidRegistration(_)
-            | Self::WeakNonce
+            // BD-038 AC1: late registration, missing/unverifiable proof, or commitment/receipt mismatch -> 608!
+            Self::LateRegistration { .. }
             | Self::CommitmentMismatch
             | Self::ReceiptBindingMismatch
-            | Self::InvalidReceipt(_) => 201,
+            | Self::InvalidReceipt(_) => 608,
+            Self::Score(_) | Self::OutcomeLawMismatch(_) => 617,
+            Self::InvalidRegistration(_) | Self::WeakNonce => 201,
         }
     }
 
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
-            Self::LateRegistration { .. } | Self::Score(_) | Self::OutcomeLawMismatch(_) => 7,
-            _ => 3,
+            Self::LateRegistration { .. }
+            | Self::CommitmentMismatch
+            | Self::ReceiptBindingMismatch
+            | Self::InvalidReceipt(_)
+            | Self::Score(_)
+            | Self::OutcomeLawMismatch(_) => 7,
+            Self::InvalidRegistration(_) | Self::WeakNonce => 3,
         }
     }
 }
@@ -463,12 +588,12 @@ impl fmt::Display for LedgerForecastError {
                 f.write_str("blinding nonce must carry 256-bit entropy (all-identical bytes refused)")
             }
             Self::CommitmentMismatch => {
-                f.write_str("revealed registration or nonce does not match blinded commitment")
+                f.write_str("FPLINE-REF-608: revealed registration or nonce does not match blinded commitment")
             }
             Self::ReceiptBindingMismatch => {
-                f.write_str("independent time receipt does not bind this blinded commitment")
+                f.write_str("FPLINE-REF-608: independent time receipt proof does not bind this commitment")
             }
-            Self::InvalidReceipt(m) => write!(f, "invalid independent time receipt: {m}"),
+            Self::InvalidReceipt(m) => write!(f, "FPLINE-REF-608 invalid independent time receipt: {m}"),
             Self::LateRegistration {
                 registration_id,
                 receipt_unix_secs,
@@ -477,7 +602,7 @@ impl fmt::Display for LedgerForecastError {
                 f,
                 "FPLINE-REF-608 LateRegistration: forecast '{registration_id}' receipt ({receipt_unix_secs}) is not strictly earlier than earliest public disclosure ({earliest_disclosure_unix_secs})"
             ),
-            Self::OutcomeLawMismatch(m) => write!(f, "outcome does not match registered law: {m}"),
+            Self::OutcomeLawMismatch(m) => write!(f, "outcome does not match registered target/law: {m}"),
             Self::Score(e) => write!(f, "{e}"),
         }
     }
@@ -485,11 +610,15 @@ impl fmt::Display for LedgerForecastError {
 
 impl std::error::Error for LedgerForecastError {}
 
-/// Resolve a committed forecast against its revealed registration, blinding nonce, independent
-/// time receipt, earliest public disclosure evidence, and realized outcome.
+/// Resolve a committed forecast against its revealed registration, blinding nonce, pinned
+/// independent time receipt proof, target-bound disclosure evidence, and realized outcome.
 ///
-/// Refuses `FPLINE-REF-608` (`LateRegistration`, exit 7) whenever the receipt timestamp is not
-/// strictly earlier than the earliest public disclosure.
+/// - Refuses `FPLINE-REF-608` (exit 7) on commitment mismatch, unverifiable receipt proof,
+///   or late registration (`receipt_unix_secs >= earliest_public_disclosure_unix_secs`).
+/// - Refuses `OutcomeLawMismatch` (`617`) if `disclosure.(question_id, respondent_id)` disagrees
+///   with `registration.(question_id, respondent_id)`.
+/// - Derives `Nowcast` automatically whenever `receipt_unix_secs >= registration.target_start_unix_secs`
+///   or `registration.is_nowcast_at_issue` is true.
 pub fn resolve_forecast(
     registration: &ForecastRegistration,
     commitment: &BlindedCommitment,
@@ -508,11 +637,18 @@ pub fn resolve_forecast(
             "disclosure evidence requires non-empty locator and non-zero observation_source_digest",
         ));
     }
+    if disclosure.question_id != registration.question_id
+        || disclosure.respondent_id != registration.respondent_id
+    {
+        return Err(LedgerForecastError::OutcomeLawMismatch(
+            "disclosure (question_id, respondent_id) does not match registered target",
+        ));
+    }
 
     // Core BD-038 anti-leakage gate (FPLINE-REF-608): commitment receipt MUST strictly predate disclosure!
     if receipt.receipt_unix_secs >= disclosure.earliest_public_disclosure_unix_secs {
         return Err(LedgerForecastError::LateRegistration {
-            registration_id: registration.registration_id.clone(),
+            registration_id: commitment.registration_id.clone(),
             receipt_unix_secs: receipt.receipt_unix_secs,
             earliest_disclosure_unix_secs: disclosure.earliest_public_disclosure_unix_secs,
         });
@@ -534,7 +670,7 @@ pub fn resolve_forecast(
             reason: reason_trimmed.to_owned(),
         };
         let digest = compute_resolution_digest(
-            &registration.registration_id,
+            &commitment.registration_id,
             commitment.commitment_digest,
             receipt,
             &disposition,
@@ -542,7 +678,7 @@ pub fn resolve_forecast(
             None,
         );
         return Ok(ForecastResolution {
-            registration_id: registration.registration_id.clone(),
+            registration_id: commitment.registration_id.clone(),
             commitment_digest: commitment.commitment_digest,
             disposition,
             primary_score: None,
@@ -560,13 +696,16 @@ pub fn resolve_forecast(
 
     let (primary_score, secondary_log_score, coverage_diagnostic) =
         score_registered_law(&registration.law, outcome)?;
-    let disposition = if registration.is_nowcast_at_issue {
+    // Derive Nowcast automatically whenever the receipt is on/after the target period start!
+    let is_nowcast =
+        registration.is_nowcast_at_issue || receipt.receipt_unix_secs >= registration.target_start_unix_secs;
+    let disposition = if is_nowcast {
         ResolutionDisposition::Nowcast
     } else {
         ResolutionDisposition::Counted
     };
     let resolution_digest = compute_resolution_digest(
-        &registration.registration_id,
+        &commitment.registration_id,
         commitment.commitment_digest,
         receipt,
         &disposition,
@@ -574,7 +713,7 @@ pub fn resolve_forecast(
         Some(outcome),
     );
     Ok(ForecastResolution {
-        registration_id: registration.registration_id.clone(),
+        registration_id: commitment.registration_id.clone(),
         commitment_digest: commitment.commitment_digest,
         disposition,
         primary_score: Some(primary_score),
@@ -654,11 +793,12 @@ fn score_registered_law(
     }
 }
 
-fn compute_blinded_digest(record_digest: Digest, nonce: BlindingNonce) -> Digest {
+/// Exact BD-038 commitment formula: `BLAKE3("fpline.fc.v1" || nonce_32 || canonical_record_bytes)`.
+fn compute_blinded_digest(nonce: BlindingNonce, canonical_record_bytes: &[u8]) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.forecast.blinded_commit.v1\0");
-    h.update(record_digest.as_bytes());
+    h.update(COMMITMENT_DOMAIN_PREFIX);
     h.update(nonce.as_bytes());
+    h.update(canonical_record_bytes);
     h.finalize()
 }
 
@@ -671,17 +811,20 @@ fn compute_resolution_digest(
     outcome: Option<&ForecastOutcome>,
 ) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.forecast.resolution.v1\0");
-    push_lp(&mut h, registration_id);
+    h.update(b"fpline.forecast.resolution.v2\0");
+    push_lp_hasher(&mut h, registration_id);
     h.update(commitment_digest.as_bytes());
     h.update(&receipt.receipt_unix_secs.to_le_bytes());
+    h.update(receipt.trust_anchor_digest.as_bytes());
+    h.update(&(receipt.proof_bytes.len() as u64).to_le_bytes());
+    h.update(&receipt.proof_bytes);
     match &receipt.kind {
         TimeReceiptKind::Rfc3161Tsa {
             authority_id,
             token_digest,
         } => {
             h.update(&[1]);
-            push_lp(&mut h, authority_id);
+            push_lp_hasher(&mut h, authority_id);
             h.update(token_digest.as_bytes());
         }
         TimeReceiptKind::TransparencyLog {
@@ -690,17 +833,19 @@ fn compute_resolution_digest(
             inclusion_proof_digest,
         } => {
             h.update(&[2]);
-            push_lp(&mut h, log_id);
+            push_lp_hasher(&mut h, log_id);
             h.update(&checkpoint_index.to_le_bytes());
             h.update(inclusion_proof_digest.as_bytes());
         }
     }
-    push_lp(&mut h, disposition.as_str());
-    if let ResolutionDisposition::Void { reason } = disposition {
-        push_lp(&mut h, reason);
+    push_lp_hasher(&mut h, disposition.as_str());
+    if let Some(reason) = disposition.reason() {
+        push_lp_hasher(&mut h, reason);
     }
+    push_lp_hasher(&mut h, &disclosure.question_id);
+    push_lp_hasher(&mut h, &disclosure.respondent_id);
     h.update(&disclosure.earliest_public_disclosure_unix_secs.to_le_bytes());
-    push_lp(&mut h, &disclosure.disclosure_locator);
+    push_lp_hasher(&mut h, &disclosure.disclosure_locator);
     h.update(disclosure.observation_source_digest.as_bytes());
     match outcome {
         None => {
@@ -708,20 +853,29 @@ fn compute_resolution_digest(
         }
         Some(ForecastOutcome::Real { space, value }) => {
             h.update(&[1]);
-            push_lp(&mut h, space.quantity());
-            push_lp(&mut h, space.unit());
+            push_lp_hasher(&mut h, space.quantity());
+            push_lp_hasher(&mut h, space.unit());
             h.update(&value.to_le_bytes());
         }
         Some(ForecastOutcome::Binary { event, occurred }) => {
             h.update(&[2]);
-            push_lp(&mut h, event.id());
+            push_lp_hasher(&mut h, event.id());
             h.update(&[u8::from(*occurred)]);
         }
     }
     h.finalize()
 }
 
-fn push_lp(h: &mut Hasher, s: &str) {
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn push_lp_vec(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn push_lp_hasher(h: &mut Hasher, s: &str) {
     h.update(&(s.len() as u64).to_le_bytes());
     h.update(s.as_bytes());
 }

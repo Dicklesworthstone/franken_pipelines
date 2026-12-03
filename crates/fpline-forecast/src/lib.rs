@@ -26,9 +26,10 @@ pub use discrete::DiscreteDistribution;
 pub use error::ScoreError;
 pub use gaussian::Gaussian;
 pub use ledger::{
-    BlindedCommitment, BlindingNonce, DisclosureEvidence, ForecastEstimand, ForecastOutcome,
-    ForecastRegistration, ForecastResolution, IndependentTimeReceipt, LedgerForecastError,
-    RegisteredLaw, ResolutionDisposition, TimeReceiptKind, resolve_forecast,
+    BlindedCommitment, BlindingNonce, COMMITMENT_DOMAIN_PREFIX, DisclosureEvidence,
+    ForecastCorrection, ForecastEstimand, ForecastOutcome, ForecastRegistration,
+    ForecastResolution, IndependentTimeReceipt, LedgerForecastError, RegisteredLaw,
+    ResolutionDisposition, TimeReceiptKind, correct_resolution, resolve_forecast,
 };
 pub use mixture::{GaussianMixture, MixtureComponent};
 pub use point::{Bernoulli, CentralInterval, CoverageDiagnostic, EvaluatedDensity};
