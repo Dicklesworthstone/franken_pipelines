@@ -35,7 +35,7 @@ impl OutputClass {
 /// as a module so rustc can name the omitted field in E0027.
 ///
 /// ```compile_fail,E0027
-/// #[path = "crates/fpline-core/src/determinism/field_classes.rs"]
+/// #[path = "determinism/field_classes.rs"]
 /// mod field_classes;
 /// mod classifier {
 ///     use super::field_classes::classify_output_fields;
@@ -50,7 +50,7 @@ impl OutputClass {
 ///
 /// ```
 /// use fpline_core::determinism::{ClassifiedOutput, OutputClass};
-/// #[path = "crates/fpline-core/src/determinism/field_classes.rs"]
+/// #[path = "determinism/field_classes.rs"]
 /// mod field_classes;
 /// mod classifier {
 ///     use super::field_classes::classify_output_fields;
