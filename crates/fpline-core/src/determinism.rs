@@ -31,12 +31,15 @@ impl OutputClass {
 /// individual classes. A class describes reproducibility, not source admission.
 ///
 /// `unclassified_field`: adding a field without declaring its class fails the
-/// same exhaustive pattern check used on production outputs.
+/// same exhaustive pattern check used on production outputs. Load the macro
+/// as a module so rustc can name the omitted field in E0027.
 ///
 /// ```compile_fail,E0027
+/// #[path = "crates/fpline-core/src/determinism/field_classes.rs"]
+/// mod field_classes;
 /// mod classifier {
+///     use super::field_classes::classify_output_fields;
 ///     use fpline_core::determinism::{ClassifiedOutput, OutputClass};
-///     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/determinism/field_classes.rs"));
 ///     pub struct Output {
 ///         pub amount: i128,
 ///         pub unclassified: u64,
@@ -47,9 +50,11 @@ impl OutputClass {
 ///
 /// ```
 /// use fpline_core::determinism::{ClassifiedOutput, OutputClass};
+/// #[path = "crates/fpline-core/src/determinism/field_classes.rs"]
+/// mod field_classes;
 /// mod classifier {
+///     use super::field_classes::classify_output_fields;
 ///     use fpline_core::determinism::{ClassifiedOutput, OutputClass};
-///     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/determinism/field_classes.rs"));
 ///     pub struct Output {
 ///         pub amount: i128,
 ///         pub digest: [u8; 32],
