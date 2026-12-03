@@ -1192,11 +1192,10 @@ fn archived_tool_state_tree(root: &Path) -> Option<String> {
     let proof = json::parse(option_env!("FPLINE_TOOL_STATE_TREE_PROOF")?).ok()?;
     let candidate = proof.get("candidate")?.as_str()?;
     let tree = proof.get("tree")?.as_str()?;
-    let exact_git_id = |id: &str| id.len() == 40 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
     if proof.get("schema")?.as_str()? != "fpline.secret_scan_tool_state/1"
         || candidate != option_env!("RCH_BUILD_SOURCE")?
-        || !exact_git_id(candidate)
-        || !exact_git_id(tree)
+        || !is_full_40_hex(candidate)
+        || !is_full_40_hex(tree)
         || proof.get("untracked")?.as_array()? != [jstr(RCH_PROCESS_TEMP_DIR), jstr(CARGO_TARGET_TOOL_STATE)]
     {
         return None;
@@ -1204,18 +1203,51 @@ fn archived_tool_state_tree(root: &Path) -> Option<String> {
     Some(tree.to_owned())
 }
 
-fn verify_untracked_tool_state(root: &Path, relative: &str) -> Result<Option<String>, String> {
-    let unavailable = || format!("secret_scan_tool_state_index_unavailable: cannot verify tracked paths in {relative}");
+fn tool_state_git_output(root: &Path, args: &[&str]) -> Option<Output> {
     let mut git = Command::new("git");
     git.current_dir(root)
         .env_clear()
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .args(["--literal-pathspecs", "ls-files", "--cached", "-z", "--", relative]);
-    let output = match timed_output(&mut git, Duration::from_secs(15), ProcessIo::Capture) {
-        Ok(output) if output.status.success() => output,
-        _ => return archived_tool_state_tree(root).map(Some).ok_or_else(unavailable),
+        .args(args);
+    timed_output(&mut git, Duration::from_secs(15), ProcessIo::Capture)
+        .ok().filter(|output| output.status.success())
+}
+
+fn candidate_has_own_git_index(root: &Path) -> bool {
+    let Some(output) = tool_state_git_output(root, &["rev-parse", "--show-toplevel"]) else {
+        return false;
     };
+    let Some(bytes) = output.stdout.strip_suffix(b"\n") else { return false };
+    #[cfg(unix)]
+    let top = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(bytes))
+    };
+    #[cfg(not(unix))]
+    let top = match std::str::from_utf8(bytes) {
+        Ok(path) => Path::new(path.trim_end_matches('\r')),
+        Err(_) => return false,
+    };
+    top.canonicalize().is_ok_and(|top| top == root)
+}
+
+fn verify_untracked_tool_state(root: &Path, relative: &str) -> Result<Option<String>, String> {
+    let unavailable = || {
+        let candidate = option_env!("RCH_BUILD_SOURCE")
+            .filter(|id| is_full_40_hex(id))
+            .unwrap_or("\"$candidate\"");
+        format!(
+            "secret_scan_tool_state_index_unavailable: cannot verify tracked paths in {relative}. \
+             On the dispatcher, use the same commit as rch exec --base, then append \
+             --config \"$(python3 tests/e2e/bd-011-tool-state-proof.py {candidate})\" to the Cargo command."
+        )
+    };
+    if !candidate_has_own_git_index(root) {
+        return archived_tool_state_tree(root).map(Some).ok_or_else(unavailable);
+    }
+    let output = tool_state_git_output(root, &["--literal-pathspecs", "ls-files", "--cached", "-z", "--", relative])
+        .ok_or_else(unavailable)?;
     if !output.stdout.is_empty() {
         return Err(format!("secret_scan_tracked_tool_state: {relative} contains git-tracked paths"));
     }
@@ -4087,6 +4119,27 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("repo root").to_path_buf()
     }
 
+    #[test]
+    fn git_free_tool_state_candidate_cannot_borrow_parent_index() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let parent = std::env::temp_dir().join(format!("bd011-parent-index-{}-{stamp}", std::process::id()));
+        let child = parent.join("candidate");
+        fs::create_dir_all(child.join(CARGO_TARGET_TOOL_STATE)).unwrap();
+        fs::write(child.join(CARGO_TARGET_TOOL_STATE).join("candidate.txt"), "untracked candidate").unwrap();
+        let parent = parent.canonicalize().unwrap();
+        let child = child.canonicalize().unwrap();
+        tool_state_git_output(&parent, &["init", "--quiet"]).expect("initialize unrelated parent index");
+        assert_eq!(verify_untracked_tool_state(&parent, CARGO_TARGET_TOOL_STATE), Ok(None));
+        let legacy = tool_state_git_output(&child, &["--literal-pathspecs", "ls-files", "--cached", "-z", "--", CARGO_TARGET_TOOL_STATE])
+            .expect("Git searches up to the unrelated parent");
+        assert!(legacy.stdout.is_empty() && !child.join(".git").exists());
+
+        let error = verify_untracked_tool_state(&child, CARGO_TARGET_TOOL_STATE)
+            .expect_err("Git-free candidate has no matching tree proof");
+        assert!(error.starts_with("secret_scan_tool_state_index_unavailable: cannot verify tracked paths in target"), "{error}");
+        assert!(error.contains("rch exec --base") && error.contains("python3 tests/e2e/bd-011-tool-state-proof.py "), "{error}");
+    }
+
     type SbomFixtureInputs = (
         BuildProfile,
         CargoMetadata,
@@ -5150,12 +5203,12 @@ mod tests {
         assert_eq!(missing_ebb.len(), 1, "{missing_ebb:?}");
         assert_eq!((missing_ebb[0].code.as_str(), missing_ebb[0].subject.as_str()), ("fuzz_receipt_missing_m0_target", "ebb_html"));
         let count = reg.targets.len();
-        reg.targets.retain(|target| target.target_id != "ferc_rss");
+        reg.targets.retain(|target| target.target_id != "ecfr_xml_json");
         assert_eq!(reg.targets.len(), count - 1, "floor row must be deleted from the registry");
         let missing_census = reconcile_deployed_parsers(&reg, &deployed, true)
             .expect_err("the census must still demand the deleted planning-floor row");
         assert_eq!(missing_census.len(), 1, "{missing_census:?}");
-        assert_eq!((missing_census[0].code.as_str(), missing_census[0].subject.as_str()), ("unregistered_parser", "ferc_rss"));
+        assert_eq!((missing_census[0].code.as_str(), missing_census[0].subject.as_str()), ("unregistered_parser", "ecfr_xml_json"));
         assert!(ids.remove("ferc_rss"));
         receipt_reg.targets.retain(|target| target.target_id != "ferc_rss");
         let missing_floor = validate_fuzz_run_receipt_json(&receipt(&ids), &receipt_reg, Some(&campaign))
