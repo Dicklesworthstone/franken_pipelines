@@ -3991,15 +3991,20 @@ mod tests {
 
     #[test]
     fn first_party_native_inventory_requires_boundary() {
-        let (profile, metadata, lock, boundaries, inputs) = load_m0_inputs();
+        let (profile, metadata, lock, mut boundaries, inputs) = load_m0_inputs();
+        let first_party = ("fpline-cli".to_owned(), "0.0.1".to_owned());
+        assert!(boundaries.remove(&first_party).is_some(), "missing fixture boundary row");
+        // With no native signals, the same reachable workspace member needs no boundary row.
         let complete = build_profile_sbom(&profile, &metadata, &lock, &boundaries, inputs.clone()).unwrap();
-        let first_party = complete.packages.iter().find(|entry| entry.first_party
-            && !boundaries.contains_key(&(entry.name.clone(), entry.version.clone()))).unwrap();
+        assert!(complete.packages.iter().any(|entry| entry.first_party
+            && entry.name == first_party.0 && entry.version == first_party.1));
         let compiler = metadata.packages.values().flat_map(|package| &package.dependencies)
             .find(|dependency| dependency.kind.as_deref() == Some("build") && dependency.name == "cc").unwrap();
         for custom_build in [false, true] {
             let mut metadata = metadata.clone();
-            let package = metadata.packages.values_mut().find(|package| package.name == first_party.name).unwrap();
+            let package = metadata.packages.values_mut()
+                .find(|package| package.name == first_party.0 && package.version == first_party.1)
+                .expect("first-party fixture package");
             if custom_build {
                 package.has_build_script = true;
             } else {
@@ -4008,7 +4013,7 @@ mod tests {
             let diagnostics = build_profile_sbom(&profile, &metadata, &lock, &boundaries, inputs.clone()).unwrap_err();
             assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
             assert_eq!(diagnostics[0].code, "missing_native_inventory");
-            assert_eq!(diagnostics[0].subject, format!("{}@{}", first_party.name, first_party.version));
+            assert_eq!(diagnostics[0].subject, format!("{}@{}", first_party.0, first_party.1));
         }
     }
 
