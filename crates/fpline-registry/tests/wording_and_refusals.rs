@@ -202,13 +202,27 @@ fn refusal_rules_validate_blocks_exits_tombstones_and_next_actions() {
     let errs = validate_refusal_rows(&bad_rows).expect_err("must reject tombstone + exit 1 + empty fix");
     assert!(errs.len() >= 3);
 
-    // Shell quoting for next_actions with spaces/special characters.
+    // Shell quoting for next_actions with spaces/special characters AND shell redirections `<`/`>`.
     let spaced = BTreeMap::from([("anchor_id".to_owned(), "anc 0001;rm".to_owned())]);
     let quoted =
         render_next_actions(&bad_rows[0].fix, &spaced, Some("anc_0001")).expect("render quoted");
     assert_eq!(
         quoted[0].cli_command,
         "fpline doctor check --anchor 'anc 0001;rm'"
+    );
+    let redir = BTreeMap::from([("anchor_id".to_owned(), "<anchor_id>".to_owned())]);
+    let quoted_redir =
+        render_next_actions(&bad_rows[0].fix, &redir, Some("anc_0001")).expect("render redir");
+    assert_eq!(
+        quoted_redir[0].cli_command,
+        "fpline doctor check --anchor '<anchor_id>'"
+    );
+    let unbound_redir = BTreeMap::new();
+    let quoted_placeholder = render_next_actions(&bad_rows[0].fix, &unbound_redir, Some("anc_0001"))
+        .expect("render unbound placeholder");
+    assert_eq!(
+        quoted_placeholder[0].cli_command,
+        "fpline doctor check --anchor '<anchor_id>'"
     );
 
     // Corpus evaluator does not award false credit when an unrelated rule matches a different expected_flag_id.

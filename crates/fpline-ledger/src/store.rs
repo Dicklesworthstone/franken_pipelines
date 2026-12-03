@@ -177,6 +177,8 @@ pub enum LedgerError {
     },
     /// Missing required `TimeEvidence` before commit.
     MissingTimeEvidence,
+    /// Another process or store handle already holds the exclusive single-writer store lock.
+    StoreLocked { path: String },
     /// Persistence fault -> context degraded (542, exit 4) and in-flight batch 505 (exit 9).
     PersistenceFault {
         context: ContextId,
@@ -208,7 +210,7 @@ impl LedgerError {
             Self::DuplicateWriter { .. } => 7,
             Self::MissingTimeEvidence => 3,
             Self::PersistenceFault { .. } => 9,
-            Self::WriterDegraded(_) => 4,
+            Self::WriterDegraded(_) | Self::StoreLocked { .. } => 4,
             Self::StaleRepairHeads { exit_code, .. } => *exit_code,
             Self::InvalidRepairPlan { .. } => 6,
             Self::Codec(_) | Self::Io { .. } => 8,
@@ -241,6 +243,10 @@ impl fmt::Display for LedgerError {
             Self::MissingTimeEvidence => {
                 f.write_str("batch refused before commit: missing TimeEvidence")
             }
+            Self::StoreLocked { path } => write!(
+                f,
+                "ledger store `{path}` is already locked by an active writer process (FPLINE-REF-542)"
+            ),
             Self::PersistenceFault {
                 context,
                 cause,
@@ -274,6 +280,7 @@ type CrossContextEntry = (ContextId, String, String, Vec<DeltaRecord>, Vec<HeadW
 /// Single-writer Trench authority log across M0 contexts.
 pub struct LedgerStore {
     root_dir: PathBuf,
+    _store_lock: fs::File,
     backend_manifest: BackendManifest,
     owners: BTreeMap<ContextId, String>,
     batches: BTreeMap<ContextId, Vec<LedgerBatch>>,
@@ -290,8 +297,22 @@ impl LedgerStore {
         fs::create_dir_all(&root_dir).map_err(|e| LedgerError::Io {
             detail: format!("failed creating ledger root `{}`: {e}", root_dir.display()),
         })?;
+        let lock_path = root_dir.join(".ledger.lock");
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| LedgerError::Io {
+                detail: format!("failed opening ledger lock `{}`: {e}", lock_path.display()),
+            })?;
+        lock_file.try_lock().map_err(|_| LedgerError::StoreLocked {
+            path: root_dir.display().to_string(),
+        })?;
         let mut store = Self {
             root_dir,
+            _store_lock: lock_file,
             backend_manifest: BackendManifest::current(filesystem_label),
             owners: BTreeMap::new(),
             batches: BTreeMap::new(),
@@ -992,26 +1013,8 @@ impl LedgerStore {
                 detail: e.to_string(),
             })?;
             let disp = verify_segment_bytes(ctx, &bytes, 0, false);
-            match disp {
-                F2Disposition::Healthy { last_seq, .. } => {
-                    let loaded = decode_verified_prefix(ctx, &bytes, last_seq)?;
-                    if ctx != ContextId::CellQuar
-                        && let Some(first) = loaded.first()
-                    {
-                        if loaded.iter().any(|b| b.producer != first.producer) {
-                            self.degraded.insert(
-                                ctx,
-                                RuntimeRefusal::writer_degraded(
-                                    ctx.as_str(),
-                                    last_seq,
-                                    format!("loaded segment for {ctx} contains mixed producers (INV-SUB-08 violation)"),
-                                ),
-                            );
-                        }
-                        self.owners.entry(ctx).or_insert_with(|| first.producer.clone());
-                    }
-                    self.batches.insert(ctx, loaded);
-                }
+            let (prefix_seq, damage_reason): (u64, Option<&'static str>) = match disp {
+                F2Disposition::Healthy { last_seq, .. } => (last_seq, None),
                 F2Disposition::QuarantinedTornTail {
                     verified_prefix_seq,
                     ..
@@ -1019,40 +1022,45 @@ impl LedgerStore {
                 | F2Disposition::StoppedPossiblyCommitted {
                     verified_prefix_seq,
                     ..
-                } => {
-                    let loaded = decode_verified_prefix(ctx, &bytes, verified_prefix_seq)?;
-                    if ctx != ContextId::CellQuar
-                        && let Some(first) = loaded.first()
-                    {
-                        self.owners.entry(ctx).or_insert_with(|| first.producer.clone());
-                    }
-                    self.batches.insert(ctx, loaded);
-                    self.degraded.insert(
-                        ctx,
-                        RuntimeRefusal::writer_degraded(
-                            ctx.as_str(),
-                            verified_prefix_seq,
-                            "segment damage detected at open; writer read-only",
-                        ),
-                    );
+                } => (
+                    verified_prefix_seq,
+                    Some("segment damage detected at open; writer read-only"),
+                ),
+                F2Disposition::RecordedLoss { damaged_seq, .. } => (
+                    damaged_seq.saturating_sub(1),
+                    Some("committed range corrupt (F2(c) recorded loss)"),
+                ),
+            };
+            let mut loaded = decode_verified_prefix(ctx, &bytes, prefix_seq)?;
+            let mut mixed_producer_at: Option<u64> = None;
+            if ctx != ContextId::CellQuar
+                && let Some(first_producer) = loaded.first().map(|b| b.producer.clone())
+            {
+                if let Some(pos) = loaded.iter().position(|b| b.producer != first_producer) {
+                    mixed_producer_at = Some(loaded[pos].seq);
+                    // NEVER install a suspect mixed-producer suffix into live state or anchor inputs!
+                    loaded.truncate(pos);
                 }
-                F2Disposition::RecordedLoss { damaged_seq, .. } => {
-                    let loaded = decode_verified_prefix(ctx, &bytes, damaged_seq.saturating_sub(1))?;
-                    if ctx != ContextId::CellQuar
-                        && let Some(first) = loaded.first()
-                    {
-                        self.owners.entry(ctx).or_insert_with(|| first.producer.clone());
-                    }
-                    self.batches.insert(ctx, loaded);
-                    self.degraded.insert(
-                        ctx,
-                        RuntimeRefusal::writer_degraded(
-                            ctx.as_str(),
-                            damaged_seq.saturating_sub(1),
-                            "committed range corrupt (F2(c) recorded loss)",
+                self.owners.entry(ctx).or_insert(first_producer);
+            }
+            let verified_seq = loaded.last().map_or(0, |b| b.seq);
+            self.batches.insert(ctx, loaded);
+            if let Some(bad_seq) = mixed_producer_at {
+                self.degraded.insert(
+                    ctx,
+                    RuntimeRefusal::writer_degraded(
+                        ctx.as_str(),
+                        verified_seq,
+                        format!(
+                            "loaded segment for {ctx} contains mixed producer at seq {bad_seq} (INV-SUB-08 violation; truncated to verified single-producer prefix {verified_seq})"
                         ),
-                    );
-                }
+                    ),
+                );
+            } else if let Some(reason) = damage_reason {
+                self.degraded.insert(
+                    ctx,
+                    RuntimeRefusal::writer_degraded(ctx.as_str(), verified_seq, reason),
+                );
             }
         }
         self.rebuild_subject_heads();
@@ -1076,6 +1084,7 @@ pub fn verify_segment_bytes(
     let mut mmr = MmrAccumulator::new();
     let mut saw_footer = false;
     let mut footer_peaks = Vec::new();
+    let mut first_producer: Option<String> = None;
 
     while cursor < bytes.len() {
         let record_start = cursor;
@@ -1174,6 +1183,26 @@ pub fn verify_segment_bytes(
                         is_final_record,
                         "hash chain or sequence break",
                     );
+                }
+                if context != ContextId::CellQuar {
+                    if let Some(ref owner) = first_producer {
+                        if batch.producer != *owner {
+                            return classify_damage(
+                                context,
+                                verified_seq,
+                                verified_head,
+                                expected_seq,
+                                record_start,
+                                acked_boundary_seq,
+                                has_staged_cross_context,
+                                source_digest,
+                                is_final_record,
+                                "mixed producer violates INV-SUB-08 single-writer scope",
+                            );
+                        }
+                    } else {
+                        first_producer = Some(batch.producer.clone());
+                    }
                 }
                 let dig = batch.digest();
                 verified_seq = batch.seq;

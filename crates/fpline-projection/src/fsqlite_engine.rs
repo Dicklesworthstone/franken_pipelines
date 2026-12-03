@@ -644,13 +644,25 @@ impl FsqliteEngine {
     }
 
     /// Exact checked `i128` aggregation computed in Rust (never SQL `SUM`/`AVG`).
+    /// Refuses `MixedUnits` (`FPLINE-REF-101`) if rows carry incompatible `amount_unit`s.
     pub fn aggregate_filing_amounts(
         &self,
         query: &FilingQuery,
     ) -> Result<ExactAggregate, ProjectionError> {
         let rows = self.query_filing_facts(query)?;
+        let mut expected_unit: Option<&str> = None;
         let mut scaled = Vec::with_capacity(rows.len());
         for row in &rows {
+            if let Some(first) = expected_unit {
+                if row.amount_unit != first {
+                    return Err(ProjectionError::MixedUnits {
+                        first_unit: first.to_owned(),
+                        conflicting_unit: row.amount_unit.clone(),
+                    });
+                }
+            } else {
+                expected_unit = Some(row.amount_unit.as_str());
+            }
             let (m, _) = row.ordered_amount_key(&self.amount_scale)?;
             scaled.push(m);
         }

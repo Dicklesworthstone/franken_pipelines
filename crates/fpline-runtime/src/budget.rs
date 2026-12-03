@@ -333,36 +333,42 @@ impl BatchStatusLedger {
         digest: Digest,
     ) -> Result<(), BatchLookupError> {
         let key = (context.to_owned(), batch_id.to_owned());
-        if let Some(existing) = self.records.get(&key) {
-            if existing.principal != principal {
-                return Err(BatchLookupError::PrincipalMismatch {
-                    batch_id: batch_id.to_owned(),
-                });
-            }
-            if let BatchStatus::Committed {
+        let Some(existing) = self.records.get_mut(&key) else {
+            return Err(BatchLookupError::StateConflict {
+                batch_id: batch_id.to_owned(),
+                detail: "cannot mark a never-submitted batch as Committed".to_owned(),
+            });
+        };
+        if existing.principal != principal {
+            return Err(BatchLookupError::PrincipalMismatch {
+                batch_id: batch_id.to_owned(),
+            });
+        }
+        match existing.status {
+            BatchStatus::Committed {
                 seq: existing_seq,
                 digest: existing_digest,
-            } = existing.status
-            {
+            } => {
                 if existing_seq == seq && existing_digest == digest {
-                    return Ok(());
+                    Ok(())
+                } else {
+                    Err(BatchLookupError::StateConflict {
+                        batch_id: batch_id.to_owned(),
+                        detail: format!(
+                            "already committed at seq {existing_seq} ({existing_digest}), cannot overwrite with seq {seq} ({digest})"
+                        ),
+                    })
                 }
-                return Err(BatchLookupError::StateConflict {
-                    batch_id: batch_id.to_owned(),
-                    detail: format!(
-                        "already committed at seq {existing_seq} ({existing_digest}), cannot overwrite with seq {seq} ({digest})"
-                    ),
-                });
+            }
+            BatchStatus::DefiniteAbsent => Err(BatchLookupError::StateConflict {
+                batch_id: batch_id.to_owned(),
+                detail: "cannot mark a DefiniteAbsent batch as Committed without resubmitting it first".to_owned(),
+            }),
+            BatchStatus::InFlight => {
+                existing.status = BatchStatus::Committed { seq, digest };
+                Ok(())
             }
         }
-        self.records.insert(
-            key,
-            BatchRecord {
-                principal: principal.to_owned(),
-                status: BatchStatus::Committed { seq, digest },
-            },
-        );
-        Ok(())
     }
 
     pub fn mark_definite_absent(
@@ -396,6 +402,7 @@ impl BatchStatusLedger {
     }
 
     /// Evaluate a submitted Durable commit against its 250ms budget.
+    /// Never returns `DefiniteNoCommit` unless the ledger itself recorded `BatchStatus::DefiniteAbsent`.
     pub fn evaluate_durable_deadline(
         &self,
         context: &str,
@@ -415,9 +422,9 @@ impl BatchStatusLedger {
                 digest,
             };
         }
-        let already_committed =
-            existing.is_some_and(|rec| matches!(rec.status, BatchStatus::Committed { .. }));
-        if proven_not_committed && !already_committed {
+        let recorded_absent =
+            existing.is_some_and(|rec| rec.status == BatchStatus::DefiniteAbsent);
+        if proven_not_committed && recorded_absent {
             return CommitOutcome::DefiniteNoCommit {
                 batch_id: batch_id.to_owned(),
                 context: context.to_owned(),

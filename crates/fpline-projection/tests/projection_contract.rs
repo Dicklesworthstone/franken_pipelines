@@ -407,3 +407,83 @@ fn fsqlite_matches_segments_byte_for_byte_and_recovers_from_drift() {
         rec_a.projection_digest
     );
 }
+
+#[test]
+fn mixed_unit_aggregation_refuses_101_across_backends() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let mixed_batch = vec![ProjectionBatch {
+        context: "CELL-FIL".into(),
+        seq: 1,
+        batch_digest: digest_of(b"batch:mixed-units"),
+        events: vec![
+            ProjectionEvent::UpsertFilingFact(FilingFactRow {
+                fact_id: "fact-usd".into(),
+                context: "CELL-FIL".into(),
+                seq: 1,
+                company_id: "FERC-MIX".into(),
+                form_kind: "FORM-6".into(),
+                report_year: 2025,
+                schedule: "P700".into(),
+                line_code: "L09".into(),
+                account: "300".into(),
+                amount_mantissa: 100_000_000,
+                amount_scale: 6,
+                amount_unit: "USD".into(),
+                source_cas_digest: digest_of(b"cas:usd"),
+                effective_utc_ns: 1_735_689_600_000_000_000,
+                decision_utc_ns: 1_743_465_600_000_000_000,
+            }),
+            ProjectionEvent::UpsertFilingFact(FilingFactRow {
+                fact_id: "fact-bbl".into(),
+                context: "CELL-FIL".into(),
+                seq: 1,
+                company_id: "FERC-MIX".into(),
+                form_kind: "FORM-6".into(),
+                report_year: 2025,
+                schedule: "P700".into(),
+                line_code: "L10".into(),
+                account: "300".into(),
+                amount_mantissa: 250_000_000,
+                amount_scale: 6,
+                amount_unit: "BBL".into(),
+                source_cas_digest: digest_of(b"cas:bbl"),
+                effective_utc_ns: 1_735_689_600_000_000_000,
+                decision_utc_ns: 1_743_465_600_000_000_000,
+            }),
+        ],
+    }];
+    let cut = ProjectionCut::from_heads(
+        "anc_0000000000000010",
+        BTreeMap::from([("CELL-FIL".to_owned(), 1)]),
+    );
+
+    let mut seg = ProjectionStore::open_segments(scale.clone());
+    seg.rebuild_from_log(&mixed_batch, cut.clone())
+        .expect("rebuild seg mixed");
+    let err_seg = seg
+        .aggregate_filing_amounts(&FilingQuery::default())
+        .expect_err("segments backend must refuse mixed USD + BBL sum");
+    assert_eq!(err_seg.refusal_code(), Some("FPLINE-REF-101"));
+    assert_eq!(err_seg.exit_code(), 3);
+    assert!(matches!(
+        err_seg,
+        fpline_projection::ProjectionError::MixedUnits { .. }
+    ));
+
+    #[cfg(feature = "fsqlite")]
+    {
+        let mut fsql =
+            ProjectionStore::open_fsqlite_deterministic(scale, 7, 1, 1).expect("open fsql");
+        fsql.rebuild_from_log(&mixed_batch, cut)
+            .expect("rebuild fsql mixed");
+        let err_fsql = fsql
+            .aggregate_filing_amounts(&FilingQuery::default())
+            .expect_err("fsqlite backend must refuse mixed USD + BBL sum");
+        assert_eq!(err_fsql.refusal_code(), Some("FPLINE-REF-101"));
+        assert_eq!(err_fsql.exit_code(), 3);
+        assert!(matches!(
+            err_fsql,
+            fpline_projection::ProjectionError::MixedUnits { .. }
+        ));
+    }
+}

@@ -657,6 +657,31 @@ fn batch_status_state_conflict_retry_and_idempotent_writer_preserve_restarts() {
         Err(BatchLookupError::StateConflict { .. })
     ));
 
+    // Never-submitted batch or DefiniteAbsent batch MUST NOT transition directly to Committed!
+    assert!(matches!(
+        ledger.mark_committed("CELL-FIL", "bat_never_submitted", "alice", 1, d1),
+        Err(BatchLookupError::StateConflict { .. })
+    ));
+    ledger.submit("CELL-FIL", "bat_absent", "alice").expect("submit");
+    ledger
+        .mark_definite_absent("CELL-FIL", "bat_absent", "alice")
+        .expect("mark absent");
+    assert!(matches!(
+        ledger.mark_committed("CELL-FIL", "bat_absent", "alice", 2, d1),
+        Err(BatchLookupError::StateConflict { .. })
+    ));
+
+    // Unverified caller boolean `definite_absent = true` on an InFlight batch MUST STILL return 505 Indeterminate (exit 9)!
+    ledger.submit("CELL-FIL", "bat_inflight", "alice").expect("submit");
+    let inflated = ledger.evaluate_durable_deadline(
+        "CELL-FIL",
+        "bat_inflight",
+        Duration::from_millis(DURABLE_COMMIT_DEADLINE_MS + 10),
+        true,
+    );
+    assert_eq!(inflated.exit_code(), 9);
+    assert!(matches!(inflated, CommitOutcome::Indeterminate { .. }));
+
     // Idempotent register_writer preserves restart count and sliding window.
     let mut sup = NodeSupervisor::new();
     sup.register_writer("CELL-FIL", "writer-fil", 5).expect("reg");

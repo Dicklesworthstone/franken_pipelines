@@ -277,8 +277,7 @@ fn shell_quote_arg(value: &str) -> String {
         return "''".to_owned();
     }
     let safe = value.bytes().all(|b| {
-        b.is_ascii_alphanumeric()
-            || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'<' | b'>' | b'+' | b'=')
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'+' | b'=')
     });
     if safe {
         value.to_owned()

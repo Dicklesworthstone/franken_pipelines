@@ -223,6 +223,11 @@ pub enum ProjectionError {
     CutIntegrityViolation { detail: String },
     /// Exact scale or checked `i128` arithmetic error.
     Key(KeyError),
+    /// Attempted to aggregate filing facts with incompatible physical/monetary units.
+    MixedUnits {
+        first_unit: String,
+        conflicting_unit: String,
+    },
     /// Doctor digest mismatch between expected and actual projection state.
     DriftDetected {
         expected: [u8; 32],
@@ -264,7 +269,7 @@ impl ProjectionError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::ProjectionBehind { .. } | Self::ProjectionRebuilding { .. } => 4,
-            Self::Key(_) => 3,
+            Self::Key(_) | Self::MixedUnits { .. } => 3,
             Self::CutIntegrityViolation { .. } | Self::DriftDetected { .. } | Self::Backend { .. } => 5,
         }
     }
@@ -274,6 +279,7 @@ impl ProjectionError {
         match self {
             Self::ProjectionBehind { .. } => Some("FPLINE-REF-540"),
             Self::ProjectionRebuilding { .. } => Some("FPLINE-REF-541"),
+            Self::Key(_) | Self::MixedUnits { .. } => Some("FPLINE-REF-101"),
             _ => None,
         }
     }
@@ -287,6 +293,13 @@ impl fmt::Display for ProjectionError {
             }
             Self::CutIntegrityViolation { detail } => write!(f, "cut integrity violation: {detail}"),
             Self::Key(e) => write!(f, "{e}"),
+            Self::MixedUnits {
+                first_unit,
+                conflicting_unit,
+            } => write!(
+                f,
+                "cannot aggregate filing amounts with mixed units ('{first_unit}' vs '{conflicting_unit}')"
+            ),
             Self::DriftDetected { .. } => write!(f, "projection digest drift detected"),
             Self::Backend { detail } => write!(f, "projection backend error: {detail}"),
         }

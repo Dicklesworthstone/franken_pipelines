@@ -809,3 +809,85 @@ fn public_lane_anchor_diff_filters_private_deltas_and_owner_persists_across_rest
         .expect_err("rogue writer after restart must be refused");
     assert!(matches!(rogue, LedgerError::DuplicateWriter { .. }));
 }
+
+#[test]
+fn exclusive_store_lock_fences_second_handle_and_mixed_producer_prefix_truncation() {
+    let dir = temp_ledger_dir("lock-and-mixed-producer");
+    let lock_dig = hash::hash(b"lock");
+    let tz_dig = hash::hash(b"iana-2026a");
+
+    // 1. Live LedgerStore holds exclusive OS lock; second open on SAME dir MUST refuse StoreLocked (exit 4)!
+    let (seg_path, legitimate_batch) = {
+        let mut store = LedgerStore::open(&dir, "local_testfs").expect("open 1");
+        let second = LedgerStore::open(&dir, "local_testfs");
+        assert!(
+            matches!(second, Err(LedgerError::StoreLocked { .. })),
+            "second concurrent handle on same data_dir must fail with StoreLocked"
+        );
+        assert_eq!(second.err().unwrap().exit_code(), 4);
+
+        // Empty combiner staging must also be refused cleanly.
+        let empty_tx = store.stage_cross_context("tx_empty", vec![], "rev1", lock_dig, time_ev(1_700_003_000));
+        assert!(empty_tx.is_err());
+
+        store
+            .append_batch(
+                ContextId::CellFil,
+                "bat_legit_1",
+                "writer-alpha",
+                "rev1",
+                lock_dig,
+                DurabilityClass::Durable,
+                vec![simple_delta("ff_legit", "filing", "public", b"legit")],
+                Vec::new(),
+                Some(time_ev(1_700_003_010)),
+            )
+            .expect("append legit batch 1");
+        let seg_path = store.active_segment_path(ContextId::CellFil);
+        let b1 = store.batches_for(ContextId::CellFil)[0].clone();
+        (seg_path, b1)
+    };
+
+    // 2. Forge a valid-CRC mixed-producer suffix (batch 2 by rogue writer) on disk (healthy segment case).
+    let mut forged_batch2 = legitimate_batch.clone();
+    forged_batch2.seq = 2;
+    forged_batch2.batch_id = "bat_rogue_2".into();
+    forged_batch2.producer = "rogue-writer".into();
+    forged_batch2.prev_hash = legitimate_batch.digest();
+    forged_batch2.deltas = vec![simple_delta("ff_rogue", "filing", "public", b"poison")];
+    let (mixed_bytes, _) = encode_segment(
+        ContextId::CellFil,
+        &[legitimate_batch.clone(), forged_batch2.clone()],
+        2,
+    )
+    .expect("encode forged mixed-producer segment");
+    fs::write(&seg_path, &mixed_bytes).expect("write forged mixed segment");
+
+    // Reopen MUST mark CELL-FIL degraded AND truncate live batches strictly to verified prefix [seq 1]!
+    {
+        let reopened = LedgerStore::open(&dir, "local_testfs").expect("reopen degraded mixed-producer");
+        assert!(
+            reopened.is_degraded(ContextId::CellFil).is_some(),
+            "mixed-producer segment must degrade CELL-FIL"
+        );
+        assert_eq!(
+            reopened.batches_for(ContextId::CellFil).len(),
+            1,
+            "suspect mixed-producer suffix must NOT be installed into live state"
+        );
+        assert_eq!(reopened.head(ContextId::CellFil).seq, 1);
+        assert_eq!(reopened.writer_owner(ContextId::CellFil), Some("writer-alpha"));
+        let anc = publish_anchor(&reopened, "anc_prefix_only", 1, 1, 1, tz_dig, lock_dig, "rev1", time_ev(1_700_003_020))
+            .expect("publish anchor over verified prefix");
+        assert_eq!(anc.contexts.get(&ContextId::CellFil).unwrap().seq, 1);
+    }
+
+    // 3. Same mixed-producer prefix PLUS torn tail bytes at EOF -> STILL truncates strictly to seq 1!
+    let mut mixed_plus_torn = mixed_bytes;
+    mixed_plus_torn.extend_from_slice(&[0xff, 0x00, 0x10]);
+    fs::write(&seg_path, &mixed_plus_torn).expect("write mixed + torn segment");
+    let reopened_torn = LedgerStore::open(&dir, "local_testfs").expect("reopen mixed+torn");
+    assert!(reopened_torn.is_degraded(ContextId::CellFil).is_some());
+    assert_eq!(reopened_torn.batches_for(ContextId::CellFil).len(), 1);
+    assert_eq!(reopened_torn.head(ContextId::CellFil).seq, 1);
+}
