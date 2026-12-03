@@ -901,7 +901,7 @@ fn project_payload<T>(
     let mut usage = context.usage.clone();
     usage.form = DisclosureForm::FreeText;
     let text_context = ViewContext { viewer: context.viewer, policy: context.policy, usage: &usage };
-    let allowed = inventory_projection(guard(
+    let allowed = suppress_source_denial(guard(
         Some(GuardedOutput {
             world: &decision.world, label: &joined.label,
             existence: &Existence::ContentOnly,
@@ -912,22 +912,26 @@ fn project_payload<T>(
     if !matches!(allowed, Projected::Visible(())) {
         return Ok(Projected::NotFound);
     }
-    inventory_projection(project_filing_calculation(
+    let projected = suppress_source_denial(project_filing_calculation(
         &decision.world, &[], restrictions, sender, context, materialize,
-    ))
+    ))?;
+    match projected {
+        // The typed-record guard runs inside the lazy calculation callback.
+        // Its authorization refusal has the same whole-result suppression as
+        // an outer source-right denial; domain and malformed-input errors do not.
+        Projected::Visible(Err(error))
+            if error.refusal_code() == Some(RefusalCode::GrantConditionsExceeded.number()) =>
+                Ok(Projected::NotFound),
+        other => Ok(other),
+    }
 }
 
-fn inventory_projection<T>(
+fn suppress_source_denial<T>(
     result: Result<Projected<T>, ClaimError>,
 ) -> Result<Projected<T>, ClaimError> {
     match result {
-        // The inventory hides existence when any material source denies access.
-        // The shared authorization check has already withheld the payload.
-        Err(ClaimError::Refused(refusal))
-            if refusal.code == RefusalCode::GrantConditionsExceeded && refusal.rule == "G-RIGHTS" =>
-        {
-            Ok(Projected::NotFound)
-        }
+        Err(ClaimError::Refused(refusal)) if refusal.code == RefusalCode::GrantConditionsExceeded =>
+            Ok(Projected::NotFound),
         other => other,
     }
 }
