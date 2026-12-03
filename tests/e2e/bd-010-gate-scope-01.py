@@ -65,6 +65,7 @@ LIVE = {
     "check-security": ["--scaffold-receipt", "--root", ".", "--json"],
     "plan_lint": ["--source", "auto", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"],
 }
+PROFILE_REPORT_CHECKS = {"check-deps", "check-flags", "check-layers", "check-scope", "check-stack-lock"}
 
 
 def digest(data):
@@ -263,6 +264,70 @@ def prepare(row, directory, seeded):
 
 
 
+def fixture_pair_inputs(row, directory):
+    clean, seeded = directory / "clean", directory / "seeded"
+    prepare(row, clean, False)
+    prepare(row, seeded, True)
+    before, after = digest_tree(clean), digest_tree(seeded)
+    delta = {p: [before.get(p), after.get(p)] for p in before.keys() | after.keys()
+             if before.get(p) != after.get(p)}
+    wanted = set(row.get("seed", {}))
+    wanted.update(p for p, values in row.get("edits", {}).items() if len(values) == 2)
+    if row.get("operation"):
+        wanted.add(OPERATION_PATHS[row["operation"]])
+    if not wanted or delta.keys() != wanted:
+        raise ValueError(f'{row["name"]}: expected {sorted(wanted)}, changed {sorted(delta)}')
+    return tuple({"materialized_fixture": digest(canonical(tree)), "pair_delta": digest(canonical(delta))}
+                 for tree in (before, after))
+
+
+def fixture_args(row, directory):
+    return [arg.replace("@/", f"{directory}/") for arg in row["argv"]]
+
+
+def fixture_directory(path, row, seeded):
+    if not isinstance(path, str):
+        return None
+    directory = Path(path)
+    side = "seeded" if seeded else "clean"
+    if (not directory.is_absolute() or directory.as_posix() != path or ".." in directory.parts
+            or directory.parts[-2:] != (row["name"], side)
+            or not directory.parent.parent.name.startswith("fpline-bd010-")):
+        return None
+    return directory
+
+
+def step_key(identifier):
+    key = identifier.replace("-", "_")
+    if not re.fullmatch(r"[a-z0-9_]+", key):
+        raise ValueError(f"invalid BD-010 step identifier {identifier!r}")
+    return key
+
+
+def profile_step(profile):
+    return f"profiles.{step_key(profile)}"
+
+
+def live_step(profile, check):
+    return f"live.{step_key(profile)}.{step_key(check)}"
+
+
+def live_args(check, profile):
+    return [arg.replace("{profile}", profile) for arg in LIVE[check]]
+
+
+def command_argv(check, args):
+    return [check, *args] if check == "plan_lint" else ["xtask", check, *args]
+
+
+def executed(record, check, args, exit_code):
+    invocation = record["exec"]
+    argv = command_argv(check, args)
+    return (isinstance(invocation, dict) and type(exit_code) is int
+            and invocation["bin"] == argv[0] and invocation["argv"] == argv
+            and invocation["outcome"] == "exit_no_envelope" and invocation["exit"] == exit_code)
+
+
 def git(*args):
     return subprocess.run(
         ["git", "--no-optional-locks", *args], cwd=ROOT, capture_output=True,
@@ -362,12 +427,14 @@ def project_diagnostics(findings):
 def matches_row(row, observed, findings, seeded):
     expected = row_oracle(row, seeded)
     projection = {key: observed[key] for key in expected}
+    if not isinstance(findings, list) or project_diagnostics(findings) != projection["diagnostics"]:
+        return False
     projection["diagnostics"] = sorted(set(projection["diagnostics"]), key=str)
     if projection != expected:
         return False
     if not seeded:
         return True
-    return (len(findings) == row.get("count", len(findings))
+    return (bool(findings) and len(findings) == row.get("count", len(findings))
             and all(all(f.get(key) == value for key, value in row.get("match", {}).items())
                     for f in findings))
 
@@ -404,7 +471,7 @@ class Producer:
         return tl.run_binary("xtask", self.binary, self.bin_digest, [check, *args], str(ROOT), 180)
 
     def emit(self, step, outcome, passed, inputs, *, exec_rec=None, elapsed=0, row=None, seeded=False,
-             profile=None, reason=None, refusal=None):
+             profile=None, checker=None, reason=None, refusal=None):
         event = {"outcome": outcome, "profile": profile}
         fault = None
         identity = None
@@ -415,6 +482,8 @@ class Producer:
             if seeded:
                 fault = {"class": row["name"], "library": inputs["fixture_manifest"], "trial": row["id"],
                          "control": identity if passed else "missed"}
+        elif checker is not None:
+            event["checker"] = checker
         self.writer.emit(
             step=step, inputs=inputs, expected=typed(row_oracle(row, seeded), expected=True) if row else None,
             observed=typed(event), cmp_op="eq" if row else "none",
@@ -427,17 +496,18 @@ class Producer:
 
     def fixture_side(self, row, directory, inputs, seeded):
         check = row["check"]
-        args = [arg.replace("@/", str(directory) + "/") for arg in row["argv"]]
-        before = digest_tree(directory)
-        proc, exec_rec, elapsed = self.run(check, args)
-        diag_rows = []
+        proc, exec_rec, elapsed = self.run(check, fixture_args(row, directory))
         try:
             verdict, diag_rows, refusals = observation(check, proc.stdout)
+            diagnostics = project_diagnostics(diag_rows)
+            findings = [{"code": code, **{key: item.get(key) for key in row.get("match", {})}}
+                        for item, code in zip(diag_rows, diagnostics, strict=True)]
             result = {"exit": proc.returncode, "verdict": verdict,
-                      "diagnostics": project_diagnostics(diag_rows), "refusals": refusals,
-                      "findings": [{key: f.get(key) for key in row.get("match", {})} for f in diag_rows],
+                      "diagnostics": diagnostics, "refusals": refusals,
+                      "findings": findings, "fixture_root": str(directory),
                       "stdout_digest": digest(proc.stdout.encode()), "stderr_digest": digest(proc.stderr.encode())}
-            passed = matches_row(row, result, diag_rows, seeded) and before == digest_tree(directory)
+            passed = (matches_row(row, result, findings, seeded)
+                      and compare_digest(inputs["materialized_fixture"], digest(canonical(digest_tree(directory)))))
             reason = None
         except (KeyError, TypeError, ValueError) as error:
             result = {"exit": proc.returncode, "verdict": "UNREADABLE"}
@@ -449,28 +519,15 @@ class Producer:
         ) else None
         self.emit(
             f'fixture.{row["id"]:02d}.{"seeded" if seeded else "clean"}',
-            result, passed, {**inputs, "materialized_fixture": digest(canonical(before))},
+            result, passed, inputs,
             exec_rec=exec_rec, elapsed=elapsed, seeded=seeded, row=row, profile=row.get("profile"),
             reason=reason, refusal=refusal,
         )
 
     def fixture_pair(self, row, directory, inputs):
-        clean = directory / "clean"
-        seeded = directory / "seeded"
-        prepare(row, clean, False)
-        prepare(row, seeded, True)
-        clean_tree, seeded_tree = digest_tree(clean), digest_tree(seeded)
-        delta = {p: [clean_tree.get(p), seeded_tree.get(p)] for p in clean_tree.keys() | seeded_tree.keys()
-                 if clean_tree.get(p) != seeded_tree.get(p)}
-        wanted = set(row.get("seed", {}))
-        wanted.update(path for path, values in row.get("edits", {}).items() if len(values) == 2)
-        if row.get("operation"):
-            wanted.add(OPERATION_PATHS[row["operation"]])
-        if not wanted or delta.keys() != wanted:
-            raise ValueError(f'{row["name"]}: expected {sorted(wanted)}, changed {sorted(delta)}')
-        pair_inputs = {**inputs, "pair_delta": digest(canonical(delta))}
-        self.fixture_side(row, clean, pair_inputs, False)
-        self.fixture_side(row, seeded, pair_inputs, True)
+        clean, seeded = fixture_pair_inputs(row, directory)
+        self.fixture_side(row, directory / "clean", inputs | clean, False)
+        self.fixture_side(row, directory / "seeded", inputs | seeded, True)
 
     def live_profiles(self, declared, inputs):
         proc, exec_rec, elapsed = self.run("profile-activation", [])
@@ -479,41 +536,37 @@ class Producer:
                 raise ValueError(proc.stderr or "profile-activation failed")
             activation = json.loads(proc.stdout)
             evidence = validate_activation(declared, activation)
-        except (ValueError, KeyError, TypeError) as error:
+        except (AttributeError, ValueError, KeyError, TypeError) as error:
             self.emit("profiles.activation", {"verdict": "UNVERIFIED"}, False, inputs,
                       exec_rec=exec_rec, elapsed=elapsed, reason=str(error))
             return []
 
-        proof_digest = digest(proc.stdout.encode())
+        self.emit("profiles.activation", {"exit": proc.returncode, "report": activation}, True, inputs,
+                  exec_rec=exec_rec, elapsed=elapsed)
+        profile_inputs = inputs | {"profile_activation": digest(canonical(activation))}
         for profile in evidence:
             profile_id = profile["profile_id"]
-            profile_inputs = {**inputs, "profile_activation": proof_digest}
-            self.emit(f"profiles.{profile_id}", profile, True, profile_inputs, exec_rec=exec_rec,
-                      elapsed=elapsed, profile=profile_id)
+            self.emit(profile_step(profile_id), profile, True, profile_inputs, profile=profile_id)
             if profile["verdict"] == "NOT-ACTIVE":
                 continue
-            for check, argv in LIVE.items():
-                args = [arg.replace("{profile}", profile_id) for arg in argv]
-                clean, clean_exec, ms = self.run(check, args)
+            for check in LIVE:
+                clean, clean_exec, ms = self.run(check, live_args(check, profile_id))
                 try:
                     verdict, diagnostics, refusals = observation(check, clean.stdout)
                 except (ValueError, KeyError, TypeError):
                     verdict, diagnostics, refusals = "UNREADABLE", [], []
-                pass_verdicts = {"PASS", "WARN", "NOT-ACTIVE"} if check == "check-flags" else {"PASS", "WARN"}
-                passed = clean.returncode == 0 and verdict in pass_verdicts and not refusals
-                profile_observations = None
-                if passed and check in {"check-deps", "check-flags", "check-layers", "check-scope", "check-stack-lock"}:
+                resolved = None
+                if check in PROFILE_REPORT_CHECKS and verdict != "UNREADABLE":
                     try:
-                        profile_observations = resolved_profile_report(check, clean.stdout, profile_id)
-                    except (KeyError, TypeError, ValueError):
-                        profile_observations = None
-                    passed = profile_observations is not None
+                        resolved = resolved_profile_report(check, clean.stdout, profile_id)
+                    except (AttributeError, KeyError, TypeError, ValueError):
+                        pass
+                outcome = {"exit": clean.returncode, "verdict": verdict, "diagnostics": project_diagnostics(diagnostics),
+                           "refusals": refusals, "stdout_digest": digest(clean.stdout.encode()), "resolved_profile": resolved}
                 self.emit(
-                    f"live.{profile_id}.{check}",
-                    {"exit": clean.returncode, "verdict": verdict, "diagnostics": project_diagnostics(diagnostics),
-                     "stdout_digest": digest(clean.stdout.encode()), "resolved_profile": profile_observations},
-                    passed, profile_inputs, exec_rec=clean_exec, elapsed=ms,
-                    profile=profile_id, reason=clean.stderr[:350] or None,
+                    live_step(profile_id, check), outcome, live_report_passed(check, profile_id, outcome),
+                    profile_inputs, exec_rec=clean_exec, elapsed=ms, profile=profile_id, checker=check,
+                    reason=clean.stderr[:350] or None,
                 )
         return evidence
 
@@ -531,9 +584,33 @@ def resolved_profile_report(check, stdout, profile_id):
             "report_digest": digest(canonical(selected))}
 
 
+def is_digest(value):
+    return isinstance(value, str) and tl.BLAKE3_RE.fullmatch(value) is not None
+
+
+def live_report_passed(check, profile, outcome):
+    verdicts = {"PASS", "WARN", "NOT-ACTIVE"} if check == "check-flags" else {"PASS", "WARN"}
+    if (outcome.get("exit") != 0 or outcome.get("verdict") not in verdicts
+            or not isinstance(outcome.get("diagnostics"), list) or outcome.get("refusals") != []
+            or not is_digest(outcome.get("stdout_digest"))):
+        return False
+    resolved = outcome.get("resolved_profile")
+    if check not in PROFILE_REPORT_CHECKS:
+        return resolved is None
+    if (not isinstance(resolved, dict) or resolved.get("profile_id") != profile
+            or resolved.get("verdict") not in {"PASS", "WARN"}):
+        return False
+    if check != "check-scope":
+        return is_digest(resolved.get("report_digest"))
+    gate, closure = resolved.get("gate_record"), resolved.get("closure_inspection")
+    return (isinstance(gate, dict) and gate.get("gate_id") == GATE and gate.get("selected_branch") == profile
+            and gate.get("verdict") == resolved["verdict"] and isinstance(closure, dict)
+            and closure.get("frankensim_violations") == 0 and isinstance(closure.get("covered_dependencies"), list))
+
+
 def validate_activation(declared, activation):
     profiles = activation["profiles"]
-    if sorted(p["profile_id"] for p in profiles) != sorted(declared):
+    if not is_digest(activation.get("manifest_digest")) or sorted(p["profile_id"] for p in profiles) != sorted(declared):
         raise ValueError("profile-activation report disagrees with the declared roster")
     for row in profiles:
         if row["verdict"] == "NOT-ACTIVE":
@@ -554,69 +631,114 @@ def read_evidence(record):
     return json.loads(record["observed"]["v"])
 
 
+def gate_inputs(binding):
+    return {"commit": digest(binding["candidate_commit"].encode()), "rule": binding["rule_digest"],
+            "profiles": binding["profiles_digest"], "fixture_manifest": binding["fixture_manifest_digest"],
+            "oracle": binding["oracle_manifest_digest"]}
+
+
+def reconstruct_live(by_step, declared, inputs):
+    activation = by_step.get("profiles.activation")
+    if (activation is None or activation["verdict"] != "PASS" or activation["inputs"] != inputs
+            or not executed(activation, "profile-activation", [], 0)):
+        return [], [], (0, 0, 0), False
+    outcome = read_evidence(activation)["outcome"]
+    if outcome.get("exit") != 0:
+        return [], [], (0, 0, 0), False
+    report = outcome.get("report")
+    try:
+        profiles = validate_activation(declared, report)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return [], [], (0, 0, 0), False
+
+    profile_inputs = inputs | {"profile_activation": digest(canonical(report))}
+    profile_binding = canonical(profile_inputs)
+    expected_steps = set()
+    resolved = []
+    ran = passed = 0
+    proofs_match = True
+    for profile in profiles:
+        profile_id = profile["profile_id"]
+        step = profile_step(profile_id)
+        expected_steps.add(step)
+        record = by_step.get(step)
+        proof_matches = (record is not None and record["verdict"] == "PASS" and record["exec"] is None
+                         and compare_digest(canonical(record["inputs"]), profile_binding)
+                         and read_evidence(record) == {"outcome": profile, "profile": profile_id})
+        proofs_match &= proof_matches
+        if profile["verdict"] == "NOT-ACTIVE":
+            continue
+        profile_passes = 0
+        for check in LIVE:
+            step = live_step(profile_id, check)
+            expected_steps.add(step)
+            record = by_step.get(step)
+            if not proof_matches or record is None:
+                continue
+            event = read_evidence(record)
+            outcome = event["outcome"]
+            if not executed(record, check, live_args(check, profile_id), outcome.get("exit")):
+                continue
+            ran += 1
+            profile_passes += (record["verdict"] == "PASS" and compare_digest(canonical(record["inputs"]), profile_binding)
+                               and event["profile"] == profile_id and event.get("checker") == check
+                               and live_report_passed(check, profile_id, outcome))
+        passed += profile_passes
+        if profile_passes == len(LIVE):
+            resolved.append(profile_id)
+    planned = sum(step.startswith("live.") for step in expected_steps)
+    actual_steps = {step for step in by_step if step.startswith(("profiles.", "live."))} - {"profiles.activation"}
+    return profiles, resolved, (planned, ran, passed), proofs_match and expected_steps == actual_steps and passed == planned
+
+
 def evidence_pack(rows, records, binding, declared, log_digest, trace_digest):
     """Build the only eligible verdict from validated log events and current bindings."""
     by_step = {r["step"]: r for r in records}
     if len(by_step) != len(records):
         raise ValueError("duplicate evidence step")
-    if not compare_digest(by_step["run.start"]["inputs"]["commit"], digest(binding["candidate_commit"].encode())):
+    inputs = gate_inputs(binding)
+    if not compare_digest(by_step["run.start"]["inputs"]["commit"], inputs["commit"]):
         raise ValueError("candidate mismatch")
     for field, expected in binding.items():
         if field.endswith("_digest") and by_step["run.start"]["inputs"].get(field) != expected:
             raise ValueError(f"run binding mismatch: {field}")
 
-    def counted_fixture(row, seeded):
-        step = f'fixture.{row["id"]:02d}.{"seeded" if seeded else "clean"}'
-        record = by_step.get(step)
-        if record is None:
+    def counted_fixture(row, record, expected_inputs, seeded):
+        if record is None or record["verdict"] != "PASS" or record["inputs"] != expected_inputs:
             return False
         event = read_evidence(record)
         outcome = event["outcome"]
-        executable = "plan_lint" if row["check"] == "plan_lint" else "xtask"
-        invocation = record["exec"]
+        directory = fixture_directory(outcome.get("fixture_root"), row, seeded)
         return (
-            record["verdict"] == "PASS" and event["checker"] == row["check"]
+            event["checker"] == row["check"]
             and event["trial"] == row["id"] and event["profile"] == row.get("profile")
-            and invocation["bin"] == executable and invocation["exit"] == outcome["exit"]
-            and (row["check"] == executable or invocation["argv"][1] == row["check"])
+            and directory is not None and executed(record, row["check"], fixture_args(row, directory), outcome["exit"])
+            and record["expected"] == typed(row_oracle(row, seeded), expected=True)
             and matches_row(row, outcome, outcome["findings"], seeded)
-            and (not seeded or record["fault"]["control"] == f'{row["check"]}:{row["diagnostic"]}')
+            and (not seeded or (record["fault"] or {}).get("control") == f'{row["check"]}:{row["diagnostic"]}')
         )
 
+    replay = Path(tempfile.mkdtemp(prefix="fpline-bd010-replay-"))
     measures = []
     for row in sorted(rows, key=lambda r: r["id"]):
-        clean = counted_fixture(row, False)
-        seeded = counted_fixture(row, True)
         first = by_step.get(f'fixture.{row["id"]:02d}.clean')
         second = by_step.get(f'fixture.{row["id"]:02d}.seeded')
-        if first is not None and second is not None:
-            one, two = first["inputs"], second["inputs"]
-            if one["pair_delta"] != two["pair_delta"] or one["materialized_fixture"] == two["materialized_fixture"]:
-                seeded = False
+        clean = seeded = False
+        if any(record is not None and record["verdict"] == "PASS" for record in (first, second)):
+            clean_inputs, seeded_inputs = fixture_pair_inputs(row, replay / row["name"])
+            clean = counted_fixture(row, first, inputs | clean_inputs, False)
+            seeded = counted_fixture(row, second, inputs | seeded_inputs, True)
         measures.append({"id": row["id"], "checker": row["check"], "seed": row["name"],
                          "control": f'{row["check"]}:{row["diagnostic"]}' if seeded else "missed",
                          "clean": clean, "detected": clean and seeded})
 
-    profile_rows = []
-    live_total = live_passed = planned = 0
-    for profile in sorted(declared):
-        item = by_step.get(f"profiles.{profile}")
-        event = read_evidence(item)["outcome"] if item is not None else {"verdict": "NOT-RUN"}
-        if event["verdict"] == "ACTIVE":
-            for check in LIVE:
-                planned += 1
-                execution = by_step.get(f"live.{profile}.{check}")
-                if execution is not None:
-                    live_total += 1
-                    live_passed += execution["verdict"] == "PASS"
-        profile_rows.append({"profile_id": profile, **event})
-
+    profile_rows, resolved, (planned, live_total, live_passed), live_valid = reconstruct_live(by_step, declared, inputs)
     caught = sum(r["detected"] for r in measures)
     clean_count = sum(r["clean"] for r in measures)
     run_status = by_step["run.end"]["verdict"]
-    if caught != len(rows) or clean_count != len(rows) or run_status == "FAIL":
+    if caught != len(rows) or clean_count != len(rows) or not live_valid or run_status == "FAIL":
         verdict = "FAIL"
-    elif run_status != "PASS" or planned == 0 or live_total != planned or live_passed != planned:
+    elif run_status != "PASS" or planned == 0:
         verdict = "NOT-RUN"
     else:
         verdict = "PASS"
@@ -634,7 +756,7 @@ def evidence_pack(rows, records, binding, declared, log_digest, trace_digest):
             "live_controls_required": planned, "live_controls_run": live_total, "live_controls_passed": live_passed,
         },
         "declared_profiles": sorted(declared),
-        "resolved_profiles": [p["profile_id"] for p in profile_rows if p["verdict"] == "ACTIVE"],
+        "resolved_profiles": resolved,
         "profile_evidence": profile_rows, "rows": measures,
     }
 
@@ -666,17 +788,128 @@ def assert_admission_controls(pack, raw_log, log_path, rows, binding, declared):
     rejects(forged)
 
 
+def reconstruction_controls(rows):
+    """Exercise the writer and verifier with structural controls, without running a checker."""
+    work = Path(tempfile.mkdtemp(prefix="fpline-bd010-self-test-"))
+    declared = declared_profiles()
+    binding = material_binding(rows, "0" * 40, Path(__file__))
+    inputs = gate_inputs(binding)
+    pins = {name: binding[f"{name}_digest"] for name in ("xtask", "plan_lint")}
+    base = Producer(work / "fixtures.ndjson", Path(__file__), binding)
+
+    def execution(check, args, code):
+        argv = command_argv(check, args)
+        return {"bin": argv[0], "bin_digest": pins[argv[0]], "argv": argv, "exit": code,
+                "env": {}, "signal": None, "outcome": "exit_no_envelope", "envelope_digest": None,
+                "envelope_event": None, "anchor_before": None, "anchor_after": None, "certs": []}
+
+    for row in rows:
+        directory = work / row["name"]
+        for seeded, measured in enumerate(fixture_pair_inputs(row, directory)):
+            side = "seeded" if seeded else "clean"
+            location = directory / side
+            outcome = row_oracle(row, seeded)
+            outcome["findings"] = ([{"code": row["diagnostic"], **row.get("match", {})}] * row.get("count", 1)
+                                   if seeded else [])
+            outcome["diagnostics"] = project_diagnostics(outcome["findings"])
+            outcome["fixture_root"] = str(location)
+            base.emit(f'fixture.{row["id"]:02d}.{side}', outcome, True, inputs | measured,
+                      row=row, seeded=seeded, profile=row.get("profile"),
+                      exec_rec=execution(row["check"], fixture_args(row, location), outcome["exit"]))
+
+    def profile_control(name, active, *, missing_execs=False):
+        producer = copy.deepcopy(base)
+        missing = {"missing_packages": ["fixture-package"], "missing_features": []}
+        profiles = [{"profile_id": profile, "verdict": "ACTIVE" if profile in active else "NOT-ACTIVE",
+                     "activation": None if profile in active else missing,
+                     "activation_digest": None if profile in active else digest(canonical(missing)),
+                     "reason": None if profile in active else f"NOT-ACTIVE {profile}: fixture package missing"}
+                    for profile in declared]
+        report = {"manifest_digest": binding["profiles_digest"], "profiles": profiles}
+        if not missing_execs:
+            producer.emit("profiles.activation", {"exit": 0, "report": report}, True, inputs,
+                          exec_rec=execution("profile-activation", [], 0))
+        profile_inputs = inputs | {"profile_activation": digest(canonical(report))}
+        for profile in profiles:
+            profile_id = profile["profile_id"]
+            producer.emit(profile_step(profile_id), profile, True, profile_inputs, profile=profile_id)
+            if profile_id not in active:
+                continue
+            for check in LIVE:
+                resolved = None
+                if check in PROFILE_REPORT_CHECKS:
+                    resolved = {"profile_id": profile_id, "verdict": "PASS", "report_digest": digest(b"fixture")}
+                if check == "check-scope":
+                    resolved["gate_record"] = {"gate_id": GATE, "selected_branch": profile_id, "verdict": "PASS"}
+                    resolved["closure_inspection"] = {"covered_dependencies": [], "frankensim_violations": 0}
+                result = {"exit": 0, "verdict": "PASS", "stdout_digest": digest(b"fixture"),
+                          "diagnostics": [], "refusals": [], "resolved_profile": resolved}
+                exec_rec = execution(check, live_args(check, profile_id), 0)
+                if missing_execs:
+                    result, exec_rec = {"verdict": "UNREADABLE"}, None
+                producer.emit(live_step(profile_id, check), result, True, profile_inputs,
+                              exec_rec=exec_rec, profile=profile_id, checker=check)
+        log = work / f"{name}.ndjson"
+        summary = producer.writer.finish_and_write(str(log))
+        pack = evidence_pack(rows, producer.writer.records, binding, declared,
+                             summary["log_digest"], summary["trace_digest"])
+        return log, pack, producer.writer.records
+
+    log, pack, records = profile_control("full-roster", declared)
+    assert pack["verdict"] == "PASS" and pack["denominators"]["live_controls_passed"] == len(declared) * len(LIVE)
+    verify_pack(pack, log.read_bytes(), log, rows, binding, declared)
+    assert profile_control("all-inactive", [])[1]["verdict"] == "NOT-RUN"
+    missing = profile_control("unreadable-without-executions", declared[:1], missing_execs=True)[1]
+    assert missing["verdict"] == "FAIL" and missing["denominators"]["live_controls_passed"] == 0
+
+    def reject_tamper(step, field, value):
+        altered = copy.deepcopy(records)
+        record = next(r for r in altered if r["step"] == step)
+        if field == "argv":
+            record["exec"]["argv"] = value
+        elif field == "exec":
+            record["exec"] = value
+        elif field in record["inputs"]:
+            record["inputs"][field] = value
+            record["inputs_digest"] = digest(tl.canonical_json(record["inputs"]).encode())
+        else:
+            event = read_evidence(record)
+            event["outcome"][field] = value
+            record["observed"] = typed(event)
+        raw = ("\n".join(tl.canonical_json(record) for record in altered) + "\n").encode()
+        raw_digest, trace = tl.validate_log_bytes(raw, expected_bead="BD-010", expected_bin_digests=pins)
+        claimed_pass = pack | {"log_digest": raw_digest, "trace_digest": trace}
+        try:
+            verify_pack(claimed_pass, raw, log, rows, binding, declared)
+        except ValueError as error:
+            assert str(error) == "GATE-SCOPE-01 pack disagrees with the bound run"
+        else:
+            raise AssertionError(f"BD-010 replay accepted altered {step} {field}")
+
+    reject_tamper("fixture.06.seeded", "argv", ["xtask", "check-deps", "--wrong-profile-and-root"])
+    reject_tamper("fixture.06.seeded", "findings", [])
+    reject_tamper("fixture.06.seeded", "pair_delta", digest(b"wrong delta"))
+    reject_tamper("fixture.06.clean", "materialized_fixture", digest(b"wrong fixture"))
+    reject_tamper(live_step(declared[0], "check-security"), "argv", ["xtask", "check-security"])
+    reject_tamper(live_step(declared[0], "check-security"), "exec", None)
+    reject_tamper(live_step(declared[0], "check-security"), "verdict", "UNREADABLE")
+    reject_tamper(live_step(declared[0], "check-scope"), "resolved_profile", None)
+    print(f"BD-010 reconstruction controls passed ({len(declared)} profiles, {len(LIVE)} live commands per profile)")
+
+
 def self_test():
     rows = load_matrix()
     assert canonical({"revision": "abc", "profiles": []}) == canonical({"profiles": [], "revision": "abc"})
     for row in rows:
         observed = row_oracle(row, True)
-        findings = [row.get("match", {})] * row.get("count", 1)
+        findings = [{"code": row["diagnostic"], **row.get("match", {})}] * row.get("count", 1)
+        observed["diagnostics"] = project_diagnostics(findings)
         assert matches_row(row, observed, findings, True), row["name"]
         assert matches_row(row, row_oracle(row, False), [], False), row["name"]
         assert not matches_row(row, {**observed, "diagnostics": ["wrong_control"]}, findings, True)
         assert not matches_row(row, {**observed, "diagnostics": [row["diagnostic"], "stack_lock"]}, findings, True)
         assert not matches_row(row, {**observed, "exit": 1 if row["exit"] == 8 else 8}, findings, True)
+    reconstruction_controls(rows)
 
 
 def load_matrix():
@@ -690,7 +923,17 @@ def load_matrix():
     controls = {row["check"] for row in rows}
     if cli | {"plan_lint"} != controls or set(LIVE) != controls:
         raise ValueError(f"BD-010 matrix/CLI roster drift: {sorted(controls ^ (cli | {'plan_lint'}))}")
+    if len({step_key(check) for check in controls}) != len(controls):
+        raise ValueError("BD-010 checks collide in the testlog step namespace")
     return rows
+
+
+def declared_profiles():
+    declared = [p["id"] for p in tomllib.loads(text(PROFILES))["profile"]]
+    steps = {profile_step(profile) for profile in declared}
+    if not declared or len(steps) != len(declared) or steps & {"profiles.activation", "profiles.execution"}:
+        raise ValueError("expected a unique nonempty BuildProfile step roster")
+    return declared
 
 
 def material_binding(rows, candidate, binary):
@@ -735,17 +978,11 @@ def main():
     output = args.log.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     rows = load_matrix()
-    declared = [p["id"] for p in tomllib.loads(text(PROFILES))["profile"]]
-    if not declared or len(declared) != len(set(declared)):
-        raise ValueError("expected a unique nonempty BuildProfile roster")
+    declared = declared_profiles()
     candidate, candidate_verified = candidate_identity(os.getenv("FPLINE_BD010_BUILD_SOURCE", ""))
     binding = material_binding(rows, candidate, args.xtask.resolve())
     producer = Producer(output, args.xtask.resolve(), binding)
-    inputs = {
-        "commit": digest(candidate.encode()), "rule": binding["rule_digest"],
-        "profiles": binding["profiles_digest"], "fixture_manifest": binding["fixture_manifest_digest"],
-        "oracle": binding["oracle_manifest_digest"],
-    }
+    inputs = gate_inputs(binding)
     producer.emit("candidate.identity", {"candidate_commit": candidate}, candidate_verified, inputs,
                   reason="candidate source is dirty or lacks a matching commit identity")
     work = Path(tempfile.mkdtemp(prefix="fpline-bd010-", dir=output.parent))
@@ -772,7 +1009,7 @@ def main():
         handle.write(packed)
     print(tl.canonical_json({"gate_record": pack, "pack_digest": pack_digest,
                              "pack_path": str(pack_path), "log_path": str(output)}))
-    return int(log_summary["verdict"] != "PASS")
+    return int(pack["verdict"] == "FAIL" or log_summary["verdict"] != "PASS")
 
 
 if __name__ == "__main__":
