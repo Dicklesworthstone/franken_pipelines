@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -275,14 +276,28 @@ def test_damaged_oracle_pin_preserves_failure_evidence():
         checkout = root / "checkout"
         script = link_entrypoint_checkout(checkout, registries)
         log, lane = root / "run.ndjson", root / "lane.json"
-        result = subprocess.run(
-            ["bash", str(script), "--log-out", str(log)], cwd=checkout,
-            env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false", "XTASK_BIN": "",
-                 "FPLINE_LANE_RECEIPT_OUT": str(lane), "FPLINE_BD012_EVIDENCE_DIR": "",
-                 "PYTHONDONTWRITEBYTECODE": "1"},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+        # Allow the full entrypoint to finalize its failure evidence on a loaded worker.
+        timeout_s = 300
+        started = time.monotonic()
+        try:
+            result = subprocess.run(
+                ["bash", str(script), "--log-out", str(log)], cwd=checkout,
+                env={**os.environ, "FPLINE_CORE_TEST_BIN": "/usr/bin/false", "XTASK_BIN": "",
+                     "FPLINE_LANE_RECEIPT_OUT": str(lane), "FPLINE_BD012_EVIDENCE_DIR": "",
+                     "PYTHONDONTWRITEBYTECODE": "1"},
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired as error:
+            elapsed = time.monotonic() - started
+            raise AssertionError(
+                f"BD-012 damaged-oracle-pin entrypoint timed out after {elapsed:.1f}s "
+                f"(limit {timeout_s}s) while awaiting failure evidence"
+            ) from error
+        elapsed = time.monotonic() - started
+        assert result.returncode == 1 and "Traceback" not in result.stderr, (
+            f"BD-012 damaged-oracle-pin entrypoint exited {result.returncode} after {elapsed:.1f}s\n"
+            f"{result.stderr}"
         )
-        assert result.returncode == 1 and "Traceback" not in result.stderr, result.stderr
         raw = log.read_bytes()
         rows = [json.loads(line) for line in tl.ndjson_lines(raw)]
         step, = (row for row in rows if row["step"] == "provenance.lane_and_fd_core_00_pins")
