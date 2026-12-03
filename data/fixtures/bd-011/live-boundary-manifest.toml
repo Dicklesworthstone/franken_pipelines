@@ -1,6 +1,9 @@
 # Native-component (C, assembly, build-script compilation) and unsafe/FFI boundary inventory
 # for the all-members live workspace inventory (BD-011, A-08, FD-CORE-00).
 # Plan §42.3 lists serde for fpline-envelope, and §42.2 L-3 requires inventory of third-party unsafe code.
+# Entries describe paths in the pinned packages, including target- and feature-gated paths.
+# The default workspace metadata includes all target predicates. This inventory does not
+# attest that a particular executable or release profile compiles every path listed here.
 schema = 1
 
 [[package]]
@@ -21,7 +24,7 @@ unsafe_ffi_boundary = "none"
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.95"
+version = "1.0.107"
 c_compilation = false
 assembly = false
 build_script_compilation = true
@@ -29,24 +32,304 @@ unsafe_ffi_boundary = "Rust compiler-capability probe and host proc-macro adapte
 
 [[package]]
 name = "serde"
-version = "1.0.219"
+version = "1.0.229"
 c_compilation = false
 assembly = false
 build_script_compilation = true
-unsafe_ffi_boundary = "Rust version/configuration probe. Internal unchecked UTF-8 conversion for formatted output (src/format.rs, src/ser/impls.rs). No native FFI."
+unsafe_ffi_boundary = "Rust version/configuration probe and generated private module (build.rs). Internal unchecked UTF-8 formatting in the serde_core adapter and fallback (src/core/format.rs, src/core/ser/impls.rs)."
 
 [[package]]
 name = "syn"
-version = "2.0.101"
+version = "2.0.119"
 c_compilation = false
 assembly = false
 build_script_compilation = false
-unsafe_ffi_boundary = "Host-side Rust token buffers, pointer cursors, lifetime conversions, and thread-bound Send/Sync (src/buffer.rs, src/parse.rs, src/thread.rs). Single-span token layout casts (src/token.rs:309,315) and fork cursor lifetime extension (src/discouraged.rs:199). No native FFI."
+unsafe_ffi_boundary = "Host Rust token buffer pointer cursors, parser lifetime conversions and single-span token layout casts (src/buffer.rs, src/parse.rs, src/token.rs)."
 
 [[package]]
 name = "unicode-ident"
-version = "1.0.18"
+version = "1.0.27"
 c_compilation = false
 assembly = false
 build_script_compilation = false
 unsafe_ffi_boundary = "Host-side Rust unchecked indexing into the Unicode identifier trie leaf table (src/lib.rs). No native FFI."
+
+[[package]]
+name = "anyhow"
+version = "1.0.105"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler capability probe (build.rs). Rust error-object storage and pointer ownership (src/error.rs, src/ptr.rs)."
+
+[[package]]
+name = "asupersync"
+version = "0.7.0"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler capability and revision probes (build.rs). Target-specific OS bindings for process and runtime I/O, including Unix libc and Windows callback ABIs (src/process.rs, src/process/windows_pipe.rs, src/runtime/builder.rs)."
+
+[[package]]
+name = "bincode-next"
+version = "3.2.0"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust toolchain probe (build.rs). Unsafe Rust decoding and target-specific SIMD/inlined assembly in the varint path (src/de, src/varint/simd.rs)."
+
+[[package]]
+name = "crc32fast"
+version = "1.5.6"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler-version probe (build.rs). Architecture-specific CRC intrinsics and unsafe buffer handling (src/specialized)."
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust target-atomic and sanitizer configuration (build.rs). Unsafe Rust synchronization and scoped-thread ownership (src/sync, src/thread.rs)."
+
+[[package]]
+name = "curve25519-dalek"
+version = "4.1.3"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust target word-size and SIMD backend selection (build.rs). Unsafe Rust constants and arithmetic intrinsics (src/constants.rs, src/backend)."
+
+[[package]]
+name = "generic-array"
+version = "0.14.7"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust version probe (build.rs). Unsafe Rust typed array layout, initialization and ownership (src/lib.rs, src/arr.rs)."
+
+[[package]]
+name = "getrandom"
+version = "0.4.3"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust sanitizer configuration (build.rs). OS RNG and WebAssembly JavaScript adapters, including assembly in the selectable Linux raw-syscall and AArch64 RNDR backends (src/backends)."
+
+[[package]]
+name = "js-sys"
+version = "0.3.107"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "WebAssembly JavaScript built-in imports and value handles via wasm-bindgen (src/lib.rs, src/futures). Present through Wasm-target edges in all-target metadata."
+
+[[package]]
+name = "libc"
+version = "0.2.191"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler and target configuration probes (build.rs). Target-specific system C ABI declarations, layouts and constants (src/unix, src/windows, src/wasi)."
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "Generated Linux UAPI constants, C layouts and callback types (src/x86_64/general.rs and other architecture modules). The consuming crate issues syscalls."
+
+[[package]]
+name = "memoffset"
+version = "0.9.1"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler capability probes (build.rs). Unsafe Rust raw field-pointer and offset calculations (src/raw_field.rs, src/offset_of.rs)."
+
+[[package]]
+name = "nix"
+version = "0.31.4"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust target cfg aliases (build.rs). Unix syscall and C library wrappers (src/unistd.rs, src/sys)."
+
+[[package]]
+name = "ntapi"
+version = "0.4.3"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Windows NT API declarations and conditional ntdll linkage (build.rs, src/ntpsapi.rs). Inline x86/x86_64 segment-register reads (src/winapi_local/um/winnt.rs)."
+
+[[package]]
+name = "num-traits"
+version = "0.2.19"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust floating-point capability probe (build.rs). Unsafe unchecked Rust numeric conversion helpers (src/cast.rs)."
+
+[[package]]
+name = "objc2"
+version = "0.6.5"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust Apple target ABI configuration (build.rs). Objective-C messaging and reference-counting ABI with inline retain/release fast paths (src/runtime/retain_release_fast.rs, src/rc/retained.rs)."
+
+[[package]]
+name = "parking_lot_core"
+version = "0.9.12"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust sanitizer configuration (build.rs). Platform thread-parking calls and raw synchronization state (src/thread_parker, src/parking_lot.rs)."
+
+[[package]]
+name = "portable-atomic"
+version = "1.15.0"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler and target atomic capability probes (build.rs). Architecture-specific inline atomic and interrupt assembly plus OS capability probes (src/imp)."
+
+[[package]]
+name = "quote"
+version = "1.0.47"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler-version probe (build.rs) and host token-stream generation (src/lib.rs)."
+
+[[package]]
+name = "rustix"
+version = "1.1.6"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler and syscall backend probes (build.rs). libc ABI adapters and Linux raw syscall assembly (src/backend/libc, src/backend/linux_raw/arch)."
+
+[[package]]
+name = "rustversion"
+version = "1.0.23"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler-version probe (build/build.rs) for host proc-macro cfg expansion."
+
+[[package]]
+name = "serde_core"
+version = "1.0.229"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust cfg and private-module generation (build.rs). Internal unchecked UTF-8 formatting conversions (src/format.rs, src/ser/impls.rs)."
+
+[[package]]
+name = "serde_json"
+version = "1.0.154"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust target arithmetic-width configuration (build.rs). Unsafe Rust UTF-8, byte buffer and raw JSON handling (src/read.rs, src/ser.rs, src/raw.rs)."
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+c_compilation = true
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Unix libc signal handling (src/low_level). Build script can compile src/low_level/extract.c with cc on non-Windows targets only when extended-siginfo-raw is enabled. That feature is absent from the default workspace resolution."
+
+[[package]]
+name = "syn"
+version = "3.0.10"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "Host Rust token buffer pointer cursors, parser lifetime conversions and single-span token layout casts (src/buffer.rs, src/parse.rs, src/token.rs)."
+
+[[package]]
+name = "thiserror"
+version = "2.0.21"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler feature probes (build.rs) for error-trait support and host derive macros."
+
+[[package]]
+name = "wasm-bindgen"
+version = "0.2.130"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust/Wasm target capability configuration (build.rs). Rust-to-JavaScript ABI argument, slice and reference-handle conversions (src/convert, src/externref.rs)."
+
+[[package]]
+name = "wasm-bindgen-shared"
+version = "0.2.130"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Cargo links=wasm_bindgen reservation and build-time schema hash (build.rs). Shared Wasm binding metadata and descriptor conventions consumed by the macro and CLI (src/lib.rs, src/tys.rs)."
+
+[[package]]
+name = "web-sys"
+version = "0.3.107"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "Generated browser Web API bindings importing JavaScript host methods through wasm-bindgen (src/features). Present through Wasm-target edges in all-target metadata."
+
+[[package]]
+name = "winapi"
+version = "0.3.9"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Windows API binding layouts and system ABI declarations (src/um, src/shared). Build script selects system import libraries."
+
+[[package]]
+name = "winapi-i686-pc-windows-gnu"
+version = "0.4.0"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Build script exposes packaged 32-bit Windows GNU import libraries to the linker on the matching target."
+
+[[package]]
+name = "winapi-x86_64-pc-windows-gnu"
+version = "0.4.0"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Build script exposes packaged 64-bit Windows GNU import libraries to the linker on the matching target."
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+c_compilation = false
+assembly = false
+build_script_compilation = false
+unsafe_ffi_boundary = "Generated Windows system ABI declarations and DLL linkage via windows-link (src/Windows). Present through Windows-target edges in all-target metadata."
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+c_compilation = false
+assembly = false
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust compiler capability cfg selection (build.rs). Unsafe Rust layout validation, pointer invariants, and byte reinterpretation (src/pointer, src/wrappers.rs)."
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+c_compilation = false
+assembly = true
+build_script_compilation = true
+unsafe_ffi_boundary = "Rust version and optimization cfg selection (build.rs). Floating-point formatter with unsafe Rust table loads, intrinsics and x86_64/AArch64 inline assembly barriers (src/lib.rs)."
