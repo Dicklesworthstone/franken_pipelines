@@ -49,8 +49,23 @@ bytes = 25741
 
 [[file]]
 path = "seeded/authz_nonconsumer.json"
-blake3 = "blake3:14b822df2bb6b1b4f422933de208408443efcb0370456e48fa349056af843c47"
-bytes = 25350
+blake3 = "blake3:a932df3a76907ee037ccfb2780ad4bac12f1788bf1806fabeb48fb49685269f9"
+bytes = 25378
+
+[[file]]
+path = "seeded/authz_nonconsumer/crates/fpline-authz/CONTRACT.md"
+blake3 = "blake3:8bb976154a369175a5d5a1f16edef7384381de0bcfd217e8db647c618b4d3e27"
+bytes = 1335
+
+[[file]]
+path = "seeded/authz_nonconsumer/crates/fpline-authz/Cargo.toml"
+blake3 = "blake3:e5922e644b3d4ed03190c20b21c21fef0354005b3df00ac5facf0f7c352ae9ad"
+bytes = 83
+
+[[file]]
+path = "seeded/authz_nonconsumer/crates/fpline-authz/src/lib.rs"
+blake3 = "blake3:bb039765685981ec6227fddb90f4d0f27812cff8edd95682ffb66d8a49e19e75"
+bytes = 100
 
 [[file]]
 path = "seeded/copied_frankensim/crates/fpline-authz/CONTRACT.md"

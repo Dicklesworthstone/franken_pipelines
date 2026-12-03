@@ -412,7 +412,7 @@
       "id": "path+file://${FIXTURE_ROOT}/crates/fpline-authz#fpline-authz@0.0.1",
       "license": null,
       "license_file": null,
-      "manifest_path": "${FIXTURE_ROOT}/crates/fpline-authz/Cargo.toml",
+      "manifest_path": "${FIXTURE_ROOT}/../seeded/authz_nonconsumer/crates/fpline-authz/Cargo.toml",
       "name": "fpline-authz",
       "publish": [],
       "source": null,
