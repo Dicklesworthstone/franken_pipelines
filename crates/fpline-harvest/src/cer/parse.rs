@@ -62,15 +62,14 @@ impl CerGasSnapshot {
                 ("Month", i32::from(date.month())),
                 ("Year", date.year()),
             ] {
-                if let Some(field) = fields.get(name) {
-                    if field
+                if let Some(field) = fields.get(name)
+                    && field
                         .value
                         .parse::<i32>()
                         .map_err(|_| CerError::InvalidDate)?
                         != value
-                    {
-                        return Err(CerError::InvalidDate);
-                    }
+                {
+                    return Err(CerError::InvalidDate);
                 }
             }
             let identity = |name: &str| -> Result<String, CerError> {

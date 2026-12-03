@@ -44,7 +44,7 @@ fn screen(boundary: &BoundaryCoverageRequest) -> CrossScheduleSnapshot {
             },
             system: FuelSystemScope::LegacyPageLines,
             family: boundary.family,
-            vintage: annual.fact().key().vintage.clone(),
+            vintage: annual.fact().key().vintage,
             annual_filing_id: annual.fact().filing_id().clone(),
             annual_source: annual.fact().source_sha256(),
             station_fuel: None,

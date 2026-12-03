@@ -510,13 +510,12 @@ fn quarter_value(
                 return Err(BoundaryError::SourceMismatch);
             }
             FilingQuarterInputs::Direct(source) if quarter == 4 => {
-                if let (Some(left), Some(right)) = (&source.selected, &annual.selected) {
-                    if left.fact().filing_id() != right.fact().filing_id()
+                if let (Some(left), Some(right)) = (&source.selected, &annual.selected)
+                    && (left.fact().filing_id() != right.fact().filing_id()
                         || left.fact().source_sha256() != right.fact().source_sha256()
-                        || left.fact().filing_act() != right.fact().filing_act()
-                    {
-                        return Err(BoundaryError::SourceMismatch);
-                    }
+                        || left.fact().filing_act() != right.fact().filing_act())
+                {
+                    return Err(BoundaryError::SourceMismatch);
                 }
             }
             _ => {}
