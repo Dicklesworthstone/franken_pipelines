@@ -73,6 +73,20 @@ def _is_valid_rel_path(norm: str) -> bool:
 HERE = pathlib.Path(__file__).resolve().parent
 DEFAULT_REPO_ROOT = HERE.parent.parent
 DEFAULT_MANIFEST = HERE / "plan_render_manifest.json"
+FIXTURE_DOC_ROOT = "data/fixtures/bd-385/docs"
+# The pre-freeze roster is independent of both manifest view arrays. Paths here
+# are relative to FIXTURE_DOC_ROOT. Authored registry views have their own roster.
+FIXTURE_VIEW_ROSTER = {
+    "flags.sec_6_5": ("sec_06_flags.md", "§6.5", "flags", "all"),
+    "refusals.sec_7_6_live": ("sec_07_refusals.md", "§7.6", "refusals", "live"),
+    "refusals.sec_7_6_tombstones": ("sec_07_refusals.md", "§7.6", "refusals", "tombstones"),
+    "gates.sec_52_3_all": ("sec_52_gates.md", "§52.3", "gates", "all"),
+    "gates.sec_52_3_stage_m0": ("sec_52_gates.md", "§52.3.1", "gates", "stage:M0"),
+    "gates.sec_6_13": ("sec_06_combined_views.md", "§6.13", "gates", "section:§6"),
+    "open.sec_54_2_owner": ("sec_54_open.md", "§54.2", "open", "queue:owner"),
+    "open.sec_54_4_all": ("sec_54_open.md", "§54.4", "open", "all"),
+    "open.sec_6_14": ("sec_06_combined_views.md", "§6.14", "open", "section:§6"),
+}
 
 # ---------------------------------------------------------------------------
 # Standalone pure-Python BLAKE3 (standard unkeyed 32-byte digest)
@@ -1022,11 +1036,25 @@ def _check_required_views(
         for v in views
         if isinstance(v, dict)
     }
+    fixture_roster = FIXTURE_VIEW_ROSTER if manifest.get("source_mode") == "fixture" else {}
+    fixture_keys = {(r, f, s) for _, s, r, f in fixture_roster.values()}
+    ids = {v.get("id") for v in views if isinstance(v, dict)}
+    for vid, (name, sec, reg, flt) in fixture_roster.items():
+        if vid not in ids:
+            diags.append(Diagnostic(
+                id="MISSING_REQUIRED_VIEW",
+                destination=f"{FIXTURE_DOC_ROOT}/{name}",
+                section=sec,
+                registry=reg,
+                filter=flt,
+                detail=f"required fixture view {vid!r} is missing from manifest views[]",
+            ))
 
-    # 1. Explicit required_views roster declared in the manifest
+    # 1. Explicit requirements in addition to the pinned fixture roster.
     for req in manifest.get("required_views", []):
         r_reg, r_flt, r_sec = req.get("registry"), req.get("filter"), req.get("section")
-        if (r_reg, r_flt, r_sec) not in present:
+        key = (r_reg, r_flt, r_sec)
+        if key not in fixture_keys and key not in present:
             diags.append(
                 Diagnostic(
                     id="MISSING_REQUIRED_VIEW",
@@ -1088,6 +1116,30 @@ def _check_required_views(
                 )
             )
     return diags
+
+
+def _check_fixture_view_targets(manifest: dict[str, Any], diags: list[Diagnostic]) -> None:
+    if manifest.get("source_mode") != "fixture":
+        return
+    # A more specific error at either destination already rejects the view.
+    invalid = {d.destination for d in diags}
+    for view in manifest.get("views", []):
+        vid = view.get("id")
+        if vid not in FIXTURE_VIEW_ROSTER:
+            continue
+        name, sec, reg, flt = FIXTURE_VIEW_ROSTER[vid]
+        expected = (f"{FIXTURE_DOC_ROOT}/{name}", sec, reg, flt)
+        actual = (_norm_rel_path(str(view.get("destination", ""))), view.get("section"),
+                  view.get("registry"), view.get("filter"))
+        if actual != expected and invalid.isdisjoint((actual[0], expected[0])):
+            diags.append(Diagnostic(
+                id="REQUIRED_VIEW_TARGET_MISMATCH",
+                destination=expected[0],
+                section=sec,
+                registry=reg,
+                filter=flt,
+                detail=f"required fixture view {vid!r} targets {actual!r}; expected {expected!r}",
+            ))
 
 
 def _load_sources(
@@ -1401,6 +1453,9 @@ def check_manifest(
             declared_by_dest.setdefault(norm_d, set()).add(
                 (str(v.get("registry", "")), str(v.get("filter", "")))
             )
+    if manifest["source_mode"] == "fixture":
+        for name, _, reg, flt in FIXTURE_VIEW_ROSTER.values():
+            declared_by_dest.setdefault(f"{FIXTURE_DOC_ROOT}/{name}", set()).add((reg, flt))
 
     entries_by_dest: dict[str, list[dict[str, Any]]] = {}
     for ent in rendered_entries:
@@ -1673,6 +1728,7 @@ def check_manifest(
                 }
             )
 
+    _check_fixture_view_targets(manifest, diags)
     verdict = "PASS" if not diags else "FAIL"
     return {
         "schema": "fpline.plan_render_report/1",
@@ -1701,6 +1757,7 @@ def render_manifest(
     target_root = out_dir if out_dir is not None else effective_template_root
     manifest, manifest_digest = _load_manifest(manifest_path)
     derived_source_mode, source_digests, rendered_entries, diags = _render_all_views(manifest, root)
+    _check_fixture_view_targets(manifest, diags)
 
     if diags:
         return {
@@ -2273,6 +2330,8 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
             json.loads((fdir / "negatives/manifests/changed_rule_same_id.json").read_text(encoding="utf-8"))
         )
         for v in null_dig_mf["views"]:
+            if v["registry"] == "gates":
+                v["destination"] = f"{FIXTURE_DOC_ROOT}/{FIXTURE_VIEW_ROSTER[v['id']][0]}"
             if v["id"] == "gates.sec_52_3_all":
                 v["expected_digest"] = None
         null_dig_path = gpath / "null_digest_manifest.json"
@@ -2396,6 +2455,60 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 floor_err = f"{drop_label} produced {f_diags}"
                 break
         check("unit.four_family_floor_without_required_views", floor_ok, floor_err)
+
+        # Remove an entire destination from both manifest arrays. The checker
+        # must still scan it and diagnose the two missing required views.
+        combined = f"{FIXTURE_DOC_ROOT}/sec_06_combined_views.md"
+        omitted = json.loads(manifest_path.read_text(encoding="utf-8"))
+        omitted["views"] = [v for v in omitted["views"] if v["destination"] != combined]
+        omitted["required_views"] = [v for v in omitted["required_views"] if v["section"] not in {"§6.13", "§6.14"}]
+        omitted_manifest = gpath / "omitted_destination.json"
+        omitted_manifest.write_text(canonical_json(omitted), encoding="utf-8")
+        omitted_report = check_manifest(omitted_manifest, root=repo_root)
+        expected_omissions = {
+            ("MISSING_REQUIRED_VIEW", combined, "§6.13", "gates", "section:§6"),
+            ("MISSING_REQUIRED_VIEW", combined, "§6.14", "open", "section:§6"),
+        }
+        diagnostic_fields = ("id", "destination", "section", "registry", "filter")
+        omissions = [tuple(d[k] for k in diagnostic_fields) for d in omitted_report["diagnostics"]]
+        check(
+            "negative.omitted_pinned_views_and_destination",
+            omitted_report["verdict"] == "FAIL"
+            and omitted_report["destinations"].get(combined) == blake3_file(repo_root / combined)
+            and len(omissions) == 2 and set(omissions) == expected_omissions,
+            f"got {omitted_report}",
+        )
+        missing_root = gpath / "missing_pinned_destination"
+        (missing_root / FIXTURE_DOC_ROOT).mkdir(parents=True)
+        for name in chk["destinations"].keys() - {combined}:
+            shutil.copy2(repo_root / name, missing_root / name)
+        missing_report = check_manifest(omitted_manifest, root=repo_root, dest_root=missing_root)
+        check(
+            "negative.omitted_pinned_destination_is_required_on_disk",
+            missing_report["verdict"] == "FAIL"
+            and any(d["id"] == "DESTINATION_MISSING" and d["destination"] == combined
+                    for d in missing_report["diagnostics"]),
+            f"got {missing_report['diagnostics']}",
+        )
+        relocated_root = gpath / "relocated_pin"
+        shutil.copytree(fdir / "docs", relocated_root / FIXTURE_DOC_ROOT)
+        relocated = f"{FIXTURE_DOC_ROOT}/renamed_combined.md"
+        shutil.copy2(repo_root / combined, relocated_root / relocated)
+        relocated_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for view in relocated_doc["views"]:
+            if view["destination"] == combined:
+                view["destination"] = relocated
+        relocated_manifest = gpath / "relocated_pin.json"
+        relocated_manifest.write_text(canonical_json(relocated_doc), encoding="utf-8")
+        relocated_report = check_manifest(relocated_manifest, root=repo_root, dest_root=relocated_root)
+        relocated_expected = {("REQUIRED_VIEW_TARGET_MISMATCH", *d[1:]) for d in expected_omissions}
+        relocated_found = [tuple(d[k] for k in diagnostic_fields) for d in relocated_report["diagnostics"]]
+        check(
+            "negative.pinned_views_cannot_move_to_identical_file",
+            relocated_report["verdict"] == "FAIL"
+            and len(relocated_found) == 2 and set(relocated_found) == relocated_expected,
+            f"got {relocated_report['diagnostics']}",
+        )
 
         # 385.4: CommonMark fence tracking (odd inner fence inside 4-backtick or tilde outer) never hides markers
         fence_ok = True

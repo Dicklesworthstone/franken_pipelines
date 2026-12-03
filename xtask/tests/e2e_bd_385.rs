@@ -48,7 +48,7 @@ fn plan_render_self_test_and_fixtures_pass() {
         stdout.contains("\"check\":\"plan_render.self_test\"")
             && stdout.contains("\"verdict\":\"PASS\"")
             && stdout.contains("\"cases_failed\":0")
-            && stdout.contains("\"cases_passed\":36"),
+            && stdout.contains("\"cases_passed\":39"),
         "unexpected plan_render.py --self-test output: {stdout}"
     );
 }
@@ -97,8 +97,8 @@ fn e2e_bd_385_registry_render() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
     assert!(
-        pass_count >= 18 && total_lines >= 20,
-        "expected >= 18 passed BD-385 steps (>= 20 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 19 && total_lines >= 21,
+        "expected >= 19 passed BD-385 steps (>= 21 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_out)
@@ -118,6 +118,7 @@ fn e2e_bd_385_registry_render() {
         "\"v\":\"DUPLICATE_VIEW_TARGET\"",
         "\"v\":\"ORDER_KEY_MISSING\"",
         "\"v\":\"ORDER_KEY_COLLISION\"",
+        "\"step\":\"mutation.omitted_pinned_views_and_destination\"",
         "\"step\":\"selftest.plan_render_full_suite\"",
     ] {
         assert!(

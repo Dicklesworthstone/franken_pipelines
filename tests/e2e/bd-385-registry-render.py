@@ -465,6 +465,40 @@ for trial_idx, case in enumerate(neg_index["cases"]):
         seed={"kind": "fixture", "value": cid},
     )
 
+# Drop both §6 generated views and their required entries while retaining the file.
+combined = "data/fixtures/bd-385/docs/sec_06_combined_views.md"
+omitted = json.loads(manifest_path.read_text(encoding="utf-8"))
+omitted["views"] = [view for view in omitted["views"] if view["destination"] != combined]
+omitted["required_views"] = [view for view in omitted["required_views"] if view["section"] not in {"§6.13", "§6.14"}]
+omitted_manifest = work_base / "omitted_pinned_views.json"
+omitted_manifest.write_text(tl.canonical_json(omitted), encoding="utf-8")
+proc, exec_rec, elapsed, report = invoke_renderer(
+    ["check", "--manifest", str(omitted_manifest), "--root", str(repo_root), "--json"]
+)
+expected = {("gates", "§6.13"), ("open", "§6.14")}
+diagnostics = (report or {}).get("diagnostics", [])
+observed = [
+    (str(d.get("registry")), str(d.get("section"))) for d in diagnostics
+    if d.get("id") == "MISSING_REQUIRED_VIEW" and d.get("destination") == combined
+    and d.get("filter") == "section:§6"
+]
+combined_digest = tl.blake3_file(str(repo_root / combined))
+scanned = (report or {}).get("destinations", {}).get(combined) == combined_digest
+caught = (proc.returncode == 1 and (report or {}).get("verdict") == "FAIL"
+          and len(diagnostics) == len(observed) == 2 and set(observed) == expected and scanned)
+writer.emit(
+    step="mutation.omitted_pinned_views_and_destination",
+    inputs={"negative_manifest": tl.blake3_file(str(omitted_manifest)), "destination": combined_digest},
+    expected={**tl.capture_typed_value({"required_views": sorted(map(list, expected)), "scanned": True}),
+              "src": "spec:BD-385"},
+    observed=tl.capture_typed_value({"required_views": sorted(map(list, observed)), "scanned": scanned}),
+    cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
+    reason=None if caught else f"exit={proc.returncode} diagnostics={diagnostics!r} scanned={scanned}",
+    refusal=None, fault={"class": "bd385.manifest.omitted_pinned_destination", "library": pins_digest,
+                         "trial": len(neg_index["cases"]), "control": "plan_render.check_manifest" if caught else "missed"},
+    exec_rec=exec_rec, elapsed_ms=elapsed,
+)
+
 # ----------------------------------------------------------------------------
 # 7. Run built-in --self-test suite end-to-end
 # ----------------------------------------------------------------------------
@@ -474,7 +508,7 @@ ok_s = (
     and isinstance(reps, dict)
     and reps.get("verdict") == "PASS"
     and reps.get("cases_failed") == 0
-    and int(reps.get("cases_passed", 0)) >= 36
+    and int(reps.get("cases_passed", 0)) >= 39
 )
 writer.emit(
     step="selftest.plan_render_full_suite",
