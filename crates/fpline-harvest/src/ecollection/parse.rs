@@ -1,7 +1,7 @@
 use super::*;
 use fpline_core::hash::sha256_bytes;
 use fpline_time::CivilDate;
-use fpline_xbrl::xml::{XmlDocument, XmlErrorKind, XmlLimits, XmlNode, parse_xml};
+use fpline_formats::xml::{XmlDocument, XmlErrorKind, XmlLimits, XmlNode, parse_xml};
 
 const FERC_FIELDS: &[&str] = &[
     "FilingID", "CID", "CpaCertRequired", "CpaCertUploaded", "FormName",

@@ -72,10 +72,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-formats"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+]
+
+[[package]]
 name = "fpline-xbrl"
 version = "0.0.1"
 dependencies = [
  "fpline-core",
+ "fpline-formats",
 ]
 
 [[package]]

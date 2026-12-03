@@ -10,10 +10,10 @@ description = "Pure source catalogue, terms and operation admission"
 [dependencies]
 fpline-claim = { path = "../fpline-claim" }
 fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
 fpline-registry = { path = "../fpline-registry" }
 fpline-time = { path = "../fpline-time" }
 fpline-units = { path = "../fpline-units" }
-fpline-xbrl = { path = "../fpline-xbrl" }
 
 [lints]
 workspace = true

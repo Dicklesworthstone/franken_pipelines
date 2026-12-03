@@ -9,6 +9,7 @@ description = "Bounded, lossless, sans-I/O filing format decoders"
 
 [dependencies]
 fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
 
 [lints]
 workspace = true
