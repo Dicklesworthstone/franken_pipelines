@@ -549,7 +549,12 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-", dir=external_temp_r
         value = f"synthetic_{kind}_671394"
         runtime_secret_markers.append(value)
         key = "FPLINE_TEST_KEY"
-        body = f"{key}={value}\n" if kind == "root_document" else json.dumps({key: value}) + "\n"
+        if kind == "root_document":
+            body = f"example: `{key}=…`\n{key}={value}\n"
+            expected_line = 2
+        else:
+            body = json.dumps({key: value}) + "\n"
+            expected_line = 1
         artifact = wtmp(os.path.join(f"secret-{kind}", path), body)
         proc, exec_rec, dt = run_redacted(
             "xtask", XTASK_BIN, bin_digest,
@@ -559,6 +564,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd011-e2e-", dir=external_temp_r
         caught = (
             proc.returncode == 1 and not proc.secret_leaked and len(findings) == 1
             and findings[0].get("file") == artifact
+            and findings[0].get("line") == expected_line
             and findings[0].get("finding_class") == "synthetic_or_env_credential"
         )
         writer.emit(

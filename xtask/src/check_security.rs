@@ -953,7 +953,10 @@ fn extract_assignments(line: &str, rust_source: bool) -> Vec<(String, String)> {
                     }
                     (&line[rhs_start..p], p, false)
                 };
-                if !is_placeholder_rhs(raw_val) {
+                // A Markdown inline example can end an omitted value with its closing backtick.
+                let markdown_omission =
+                    !was_quoted && raw_val == "…`" && bytes[..lhs_start].ends_with(b"`");
+                if !markdown_omission && !is_placeholder_rhs(raw_val) {
                     out.push((key.to_ascii_uppercase(), raw_val.trim().to_owned()));
                 }
                 // If an unquoted value after `:` contains `=` or `:` (e.g. `// note: K=v`
@@ -4460,6 +4463,20 @@ mod tests {
             assert!(!serialized.contains(forbidden.as_str()), "secret value must NEVER appear in scanner output");
         }
         assert!(findings.iter().all(|f| is_valid_blake3_digest(&f.salted_digest)));
+    }
+
+    #[test]
+    fn markdown_omission_preserves_secret_scan_coverage() {
+        let key = ["FPLINE", "_TEST", "_KEY"].concat();
+        let credential = ["fixture_val_", "a31e74d2"].concat();
+        let text = format!(
+            "example: `{key}=…`\nexample: `{key}={credential}`\n{key}=…`\n"
+        );
+        for path in ["notes.md", "archive.tar"] {
+            let findings = scan_text_for_secrets(path, &text, "unit-salt");
+            assert_eq!(findings.iter().map(|finding| finding.line).collect::<Vec<_>>(), [2, 3]);
+            assert!(findings.iter().all(|finding| finding.finding_class == "synthetic_or_env_credential"));
+        }
     }
 
     #[test]
