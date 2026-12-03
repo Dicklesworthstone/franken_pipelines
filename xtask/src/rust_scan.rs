@@ -1257,6 +1257,13 @@ fn cfg_attr_activity(tokens: &[Tok], cfg: Option<UnitCfg<'_>>, depth: usize) -> 
     use CfgTruth::{False, True, Unknown};
     use TokKind::{Ident, Punct};
 
+    if matches!(tokens,
+        [Tok { kind: Ident(name), .. }]
+        | [.., Tok { kind: Punct(':'), .. }, Tok { kind: Punct(':'), .. }, Tok { kind: Ident(name), .. }]
+            if name == "test")
+    {
+        return False;
+    }
     let [Tok { kind: Ident(name), .. }, rest @ ..] = tokens else { return True };
     if !matches!(name.as_str(), "cfg" | "cfg_attr") {
         return True;

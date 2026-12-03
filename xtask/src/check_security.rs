@@ -5354,6 +5354,16 @@ pub fn parse_sample_feed(raw: &[u8]) -> Option<&str> {
 
         write_codec("all(target_os = \"linux\", target_arch = \"x86_64\", target_pointer_width = \"64\", feature = \"parser\")");
         assert_eq!(reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap().len(), 1);
+        let write_conditional_test = |target| fs::write(&codec, format!(
+            "#[cfg_attr(all({target}, feature = \"parser\"), test)]\n#[doc = \"fpline-fuzz-entry: fpln_codec\"]\npub fn parse() {{ assert_eq!(\"sample\".len(), 6); }}\n",
+        )).unwrap();
+        write_conditional_test("unix");
+        let errors = reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, "parser_profile_closure_mismatch");
+        assert_eq!(errors[0].subject, "fpln_codec");
+        write_conditional_test("windows");
+        assert_eq!(reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap().len(), 1);
         reg.targets[0].profiles = vec!["m0-kill-fsql".into()];
         write_codec("all(windows, feature = \"parser\")");
         assert!(reconcile_profile_census(&reg, &profile, &metadata, &active, &linux).unwrap().is_empty());
