@@ -1,0 +1,250 @@
+# Unified wording lint registry (BD-019, IW-12, §6.5, §19.8.4, §28.3, §29.4, §44.7).
+# Loaded by `fpline_registry::wording` and enforced by every renderer.
+schema_version = 1
+epoch = 1
+
+# --- §6.5 item 6: Flag-content assertions (all renders -> FPLINE-REF-307 FlagAssertion) ---
+
+[[rules]]
+id = "W-001"
+pattern = "fit for service"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "integrity_signoff"
+refusal_code = 307
+replacement = "Describe the modeled screening margin and explicitly state that no engineering signoff is asserted."
+source_rule = "§6.5 item 6 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-002"
+pattern = "no leak"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "no_leak_claim"
+refusal_code = 307
+replacement = "Report that no leak anomaly crossed the detector threshold over the observed window."
+source_rule = "§6.5 item 6 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-003"
+pattern = "leak-free"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "no_leak_claim"
+refusal_code = 307
+replacement = "Report that no leak anomaly crossed the detector threshold over the observed window."
+source_rule = "§6.5 item 6 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-004"
+pattern = "is not in an hca"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "hca_designation"
+refusal_code = 307
+replacement = "State that the screened corridor did not intersect the loaded HCA layer at the cited cut."
+source_rule = "§6.5 item 6 / §28.3 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-005"
+pattern = "the maop is"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "maop_of_record_claim"
+refusal_code = 307
+replacement = "Cite the operator-reported pressure ceiling or calculated Barlow screening pressure without claiming MAOP of record."
+source_rule = "§6.5 item 6 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-006"
+pattern = "filed with ferc"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "filing_claim"
+refusal_code = 307
+replacement = "Describe the draft as prepared for review; cite an eLibrary accession only for filings already made by the filer."
+source_rule = "§6.5 item 6 / §19.8.4 / §28.3 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-007"
+pattern = "certified volume"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "custody_transfer_certified"
+refusal_code = 307
+replacement = "State the measured or allocated screen volume and identify the measurement provenance."
+source_rule = "§6.5 item 6 / §28.3 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-008"
+pattern = "the rate is in effect"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "tariff_effectiveness_claim"
+refusal_code = 307
+replacement = "Report the effective date recorded in eTariff and cite the governing FERC order."
+source_rule = "§6.5 item 6 / §19.8.4 / §28.3 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-009"
+pattern = "the tariff is in effect"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "tariff_effectiveness_claim"
+refusal_code = 307
+replacement = "Report the effective date recorded in eTariff and cite the governing FERC order."
+source_rule = "§44.7 / BD-019 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-010"
+pattern = "complies with"
+contexts = ["all", "filing_draft", "gym_report"]
+flag_id = "regulatory_compliance_claim"
+refusal_code = 307
+replacement = "State which checked schema or numerical conditions passed at the cited CFR edition."
+source_rule = "§28.3 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-011"
+pattern = "in compliance"
+contexts = ["all", "filing_draft", "gym_report"]
+flag_id = "regulatory_compliance_claim"
+refusal_code = 307
+replacement = "State which checked schema or numerical conditions passed at the cited CFR edition."
+source_rule = "§28.3 / D-02"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-012"
+pattern = "authorized to execute"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "execution_authorized"
+refusal_code = 307
+replacement = "Describe the candidate schedule or recommendation as advisory and pending human operator execution."
+source_rule = "§6.5 item 6 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-013"
+pattern = "cleared for return to service"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "return_to_service"
+refusal_code = 307
+replacement = "State that return-to-service authorization remains with the licensed operator."
+source_rule = "§6.5 item 6 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-014"
+pattern = "submitted to ferc"
+contexts = ["filing_draft"]
+flag_id = "filing_claim"
+refusal_code = 307
+replacement = "Describe the artifact as an internal draft prepared for human review and submission."
+source_rule = "§28.3 / GATE-FILE-05"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-015"
+pattern = "just and reasonable"
+contexts = ["ratebase"]
+flag_id = "filing_claim"
+refusal_code = 307
+replacement = "Use screen-only wording ('above the screen threshold', 'exposure', 'consistent with') without making a statutory rate finding."
+source_rule = "§19.8.4 / INV-RB-02"
+gate_tags = ["GATE-WORD-01"]
+
+# --- §19.8.4 INV-RB-02: Ratebase screen-only wording (FPLINE-REF-618 BannedWording) ---
+
+[[rules]]
+id = "W-016"
+pattern = "over-earning"
+contexts = ["ratebase"]
+flag_id = ""
+refusal_code = 618
+replacement = "Use 'above the screen threshold' or 'revenue-to-cost screen exposure'."
+source_rule = "§19.8.4 / INV-RB-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-017"
+pattern = "violation"
+contexts = ["ratebase"]
+flag_id = ""
+refusal_code = 618
+replacement = "Use 'screen divergence' or 'exceedance above the configured screen threshold'."
+source_rule = "§19.8.4 / INV-RB-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-018"
+pattern = "unjust"
+contexts = ["ratebase"]
+flag_id = ""
+refusal_code = 618
+replacement = "Use 'above the screen threshold' or 'candidate for further regulatory review'."
+source_rule = "§19.8.4 / INV-RB-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-019"
+pattern = "unreasonable"
+contexts = ["ratebase"]
+flag_id = ""
+refusal_code = 618
+replacement = "Use 'above the screen threshold' or 'consistent with elevated cost-of-service spread'."
+source_rule = "§19.8.4 / INV-RB-02"
+gate_tags = ["GATE-WORD-01"]
+
+# --- §29.4 G-GYM-WORD: Gym report marketing / uncalibrated claims (FPLINE-REF-618) ---
+
+[[rules]]
+id = "W-020"
+pattern = "manages real assets better"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report only the measured simulator cohort score and interval with its scenario scope."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-021"
+pattern = "would increase ebitda by"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report simulated dispatch delta under named scenario assumptions; never extrapolate to live EBITDA."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-022"
+pattern = "proven safe"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report zero constraint violations observed across the named simulated episodes."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-023"
+pattern = "globally optimal"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report the measured score relative to the pinned baseline policy on the cited benchmark."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-024"
+pattern = "fully compliant"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report the exact simulator rule checks passed within the benchmark episode."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]

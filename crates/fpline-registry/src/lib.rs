@@ -6,8 +6,10 @@
 #[path = "bin/registry-check.rs"]
 mod cli;
 mod model;
+pub mod refusal_rules;
 mod schema;
 mod toml;
+pub mod wording;
 /// The bounded TOML syntax shared by domain-owned registries. Parsing and
 /// canonicalization do not validate a domain schema or confer authority.
 pub mod profile {
