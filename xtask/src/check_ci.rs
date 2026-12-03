@@ -611,6 +611,7 @@ fn require_workflow_gate<'a>(
 }
 
 fn required_workflow_steps(
+    raw: &str,
     clean: &str,
     job: &str,
     step_ids: &[&str],
@@ -631,8 +632,10 @@ fn required_workflow_steps(
     let block = &clean[start..end];
     let start_line = clean[..start].lines().count() + 1;
     reject_unsupported_workflow_forms(block, start_line, label, errors);
-    let lines: Vec<_> = block.lines().skip(1).filter(|l| !l.trim().is_empty())
-        .map(|l| (l.len() - l.trim_start().len(), l.trim())).collect();
+    let (source_lines, lines): (Vec<_>, Vec<_>) = block.lines().enumerate().skip(1)
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(offset, line)| (start_line + offset, (line.len() - line.trim_start().len(), line.trim())))
+        .unzip();
     let Some(&(job_property_indent, _)) = lines.first() else { return BTreeMap::new() };
     require_workflow_gate(workflow_properties(&lines, job_property_indent), label, job, errors);
     let mut found = BTreeMap::new();
@@ -663,7 +666,7 @@ fn required_workflow_steps(
                 {
                     errors.push(format!("ci_wf_failure_receipt ({label}): {job}.{id} must validate every emitted receipt"));
                 }
-                if matches!(id, "foundation_contract_tests" | "xtask_tests" | "validate_lane_receipt" | "verify_aggregate")
+                if matches!(id, "foundation_contract_tests" | "workspace_checks" | "xtask_tests" | "validate_lane_receipt" | "verify_aggregate")
                     && !properties().any(|property| property == "shell: bash")
                 {
                     errors.push(format!("ci_wf_check_execution ({label}): {job}.{id} must execute its Bash script"));
@@ -681,10 +684,21 @@ fn required_workflow_steps(
                         errors.push(format!("ci_wf_aggregate_artifact ({label}): aggregate receipt upload must fail on missing output"));
                     }
                 }
-                let run = step.iter().position(|&(indent, line)| indent == step_indent + 2 && line == "run: |")
-                    .map_or(&[][..], |n| &step[n + 1..]);
-                let commands = run.iter().take_while(|(indent, _)| *indent > step_indent + 2)
-                    .map(|(_, l)| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+                let mut commands = Vec::new();
+                if let Some(run) = step.iter().position(|&(indent, line)| indent == step_indent + 2 && line == "run: |") {
+                    if id == "workspace_checks" {
+                        // A YAML-looking comment inside the quoted Bash argument
+                        // can change shell parsing, so check this body as written.
+                        let header = source_lines[lines.len() - rest.len() + 1 + run];
+                        commands.extend(raw.lines().skip(header)
+                            .take_while(|line| line.trim().is_empty() || line.len() - line.trim_start().len() > step_indent + 2)
+                            .filter(|line| !line.trim().is_empty())
+                            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")));
+                    } else {
+                        commands.extend(step[run + 1..].iter().take_while(|(indent, _)| *indent > step_indent + 2)
+                            .map(|(_, line)| line.split_whitespace().collect::<Vec<_>>().join(" ")));
+                    }
+                }
                 found.insert(id.to_owned(), commands);
             }
             rest = &rest[end..];
@@ -701,16 +715,86 @@ fn required_workflow_steps(
     found
 }
 
-fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<String> {
+fn workspace_gate_body(name: &str) -> Vec<String> {
+    match name {
+        "check-deps" => [
+            "run_chk check-deps bash -euo pipefail -c '",
+            "profile_rc=0",
+            r#""${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json | tee "${PROFILE_REPORT_DIR}/check-deps.json" || profile_rc=$?"#,
+            r#""${XTASK_BIN}" check-deps --require-m0-pair --json"#,
+            "cargo-deny --locked --config deny.toml check advisories licenses bans sources",
+            r#"exit "${profile_rc}""#,
+            "'",
+        ].map(str::to_owned).into(),
+        "check-layers" | "check-scope" | "check-stack-lock" => {
+            let mode = if name == "check-stack-lock" { "--verify --live" } else { "--live" };
+            vec![
+                format!("run_chk {name} bash -euo pipefail -c '"),
+                format!(r#""${{XTASK_BIN}}" {name} {mode} --json | tee "${{PROFILE_REPORT_DIR}}/{name}.json""#),
+                "'".into(),
+            ]
+        }
+        _ => {
+            let opts = match name {
+                "check-ci" => " --verify-all",
+                "check-flags" => " --live",
+                "check-security" => " --scaffold-receipt --root .",
+                _ => "",
+            };
+            vec![format!(r#"run_chk {name} "${{XTASK_BIN}}" {name}{opts} --json"#)]
+        }
+    }
+}
+
+fn validate_workspace_checks(checks: &[String], lanes: &LanesConfig, label: &str, errors: &mut Vec<String>) {
+    let preamble = [
+        "set -uo pipefail", "rc=0", r#"export PROFILE_REPORT_DIR="ci-receipts/${{ matrix.lane_id }}-profile-gates""#,
+        r#"mkdir -p "${PROFILE_REPORT_DIR}" || exit 1"#,
+        "run_chk() {", r#"local name="$1""#, "shift", r#"echo "=== ${name} ===""#,
+        r#"if "$@"; then"#, r#"echo "${name}=PASS" >> ci-receipts/checks.kv"#,
+        "else", r#"echo "${name}=FAIL" >> ci-receipts/checks.kv"#, "rc=1", "fi", "}",
+    ];
+    let lines: Vec<_> = checks.iter().map(String::as_str).collect();
+    let Some(mut gates) = lines.strip_prefix(&preamble).and_then(|lines| lines.strip_suffix(&[r#"exit "${rc}""#])) else {
+        errors.push(format!("ci_wf_check_exit ({label}): workspace checks must record actual command outcomes"));
+        return;
+    };
+    let mut required: BTreeMap<_, _> = lanes.required_checks.iter().map(String::as_str).chain(["check-security"])
+        .filter(|name| !matches!(*name, "check-roster" | "check-scaffold"))
+        .map(|name| (name, workspace_gate_body(name))).collect();
+
+    // Consume complete gate statements after the preamble. An unrecognized
+    // statement may change shell control flow, so later lines cannot count as gates.
+    while let Some(line) = gates.first() {
+        if line.starts_with('#') {
+            gates = &gates[1..];
+            continue;
+        }
+        let name = line.split_whitespace().nth(1).unwrap_or("");
+        let Some(command) = required.get(name).filter(|command| {
+            gates.get(..command.len()).is_some_and(|body| body.iter().copied().eq(command.iter().map(String::as_str)))
+        }) else {
+            errors.push(format!("ci_wf_check_execution ({label}): unexpected shell statement in workspace_checks"));
+            break;
+        };
+        gates = &gates[command.len()..];
+        required.remove(name);
+    }
+    for name in required.keys() {
+        errors.push(format!("ci_wf_check_execution ({label}): missing executable {name} gate"));
+    }
+}
+
+pub(crate) fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<String> {
     let mut errs = validate_workflow_yaml(raw, lanes, label);
     let clean = strip_yaml_comments(raw);
-    let lane = required_workflow_steps(&clean, "lane", &[
+    let lane = required_workflow_steps(raw, &clean, "lane", &[
         "roster_gate", "scaffold_check", "foundation_contract_tests", "workspace_checks",
         "clippy_check", "fuzz_check", "core_tests", "formats_tests", "xtask_tests", "lane_receipt",
         "validate_lane_receipt", "upload_lane_receipt",
     ], label, &mut errs);
-    required_workflow_steps(&clean, "plan_lint", &[], label, &mut errs);
-    let aggregate = required_workflow_steps(&clean, "aggregate", &["verify_aggregate", "upload_aggregate"], label, &mut errs);
+    required_workflow_steps(raw, &clean, "plan_lint", &[], label, &mut errs);
+    let aggregate = required_workflow_steps(raw, &clean, "aggregate", &["verify_aggregate", "upload_aggregate"], label, &mut errs);
     let step_lines = |id: &str| lane.get(id).map_or(&[][..], Vec::as_slice);
     for (step, body) in [
         ("foundation_contract_tests", &["set -euo pipefail", FOUNDATION_TEST_COMMAND][..]),
@@ -733,7 +817,7 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
             errs.push(format!("ci_wf_check_execution ({label}): missing executable {step} gate"));
         }
     }
-    let checks = step_lines("workspace_checks");
+    validate_workspace_checks(step_lines("workspace_checks"), lanes, label, &mut errs);
     let aggregate_body = [
         "set -euo pipefail", "mkdir -p ci-receipts",
         "cargo run --locked -p xtask -- check-ci \\", "--aggregate-receipts ci-receipts \\",
@@ -744,56 +828,17 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
     if !aggregate.get("verify_aggregate").is_some_and(|commands| commands.as_slice() == aggregate_body) {
         errs.push(format!("ci_wf_live_aggregate ({label}): CI must require live lane receipts"));
     }
-    let wrapped = [
-        "run_chk() {", r#"local name="$1""#, "shift", r#"echo "=== ${name} ===""#,
-        r#"if "$@"; then"#, r#"echo "${name}=PASS" >> ci-receipts/checks.kv"#,
-        "else", r#"echo "${name}=FAIL" >> ci-receipts/checks.kv"#, "rc=1", "fi", "}",
-    ];
-    if !checks.windows(wrapped.len()).any(|w| w == wrapped)
-        || !checks.iter().any(|l| l == r#"exit "${rc}""#)
-    {
-        errs.push(format!("ci_wf_check_exit ({label}): workspace checks must record actual command outcomes"));
-    }
-    for name in lanes.required_checks.iter().map(String::as_str).chain(["check-security"]) {
-        let observed = match name {
-            "check-roster" | "check-scaffold" => {
-                let id = if name == "check-roster" { "roster_gate" } else { "scaffold_check" };
-                let step = step_lines(id);
-                let command = format!(r#""${{XTASK_BIN}}" {name} "#);
-                let receipt = format!(r#"echo "{name}=PASS" >> ci-receipts/checks.kv"#);
-                (name != "check-roster" || step.iter().any(|l| l == r#""${XTASK_BIN}" check-ci --check-runner \"#))
-                && matches!(
-                    (step.iter().position(|l| l == "set -euo pipefail"),
-                     step.iter().position(|l| l.starts_with(&command) && l.ends_with(" --json")),
-                     step.iter().position(|l| l == &receipt)),
-                    (Some(a), Some(b), Some(c)) if a < b && b < c
-                )
-            }
-            "check-layers" | "check-deps" | "check-scope" | "check-stack-lock" => {
-                let start = format!("run_chk {name} bash -euo pipefail -c '");
-                let body: Vec<&str> = checks.iter().skip_while(|l| *l != &start).skip(1)
-                    .take_while(|l| l.as_str() != "'").map(String::as_str).collect();
-                if name == "check-deps" {
-                    body.contains(&r#""${XTASK_BIN}" check-deps --require-m0-pair --json"#)
-                        && body.contains(&"cargo-deny --locked --config deny.toml check advisories licenses bans sources")
-                        && body.contains(&r#""${XTASK_BIN}" check-deps --live-profiles --require-m0-pair --json | tee "${PROFILE_REPORT_DIR}/check-deps.json" || profile_rc=$?"#)
-                        && body.contains(&r#"exit "${profile_rc}""#)
-                } else {
-                    let mode = if name == "check-stack-lock" { "--verify --live" } else { "--live" };
-                    let capture = format!(r#""${{XTASK_BIN}}" {name} {mode} --json | tee "${{PROFILE_REPORT_DIR}}/{name}.json""#);
-                    body == [capture.as_str()]
-                }
-            }
-            _ => {
-                let opts = match name {
-                    "check-ci" => " --verify-all",
-                    "check-flags" => " --live",
-                    "check-security" => " --scaffold-receipt --root .",
-                    _ => "",
-                };
-                checks.contains(&format!(r#"run_chk {name} "${{XTASK_BIN}}" {name}{opts} --json"#))
-            }
-        };
+    for (name, id) in [("check-roster", "roster_gate"), ("check-scaffold", "scaffold_check")] {
+        let step = step_lines(id);
+        let command = format!(r#""${{XTASK_BIN}}" {name} "#);
+        let receipt = format!(r#"echo "{name}=PASS" >> ci-receipts/checks.kv"#);
+        let observed = (name != "check-roster" || step.iter().any(|l| l == r#""${XTASK_BIN}" check-ci --check-runner \"#))
+            && matches!(
+                (step.iter().position(|l| l == "set -euo pipefail"),
+                 step.iter().position(|l| l.starts_with(&command) && l.ends_with(" --json")),
+                 step.iter().position(|l| l == &receipt)),
+                (Some(a), Some(b), Some(c)) if a < b && b < c
+            );
         if !observed {
             errs.push(format!("ci_wf_check_execution ({label}): missing executable {name} gate"));
         }
@@ -1610,12 +1655,22 @@ fn synthetic_green_receipt(id: &str, tgt: &str, mode: &str) -> LaneReceipt {
     }
 }
 
-fn require_live_aggregate(agg: &mut AggregateReceipt) {
+fn require_live_aggregate(agg: &mut AggregateReceipt, candidate_rev: Option<&str>) {
+    let before = agg.diagnostics.len();
     if agg.evidence_class != "live_ci" {
+        agg.diagnostics.push("ci_agg_live_required: aggregate requires live_ci lane receipts".into());
+    }
+    match candidate_rev.filter(|rev| !rev.trim().is_empty()) {
+        None => agg.diagnostics.push("ci_agg_candidate_rev_required: --require-live requires --candidate-rev".into()),
+        Some(rev) if agg.evidence_class == "live_ci" && agg.candidate_rev != rev => {
+            agg.diagnostics.push("ci_agg_stale_lane: live lane candidate differs from the workflow revision".into());
+        }
+        Some(_) => {}
+    }
+    if agg.diagnostics.len() != before {
         agg.qualified = false;
         agg.formats_output_digest = None;
         agg.verdict = "FAIL".into();
-        agg.diagnostics.push("ci_agg_live_required: aggregate requires live_ci lane receipts".into());
     }
 }
 
@@ -1990,7 +2045,8 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             let mut agg = aggregate_lane_receipts(&receipts, &cfg);
             if bools.contains("--require-live") {
-                require_live_aggregate(&mut agg);
+                let candidate_rev = vals.get("--candidate-rev").map(String::as_str);
+                require_live_aggregate(&mut agg, candidate_rev);
                 if agg.verdict != "FAIL"
                     && let Err(error) = verify_live_aggregate_inputs(
                         &agg, &root.join(get("--plan", PLAN_PATH)), &root.join(get("--stack-lock", STACK_LOCK_PATH)),
@@ -1999,18 +2055,14 @@ pub fn run(args: &[String]) -> ExitCode {
                 {
                     read_errs.push(error);
                 }
-                if let Some(digest) = &agg.profiles_digest {
-                    let verify = || -> Result<(), String> {
-                        if let Some(rev) = vals.get("--candidate-rev") && *rev != agg.candidate_rev {
-                            return Err("ci_agg_stale_lane: live lane candidate differs from the workflow revision".into());
-                        }
-                        let workspace = vals.get("--workspace").map_or(root.as_path(), Path::new);
-                        let manifest = root.join(get("--profiles", "registries/build_profiles.toml"));
-                        profile_receipts::verify_receipt_activation(
-                            &agg.inactive_profiles, digest, workspace, &manifest,
-                        )
-                    };
-                    if let Err(error) = verify() {
+                if let Some(digest) = &agg.profiles_digest
+                    && candidate_rev == Some(agg.candidate_rev.as_str())
+                {
+                    let workspace = vals.get("--workspace").map_or(root.as_path(), Path::new);
+                    let manifest = root.join(get("--profiles", "registries/build_profiles.toml"));
+                    if let Err(error) = profile_receipts::verify_receipt_activation(
+                        &agg.inactive_profiles, digest, workspace, &manifest,
+                    ) {
                         read_errs.push(error);
                     }
                 }
@@ -2115,6 +2167,33 @@ mod tests {
             let errs = validate_live_workflow(&workflow.replacen(from, to, 1), &cfg, "mutated");
             assert!(errs.iter().any(|e| e.contains(diagnostic)), "{from}: {errs:?}");
         }
+    }
+
+    #[test]
+    fn live_workflow_rejects_workspace_gates_outside_top_level_execution() {
+        let cfg = load_live_lanes();
+        let workflow = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+        assert!(validate_live_workflow(&workflow, &cfg, "baseline").is_empty());
+        let command = r#"          run_chk check-security   "${XTASK_BIN}" check-security --scaffold-receipt --root . --json"#;
+        assert!(workflow.contains(command));
+        for replacement in [
+            format!("          if false; then\n{command}\n          fi"),
+            format!("          false && \\\n{command}"),
+            format!("          exit 0\n{command}"),
+        ] {
+            let changed = workflow.replacen(command, &replacement, 1);
+            assert!(changed.contains(command));
+            let errors = validate_live_workflow(&changed, &cfg, "skipped");
+            assert!(errors.iter().any(|error| error == "ci_wf_check_execution (skipped): missing executable check-security gate"),
+                "{replacement}: {errors:?}");
+        }
+
+        let quoted = "          run_chk check-layers bash -euo pipefail -c '\n";
+        let changed = workflow.replacen(quoted, &format!("{quoted}            # ' ; exit 0 ; : '\n"), 1);
+        assert_ne!(changed, workflow);
+        let errors = validate_live_workflow(&changed, &cfg, "quoted");
+        assert!(errors.iter().any(|error| error == "ci_wf_check_execution (quoted): missing executable check-layers gate"),
+            "{errors:?}");
     }
 
     #[test]
@@ -2334,10 +2413,37 @@ mod tests {
         assert!(agg.qualified);
         let mut live = agg.clone();
         live.evidence_class = "live_ci".into();
-        require_live_aggregate(&mut live);
+        let revision = "a".repeat(40);
+        live.candidate_rev = revision.clone();
+        require_live_aggregate(&mut live, Some(&revision));
         assert!(live.qualified);
-        require_live_aggregate(&mut agg);
+        let mut stale = live.clone();
+        require_live_aggregate(&mut stale, Some(&"b".repeat(40)));
+        assert!(!stale.qualified && stale.diagnostics.iter().any(|d| d.starts_with("ci_agg_stale_lane:")));
+        require_live_aggregate(&mut live, None);
+        assert!(!live.qualified && live.diagnostics == ["ci_agg_candidate_rev_required: --require-live requires --candidate-rev"]);
+        require_live_aggregate(&mut agg, Some(&revision));
         assert!(!agg.qualified && agg.verdict == "FAIL");
+    }
+
+    #[test]
+    fn standalone_live_aggregate_refuses_missing_candidate_argument() {
+        let tmp = std::env::temp_dir().join(format!("fpline_bd008_missing_candidate_{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        let out = tmp.join("aggregate.json");
+        let args = [
+            "--root".into(), repo_root().display().to_string(),
+            "--aggregate-receipts".into(), tmp.display().to_string(),
+            "--require-live".into(), "--out".into(), out.display().to_string(), "--json".into(),
+        ];
+        let exit = run(&args);
+        let receipt = json::parse(&fs::read_to_string(out).unwrap()).unwrap();
+        fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(exit, ExitCode::FAILURE);
+        assert_eq!(receipt.get("qualified").and_then(Json::as_bool), Some(false));
+        let diagnostics = receipt.get("diagnostics").and_then(Json::as_array).unwrap();
+        assert!(diagnostics.iter().any(|diag| diag.as_str() == Some("ci_agg_candidate_rev_required: --require-live requires --candidate-rev")),
+            "{diagnostics:?}");
     }
 
     #[test]
