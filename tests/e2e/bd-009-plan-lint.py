@@ -3,7 +3,6 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -530,23 +529,66 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# 6. Renderer integration: two deterministic renders + lint gives 0 GEN-HAND-EDIT
+# 6. Renderer integration: empty destinations, pinned bytes and digests, and lint
 # ----------------------------------------------------------------------------
+render_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+renderer_pins = json.loads((repo_root / "data/fixtures/bd-385/golden_pins.json").read_text(encoding="utf-8"))["pinned_files"]
+render_sources = {name: source["blake3"] for name, source in render_manifest["sources"].items()}
+render_views = {view["id"]: view for view in render_manifest["views"]}
+render_destinations = {view["destination"]: renderer_pins[view["destination"]] for view in render_views.values()}
+
+
+def verify_render_output(proc: subprocess.CompletedProcess[str], destination: pathlib.Path) -> tuple[dict | None, str | None]:
+    try:
+        report = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None, f"exit={proc.returncode}, no JSON render report"
+    if (
+        proc.returncode != 0 or not isinstance(report, dict)
+        or report.get("schema") != "fpline.plan_render_report/1"
+        or report.get("mode") != "render" or report.get("source_mode") != "fixture"
+        or report.get("verdict") != "PASS" or report.get("diagnostics") != []
+        or report.get("manifest_digest") != manifest_digest
+        or report.get("sources") != render_sources or report.get("destinations") != render_destinations
+    ):
+        return None, f"exit={proc.returncode}, render report identity or digest mismatch"
+
+    views = report.get("views")
+    if (
+        not isinstance(views, list) or len(views) != len(render_views)
+        or not all(isinstance(view, dict) and isinstance(view.get("id"), str) for view in views)
+        or {view["id"] for view in views} != render_views.keys()
+    ):
+        return None, "view roster differs"
+    for view in views:
+        pin = render_views[view["id"]]
+        if (
+            any(view.get(key) != pin[key] for key in ("registry", "filter", "destination", "section", "order_key"))
+            or view.get("input_digest") != render_sources[pin["registry"]]
+            or view.get("rendered_digest") != pin["expected_digest"]
+        ):
+            return None, f"view {pin['id']} identity or digest mismatch"
+
+    files = {path.relative_to(destination).as_posix() for path in destination.rglob("*") if path.is_file()}
+    if files != render_destinations.keys():
+        return None, "output file roster differs"
+    for rel, digest in render_destinations.items():
+        path = destination / rel
+        if path.read_bytes() != (repo_root / rel).read_bytes() or tl.blake3_file(str(path)) != digest:
+            return None, f"output bytes differ from pinned destination {rel}"
+    return report, None
+
+
 dest1 = work_base / "render_run_1"
 dest2 = work_base / "render_run_2"
-for dst in (dest1, dest2):
-    shutil.copytree(repo_root / "data/fixtures/bd-385/docs", dst / "data/fixtures/bd-385/docs")
-
-p1, _, el1 = invoke_renderer(["render", "--manifest", "planning/tools/plan_render_manifest.json", "--root", str(repo_root), "--dest-root", str(dest1), "--json"])
-p2, _, el2 = invoke_renderer(["render", "--manifest", "planning/tools/plan_render_manifest.json", "--root", str(repo_root), "--dest-root", str(dest2), "--json"])
-bytes_equal = False
-if p1.returncode == 0 and p2.returncode == 0:
-    f1 = sorted((dest1 / "data/fixtures/bd-385/docs").rglob("*.md"))
-    f2 = sorted((dest2 / "data/fixtures/bd-385/docs").rglob("*.md"))
-    bytes_equal = (
-        [p.name for p in f1] == [p.name for p in f2]
-        and all(a.read_bytes() == b.read_bytes() for a, b in zip(f1, f2))
-    )
+dest1.mkdir()
+dest2.mkdir()
+render_args = ["render", "--manifest", str(manifest_path), "--root", str(repo_root), "--json", "--out-dir"]
+p1, _, el1 = invoke_renderer([*render_args, str(dest1)])
+p2, _, el2 = invoke_renderer([*render_args, str(dest2)])
+report1, error1 = verify_render_output(p1, dest1)
+report2, error2 = verify_render_output(p2, dest2)
+bytes_equal = error1 is None and error2 is None and report1 == report2
 
 pl_proc, pl_ex, el3, pl_finds, pl_summ = invoke_linter([
     "--source", "bootstrap",
@@ -576,11 +618,31 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok_rend else "FAIL",
     decision="accepted" if ok_rend else "refused",
-    reason=None if ok_rend else f"r1={p1.returncode} r2={p2.returncode} eq={bytes_equal} lint={pl_proc.returncode}",
+    reason=None if ok_rend else f"r1={error1} r2={error2} eq={bytes_equal} lint={pl_proc.returncode}",
     refusal=None,
     fault=None,
     exec_rec=pl_ex,
     elapsed_ms=round(el1 + el2 + el3, 3),
+)
+
+# Reuse the genuine successful report against an empty directory to model a
+# renderer reporting success without writing any output to the requested path.
+no_write_root = work_base / "render_no_write"
+no_write_root.mkdir()
+t0 = time.monotonic_ns()
+_, no_write_error = verify_render_output(p1, no_write_root)
+no_write_caught = error1 is None and no_write_error == "output file roster differs"
+trial_num += 1
+writer.emit(
+    step="mutation.renderer_reports_success_without_writing", gate=GATE, stage=STAGE,
+    inputs={"manifest": manifest_digest, "render_report": tl.blake3_bytes(p1.stdout.encode("utf-8"))},
+    expected={"t": "str", "v": "output file roster differs", "src": "spec:BD-009"},
+    observed={"t": "str", "v": no_write_error or "accepted empty render output"},
+    cmp_op="eq", verdict="PASS" if no_write_caught else "FAIL", decision="caught" if no_write_caught else "missed",
+    reason=None if no_write_caught else f"positive={error1} empty_destination={no_write_error}",
+    refusal=None, fault={"class": "bd009.render.no_write", "library": manifest_digest, "trial": trial_num,
+                         "control": "verify_render_output" if no_write_caught else "missed"},
+    exec_rec=None, elapsed_ms=(time.monotonic_ns() - t0) / 1_000_000.0,
 )
 
 # ----------------------------------------------------------------------------
@@ -604,15 +666,12 @@ writer.emit(
     stage=STAGE,
     inputs={"bin:plan_lint": lint_bin_digest, "scope": scope_digest},
     expected={"t": "int", "v": "0", "src": "BD-009:9.4"},
-    observed={
-        "t": "map",
-        "v": {
-            "covered_files_total": {"t": "int", "v": str(int((summ_sc or {}).get("covered_files_total") or -1))},
-            "exit": {"t": "int", "v": str(proc_sc.returncode)},
-            "overlapping_count": {"t": "int", "v": str(int((summ_sc or {}).get("overlapping_count") or -1))},
-            "unclassified_count": {"t": "int", "v": str(int((summ_sc or {}).get("unclassified_count") or -1))},
-        },
-    },
+    observed=tl.capture_typed_value({
+        "covered_files_total": (summ_sc or {}).get("covered_files_total", -1),
+        "exit": proc_sc.returncode,
+        "overlapping_count": (summ_sc or {}).get("overlapping_count", -1),
+        "unclassified_count": (summ_sc or {}).get("unclassified_count", -1),
+    }),
     cmp_op="eq",
     verdict="PASS" if ok_sc else "FAIL",
     decision="accepted" if ok_sc else "refused",
@@ -706,6 +765,8 @@ wf_muts = [
     ("missing_aggregate_gate", wf_text.replace("needs.plan_lint.result", "needs.other.result")),
     ("continue_on_error", wf_text.replace("      - name: Run GATE-PLAN-LINT-01 Pass 1", "      - name: Run GATE-PLAN-LINT-01 Pass 1\n        continue-on-error: true", 1)),
     ("missing_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
+    ("later_disable_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          set -euo pipefail\n          set +o pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
+    ("later_disable_errexit", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          set -euo pipefail\n          set +e\n          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
     ("missing_pass2_spine", wf_text.replace("            planning/PLAN_SPINE.md \\\n", "", 1)),
 ]
 missed_wf = [mname for mname, mtext in wf_muts if mtext == wf_text or not pl_mod.validate_ci_workflow(mtext)]

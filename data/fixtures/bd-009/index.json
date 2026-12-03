@@ -269,11 +269,12 @@
       "expected_msg_contains": "BasisLinkedNegotiated"
     },
     {
-      "id": "parity_pr4_known_answer",
+      "id": "parity_five_defects_current_inputs",
       "files": [
         "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
       ],
       "registry": "data/fixtures/bd-009/parity/reg_268_pre_l8_07.md",
+      "input_provenance": "Five-defect control using the pinned current assembled plan and the pinned 268-row fixture. The byte-exact historical PR4 pair is unavailable in local Git history, so this case does not replay it.",
       "expected_exit": 1,
       "expected_check": "REG-PARITY",
       "expected_error_count": 5,

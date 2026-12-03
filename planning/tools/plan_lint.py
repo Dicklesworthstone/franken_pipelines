@@ -2552,12 +2552,6 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
         problems.append("missing uncommented `contents: read` permission in `plan_lint` job")
 
     steps = _parse_job_step_commands(job_body)
-    has_scope_cmd = False
-    has_pass1_cmd = False
-    has_pass2_cmd = False
-    has_selftest_cmd = False
-    has_e2e_cmd = False
-    has_receipt_check = False
     has_strict_upload = False
     receipt_paths = (
         "ci-receipts/plan-lint-scope.json",
@@ -2566,6 +2560,34 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
         "ci-receipts/plan-lint-self-test.json",
         "ci-receipts/bd-009-plan-lint.ndjson",
     )
+    # Pin the commands as a body so a later option change, dead branch, or
+    # other shell statement cannot make a lint error disappear into tee.
+    preamble = ("set -euo pipefail",)
+    lint = "python3 planning/tools/plan_lint.py"
+    live_lint = f"{lint} --source auto --require-lmeaning --require-reg-parity"
+    mkdir = ("mkdir -p ci-receipts",)
+    required_bodies = {
+        "scope": preamble + mkdir + (
+            "python3 --version",
+            f"{lint} --check-scope planning/tools/plan_lint_scope.toml --root . --json | tee {receipt_paths[0]}",
+        ),
+        "Pass 1": preamble + mkdir + (
+            "mapfile -t doc_files < <(find docs -type f -name '*.md' | LC_ALL=C sort)",
+            "mapfile -t contract_files < <(find crates -maxdepth 2 -type f -name 'CONTRACT.md' | LC_ALL=C sort)",
+            f"{live_lint} --render-manifest planning/tools/plan_render_manifest.json "
+            'COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md "${doc_files[@]}" "${contract_files[@]}"'
+            f" | tee {receipt_paths[1]}",
+        ),
+        "Pass 2": preamble + mkdir + (
+            "mapfile -t draft_parts < <(find planning/draft -maxdepth 1 -type f -name 'P*.md' | LC_ALL=C sort)",
+            f'{live_lint} "${{draft_parts[@]}}" planning/PLAN_SPINE.md | tee {receipt_paths[2]}',
+        ),
+        "self-test": preamble + (f"{lint} --self-test --json | tee {receipt_paths[3]}",),
+        "BD-009 e2e": preamble + (f'FPLINE_TESTLOG_OUT="{receipt_paths[4]}" bash tests/e2e/bd-009-plan-lint.sh',),
+        "receipt check": preamble + tuple(f"test -s {path}" for path in receipt_paths),
+    }
+    role_by_body = {body: role for role, body in required_bodies.items()}
+    seen_roles: set[str] = set()
 
     swallow_re = re.compile(r"(?:\|\|\s*(?:true|:|exit\s+0)\b|;\s*true\b|\bset\s+\+e\b)")
     download_re = re.compile(r"\b(?:curl|wget|pip\s+install)\b")
@@ -2581,76 +2603,27 @@ def validate_ci_workflow(wf_text: str) -> list[str]:
                 and "if-no-files-found: error" in yaml_lines
                 and all(path in yaml_lines for path in receipt_paths)
             )
-        cmds = st["commands"]
-        if not cmds:
-            continue
-        has_pipefail = any(
-            re.search(r"\bset\b[^\n]*(?:-[a-zA-Z]*o\s+pipefail|-[a-zA-Z]*e[a-zA-Z]*o\s+pipefail|-euo\s+pipefail)", c)
-            for c in cmds
-        )
-        step_text = "\n".join(cmds)
-        required_step = False
-        if "set -euo pipefail" in cmds and all(f"test -s {path}" in cmds for path in receipt_paths):
-            has_receipt_check = True
-            required_step = True
-        for cmd in cmds:
+        for cmd in st["commands"]:
             if swallow_re.search(cmd):
                 problems.append(f"plan_lint step `{sname}` swallows errors: `{cmd[:90]}`")
             if download_re.search(cmd):
                 problems.append(f"plan_lint step `{sname}` makes unpinned download: `{cmd[:90]}`")
-            if "|" in cmd and ("plan_lint.py" in cmd or "bd-009-plan-lint.sh" in cmd) and not has_pipefail:
-                problems.append(f"plan_lint step `{sname}` pipes lint output without `set -euo pipefail`")
 
-            if "planning/tools/plan_lint.py" in cmd:
-                if "--check-scope" in cmd and "planning/tools/plan_lint_scope.toml" in cmd:
-                    has_scope_cmd = True
-                if "--self-test" in cmd:
-                    has_selftest_cmd = True
-                if (
-                    "--source auto" in cmd
-                    and "--require-lmeaning" in cmd
-                    and "--require-reg-parity" in cmd
-                    and "--render-manifest planning/tools/plan_render_manifest.json" in cmd
-                    and "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md" in cmd
-                    and ("doc_files" in cmd and "find docs" in step_text)
-                    and ("contract_files" in cmd and "find crates" in step_text and "CONTRACT.md" in step_text)
-                ):
-                    has_pass1_cmd = True
-                    required_step = True
-                if (
-                    "--source auto" in cmd
-                    and "--require-lmeaning" in cmd
-                    and "--require-reg-parity" in cmd
-                    and ("draft_parts" in cmd and "find planning/draft" in step_text and "P*.md" in step_text)
-                    and "planning/PLAN_SPINE.md" in cmd
-                ):
-                    has_pass2_cmd = True
-                    required_step = True
-            if "tests/e2e/bd-009-plan-lint.sh" in cmd:
-                has_e2e_cmd = True
-                required_step = True
-        if required_step and st["conditional"]:
+        role = role_by_body.get(tuple(st["commands"]))
+        if role is None:
+            continue
+        if role in seen_roles:
+            problems.append(f"plan_lint job has a duplicate shell body for {role}")
+        seen_roles.add(role)
+        if st["conditional"]:
             problems.append(f"plan_lint required step `{sname}` must run without an `if:` condition")
-        if required_step and st["unsupported_key"]:
+        if st["unsupported_key"]:
             problems.append(f"plan_lint required step `{sname}` contains an unsupported YAML step key")
 
-    if not has_scope_cmd:
-        problems.append("plan_lint job missing active `--check-scope planning/tools/plan_lint_scope.toml` step")
-    if not has_pass1_cmd:
-        problems.append(
-            "plan_lint job missing active Pass 1 command linting COMPREHENSIVE_PLAN, docs/, and crates/*/CONTRACT.md "
-            "with --source auto --require-lmeaning --require-reg-parity --render-manifest"
-        )
-    if not has_pass2_cmd:
-        problems.append(
-            "plan_lint job missing active Pass 2 command linting planning/draft/P*.md and planning/PLAN_SPINE.md "
-            "with --source auto --require-lmeaning --require-reg-parity"
-        )
-    if not has_selftest_cmd:
-        problems.append("plan_lint job missing active `planning/tools/plan_lint.py --self-test` step")
-    if not has_e2e_cmd:
-        problems.append("plan_lint job missing active `tests/e2e/bd-009-plan-lint.sh` step")
-    if not has_receipt_check:
+    for role in required_bodies:
+        if role not in seen_roles:
+            problems.append(f"plan_lint job missing exact fail-closed shell body for {role}")
+    if "receipt check" not in seen_roles:
         problems.append("plan_lint job must verify that all five receipt files exist and are nonempty")
     if not has_strict_upload:
         problems.append("ci-plan-lint-artifacts must upload all five receipt paths with if-no-files-found: error")
@@ -3062,6 +3035,18 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 ):
                     missing_guards.append(f"{step} ({key})")
         for name, variant, diagnostic in (
+            *(
+                (
+                    f"later_{option}",
+                    wf_text.replace(
+                        "          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files",
+                        f"          set -euo pipefail\n          set {option}\n          mkdir -p ci-receipts\n          mapfile -t doc_files",
+                        1,
+                    ),
+                    "missing exact fail-closed shell body for Pass 1",
+                )
+                for option in ("+o pipefail", "+e")
+            ),
             (
                 "missing_receipt_check",
                 wf_text.replace("          test -s ci-receipts/bd-009-plan-lint.ndjson\n", "", 1),

@@ -109,8 +109,8 @@ fn e2e_bd_009_plan_lint() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
     assert!(
-        pass_count >= 45 && total_lines >= 47,
-        "expected >= 45 passed BD-009 steps (>= 47 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 46 && total_lines >= 48,
+        "expected >= 46 passed BD-009 steps (>= 48 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_out)
@@ -138,7 +138,7 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"mutation.bootstrap_625_exit_drift\"",
         "\"step\":\"mutation.bootstrap_711_name_drift\"",
         "\"step\":\"mutation.stale_704_name\"",
-        "\"step\":\"mutation.parity_pr4_known_answer\"",
+        "\"step\":\"mutation.parity_five_defects_current_inputs\"",
         "\"step\":\"mutation.malformed_registry_exits_2\"",
         "\"step\":\"lint.toml_source_assembled_plan_clean\"",
         "\"step\":\"lint.auto_switch_toml_source\"",
@@ -158,6 +158,7 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"mutation.owner_drift_pointer_and_unclosed\"",
         "\"step\":\"mutation.partial_toml_registry_set\"",
         "\"step\":\"renderer.double_render_and_lint_clean\"",
+        "\"step\":\"mutation.renderer_reports_success_without_writing\"",
         "\"step\":\"lint.scope_classification_clean\"",
         "\"step\":\"mutation.scope_unclassified_file\"",
         "\"step\":\"ci.workflow_plan_lint_wiring\"",
@@ -166,6 +167,17 @@ fn e2e_bd_009_plan_lint() {
         assert!(
             log_text.contains(required),
             "BD-009 e2e log missing required marker {required}"
+        );
+    }
+    let scope_record = log_text
+        .lines()
+        .find(|line| line.contains("\"step\":\"lint.scope_classification_clean\""))
+        .expect("scope classification record");
+    for field in ["overlapping_count", "unclassified_count"] {
+        let observed_zero = format!("\"{field}\":{{\"t\":\"int\",\"v\":\"0\"}}");
+        assert!(
+            scope_record.contains(&observed_zero),
+            "scope receipt must preserve the measured zero for {field}"
         );
     }
 }
