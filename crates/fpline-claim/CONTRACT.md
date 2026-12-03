@@ -917,6 +917,58 @@ their owners. This library increment does not close BD-115 or claim any gate.
 
 ## Known gaps
 
+### Source-bound gas BoundaryCoverage (BD-059)
+
+`boundary_coverage` owns the shared checked gas calculation. A source owner
+supplies the mapped system/CID, exact CER key, fixed reporting offset, latest
+complete filing year, actual operational `FilingSelection` operands, and the
+same decision scope, query cut, vintage policy and IT energy basis. The public
+neutral request is an admitted calculation handoff, not proof that arbitrary
+caller-supplied daily amounts were parsed from the cited bytes. Raw-byte parsing
+and matching to an opaque source selection remain source-adapter responsibilities.
+
+The result always contains three annual and twelve quarterly slots. It sums
+reported daily GJ and converts through the units owner's exact IT Dth constant,
+retaining `CONST-BTU-IT-J` and the basis row. The denominator is total p.520
+receipts (legacy line 16 or `QuantityOfNaturalGasReceivedByUtility` with the
+exact admitted system dimension), never transport-only receipts. Checked
+`filing_quarters` supplies direct/YTD/annual-remainder arithmetic; an annual
+remainder retains its dependence on the actual annual source. Missing filings,
+missing/duplicate dates, null or negative energy, arithmetic faults and
+nonpositive receipt denominators remain explicit refused windows. A reported
+zero stays zero. Daily rates are consumed once per declared civil day without
+an elapsed-second multiplier or imputation.
+
+Any invalid window or point share below 0.80 fails the panel. Otherwise an
+independent adverse heat bound is necessary: annual lower shares must be at
+least 0.80 and all twelve quarterly lower shares must be strictly above 0.80.
+Absent bounds or lower-bound failures leave the result provisional. Fixed
+conversion metadata and daily heat variation supply no independent bound.
+The fixed-factor break-even diagnostic is retained separately for each window
+and for the minimum-quarter margin. Numerical `require_qualified` refuses 254
+below qualified; this helper cannot register or promote a SYS slot.
+
+Every projection joins declared and actual filing-lineage restrictions, CER
+history restrictions, mapping restrictions and independent heat evidence before
+calculating a window. Retained CER text additionally requires current TypedValue
+and FreeText rights and the explicit `cer.gas.series` field use. Composite
+consumers call `declared_sources_have_rights` and `source_payload_is_authorized`
+before their aggregate guard. Unsupported source/cut/basis substitution never
+becomes a visible successful subset of the panel. The opaque output's versioned
+`bcv_` content identity binds canonical input rows (including duplicates),
+missing source-slot bindings, actual selection digests, complete material
+admissions, constants and implementation bytes. Reordering equal inputs leaves
+the identity unchanged; equal amounts with different provenance do not alias.
+
+`tests/boundary_coverage.rs` exercises real synthetic filing-history selections,
+the full window roster, all-window missing/duplicate injection, leap-day gaps,
+state thresholds, independent annual lower-bound failure, exact conversion,
+break-even arithmetic, XBRL system binding, quarter construction provenance,
+source substitution and current disclosure. These synthetic tests do not supply
+the official historical CER/FERC panel, GATE-DATA-08 replay/log evidence, a
+candidate/registry lock, an independent real-system heat bound, or the separately
+authorized BD-087 slot receipt. Those acceptance inputs remain outstanding.
+
 ### Checked filing-quarter arithmetic (BD-057)
 
 `filing_quarters` is the shared checked interval-total calculation path, also

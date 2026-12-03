@@ -293,11 +293,14 @@ at one issuer revision return 207 after current disclosure. Identical payloads
 with different receipts retain all provenance. Missing rows in a replacement
 are withdrawals; older values never fill holes. `last_available` reports the
 latest retained calendar row even when blank, and refuses duplicate latest-day
-observations. First-public metadata means earliest supported publication among
-retained eligible captures, not proof that no earlier public capture existed.
+observations. First-public metadata means the earliest admitted issuer revision
+among retained eligible captures containing that series/day. Publication-time
+uncertainty never reorders issuer vintages. This is not proof that no earlier
+public capture existed.
 
 Every history/selected-series projection rechecks the common current rights
-engine, joined labels and all material source hashes. Returning source text
+engine, joined labels and all material source hashes. Zero source/terms rights
+metadata fails closed. Returning source text
 requires both TypedValue and FreeText, and the exact `cer.gas.series` field on
 every source use. Public naming keeps the existing M0 refusal; hidden inputs
 suppress diagnostics. All old vintages used for first-public/withdrawal evidence

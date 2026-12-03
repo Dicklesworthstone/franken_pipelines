@@ -200,7 +200,7 @@ impl FilingCell {
         self.respondent.encode(out); self.form.encode(out); self.period.encode(out);
         self.locator.encode(out);
     }
-    fn digest(&self) -> Result<Digest, RecordError> {
+    pub(crate) fn digest(&self) -> Result<Digest, RecordError> {
         self.validate()?;
         let mut out = Canonical::new(b"fpline.filing-cell/1\0");
         self.encode(&mut out); Ok(hash(&out.finish()?))
