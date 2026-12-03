@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use fpline_claim::{RightsManifest, SourceRights};
+use fpline_claim::{DisclosureForm, Label, Projected, RightsManifest, SourceRights};
 use fpline_core::hash::hash;
 use fpline_harvest::ecollection::*;
 use fpline_time::Instant;
@@ -14,6 +14,13 @@ const EXCERPT: &[u8] = include_bytes!("fixtures/ecollection/rss-2026-12-02-first
 
 fn parsed(bytes: &[u8]) -> FeedSnapshot {
     FeedSnapshot::parse(bytes, capture(bytes, 1, 0, FeedScope::Current)).unwrap()
+}
+
+fn inventory(history: &FeedHistory, reader: &Disclosure, sequence: u64, n: i64) -> FeedInventory {
+    match history.project(&cut(sequence, n), &Label::public(), &reader.context()).unwrap() {
+        Projected::Visible(Ok(value)) => value,
+        other => panic!("expected an authorized inventory, got {other:?}"),
+    }
 }
 
 fn without_descriptors(xml: &str) -> String {
@@ -179,3 +186,73 @@ fn bounded_xml_parser_refuses_doctypes_and_oversized_input() {
     ).is_err());
 }
 
+#[test]
+fn typed_only_or_wrong_field_permission_cannot_reveal_inventory_text_or_diagnostics() {
+    let snapshots = vec![snapshot(&[item("101", 1, "Accepted")], 1, 0, FeedScope::Current)];
+    let history = FeedHistory::new(snapshots.clone()).unwrap();
+    let mut reader = Disclosure::new(&snapshots);
+    assert_eq!(inventory(&history, &reader, 1, 10).submissions().len(), 1);
+
+    for grant in &mut reader.grants {
+        grant.forms.remove(&DisclosureForm::FreeText);
+    }
+    reader.replace_grants();
+    assert!(matches!(
+        history.project(&cut(1, 10), &Label::public(), &reader.context()).unwrap(),
+        Projected::NotFound,
+    ));
+
+    let mut wrong_field = Disclosure::new(&snapshots);
+    for usage in wrong_field.usage.sources.values_mut() {
+        usage.fields = BTreeSet::from([id("unrelated.inventory")]);
+    }
+    for grant in &mut wrong_field.grants {
+        grant.fields = BTreeSet::from([id("unrelated.inventory")]);
+    }
+    wrong_field.replace_grants();
+    assert!(matches!(
+        history.project(&cut(1, 10), &Label::public(), &wrong_field.context()).unwrap(),
+        Projected::NotFound,
+    ));
+}
+
+#[test]
+fn current_rights_revocation_suppresses_the_whole_multi_source_result() {
+    let snapshots = vec![
+        snapshot(&[item("102", 2, "Accepted"), item("101", 1, "Accepted")], 1, 0, FeedScope::Current),
+        snapshot(&[item("103", 3, "Accepted"), item("102", 2, "Accepted")], 2, 1, FeedScope::Current),
+    ];
+    let history = FeedHistory::new(snapshots.clone()).unwrap();
+    let mut reader = Disclosure::new(&snapshots);
+    let retained = inventory(&history, &reader, 2, 10);
+    assert_eq!(retained.submissions().len(), 3);
+    assert_eq!(reader.grants.len(), 2);
+    reader.grants.pop();
+    reader.replace_grants();
+    assert!(matches!(
+        history.project(&cut(2, 10), &Label::public(), &reader.context()).unwrap(),
+        Projected::NotFound,
+    ));
+    assert!(matches!(
+        retained.project(&Label::public(), &reader.context()).unwrap(),
+        Projected::NotFound,
+    ));
+}
+
+#[test]
+fn an_old_publication_does_not_backdate_later_recovered_bytes_into_an_operational_cut() {
+    let snapshots = vec![
+        snapshot(&[item("102", 2, "Accepted")], 1, 0, FeedScope::Current),
+        snapshot(&[item("103", 1, "Accepted"), item("102", 2, "Accepted")], 2, 20, FeedScope::Current),
+    ];
+    let history = FeedHistory::new(snapshots.clone()).unwrap();
+    let reader = Disclosure::new(&snapshots);
+    let earlier = inventory(&history, &reader, 1, 10);
+    assert_eq!(earlier.submissions().len(), 1);
+    assert_eq!(earlier.submissions()[0].filing_id(), "102");
+    let later = inventory(&history, &reader, 2, 30);
+    assert_eq!(later.submissions().len(), 2);
+    let recovered = later.submissions().iter().find(|row| row.filing_id() == "103").unwrap();
+    assert_eq!(recovered.first_seen(), at(20));
+    assert_ne!(recovered.evidence()[0].item().publication.instant, recovered.first_seen());
+}
