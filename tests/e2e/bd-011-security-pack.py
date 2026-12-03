@@ -364,6 +364,19 @@ ok = (
     and not findings and parsed.get("scanned_files", 0) >= 20
     and temp_evidence_ok and tree_evidence_ok
 )
+scan_failure = None
+if not ok:
+    scan_failure = (
+        f"check failed (exit {proc.returncode}, findings {len(findings)}, "
+        f"tool-state evidence {temp_evidence_ok}): {proc.stderr[:220]}"
+    )
+    if findings:
+        # Preserve only the scanner's redacted finding fields in the failure receipt.
+        redacted = [
+            {key: finding[key] for key in ("file", "line", "finding_class", "salted_digest")}
+            for finding in findings
+        ]
+        scan_failure += "; redacted findings=" + json.dumps(redacted, ensure_ascii=True)
 writer.emit(
     step="secrets.clean_repo_expanded_scan",
     gate="GATE-SEC-01",
@@ -377,7 +390,7 @@ writer.emit(
     cmp_op="eq",
     verdict="PASS" if ok else "FAIL",
     decision="accepted" if ok else "refused",
-    reason=None if ok else f"check failed (exit {proc.returncode}, findings {len(findings)}, tool-state evidence {temp_evidence_ok}): {proc.stderr[:220]}",
+    reason=scan_failure,
     refusal=None,
     fault=None,
     exec_rec=exec_rec,
