@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::fs;
 
 use crate::check_budgets::{Layer, load_budgets_from_path};
-use crate::check_cx::{jnum, jobj, jstr, jstr_arr};
+use crate::check_cx::{jnum, jobj, jstr, jstr_arr, rust_use_leaves};
 use crate::check_flags::{Tok, TokKind, discover_crate_roots, find_matching, lex_rust};
 use crate::check_layers::{crate_layer_map, crates_in_layers, is_bead_id};
 use crate::hash::blake3::prefixed_digest as blake3_digest;
@@ -495,87 +495,150 @@ fn skip_leading_attrs(toks: &[Tok], mut k: usize, limit: usize) -> usize {
     k
 }
 
-/// Collects both `type Alias = ...;` (depth-aware across `[u8; 4]`) and `use ... as Alias;`
-/// relationships crate-wide so float taint propagates through every alias chain (F7.5).
-fn collect_type_aliases(toks: &[Tok], aliases: &mut BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
-    let mut public = BTreeSet::new();
+fn source_module(file: &str) -> String {
+    let path = file.strip_prefix("src/").or_else(|| file.rsplit_once("/src/").map(|(_, path)| path));
+    match path {
+        None | Some("lib.rs" | "main.rs" | "mod.rs") => "crate".into(),
+        Some(path) => {
+            let module = path.strip_suffix("/mod.rs").or_else(|| path.strip_suffix(".rs")).unwrap_or(path);
+            format!("crate::{}", module.replace('/', "::"))
+        }
+    }
+}
+
+fn named_path(toks: &[Tok], start: usize) -> Option<(String, usize)> {
+    let absolute = toks.get(start).is_some_and(|token| token.kind == TokKind::PathSep);
+    let mut last = start + usize::from(absolute);
+    let TokKind::Ident(first) = &toks.get(last)?.kind else { return None; };
+    let mut path = if absolute { format!("::{first}") } else { first.clone() };
+    while let Some([Tok { kind: TokKind::PathSep, .. }, Tok { kind: TokKind::Ident(next), .. }]) = toks.get(last + 1..last + 3) {
+        path.push_str("::");
+        path.push_str(next);
+        last += 2;
+    }
+    Some((path, last))
+}
+
+fn path_is_tainted(mut path: &str, mut module: &str, tainted: &BTreeSet<String>) -> bool {
+    if matches!(path.strip_prefix("::").unwrap_or(path), "f64" | "f32" | "core::primitive::f64" | "core::primitive::f32"
+        | "std::primitive::f64" | "std::primitive::f32")
+    {
+        return true;
+    }
+    if path.starts_with("crate::") {
+        return tainted.contains(path);
+    }
+    if let Some(absolute) = path.strip_prefix("::") {
+        return tainted.contains(absolute);
+    }
+    if let Some(local) = path.strip_prefix("self::") {
+        return tainted.contains(&format!("{module}::{local}"));
+    }
+    let relative_to_parent = path.starts_with("super::");
+    while let Some(parent) = path.strip_prefix("super::") {
+        let Some((suffix_removed, _)) = module.rsplit_once("::") else { return false; };
+        module = suffix_removed;
+        path = parent;
+    }
+    tainted.contains(&format!("{module}::{path}")) || (!relative_to_parent && tainted.contains(path))
+}
+
+/// Keep local bindings under their module path, and use Cargo names only for
+/// exported paths crossing a crate boundary.
+fn collect_type_aliases(
+    toks: &[Tok], module: &str, aliases: &mut BTreeMap<String, BTreeSet<String>>, public: &mut BTreeSet<String>,
+) {
     let mut i = 0usize;
     while i < toks.len() {
+        if let Some((name, body)) = inline_module(toks, i) {
+            let close = find_matching(toks, body, '{', '}').min(toks.len());
+            if let Some(items) = toks.get(body + 1..close) {
+                collect_type_aliases(items, &format!("{module}::{name}"), aliases, public);
+            }
+            i = close + 1;
+            continue;
+        }
+        let exported = i > 0 && is_bare_pub(toks, i - 1);
         if matches!(&toks[i].kind, TokKind::Ident(id) if id == "type")
             && let Some(Tok { kind: TokKind::Ident(name), .. }) = toks.get(i + 1)
         {
             let eq_or_semi = scan_top_level(toks, i + 2, toks.len(), &['=', ';'], true);
             if eq_or_semi < toks.len() && toks[eq_or_semi].kind == TokKind::Punct('=') {
-                if i > 0 && is_bare_pub(toks, i - 1) {
-                    public.insert(name.clone());
-                }
+                let key = format!("{module}::{name}");
                 let rhs_end = scan_top_level(toks, eq_or_semi + 1, toks.len(), &[';'], false);
-                let entry = aliases.entry(name.clone()).or_default();
-                for t in &toks[eq_or_semi + 1..rhs_end] {
-                    if let TokKind::Ident(id) = &t.kind { entry.insert(id.clone()); }
+                let entry = aliases.entry(key.clone()).or_default();
+                let rhs = &toks[..rhs_end];
+                let mut j = eq_or_semi + 1;
+                while j < rhs_end {
+                    if let Some((path, last)) = named_path(rhs, j) {
+                        entry.insert(path);
+                        j = last;
+                    }
+                    j += 1;
                 }
-                i = (rhs_end + 1).min(toks.len());
+                if exported { public.insert(key); }
+                i = rhs_end + 1;
             } else {
-                i = (eq_or_semi + 1).min(toks.len());
+                i = eq_or_semi + 1;
             }
             continue;
         }
         if matches!(&toks[i].kind, TokKind::Ident(id) if id == "use") {
             let semi = scan_top_level(toks, i + 1, toks.len(), &[';'], false);
-            let mut k = i + 1;
-            while k + 2 < semi {
-                if let (
-                    TokKind::Ident(src),
-                    TokKind::Ident(as_kw),
-                    TokKind::Ident(dst),
-                ) = (&toks[k].kind, &toks[k + 1].kind, &toks[k + 2].kind)
-                    && as_kw == "as"
-                    && dst != "_"
-                {
-                    aliases.entry(dst.clone()).or_default().insert(src.clone());
-                    k += 3;
-                    continue;
-                }
-                k += 1;
+            for leaf in rust_use_leaves(&toks[i + 1..semi]) {
+                if leaf.is_glob { continue; }
+                let Some(name) = leaf.alias.as_ref().or_else(|| leaf.segs.last()) else { continue; };
+                if name == "_" { continue; }
+                let key = format!("{module}::{name}");
+                aliases.entry(key.clone()).or_default().insert(leaf.segs.join("::"));
+                if exported { public.insert(key); }
             }
-            i = (semi + 1).min(toks.len());
+            i = semi + 1;
             continue;
         }
         i += 1;
     }
-    public
+}
+
+fn inline_module(toks: &[Tok], start: usize) -> Option<(&str, usize)> {
+    match toks.get(start..start + 3)? {
+        [Tok { kind: TokKind::Ident(keyword), .. }, Tok { kind: TokKind::Ident(name), .. },
+            Tok { kind: TokKind::Punct('{'), .. }] if keyword == "mod" => Some((name, start + 2)),
+        _ => None,
+    }
 }
 
 fn compute_tainted_types(
     aliases: &BTreeMap<String, BTreeSet<String>>, inherited: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut tainted = inherited.clone();
-    tainted.extend(["f64", "f32"].into_iter().map(str::to_owned));
     loop {
         let before = tainted.len();
         for (alias, refs) in aliases {
-            if refs.iter().any(|r| tainted.contains(r)) {
+            let (module, _) = alias.rsplit_once("::").expect("module-qualified alias key");
+            if refs.iter().any(|path| path_is_tainted(path, module, &tainted)) {
                 tainted.insert(alias.clone());
             }
         }
-        if tainted.len() == before { break; }
+        if tainted.len() == before { return tainted; }
     }
-    tainted
 }
 
-/// Returns EVERY tainted float identifier occurrence in `slice` (skipping `#[...]` attributes).
-fn find_all_tainted_floats(slice: &[Tok], tainted: &BTreeSet<String>) -> Vec<(String, usize, usize)> {
+/// Returns every tainted type path in a signature, skipping attributes.
+fn find_all_tainted_floats(slice: &[Tok], module: &str, tainted: &BTreeSet<String>) -> Vec<(String, usize, usize)> {
     let mut hits = Vec::new();
     let mut i = 0usize;
     while i < slice.len() {
-        if slice[i].kind == TokKind::Punct('#')
-            && slice.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('['))
-        {
-            i = (find_matching(slice, i + 1, '[', ']') + 1).min(slice.len());
+        let after_attrs = skip_leading_attrs(slice, i, slice.len());
+        if after_attrs != i {
+            i = after_attrs;
             continue;
         }
-        if let TokKind::Ident(id) = &slice[i].kind && tainted.contains(id) {
-            hits.push((id.clone(), slice[i].line, slice[i].col));
+        if let Some((path, last)) = named_path(slice, i) {
+            if path_is_tainted(&path, module, tainted) && let TokKind::Ident(name) = &slice[last].kind {
+                hits.push((name.clone(), slice[last].line, slice[last].col));
+            }
+            i = last;
         }
         i += 1;
     }
@@ -900,6 +963,7 @@ struct ScanCtx<'a> {
     crate_name: &'a str,
     layer: &'a str,
     file: &'a str,
+    module: String,
     tainted: &'a BTreeSet<String>,
     exemptions_src: &'a [ParsedExemption],
     reviewed_casts: BTreeMap<usize, Option<&'a ReviewedCast>>,
@@ -920,7 +984,7 @@ impl<'a> ScanCtx<'a> {
         ty_slice: &[Tok],
         context: &str,
     ) {
-        let hits = find_all_tainted_floats(ty_slice, self.tainted);
+        let hits = find_all_tainted_floats(ty_slice, &self.module, self.tainted);
         if hits.is_empty() { return; }
         if let Some(ex) = match_exemption(self.exemptions_src, item_line, item_names, slot_names) {
             self.active_exemptions.push(ClaimExemption {
@@ -1011,14 +1075,11 @@ impl<'a> ScanCtx<'a> {
                         j += 1;
                     }
                 }
-                if j < end && toks[j].kind == TokKind::PathSep { j += 1; }
-                while j + 1 < end
-                    && matches!(toks[j].kind, TokKind::Ident(_))
-                    && toks[j + 1].kind == TokKind::PathSep
+                if let Some((path, last)) = named_path(&toks[..end], j)
+                    && path_is_tainted(&path, &self.module, self.tainted)
+                    && let TokKind::Ident(ty) = &toks[last].kind
                 {
-                    j += 2;
-                }
-                if j < end && let TokKind::Ident(ty) = &toks[j].kind && self.tainted.contains(ty) {
+                    j = last;
                     if let Some(Some(review)) = self.reviewed_casts.remove(&j) {
                         self.active_exemptions.push(ClaimExemption {
                             crate_name: self.crate_name.to_owned(),
@@ -1343,50 +1404,14 @@ impl<'a> ScanCtx<'a> {
 
     fn inspect_pub_use(&mut self, toks: &[Tok], use_idx: usize, limit: usize) -> usize {
         let semi = scan_top_level(toks, use_idx + 1, limit, &[';'], false);
-        let mut k = use_idx + 1;
-        while k < semi {
-            // `... f64 as Psi`
-            if k + 2 < semi
-                && let (TokKind::Ident(src), TokKind::Ident(as_kw), TokKind::Ident(dst)) =
-                    (&toks[k].kind, &toks[k + 1].kind, &toks[k + 2].kind)
-                && as_kw == "as"
-            {
-                if self.tainted.contains(src) {
-                    let sym = if dst == "_" { src.as_str() } else { dst.as_str() };
-                    self.record_slot_checks(
-                        "bare_float_type_alias",
-                        sym,
-                        &[sym],
-                        "alias",
-                        &["alias", "type", sym],
-                        toks[k].line,
-                        &toks[k..=k],
-                        "public use alias",
-                    );
-                }
-                k += 3;
-                continue;
-            }
-            // Bare re-export `pub use f64;` or `pub use crate::Psi;`
-            if let TokKind::Ident(id) = &toks[k].kind
-                && !matches!(id.as_str(), "self" | "super" | "crate")
-                && toks.get(k + 1).is_none_or(|n| {
-                    n.kind != TokKind::PathSep && !matches!(&n.kind, TokKind::Ident(a) if a == "as")
-                })
-                && self.tainted.contains(id)
-            {
-                self.record_slot_checks(
-                    "bare_float_type_alias",
-                    id,
-                    &[id],
-                    "alias",
-                    &["alias", "type", id.as_str()],
-                    toks[k].line,
-                    &toks[k..=k],
-                    "public use re-export",
-                );
-            }
-            k += 1;
+        for leaf in rust_use_leaves(&toks[use_idx + 1..semi]) {
+            if leaf.is_glob { continue; }
+            let Some(name) = leaf.alias.as_ref().or_else(|| leaf.segs.last()) else { continue; };
+            let binding = Tok { kind: TokKind::Ident(name.clone()), line: leaf.line, col: leaf.col };
+            self.record_slot_checks(
+                "bare_float_type_alias", name, &[name], "alias", &["alias", "type", name],
+                toks[use_idx].line, &[binding], "public use re-export",
+            );
         }
         (semi + 1).min(limit)
     }
@@ -1396,6 +1421,15 @@ impl<'a> ScanCtx<'a> {
         while i < end {
             if toks[i].kind == TokKind::Punct('#') && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::Punct('[')) {
                 i = (find_matching(toks, i + 1, '[', ']') + 1).min(end);
+                continue;
+            }
+            if let Some((name, body)) = inline_module(toks, i) {
+                let close = find_matching(toks, body, '{', '}').min(end.saturating_sub(1));
+                let nested = format!("{}::{name}", self.module);
+                let outer = std::mem::replace(&mut self.module, nested);
+                self.inspect_items(toks, body + 1, close);
+                self.module = outer;
+                i = close + 1;
                 continue;
             }
             // Bare `pub` item
@@ -1554,15 +1588,6 @@ impl<'a> ScanCtx<'a> {
                                 ty_end
                             };
                             i = (semi + 1).min(end);
-                            continue;
-                        }
-                    }
-                    TokKind::Ident(kw) if kw == "mod" => {
-                        let body_start = scan_top_level(toks, j + 1, end, &['{', ';'], false);
-                        if body_start < end && toks[body_start].kind == TokKind::Punct('{') {
-                            let close = find_matching(toks, body_start, '{', '}').min(end.saturating_sub(1));
-                            self.inspect_items(toks, body_start + 1, close);
-                            i = (close + 1).min(end);
                             continue;
                         }
                     }
@@ -1764,8 +1789,9 @@ fn scan_claims_with_reviews(
         .collect();
 
     let mut aliases = BTreeMap::new();
-    for (_, toks, _, _) in &tokenized {
-        collect_type_aliases(toks, &mut aliases);
+    let mut public = BTreeSet::new();
+    for (file, toks, _, _) in &tokenized {
+        collect_type_aliases(toks, &source_module(file), &mut aliases, &mut public);
     }
     let tainted = compute_tainted_types(&aliases, inherited);
 
@@ -1775,6 +1801,7 @@ fn scan_claims_with_reviews(
             crate_name,
             layer: layer.as_str(),
             file: file_label,
+            module: source_module(file_label),
             tainted: &tainted,
             exemptions_src: &ex_src,
             reviewed_casts: sites,
@@ -1803,11 +1830,15 @@ fn workspace_float_aliases(root: &Path) -> Result<BTreeMap<String, BTreeSet<Stri
     let mut aliases = BTreeMap::new();
     for name in catalog.package_names() {
         let pkg = catalog.package(name).expect("workspace member");
-        let deps: BTreeSet<_> = pkg.get("dependencies").and_then(Json::as_array).into_iter()
+        let deps = pkg.get("dependencies").and_then(Json::as_array).into_iter()
             .flatten().filter(|dep| matches!(dep.get("kind"), None | Some(Json::Null)))
             .filter(|dep| dep.get("path").and_then(Json::as_str).is_some())
-            .filter_map(|dep| dep.get("name").and_then(Json::as_str))
-            .filter(|dep| catalog.package(dep).is_some()).map(str::to_owned).collect();
+            .filter_map(|dep| {
+                let package = dep.get("name").and_then(Json::as_str)?;
+                catalog.package(package)?;
+                let binding = dep.get("rename").and_then(Json::as_str).unwrap_or(package).replace('-', "_");
+                Some((binding, package.to_owned()))
+            }).collect::<BTreeMap<_, _>>();
         dependencies.insert(name.clone(), deps);
         let manifest = pkg.get("manifest_path").and_then(Json::as_str)
             .ok_or_else(|| format!("workspace package {name} lacks its manifest path"))?;
@@ -1815,8 +1846,9 @@ fn workspace_float_aliases(root: &Path) -> Result<BTreeMap<String, BTreeSet<Stri
         let dir = manifest.parent().ok_or_else(|| format!("invalid manifest path for {name}"))?;
         let mut definitions = BTreeMap::new();
         let mut public = BTreeSet::new();
-        for (_, source) in collect_crate_non_test_sources(dir)? {
-            public.extend(collect_type_aliases(&lex_rust(&source), &mut definitions));
+        for (file, source) in collect_crate_non_test_sources(dir)? {
+            let module = source_module(&file.strip_prefix(dir).unwrap_or(&file).to_string_lossy());
+            collect_type_aliases(&lex_rust(&source), &module, &mut definitions, &mut public);
         }
         aliases.insert(name.clone(), (definitions, public));
     }
@@ -1824,22 +1856,28 @@ fn workspace_float_aliases(root: &Path) -> Result<BTreeMap<String, BTreeSet<Stri
     loop {
         let mut changed = false;
         for (name, deps) in &dependencies {
-            let mut inherited: BTreeSet<_> = deps.iter().filter_map(|dep| exports.get(dep))
-                .flatten().cloned().collect();
+            let inherited = dependency_float_paths(deps, &exports);
             let (definitions, public) = &aliases[name];
             let tainted = compute_tainted_types(definitions, &inherited);
-            inherited.extend(public.intersection(&tainted).cloned());
-            if exports.get(name) != Some(&inherited) {
-                exports.insert(name.clone(), inherited);
+            let own_exports: BTreeSet<_> = public.intersection(&tainted).cloned().collect();
+            if exports.get(name) != Some(&own_exports) {
+                exports.insert(name.clone(), own_exports);
                 changed = true;
             }
         }
         if !changed { break; }
     }
-    Ok(dependencies.into_iter().map(|(name, deps)| {
-        let inherited = deps.iter().filter_map(|dep| exports.get(dep)).flatten().cloned().collect();
-        (name, inherited)
-    }).collect())
+    Ok(dependencies.into_iter().map(|(name, deps)| (name, dependency_float_paths(&deps, &exports))).collect())
+}
+
+fn dependency_float_paths(
+    dependencies: &BTreeMap<String, String>, exports: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    dependencies.iter().flat_map(|(binding, package)| {
+        exports.get(package).into_iter().flatten().filter_map(move |path| {
+            path.strip_prefix("crate::").map(|relative| format!("{binding}::{relative}"))
+        })
+    }).collect()
 }
 
 pub fn check_workspace_claims(

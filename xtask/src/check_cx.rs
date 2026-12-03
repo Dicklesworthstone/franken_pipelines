@@ -243,7 +243,13 @@ fn lex_rust(src: &str) -> Vec<Tok> {
 // `use` Tree Parsing & Alias-Invariant D-27 Analyzer
 // ============================================================================
 
-struct UseLeaf { segs: Vec<String>, alias: Option<String>, is_glob: bool, line: usize, col: usize }
+pub(crate) struct UseLeaf {
+    pub(crate) segs: Vec<String>,
+    pub(crate) alias: Option<String>,
+    pub(crate) is_glob: bool,
+    pub(crate) line: usize,
+    pub(crate) col: usize,
+}
 
 fn id_at(toks: &[Tok], i: usize) -> Option<&str> {
     match &toks.get(i)?.kind { TokKind::Ident(s) => Some(s.as_str()), _ => None }
@@ -296,6 +302,24 @@ fn parse_use_tree(toks: &[Tok], pos: &mut usize, pre: &[String], out: &mut Vec<U
     if !segs.is_empty() {
         out.push(UseLeaf { segs, alias, is_glob: false, line: ln, col: cl });
     }
+}
+
+pub(crate) fn rust_use_leaves(tokens: &[crate::check_flags::Tok]) -> Vec<UseLeaf> {
+    use crate::check_flags::TokKind as RustToken;
+    let tokens: Vec<_> = tokens.iter().map(|token| Tok {
+        kind: match &token.kind {
+            RustToken::Ident(name) => TokKind::Ident(name.clone()),
+            RustToken::PathSep => TokKind::PathSep,
+            RustToken::Punct(ch) => TokKind::Punct(*ch),
+            _ => TokKind::Punct('?'),
+        },
+        line: token.line,
+        col: token.col,
+    }).collect();
+    let mut leaves = Vec::new();
+    let mut start = 0;
+    parse_use_tree(&tokens, &mut start, &[], &mut leaves);
+    leaves
 }
 
 fn mk_viol(cr: &str, file: &str, line: usize, col: usize, sym: &str, clause: &str, detail: String) -> CxViolation {

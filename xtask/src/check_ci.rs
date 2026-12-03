@@ -734,6 +734,7 @@ fn validate_live_workflow(raw: &str, lanes: &LanesConfig, label: &str) -> Vec<St
             _ => {
                 let opts = match name {
                     "check-ci" => " --verify-all",
+                    "check-flags" => " --live",
                     "check-security" => " --scaffold-receipt --root .",
                     _ => "",
                 };
@@ -1982,8 +1983,10 @@ mod tests {
         let cfg = load_live_lanes();
         let workflow = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
         for (from, to, diagnostic) in [
-            (r#"run_chk check-flags      "${XTASK_BIN}" check-flags --json"#,
+            (r#"run_chk check-flags      "${XTASK_BIN}" check-flags --live --json"#,
              r#"echo "check-flags=PASS" >> ci-receipts/checks.kv"#, "ci_wf_check_execution"),
+            (r#""${XTASK_BIN}" check-flags --live --json"#,
+             r#""${XTASK_BIN}" check-flags --json"#, "ci_wf_check_execution"),
             (r#"if "$@"; then"#, "if true; then", "ci_wf_check_exit"),
             (r#"| tee "${PROFILE_REPORT_DIR}/check-layers.json""#,
              "", "ci_wf_check_execution"),

@@ -307,6 +307,18 @@ pub struct LoadedFlagSource {
     pub parity: ParityReport,
 }
 
+fn record_retired_alias(aliases: &mut BTreeMap<String, String>, alias: &str, canonical: &str) -> Result<(), String> {
+    if let Some(existing) = aliases.get(alias) {
+        if existing != canonical {
+            let (first, second) = if existing.as_str() < canonical { (existing.as_str(), canonical) } else { (canonical, existing.as_str()) };
+            return Err(format!("conflicting retired alias `{alias}` maps to both `{first}` and `{second}`"));
+        }
+    } else {
+        aliases.insert(alias.to_owned(), canonical.to_owned());
+    }
+    Ok(())
+}
+
 /// Parses `planning/draft/REGISTRIES.md` §5 ("## 5. Hard-false flags") markdown table.
 pub fn parse_flags_from_registries_md(md: &str) -> Result<FlagTable, String> {
     let mut in_sec = false;
@@ -323,9 +335,12 @@ pub fn parse_flags_from_registries_md(md: &str) -> Result<FlagTable, String> {
         let cols: Vec<&str> = trimmed.trim_matches('|').split('|').map(str::trim).collect();
         if cols.len() < 3 || cols[0].parse::<usize>().is_err() { continue; }
         let Some(flag_name) = extract_backticked(cols[1]).into_iter().next() else { continue };
+        if flags.contains(&flag_name) {
+            return Err(format!("duplicate canonical flag `{flag_name}`"));
+        }
         for alias in extract_backticked(cols[2]) {
             if alias != flag_name && alias.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
-                retired_aliases.insert(alias, flag_name.clone());
+                record_retired_alias(&mut retired_aliases, &alias, &flag_name)?;
             }
         }
         flags.push(flag_name);
@@ -360,10 +375,13 @@ pub fn parse_flags_from_toml(src: &str) -> Result<FlagTable, String> {
         let tbl = item.as_table().ok_or_else(|| "[[flag]] entry must be a table".to_owned())?;
         let name = tbl.get("name").and_then(TomlValue::as_str)
             .ok_or_else(|| "[[flag]] missing string `name`".to_owned())?.to_owned();
+        if flags.contains(&name) {
+            return Err(format!("duplicate canonical flag `{name}`"));
+        }
         if let Some(aliases) = tbl.get("retired_aliases").and_then(TomlValue::as_array) {
             for a in aliases {
                 if let Some(s) = a.as_str() {
-                    retired_aliases.insert(s.to_owned(), name.clone());
+                    record_retired_alias(&mut retired_aliases, s, &name)?;
                 }
             }
         }
@@ -377,7 +395,7 @@ pub fn parse_flags_from_toml(src: &str) -> Result<FlagTable, String> {
                     tbl.get("canonical").and_then(TomlValue::as_str),
                 )
             {
-                retired_aliases.insert(a.to_owned(), c.to_owned());
+                record_retired_alias(&mut retired_aliases, a, c)?;
             }
         }
     }
@@ -2476,7 +2494,9 @@ struct FilingClaimX;
         let root = repo_root();
         let golden = root.join("data/golden/bd-007/flags-6.5.toml");
         let tmp = std::env::temp_dir().join(format!("bd007-alias-drift-{}.toml", std::process::id()));
-        let mut source = fs::read_to_string(golden).unwrap();
+        let original = fs::read_to_string(golden).unwrap();
+        let mut source = original.replacen(r#"retired_aliases = ["return_to_service_authorized"]"#, "retired_aliases = []", 1);
+        assert_ne!(source, original);
         source.push_str("\n[[retired_alias]]\nalias = \"return_to_service_authorized\"\ncanonical = \"filing_claim\"\n");
         fs::write(&tmp, source).unwrap();
         let report = check_workspace_flags(
@@ -2488,6 +2508,27 @@ struct FilingClaimX;
         assert_eq!(report.parity.alias_drift.len(), 1);
         assert!(report.parity.alias_drift[0].contains("return_to_service_authorized"));
         assert!(report.parity.alias_drift[0].contains("filing_claim"));
+    }
+
+    #[test]
+    fn flag_load_refuses_duplicate_canonical_rows_and_alias_conflicts_in_either_order() {
+        let md_header = "## 5. Hard-false flags\n";
+        let md_wrong = "| 6 | `filing_claim` | `return_to_service_authorized` |\n";
+        let md_right = "| 7 | `return_to_service` | `return_to_service_authorized` |\n";
+        let toml_wrong = "[[flag]]\nname = \"filing_claim\"\nretired_aliases = [\"return_to_service_authorized\"]\n";
+        let toml_right = "[[flag]]\nname = \"return_to_service\"\nretired_aliases = [\"return_to_service_authorized\"]\n";
+        let conflict = "conflicting retired alias `return_to_service_authorized` maps to both `filing_claim` and `return_to_service`";
+        for (first, second) in [(md_wrong, md_right), (md_right, md_wrong)] {
+            assert_eq!(parse_flags_from_registries_md(&format!("{md_header}{first}{second}")).unwrap_err(), conflict);
+        }
+        for (first, second) in [(toml_wrong, toml_right), (toml_right, toml_wrong)] {
+            assert_eq!(parse_flags_from_toml(&format!("{first}{second}")).unwrap_err(), conflict);
+        }
+        let standalone = "[[retired_alias]]\nalias = \"return_to_service_authorized\"\ncanonical = \"filing_claim\"\n";
+        assert_eq!(parse_flags_from_toml(&format!("{toml_right}{standalone}")).unwrap_err(), conflict);
+        let duplicate = "duplicate canonical flag `return_to_service`";
+        assert_eq!(parse_flags_from_registries_md(&format!("{md_header}{md_right}{md_right}")).unwrap_err(), duplicate);
+        assert_eq!(parse_flags_from_toml(&format!("{toml_right}{toml_right}")).unwrap_err(), duplicate);
     }
 
     #[test]

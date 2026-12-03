@@ -998,9 +998,17 @@ try:
             'edge_classes_allowed = ["normal", "build"]\n[profile.features]\n[profile.process]\n'
             'fpline-ratebase = { os_user = "fpline", role = "cli", package = "fpline-ratebase", uses_runtime = false }\n'
         ),
-        "crates/fpline-core/src/lib.rs": "type Hidden = f64;\npub type PressureScalar = Hidden;\n",
+        "crates/fpline-core/src/lib.rs": (
+            "type Hidden = f64;\npub type PressureScalar = Hidden;\n"
+            "mod scalar { pub type PressureScalar = f64; }\n"
+            "pub use scalar::{PressureScalar as ExposedScalar};\n"
+            "pub mod typed { pub struct ExposedScalar; }\n"
+        ),
         "crates/fpline-ratebase/src/main.rs": (
             "pub fn pressure(value: fpline_core::PressureScalar) -> fpline_core::PressureScalar { value }\n"
+            "pub fn exposed(value: fpline_core::ExposedScalar) -> fpline_core::ExposedScalar { value }\n"
+            "pub struct ExposedScalar;\npub fn local(value: ExposedScalar) -> ExposedScalar { value }\n"
+            "pub fn typed(value: fpline_core::typed::ExposedScalar) -> fpline_core::typed::ExposedScalar { value }\n"
             "pub struct OtherScalar;\npub fn unrelated(value: OtherScalar) -> OtherScalar { value }\nfn main() {}\n"
         ),
         "crates/fpline-unrelated/src/lib.rs": "pub type OtherScalar = f64;\n",
@@ -1026,10 +1034,13 @@ try:
         "xtask", XTASK_BIN, bin_digest, ["check-claims", "--root", str(locked_root), "--json"], REPO_ROOT
     )
     hits = [(v.get("code"), v.get("symbol"), v.get("float_ref")) for v in parse_json_out(proc).get("violations", [])]
-    alias_ok = proc.returncode == 1 and hits == [("bare_float_signature", "pressure", "PressureScalar")] * 2
+    expected_hits = [("bare_float_signature", "pressure", "PressureScalar")] * 2 + [
+        ("bare_float_signature", "exposed", "ExposedScalar")
+    ] * 2
+    alias_ok = proc.returncode == 1 and sorted(hits) == sorted(expected_hits)
     writer.emit(
         step="mutation.claim_dependency_alias", inputs=locked_inputs,
-        expected={"t": "int", "v": "2", "src": "spec:BD-007"},
+        expected={"t": "int", "v": "4", "src": "spec:BD-007"},
         observed={"t": "int", "v": str(len(hits))}, cmp_op="eq", verdict="PASS" if alias_ok else "FAIL",
         decision="caught" if alias_ok else "missed", reason=None if alias_ok else f"unexpected alias findings: {hits}",
         refusal=None, fault={"class": "claim_dependency_alias", "library": budgets_digest, "trial": 0,
