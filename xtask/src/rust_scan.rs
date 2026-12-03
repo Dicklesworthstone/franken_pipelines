@@ -264,91 +264,52 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
         }
 
         // Rust attribute openers may contain whitespace and non-doc comments.
-        if b == b'#' {
-            if let Some(opener) = attribute_opener(src, i) {
-                let open = opener.bracket;
-                let end = scan_balanced_brackets(bytes, open);
-                let attr = &src[open + 1..end.saturating_sub(1)];
+        if b == b'#' && let Some(opener) = attribute_opener(src, i) {
+            let open = opener.bracket;
+            let end = scan_balanced_brackets(bytes, open);
+            let attr = &src[open + 1..end.saturating_sub(1)];
 
-                if opener.bang.is_some() {
-                    outer_attr_start = None;
-                    if is_test_cfg_attr(attr) {
-                        if brace_depth == 0 {
-                            scan.whole_file_cfg_test = true;
-                            scan.loc = 0;
-                            line_code = false;
-                            blank_range(&mut stripped, 0, len);
-                            skip = SkipState::WholeFile;
-                            saw_mod = false;
-                            mod_ident.clear();
-                            pending_paths = ModulePaths::default();
-                            vis_byte_start = None;
-                        } else if skip == SkipState::None {
-                            let mut blank_closing = false;
-                            if let Some(&(bd, saved_loc, hdr_byte, fresh_mod)) = block_snapshots.last()
-                                && bd == brace_depth
-                                && fresh_mod
-                            {
-                                scan.loc = saved_loc;
-                                blank_range(&mut stripped, hdr_byte, end);
-                                blank_closing = true;
-                            } else {
-                                blank_range(&mut stripped, i, end);
-                            }
-                            line_code = false;
-                            skip = SkipState::InInnerCfgBlock {
-                                target_brace_depth: brace_depth - 1,
-                                blank_closing_brace: blank_closing,
-                            };
-                            saw_mod = false;
-                            mod_ident.clear();
-                            pending_paths = ModulePaths::default();
-                            vis_byte_start = None;
+            if opener.bang.is_some() {
+                outer_attr_start = None;
+                if is_test_cfg_attr(attr) {
+                    if brace_depth == 0 {
+                        scan.whole_file_cfg_test = true;
+                        scan.loc = 0;
+                        line_code = false;
+                        blank_range(&mut stripped, 0, len);
+                        skip = SkipState::WholeFile;
+                        saw_mod = false;
+                        mod_ident.clear();
+                        pending_paths = ModulePaths::default();
+                        vis_byte_start = None;
+                    } else if skip == SkipState::None {
+                        let mut blank_closing = false;
+                        if let Some(&(bd, saved_loc, hdr_byte, fresh_mod)) = block_snapshots.last()
+                            && bd == brace_depth
+                            && fresh_mod
+                        {
+                            scan.loc = saved_loc;
+                            blank_range(&mut stripped, hdr_byte, end);
+                            blank_closing = true;
                         } else {
                             blank_range(&mut stripped, i, end);
                         }
-                        i = end;
-                        continue;
-                    }
-                    if skip == SkipState::None {
-                        count_attribute_lines(bytes, i, opener, end, &mut line_code, &mut scan.loc);
+                        line_code = false;
+                        skip = SkipState::InInnerCfgBlock {
+                            target_brace_depth: brace_depth - 1,
+                            blank_closing_brace: blank_closing,
+                        };
+                        saw_mod = false;
+                        mod_ident.clear();
+                        pending_paths = ModulePaths::default();
+                        vis_byte_start = None;
                     } else {
                         blank_range(&mut stripped, i, end);
                     }
                     i = end;
                     continue;
                 }
-
-                // Outer attribute `#[...]`
                 if skip == SkipState::None {
-                    outer_attr_start.get_or_insert(i);
-                }
-                match extract_path_attr(attr) {
-                    Ok(Some(path)) => pending_paths.explicit = Some(path),
-                    Ok(None) => collect_cfg_attr_paths(attr, &mut pending_paths),
-                    Err(()) => pending_paths.unresolved = true,
-                }
-                if is_test_cfg_attr(attr) {
-                    blank_range(&mut stripped, outer_attr_start.take().unwrap_or(i), end);
-                    if skip == SkipState::None {
-                        skip = SkipState::AwaitingItem {
-                            rb: 0,
-                            rp: 0,
-                            rk: 0,
-                            ra: 0,
-                            kind: DeclKind::Unknown,
-                            saw_const_modifier: false,
-                        };
-                        saw_mod = false;
-                        mod_ident.clear();
-                        vis_byte_start = None;
-                    }
-                    i = end;
-                    continue;
-                }
-                if skip == SkipState::None {
-                    mark_block_not_fresh(&mut block_snapshots, brace_depth);
-                    vis_byte_start = None;
                     count_attribute_lines(bytes, i, opener, end, &mut line_code, &mut scan.loc);
                 } else {
                     blank_range(&mut stripped, i, end);
@@ -356,6 +317,43 @@ pub fn analyze_rust_source_impl(src: &str, capture_stripped: bool) -> RustSource
                 i = end;
                 continue;
             }
+
+            // Outer attribute `#[...]`
+            if skip == SkipState::None {
+                outer_attr_start.get_or_insert(i);
+            }
+            match extract_path_attr(attr) {
+                Ok(Some(path)) => pending_paths.explicit = Some(path),
+                Ok(None) => collect_cfg_attr_paths(attr, &mut pending_paths),
+                Err(()) => pending_paths.unresolved = true,
+            }
+            if is_test_cfg_attr(attr) {
+                blank_range(&mut stripped, outer_attr_start.take().unwrap_or(i), end);
+                if skip == SkipState::None {
+                    skip = SkipState::AwaitingItem {
+                        rb: 0,
+                        rp: 0,
+                        rk: 0,
+                        ra: 0,
+                        kind: DeclKind::Unknown,
+                        saw_const_modifier: false,
+                    };
+                    saw_mod = false;
+                    mod_ident.clear();
+                    vis_byte_start = None;
+                }
+                i = end;
+                continue;
+            }
+            if skip == SkipState::None {
+                mark_block_not_fresh(&mut block_snapshots, brace_depth);
+                vis_byte_start = None;
+                count_attribute_lines(bytes, i, opener, end, &mut line_code, &mut scan.loc);
+            } else {
+                blank_range(&mut stripped, i, end);
+            }
+            i = end;
+            continue;
         }
 
         outer_attr_start = None;

@@ -1606,15 +1606,19 @@ mod tests {
         let f = repo_root().join("data/fixtures/bd-005").join(rel);
         fs::read_to_string(if f.exists() { f } else { repo_root().join(rel) }).expect(rel)
     }
-    fn eval_fix(
-        sl: &str, tc: &str, pr: &str, pid: Option<&str>, meta: Option<&str>, lock: Option<&[u8]>,
-        inv: Option<&str>, rec: Option<&str>, as_of: &str, req_fresh: bool, req_res: bool,
-    ) -> StackCheckReport {
+    fn fixture_input<'a>(sl: &'a str, tc: &'a str, pr: &'a str) -> StackCheckInput<'a> {
+        StackCheckInput {
+            stack_lock_src: sl, toolchain_src: tc, profiles_src: pr, profile_id: None,
+            metadata_src: None, lock_bytes: None, inventory_src: None, receipt_src: None,
+            fixture_root: None, as_of_date: Some("2026-11-30"),
+            require_fresh: false, require_resolved_invocation: false,
+        }
+    }
+
+    fn eval_fix(input: StackCheckInput<'_>) -> StackCheckReport {
         evaluate_stack_lock(&StackCheckInput {
-            stack_lock_src: sl, toolchain_src: tc, profiles_src: pr, profile_id: pid,
-            metadata_src: meta, lock_bytes: lock, inventory_src: inv, receipt_src: rec,
             fixture_root: Some(&repo_root().join("data/fixtures/bd-005")),
-            as_of_date: Some(as_of), require_fresh: req_fresh, require_resolved_invocation: req_res,
+            ..input
         })
     }
 
@@ -1689,8 +1693,13 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         for (label, metadata) in [("unresolved", unresolved), ("partial", partial)] {
             let text = JsonValue::Object(metadata).to_canonical_json();
-            let report = eval_fix(&sl, &tc, &profiles, Some("m0"), Some(&text), Some(lock.as_bytes()),
-                None, None, "2026-11-30", false, true);
+            let report = eval_fix(StackCheckInput {
+                profile_id: Some("m0"),
+                metadata_src: Some(&text),
+                lock_bytes: Some(lock.as_bytes()),
+                require_resolved_invocation: true,
+                ..fixture_input(&sl, &tc, &profiles)
+            });
             assert!(report.has_diagnostic("profile_lacks_resolved_invocation"), "{label}: {:?}", report.diagnostics);
             assert!(report.resolved_graph_digest.is_none() && report.inventory_digest.is_none(), "{label}");
 
@@ -1711,7 +1720,12 @@ mod tests {
     #[test]
     fn pin_checksum_bitflip() {
         let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/bitflip_asupersync.lock"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("pin_checksum_mismatch"));
     }
@@ -1719,7 +1733,12 @@ mod tests {
     #[test]
     fn pin_wrong_source() {
         let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/wrong_source_git_asupersync.json"), read_fix("locks/m0.lock"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("pin_wrong_source"));
     }
@@ -1727,7 +1746,12 @@ mod tests {
     #[test]
     fn pin_rev_mismatch() {
         let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/ancestor_fsqlite.json"), read_fix("locks/ancestor_fsqlite.lock"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("pin_rev_mismatch"));
     }
@@ -1735,7 +1759,13 @@ mod tests {
     #[test]
     fn inventory_stale() {
         let (sl, tc, pr, meta, lock, inv) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/m0_edited_stale.lock"), read_fix("inventories/m0_golden.json"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("inventory_stale"));
     }
@@ -1751,7 +1781,13 @@ mod tests {
         assert_eq!(inventory_packages_digest(&inventory.packages), inventory.inventory_digest);
         inventory.packages[0].pin.push_str("-changed");
         let mutated = inventory.to_json_value().to_canonical_json();
-        let report = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), Some(&mutated), None, "2026-11-30", false, false);
+        let report = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&mutated),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(report.exit_code(), 8);
         assert!(report.has_diagnostic("inventory_digest_mismatch"));
     }
@@ -1759,7 +1795,12 @@ mod tests {
     #[test]
     fn confined_to_breach() {
         let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/confined_to_breach.json"), read_fix("locks/m0.lock"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH) && r.has_diagnostic("confined_to_breach"));
     }
@@ -1767,7 +1808,12 @@ mod tests {
     #[test]
     fn second_identity() {
         let (sl, tc, pr, meta, lock) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/second_asupersync_id.json"), read_fix("locks/m0.lock"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_SECOND_ASUPERSYNC_ID));
         assert!(r.second_identities.len() >= 2 && r.second_identities.iter().any(|s| s.contains("0.7.0")) && r.second_identities.iter().any(|s| s.contains("0.6.2")));
@@ -1776,7 +1822,7 @@ mod tests {
     #[test]
     fn toolchain_drift() {
         let (sl, tc, pr) = (pinned_three_row_lock(), read_fix("toolchain/drifted_2026_09_15.toml"), read_fix("registries/build_profiles.toml"));
-        let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+        let r = eval_fix(fixture_input(&sl, &tc, &pr));
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_TOOLCHAIN_MISMATCH) && r.has_diagnostic("toolchain_drift"));
     }
@@ -1784,10 +1830,17 @@ mod tests {
     #[test]
     fn stale_foundation() {
         let (sl, tc, pr) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
-        let warn = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-12-15", false, false);
+        let warn = eval_fix(StackCheckInput {
+            as_of_date: Some("2026-12-15"),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(warn.exit_code(), 0);
         assert!(warn.has_warning_refusal(REFUSAL_FOUNDATION_STALE) && warn.stale_rows.iter().any(|r| r.row_id == "FD-FSQL-00"));
-        let strict = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-12-15", true, false);
+        let strict = eval_fix(StackCheckInput {
+            as_of_date: Some("2026-12-15"),
+            require_fresh: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(strict.exit_code(), 8);
         assert!(strict.has_refusal(REFUSAL_FOUNDATION_STALE));
     }
@@ -1797,12 +1850,12 @@ mod tests {
         let (sl, tc) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"));
         for bad in ["profiles/unknown_fallback.toml", "profiles/unknown_field.toml", "profiles/missing_triple.toml"] {
             let pr = read_fix(bad);
-            let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+            let r = eval_fix(fixture_input(&sl, &tc, &pr));
             assert_eq!(r.exit_code(), 1, "{bad} must fail");
             assert!(r.has_diagnostic("profile_schema_invalid"));
         }
         let empty = read_fix("data/fixtures/bd-001/build_profiles.toml");
-        let r = eval_fix(&sl, &tc, &empty, None, None, None, None, None, "2026-11-30", false, false);
+        let r = eval_fix(fixture_input(&sl, &tc, &empty));
         assert_eq!(r.exit_code(), 1);
         assert!(r.has_diagnostic("missing_profile"));
     }
@@ -1816,14 +1869,24 @@ mod tests {
             read_fix("registries/build_profiles.toml"), read_fix("metadata/ftui_asupersync_executor.json"),
             read_fix("locks/m0_with_ftui.lock"),
         );
-        let r_iso = eval_fix(&sl_iso, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r_iso = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl_iso, &tc, &pr)
+        });
         assert_eq!(r_iso.exit_code(), 1);
         assert_eq!(r_iso.diagnostics.len(), 1, "expected ONLY check_features diagnostic, got {:?}", r_iso.diagnostics);
         assert_eq!(r_iso.diagnostics[0].code, "accidental_ftui_executor_activation");
 
         // Original fixture with FD-FTUI-00 features=[] triggers BOTH verify_pkg_row and check_features with distinct codes.
         let sl = read_fix("locks/stack_with_ftui.lock");
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 1);
         assert!(r.has_diagnostic("unadmitted_feature_activation") && r.has_diagnostic("accidental_ftui_executor_activation"));
     }
@@ -1835,7 +1898,12 @@ mod tests {
             read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_kill_fsql_breach.json"),
             read_fix("locks/m0.lock"),
         );
-        let r = eval_fix(&sl, &tc, &pr, Some("m0-kill-fsql"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0-kill-fsql"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 1);
         assert_eq!(r.diagnostics.len(), 1, "expected ONLY fallback_breach, got {:?}", r.diagnostics);
         assert_eq!(r.diagnostics[0].code, "fallback_breach");
@@ -1844,7 +1912,7 @@ mod tests {
     #[test]
     fn fsql_ancestor_floor_isolated() {
         let (sl, tc, pr) = (read_fix("locks/stack_ancestor_fsql_floor.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
-        let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+        let r = eval_fix(fixture_input(&sl, &tc, &pr));
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
         assert_eq!(r.diagnostics.len(), 1, "expected ONLY pin_rev_precedes_floor, got {:?}", r.diagnostics);
@@ -1858,7 +1926,12 @@ mod tests {
             read_fix("registries/build_profiles.toml"), read_fix("metadata/split_cx_coupled_bump.json"),
             read_fix("locks/split_cx_coupled_bump.lock"),
         );
-        let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_SECOND_ASUPERSYNC_ID), "split_cx_coupled_bump must emit FPLINE-REF-501");
         assert!(r.has_diagnostic("split_cx_coupled_bump") && !r.has_diagnostic("second_identity"));
@@ -1875,7 +1948,7 @@ mod tests {
             assert!(parse_build_profiles_toml(&pr).is_ok(), "{fixture} must pass parse_build_profiles_toml to reach post-parse checks");
             let err = validate_build_profiles_schema(&pr).expect_err("must fail validate_build_profiles_schema");
             assert!(err.contains(expected_substr), "{fixture}: unexpected err `{err}`");
-            let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+            let r = eval_fix(fixture_input(&sl, &tc, &pr));
             assert_eq!(r.exit_code(), 1);
             assert_eq!(r.diagnostics.len(), 1);
             assert_eq!(r.diagnostics[0].code, "profile_schema_invalid");
@@ -1890,7 +1963,13 @@ mod tests {
             read_fix("locks/m0.lock"),
         );
         for rec_file in ["receipts/m0_wrong_invocation_mode.json", "receipts/m0_empty_cargo_argv.json"] {
-            let r = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, Some(&read_fix(rec_file)), "2026-11-30", false, false);
+            let r = eval_fix(StackCheckInput {
+                profile_id: Some("m0"),
+                metadata_src: Some(&meta),
+                lock_bytes: Some(lock.as_bytes()),
+                receipt_src: Some(&read_fix(rec_file)),
+                ..fixture_input(&sl, &tc, &pr)
+            });
             assert_eq!(r.exit_code(), 1, "{rec_file}");
             assert_eq!(r.diagnostics.len(), 1, "{rec_file}: expected ONLY invocation guard, got {:?}", r.diagnostics);
             assert_eq!(r.diagnostics[0].code, "profile_lacks_resolved_invocation");
@@ -1905,7 +1984,14 @@ mod tests {
             let mut mutated = receipt.clone();
             mutated.insert("cargo_argv".into(), JsonValue::Array(incomplete));
             let text = JsonValue::Object(mutated).to_canonical_json();
-            let report = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, Some(&text), "2026-11-30", false, true);
+            let report = eval_fix(StackCheckInput {
+                profile_id: Some("m0"),
+                metadata_src: Some(&meta),
+                lock_bytes: Some(lock.as_bytes()),
+                receipt_src: Some(&text),
+                require_resolved_invocation: true,
+                ..fixture_input(&sl, &tc, &pr)
+            });
             assert_eq!(report.exit_code(), 1, "{flag}");
             assert_eq!(report.diagnostics.len(), 1, "{flag}: {:?}", report.diagnostics);
             assert_eq!(report.diagnostics[0].code, "profile_lacks_resolved_invocation");
@@ -1950,7 +2036,16 @@ mod tests {
     #[test]
     fn kill_fsql_lawful_absence_accepted() {
         let (sl, tc, pr, meta, lock, inv, rec) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_kill_fsql_clean.json"), read_fix("locks/m0-kill-fsql.lock"), read_fix("inventories/m0_kill_fsql_golden.json"), read_fix("receipts/m0_kill_fsql_valid.json"));
-        let r = eval_fix(&sl, &tc, &pr, Some("m0-kill-fsql"), Some(&meta), Some(lock.as_bytes()), Some(&inv), Some(&rec), "2026-11-30", true, true);
+        let r = eval_fix(StackCheckInput {
+            profile_id: Some("m0-kill-fsql"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            receipt_src: Some(&rec),
+            require_fresh: true,
+            require_resolved_invocation: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r.exit_code(), 0, "{:?}", r.diagnostics);
         assert_eq!(r.stage_key.as_deref(), Some("M0/profile:m0-kill-fsql"));
     }
@@ -1962,9 +2057,30 @@ mod tests {
             read_fix("metadata/m0_clean.json"), read_fix("metadata/m0_reordered.json"), read_fix("metadata/m0_with_dev_edge.json"),
             read_fix("locks/m0.lock"), read_fix("inventories/m0_golden.json"),
         );
-        let r0 = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&m_base), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", true, false);
-        let r1 = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&m_reord), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", true, false);
-        let r2 = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&m_dev), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", true, false);
+        let r0 = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&m_base),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            require_fresh: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        let r1 = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&m_reord),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            require_fresh: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        let r2 = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&m_dev),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            require_fresh: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r0.exit_code(), 0);
         assert_eq!(r1.exit_code(), 0);
         assert_eq!(r2.exit_code(), 0);
@@ -1972,12 +2088,24 @@ mod tests {
         assert_eq!(r0.inventory_digest, r2.inventory_digest);
 
         let m_feat = m_base.replace("\"features\": [\n          \"m0\"\n        ]", "\"features\": [\"m0\", \"extra-feat\"]");
-        let rf = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&m_feat), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", false, false);
+        let rf = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&m_feat),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_ne!(rf.inventory_digest, r0.inventory_digest);
         assert_eq!(rf.exit_code(), 8);
 
         let m_src = m_base.replace("0.17.8", "0.17.9");
-        let rs = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&m_src), Some(lock.as_bytes()), Some(&inv), None, "2026-11-30", false, false);
+        let rs = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&m_src),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_ne!(rs.inventory_digest, r0.inventory_digest);
         assert_eq!(rs.exit_code(), 8);
     }
@@ -1985,13 +2113,26 @@ mod tests {
     #[test]
     fn version_subject_bindings_round_trip_and_slo_sub_05() {
         let (sl, tc, pr, meta, lock, inv) = (pinned_three_row_lock(), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"), read_fix("metadata/m0_clean.json"), read_fix("locks/m0.lock"), read_fix("inventories/m0_golden.json"));
-        let no_inv = eval_fix(&sl, &tc, &pr, Some("m0"), None, None, None, None, "2026-11-30", false, true);
+        let no_inv = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            require_resolved_invocation: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(no_inv.exit_code(), 1);
         assert!(no_inv.has_diagnostic("profile_lacks_resolved_invocation"));
 
         let t0 = Instant::now();
         let rec_ok = read_fix("receipts/m0_valid.json");
-        let ok = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), Some(&inv), Some(&rec_ok), "2026-11-30", true, true);
+        let ok = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta),
+            lock_bytes: Some(lock.as_bytes()),
+            inventory_src: Some(&inv),
+            receipt_src: Some(&rec_ok),
+            require_fresh: true,
+            require_resolved_invocation: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(ok.exit_code(), 0, "{:?}", ok.diagnostics);
         assert!(ok.stack_lock_digest.is_some() && ok.manifest_digest.is_some() && ok.lock_digest.is_some() && ok.resolved_graph_digest.is_some());
         assert_eq!(ok.stage_key.as_deref(), Some("M0/profile:m0"));
@@ -2007,7 +2148,13 @@ mod tests {
             ("receipts/m0_wrong_lock.json", "receipt_lock_mismatch"),
             ("receipts/m0_missing_invocation.json", "profile_lacks_resolved_invocation"),
         ] {
-            let bad = eval_fix(&sl, &tc, &pr, Some("m0"), Some(&meta), Some(lock.as_bytes()), None, Some(&read_fix(rec_file)), "2026-11-30", false, false);
+            let bad = eval_fix(StackCheckInput {
+                profile_id: Some("m0"),
+                metadata_src: Some(&meta),
+                lock_bytes: Some(lock.as_bytes()),
+                receipt_src: Some(&read_fix(rec_file)),
+                ..fixture_input(&sl, &tc, &pr)
+            });
             assert_eq!(bad.exit_code(), 1, "{rec_file}");
             assert!(bad.has_diagnostic(diag), "{rec_file} missing {diag}");
         }
@@ -2024,12 +2171,19 @@ mod tests {
 
         // Matching Cargo.lock -> PASS (exit 0).
         let clean_lock = read_fix("locks/cargo_fd_core_00_clean.lock");
-        let ok = eval_fix(&sl, &tc, &pr, None, None, Some(clean_lock.as_bytes()), None, None, "2026-11-30", true, false);
+        let ok = eval_fix(StackCheckInput {
+            lock_bytes: Some(clean_lock.as_bytes()),
+            require_fresh: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(ok.exit_code(), 0, "{:?}", ok.diagnostics);
 
         // Checksum mismatch between FD-CORE-00 crates[] and Cargo.lock -> FAIL (FPLINE-REF-500, ONLY crate_pin_checksum_mismatch).
         let bad_cs_lock = read_fix("locks/cargo_fd_core_00_bad_checksum.lock");
-        let r_cs = eval_fix(&sl, &tc, &pr, None, None, Some(bad_cs_lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r_cs = eval_fix(StackCheckInput {
+            lock_bytes: Some(bad_cs_lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r_cs.exit_code(), 8);
         assert!(r_cs.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
         assert_eq!(r_cs.diagnostics.len(), 1, "expected ONLY crate_pin_checksum_mismatch, got {:?}", r_cs.diagnostics);
@@ -2037,7 +2191,10 @@ mod tests {
 
         // Version mismatch between FD-CORE-00 crates[] pin and Cargo.lock -> FAIL (FPLINE-REF-500, ONLY crate_pin_version_mismatch).
         let wrong_ver_lock = read_fix("locks/cargo_fd_core_00_wrong_version.lock");
-        let r_ver = eval_fix(&sl, &tc, &pr, None, None, Some(wrong_ver_lock.as_bytes()), None, None, "2026-11-30", false, false);
+        let r_ver = eval_fix(StackCheckInput {
+            lock_bytes: Some(wrong_ver_lock.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(r_ver.exit_code(), 8);
         assert!(r_ver.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
         assert_eq!(r_ver.diagnostics.len(), 1, "expected ONLY crate_pin_version_mismatch, got {:?}", r_ver.diagnostics);
@@ -2053,7 +2210,7 @@ mod tests {
     #[test]
     fn live_lock_missing_required_row_rejected() {
         let (sl, tc, pr) = (read_fix("locks/stack_missing_required_row.lock"), read_fix("rust-toolchain.toml"), read_fix("registries/build_profiles.toml"));
-        let r = eval_fix(&sl, &tc, &pr, None, None, None, None, None, "2026-11-30", false, false);
+        let r = eval_fix(fixture_input(&sl, &tc, &pr));
         assert_eq!(r.exit_code(), 8);
         assert!(r.has_refusal(REFUSAL_STACK_LOCK_MISMATCH));
         assert_eq!(r.diagnostics.len(), 1, "expected ONLY missing_foundation_row, got {:?}", r.diagnostics);
@@ -2073,7 +2230,11 @@ mod tests {
             assert!(parsed.rows.contains_key("FD-CORE-00"), "live franken-stack.lock missing FD-CORE-00 while crates/fpline-core is active");
         }
         let cargo_lock = fs::read(repo_root().join("Cargo.lock")).ok();
-        let live = eval_fix(&sl, &tc, &pr, None, None, cargo_lock.as_deref(), None, None, "2026-11-30", true, false);
+        let live = eval_fix(StackCheckInput {
+            lock_bytes: cargo_lock.as_deref(),
+            require_fresh: true,
+            ..fixture_input(&sl, &tc, &pr)
+        });
         assert_eq!(live.exit_code(), 0, "{:?}", live.diagnostics);
         let summary = verify_bd_005_fixture_suite(repo_root(), &repo_root().join("data/fixtures/bd-005")).unwrap();
         assert!(summary.failures.is_empty() && summary.cases_failed == 0, "{:?}", summary.failures);

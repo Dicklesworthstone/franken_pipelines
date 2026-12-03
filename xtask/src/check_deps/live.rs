@@ -617,14 +617,14 @@ impl LiveProfileCheck<'_> {
             code = code.max(report.exit_code()).max(u8::from(!deny_ok));
             processes.push(jobj(vec![
                 ("binary", jstr(bin)),
-                ("invocation", jstr(&format!("cargo {}", args.join(" ")))),
+                ("invocation", jstr(format!("cargo {}", args.join(" ")))),
                 (
                     "unit_graph_digest",
-                    jstr(&blake3_digest(units.to_canonical_json().as_bytes())),
+                    jstr(blake3_digest(units.to_canonical_json().as_bytes())),
                 ),
                 (
                     "metadata_digest",
-                    jstr(&blake3_digest(projected.as_bytes())),
+                    jstr(blake3_digest(projected.as_bytes())),
                 ),
                 ("check_deps", report.to_json_value()),
                 (
@@ -657,7 +657,7 @@ impl LiveProfileCheck<'_> {
                 ("lock_digest", jstr(&lock_digest)),
                 (
                     "metadata_invocation",
-                    jstr(&format!("cargo {}", metadata_args.join(" "))),
+                    jstr(format!("cargo {}", metadata_args.join(" "))),
                 ),
                 ("processes", JsonValue::Array(processes)),
             ]),
@@ -728,7 +728,7 @@ pub(super) fn run(
         }
         let mut fields = vec![
             ("profile_id", jstr(&profile.id)),
-            ("profile_row_digest", jstr(&profile.row_digest())),
+            ("profile_row_digest", jstr(profile.row_digest())),
         ];
         if let Some(proof) = profile_activation(&profile, &workspace).inactive_proof(&profile.id) {
             inactive = true;
@@ -755,7 +755,7 @@ pub(super) fn run(
                     blocked = true;
                     (
                         NOT_RUN,
-                        jstr(&format!("cargo-deny version {observed}; required {CARGO_DENY_VERSION}")),
+                        jstr(format!("cargo-deny version {observed}; required {CARGO_DENY_VERSION}")),
                         jstr("tool_version_mismatch"),
                         JsonValue::Null,
                         jobj(vec![
