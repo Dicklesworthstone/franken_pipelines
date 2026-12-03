@@ -11,10 +11,25 @@ use fpline_units::{formats::testlog::{self, Record, Value}, hash};
 use records_common::{disclosure, known, legal_spec};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Instant as Stopwatch, SystemTime, UNIX_EPOCH},
 };
+
+/// The checked-out commit id, or the literal label `snapshot` when the source tree has no `.git`
+/// (remote clean-overlay workers), matching `commit_digest` in `tests/e2e/testlog_v1.py`. The
+/// label never imitates a commit id, and a tree that has `.git` but cannot resolve HEAD still fails.
+fn source_commit_or_snapshot(root: &Path) -> String {
+    if !root.join(".git").exists() {
+        return "snapshot".to_owned();
+    }
+    let out = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(root).output().unwrap();
+    assert!(out.status.success(), "testlog needs the actual source checkout commit");
+    let head = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+    assert_eq!(head.len(), 40);
+    assert!(head.bytes().all(|b| b.is_ascii_hexdigit()));
+    head
+}
 
 fn decision_scope() -> FilingDecisionScope {
     FilingDecisionScope {
@@ -86,11 +101,7 @@ struct Log {
 impl Log {
     fn new() -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let commit = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(root).output().unwrap();
-        assert!(commit.status.success(), "testlog needs the actual source checkout commit");
-        let source_commit = String::from_utf8(commit.stdout).unwrap().trim().to_owned();
-        assert_eq!(source_commit.len(), 40);
-        assert!(source_commit.bytes().all(|b| b.is_ascii_hexdigit()));
+        let source_commit = source_commit_or_snapshot(&root);
         let date = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().unwrap();
         assert!(date.status.success(), "testlog timestamp capture failed");
         let timestamp = String::from_utf8(date.stdout).unwrap().trim().to_owned();

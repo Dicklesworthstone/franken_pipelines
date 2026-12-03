@@ -3,7 +3,7 @@ use common::*;
 use fpline_authz::*;
 use fpline_core::hash::hash;
 use fpline_formats::testlog::{self, Record, Value};
-use std::{collections::BTreeMap, path::PathBuf, process::Command, time::{Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, process::Command, time::{Instant, SystemTime, UNIX_EPOCH}};
 
 fn typed(text: &str, expected: bool) -> Value {
     let mut pairs = vec![("t".into(), Value::string("str")), ("v".into(), Value::string(text))];
@@ -14,6 +14,17 @@ fn object(pairs: Vec<(&str, Value)>) -> Value {
     Value::Object(pairs.into_iter().map(|(key, value)| (key.into(), value)).collect())
 }
 fn digest(bytes: &[u8]) -> String { format!("blake3:{}", hash(bytes)) }
+/// The checked-out commit id, or the literal label `snapshot` when the source tree has no `.git`
+/// (remote clean-overlay workers), matching `commit_digest` in `tests/e2e/testlog_v1.py`. The
+/// label never imitates a commit id, and a tree that has `.git` but cannot resolve HEAD still fails.
+fn source_commit_or_snapshot(root: &Path) -> String {
+    if !root.join(".git").exists() { return "snapshot".to_owned(); }
+    let out = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(root).output().unwrap();
+    assert!(out.status.success(), "testlog needs the actual source commit");
+    let head = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+    assert!(head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit()), "HEAD is not a commit id: {head}");
+    head
+}
 struct Log {
     records: Vec<Record>, timestamp: String, run_id: String, start: Instant,
     inputs: BTreeMap<String, String>, failures: usize,
@@ -21,15 +32,14 @@ struct Log {
 impl Log {
     fn new(registry: &RoleRegistry) -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let commit = Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&root).output().unwrap();
-        assert!(commit.status.success(), "testlog needs the actual source commit");
+        let commit = source_commit_or_snapshot(&root);
         let date = Command::new("date").args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().unwrap();
         assert!(date.status.success(), "testlog timestamp capture failed");
         let timestamp = String::from_utf8(date.stdout).unwrap().trim().to_owned();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let run_id = format!("BD-034.{}.{}", std::process::id(), now.as_nanos());
         let inputs = BTreeMap::from([
-            ("commit".into(), digest(&commit.stdout)),
+            ("commit".into(), digest(commit.as_bytes())),
             ("registry".into(), format!("blake3:{}", registry.pin().digest())),
             ("fixtures".into(), digest(fixture_text().as_bytes())),
             ("stack_lock".into(), digest(include_bytes!("../../../franken-stack.lock"))),
