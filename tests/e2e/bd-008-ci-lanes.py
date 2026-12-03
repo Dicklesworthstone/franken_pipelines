@@ -63,7 +63,10 @@ FORMATS_OUTPUTS_FIXTURE = {
     "schema": "fpline.bd013_encoded_outputs/1",
     **{key: tl.blake3_bytes(key.encode()) for key in ("fmt_qty_1_v1", "fmt_testlog_1_v1", "kit_dispatch_v3")},
 }
-FORMATS_OUT_DIGEST = tl.blake3_bytes(tl.canonical_json(FORMATS_OUTPUTS_FIXTURE).encode())
+# check-ci canonicalizes manifest keys in sorted order before hashing.
+FORMATS_OUT_DIGEST = tl.blake3_bytes(
+    tl.canonical_json(dict(sorted(FORMATS_OUTPUTS_FIXTURE.items()))).encode("utf-8")
+)
 
 git_label, commit_dig = tl.commit_digest(
     REPO_ROOT, [lanes_digest, wf_digest, lock_digest, golden_mf_digest]
@@ -356,6 +359,17 @@ try:
         "candidate_rev does not match",
         {**formats_fixture, "candidate_rev": "2" * 40},
     ))
+    formats_digest_mismatch = (
+        f"ci_formats_receipt ({formats_path}): formats output digest disagrees with the encoded output manifest"
+    )
+    receipt_cases.append((
+        "negative.workflow_reported_receipt_formats_digest_mismatch", control, profiles_bytes,
+        formats_digest_mismatch,
+        {
+            **formats_fixture,
+            "formats_output_digest": tl.blake3_bytes(tl.canonical_json(FORMATS_OUTPUTS_FIXTURE).encode("utf-8")),
+        },
+    ))
     for name, fixture, layer_bytes, diag, formats_case in receipt_cases:
         with open(lane_path, "w", encoding="utf-8") as fh:
             json.dump(fixture, fh)
@@ -376,9 +390,16 @@ try:
             inputs=fixture_inputs,
             expect_rc=0 if diag is None else 1,
             expected_src="BD-008/workflow-reported-provenance/fixture",
+            fault={
+                "class": "formats_output_digest_mismatch",
+                "control": "check-ci",
+                "library": fixtures_mf_digest,
+                "trial": 0,
+            } if diag == formats_digest_mismatch else None,
             extra_check=lambda _o, _e, p, code=diag: (
                 isinstance(p, dict) and (
                     p.get("verdict") == "PASS" if code is None
+                    else p.get("diagnostics") == [code] if code == formats_digest_mismatch
                     else any(code in item for item in p.get("diagnostics", []))
                 ),
                 f"unexpected receipt fixture verdict: {p}",
