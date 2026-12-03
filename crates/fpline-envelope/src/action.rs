@@ -292,6 +292,7 @@ impl Action {
         // ActionSpec accepts in-process values as well as bounded decoded input.
         // Refuse excessive depth/size before to_value can clone the argument tree.
         crate::json::encode_object(&self.args)?;
+        crate::envelope::reject_audit_fields(&self.args, 0)?;
         token(&self.why,"why")?;
         self.bindings.validate(&self.args)?;
         if let Some(anchor)=&self.anchor {

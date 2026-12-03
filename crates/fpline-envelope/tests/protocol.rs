@@ -119,7 +119,7 @@ fn untrusted_text_cannot_populate_next_actions(){
 
 #[test]
 fn exit_table_and_freshness_context_are_exact(){
-    for (code,exit) in [(184,3),(305,7),(505,9),(540,4),(560,6),(561,6),(618,7),(533,8)] {
+    for (code,exit) in [(184,3),(305,7),(307,7),(505,9),(540,4),(560,6),(561,6),(618,7),(533,8)] {
         assert_eq!(ExitCode::for_refusal(code,FreshnessPolicy::Warning).unwrap() as u8,exit);
     }
     assert_eq!(ExitCode::for_refusal(507,FreshnessPolicy::Warning).unwrap(),ExitCode::Ok);
@@ -204,6 +204,63 @@ fn spec()->ActionSpec{
         bindings:ActionBindings::default(),why:"Prepare the Ratebase packet".into(),
     }
 }
+
+#[test]
+fn actor_visible_open_maps_reject_sealed_audit_keys() {
+    let world = WorldId::parse("shp.demo").unwrap();
+    let context = ActionContext {
+        world: &world, mode: Mode::Shadow, principal: "alice", interactive: false,
+        expected_schema_version: 1,
+    };
+    let action = Action::from_registry(&row(), spec(), &context).unwrap();
+    let result = frame(Event::Result).with_actions(vec![action.clone()]).unwrap();
+    let fix = Refusal::new(307, "FlagAssertion", "Protected output.", vec![], vec![action]).unwrap();
+    let nested = Refusal::new(305, "WorldMismatch", "Scope changed.", vec![], vec![]).unwrap()
+        .with_also_failing(vec![fix.clone()]).unwrap();
+    let direct = Envelope::from_outcome("query.run", None, Mode::Shadow, Err(fix)).unwrap();
+    let nested = Envelope::from_outcome("query.run", None, Mode::Shadow, Err(nested)).unwrap();
+
+    fn put_sealed_key(target: &mut BTreeMap<String, JsonValue>, key: &str) {
+        let object = JsonValue::Object(BTreeMap::from([(key.into(), JsonValue::Null)]));
+        target.insert("fixture_metadata".into(), JsonValue::Array(vec![object]));
+    }
+    fn first_item(value: &mut JsonValue) -> &mut JsonValue {
+        let JsonValue::Array(items) = value else { panic!("expected list") };
+        &mut items[0]
+    }
+    let expected = EnvelopeError::InvalidField("sealed audit field in actor-visible map".into());
+    for key in ["approver_member", "sim_act_audit"] {
+        let mut payload = data();
+        payload.insert(key.into(), JsonValue::Null);
+        assert_eq!(Envelope::result("query.run", None, Mode::Shadow, payload), Err(expected.clone()));
+        let mut nested_data = data();
+        put_sealed_key(&mut nested_data, key);
+        assert_eq!(Envelope::result("query.run", None, Mode::Shadow, nested_data), Err(expected.clone()));
+        let mut input = spec();
+        input.args.insert(key.into(), JsonValue::Null);
+        assert_eq!(Action::from_registry(&row(), input, &context), Err(expected.clone()));
+
+        for (envelope, nested_fix) in [(&result, false), (&direct, false), (&nested, true)] {
+            // Each wire shape is otherwise valid, including its action and fixes.
+            let mut wire = envelope.to_value().unwrap();
+            assert_eq!(&decode(&wire).unwrap(), envelope);
+            let top = map(&mut wire);
+            let actions = if envelope.event() == Event::Result {
+                top.get_mut("next_actions").unwrap()
+            } else {
+                let refusal = map(top.get_mut("refusal").unwrap());
+                if nested_fix {
+                    map(first_item(refusal.get_mut("also_failing").unwrap())).get_mut("fix").unwrap()
+                } else {
+                    refusal.get_mut("fix").unwrap()
+                }
+            };
+            let args = map(first_item(actions)).get_mut("args").unwrap();
+            put_sealed_key(map(args), key);
+            assert_eq!(decode(&wire), Err(expected.clone()));
+        }
+    }
+}
 #[test]
 fn callable_actions_bind_registry_route_schema_world_and_exactly_one_key(){
     let world=WorldId::parse("shp.demo").unwrap();
@@ -278,8 +335,6 @@ fn continuation_tokens_retain_the_original_cut_and_reject_any_authority_change()
     let cursor=codec.resume(&token,&scope).unwrap();
     assert_eq!(cursor.scope(),&scope);
     assert_eq!(cursor.sort_key(),"2026-11-30:row42");
-    // A concurrent append does not change a continuation's authorized cut.
-    assert!(codec.resume(&token,&scope).is_ok());
     for (changed,reason) in [
         (PageScope::new("anc_later","alice",1,query).unwrap(),ScopeChange::Anchor),
         (PageScope::new("anc_original","bob",1,query).unwrap(),ScopeChange::Principal),
