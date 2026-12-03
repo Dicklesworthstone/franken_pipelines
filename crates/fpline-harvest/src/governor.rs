@@ -393,6 +393,45 @@ impl GovernedDispatch {
     { self.admission.project(catalog, policy, context) }
 }
 
+fn bounded(value: &str) -> Result<(), GovernorError> {
+    if value.is_empty() || value.len() > 256
+        || !value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b':' | b'/'))
+    { Err(GovernorError::InvalidRequest) } else { Ok(()) }
+}
+fn nonzero(value: Digest) -> bool { value.as_bytes().iter().any(|byte| *byte != 0) }
+fn host_for(endpoint: &str) -> Result<String, GovernorError> {
+    let url = crate::url::Url::parse(endpoint).map_err(|_| GovernorError::InvalidEndpoint)?;
+    let (_, authority) = url.origin.split_once("://").ok_or(GovernorError::InvalidEndpoint)?;
+    // Ports and schemes do not create additional budgets for one DNS host.
+    Ok(authority.split(':').next().ok_or(GovernorError::InvalidEndpoint)?.to_owned())
+}
+fn add(now: Instant, seconds: u64) -> Result<Instant, GovernorError> {
+    let seconds = i64::try_from(seconds).map_err(|_| GovernorError::Overflow)?;
+    now.checked_add_seconds(seconds).map_err(|_| GovernorError::Overflow)
+}
+fn refill(state: &mut HostState, class: HostClass, now: Instant) -> Result<(), GovernorError> {
+    let elapsed = i128::from(now.unix_seconds()) - i128::from(state.at.unix_seconds());
+    if elapsed < 0 { return Err(GovernorError::ClockReversed); }
+    state.credits = (u128::from(state.credits) + elapsed as u128).min(u128::from(class.capacity())) as u64;
+    state.at = now;
+    Ok(())
+}
+fn backoff(config: &HostConfig, seed: Digest, request_id: Digest, failures: u32) -> u64 {
+    let base = u64::from(config.initial_backoff_seconds)
+        .saturating_mul(1_u64.checked_shl(failures).unwrap_or(u64::MAX))
+        .min(u64::from(config.maximum_backoff_seconds));
+    let mut hash = Hasher::new();
+    hash.update(b"fpline.harvest.jitter.v1\0").update(seed.as_bytes())
+        .update(request_id.as_bytes()).update(&failures.to_le_bytes())
+        .update(config.host.as_bytes());
+    let bytes = hash.finalize().into_bytes();
+    let draw = u128::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    let scale = u128::from(u32::MAX);
+    // Exact discrete U[0.5,1.5], rounded upward to the injected clock's seconds.
+    let numerator = u128::from(base) * (scale + 2 * draw);
+    numerator.div_ceil(2 * scale) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Governor, GovernorConfig, HostClass, HostConfig};
@@ -438,43 +477,4 @@ mod tests {
             if found == digest && scope == lane));
         assert_eq!(governor.checkpoint().unwrap(), before);
     }
-}
-
-fn bounded(value: &str) -> Result<(), GovernorError> {
-    if value.is_empty() || value.len() > 256
-        || !value.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b':' | b'/'))
-    { Err(GovernorError::InvalidRequest) } else { Ok(()) }
-}
-fn nonzero(value: Digest) -> bool { value.as_bytes().iter().any(|byte| *byte != 0) }
-fn host_for(endpoint: &str) -> Result<String, GovernorError> {
-    let url = crate::url::Url::parse(endpoint).map_err(|_| GovernorError::InvalidEndpoint)?;
-    let (_, authority) = url.origin.split_once("://").ok_or(GovernorError::InvalidEndpoint)?;
-    // Ports and schemes do not create additional budgets for one DNS host.
-    Ok(authority.split(':').next().ok_or(GovernorError::InvalidEndpoint)?.to_owned())
-}
-fn add(now: Instant, seconds: u64) -> Result<Instant, GovernorError> {
-    let seconds = i64::try_from(seconds).map_err(|_| GovernorError::Overflow)?;
-    now.checked_add_seconds(seconds).map_err(|_| GovernorError::Overflow)
-}
-fn refill(state: &mut HostState, class: HostClass, now: Instant) -> Result<(), GovernorError> {
-    let elapsed = i128::from(now.unix_seconds()) - i128::from(state.at.unix_seconds());
-    if elapsed < 0 { return Err(GovernorError::ClockReversed); }
-    state.credits = (u128::from(state.credits) + elapsed as u128).min(u128::from(class.capacity())) as u64;
-    state.at = now;
-    Ok(())
-}
-fn backoff(config: &HostConfig, seed: Digest, request_id: Digest, failures: u32) -> u64 {
-    let base = u64::from(config.initial_backoff_seconds)
-        .saturating_mul(1_u64.checked_shl(failures).unwrap_or(u64::MAX))
-        .min(u64::from(config.maximum_backoff_seconds));
-    let mut hash = Hasher::new();
-    hash.update(b"fpline.harvest.jitter.v1\0").update(seed.as_bytes())
-        .update(request_id.as_bytes()).update(&failures.to_le_bytes())
-        .update(config.host.as_bytes());
-    let bytes = hash.finalize().into_bytes();
-    let draw = u128::from(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
-    let scale = u128::from(u32::MAX);
-    // Exact discrete U[0.5,1.5], rounded upward to the injected clock's seconds.
-    let numerator = u128::from(base) * (scale + 2 * draw);
-    numerator.div_ceil(2 * scale) as u64
 }

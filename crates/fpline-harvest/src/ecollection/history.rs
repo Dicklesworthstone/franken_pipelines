@@ -685,8 +685,8 @@ fn make_gap(
     let mut affected_months = BTreeSet::new();
     if let Some((start, end)) = interval {
         for (at, identity) in &bracketed {
-            if *at == start || *at == end {
-                if !brackets.contains(identity) { brackets.push(identity.clone()); }
+            if (*at == start || *at == end) && !brackets.contains(identity) {
+                brackets.push(identity.clone());
             }
         }
         let mut candidate_months = BTreeSet::from([

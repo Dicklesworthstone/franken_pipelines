@@ -205,8 +205,11 @@ fn one_child(doc: &XmlDocument<'_>, index: usize, namespace: &str, local: &'stat
     let mut found = None;
     for &child in &xml_node(doc, index)?.children {
         let item = xml_node(doc, child)?;
-        if item.name.namespace == namespace && item.name.local == local {
-            if found.replace(child).is_some() { return Err(FeedGapReason::DuplicateField(local)); }
+        if item.name.namespace == namespace
+            && item.name.local == local
+            && found.replace(child).is_some()
+        {
+            return Err(FeedGapReason::DuplicateField(local));
         }
     }
     found.ok_or(FeedGapReason::MissingField(local))
