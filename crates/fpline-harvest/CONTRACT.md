@@ -516,3 +516,16 @@ runtime and storage protocols. This module supplies no durable witness, restored
 validator cache, live HTTP client, publication proof or dataset qualification.
 Tests compose the real plan, governor, source guards and RSS parser, with exact
 hash known answers and adversarial content, validators, clocks and revocation.
+
+Observed redirects can be followed only through an explicit Redirect request
+whose exact allowlisted endpoint matches the resolved Location and original
+plan. Each hop rechecks current rights and policy, retains the response's source
+restrictions and spends the next contiguous attempt. A failed target check or
+label join leaves the governor unchanged. Cross-source or unplanned targets do
+not inherit the original request's permission.
+
+Governor recovery accommodates every admitted bounded state, including all
+4,096 pending requests with maximum-length endpoints, feed identifiers and
+pipeline-day bindings. The 32 MiB codec cap covers the compile-time calculated
+worst case; the recovery regression exceeds the former 16 MiB cap and completes
+an original reservation exactly once after restoration.

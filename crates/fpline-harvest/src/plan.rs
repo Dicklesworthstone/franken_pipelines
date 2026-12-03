@@ -321,6 +321,7 @@ impl HarvestPlan {
         Ok(Projected::Visible(Ok(PlannedDispatch {
             governed,
             request: selected.request.clone(),
+            retained_label: self.label.clone(),
             plan_fingerprint: self.fingerprint,
             idempotency_key: self.idempotency_key.clone(),
             world: selected.request.spec.world.clone(),
@@ -345,6 +346,7 @@ impl HarvestPlan {
 pub struct PlannedDispatch {
     governed: GovernedDispatch,
     request: SourceRequest,
+    retained_label: Label,
     plan_fingerprint: Digest,
     idempotency_key: String,
     world: WorldId,
@@ -368,6 +370,13 @@ impl fmt::Debug for PlannedDispatch {
 impl PlannedDispatch {
     pub(crate) fn source_request(&self) -> &SourceRequest {
         &self.request
+    }
+    pub(crate) fn retained_label(&self) -> &Label {
+        &self.retained_label
+    }
+    pub(crate) fn retain_label(&mut self, label: &Label) -> Result<(), ClaimError> {
+        self.retained_label = self.retained_label.join(label)?;
+        Ok(())
     }
     pub fn governed(&self) -> &GovernedDispatch {
         &self.governed
@@ -423,7 +432,17 @@ impl PlannedDispatch {
         policy: &SourcePolicy,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<AdmissionView, HarvestError>>, ClaimError> {
-        self.governed.revalidate(catalog, policy, context)
+        match catalog.guard_request(
+            &self.request,
+            policy,
+            context,
+            Some(&self.retained_label),
+            |_| Ok(()),
+        )? {
+            Projected::NotFound | Projected::Redacted { .. } => Ok(Projected::NotFound),
+            Projected::Visible(Err(error)) => Ok(Projected::Visible(Err(error))),
+            Projected::Visible(Ok(())) => self.governed.revalidate(catalog, policy, context),
+        }
     }
 }
 

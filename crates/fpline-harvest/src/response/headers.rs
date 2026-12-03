@@ -3,7 +3,7 @@
 
 use crate::{
     HarvestError,
-    governor::{GovernorError, retry_after_deadline},
+    governor::{GovernorError, http_date, retry_after_deadline},
 };
 use fpline_time::Instant;
 use std::collections::BTreeSet;
@@ -20,6 +20,7 @@ pub(super) struct ParsedHeaders {
     pub(super) content_range: bool,
     pub(super) etag: Option<String>,
     pub(super) last_modified: Option<String>,
+    pub(super) last_modified_at: Option<Instant>,
     pub(super) retry_after: Option<String>,
     pub(super) location: Option<String>,
     pub(super) valid: bool,
@@ -121,17 +122,13 @@ pub(super) fn parse(headers: &[(&str, &str)], now: Instant) -> Result<ParsedHead
                     parsed.valid = false;
                 }
             }
-            "last-modified" => {
-                // A decimal delta is valid Retry-After but is never HTTP-date.
-                if !value.is_empty()
-                    && !value.bytes().all(|byte| byte.is_ascii_digit())
-                    && retry_after_deadline(value, now).is_ok()
-                {
+            "last-modified" => match http_date(value, now) {
+                Ok(at) => {
                     parsed.last_modified = Some(value.to_owned());
-                } else {
-                    parsed.valid = false;
+                    parsed.last_modified_at = Some(at);
                 }
-            }
+                Err(_) => parsed.valid = false,
+            },
             "retry-after" => {
                 retry_after_deadline(value, now).map_err(HarvestError::Governor)?;
                 parsed.retry_after = Some(value.to_owned());
@@ -157,7 +154,10 @@ impl ParsedHeaders {
             "content-encoding" => self.content_encoding = None,
             "content-range" => self.content_range = true,
             "etag" => self.etag = None,
-            "last-modified" => self.last_modified = None,
+            "last-modified" => {
+                self.last_modified = None;
+                self.last_modified_at = None;
+            }
             "location" => self.location = None,
             _ => {}
         }

@@ -6,7 +6,23 @@ use super::*;
 use fpline_core::hash::hash;
 
 const MAGIC: &[u8; 8] = b"FPLNGOV1";
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+// Every state accepted by reserve must remain checkpointable. Host names are
+// at most 253 bytes, endpoints 4096 and feed/pipeline identifiers 256. Optional
+// timestamps and pipeline days are charged at their full encoded sizes. This
+// independent-count upper bound is conservative: pending and completed attempts
+// actually share MAX_ATTEMPTS. With the current limits it is less than 23 MiB.
+const MAX_HOST_ROW_BYTES: usize = 2 + 253 + 8 + 8 + 4 + 9 + 9;
+const MAX_DAY_BYTES: usize = 2 + 256 + 32 + 8 + 8;
+const MAX_PENDING_ROW_BYTES: usize = 32 + 32 + 2 + 4096 + 2 + 256 + 1 + MAX_DAY_BYTES + 8;
+const _: () = assert!(
+    8 + 32 + 8 + 4 * 4 + 32
+        + MAX_HOSTS * MAX_HOST_ROW_BYTES
+        + MAX_PENDING * (MAX_DAY_BYTES + 2 + MAX_PENDING_ROW_BYTES)
+        + MAX_ATTEMPTS * 32
+        <= MAX_BYTES
+);
 
 impl Governor {
     pub fn checkpoint(&self) -> Result<Vec<u8>, GovernorError> {

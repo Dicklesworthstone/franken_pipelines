@@ -8,6 +8,7 @@
 mod checkpoint;
 mod retry_after;
 pub use retry_after::retry_after_deadline;
+pub(crate) use retry_after::http_date;
 
 use crate::{AdmissionView, HarvestError, SourceAdmission, SourceCatalog, SourceOperation,
     SourcePolicy, SourceRequest, SourceRoute};

@@ -6,6 +6,7 @@
 //! with its source-epoch lock and persists the governor and observation together.
 
 mod headers;
+mod redirect;
 
 use crate::{
     AdmissionView, ConditionalGet, HarvestError, PlannedDispatch, SourceCatalog, SourcePolicy,
@@ -77,6 +78,7 @@ pub struct Representation {
     raw: RawMetadata,
     etag: Option<String>,
     last_modified: Option<String>,
+    last_modified_at: Option<Instant>,
     observed_at: Instant,
 }
 impl Representation {
@@ -150,7 +152,12 @@ impl PreparedRequest {
         let label = match dispatch.revalidate(catalog, policy, context)? {
             Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
-            Projected::Visible(Ok(view)) => match view.data.label.join(&retained) {
+            Projected::Visible(Ok(view)) => match view
+                .data
+                .label
+                .join(dispatch.retained_label())
+                .and_then(|label| label.join(&retained))
+            {
                 Ok(label) => label,
                 Err(_) => return Ok(Projected::NotFound),
             },
@@ -246,6 +253,7 @@ impl PreparedRequest {
             &disposition,
             &parsed,
             representation.as_ref(),
+            &self.headers,
             &self.label,
         )?;
         *governor = next;
@@ -255,6 +263,8 @@ impl PreparedRequest {
             candidate,
             representation,
             completion,
+            dispatch: self.dispatch.clone(),
+            label: self.label.clone(),
         })
     }
 
@@ -292,6 +302,7 @@ impl PreparedRequest {
             &disposition,
             &parsed,
             None,
+            &self.headers,
             &self.label,
         )?;
         *governor = next;
@@ -301,6 +312,8 @@ impl PreparedRequest {
             candidate: None,
             representation: None,
             completion,
+            dispatch: self.dispatch.clone(),
+            label: self.label.clone(),
         })
     }
 
@@ -357,17 +370,30 @@ impl PreparedRequest {
                     .content_length
                     .is_some_and(|size| size != previous.size())
                 || headers.etag.as_ref().is_some_and(|tag| {
-                    previous
-                        .etag
-                        .as_ref()
-                        .is_none_or(|old| weak_tag(tag) != weak_tag(old))
+                    previous.etag.as_ref().is_none_or(|old| {
+                        weak_tag(tag) != weak_tag(old)
+                            || (!tag.starts_with("W/") && old.starts_with("W/"))
+                    })
                 })
+                || (self.headers.if_none_match.is_none()
+                    && headers.last_modified_at.is_some_and(|modified| {
+                        previous.last_modified_at.is_none_or(|sent| modified > sent)
+                    }))
             {
                 return reject(ContentRejection::UnexpectedNotModified);
             }
             let mut representation = previous.clone();
             representation.observed_at = response.retrieved_at;
             representation.label = self.label.clone();
+            // Update supplied validator fields after matching the conditional
+            // response; the original captured bytes and retrieval never change.
+            if headers.etag.is_some() {
+                representation.etag = headers.etag.clone();
+            }
+            if headers.last_modified.is_some() {
+                representation.last_modified = headers.last_modified.clone();
+                representation.last_modified_at = headers.last_modified_at;
+            }
             return Ok((ResponseDisposition::NotModified, None, Some(representation)));
         }
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
@@ -415,6 +441,7 @@ impl PreparedRequest {
             let mut representation = previous.clone();
             representation.etag = headers.etag.clone();
             representation.last_modified = headers.last_modified.clone();
+            representation.last_modified_at = headers.last_modified_at;
             representation.observed_at = response.retrieved_at;
             representation.label = self.label.clone();
             return Ok((ResponseDisposition::Unchanged, None, Some(representation)));
@@ -439,6 +466,7 @@ impl PreparedRequest {
             label: self.label.clone(),
             etag: headers.etag.clone(),
             last_modified: headers.last_modified.clone(),
+            last_modified_at: headers.last_modified_at,
             observed_at: response.retrieved_at,
         };
         let candidate = RawCandidate {
@@ -557,6 +585,8 @@ pub struct CompletedResponse<'a> {
     candidate: Option<RawCandidate<'a>>,
     representation: Option<Representation>,
     completion: Completion,
+    dispatch: PlannedDispatch,
+    label: Label,
 }
 impl CompletedResponse<'_> {
     pub fn disposition(&self) -> &ResponseDisposition {
@@ -630,12 +660,14 @@ impl AttemptObservation {
         disposition: &ResponseDisposition,
         headers: &headers::ParsedHeaders,
         representation: Option<&Representation>,
+        request_headers: &RequestHeaders,
         label: &Label,
     ) -> Result<Self, HarvestError> {
         let request_id = dispatch.governed().reservation().request_id();
         let mut out = Encoder::new(b"fpline.harvest.attempt-observation/1")?;
         out.digest(hash(include_bytes!("response.rs")))?;
         out.digest(hash(include_bytes!("response/headers.rs")))?;
+        out.digest(hash(include_bytes!("response/redirect.rs")))?;
         out.digest(dispatch.plan_fingerprint())?;
         out.digest(dispatch.request_fingerprint())?;
         out.digest(request_id)?;
@@ -644,6 +676,10 @@ impl AttemptObservation {
         out.number(u64::from(dispatch.attempt()))?;
         out.at(dispatch.scheduled_at())?;
         out.at(dispatch.dispatched_at())?;
+        out.text(request_headers.user_agent())?;
+        out.text(request_headers.accept_encoding())?;
+        encode_text(&mut out, request_headers.if_none_match())?;
+        encode_text(&mut out, request_headers.if_modified_since())?;
         out.number(status.map_or(0, u64::from))?;
         out.number(received_bytes)?;
         out.at(retrieved_at)?;
