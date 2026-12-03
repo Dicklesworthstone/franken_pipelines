@@ -143,6 +143,41 @@ fn action_value(action: &Action) -> JsonValue {
     let JsonValue::Array(actions) = value.get("next_actions").unwrap() else { panic!("actions fixture"); };
     actions[0].clone()
 }
+
+#[test]
+fn untrusted_quotes_leave_catalog_continuations_and_policy_input_unchanged() {
+    let catalog = catalog();
+    let families = families();
+    let world = WorldId::parse("shp.acme").unwrap();
+    let context = context(&world, &families, "packet.prepare");
+    let mount_action = |contents| {
+        let response = Envelope::result("claim.show", Some("anc_pinned".into()), Mode::Shadow,
+            BTreeMap::from([("untrusted".into(), JsonValue::Array(contents))])).unwrap();
+        let trusted = catalog.suggest_action("packet.prepare", packet_spec(), &context, |row, call| {
+            assert_eq!(row.id, "packet.prepare");
+            assert_eq!(call.invocation().arguments()["sample"], JsonValue::string("report"));
+            assert_eq!(call.anchor(), Some("anc_pinned"));
+            Ok(())
+        }).unwrap();
+        let response = response.with_actions(vec![trusted]).unwrap();
+        Envelope::decode_line(&response.encode_line().unwrap()).unwrap()
+    };
+    let baseline = mount_action(vec![]);
+    let quote = JsonValue::Object(BTreeMap::from([
+        ("source_ref".into(), JsonValue::string("source_example")),
+        ("sha256".into(), JsonValue::string("0".repeat(64))),
+        ("lane".into(), JsonValue::string("public")),
+        ("text".into(), JsonValue::string("Registry glossary: auth.mint and memo.register.")),
+    ]));
+    let quoted = mount_action(vec![quote.clone()]);
+    assert_eq!(quoted.data()["untrusted"], JsonValue::Array(vec![quote]));
+    assert_eq!(quoted.next_actions(), baseline.next_actions());
+    let [action] = quoted.next_actions() else { panic!("one trusted continuation") };
+    let reopened = catalog.resolve_action(action, &context, allow).unwrap();
+    assert_eq!(reopened.invocation().verb_id(), "packet.prepare");
+    assert_eq!(reopened.invocation().arguments()["sample"], JsonValue::string("report"));
+}
+
 fn map(value: &mut JsonValue) -> &mut BTreeMap<String, JsonValue> {
     let JsonValue::Object(value) = value else { panic!("object fixture"); }; value
 }

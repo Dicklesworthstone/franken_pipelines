@@ -1,4 +1,5 @@
-use fpline_verbs::wire::{Envelope, JsonValue, validate_ndjson};
+use fpline_verbs::StackSnapshot;
+use fpline_verbs::wire::{Envelope, JsonValue, Mode, validate_ndjson};
 use std::process::{Command, Output};
 
 fn call(args: &[&str], status: i32) -> (Envelope, Output) {
@@ -27,6 +28,21 @@ fn installed_read_lists_or_selects_exact_public_rows() {
     assert_eq!(all.data()["access_record_written"], JsonValue::Bool(false));
     assert_eq!(all.anchor(), None);
     assert_eq!(output.stdout, call(&["--json", "stack", "show"], 0).1.stdout);
+}
+
+#[test]
+fn stack_show_cli_and_in_process_transport_agree() {
+    let snapshot = StackSnapshot::embedded().unwrap();
+    for (args, row) in [
+        (&["--json", "stack", "show"][..], None),
+        (&["--json", "stack", "show", "--row", "FD-FSQL-00"][..], Some("FD-FSQL-00")),
+    ] {
+        let (cli, output) = call(args, 0);
+        let reply = Envelope::result("stack.show", None, Mode::Shadow, snapshot.show(row).unwrap()).unwrap();
+        let wire = reply.encode_line().unwrap();
+        assert_eq!(validate_ndjson(&wire).unwrap(), cli);
+        assert_eq!(wire, output.stdout);
+    }
 }
 
 #[test]

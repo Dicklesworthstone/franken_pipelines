@@ -13,4 +13,5 @@ export FPLINE_E2E_PROBE_BIN="$PROBE_BIN"
 export FPLINE_E2E_SCRIPT_PATH="$SCRIPT_DIR/bd-020-envelope-flags.sh"
 export FPLINE_E2E_LOG_PATH="${FPLINE_TESTLOG_OUT:-${TMPDIR:-/tmp}/fpline-bd020.ndjson}"
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
 exec python3 "$SCRIPT_DIR/bd-020-envelope-flags.py"

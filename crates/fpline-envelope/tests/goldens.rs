@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 //! Independent FMT-ENV-1 fixture checks. Expected bytes were authored from the
-//! specification without the candidate encoder; no delivery-gate claim is made.
-use fpline_envelope::Envelope;
+//! specification without the candidate encoder.
+use fpline_envelope::{Envelope, JsonValue, Mode, PageError, PageScope, PageTokenCodec, ScopeChange, json};
 use fpline_registry::hash;
+use std::collections::BTreeMap;
 
 const GOLDENS: &[(&str, &[u8], &str)] = &[
     ("plan_example.ndjson", include_bytes!("../../../fixtures/golden/envelope/v1/plan_example.ndjson"), "313853656dc4b504071fb5588334d2d381e33bbdc96541a7deb3ea83fb0ad351"),
@@ -80,26 +81,96 @@ fn duplicate_fields_and_abnormal_framing_refuse() {
 #[test]
 #[ignore = "compiled probe invoked by the BD-020 e2e harness"]
 fn seeded_export_mutations_preserve_exact_payloads() {
-    let text = std::str::from_utf8(GOLDENS.iter().find(|g| g.0 == "result.ndjson").unwrap().1).unwrap();
+    fn encode_frame(value: &JsonValue) -> Vec<u8> {
+        let mut bytes = json::encode(value).unwrap();
+        bytes.push(b'\n');
+        bytes
+    }
+    let fixtures: Vec<_> = GOLDENS.iter().map(|entry| json::parse(entry.1).unwrap()).collect();
+    let mut true_rejected = 0;
+    let mut missing_rejected = 0;
     let mut state = 0xBD00_0020_5EED_0001_u64;
-    for case in 0..10_000_u32 {
+    const POPULATION: usize = 10_000;
+    for case in 0..POPULATION {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        let varied = text.replace("synthetic_fixture", &format!("fixture_{state}_{case}"));
-        let decoded = Envelope::decode_line(varied.as_bytes()).unwrap();
-        assert_eq!(decoded.encode_line().unwrap(), varied.as_bytes());
-        let body = flags_body(&varied);
-        let fields: Vec<_> = body.split(',').collect();
-        let index = (state % 10) as usize;
-        let forged = varied.replacen(fields[index], &fields[index].replace(":false", ":true"), 1);
-        assert!(Envelope::decode_line(forged.as_bytes()).is_err(), "true flag at {case}");
-        let remaining: Vec<_> = fields.iter().enumerate()
-            .filter_map(|(i, value)| (i != index).then_some(*value)).collect();
-        let missing = varied.replace(body, &remaining.join(","));
-        assert!(Envelope::decode_line(missing.as_bytes()).is_err(), "missing flag at {case}");
+        let JsonValue::Object(mut frame) = fixtures[case % fixtures.len()].clone() else {
+            panic!("golden frame object")
+        };
+        let Some(JsonValue::Object(data)) = frame.get_mut("data") else { panic!("golden data") };
+        data.insert("seeded_case".into(), JsonValue::string(format!("{state}:{case}")));
+        let varied = encode_frame(&JsonValue::Object(frame.clone()));
+        let decoded = Envelope::decode_line(&varied).unwrap();
+        assert_eq!(decoded.encode_line().unwrap(), varied);
+
+        let Some(JsonValue::Object(flags)) = frame.get_mut("flags") else { panic!("golden flags") };
+        assert_eq!(flags.len(), 10);
+        assert!(flags.values().all(|value| value == &JsonValue::Bool(false)));
+        let key = flags.keys().nth((state % 10) as usize).unwrap().clone();
+        flags.insert(key.clone(), JsonValue::Bool(true));
+        true_rejected += usize::from(matches!(
+            Envelope::decode_line(&encode_frame(&JsonValue::Object(frame.clone()))),
+            Err(fpline_envelope::EnvelopeError::InvalidFlags(_)),
+        ));
+        let Some(JsonValue::Object(flags)) = frame.get_mut("flags") else { panic!("golden flags") };
+        flags.remove(&key);
+        missing_rejected += usize::from(matches!(
+            Envelope::decode_line(&encode_frame(&JsonValue::Object(frame))),
+            Err(fpline_envelope::EnvelopeError::InvalidFlags(_)),
+        ));
     }
+    println!("BD020_COUNTS:{POPULATION},{true_rejected},{missing_rejected}");
+    assert_eq!(true_rejected, POPULATION);
+    assert_eq!(missing_rejected, POPULATION);
     println!("BD020_OK:seeded_export_mutations_preserve_exact_payloads");
+}
+
+#[test]
+#[ignore = "compiled probe invoked by the BD-020 e2e harness"]
+fn capped_page_continues_the_pinned_cut_after_append() {
+    // The fixture's append-only rows and cut lengths belong to a test query
+    // adapter. It serves actual page slices and uses the shipped token codec.
+    fn page<'a>(rows: &[&'a str], cut: usize, after: &str) -> (&'a str, Vec<&'a str>, usize) {
+        let mut visible: Vec<_> = rows[..cut].iter().copied().filter(|&row| row > after).collect();
+        visible.sort_unstable();
+        let remaining = visible.len();
+        visible.truncate(2);
+        (visible.last().copied().unwrap(), visible, remaining)
+    }
+    let codec = PageTokenCodec::new([7; 32]);
+    let query = hash(b"all fixture rows ordered by stable key");
+    let original = PageScope::new("anc_original", "alice", 1, query).unwrap();
+    let mut rows = vec!["a", "c", "e", "g"];
+    let original_cut = rows.len();
+    let (last, first, coverage) = page(&rows, original_cut, "");
+    assert_eq!(first, ["a", "c"]);
+    assert_eq!(coverage, 4);
+    let frame = Envelope::result("query.run", Some(original.anchor().into()), Mode::Shadow,
+        BTreeMap::from([
+            ("rows".into(), JsonValue::Array(first.into_iter().map(JsonValue::string).collect())),
+            ("coverage".into(), JsonValue::unsigned(coverage as u64)),
+            ("cursor".into(), JsonValue::string(codec.issue(&original, last).unwrap())),
+        ])).unwrap();
+    let frame = Envelope::decode_line(&frame.encode_line().unwrap()).unwrap();
+    let token = frame.data()["cursor"].as_str().unwrap();
+    let baseline = page(&rows, original_cut, "c");
+    assert_eq!(baseline.1, ["e", "g"]);
+
+    rows.push("d");
+    assert_eq!(page(&rows, rows.len(), "c").1, ["d", "e"]);
+    let latest = PageScope::new("anc_after_append", "alice", 1, query).unwrap();
+    assert_eq!(codec.resume(token, &latest), Err(PageError::RestartRequired(ScopeChange::Anchor)));
+    let changed_policy = PageScope::new("anc_original", "alice", 2, query).unwrap();
+    assert_eq!(codec.resume(token, &changed_policy), Err(PageError::RestartRequired(ScopeChange::PolicyEpoch)));
+    let cursor = codec.resume(token, &original).unwrap();
+    let cut = match cursor.scope().anchor() {
+        "anc_original" => original_cut,
+        "anc_after_append" => rows.len(),
+        _ => panic!("fixture cut was unavailable"),
+    };
+    assert_eq!(page(&rows, cut, cursor.sort_key()), baseline);
+    println!("BD020_OK:capped_page_continues_the_pinned_cut_after_append");
 }
 
 #[test]
@@ -112,11 +183,27 @@ fn e2e_bd_020_envelope_flags() {
     let output = std::process::Command::new("bash")
         .arg(root.join("tests/e2e/bd-020-envelope-flags.sh"))
         .env("FPLINE_ENVELOPE_TEST_BIN", std::env::current_exe().unwrap())
+        .env("FPLINE_E2E_BUILD_SOURCE", option_env!("RCH_BUILD_SOURCE").unwrap_or_default())
         .env("FPLINE_TESTLOG_OUT", &output_path)
         .current_dir(root)
         .output().expect("execute BD-020 harness");
     assert!(output.status.success(), "BD-020 e2e failed:\n{}\n{}",
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output_path.is_file(), "harness must retain its structured log");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("\"log_digest\""));
+    let summary = json::parse(&output.stdout).unwrap();
+    let receipt = summary.get("receipt").unwrap();
+    assert_eq!(receipt.get("stage_id").and_then(JsonValue::as_str), Some("GATE-CORE-02/M0/golden"));
+    assert_eq!(receipt.get("library_verdict").and_then(JsonValue::as_str), Some("PASS"));
+    assert_eq!(receipt.get("verdict").and_then(JsonValue::as_str), Some("NOT-RUN"));
+    assert_eq!(receipt.get("eligible"), Some(&JsonValue::Bool(false)));
+    assert_eq!(receipt.get("log_digest"), summary.get("log_digest"));
+    assert_eq!(receipt.get("trace_digest"), summary.get("trace_digest"));
+    let objects = receipt.get("cas_import").unwrap().get("objects").unwrap();
+    for (kind, digest_key) in [("log", "log_digest"), ("trace", "trace_digest")] {
+        let cited = objects.get(kind).unwrap();
+        let digest = summary.get(digest_key).and_then(JsonValue::as_str).unwrap();
+        assert_eq!(cited.get("digest").and_then(JsonValue::as_str), Some(digest));
+        let bytes = std::fs::read(cited.get("path").and_then(JsonValue::as_str).unwrap()).unwrap();
+        assert_eq!(format!("blake3:{}", hash(&bytes).to_hex()), digest);
+    }
 }

@@ -47,7 +47,10 @@ HardFalse is a zero-sized unit type. No Boolean constructor or flag setter
 exists. serde derive supplies field names from the private Flags declaration;
 missing, extra, retired, true and non-Boolean fields refuse. Every event and mode
 uses this same type. SimAct is gym-only and carries no sealed approver identity.
-Actor-visible data rejects structured sealed audit fields.
+Actor-visible data and action arguments reject structured sealed audit fields at
+every nesting level. Action validation covers arguments in both continuations
+and refusal fixes, including nested refusals. Fixed-format maps admit only
+their declared fields.
 
 The decoder rejects duplicate object keys, unknown protocol fields, unsupported
 versions, invalid UTF-8, malformed escapes, unpaired surrogates, trailing input,
@@ -121,14 +124,25 @@ tokens are retained.
 
 The schema and golden FMT-ENV-1 records are under
 fixtures/golden/envelope/v1 and are authored independently of this encoder.
+The e2e harness evaluates the supported Draft 2020-12 vocabulary of the pinned
+schema against every committed frame, checks both fixture digests, and runs the
+compiled Rust round-trip and mutation probes. The fixed-seed 10,000-case smoke
+records its population and both rejection counts. The real CLI's offline
+`stack.show` reply is compared to the same snapshot read over an in-process
+test transport. The continuation integration test goes through the trusted
+surface catalog and policy callback with and without a quote.
+
 The protocol integration tests exercise each protected field by mutation, all
 modes, typed failure preservation, malformed JSON, exact large-number tokens,
 terminal and abnormal outcomes, trusted action admission and every pagination
 binding. The compiler-negative HardFalse example rejects construction from true.
 
 The known semantic cases and exit expectations come from BD-020 and plan sections
-6.5 and 44.2. Quantity boundary fixtures retain the owning adapters' semantic
-metadata without adding a dependency from this S0 crate to quantity owners.
+6.5 and 44.2. The ExactQty and Money golden retains quantity kind, basis,
+declared/source scale and currency. At the BD-020 boundary, `from_outcome`
+preserves the adapter's original typed refusal through FMT-ENV-1. BD-021 owns
+the upstream malformed-payload vectors through the BD-014 and BD-015 production
+adapters.
 
 ## Known gaps
 
@@ -144,7 +158,12 @@ Full generated bindings belong to BD-044. Principal/role resolution, visibility
 policy, permission changes, query evaluation, coverage reporting and actual
 effect dispatch remain their owners' responsibilities.
 
-The distinct golden-stage receipt, companion static-stage admission, independent
-cross-platform execution, full export-fuzz qualification, evidence-log admission
-and CAS citations remain required before BD-020 or GATE-CORE-02 can close.
-The wording lint is BD-019; the full 10^6 export stage is BD-101.
+The harness writes a distinct class-`pass` `GATE-CORE-02/M0/golden` receipt
+with the candidate revision identity, schema/profile/rule digests and validated
+log and trace digests. It retains the cited bytes by digest for BD-024 CAS import.
+The run profile is `library-contract`, with a separate library verdict.
+The shipped golden stage remains `NOT-RUN` and ineligible. While M0 profiles
+are NOT-ACTIVE, they cannot have a shipped golden witness. Once active, they
+need their own pinned profile execution and BD-097 admission. Companion
+`M0/static` (BD-007) and `M0/export_fuzz` (BD-101, 10^6 cases) are independently
+qualified on the same eligible cut. The wording lint is BD-019.

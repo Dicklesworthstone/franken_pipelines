@@ -269,10 +269,9 @@ impl Envelope {
     pub fn next_actions(&self)->&[Action]{&self.next_actions}
     fn validate(&self)->Result<(),EnvelopeError>{
         crate::action::verb_name(&self.verb)?;
-        if self.data.contains_key("approver_member")||self.data.contains_key("sim_act_audit"){
-            return Err(EnvelopeError::InvalidField("sealed audit field in actor-visible data".into()));
-        }
-        for value in self.data.values(){reject_audit_fields(value,1)?;}
+        // Bound caller-constructed maps before the typed checks below clone data.
+        json::encode_object(&self.data)?;
+        reject_audit_fields(&self.data, 0)?;
         if let Some(anchor)=&self.anchor{anchored(anchor)?;}
         if let Some(cert)=&self.certificate {
             token(cert,"certificate")?;
@@ -302,8 +301,6 @@ impl Envelope {
             if self.mode!=Mode::Gym{return Err(EnvelopeError::WorldMismatch);}
             SimAct::from_value(value.clone())?;
         }
-        // Validate caller-constructed JSON before any recursive output walk.
-        json::encode_object(&self.data)?;
         Ok(())
     }
     pub fn to_value(&self)->Result<JsonValue,EnvelopeError>{
@@ -357,17 +354,32 @@ impl Envelope {
         result.validate()?;Ok(result)
     }
 }
-fn reject_audit_fields(value:&JsonValue,depth:usize)->Result<(),EnvelopeError>{
-    if depth>json::MAX_DEPTH{return Err(EnvelopeError::Limit);}
+/// Open maps on the actor-visible wire are data and action arguments. The other
+/// maps have fixed field sets, including SimAct, warnings and nested refusals.
+pub(crate) fn reject_audit_fields(
+    map: &BTreeMap<String, JsonValue>, depth: usize,
+) -> Result<(), EnvelopeError> {
+    if map.contains_key("approver_member") || map.contains_key("sim_act_audit") {
+        return Err(EnvelopeError::InvalidField("sealed audit field in actor-visible map".into()));
+    }
+    for value in map.values() {
+        reject_audit_value(value, depth + 1)?;
+    }
+    Ok(())
+}
+
+fn reject_audit_value(value: &JsonValue, depth: usize) -> Result<(), EnvelopeError> {
+    if depth > json::MAX_DEPTH {
+        return Err(EnvelopeError::Limit);
+    }
     match value {
-        JsonValue::Object(map)=>{
-            if map.contains_key("approver_member")||map.contains_key("sim_act_audit"){
-                return Err(EnvelopeError::InvalidField("sealed audit field in actor-visible data".into()));
+        JsonValue::Object(map) => reject_audit_fields(map, depth)?,
+        JsonValue::Array(values) => {
+            for value in values {
+                reject_audit_value(value, depth + 1)?;
             }
-            for value in map.values(){reject_audit_fields(value,depth+1)?;}
-        },
-        JsonValue::Array(values)=>for value in values{reject_audit_fields(value,depth+1)?;},
-        _=>{},
+        }
+        _ => {}
     }
     Ok(())
 }
