@@ -16,8 +16,8 @@ Durable delivery controls, CI lane definitions, and BDF-010 receipt contracts fo
 |---|---|---|---|---|
 | `L1` | `x86_64-unknown-linux-gnu` | `debug` | `ubuntu-latest` | `Exact`, `BitwisePortable` |
 | `L2` | `x86_64-unknown-linux-gnu` | `release` | `ubuntu-latest` | `Exact`, `BitwisePortable` |
-| `L3` | `aarch64-apple-darwin` | `debug` | `macos-14` | `Exact`, `BitwisePortable` |
-| `L4` | `aarch64-apple-darwin` | `release` | `macos-14` | `Exact`, `BitwisePortable` |
+| `L3` | `aarch64-apple-darwin` | `debug` | `macos-15` | `Exact`, `BitwisePortable` |
+| `L4` | `aarch64-apple-darwin` | `release` | `macos-15` | `Exact`, `BitwisePortable` |
 
 `DeterministicPerIsa` outputs remain uncertified across ISAs until OPEN-SUB-11 tolerance rows land at M3. `ThreadVariant` outputs are profiling-only and never certified or stored as authority (`INV-SUB-23`).
 

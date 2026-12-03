@@ -39,14 +39,14 @@ jobs:
             cargo_deny_target: x86_64-unknown-linux-musl
             cargo_deny_sha256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
           - lane_id: L3
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             mode: debug
             cargo_flag: ""
             cargo_deny_target: aarch64-apple-darwin
             cargo_deny_sha256: fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3
           - lane_id: L4
-            os: macos-14
+            os: macos-15
             target: aarch64-apple-darwin
             mode: release
             cargo_flag: "--release"
