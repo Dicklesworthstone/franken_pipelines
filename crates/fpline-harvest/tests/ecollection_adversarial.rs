@@ -202,6 +202,16 @@ fn typed_only_or_wrong_field_permission_cannot_reveal_inventory_text_or_diagnost
         Projected::NotFound,
     ));
 
+    let mut text_only = Disclosure::new(&snapshots);
+    for grant in &mut text_only.grants {
+        grant.forms.remove(&DisclosureForm::TypedValue);
+    }
+    text_only.replace_grants();
+    assert!(matches!(
+        history.project(&cut(1, 10), &Label::public(), &text_only.context()).unwrap(),
+        Projected::NotFound,
+    ));
+
     let mut wrong_field = Disclosure::new(&snapshots);
     for usage in wrong_field.usage.sources.values_mut() {
         usage.fields = BTreeSet::from([id("unrelated.inventory")]);
