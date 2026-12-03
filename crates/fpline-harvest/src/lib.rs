@@ -18,6 +18,7 @@ mod link_plan;
 mod model;
 pub mod plan;
 mod policy;
+pub mod response;
 mod robots;
 mod url;
 

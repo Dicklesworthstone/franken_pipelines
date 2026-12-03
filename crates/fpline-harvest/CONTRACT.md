@@ -473,3 +473,46 @@ a timer, perform a request, resolve credentials or admit response bytes. The
 service must own the source-epoch lock and persist governor state. Tests exercise
 real source-policy guards, shared budgets, checkpoint restoration, repeated
 intent, changed epochs, off-plan endpoints and retained confidentiality.
+
+### BD-050 governed response completion and raw-byte handoff
+
+PreparedRequest binds one real planned governor reservation to a fixed client,
+identity content encoding and optional validators from an accepted prior
+representation. Validator reuse requires the exact world, source, material,
+credential, client and endpoint scope. Original source labels are retained and
+joined through conditional requests; a later less restrictive policy cannot
+release old private validators or candidate bytes.
+
+ReceivedResponse contains transport-decoded, otherwise unmodified caller-owned
+bytes. Complete nonempty HTTP 200 responses need a bounded body, matching
+Content-Length when supplied, identity encoding and an explicitly supported
+media type for the registered source format. Partial, wrong-endpoint, malformed,
+oversized and incompatible responses yield no candidate or replacement
+validators. HTTP 401 and 403 retain AccessControlPresent 342. Only allowlisted
+response metadata survives; cookies and credential headers are discarded.
+
+Successful capture computes SHA-256 over the exact bytes and retains local
+retrieval, endpoint, safe headers, original request, plan and source label.
+RawCandidate rechecks current admission and retained restrictions before exposing
+those bytes to the parser or object owner. A conditional 304 or byte-identical
+200 retains the original raw identity and retrieval time while recording a
+separate transport observation. Neither is a new coverage assertion, publisher
+timestamp or available-to-decider event.
+
+Every accounted terminal response or transport failure completes its already
+spent reservation exactly once. Content refusal never refunds a request. Valid
+Retry-After survives other invalid metadata; malformed or ambiguous retry timing
+leaves the reservation pending. All fallible completion and observation work is
+performed on a copied governor before atomic replacement. Observations bind the
+plan, attempt, safe metadata, content/admission disposition and before/after
+governor checkpoint hashes. Late processing may retain the actual earlier
+retrieval time without reversing the governor's monotone processing clock.
+
+These are in-memory handoffs. The transport owns framing validation and disables
+automatic redirects, retries and decompression. The service must keep accepted
+bytes available and durably publish them before persisting their validator
+state, then commit the governor, RawObject and HarvestRun through their owning
+runtime and storage protocols. This module supplies no durable witness, restored
+validator cache, live HTTP client, publication proof or dataset qualification.
+Tests compose the real plan, governor, source guards and RSS parser, with exact
+hash known answers and adversarial content, validators, clocks and revocation.
