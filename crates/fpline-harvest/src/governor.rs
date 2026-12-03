@@ -326,12 +326,12 @@ impl Governor {
         context: &ViewContext<'_>) -> Result<Projected<Result<GovernedDispatch, HarvestError>>, ClaimError>
     {
         let admitted = match catalog.admit(request, policy, context)? {
-            Projected::NotFound => return Ok(Projected::NotFound),
+            Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(value)) => value,
         };
         let view = match admitted.project(catalog, policy, context)? {
-            Projected::NotFound => return Ok(Projected::NotFound),
+            Projected::NotFound | Projected::Redacted { .. } => return Ok(Projected::NotFound),
             Projected::Visible(Err(error)) => return Ok(Projected::Visible(Err(error))),
             Projected::Visible(Ok(value)) => value,
         };
