@@ -92,6 +92,27 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
         Err(OracleError::MissingCfrEdition { .. })
     ));
 
+    // 3b. Oversized cohort_ids (> 4096) and caller-declared mismatched digests are rejected BEFORE touching CAS!
+    let mut big_cohort = base_capture("OR-COHORT-TOO-BIG", 1, false);
+    big_cohort.cohort_ids = (0..4097).map(|i| format!("C-{i}")).collect();
+    assert!(matches!(
+        store.pin_oracle(big_cohort, b"in", b"100"),
+        Err(OracleError::IncompleteCapture(_))
+    ));
+
+    let roots_before_tamper = store.cas_store().published_roots().len();
+    let mut bad_digest = base_capture("OR-BAD-DIGEST", 1, false);
+    bad_digest.inputs_digest = [0xABu8; 32];
+    assert!(matches!(
+        store.pin_oracle(bad_digest, b"tamper-check-in", b"tamper-check-out"),
+        Err(OracleError::TamperedPayload { .. })
+    ));
+    assert_eq!(
+        store.cas_store().published_roots().len(),
+        roots_before_tamper,
+        "rejected tampered capture must not leave orphaned CAS roots"
+    );
+
     // 4. Valid v1 pins cleanly, and v2 erratum tombstones v1 while preserving v1 bytes & record!
     let v1 = store
         .pin_oracle(base_capture("OR-BARLOW", 1, true), b"52000,500000,24000000,720000,1000000,1000000", b"1560000000")
@@ -111,13 +132,28 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
         .expect("v1 historical bytes preserved");
     assert_eq!(store.verify_all_active().expect("verify active"), 1);
 
-    // 4b. Reopening OracleStore from disk MUST reload pinned + tombstoned capture records cleanly!
-    let reopened = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("reopen oracle store");
+    // 4a. Exclusive OS lock fences a second concurrent OracleStore handle on the same directory!
+    assert!(matches!(
+        OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES),
+        Err(OracleError::StoreLocked { .. })
+    ));
+
+    // 4b. After dropping the first handle, reopening reloads pinned + tombstoned records, preserves historical bytes,
+    //     and still refuses in-place overwrites of existing versions!
+    drop(store);
+    let mut reopened = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("reopen oracle store");
     assert_eq!(reopened.active_version("OR-BARLOW"), Some(2));
     assert_eq!(
         reopened.get_record("OR-BARLOW", 1).unwrap().tombstoned_by_version,
         Some(2)
     );
+    reopened
+        .verify_and_read("OR-BARLOW", 1)
+        .expect("v1 historical bytes still verifiable after reopen");
+    assert!(matches!(
+        reopened.pin_oracle(base_capture("OR-BARLOW", 1, true), b"overwrite", b"0"),
+        Err(OracleError::VersionAlreadyExists { .. })
+    ));
     assert_eq!(reopened.verify_all_active().expect("verify active after reload"), 1);
 
     // 5. Tampering with CAS chunk bytes after pinning MUST be caught by verify_and_read!
@@ -136,7 +172,7 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
     }
     assert!(tampered > 0);
     assert!(matches!(
-        store.verify_and_read("OR-BARLOW", v1.version),
+        reopened.verify_and_read("OR-BARLOW", v1.version),
         Err(OracleError::TamperedPayload { .. })
     ));
 }
@@ -243,7 +279,30 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
     assert!(nopr_rec.passed);
     assert_eq!(nopr_rec.measured_display, "-1.423294048624");
 
-    // Composite K ∧ F (A-10): a passing F child NEVER masks a failing K child!
+    // Multi-item FAIL claiming 4/4 MUST refuse InvalidDenominator instead of fabricating 3/4!
+    assert!(matches!(
+        runner.run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 4, 4, |_| Ok(0)),
+        Err(CouponError::InvalidDenominator { passed: 4, total: 4, .. })
+    ));
+    // Invalid denominators (2/1 or 0/0) are refused up front.
+    assert!(matches!(
+        runner.run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 2, 1, |_| Ok(1_560_000_000)),
+        Err(CouponError::InvalidDenominator { passed: 2, total: 1, .. })
+    ));
+    assert!(matches!(
+        runner.run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 0, 0, |_| Ok(1_560_000_000)),
+        Err(CouponError::InvalidDenominator { passed: 0, total: 0, .. })
+    ));
+    // Single-item FAIL passed 1/1 deterministically records 0/1.
+    let single_fail = runner
+        .run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 1, 1, |_| Ok(0))
+        .expect("single-item fail records 0/1");
+    assert!(!single_fail.passed);
+    assert_eq!(single_fail.denominator_passed, 0);
+    assert_eq!(single_fail.denominator_total, 1);
+
+    // Composite K ∧ F (A-10): a passing F child NEVER masks a failing K child,
+    // and K-only, F-only, or duplicate (gate_id, claim_kind) composites MUST refuse!
     let failing_k = runner
         .run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 0, 1, |_| {
             Ok(1_550_000_000) // wrong answer!
@@ -267,16 +326,36 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
         is_target_placeholder: false,
     };
 
-    let comp = CompositeGateReceipt::compose("GATE-BARLOW-KF", vec![failing_k.clone(), passing_f])
-        .expect("compose K && F");
+    assert!(matches!(
+        CompositeGateReceipt::compose("GATE-K-ONLY", vec![barlow_rec.clone()]),
+        Err(CouponError::MissingRequiredLeg { .. })
+    ));
+    assert!(matches!(
+        CompositeGateReceipt::compose("GATE-F-ONLY", vec![passing_f.clone()]),
+        Err(CouponError::MissingRequiredLeg { .. })
+    ));
+    assert!(matches!(
+        CompositeGateReceipt::compose(
+            "GATE-DUP-LEG",
+            vec![barlow_rec.clone(), barlow_rec.clone(), passing_f.clone()]
+        ),
+        Err(CouponError::DuplicateChildLeg { .. })
+    ));
+
+    let comp =
+        CompositeGateReceipt::compose("GATE-BARLOW-KF", vec![failing_k.clone(), passing_f.clone()])
+            .expect("compose K && F");
     assert!(!comp.passed, "passing F must never mask failing K (A-10)");
     assert_eq!(comp.children.len(), 2);
     assert!(!comp.children[0].passed);
     assert!(comp.children[1].passed);
 
-    // Render docs/delivery/ markdown from measured records.
-    let ok_comp = CompositeGateReceipt::compose("GATE-M0-KA", vec![barlow_rec, net_rec, nopr_rec])
-        .expect("compose passing M0 KA");
+    // Render docs/delivery/ markdown from measured records (with paired F companion leg).
+    let ok_comp = CompositeGateReceipt::compose(
+        "GATE-M0-KA",
+        vec![barlow_rec, net_rec, nopr_rec, passing_f],
+    )
+    .expect("compose passing M0 KA && F");
     assert!(ok_comp.passed);
     let md = render_delivery_markdown(&[ok_comp, comp]).expect("render markdown");
     assert!(md.contains("1560.000000"));

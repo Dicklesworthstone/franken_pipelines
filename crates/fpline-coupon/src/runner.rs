@@ -112,6 +112,9 @@ impl CompositeGateReceipt {
         if children.is_empty() {
             return Err(CouponError::EmptyComposite(umbrella_gate_id));
         }
+        let mut seen_legs = std::collections::BTreeSet::new();
+        let mut has_k = false;
+        let mut has_non_k = false;
         for child in &children {
             if child.is_target_placeholder {
                 return Err(CouponError::TargetUsedAsMeasurement {
@@ -125,22 +128,36 @@ impl CompositeGateReceipt {
                     total: child.denominator_total,
                 });
             }
-            if child.claim_kind == ClaimKind::KnownAnswer
-                && (child.oracle_id.is_none() || child.oracle_record_digest.is_none())
-            {
-                return Err(CouponError::UnverifiedKnownAnswer {
+            if !seen_legs.insert((child.gate_id.clone(), child.claim_kind)) {
+                return Err(CouponError::DuplicateChildLeg {
+                    umbrella_gate_id,
                     gate_id: child.gate_id.clone(),
                 });
             }
+            if child.claim_kind == ClaimKind::KnownAnswer {
+                if child.oracle_id.is_none() || child.oracle_record_digest.is_none() {
+                    return Err(CouponError::UnverifiedKnownAnswer {
+                        gate_id: child.gate_id.clone(),
+                    });
+                }
+                has_k = true;
+            } else if child.claim_kind != ClaimKind::Descriptive {
+                has_non_k = true;
+            }
         }
-        // Conjunction over all non-Descriptive children: at least one verifiable child required,
-        // and every K/P/R/F child must pass (a Descriptive-only census never passes a gate).
-        let verifiable_count = children
-            .iter()
-            .filter(|c| c.claim_kind != ClaimKind::Descriptive)
-            .count();
-        if verifiable_count == 0 {
-            return Err(CouponError::EmptyComposite(umbrella_gate_id));
+        // A-10 K ∧ F discipline: composite umbrella receipts MUST include BOTH at least one
+        // verified KnownAnswer (K) leg AND at least one non-K verifiable leg (F/P/R).
+        if !has_k {
+            return Err(CouponError::MissingRequiredLeg {
+                umbrella_gate_id,
+                missing_kind: "K (KnownAnswer)",
+            });
+        }
+        if !has_non_k {
+            return Err(CouponError::MissingRequiredLeg {
+                umbrella_gate_id,
+                missing_kind: "F/P/R (functional/performance/reliability)",
+            });
         }
         let passed = children
             .iter()
@@ -197,6 +214,14 @@ pub enum CouponError {
         passed: u64,
         total: u64,
     },
+    MissingRequiredLeg {
+        umbrella_gate_id: String,
+        missing_kind: &'static str,
+    },
+    DuplicateChildLeg {
+        umbrella_gate_id: String,
+        gate_id: String,
+    },
     EmptyComposite(String),
     InvalidExpectedEncoding(String),
 }
@@ -237,6 +262,20 @@ impl fmt::Display for CouponError {
             } => write!(
                 f,
                 "gate '{gate_id}' has invalid denominator {passed}/{total} (requires total > 0 and passed <= total)"
+            ),
+            Self::MissingRequiredLeg {
+                umbrella_gate_id,
+                missing_kind,
+            } => write!(
+                f,
+                "composite gate '{umbrella_gate_id}' missing required {missing_kind} leg (A-10)"
+            ),
+            Self::DuplicateChildLeg {
+                umbrella_gate_id,
+                gate_id,
+            } => write!(
+                f,
+                "composite gate '{umbrella_gate_id}' contains duplicate child leg '{gate_id}'"
             ),
             Self::EmptyComposite(id) => write!(f, "composite gate '{id}' has no children"),
             Self::InvalidExpectedEncoding(m) => write!(f, "invalid oracle payload encoding: {m}"),
@@ -303,10 +342,17 @@ impl<'a> KaRunner<'a> {
         let abs_diff = measured_mantissa.abs_diff(expected_mantissa);
         let tol_u128 = u128::try_from(tol.max_abs_error_mantissa).unwrap_or(0);
         let passed = abs_diff <= tol_u128;
-        let recorded_passed = if passed {
+        let recorded_passed = if passed || denominator_passed < denominator_total {
             denominator_passed
+        } else if denominator_total == 1 {
+            0
         } else {
-            denominator_passed.min(denominator_total.saturating_sub(1))
+            // Never fabricate a passing count (e.g. turning 4/4 into 3/4) on a multi-item FAIL!
+            return Err(CouponError::InvalidDenominator {
+                gate_id: ka_id.to_owned(),
+                passed: denominator_passed,
+                total: denominator_total,
+            });
         };
 
         let rec_digest = verified.record.record_digest();

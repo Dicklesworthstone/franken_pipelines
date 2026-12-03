@@ -91,6 +91,11 @@ impl OracleCaptureRecord {
         if self.reviewer.trim().is_empty() {
             return Err(OracleError::IncompleteCapture("reviewer is empty".into()));
         }
+        if self.cohort_ids.len() > 4096 {
+            return Err(OracleError::IncompleteCapture(
+                "cohort_ids count exceeds 4096 bound".into(),
+            ));
+        }
         if self.captured_by.trim() == self.reviewer.trim() {
             return Err(OracleError::SelfReviewed {
                 oracle_id: self.oracle_id.clone(),
@@ -220,6 +225,7 @@ pub enum OracleError {
     OracleNotFound { oracle_id: String, version: u32 },
     TamperedPayload { oracle_id: String, version: u32, detail: String },
     FixtureBudgetExceeded { used_bytes: u64, budget_bytes: u64 },
+    StoreLocked { path: String },
     Cas(String),
 }
 
@@ -259,6 +265,10 @@ impl fmt::Display for OracleError {
                 f,
                 "fixture budget exceeded: {used_bytes} bytes > {budget_bytes} bytes"
             ),
+            Self::StoreLocked { path } => write!(
+                f,
+                "oracle store '{path}' is already locked by another active handle"
+            ),
             Self::Cas(m) => write!(f, "CAS storage error: {m}"),
         }
     }
@@ -275,6 +285,7 @@ impl From<CasError> for OracleError {
 /// Content-addressed oracle repository backed by `fpline-object::CasStore`.
 pub struct OracleStore {
     root_dir: PathBuf,
+    _store_lock: File,
     cas: CasStore,
     records: BTreeMap<(String, u32), OracleCaptureRecord>,
     active_version: BTreeMap<String, u32>,
@@ -285,8 +296,20 @@ pub struct OracleStore {
 impl OracleStore {
     pub fn open(cas_root: &Path, fixture_budget_bytes: u64) -> Result<Self, OracleError> {
         let cas = CasStore::open(cas_root)?;
+        let lock_path = cas_root.join(".oracle.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| OracleError::Cas(format!("open oracle lock: {e}")))?;
+        lock_file.try_lock().map_err(|_| OracleError::StoreLocked {
+            path: cas_root.display().to_string(),
+        })?;
         let mut store = Self {
             root_dir: cas_root.to_path_buf(),
+            _store_lock: lock_file,
             cas,
             records: BTreeMap::new(),
             active_version: BTreeMap::new(),
@@ -362,9 +385,10 @@ impl OracleStore {
         drop(f);
         fs::rename(&tmp, self.index_path())
             .map_err(|e| OracleError::Cas(format!("rename oracle index: {e}")))?;
-        if let Ok(dir) = File::open(&self.root_dir) {
-            let _ = dir.sync_all();
-        }
+        let dir = File::open(&self.root_dir)
+            .map_err(|e| OracleError::Cas(format!("open oracle dir for sync: {e}")))?;
+        dir.sync_all()
+            .map_err(|e| OracleError::Cas(format!("sync oracle dir: {e}")))?;
         Ok(())
     }
 
@@ -421,10 +445,31 @@ impl OracleStore {
             });
         }
 
+        // Verify caller-declared non-zero digests in memory BEFORE touching CAS so tampered captures
+        // never leave orphaned chunks or OB-SEAL records on disk.
+        let expected_in = *fpline_object::build_merkle_layout(inputs).root.as_bytes();
+        let expected_out = *fpline_object::build_merkle_layout(outputs).root.as_bytes();
+        if record.inputs_digest != [0u8; 32] && record.inputs_digest != expected_in {
+            return Err(OracleError::TamperedPayload {
+                oracle_id: record.oracle_id,
+                version: record.version,
+                detail: "caller-declared inputs_digest disagrees with pinned input bytes".into(),
+            });
+        }
+        if record.outputs_digest != [0u8; 32] && record.outputs_digest != expected_out {
+            return Err(OracleError::TamperedPayload {
+                oracle_id: record.oracle_id,
+                version: record.version,
+                detail: "caller-declared outputs_digest disagrees with pinned output bytes".into(),
+            });
+        }
+
         let (in_manifest, _) = self.cas.put_bytes(inputs)?;
         let (out_manifest, _) = self.cas.put_bytes(outputs)?;
-        record.inputs_digest = *in_manifest.root.as_bytes();
-        record.outputs_digest = *out_manifest.root.as_bytes();
+        let actual_in = *in_manifest.root.as_bytes();
+        let actual_out = *out_manifest.root.as_bytes();
+        record.inputs_digest = actual_in;
+        record.outputs_digest = actual_out;
         record.payload_bytes = added_bytes;
         record.tombstoned_by_version = None;
 
