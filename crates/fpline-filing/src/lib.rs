@@ -7,6 +7,7 @@
 
 pub mod admission;
 pub mod bls;
+pub mod boundary_coverage;
 pub mod dbf;
 pub mod ecfr;
 pub mod etariff;

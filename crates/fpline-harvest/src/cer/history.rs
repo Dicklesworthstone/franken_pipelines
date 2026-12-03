@@ -17,9 +17,10 @@ impl fmt::Debug for CerGasHistory {
     }
 }
 
-/// Earliest supported publication among retained eligible captures containing
-/// this exact series/day. It is not a claim that an unavailable earlier capture
-/// never existed; `source_sha256` identifies the actual retained witness.
+/// First admitted issuer vintage among retained eligible captures containing
+/// this exact series/day. Uncertain publication intervals remain evidence and
+/// never reorder issuer vintages. An unavailable earlier capture may exist;
+/// `source_sha256` identifies the actual retained witness.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CerPublication {
     pub revision: u64,
@@ -349,11 +350,11 @@ fn receipt_order(snapshot: &CerGasSnapshot) -> (u64, u32, Instant, Digest) {
 }
 fn publication_order(
     value: &CerPublication,
-) -> (Instant, Instant, u64, SourceSha256, SourceSha256) {
+) -> (u64, Instant, Instant, SourceSha256, SourceSha256) {
     (
+        value.revision,
         value.publication.latest(),
         value.publication.earliest(),
-        value.revision,
         value.source_sha256,
         value.publication_source,
     )
@@ -368,6 +369,13 @@ fn eligible(capture: &CerCapture, cut: &QueryCut) -> bool {
         && capture.retrieved_at <= cut.at()
 }
 fn covered(snapshot: &CerGasSnapshot) -> bool {
+    let rights = snapshot.capture.admission.restrictions.rights.sources();
+    if rights.iter().any(|right| {
+        right.source.as_bytes().iter().all(|byte| *byte == 0)
+            || right.terms.as_bytes().iter().all(|byte| *byte == 0)
+    }) {
+        return false;
+    }
     snapshot.material_sources().iter().all(|source| {
         snapshot
             .capture

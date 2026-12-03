@@ -325,6 +325,40 @@ refusal. Authored tests do not assert a completed native test run.
 
 ## Known gaps
 
+### CER-to-BoundaryCoverage handoff (BD-058/059)
+
+`boundary_coverage` reexports the single checked claim owner and adds the
+source-layer bridge. `project_cer_series` consumes an opaque, currently
+authorized `fpline-harvest::cer::CerSeriesSnapshot`. It preserves exact series
+labels, reported GJ/day values, source row locators, nulls and duplicate rows.
+The adapter selects precisely the declared three-year civil date range from
+the potentially much longer source history, retaining the full selected
+history's material sources, restrictions, admission witnesses, maximum sequence
+and supported availability. Missing or withdrawn daily rows are never filled
+from a predecessor revision. Heat and fixed-offset calendar conventions are
+explicit source-owner inputs, not guesses from a point name or a fixed numeric
+conversion observed in a CSV.
+
+`CerBoundaryCoverage::from_admitted` retains the immutable source selection and
+the neutral calculation request. Each `project` first guards declared and actual
+source lineages, then rebuilds the neutral series from the retained parsed rows
+and refuses changes under unchanged source pins. Row order may change; row
+multiplicity, exact values, locators, source identity and admission lineage may
+not. Original taint and source rights cannot be dropped. The checked output's
+`request().clone()` is the source-owner handoff for kernel consumers such as the
+cross-schedule screen; it retains all provenance and is reauthorized there.
+This handoff does not mint an authenticated admission, issuer authority, or a
+SYS slot designation. A caller supplying the low-level neutral request directly
+is responsible for admitting its true source interpretation.
+
+`tests/boundary_coverage.rs` runs the actual SHA-checked CSV decoder, immutable
+as-of source selection, adapter and filing calculation with generated synthetic
+bytes. It covers long-history slicing, exact energy, duplicate/missing dates,
+withdrawals, retained earlier-revision admission, modified-value substitution,
+input-order replay and current-rights revocation. The historical official
+CER/FERC panel, independent heat qualification, GATE-DATA-08 recorded replay and
+BD-087 slot handoff remain outstanding; these source tests do not replace them.
+
 ### Shared quarterly source handoff (BD-057)
 
 `quarters` reexports the checked `fpline-claim::filing_quarters` owner so source

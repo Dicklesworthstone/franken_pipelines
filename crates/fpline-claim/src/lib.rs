@@ -68,6 +68,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod boundary_coverage;
 mod calibration;
 mod charges;
 mod confidentiality;

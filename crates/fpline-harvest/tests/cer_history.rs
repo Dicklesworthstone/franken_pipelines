@@ -209,3 +209,60 @@ fn hidden_content_suppresses_conflicts_and_opaque_debug_withholds_text() {
     ));
     assert!(!format!("{history:?}").contains("Synthetic"));
 }
+
+#[test]
+fn first_vintage_follows_issuer_order_even_when_publication_intervals_overlap() {
+    let first_bytes = csv(&[row(1, "1", "37.5")]);
+    let later_bytes = csv(&[row(1, "2", "75")]);
+    let mut first_meta = capture(&first_bytes, 1, 10);
+    first_meta.publication =
+        AvailabilityTime::Supported(SupportedTime::new(at(0), at(10)).unwrap());
+    let mut later_meta = capture(&later_bytes, 2, 10);
+    later_meta.publication = AvailabilityTime::Supported(SupportedTime::new(at(8), at(9)).unwrap());
+    let first = CerGasSnapshot::parse(&first_bytes, schema(), first_meta).unwrap();
+    let later = CerGasSnapshot::parse(&later_bytes, schema(), later_meta).unwrap();
+    let key = first.rows()[0].key.clone();
+    let entries = vec![first, later];
+    let disclosure = Disclosure::new(&entries);
+    let selected = visible(
+        CerGasHistory::new(entries)
+            .unwrap()
+            .project_series(&key, &cut(2, 20), &Label::public(), &disclosure.context())
+            .unwrap(),
+    );
+    assert_eq!(selected.capture().revision, 2);
+    let first = selected.first_publication(date(1)).unwrap();
+    assert_eq!(first.revision, 1);
+    assert_eq!(
+        first.publication,
+        SupportedTime::new(at(0), at(10)).unwrap()
+    );
+}
+
+#[test]
+fn zero_terms_metadata_cannot_authorize_a_source_even_with_a_matching_grant() {
+    let bytes = csv(&[row(1, "1", "37.5")]);
+    let mut meta = capture(&bytes, 1, 0);
+    meta.admission.restrictions.rights = RightsManifest::new(
+        meta.admission
+            .restrictions
+            .rights
+            .sources()
+            .iter()
+            .map(|source| SourceRights {
+                source: source.source,
+                terms: fpline_core::Digest::from_bytes([0; 32]),
+            }),
+    )
+    .unwrap();
+    let parsed = CerGasSnapshot::parse(&bytes, schema(), meta).unwrap();
+    let key = parsed.rows()[0].key.clone();
+    let disclosure = Disclosure::new(&[parsed.clone()]);
+    let history = CerGasHistory::new(vec![parsed]).unwrap();
+    assert!(matches!(
+        history
+            .project_series(&key, &cut(1, 10), &Label::public(), &disclosure.context())
+            .unwrap(),
+        Projected::NotFound
+    ));
+}
