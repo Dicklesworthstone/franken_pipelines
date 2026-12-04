@@ -91,13 +91,13 @@
     },
     {
       "path": "lanes_missing_l4.toml",
-      "blake3": "blake3:4058932a2aee2dfc3aab77a562ceba07520a4b3eb1d38f38bd8a0d8d58c96f7b",
+      "blake3": "blake3:8eb2b85fb463b1381f324352d44a26f07d7d587339212269357bdad08d0cac3c",
       "kind": "lanes",
       "expected_verdict": "FAIL"
     },
     {
       "path": "lanes_reordered.toml",
-      "blake3": "blake3:c62127e84dc7a4c7f310cca63e2fcb84ee6125a77a6790c3ef4cde2a187b7b0c",
+      "blake3": "blake3:9e5b16422a9d80c9cd8b1909357e65923b3770bf2badbc3d3c1311df5eb4c419",
       "kind": "lanes",
       "expected_verdict": "PASS"
     },

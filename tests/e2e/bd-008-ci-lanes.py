@@ -47,7 +47,14 @@ def fpath(rel: str) -> str:
 
 bin_digest = tl.blake3_file(XTASK_BIN)
 lanes_digest = tl.blake3_file(fpath("docs/delivery/lanes.toml"))
-wf_digest = tl.blake3_file(fpath(".github/workflows/ci.yml"))
+driver_path = fpath("tests/ci/bd-008-lane.sh")
+driver_digest = tl.blake3_file(driver_path)
+dsr_inputs = {
+    "lane_driver": driver_digest,
+    "aggregate_driver": tl.blake3_file(fpath("tests/ci/bd-008-aggregate.sh")),
+    "dsr_debug": tl.blake3_file(fpath("docs/delivery/bd-008-dsr-debug.yaml")),
+    "dsr_release": tl.blake3_file(fpath("docs/delivery/bd-008-dsr-release.yaml")),
+}
 roster_digest = tl.blake3_file(fpath("docs/delivery/roster.toml"))
 lock_digest = tl.blake3_file(fpath("franken-stack.lock"))
 profiles_digest = tl.blake3_file(fpath("registries/build_profiles.toml"))
@@ -69,7 +76,7 @@ FORMATS_OUT_DIGEST = tl.blake3_bytes(
 )
 
 git_label, commit_dig = tl.commit_digest(
-    REPO_ROOT, [lanes_digest, wf_digest, lock_digest, golden_mf_digest]
+    REPO_ROOT, [lanes_digest, *dsr_inputs.values(), lock_digest, golden_mf_digest]
 )
 cand_rev = git_label if len(git_label) >= 7 else "0000000"
 
@@ -89,7 +96,7 @@ writer = tl.TestlogWriter(
         "registry": profiles_digest,
         "roster": roster_digest,
         "stack_lock": lock_digest,
-        "workflow": wf_digest,
+        **dsr_inputs,
     },
     git_label=git_label,
 )
@@ -100,7 +107,7 @@ base_inputs = {
     "lanes": lanes_digest,
     "roster": roster_digest,
     "stack_lock": lock_digest,
-    "workflow": wf_digest,
+    **dsr_inputs,
 }
 
 
@@ -171,7 +178,7 @@ def run_step(
 
 tmpdir = tempfile.mkdtemp(prefix="fpline-bd008-")
 try:
-    # 1. Live full verification: lanes, workflow, all 10 ADRs, golden rulings, roster.
+    # 1. Live full verification: lanes, dsr inputs, all 10 ADRs, golden rulings, roster.
     run_step(
         step="verify.live_all",
         argv=["check-ci", "--verify-all", "--json"],
@@ -209,8 +216,7 @@ try:
     os.makedirs(green_dir, exist_ok=True)
     checks_kv = os.path.join(tmpdir, "checks.kv")
     with open(checks_kv, "w", encoding="utf-8") as fh:
-        for chk in REQUIRED_14_CHECKS:
-            fh.write(f"{chk}=PASS\n")
+        fh.writelines(f"{chk}=PASS\n" for chk in REQUIRED_14_CHECKS)
 
     lane_receipts: dict[str, dict] = {}
     for lid, tgt, mode in LANES:
@@ -237,7 +243,7 @@ try:
                 "--candidate-rev", cand_rev,
                 "--runner-operator", "owner",
                 "--runner-model-family", "gemini",
-                "--declared-covered", "false",
+                "--declared-covered", "true",
                 "--evidence-class", "local_synthetic",
                 "--checks-file", checks_kv,
                 "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
@@ -255,6 +261,7 @@ try:
                 and p.get("mode") == _m
                 and p.get("toolchain") == "nightly-2026-08-31"
                 and p.get("results_provenance") == "synthetic"
+                and p.get("covered_build") is True
                 and p.get("formats_output_digest") == FORMATS_OUT_DIGEST
                 and p.get("verdict") == "PASS",
                 f"bad receipt for {_lid}: {p}",
@@ -501,7 +508,7 @@ try:
             "--stack-lock", "franken-stack.lock", "--plan", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
             "--golden", "data/golden/bd-008", "--candidate-rev", cand_rev,
             "--runner-operator", "owner", "--runner-model-family", "gemini",
-            "--declared-covered", "false", "--evidence-class", "local_synthetic",
+            "--declared-covered", "true", "--evidence-class", "local_synthetic",
             "--checks-file", checks_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
             "--formats-output-digest", FORMATS_OUT_DIGEST,
             "--verdict", "PASS", "--json",
@@ -524,9 +531,9 @@ try:
         step="metamorphic.matrix_reordered",
         argv=[
             "check-ci", "--check-matrix", "data/fixtures/bd-008/lanes_reordered.toml",
-            "--workflow", ".github/workflows/ci.yml", "--json",
+            "--json",
         ],
-        inputs={"bin:xtask": bin_digest, "lanes_reordered": reordered_dig, "workflow": wf_digest},
+        inputs={"bin:xtask": bin_digest, "lanes_reordered": reordered_dig, **dsr_inputs},
         expect_rc=0,
         expected_src="BD-008/metamorphic-reorder",
     )
@@ -552,7 +559,7 @@ try:
             "--stack-lock", "franken-stack.lock", "--plan", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
             "--golden", "data/golden/bd-008", "--candidate-rev", cand_rev,
             "--runner-operator", "owner", "--runner-model-family", "gemini",
-            "--declared-covered", "false", "--evidence-class", "local_synthetic",
+            "--declared-covered", "true", "--evidence-class", "local_synthetic",
             "--checks-file", l3_fail_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
             "--formats-output-digest", FORMATS_OUT_DIGEST,
             "--verdict", "FAIL", "--diagnostic", "seeded_l3_check_failure", "--json",
@@ -612,7 +619,7 @@ try:
             "--stack-lock", "franken-stack.lock", "--plan", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
             "--golden", "data/golden/bd-008", "--candidate-rev", cand_rev,
             "--runner-operator", "owner", "--runner-model-family", "gemini",
-            "--declared-covered", "false", "--evidence-class", "local_synthetic",
+            "--declared-covered", "true", "--evidence-class", "local_synthetic",
             "--checks-file", not_run_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
             "--verdict", "PASS", "--json",
         ],
@@ -637,7 +644,7 @@ try:
             "--stack-lock", "franken-stack.lock", "--plan", os.path.join(tmpdir, "nonexistent_plan.md"),
             "--golden", "data/golden/bd-008", "--candidate-rev", cand_rev,
             "--runner-operator", "owner", "--runner-model-family", "gemini",
-            "--declared-covered", "false", "--evidence-class", "local_synthetic",
+            "--declared-covered", "true", "--evidence-class", "local_synthetic",
             "--checks-file", checks_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
             "--verdict", "PASS", "--json",
         ],
@@ -660,7 +667,7 @@ try:
             "--stack-lock", "franken-stack.lock", "--plan", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
             "--golden", "data/golden/bd-008", "--candidate-rev", cand_rev,
             "--runner-operator", "owner", "--runner-model-family", "gemini",
-            "--declared-covered", "false", "--evidence-class", "local_synthetic",
+            "--declared-covered", "true", "--evidence-class", "local_synthetic",
             "--checks-file", checks_kv, "--ka-sub-12-digest", KA_SUB_12_OUT_DIGEST,
             "--verdict", "PASS", "--json",
         ],
@@ -689,7 +696,7 @@ try:
             "--stack-lock", "franken-stack.lock", "--plan", "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
             "--golden", "data/golden/bd-008", "--candidate-rev", cand_rev,
             "--runner-operator", "owner", "--runner-model-family", "gemini",
-            "--declared-covered", "false", "--evidence-class", "local_synthetic",
+            "--declared-covered", "true", "--evidence-class", "local_synthetic",
             "--checks-file", checks_kv, "--ka-sub-12-digest", "blake3:" + ("f" * 64),
             "--formats-output-digest", FORMATS_OUT_DIGEST,
             "--verdict", "PASS", "--json",
@@ -760,7 +767,7 @@ try:
         argv=[
             "check-ci", "--check-runner", "--roster", "docs/delivery/roster.toml",
             "--workspace", cov_ws,
-            "--runner-operator", "github-actions", "--runner-model-family", "none",
+            "--runner-operator", "unlisted-party", "--runner-model-family", "unknown-model",
             "--json",
         ],
         inputs={"bin:xtask": bin_digest, "roster": roster_digest},
@@ -793,6 +800,32 @@ try:
             f"missing workflow silently passed: {p}",
         ),
     )
+
+    # A preserved step name must not hide a no-op replacement on the native path.
+    no_op_driver = os.path.join(tmpdir, "noop-dsr-lane.sh")
+    with open(driver_path, encoding="utf-8") as fh:
+        source = fh.read()
+    test_command = 'cargo test "${cargo_flags[@]}" --no-fail-fast'
+    if test_command not in source:
+        raise ValueError("native driver mutation no longer selects the foundation gate")
+    with open(no_op_driver, "w", encoding="utf-8") as fh:
+        fh.write(source.replace(test_command, ": ", 1))
+    for step, driver, diagnostic, trial in [
+        ("noop_dsr_driver", no_op_driver, "ci_dsr_input_drift", 17),
+        ("missing_dsr_driver", os.path.join(tmpdir, "absent-dsr-lane.sh"), "ci_dsr_input_read", 18),
+    ]:
+        run_step(
+            step=f"mutation.{step}",
+            argv=["check-ci", "--check-matrix", "docs/delivery/lanes.toml", "--lane-driver", driver, "--json"],
+            inputs=base_inputs,
+            expect_rc=1,
+            expected_src="BD-008/native-lane-driver",
+            fault={"class": step, "library": fixtures_mf_digest, "trial": trial, "control": "check-ci::check-matrix"},
+            extra_check=lambda _o, _e, payload, expected=diagnostic: (
+                isinstance(payload, dict) and any(expected in line for line in payload.get("diagnostics", [])),
+                f"expected {expected}: {payload}",
+            ),
+        )
 
     # 8h. Individual negative ADR, matrix, workflow, and receipt fixtures.
     neg_cases = [

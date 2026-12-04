@@ -20,6 +20,7 @@ use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, escape_str as jstr, opt_str, str_array, Json};
 use crate::toml_lite::{self, Value};
 
+mod dsr_lanes;
 mod profile_receipts;
 
 pub(crate) const EXPECTED_CARGO_DENY_VERSION: &str = "0.20.2";
@@ -96,6 +97,7 @@ pub(crate) struct LaneReceipt {
     pub(crate) covered_build: bool,
     pub(crate) roster_admitted: bool,
     pub(crate) roster_digest: String,
+    dsr_config_digest: Option<String>,
     pub(crate) checks: BTreeMap<String, String>,
     pub(crate) check_layers_receipt_digest: Option<String>,
     profile_receipts: Option<profile_receipts::Evidence>,
@@ -119,6 +121,7 @@ pub(crate) struct AggregateReceipt {
     profiles_digest: Option<String>,
     pub(crate) lanes_present: Vec<String>,
     pub(crate) lanes_missing: Vec<String>,
+    dsr_config_digests: BTreeMap<String, String>,
     pub(crate) exact_digest: Option<String>,
     pub(crate) bitwise_portable_digest: Option<String>,
     pub(crate) formats_output_digest: Option<String>,
@@ -203,8 +206,8 @@ pub(crate) fn validate_lanes_toml(raw: &str, label: &str) -> Result<LanesConfig,
             errs.push(format!("{code} ({label}): expected `{exp}`, got `{got}`"));
         }
     }
-    if doc.root.get("covered_build_allowed").and_then(Value::as_bool) != Some(false) {
-        errs.push(format!("ci_lanes_covered_forbidden ({label}): M0 lanes require covered_build_allowed = false"));
+    if doc.root.get("covered_build_required").and_then(Value::as_bool) != Some(true) {
+        errs.push(format!("ci_lanes_covered_required ({label}): M0 lanes require covered-build admission"));
     }
     let declared_profiles = toml_str_vec(&doc.root, "declared_profiles");
     for p in EXPECTED_PROFILES {
@@ -234,6 +237,10 @@ pub(crate) fn validate_lanes_toml(raw: &str, label: &str) -> Result<LanesConfig,
             }
             if !is_valid_sha256_digest(&format!("sha256:{sha}")) {
                 errs.push(format!("ci_lanes_sha256 ({label}): lane `{id}` invalid cargo_deny_sha256"));
+            }
+            let host = if target == "x86_64-unknown-linux-gnu" { "ts1" } else { "mmini" };
+            if toml_str(t, "dsr_host") != host {
+                errs.push(format!("ci_lanes_dsr_host ({label}): lane `{id}` must name its native host `{host}`"));
             }
             for cls in ["Exact", "BitwisePortable"] {
                 if !det.iter().any(|c| c == cls) {
@@ -1066,7 +1073,8 @@ pub(crate) fn detect_covered_packages(
     } else {
         let manifest = workspace_root.join("Cargo.toml");
         let out = timed_output(
-            Command::new("cargo").args(["metadata", "--format-version", "1", "--manifest-path"]).arg(&manifest),
+            // Profile-specific covered packages can be dormant in default metadata.
+            Command::new("cargo").args(["metadata", "--all-features", "--format-version", "1", "--manifest-path"]).arg(&manifest),
             CARGO_METADATA_ONLINE_TIMEOUT,
             ProcessIo::Capture,
         )
@@ -1184,6 +1192,42 @@ fn validate_live_identity(revision: &str, head: &str, toolchain: &str, target: &
     Ok(())
 }
 
+fn require_ci_roster_scope(raw: &str, label: &str, operator: &str, model: &str) -> Result<(), String> {
+    let roster = parse_roster_str(raw, label)?;
+    let evaluation = evaluate_roster(&roster);
+    if evaluation.admitted && roster.runners.iter().any(|runner| {
+        runner.operator == operator && runner.model_family == model && runner.covered
+            && runner.assigned_scope.iter().any(|scope| scope == "ci")
+            && matches!(evaluation.verdicts.get(&runner.runner_id), Some(RunnerVerdict::AdmittedCovered { .. }))
+    }) {
+        Ok(())
+    } else {
+        Err(format!("ci_runner_missing_ci_scope: runner ({operator}, {model}) has no covered CI admission"))
+    }
+}
+
+fn current_revision(root: &Path) -> Result<String, String> {
+    let out = timed_output(
+        Command::new("git").args(["rev-parse", "--verify", "HEAD"]).current_dir(root),
+        CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo::Capture,
+    ).map_err(|err| format!("ci_live_identity: git: {err}"))?;
+    if !out.status.success() {
+        return Err(format!("ci_live_identity: git exited {}", out.status));
+    }
+    String::from_utf8(out.stdout).map(|value| value.trim().to_owned())
+        .map_err(|err| format!("ci_live_identity: git: {err}"))
+}
+
+fn require_clean_tracked_checkout(root: &Path) -> Result<(), String> {
+    let out = timed_output(
+        Command::new("git").args(["diff", "--quiet", "--no-ext-diff", "HEAD", "--"]).current_dir(root),
+        CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo::Capture,
+    ).map_err(|err| format!("ci_live_identity: git diff: {err}"))?;
+    if out.status.success() { Ok(()) } else {
+        Err(format!("ci_live_checkout: git diff against HEAD exited {}", out.status))
+    }
+}
+
 fn observe_live_identity(root: &Path, revision: &str, target: &str) -> Result<(), String> {
     let observe = |bin: &str, args: &[&str]| {
         let out = timed_output(
@@ -1196,9 +1240,10 @@ fn observe_live_identity(root: &Path, revision: &str, target: &str) -> Result<()
         }
         String::from_utf8(out.stdout).map_err(|err| format!("ci_live_identity: {bin}: {err}"))
     };
-    let head = observe("git", &["rev-parse", "--verify", "HEAD"])?;
+    let head = current_revision(root)?;
     let toolchain = observe("rustup", &["show", "active-toolchain"])?;
-    validate_live_identity(revision, head.trim(), &toolchain, target)
+    validate_live_identity(revision, &head, &toolchain, target)?;
+    require_clean_tracked_checkout(root)
 }
 
 pub(crate) fn compute_determinism_digests(
@@ -1257,7 +1302,9 @@ pub(crate) fn parse_checks_kv(raw: &str, label: &str) -> Result<BTreeMap<String,
             continue;
         }
         if matches!(v, "PASS" | "FAIL") {
-            checks.insert(k.to_owned(), v.to_owned());
+            if checks.insert(k.to_owned(), v.to_owned()).is_some() {
+                errs.push(format!("ci_checks_duplicate ({label}:{}): repeated check `{k}`", idx + 1));
+            }
         } else {
             errs.push(format!("ci_checks_invalid_value ({label}:{}): check `{k}` has invalid status `{v}`; only PASS or FAIL allowed", idx + 1));
         }
@@ -1277,8 +1324,12 @@ pub(crate) fn render_lane_receipt_json(r: &LaneReceipt) -> String {
     let profile_frag = r.profile_receipts.as_ref().map_or_else(String::new, |evidence| {
         format!(",\"profile_receipts\":{}", evidence.to_json().to_canonical_json())
     });
+    let dsr_frag = r.dsr_config_digest.as_ref().map_or_else(String::new, |digest| {
+        format!(",\"dsr_config_digest\":{}", jstr(digest))
+    });
+    let provenance = if r.dsr_config_digest.is_some() { "dsr_reported" } else { provenance };
     format!(
-        "{{\"schema\":\"fpline.ci_lane_receipt/1\",\"receipt_kind\":\"lane\",\"evidence_class\":{},\"lane_id\":{},\"target\":{},\"mode\":{},\"toolchain\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"declared_profiles\":{}{resolved_frag},\"runner_operator\":{},\"runner_model_family\":{},\"covered_build\":{},\"roster_admitted\":{},\"roster_digest\":{},\"results_provenance\":\"{provenance}\",\"checks\":{{{}}}{layers_frag}{profile_frag},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"verdict\":{},\"diagnostic\":{}}}",
+        "{{\"schema\":\"fpline.ci_lane_receipt/1\",\"receipt_kind\":\"lane\",\"evidence_class\":{},\"lane_id\":{},\"target\":{},\"mode\":{},\"toolchain\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"declared_profiles\":{}{resolved_frag},\"runner_operator\":{},\"runner_model_family\":{},\"covered_build\":{},\"roster_admitted\":{},\"roster_digest\":{},\"results_provenance\":\"{provenance}\",\"checks\":{{{}}}{layers_frag}{profile_frag}{dsr_frag},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"verdict\":{},\"diagnostic\":{}}}",
         jstr(&r.evidence_class), jstr(&r.lane_id), jstr(&r.target), jstr(&r.mode), jstr(&r.toolchain),
         jstr(&r.candidate_rev), jstr(&r.plan_rev), jstr(&r.stack_lock_digest),
         str_array(&r.declared_profiles),
@@ -1394,6 +1445,13 @@ fn read_verified_lane_receipt(root: &Path, path: &Path) -> Result<(String, LaneR
     let raw = fs::read_to_string(path)
         .map_err(|error| vec![format!("ci_receipt_read ({}): {error}", path.display())])?;
     let lane = parse_lane_receipt(&raw, &path.display().to_string(), true)?;
+    if let Some(expected) = &lane.dsr_config_digest {
+        let config = root.join(dsr_lanes::config_path(&lane.mode));
+        let actual = dsr_lanes::verify_config(&config, &lane.mode).map_err(|error| vec![error])?;
+        if &actual != expected {
+            return Err(vec![format!("ci_dsr_receipt_config ({}): lane config digest does not match the checkout", path.display())]);
+        }
+    }
     if let Some(expected) = &lane.profile_receipts {
         let actual = profile_receipts::load(path, &lane.lane_id, &lane.declared_profiles, &expected.profiles_digest)
             .map_err(|error| vec![error])?;
@@ -1421,8 +1479,14 @@ pub(crate) fn render_aggregate_receipt_json(a: &AggregateReceipt) -> String {
         ",\"activation_history\":\"current_workspace_snapshot_only\",\"profiles_digest\":{},\"inactive_profiles\":{}",
         jstr(digest), Json::Object(a.inactive_profiles.clone()).to_canonical_json(),
     ));
+    let dsr = if a.dsr_config_digests.is_empty() { String::new() } else {
+        let digests = a.dsr_config_digests.iter().map(|(lane, digest)| {
+            (lane.clone(), Json::Str(digest.clone()))
+        }).collect();
+        format!(",\"dsr_config_digests\":{}", Json::Object(digests).to_canonical_json())
+    };
     format!(
-        "{{\"schema\":\"fpline.ci_aggregate_receipt/1\",\"receipt_kind\":\"aggregate\",\"evidence_class\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"toolchain\":{},\"declared_profiles\":{},\"resolved_profiles\":{}{activation},\"lanes_present\":{},\"lanes_missing\":{},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"qualified\":{},\"verdict\":{},\"diagnostics\":{}}}",
+        "{{\"schema\":\"fpline.ci_aggregate_receipt/1\",\"receipt_kind\":\"aggregate\",\"evidence_class\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"toolchain\":{},\"declared_profiles\":{},\"resolved_profiles\":{}{activation}{dsr},\"lanes_present\":{},\"lanes_missing\":{},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"qualified\":{},\"verdict\":{},\"diagnostics\":{}}}",
         observed(&a.evidence_class), observed(&a.candidate_rev), observed(&a.plan_rev), observed(&a.stack_lock_digest),
         observed(&a.toolchain), str_array(&a.declared_profiles), str_array(&a.resolved_profiles),
         str_array(&a.lanes_present), str_array(&a.lanes_missing),
@@ -1469,10 +1533,19 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
     if !matches!(evidence_class.as_str(), "local_synthetic" | "live_ci") {
         errs.push(format!("ci_receipt_evidence_class ({label}): invalid `{evidence_class}`"));
     }
+    let dsr_config_digest = obj.get("dsr_config_digest").and_then(Json::as_str).map(str::to_owned);
+    let provenance = if obj.contains_key("dsr_config_digest") {
+        if evidence_class != "live_ci" || !dsr_config_digest.as_deref().is_some_and(is_valid_blake3_digest) {
+            errs.push(format!("ci_dsr_receipt_config ({label}): a dsr receipt requires live_ci and a valid config digest"));
+        }
+        "dsr_reported"
+    } else {
+        results_provenance(&evidence_class)
+    };
     if (require_provenance || evidence_class == "live_ci" || obj.contains_key("results_provenance"))
-        && obj.get("results_provenance").and_then(Json::as_str) != Some(results_provenance(&evidence_class))
+        && obj.get("results_provenance").and_then(Json::as_str) != Some(provenance)
     {
-        errs.push(format!("ci_receipt_results_provenance ({label}): expected {}", results_provenance(&evidence_class)));
+        errs.push(format!("ci_receipt_results_provenance ({label}): expected {provenance}"));
     }
     let lane_id = j_req_str(obj, "lane_id", label, &mut errs);
     let target = j_req_str(obj, "target", label, &mut errs);
@@ -1585,12 +1658,22 @@ fn parse_lane_receipt(raw: &str, label: &str, require_provenance: bool) -> Resul
                 errs.push(format!("ci_live_required_check ({label}): missing {expected} for {name}"));
             }
         }
+        if dsr_config_digest.is_some() {
+            if !covered_build {
+                errs.push(format!("ci_dsr_receipt_roster ({label}): native M0 must declare covered execution"));
+            }
+            for name in dsr_lanes::REQUIRED_STEPS {
+                if checks.get(*name).map(String::as_str) != Some("PASS") {
+                    errs.push(format!("ci_live_required_check ({label}): missing PASS for {name}"));
+                }
+            }
+        }
     }
     if !errs.is_empty() { return Err(errs); }
     Ok(LaneReceipt {
         evidence_class, lane_id, target, mode, toolchain, candidate_rev, plan_rev,
         stack_lock_digest, declared_profiles, resolved_profiles: Some(resolved_profiles),
-        runner_operator, runner_model_family, covered_build, roster_admitted, roster_digest,
+        runner_operator, runner_model_family, covered_build, roster_admitted, roster_digest, dsr_config_digest,
         checks, check_layers_receipt_digest, profile_receipts, exact_digest, bitwise_portable_digest, formats_output_digest, verdict,
         diagnostic: obj.get("diagnostic").and_then(Json::as_str).map(str::to_owned),
     })
@@ -1680,9 +1763,12 @@ pub(crate) fn aggregate_lane_receipts(receipts_raw: &[(String, String)], lanes: 
     let complete = diagnostics.is_empty() && lanes_missing.is_empty() && lanes_present.len() == EXPECTED_LANES.len();
     let qualified = complete && inactive_profiles.is_empty();
     let verdict = if qualified { "PASS" } else if complete { "NOT-ACTIVE" } else { "FAIL" };
+    let dsr_config_digests = by_lane.iter().filter_map(|(id, receipt)| {
+        receipt.dsr_config_digest.as_ref().map(|digest| (id.clone(), digest.clone()))
+    }).collect();
     AggregateReceipt {
         evidence_class, candidate_rev, plan_rev, stack_lock_digest, toolchain, declared_profiles,
-        resolved_profiles, inactive_profiles, profiles_digest, lanes_present, lanes_missing, exact_digest, bitwise_portable_digest,
+        resolved_profiles, inactive_profiles, profiles_digest, lanes_present, lanes_missing, dsr_config_digests, exact_digest, bitwise_portable_digest,
         formats_output_digest: baseline_formats.filter(|_| complete).cloned(),
         qualified, verdict: verdict.into(), diagnostics,
     }
@@ -1697,7 +1783,7 @@ fn synthetic_green_receipt(id: &str, tgt: &str, mode: &str) -> LaneReceipt {
         declared_profiles: vec!["m0".into(), "m0-kill-fsql".into()],
         resolved_profiles: Some(vec!["m0".into(), "m0-kill-fsql".into()]),
         runner_operator: "owner".into(), runner_model_family: "gemini".into(),
-        covered_build: false, roster_admitted: true, roster_digest: format!("blake3:{}", "3".repeat(64)),
+        covered_build: false, roster_admitted: true, roster_digest: format!("blake3:{}", "3".repeat(64)), dsr_config_digest: None,
         checks, check_layers_receipt_digest: None, profile_receipts: None,
         exact_digest: Some(format!("blake3:{}", "4".repeat(64))), bitwise_portable_digest: Some(format!("blake3:{}", "5".repeat(64))),
         formats_output_digest: Some(blake3::prefixed_digest(b"synthetic BD-013 formats output")),
@@ -1713,7 +1799,7 @@ fn require_live_aggregate(agg: &mut AggregateReceipt, candidate_rev: Option<&str
     match candidate_rev.filter(|rev| !rev.trim().is_empty()) {
         None => agg.diagnostics.push("ci_agg_candidate_rev_required: --require-live requires --candidate-rev".into()),
         Some(rev) if agg.evidence_class == "live_ci" && agg.candidate_rev != rev => {
-            agg.diagnostics.push("ci_agg_stale_lane: live lane candidate differs from the workflow revision".into());
+            agg.diagnostics.push("ci_agg_stale_lane: live lane candidate differs from the requested revision".into());
         }
         Some(_) => {}
     }
@@ -1744,6 +1830,16 @@ fn verify_live_aggregate_inputs(
         return Err("ci_agg_exact_unbound: live lane Exact digest differs from the checkout inputs".into());
     }
     Ok(())
+}
+
+fn verify_live_lane_roster(lane: &LaneReceipt, roster: &Path, raw: &str) -> Result<(), String> {
+    if lane.dsr_config_digest.is_none() {
+        return Err(format!("ci_agg_dsr_required: {} has no native dsr configuration digest", lane.lane_id));
+    }
+    if lane.roster_digest != blake3::prefixed_digest(raw.as_bytes()) {
+        return Err(format!("ci_agg_stale_roster: {} roster digest differs from the checkout", lane.lane_id));
+    }
+    require_ci_roster_scope(raw, &roster.display().to_string(), &lane.runner_operator, &lane.runner_model_family)
 }
 
 pub(crate) fn verify_fixtures_dir(fixture_dir: &Path, lanes: &LanesConfig) -> Result<(usize, usize), Vec<String>> {
@@ -1811,7 +1907,7 @@ fn parse_optional_scope(vals: &BTreeMap<&str, String>) -> Result<Option<bool>, S
 pub fn run(args: &[String]) -> ExitCode {
     let val_flags: BTreeSet<&str> = [
         "--check-matrix", "--check-adrs", "--emit-receipt", "--validate-receipt", "--aggregate-receipts",
-        "--verify-fixtures", "--root", "--lanes", "--workflow", "--golden", "--roster", "--profiles",
+        "--verify-fixtures", "--root", "--lanes", "--workflow", "--lane-driver", "--dsr-config", "--golden", "--roster", "--profiles",
         "--stack-lock", "--plan", "--workspace", "--metadata", "--runner-operator", "--runner-model-family",
         "--build-scope", "--declared-covered", "--lane", "--target", "--mode", "--candidate-rev",
         "--lane-job-result", "--plan-lint-result",
@@ -1831,7 +1927,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--verify-all" | "--check-runner" => { mode = a; }
-            "--json" | "--require-listed" | "--require-live" => { bools.insert(a); }
+            "--json" | "--require-listed" | "--require-live" | "--require-ci" => { bools.insert(a); }
             "--check-adr-file" => {
                 let (Some(id), Some(p)) = (args.get(i + 1), args.get(i + 2)) else {
                     eprintln!("check-ci: --check-adr-file requires <id> <file>");
@@ -1856,7 +1952,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let get = |k: &str, def: &str| vals.get(k).cloned().unwrap_or_else(|| def.to_owned());
     let root = PathBuf::from(get("--root", "."));
     let lanes_p = PathBuf::from(get("--lanes", "docs/delivery/lanes.toml"));
-    let wf_p = PathBuf::from(get("--workflow", ".github/workflows/ci.yml"));
+    let driver_path = PathBuf::from(get("--lane-driver", dsr_lanes::DRIVER));
+    let verify_dsr_inputs = || dsr_lanes::verify_inputs(&root, &driver_path, Path::new(dsr_lanes::AGGREGATE));
     let golden_p = PathBuf::from(get("--golden", "data/golden/bd-008"));
     let roster_p = PathBuf::from(get("--roster", "docs/delivery/roster.toml"));
     let meta_p = vals.get("--metadata").map(PathBuf::from);
@@ -1876,19 +1973,20 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             if !lanes_raw.is_empty() {
                 match validate_lanes_toml(&lanes_raw, &lp.display().to_string()) {
-                    Ok(cfg) => match fs::read_to_string(root.join(&wf_p)) {
-                        Ok(wf) => errs.extend(validate_live_workflow(&wf, &cfg, &wf_p.display().to_string())),
-                        Err(e) => errs.push(format!("ci_wf_read: {e}")),
-                    },
+                    Ok(_) => errs.extend(verify_dsr_inputs()),
                     Err(es) => errs.extend(es),
                 }
             }
             errs.extend(validate_adr_dir(&root.join("docs/adr"), &root.join(&golden_p), Some(&root)));
             match fs::read_to_string(root.join(&roster_p)) {
                 Ok(rr) => {
-                    let g = evaluate_lane_runner(&rr, &roster_p.display().to_string(), Some(&root), meta_p.as_deref(), ("owner", "gemini"), Some(false), false);
+                    let label = roster_p.display().to_string();
+                    let g = evaluate_lane_runner(&rr, &label, Some(&root), meta_p.as_deref(), ("owner", "claude"), Some(true), true);
                     if !g.admitted && let Some(d) = g.diagnostic {
                         errs.push(d);
+                    }
+                    if let Err(error) = require_ci_roster_scope(&rr, &label, "owner", "claude") {
+                        errs.push(error);
                     }
                 }
                 Err(e) => errs.push(format!("ci_roster_read: {e}")),
@@ -1900,10 +1998,17 @@ pub fn run(args: &[String]) -> ExitCode {
             let mut errs = Vec::new();
             match fs::read_to_string(&lp) {
                 Ok(raw) => match validate_lanes_toml(&raw, &lp.display().to_string()) {
-                    Ok(cfg) => match fs::read_to_string(&wf_p) {
-                        Ok(wf) => errs.extend(validate_live_workflow(&wf, &cfg, &wf_p.display().to_string())),
-                        Err(e) => errs.push(format!("ci_wf_read ({}): {e}", wf_p.display())),
-                    },
+                    Ok(cfg) => {
+                        // Explicit historical fixtures still exercise the retired workflow parser.
+                        if let Some(wf_path) = vals.get("--workflow") {
+                            match fs::read_to_string(wf_path) {
+                                Ok(wf) => errs.extend(validate_live_workflow(&wf, &cfg, wf_path)),
+                                Err(e) => errs.push(format!("ci_wf_read ({wf_path}): {e}")),
+                            }
+                        } else {
+                            errs.extend(verify_dsr_inputs());
+                        }
+                    }
                     Err(es) => errs.extend(es),
                 },
                 Err(e) => errs.push(format!("ci_lanes_read: {e}")),
@@ -1923,7 +2028,17 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let raw = match fs::read_to_string(&roster_p) { Ok(s) => s, Err(e) => return emit_result(json_out, "check-runner", &[format!("ci_roster_read: {e}")]) };
             let ws = vals.get("--workspace").map(PathBuf::from).or_else(|| Some(root.clone()));
-            let res = evaluate_lane_runner(&raw, &roster_p.display().to_string(), ws.as_deref(), meta_p.as_deref(), (&get("--runner-operator", ""), &get("--runner-model-family", "")), declared_covered, bools.contains("--require-listed"));
+            let operator = get("--runner-operator", "");
+            let model = get("--runner-model-family", "");
+            let label = roster_p.display().to_string();
+            let mut res = evaluate_lane_runner(&raw, &label, ws.as_deref(), meta_p.as_deref(), (&operator, &model), declared_covered, bools.contains("--require-listed"));
+            if res.admitted && bools.contains("--require-ci")
+                && let Err(error) = require_ci_roster_scope(&raw, &label, &operator, &model)
+            {
+                res.admitted = false;
+                res.mode = "ci_scope_refused".into();
+                res.diagnostic = Some(error);
+            }
             if json_out {
                 println!("{{\"check\":\"check-ci\",\"mode\":\"check-runner\",\"admitted\":{},\"derived_covered\":{},\"admission_mode\":{},\"roster_digest\":{},\"covered_crates\":{},\"verdict\":{},\"diagnostic\":{}}}",
                     res.admitted, res.derived_covered, jstr(&res.mode), jstr(&res.roster_digest), str_array(&res.covered_crates_found),
@@ -1937,6 +2052,7 @@ pub fn run(args: &[String]) -> ExitCode {
             let evidence_class = get("--evidence-class", "local_synthetic");
             let rev = get("--candidate-rev", "0000000");
             let target = get("--target", "");
+            let build_mode = get("--mode", "");
             let ws = vals.get("--workspace").map(PathBuf::from).unwrap_or_else(|| root.clone());
             if evidence_class == "live_ci" {
                 if meta_p.is_some() {
@@ -1944,6 +2060,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
                 if vals.contains_key("--formats-output-digest") {
                     return emit_result(json_out, "emit-receipt", &["ci_formats_receipt: live formats output must come from the lane artifact".into()]);
+                }
+                if !vals.contains_key("--dsr-config") {
+                    return emit_result(json_out, "emit-receipt", &["ci_dsr_config_required: live receipts require a committed dsr config".into()]);
                 }
                 if let Err(e) = observe_live_identity(&ws, &rev, &target) {
                     return emit_result(json_out, "emit-receipt", &[e]);
@@ -1956,7 +2075,26 @@ pub fn run(args: &[String]) -> ExitCode {
             let roster_raw = match fs::read_to_string(&roster_p) {
                 Ok(s) => s, Err(e) => return emit_result(json_out, "emit-receipt", &[format!("ci_roster_read ({}): {e}", roster_p.display())]),
             };
-            let gate = evaluate_lane_runner(&roster_raw, &roster_p.display().to_string(), Some(&ws), meta_p.as_deref(), (&get("--runner-operator", ""), &get("--runner-model-family", "")), declared_covered, bools.contains("--require-listed"));
+            let operator = get("--runner-operator", "");
+            let model = get("--runner-model-family", "");
+            let label = roster_p.display().to_string();
+            let dsr_config_digest = match vals.get("--dsr-config") {
+                Some(config) if evidence_class == "live_ci" => {
+                    match dsr_lanes::verify_config(&root.join(config), &build_mode) {
+                        Ok(digest) => Some(digest),
+                        Err(error) => return emit_result(json_out, "emit-receipt", &[error]),
+                    }
+                }
+                Some(_) => return emit_result(json_out, "emit-receipt", &["ci_dsr_config_live: dsr config requires live_ci".into()]),
+                None => None,
+            };
+            let mut gate = evaluate_lane_runner(&roster_raw, &label, Some(&ws), meta_p.as_deref(), (&operator, &model), declared_covered, bools.contains("--require-listed"));
+            if gate.admitted && dsr_config_digest.is_some()
+                && let Err(error) = require_ci_roster_scope(&roster_raw, &label, &operator, &model)
+            {
+                gate.admitted = false;
+                gate.diagnostic = Some(error);
+            }
             let profiles_path = get("--profiles", "registries/build_profiles.toml");
             let profiles_raw = match fs::read_to_string(&profiles_path) {
                 Ok(s) => s, Err(e) => return emit_result(json_out, "emit-receipt", &[format!("ci_profiles_read ({profiles_path}): {e}")]),
@@ -2034,12 +2172,12 @@ pub fn run(args: &[String]) -> ExitCode {
             };
             let mut r = LaneReceipt {
                 evidence_class, lane_id,
-                target, mode: get("--mode", ""), toolchain: EXPECTED_TOOLCHAIN.into(),
+                target, mode: build_mode, toolchain: EXPECTED_TOOLCHAIN.into(),
                 candidate_rev: rev, plan_rev, stack_lock_digest: lock_dig,
                 declared_profiles, resolved_profiles,
-                runner_operator: get("--runner-operator", ""), runner_model_family: get("--runner-model-family", ""),
+                runner_operator: operator, runner_model_family: model,
                 covered_build: gate.derived_covered || declared_covered.unwrap_or(false),
-                roster_admitted: gate.admitted, roster_digest: gate.roster_digest,
+                roster_admitted: gate.admitted, roster_digest: gate.roster_digest, dsr_config_digest,
                 checks, check_layers_receipt_digest: None, profile_receipts, exact_digest, bitwise_portable_digest,
                 formats_output_digest: vals.get("--formats-output-digest").cloned(), verdict: final_v.into(),
                 diagnostic: vals.get("--diagnostic").filter(|detail| !detail.is_empty()).cloned()
@@ -2087,23 +2225,49 @@ pub fn run(args: &[String]) -> ExitCode {
             paths.sort();
             let mut receipts = Vec::new();
             let mut read_errs = Vec::new();
+            let aggregate_roster = root.join(&roster_p);
+            let roster = fs::read_to_string(&aggregate_roster);
+            let mut require_live = bools.contains("--require-live");
             for p in paths {
                 match read_verified_lane_receipt(&root, &p) {
-                    Ok((raw, _)) => receipts.push((p.display().to_string(), raw)),
+                    Ok((raw, lane)) => {
+                        if lane.evidence_class == "live_ci" {
+                            require_live = true;
+                            if let Err(error) = roster.as_ref()
+                                .map_err(|error| format!("ci_roster_read: {error}"))
+                                .and_then(|roster| verify_live_lane_roster(&lane, &aggregate_roster, roster))
+                            {
+                                read_errs.push(error);
+                            }
+                        }
+                        receipts.push((p.display().to_string(), raw));
+                    }
                     Err(errors) => read_errs.extend(errors),
                 }
             }
             let mut agg = aggregate_lane_receipts(&receipts, &cfg);
-            if bools.contains("--require-live") {
+            if require_live {
                 let candidate_rev = vals.get("--candidate-rev").map(String::as_str);
                 require_live_aggregate(&mut agg, candidate_rev);
                 if agg.verdict != "FAIL"
                     && let Err(error) = verify_live_aggregate_inputs(
-                        &agg, &root.join(get("--plan", PLAN_PATH)), &root.join(get("--stack-lock", STACK_LOCK_PATH)),
+                        &agg, &root.join(PLAN_PATH), &root.join(STACK_LOCK_PATH),
                         &lanes_path, &root.join(&golden_p).join("lead-rulings.md"),
                     )
                 {
                     read_errs.push(error);
+                }
+                if agg.verdict != "FAIL" {
+                    match current_revision(&root) {
+                        Ok(head) if candidate_rev == Some(head.as_str()) => {
+                            if let Err(error) = require_clean_tracked_checkout(&root) { read_errs.push(error); }
+                        }
+                        Ok(_) => read_errs.push("ci_agg_stale_lane: requested candidate differs from checkout HEAD".into()),
+                        Err(error) => read_errs.push(error),
+                    }
+                    if vals.get("--plan-lint-result").map(String::as_str) != Some("success") {
+                        read_errs.push("ci_agg_plan_lint_required: native aggregate requires successful plan_lint".into());
+                    }
                 }
                 if let Some(digest) = &agg.profiles_digest
                     && candidate_rev == Some(agg.candidate_rev.as_str())
@@ -2140,7 +2304,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 println!("check-ci (aggregate): NOT-ACTIVE ({})", agg.inactive_profiles.keys().cloned().collect::<Vec<_>>().join(", "));
             }
             else { for d in &agg.diagnostics { eprintln!("check-ci (aggregate): FAIL: {d}"); } }
-            if agg.verdict == "FAIL" { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            if agg.verdict == "FAIL" || (require_live && !agg.qualified) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }
         "--verify-fixtures" => {
             let fdir = PathBuf::from(get("--verify-fixtures", ""));
@@ -2535,6 +2699,11 @@ mod tests {
                 lane.candidate_rev = "a".repeat(40);
                 lane.plan_rev = reported_plan.into();
                 lane.stack_lock_digest = lock_digest.clone();
+                lane.covered_build = true;
+                lane.dsr_config_digest = Some(dsr_lanes::verify_config(&root.join(dsr_lanes::config_path(mode)), mode).unwrap());
+                for name in dsr_lanes::REQUIRED_STEPS {
+                    lane.checks.insert((*name).into(), "PASS".into());
+                }
                 lane.profile_receipts = Some(profile_receipts::Evidence::parse(&evidence, &lane.declared_profiles).unwrap());
                 let exact = compute_exact_digest(
                     &lane.candidate_rev, reported_plan, &lock_digest, &lane.declared_profiles, &lanes_digest, &rulings_digest,
@@ -2552,6 +2721,25 @@ mod tests {
         assert!(error.starts_with("ci_agg_stale_plan:"), "{error}");
         let error = aggregate(&plan_digest, Some(&stale)).unwrap_err();
         assert!(error.starts_with("ci_agg_exact_unbound:"), "{error}");
+    }
+
+    #[test]
+    fn hosted_receipt_and_stale_roster_cannot_qualify_native_aggregate() {
+        let roster = repo_root().join("docs/delivery/roster.toml");
+        let raw = fs::read_to_string(&roster).unwrap();
+        let mut lane = synthetic_green_receipt("L1", "x86_64-unknown-linux-gnu", "debug");
+        lane.evidence_class = "live_ci".into();
+        let error = verify_live_lane_roster(&lane, &roster, &raw).unwrap_err();
+        assert!(error.starts_with("ci_agg_dsr_required:"));
+        lane.dsr_config_digest = Some(blake3::prefixed_digest(b"native config fixture"));
+        let error = verify_live_lane_roster(&lane, &roster, &raw).unwrap_err();
+        assert!(error.starts_with("ci_agg_stale_roster:"));
+        lane.roster_digest = blake3::prefixed_digest(raw.as_bytes());
+        lane.runner_model_family = "claude".into();
+        assert!(verify_live_lane_roster(&lane, &roster, &raw).is_ok());
+        lane.runner_model_family = "gemini".into();
+        let error = verify_live_lane_roster(&lane, &roster, &raw).unwrap_err();
+        assert!(error.starts_with("ci_runner_missing_ci_scope:"));
     }
 
     #[test]
@@ -2776,9 +2964,15 @@ mod tests {
         let gate = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, ("unlisted-party", "unknown-model"), Some(true), true);
         assert!(!gate.admitted && gate.diagnostic.as_deref().unwrap_or("").contains("ci_runner_absent_from_roster"));
 
-        // M0 uncovered build on unlisted GitHub runner is admitted ONLY when cargo metadata resolves 0 covered packages.
-        let g_m0 = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, ("github-actions", "none"), Some(false), false);
-        assert!(g_m0.admitted && !g_m0.derived_covered && g_m0.covered_crates_found.is_empty());
+        let g_m0 = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, ("owner", "claude"), Some(true), true);
+        assert!(g_m0.admitted && g_m0.derived_covered, "native covered runner must be admitted: {g_m0:?}");
+        assert!(g_m0.covered_crates_found.iter().any(|name| name == "asupersync"));
+        assert!(g_m0.covered_crates_found.iter().any(|name| name == "fsqlite"));
+        assert!(!g_m0.covered_crates_found.iter().any(|name| name.starts_with("frankensim")));
+        assert!(require_ci_roster_scope(&roster, "roster.toml", "owner", "claude").is_ok());
+        assert!(require_ci_roster_scope(&roster, "roster.toml", "owner", "gemini").is_err());
+        let undeclared = evaluate_lane_runner(&roster, "roster.toml", Some(&repo_root()), None, ("owner", "claude"), Some(false), false);
+        assert!(!undeclared.admitted && undeclared.mode == "covered_crates_unclaimed");
 
         let cfg = load_live_lanes();
         let bad_l1 = fs::read_to_string(repo_root().join("data/fixtures/bd-008/receipt_unadmitted_runner.json")).expect("fixture");

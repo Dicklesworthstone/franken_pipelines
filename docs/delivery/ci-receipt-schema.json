@@ -129,7 +129,8 @@
         "covered_build": { "type": "boolean" },
         "roster_admitted": { "type": "boolean" },
         "roster_digest": { "$ref": "#/$defs/Blake3Digest" },
-        "results_provenance": { "enum": ["synthetic", "workflow_reported"] },
+        "results_provenance": { "enum": ["synthetic", "workflow_reported", "dsr_reported"] },
+        "dsr_config_digest": { "$ref": "#/$defs/Blake3Digest" },
         "checks": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/Verdict" }
@@ -149,6 +150,14 @@
         "diagnostic": { "type": ["string", "null"] }
       },
       "allOf": [
+        {
+          "if": { "properties": { "results_provenance": { "const": "dsr_reported" } } },
+          "then": {
+            "required": ["dsr_config_digest"],
+            "properties": { "evidence_class": { "const": "live_ci" } }
+          },
+          "else": { "not": { "required": ["dsr_config_digest"] } }
+        },
         {
           "if": { "properties": { "verdict": { "enum": ["PASS", "NOT-ACTIVE"] } } },
           "then": {
@@ -252,6 +261,11 @@
         "lanes_missing": {
           "type": "array",
           "items": { "$ref": "#/$defs/LaneId" }
+        },
+        "dsr_config_digests": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/LaneId" },
+          "additionalProperties": { "$ref": "#/$defs/Blake3Digest" }
         },
         "exact_digest": { "type": ["string", "null"] },
         "bitwise_portable_digest": { "type": ["string", "null"] },

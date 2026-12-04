@@ -1,0 +1,39 @@
+# BD-008 native determinism lanes. Install as franken_pipelines-ci-release.yaml.
+tool_name: franken_pipelines-ci-release
+repo: Dicklesworthstone/franken_pipelines
+local_path: /Users/jemanuel/projects/franken_pipelines
+language: rust
+binary_name: xtask
+build_profile: release
+build_cmd: bash tests/ci/bd-008-lane.sh ${DSR_TARGET_TRIPLE} release owner claude
+targets:
+  - linux/amd64
+  - darwin/arm64
+act_job_map:
+  linux/amd64: null
+  darwin/arm64: null
+host_paths:
+  ts1: /home/ubuntu/franken_pipelines
+  mmini: /Users/jemanuel/projects/franken_pipelines
+target_triples:
+  linux/amd64: x86_64-unknown-linux-gnu
+  darwin/arm64: aarch64-apple-darwin
+linux_glibc_floor: native
+cross_compile:
+  linux/amd64:
+    host: ts1
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+  darwin/arm64:
+    host: mmini
+    env:
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
+artifact_naming: "franken_pipelines-ci-release-${os}-${arch}"
+archive_format: tar.gz
+workspace_additional_artifacts:
+  linux/amd64:
+    - name: L2-ci-receipts.tar.gz
+      format: tar.gz
+  darwin/arm64:
+    - name: L4-ci-receipts.tar.gz
+      format: tar.gz

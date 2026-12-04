@@ -6,36 +6,45 @@ Durable delivery controls, CI lane definitions, and BDF-010 receipt contracts fo
 
 | File | Owner | Role |
 |---|---|---|
-| [roster.toml](roster.toml) | BD-001 | OPEN-001 (b) / L2-02 runner admission roster. Zero `[[decision]]` rows while OPEN-001 (b) is pending; no covered execution is admitted. |
+| [roster.toml](roster.toml) | BD-001 | OPEN-001 (b) runner admission under `odr_open_001_b_20261202_01`. The `claude-orchestrator` row covers the native CI runner. |
 | [lanes.toml](lanes.toml) | BD-008 | Authoritative 4-tuple PO-NUM-3 determinism matrix (`L1`–`L4`), pinned FD-RUST-00 toolchain (`nightly-2026-08-31`), declared BuildProfiles (`m0`, `m0-kill-fsql`), pinned `cargo-deny` (`0.20.2` + SHA-256), and required M0 checks. |
+| [Debug](bd-008-dsr-debug.yaml) and [release](bd-008-dsr-release.yaml) | BD-008 | Reviewed dsr configurations for the four native jobs. |
 | [ci-receipt-schema.json](ci-receipt-schema.json) | BD-008 | Canonical JSON schema for per-lane receipts (`fpline.ci_lane_receipt/1`) and combined 4-lane aggregate receipts (`fpline.ci_aggregate_receipt/1`, BDF-010). |
 
 ## Determinism Lane Matrix (PO-NUM-3, §43.1)
 
 | Lane | Target Triple | Build Mode | Runner | Determinism Classes Compared |
 |---|---|---|---|---|
-| `L1` | `x86_64-unknown-linux-gnu` | `debug` | `ubuntu-latest` | `Exact`, `BitwisePortable` |
-| `L2` | `x86_64-unknown-linux-gnu` | `release` | `ubuntu-latest` | `Exact`, `BitwisePortable` |
-| `L3` | `aarch64-apple-darwin` | `debug` | `macos-15` | `Exact`, `BitwisePortable` |
-| `L4` | `aarch64-apple-darwin` | `release` | `macos-15` | `Exact`, `BitwisePortable` |
+| `L1` | `x86_64-unknown-linux-gnu` | `debug` | `ts1` | `Exact`, `BitwisePortable` |
+| `L2` | `x86_64-unknown-linux-gnu` | `release` | `ts1` | `Exact`, `BitwisePortable` |
+| `L3` | `aarch64-apple-darwin` | `debug` | `mmini` | `Exact`, `BitwisePortable` |
+| `L4` | `aarch64-apple-darwin` | `release` | `mmini` | `Exact`, `BitwisePortable` |
 
 `DeterministicPerIsa` outputs remain uncertified across ISAs until OPEN-SUB-11 tolerance rows land at M3. `ThreadVariant` outputs are profiling-only and never certified or stored as authority (`INV-SUB-23`).
 
 ## Roster-First & Fail-Closed Rules
 
-1. **Roster-first gate before covered builds (OPEN-001 (b)):** Every lane executes `xtask check-roster` and `xtask check-ci --check-runner` before any build. Currently the M0 workspace carries **no** `asupersync`, `fsqlite`, or `frankensim` dependencies (`covered_build_allowed = false`); `check-ci --check-runner` enforces this invariant by failing closed if any covered crate appears in `Cargo.toml` or `Cargo.lock` without covered OPEN-001 (b) admission for the runner's `(operator, model_family)`. The workflow definition confers no license permission of its own.
-2. **Fail closed on missing tools:** `.github/workflows/ci.yml` sets `BD004_REQUIRE_CARGO_DENY=1` and downloads exact `cargo-deny 0.20.2` verified against pinned SHA-256 digests so a missing or tampered `cargo-deny` binary fails the lane instead of logging `NOT-RUN`.
-3. **Strict 4-lane aggregation (BDF-010):** The `aggregate` job requires all four lanes (`L1`–`L4`) at the exact same `candidate_rev`, `plan_rev`, `stack_lock_digest`, `toolchain`, `declared_profiles`, `resolved_profiles`, `exact_digest`, and `bitwise_portable_digest`. Any missing lane, stale lock/rev, roster refusal, or seeded lane failure blocks a green aggregate.
+1. **Roster admission.** The std-only xtask bootstraps the gate. The lane runs `check-roster` and `check-ci --check-runner` before building covered code. M0 includes `asupersync` through `fpline-runtime` and `fsqlite` through `fpline-projection`. The metadata guard checks covered packages across features and requires the supplied operator and model family to have covered CI scope under OPEN-001 (b).
+2. **Tool admission.** The driver sets `BD004_REQUIRE_CARGO_DENY=1` and checks the SHA-256 and version of the exact `cargo-deny 0.20.2` archive before using its binary.
+3. **BDF-010 aggregation.** All four receipts must agree on candidate, plan, lock, toolchain, declared and resolved profiles and determinism outputs. The verifier checks the candidate, plan, lock, roster and dsr configuration against the checkout. A missing, stale, failed or inactive lane blocks qualification. The aggregate requires the BD-009 plan-lint checks.
 
-## Separation of Evidence Classes (Honesty Floor)
+## Run and collect the native lanes
 
-A milestone PASS (`BD-107`) requires measured `live_ci` evidence tied to one candidate revision and one snapshot. Local verification and live CI prove different things and are always tagged explicitly via `evidence_class`:
+The owner installs exact copies of the two configurations as `franken_pipelines-ci-debug.yaml` and `franken_pipelines-ci-release.yaml` under `~/.config/dsr/repos.d/`. Both recipes use native hosts and pass `owner claude` as explicit runner arguments. Run both from the clean candidate checkout and retain each dsr run manifest with its `repo_config_sha256`.
 
-1. **Locally verifiable (`evidence_class = "local_synthetic"`):**
-   - `.github/workflows/ci.yml` YAML syntax, matrix completeness (`L1`–`L4`), roster-first ordering, `BD004_REQUIRE_CARGO_DENY=1` + pinned `cargo-deny 0.20.2` SHA-256 verification, and absence of covered builds.
-   - `docs/adr/` completeness (naming ADR, `ADR-RNG-01`, `ADR-LEAD-01..08`), exact provenance pointers (`ASSEMBLY_NOTES.md` for `01..07`, `R9_LEAD_DECISIONS.md` L9-03 for `08`), verbatim golden-ruling parity against `data/golden/bd-008/lead-rulings.md`, and contradiction negatives.
-   - `docs/delivery/lanes.toml` and `docs/delivery/ci-receipt-schema.json` schema integrity, receipt label enforcement, roster-first refusal on an absent runner, 4-lane aggregation failure on a missing lane or seeded L3 failure, and deterministic digest parity across re-runs.
-2. **Proved ONLY by a live CI run (`evidence_class = "live_ci"`):**
-   - Actual execution of `.github/workflows/ci.yml` on GitHub-hosted (or admitted self-hosted) `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` runners in both `debug` and `release` modes under `nightly-2026-08-31`.
-   - Real cross-OS `Exact` and `BitwisePortable` artifact receipt production and upload/download across the GitHub Actions `lane` and `aggregate` jobs.
-   - Real download, SHA-256 verification, and execution of `cargo-deny 0.20.2` on both OS targets inside the live CI environment.
+```sh
+dsr build --repo franken_pipelines-ci-debug --targets linux/amd64,darwin/arm64
+dsr build --repo franken_pipelines-ci-release --targets linux/amd64,darwin/arm64
+```
+
+Extract `L1-ci-receipts.tar.gz` through `L4-ci-receipts.tar.gz` from the two outputs into one fresh evidence directory. Each archive contains a lane JSON and its profile, BD-012 and BD-013 evidence. For failed builds, `DSR_KEEP_BUILD_STAGES=1` retains the worker staging directory and the driver prints the path to its receipt directory. Failure before xtask bootstrap yields a missing lane and a dsr failure log.
+
+Use the xtask binary collected from the Darwin build to verify the populated directory on the same candidate checkout.
+
+```sh
+XTASK_BIN=/path/to/xtask bash tests/ci/bd-008-aggregate.sh /path/to/receipts "$(git rev-parse HEAD)"
+```
+
+For BD-107 cite the four native receipts, the aggregate and the two dsr build manifests. The lane receipts carry `live_ci`, `dsr_reported` and a digest of the committed configuration. The separate dsr manifest binds the installed configuration bytes and the host run. Historical workflow receipts are ineligible for native qualification. The GitHub workflow is disabled.
+
+Local synthetic checks cover matrix completeness, roster refusal, pinned driver and recipe integrity, ADR provenance and planted failures. They carry `local_synthetic` and supply no native execution evidence. Review and repin changed driver or recipe bytes in `xtask/src/check_ci/dsr_lanes.rs`.

@@ -72,6 +72,8 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"mutation.ka_sub_12_divergence_blocks_aggregate\"",
         "\"step\":\"mutation.derived_covered_fsqlite_core_blocks_unlisted\"",
         "\"step\":\"mutation.check_matrix_missing_workflow\"",
+        "\"step\":\"mutation.noop_dsr_driver\"",
+        "\"step\":\"mutation.missing_dsr_driver\"",
         "\"step\":\"mutation.wf_cargo_deny_env_only\"",
         "\"step\":\"mutation.wf_missing_needs_result\"",
         "\"step\":\"mutation.wf_fixture_in_live_ci\"",
