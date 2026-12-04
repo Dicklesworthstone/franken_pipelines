@@ -133,6 +133,38 @@ fn pointwise_checks_shared_support_bases_and_declared_dst_day_grain() {
 }
 
 #[test]
+fn whole_day_and_whole_subject_restrictions_keep_daily_grain_but_slivers_do_not() {
+    let gas=BasisId::parse("BASE-TEST-GAS").unwrap();
+    let energy=BasisId::parse("BTU-IT").unwrap();
+    // A two-day daily flow at two meters, joined with a daily heating value that
+    // covers only the second day at one meter: whole days and a whole subject are
+    // kept, so the output stays daily at the reported ceiling (no NL-20 cap).
+    let flow=input(reported(),Coverage::complete(domain("meter",0,2*DAY).union(&domain("other",0,2*DAY)).unwrap()).unwrap(),
+        InputRole::Flow,Dimension::rate(KindId::GasVolume,gas.clone()),RES);
+    let heat=input(reported(),Coverage::complete(domain("meter",DAY,2*DAY)).unwrap(),InputRole::HeatingValue,
+        Dimension::heating_value(gas.clone(),energy.clone()),RES);
+    let daily=compose(&[&flow,&heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap();
+    assert_eq!(daily.coverage().domain(),&domain("meter",DAY,2*DAY));
+    assert_eq!(daily.evidence().ceiling(),reported().ceiling());
+    // The same heating value starting six hours into the second day cuts a day.
+    let offset=input(reported(),Coverage::complete(domain("meter",DAY+6*3600,2*DAY)).unwrap(),InputRole::HeatingValue,
+        Dimension::heating_value(gas,energy.clone()),RES);
+    assert_eq!(refusal(compose(&[&flow,&offset],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap_err()).code,
+        RefusalCode::IntradayCap);
+    // Integrating one whole day of a two-day daily rate is daily; a one-hour piece
+    // that starts on the day boundary is still a sub-daily slice.
+    let rate=input(reported(),Coverage::complete(domain("meter",0,2*DAY)).unwrap(),InputRole::Rate,
+        Dimension::rate(KindId::Energy,energy),RES);
+    let one_day=compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",DAY,2*DAY)},RES).unwrap();
+    assert_eq!(one_day.coverage().domain(),&domain("meter",DAY,2*DAY));
+    assert_eq!(one_day.evidence().ceiling(),reported().ceiling());
+    assert_eq!(refusal(compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,3600)},RES).unwrap_err()).code,
+        RefusalCode::IntradayCap);
+    let sliver=compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,3600)},TemporalResolution::Intraday).unwrap();
+    assert_eq!(sliver.evidence().ceiling(),Ceiling::Uncalibrated);
+}
+
+#[test]
 fn join_retains_unmatched_members_and_pushforward_maps_coverage() {
     let a=domain("a",0,DAY); let b=domain("b",0,DAY); let c=domain("c",0,DAY);
     let left=input(reported(),Coverage::complete(a.union(&b).unwrap()).unwrap(),InputRole::Left,energy_dimension(),RES);
