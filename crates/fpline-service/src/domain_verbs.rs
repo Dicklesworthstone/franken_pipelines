@@ -8,7 +8,7 @@
 //! - `forecast.register` & `forecast.resolve` (`BD-038`/`BD-039`): blinded commitments + `CELL-FCST` + `FPLINE-REF-608` + proper scores
 //! - `crosswalk.normalize` (`BD-072`): issuer identifier validation + Unicode suffix policy via `fpline-crosswalk`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::{Digest, WorldId};
 #[cfg(feature = "m0")]
@@ -33,7 +33,7 @@ use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
     ServiceNode, ServiceReply, decode_filing_delta, hex_bytes, json_u64, optional_bool_arg,
-    optional_opt_str_arg, optional_str_arg, request_fingerprint, scoped_idem_key,
+    optional_opt_str_arg, optional_str_arg, request_fingerprint, scoped_idem_key, wall_clock_seconds,
 };
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
@@ -41,8 +41,6 @@ use crate::session::{ServiceRoleCap, VerifiedSession};
 fn is_cid(id: &str) -> bool {
     id.len() == 7 && id.starts_with('C') && id.as_bytes()[1..].iter().all(u8::is_ascii_digit)
 }
-
-const DEFAULT_AS_OF_DATE: &str = "2026-12-03T23:59:59Z";
 
 #[cfg(feature = "m0")]
 pub(crate) struct StoredForecast {
@@ -150,7 +148,7 @@ impl ServiceNode {
                     return self.reply_refusal_for(Some(session), None, "explain.id", 201, "UnknownAnchor", &msg, ExitCode::DomainLaw, vec![]);
                 }
             };
-            let as_of_unix = match parse_as_of_date_arg(args) {
+            let as_of_unix = match self.open_as_of(args) {
                 Ok(u) => u,
                 Err(msg) => {
                     return self.reply_refusal_for(Some(session), None, "explain.id", 201, "InvalidAsOfDate", &msg, ExitCode::Usage, vec![]);
@@ -158,6 +156,7 @@ impl ServiceNode {
             };
             let decisions = self.committed_open_decisions_for(&open_row.id, max_dec_seq);
             let eval = evaluate_open_decisions(open_row.status, &decisions, as_of_unix);
+            data.insert("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string()));
             data.insert("kind".into(), JsonValue::string("open_item"));
             data.insert("id".into(), JsonValue::string(&open_row.id));
             data.insert("matched_as".into(), JsonValue::string(id));
@@ -270,7 +269,7 @@ impl ServiceNode {
         // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) MUST resolve against real committed state
         //    under role + record-level ownership walls (INV-SUB-32: uniform RecordNotFound for absent/walled IDs).
         if id.starts_with("anc_") {
-            let Some(anc) = self.anchors.get(id) else {
+            let Some(anc) = self.anchor_at(id) else {
                 return self.reply_refusal(
                     "explain.id",
                     201,
@@ -464,7 +463,7 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), None, "open.list", 201, "UnknownAnchor", &msg, ExitCode::DomainLaw, vec![]);
             }
         };
-        let as_of_unix = match parse_as_of_date_arg(args) {
+        let as_of_unix = match self.open_as_of(args) {
             Ok(u) => u,
             Err(msg) => {
                 return self.reply_refusal_for(Some(session), None, "open.list", 201, "InvalidAsOfDate", &msg, ExitCode::Usage, vec![]);
@@ -548,6 +547,7 @@ impl ServiceNode {
             JsonValue::string(self.open_registry.authored_digest().to_hex()),
         );
         data.insert("count".into(), JsonValue::unsigned(count));
+        data.insert("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string()));
         data.insert("rows".into(), JsonValue::Array(rows));
         self.reply_ok(
             "open.list",
@@ -603,18 +603,20 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), None, "open.show", 201, "UnknownAnchor", &msg, ExitCode::DomainLaw, vec![]);
             }
         };
-        let as_of_unix = match parse_as_of_date_arg(args) {
+        let as_of_unix = match self.open_as_of(args) {
             Ok(u) => u,
             Err(msg) => {
                 return self.reply_refusal_for(Some(session), None, "open.show", 201, "InvalidAsOfDate", &msg, ExitCode::Usage, vec![]);
             }
         };
-        let history = self.committed_open_decisions_for(&row.id, max_dec_seq);
+        let mut history = self.committed_open_decisions_for(&row.id, max_dec_seq);
+        history.retain(|record| decision_time(record).is_some_and(|time| time <= as_of_unix));
         let eval = evaluate_open_decisions(row.status, &history, as_of_unix);
 
         let mut data = BTreeMap::new();
         data.insert("id".into(), JsonValue::string(&row.id));
         data.insert("matched_as".into(), JsonValue::string(raw_id));
+        data.insert("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string()));
         data.insert(
             "aliases".into(),
             JsonValue::Array(row.aliases.iter().map(JsonValue::string).collect()),
@@ -850,11 +852,23 @@ impl ServiceNode {
                 vec![],
             );
         };
-        let decided_at = match optional_str_arg(args, "decided_at", "2026-12-03T00:00:00Z") {
-            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
-            _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidDecidedAt", "decided_at must be a canonical ISO date or UTC timestamp.", ExitCode::Usage, vec![]);
+        let decided_at = match args.get("decided_at") {
+            None | Some(JsonValue::Null) => {
+                match wall_clock_seconds().and_then(|now| Instant::from_unix_seconds(now)
+                    .to_utc().map_err(|e| e.to_string()))
+                {
+                    Ok(utc) => format!("{}T{}Z", utc.date(), utc.time()),
+                    Err(e) => return self.reply_refusal_for(
+                        Some(session), Some("CELL-DEC"), "open.resolve", 542, "ClockUnavailable",
+                        &e, ExitCode::Degraded, vec![],
+                    ),
+                }
             }
+            Some(JsonValue::String(s)) => s.trim().to_owned(),
+            Some(_) => return self.reply_refusal_for(
+                Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidDecidedAt",
+                "decided_at must be a canonical ISO date or UTC timestamp.", ExitCode::Usage, vec![],
+            ),
         };
         let decided_unix = match parse_iso_timestamp_unix_secs(&decided_at) {
             Ok(u) => u,
@@ -912,6 +926,18 @@ impl ServiceNode {
             Ok(v) => v,
             Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidSupersedes", m, ExitCode::Usage, vec![]),
         };
+        if let Some(id) = &supersedes
+            && !self.find_committed_odr(id, None).is_some_and(|(_, _, prior)| {
+                prior.get("open_id").and_then(JsonValue::as_str) == Some(open_row.id.as_str())
+                    && decision_time(&prior).is_some_and(|time| time <= decided_unix)
+            })
+        {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidSupersedes",
+                "Supersedes must name an existing decision for this OPEN with an earlier or equal decision time.",
+                ExitCode::DomainLaw, vec![],
+            );
+        }
         let adr = match optional_opt_str_arg(args, "adr") {
             Ok(v) => v,
             Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidAdr", m, ExitCode::Usage, vec![]),
@@ -1202,7 +1228,7 @@ impl ServiceNode {
         };
 
         let (required_cut, max_fil_seq, cut_anchor_digest) = if let Some(ref anc_id) = as_of {
-            let Some(anc) = self.anchors.get(anc_id) else {
+            let Some(anc) = self.anchor_at(anc_id) else {
                 return self.reply_refusal_for(
                     Some(session),
                     Some("CELL-FIL"),
@@ -1404,13 +1430,25 @@ impl ServiceNode {
     ) -> Result<(Option<u64>, Option<String>), String> {
         let as_of = optional_opt_str_arg(args, "as_of").map_err(str::to_owned)?;
         if let Some(anc_id) = as_of {
-            let Some(anc) = self.anchors.get(&anc_id) else {
+            let Some(anc) = self.anchor_at(&anc_id) else {
                 return Err(format!("unknown --as-of anchor '{anc_id}'"));
             };
             let seq = anc.contexts.get(&ContextId::CellDec).map_or(0, |h| h.seq);
             Ok((Some(seq), Some(anc_id)))
         } else {
             Ok((None, self.latest_anchor_id.clone()))
+        }
+    }
+
+    fn open_as_of(&self, args: &BTreeMap<String, JsonValue>) -> Result<i64, String> {
+        match args.get("as_of_date") {
+            Some(JsonValue::String(raw)) => return parse_iso_timestamp_unix_secs(raw.trim()).map_err(str::to_owned),
+            None | Some(JsonValue::Null) => {}
+            Some(_) => return Err("as_of_date must be an ISO YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ string".into()),
+        }
+        match optional_opt_str_arg(args, "as_of").map_err(str::to_owned)? {
+            Some(id) => self.anchor_observed_at(&id).ok_or_else(|| format!("missing observation time for anchor '{id}'")),
+            None => wall_clock_seconds(),
         }
     }
 
@@ -1655,7 +1693,7 @@ impl ServiceNode {
             "Select a screen whose original anchor and filing history are retained.",
             ExitCode::DomainLaw, vec![],
         );
-        let Some(anchor) = cut_id.and_then(|id| self.anchors.get(id)) else {
+        let Some(anchor) = cut_id.and_then(|id| self.anchor_at(id)) else {
             return cut_error();
         };
         if args.get("as_of").is_some_and(|cut| cut.as_str() != cut_id) {
@@ -2263,7 +2301,7 @@ impl ServiceNode {
             Ok(cut) => cut.or_else(|| self.latest_anchor_id.clone()),
             Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
         };
-        let Some(anchor) = cut.as_ref().and_then(|id| self.anchors.get(id)) else {
+        let Some(anchor) = cut.as_ref().and_then(|id| self.anchor_at(id)) else {
             return self.reply_refusal(verb, 201, "UnknownAnchor", "Screen requires a committed cut.", ExitCode::DomainLaw, vec![]);
         };
         let cut_digest = anchor.digest().to_hex();
@@ -4527,13 +4565,8 @@ struct OpenDecisionEval {
     expired_count: usize,
 }
 
-fn parse_as_of_date_arg(args: &BTreeMap<String, JsonValue>) -> Result<i64, String> {
-    let raw = match args.get("as_of_date") {
-        None | Some(JsonValue::Null) => DEFAULT_AS_OF_DATE,
-        Some(JsonValue::String(s)) => s.trim(),
-        Some(_) => return Err("as_of_date must be an ISO YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ string".into()),
-    };
-    parse_iso_timestamp_unix_secs(raw).map_err(str::to_owned)
+fn decision_time(record: &JsonValue) -> Option<i64> {
+    parse_iso_timestamp_unix_secs(record.get("decided_at")?.as_str()?).ok()
 }
 
 fn evaluate_open_decisions(
@@ -4541,53 +4574,52 @@ fn evaluate_open_decisions(
     history: &[JsonValue],
     as_of_unix: i64,
 ) -> OpenDecisionEval {
-    let mut unconditional_odr: Option<String> = None;
-    let mut active_scopes: Vec<String> = Vec::new();
-    let mut expired_count = 0usize;
-
-    for rec in history {
-        if let Some(exp_s) = rec.get("expires_at").and_then(JsonValue::as_str)
-            && parse_iso_timestamp_unix_secs(exp_s).is_ok_and(|exp_u| exp_u < as_of_unix)
+    let mut superseded = BTreeSet::new();
+    let mut dated = BTreeMap::new();
+    let visible: Vec<_> = history.iter().filter_map(|record| {
+        let when = decision_time(record).filter(|when| *when <= as_of_unix)?;
+        let id = record.get("odr_id")?.as_str()?;
+        if let Some(prior) = record.get("supersedes").and_then(JsonValue::as_str)
+            && dated.get(prior).is_some_and(|&time| time <= when)
         {
-            expired_count += 1;
+            superseded.insert(prior);
+        }
+        dated.insert(id, when);
+        Some((id, when, record))
+    }).collect();
+
+    let mut unconditional = None;
+    let mut active_scopes = Vec::new();
+    let mut expired_count = 0;
+    for (id, when, record) in visible {
+        if let Some(expiry) = record.get("expires_at").and_then(JsonValue::as_str) {
+            let Ok(expires_at) = parse_iso_timestamp_unix_secs(expiry) else { continue };
+            if expires_at < as_of_unix {
+                expired_count += 1;
+                continue;
+            }
+        }
+        // Expiry leaves the supersession recorded. It cannot revive the prior approval.
+        if superseded.contains(id) {
             continue;
         }
-        let scope = rec
-            .get("scope")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if let Some(sc) = scope {
-            if !active_scopes.iter().any(|existing| existing == sc) {
-                active_scopes.push(sc.to_owned());
+        if let Some(scope) = record.get("scope").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if !active_scopes.iter().any(|existing| existing == scope) {
+                active_scopes.push(scope.to_owned());
             }
-        } else if let Some(odr) = rec.get("odr_id").and_then(JsonValue::as_str) {
-            unconditional_odr = Some(odr.to_owned());
+        } else if unconditional.is_none_or(|(_, previous)| when >= previous) {
+            unconditional = Some((id, when));
         }
     }
-
-    if let Some(odr) = unconditional_odr {
-        OpenDecisionEval {
-            effective_status: OpenStatus::Resolved,
-            closed_by: Some(odr),
-            active_scopes,
-            expired_count,
-        }
+    let closed_by = unconditional.map(|(id, _)| id.to_owned());
+    let effective_status = if closed_by.is_some() {
+        OpenStatus::Resolved
     } else if !active_scopes.is_empty() {
-        OpenDecisionEval {
-            effective_status: OpenStatus::Partial,
-            closed_by: None,
-            active_scopes,
-            expired_count,
-        }
+        OpenStatus::Partial
     } else {
-        OpenDecisionEval {
-            effective_status: base_status,
-            closed_by: None,
-            active_scopes,
-            expired_count,
-        }
-    }
+        base_status
+    };
+    OpenDecisionEval { effective_status, closed_by, active_scopes, expired_count }
 }
 
 #[cfg(feature = "m0")]

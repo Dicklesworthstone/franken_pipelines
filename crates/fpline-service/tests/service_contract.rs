@@ -2807,6 +2807,172 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
 }
 
 #[test]
+fn bd_047_retains_filing_and_open_cuts_after_restart() {
+    let dir = scratch_dir("bd047-retained-anchors");
+    let secret = *hash(b"bd047-retained-anchors").as_bytes();
+    let roles = BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead,
+        ServiceRoleCap::FilingWrite, ServiceRoleCap::Owner,
+    ]);
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).unwrap();
+    let credential = node.sessions_mut().issue(
+        "owner", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let invoke = |verb: &str, args, idempotency_key| ServiceRequest {
+        credential: credential.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: verb.into(),
+        args,
+        idempotency_key,
+    };
+    let filing = |amount| BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_retained_cut")),
+        ("company_id".into(), JsonValue::string("C000118")),
+        ("amount_mantissa".into(), JsonValue::string(amount)),
+    ]);
+    let old = node.dispatch(invoke("filing.ingest", filing("10000"), None));
+    assert_eq!(old.exit, ExitCode::Ok, "{}", old.human);
+    let old_id = old.envelope.anchor().unwrap();
+    let get_old = || invoke("filing.get", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_retained_cut")),
+        ("as_of".into(), JsonValue::string(old_id)),
+    ]), None);
+    let before = node.dispatch(get_old());
+    assert_eq!(before.exit, ExitCode::Ok, "{}", before.human);
+    assert_eq!(before.envelope.data()["amount_mantissa"], JsonValue::string("10000"));
+
+    let show_old = || invoke("open.show", BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-010")),
+        ("as_of".into(), JsonValue::string(old_id)),
+    ]), None);
+    let open_before = node.dispatch(show_old());
+    assert_eq!(open_before.exit, ExitCode::Ok, "{}", open_before.human);
+    assert_eq!(open_before.envelope.data()["effective_status"], JsonValue::string("open"));
+
+    let new = node.dispatch(invoke("filing.ingest", filing("20000"), None));
+    assert_eq!(new.exit, ExitCode::Ok, "{}", new.human);
+    let resolved = node.dispatch(invoke("open.resolve", BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-010")),
+        ("decided_at".into(), JsonValue::string("2001-01-01")),
+        ("decision".into(), JsonValue::string("Enable collection under this test decision.")),
+        ("evidence".into(), JsonValue::string(hash(b"bd047-cut-test-evidence").to_hex())),
+    ]), Some(format!("fpline1:{}:odr:OPEN-010:decision:NT:g0", shadow_world()))));
+    assert_eq!(resolved.exit, ExitCode::Ok, "{}", resolved.human);
+
+    let odr_id = resolved.envelope.data()["odr_id"].as_str().unwrap();
+    let new_id = resolved.envelope.anchor().unwrap();
+    drop(node);
+    let mut reopened = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).unwrap();
+    let fresh = reopened.sessions_mut().issue("owner", roles, CallerSurface::InteractiveHuman, "fplined", 501);
+    let after_restart = |request: ServiceRequest| ServiceRequest { credential: fresh.clone(), ..request };
+    let retained = reopened.dispatch(after_restart(get_old()));
+    assert_eq!(retained.exit, ExitCode::Ok, "{}", retained.human);
+    assert_eq!(retained.envelope.anchor(), Some(old_id));
+    assert_eq!(retained.envelope.data()["amount_mantissa"], JsonValue::string("10000"));
+    assert_eq!(retained.envelope.data()["vintage"], JsonValue::unsigned(1));
+    assert_eq!(retained.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
+    let open_retained = reopened.dispatch(after_restart(show_old()));
+    assert_eq!(open_retained.exit, ExitCode::Ok, "{}", open_retained.human);
+    assert_eq!(open_retained.envelope.data()["effective_status"], JsonValue::string("open"));
+    assert_eq!(open_retained.envelope.data()["as_of_unix_seconds"], open_before.envelope.data()["as_of_unix_seconds"]);
+
+    let explain = |cut| after_restart(invoke("explain.id", BTreeMap::from([
+        ("id".into(), JsonValue::string(odr_id)),
+        ("as_of".into(), JsonValue::string(cut)),
+    ]), None));
+    assert_eq!(reopened.dispatch(explain(old_id)).envelope.refusal().unwrap().code(), 201);
+    let found = reopened.dispatch(explain(new_id));
+    assert_eq!(found.exit, ExitCode::Ok, "{}", found.human);
+    assert_eq!(found.envelope.anchor(), Some(new_id));
+    assert_eq!(found.envelope.data()["kind"], JsonValue::string("owner_decision"));
+}
+
+#[test]
+fn bd_047_open_dates_and_supersession_govern_the_effective_approval() {
+    let dir = scratch_dir("bd047-open-effective");
+    let secret = *hash(b"bd047-open-effective").as_bytes();
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).unwrap();
+    let credential = node.sessions_mut().issue("owner", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::Owner,
+    ]), CallerSurface::InteractiveHuman, "fplined", 501);
+    let invoke = |verb: &str, args, idempotency_key| ServiceRequest {
+        credential: credential.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: verb.into(),
+        args,
+        idempotency_key,
+    };
+    let input = |when| BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-010")),
+        ("decided_at".into(), JsonValue::string(when)),
+        ("decision".into(), JsonValue::string("Enable fixture collection within the recorded scope.")),
+        ("evidence".into(), JsonValue::string(hash(b"bd047-decision-test-evidence").to_hex())),
+    ]);
+    let key = |generation| Some(format!("fpline1:{}:odr:OPEN-010:decision:NT:g{generation}", shadow_world()));
+    let first = node.dispatch(invoke("open.resolve", input("2026-01-01"), key(0)));
+    assert_eq!(first.exit, ExitCode::Ok, "{}", first.human);
+    let first_id = first.envelope.data()["odr_id"].as_str().unwrap();
+    let first_cut = first.envelope.anchor().unwrap();
+
+    let mut next = input("2026-03-01");
+    next.insert("supersedes".into(), JsonValue::string(first_id));
+    next.insert("scope".into(), JsonValue::string("named-fixture"));
+    next.insert("expires_at".into(), JsonValue::string("2026-06-01"));
+    let second = node.dispatch(invoke("open.resolve", next.clone(), key(1)));
+    assert_eq!(second.exit, ExitCode::Ok, "{}", second.human);
+    let final_seq = node.ledger_mut().head(ContextId::CellDec).seq;
+    next.insert("supersedes".into(), JsonValue::string("odr_missing"));
+    let invalid = node.dispatch(invoke("open.resolve", next, key(2)));
+    assert_eq!(invalid.envelope.refusal().unwrap().code(), 201);
+    assert_eq!(node.ledger_mut().head(ContextId::CellDec).seq, final_seq);
+
+    let show_at = |date: &str, cut: Option<&str>| {
+        let mut args = BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-010")),
+            ("as_of_date".into(), JsonValue::string(date)),
+        ]);
+        if let Some(cut) = cut {
+            args.insert("as_of".into(), JsonValue::string(cut));
+        }
+        invoke("open.show", args, None)
+    };
+    let before_decision = node.dispatch(show_at("2025-12-31", None));
+    assert_eq!(before_decision.exit, ExitCode::Ok);
+    assert_eq!(before_decision.envelope.data()["effective_status"], JsonValue::string("open"));
+    assert_eq!(before_decision.envelope.data()["decision_count"], JsonValue::unsigned(0));
+    let before_successor = node.dispatch(show_at("2026-02-01", None));
+    assert_eq!(before_successor.envelope.data()["closed_by"], JsonValue::string(first_id));
+    let narrowed = node.dispatch(show_at("2026-04-01", None));
+    assert_eq!(narrowed.envelope.data()["effective_status"], JsonValue::string("partial"));
+    assert_eq!(narrowed.envelope.data()["closed_by"], JsonValue::Null);
+    assert_eq!(narrowed.envelope.data()["active_scopes"], JsonValue::Array(vec![JsonValue::string("named-fixture")]));
+    let older_cut = node.dispatch(show_at("2026-04-01", Some(first_cut)));
+    assert_eq!(older_cut.envelope.data()["closed_by"], JsonValue::string(first_id));
+    let expired = node.dispatch(show_at("2026-07-01", None));
+    assert_eq!(expired.envelope.data()["effective_status"], JsonValue::string("open"));
+    assert_eq!(expired.envelope.data()["expired_decision_count"], JsonValue::unsigned(1));
+
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let current_start = now();
+    let live = node.dispatch(invoke("open.show", BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-010")),
+    ]), None));
+    let JsonValue::Number(seconds) = &live.envelope.data()["as_of_unix_seconds"] else {
+        panic!("missing live evaluation time");
+    };
+    assert!((current_start..=now()).contains(&seconds.parse().unwrap()));
+    let mut implicit_timestamp = input("unused");
+    implicit_timestamp.remove("decided_at");
+    let implicit = node.dispatch(invoke("open.resolve", implicit_timestamp, key(3)));
+    assert_eq!(implicit.exit, ExitCode::Ok, "{}", implicit.human);
+    let stamp = implicit.envelope.data()["decided_at"].as_str().unwrap();
+    let seconds = fpline_registry::open_queue::parse_iso_timestamp_unix_secs(stamp).unwrap();
+    assert!((current_start..=now()).contains(&(seconds as u64)));
+}
+
+#[test]
 fn fplined_production_binary_issues_0600_owner_credential_and_resolves_open_item_over_socket() {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;

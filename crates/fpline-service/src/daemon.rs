@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_core::hash::{Hasher, hash};
 use fpline_core::{Digest, WorldId};
@@ -14,7 +15,7 @@ use fpline_envelope::{
     JsonValue, Mode, Refusal, json,
 };
 use fpline_ledger::{
-    Anchor, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
+    Anchor, ContextHead, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
     ServedAnchor, ServedContextHead, anchor_diff, publish_anchor, verify_segment_bytes,
 };
 use fpline_object::CasStore;
@@ -105,6 +106,11 @@ struct PageCursor {
     next_seq: u64,
 }
 
+struct StoredAnchor {
+    anchor: Anchor,
+    observed_at: i64,
+}
+
 /// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
 pub struct ServiceNode {
     pub(crate) role: ProcessRole,
@@ -118,7 +124,7 @@ pub struct ServiceNode {
     pub(crate) idempotency: IdempotencyTable,
     pub(crate) wording: Option<WordingLint>,
     pub(crate) open_registry: OpenRegistry,
-    pub(crate) anchors: BTreeMap<String, Anchor>,
+    anchors: BTreeMap<String, StoredAnchor>,
     pub(crate) latest_anchor_id: Option<String>,
     pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
@@ -208,7 +214,15 @@ impl ServiceNode {
         let stack_lock_digest = hash(b"fpline.service.stack_lock.m0.v1");
         let tz_snapshot_digest = hash(b"fpline.service.tz_snapshot.2026c.v1");
 
-        let mut persisted_anchor_counter = load_anchor_counter(&data_dir.join("ops"));
+        let ops_dir = data_dir.join("ops");
+        fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
+        fs::File::open(data_dir).and_then(|dir| dir.sync_all())
+            .map_err(|e| format!("sync service data dir: {e}"))?;
+        let anchors = load_anchors(&ops_dir, sessions.active_world())?;
+        let mut persisted_anchor_counter = load_anchor_counter(&ops_dir);
+        if let Some(counter) = anchors.keys().filter_map(|id| anchor_number(id)).max() {
+            persisted_anchor_counter = persisted_anchor_counter.max(counter);
+        }
         let ledger_total_seq: u64 = [
             ContextId::CellSrc,
             ContextId::CellFil,
@@ -238,7 +252,7 @@ impl ServiceNode {
             idempotency,
             wording,
             open_registry,
-            anchors: BTreeMap::new(),
+            anchors,
             latest_anchor_id: None,
             prepared_repairs: BTreeMap::new(),
             executed_repairs: BTreeMap::new(),
@@ -916,7 +930,7 @@ impl ServiceNode {
                 vec![],
             );
         };
-        let Some(anchor) = self.anchors.get(aid) else {
+        let Some(anchor) = self.anchor_at(aid) else {
             return self.reply_refusal(
                 "anchor.show",
                 542,
@@ -1004,7 +1018,7 @@ impl ServiceNode {
             .and_then(JsonValue::as_str)
             .or(self.latest_anchor_id.as_deref())
             .unwrap_or("");
-        let (Some(from_anc), Some(to_anc)) = (self.anchors.get(from_id), self.anchors.get(to_id))
+        let (Some(from_anc), Some(to_anc)) = (self.anchor_at(from_id), self.anchor_at(to_id))
         else {
             return self.reply_refusal(
                 "anchor.diff",
@@ -2381,7 +2395,7 @@ impl ServiceNode {
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
-        self.anchor_counter += 1;
+        self.anchor_counter = self.anchor_counter.checked_add(1).ok_or("anchor counter exhausted")?;
         let anchor_id = format!("anc_{:016}", self.anchor_counter);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1))
@@ -2398,10 +2412,30 @@ impl ServiceNode {
             evidence,
         )
         .map_err(|e| format!("publish anchor: {e}"))?;
-        self.anchors.insert(anchor_id.clone(), anchor);
+        let stored = StoredAnchor { anchor, observed_at: wall_clock_seconds()? };
+        stored.persist(&self.data_dir.join("ops"), self.sessions.active_world())?;
+        self.anchors.insert(anchor_id.clone(), stored);
         self.latest_anchor_id = Some(anchor_id.clone());
-        let _ = persist_anchor_counter(&self.data_dir.join("ops"), self.anchor_counter);
         Ok(anchor_id)
+    }
+
+    pub(crate) fn anchor_at(&self, id: &str) -> Option<&Anchor> {
+        let anchor = &self.anchors.get(id)?.anchor;
+        // An immutable repair can retire a formerly valid suffix. Never serve its
+        // anchor id with data from replacement batches that reuse sequence numbers.
+        let retained = anchor.contexts.iter().all(|(&context, &head)| {
+            if head.seq == 0 {
+                return head == ContextHead::GENESIS;
+            }
+            let batches = self.ledger.batches_for(context);
+            batches.binary_search_by_key(&head.seq, |batch| batch.seq).ok()
+                .is_some_and(|i| batches[i].digest() == head.digest)
+        });
+        retained.then_some(anchor)
+    }
+
+    pub(crate) fn anchor_observed_at(&self, id: &str) -> Option<i64> {
+        self.anchors.get(id).map(|stored| stored.observed_at)
     }
 
     pub(crate) fn reply_ok(
@@ -2911,24 +2945,141 @@ fn load_anchor_counter(ops_dir: &Path) -> u64 {
     val.get("anchor_counter").and_then(json_u64).unwrap_or(0)
 }
 
-fn persist_anchor_counter(ops_dir: &Path, counter: u64) -> Result<(), String> {
-    std::fs::create_dir_all(ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
-    let doc = JsonValue::Object(BTreeMap::from([(
-        "anchor_counter".into(),
-        JsonValue::unsigned(counter),
-    )]));
-    let bytes = json::encode(&doc).map_err(|e| format!("encode node state: {e}"))?;
-    let digest = hash(&bytes);
-    publish_durable(
-        ops_dir,
-        "node_state.json",
-        &bytes,
-        IntegrityCheck::Blake3(digest),
-        DurabilityClass::Durable,
-        false,
-    )
-    .map(|_| ())
-    .map_err(|e| format!("persist node state: {e}"))
+pub(crate) fn wall_clock_seconds() -> Result<i64, String> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("system clock before the Unix epoch: {e}"))?;
+    i64::try_from(elapsed.as_secs()).map_err(|e| format!("system clock out of range: {e}"))
+}
+
+fn anchor_number(id: &str) -> Option<u64> {
+    let counter = id.strip_prefix("anc_")?.parse().ok()?;
+    (id == format!("anc_{counter:016}")).then_some(counter)
+}
+
+fn load_anchors(dir: &Path, world: &WorldId) -> Result<BTreeMap<String, StoredAnchor>, String> {
+    let mut anchors = BTreeMap::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("read anchor archive: {e}"))? {
+        let entry = entry.map_err(|e| format!("read anchor directory entry: {e}"))?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")).filter(|s| s.starts_with("anc_")) else {
+            continue;
+        };
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("inspect anchor {id}: {e}"))?;
+        if anchor_number(id).is_none() || !meta.is_file() || meta.len() > json::MAX_BYTES as u64 {
+            return Err(format!("invalid durable anchor file {id}"));
+        }
+        let bytes = fs::read(&path).map_err(|e| format!("read durable anchor {id}: {e}"))?;
+        let record = StoredAnchor::decode(&bytes, id, world)
+            .ok_or_else(|| format!("corrupt or foreign durable anchor {id}"))?;
+        anchors.insert(id.to_owned(), record);
+    }
+    Ok(anchors)
+}
+
+impl StoredAnchor {
+    fn persist(&self, dir: &Path, world: &WorldId) -> Result<(), String> {
+        let anchor = &self.anchor;
+        let contexts = anchor.contexts.iter().map(|(&context, head)| {
+            (context.as_str().to_owned(), JsonValue::Array(vec![
+                JsonValue::unsigned(head.seq),
+                JsonValue::string(head.digest.to_hex()),
+                JsonValue::string(anchor.state_roots[&context].to_hex()),
+            ]))
+        }).collect();
+        let time_source = match anchor.record_time.source() {
+            TimeSource::Gnss => "gnss",
+            TimeSource::Ntp => "ntp",
+            TimeSource::DeviceRtc => "device-rtc",
+            TimeSource::Filing => "filing",
+            TimeSource::Manual => "manual",
+        };
+        let body = JsonValue::Object(BTreeMap::from([
+            ("schema".into(), JsonValue::string("fpline.service.anchor/1")),
+            ("world".into(), JsonValue::string(world.to_string())),
+            ("id".into(), JsonValue::string(&anchor.anchor_id)),
+            ("observed_at".into(), JsonValue::Number(self.observed_at.to_string())),
+            ("contexts".into(), JsonValue::Object(contexts)),
+            ("commit_head".into(), JsonValue::string(anchor.commit_record_head.to_hex())),
+            ("registry_epoch".into(), JsonValue::unsigned(anchor.registry_epoch)),
+            ("schema_epoch".into(), JsonValue::unsigned(anchor.schema_epoch)),
+            ("policy_epoch".into(), JsonValue::unsigned(anchor.policy_epoch)),
+            ("tz_snapshot".into(), JsonValue::string(anchor.tz_snapshot.to_hex())),
+            ("stack_lock".into(), JsonValue::string(anchor.stack_lock_digest.to_hex())),
+            ("code_rev".into(), JsonValue::string(&anchor.code_rev)),
+            ("record_time".into(), JsonValue::Number(anchor.record_time.observed_at().unix_seconds().to_string())),
+            ("record_bound".into(), JsonValue::unsigned(anchor.record_time.offset_bound())),
+            ("record_source".into(), JsonValue::string(time_source)),
+        ]));
+        let body_bytes = json::encode(&body).map_err(|e| format!("encode anchor body: {e}"))?;
+        let bytes = json::encode(&JsonValue::Object(BTreeMap::from([
+            ("body".into(), body),
+            ("body_blake3".into(), JsonValue::string(hash(&body_bytes).to_hex())),
+        ]))).map_err(|e| format!("encode anchor archive: {e}"))?;
+        publish_durable(
+            dir, &format!("{}.json", anchor.anchor_id), &bytes,
+            IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, true,
+        ).map(|_| ()).map_err(|e| format!("persist durable anchor {}: {e}", anchor.anchor_id))
+    }
+
+    fn decode(bytes: &[u8], id: &str, world: &WorldId) -> Option<Self> {
+        let record = json::parse(bytes).ok()?;
+        let body = record.get("body")?;
+        let text = |key| body.get(key)?.as_str();
+        let unsigned = |key| json_u64(body.get(key)?);
+        let seconds = |key| match body.get(key)? {
+            JsonValue::Number(value) => value.parse::<i64>().ok(),
+            _ => None,
+        };
+        let digest = |key| Digest::parse_hex(text(key)?).ok();
+        if text("schema")? != "fpline.service.anchor/1"
+            || text("world")? != world.to_string()
+            || text("id")? != id
+            || record.get("body_blake3")?.as_str()? != hash(&json::encode(body).ok()?).to_hex()
+        {
+            return None;
+        }
+        let JsonValue::Object(rows) = body.get("contexts")? else { return None };
+        if rows.is_empty() {
+            return None;
+        }
+        let mut contexts = BTreeMap::new();
+        let mut state_roots = BTreeMap::new();
+        for (label, value) in rows {
+            let context = ContextId::parse(label)?;
+            let JsonValue::Array(fields) = value else { return None };
+            let [seq, head, root] = fields.as_slice() else { return None };
+            contexts.insert(context, ContextHead {
+                seq: json_u64(seq)?,
+                digest: Digest::parse_hex(head.as_str()?).ok()?,
+            });
+            state_roots.insert(context, Digest::parse_hex(root.as_str()?).ok()?);
+        }
+        let source = match text("record_source")? {
+            "gnss" => TimeSource::Gnss,
+            "ntp" => TimeSource::Ntp,
+            "device-rtc" => TimeSource::DeviceRtc,
+            "filing" => TimeSource::Filing,
+            "manual" => TimeSource::Manual,
+            _ => return None,
+        };
+        let record_time = TimeEvidence::new(
+            source, Instant::from_unix_seconds(seconds("record_time")?), Some(unsigned("record_bound")?),
+        ).ok()?;
+        Some(Self {
+            observed_at: seconds("observed_at")?,
+            anchor: Anchor {
+                anchor_id: id.into(), contexts, state_roots, record_time,
+                commit_record_head: digest("commit_head")?,
+                registry_epoch: unsigned("registry_epoch")?,
+                schema_epoch: unsigned("schema_epoch")?,
+                policy_epoch: unsigned("policy_epoch")?,
+                tz_snapshot: digest("tz_snapshot")?,
+                stack_lock_digest: digest("stack_lock")?,
+                code_rev: text("code_rev")?.into(),
+            },
+        })
+    }
 }
 
 pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
