@@ -141,6 +141,10 @@ impl ExtractedFact {
     pub fn require_usable(&self) -> Result<&MappedValue, ExtractionUseError> {
         match self.require_observed()? {
             MappedValue::Blank => Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: blank or unavailable cell is not a numerical zero" }),
+            // xsi:nil is retained as an observation (admission keeps the nil fact
+            // and its bytes) but reports no value, so it cannot satisfy a
+            // required cell or enter a calculation as if it were zero.
+            MappedValue::Nil => Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: xsi:nil cell reports no value and is not a numerical zero" }),
             value => Ok(value),
         }
     }
