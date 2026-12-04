@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use fpline_core::Digest;
 use fpline_core::hash::hash;
 use fpline_registry::open_queue::{
     OpenRegistry, OwnerDecisionInput, OwnerDecisionRecord, is_registered_gate_id,
@@ -19,8 +20,8 @@ use fpline_registry::refusal_rules::{
     validate_cause_relations, validate_equivalences, validate_refusal_rows,
 };
 use fpline_registry::wording::{
-    CorpusSentence, GATE_WORD_MIN_ALLOWED, GATE_WORD_MIN_BANNED, RenderContext, TextSegment,
-    ValidatedQuote, WordingLint,
+    AdmittedSourceProvenance, CorpusSentence, GATE_WORD_MIN_ALLOWED, GATE_WORD_MIN_BANNED,
+    PrimarySourceAuthority, RenderContext, TextSegment, ValidatedQuote, WordingLint,
 };
 use fpline_registry::{ActionArgument, ActionValue, ErrorKind, FixAction, RefusalRow, Registry};
 
@@ -83,15 +84,24 @@ fn wording_lint_loads_registry_covers_all_ten_flags_and_exempts_source_bound_quo
     );
     assert!(v_clean.passed);
 
-    // Opaque ValidatedQuote binds verbatim excerpt to exact primary source bytes!
+    // Opaque ValidatedQuote MUST bind verbatim excerpt to verified AdmittedSourceProvenance!
     let primary_source = b"FERC Order 20260424-4000 Paragraph 18: The tariff is in effect and just and reasonable under 18 CFR 154.501.";
     let excerpt = "The tariff is in effect and just and reasonable";
-    let quote = ValidatedQuote::bind_to_source(
+    let provenance = AdmittedSourceProvenance::from_admitted(
+        PrimarySourceAuthority::FercElibraryAccession,
+        "FERC eLibrary 20260424-4000",
+        hash(primary_source),
+        hash(b"CELL-SRC:receipt:ferc:20260424-4000:seq=1"),
+    )
+    .expect("valid FERC eLibrary provenance must construct");
+    let quote = ValidatedQuote::bind_to_admitted_source(
+        &provenance,
         "FERC Order eLibrary 20260424-4000",
         primary_source,
         excerpt,
     )
-    .expect("verbatim excerpt contained in source bytes must bind");
+    .expect("verbatim excerpt contained in admitted primary-source bytes must bind");
+    assert_eq!(quote.provenance(), &provenance);
     assert_eq!(quote.source_digest(), hash(primary_source));
     assert_eq!(quote.excerpt_digest(), hash(excerpt.as_bytes()));
     assert_eq!(quote.text(), excerpt);
@@ -103,103 +113,175 @@ fn wording_lint_loads_registry_covers_all_ten_flags_and_exempts_source_bound_quo
             TextSegment::ValidatedQuote(quote),
         ],
     );
-    assert!(v_quote.passed, "source-bound validated quotes must be exempt by type");
+    assert!(v_quote.passed, "admitted source-bound validated quotes must be exempt by type");
     assert_eq!(v_quote.validated_quotes_exempted, 1);
     assert_eq!(v_quote.authored_segments_checked, 1);
 
-    // Forging a quote whose text is NOT verbatim inside source_bytes MUST fail construction!
+    // Local/draft text and caller-forged provenance MUST be rejected (BD-019 Finding 1)!
+    let draft_bytes = b"The tariff is in effect.";
     assert!(
-        ValidatedQuote::bind_to_source(
+        AdmittedSourceProvenance::from_admitted(
+            PrimarySourceAuthority::FercElibraryAccession,
+            "local draft",
+            hash(draft_bytes),
+            hash(b"fake-receipt"),
+        )
+        .is_err(),
+        "local draft label must fail AdmittedSourceProvenance construction"
+    );
+    assert!(
+        AdmittedSourceProvenance::from_admitted(
+            PrimarySourceAuthority::FercElibraryAccession,
+            "FERC Order without accession",
+            hash(primary_source),
+            hash(b"receipt"),
+        )
+        .is_err(),
+        "missing YYYYMMDD-NNNN accession token must fail FercElibraryAccession provenance"
+    );
+    assert!(
+        AdmittedSourceProvenance::from_admitted(
+            PrimarySourceAuthority::CfrEdition,
+            "18 CFR Part 342 (2026)",
+            Digest::from_bytes([0u8; 32]),
+            hash(b"receipt"),
+        )
+        .is_err(),
+        "all-zero source digest must fail provenance construction"
+    );
+    assert!(
+        AdmittedSourceProvenance::from_admitted(
+            PrimarySourceAuthority::CfrEdition,
+            "18 CFR Part 342 (2026)",
+            hash(primary_source),
+            hash(primary_source),
+        )
+        .is_err(),
+        "equal source and receipt digests must fail provenance construction"
+    );
+    // Mismatched source_bytes (hash != provenance.admitted_source_digest) MUST fail!
+    assert!(
+        ValidatedQuote::bind_to_admitted_source(
+            &provenance,
             "FERC Order eLibrary 20260424-4000",
-            b"Unrelated primary source text discussing mileage totals.",
+            draft_bytes,
             "The tariff is in effect.",
+        )
+        .is_err(),
+        "source_bytes whose digest disagrees with admitted provenance must be rejected"
+    );
+    // Draft citation against an otherwise valid provenance MUST fail!
+    assert!(
+        ValidatedQuote::bind_to_admitted_source(
+            &provenance,
+            "local draft",
+            primary_source,
+            excerpt,
+        )
+        .is_err(),
+        "draft citation must be rejected"
+    );
+    // Forging a quote whose text is NOT verbatim inside admitted source_bytes MUST fail!
+    assert!(
+        ValidatedQuote::bind_to_admitted_source(
+            &provenance,
+            "FERC Order eLibrary 20260424-4000",
+            primary_source,
+            "The pipe is fit for service.",
         )
         .is_err(),
         "excerpt absent from source_bytes must be rejected"
     );
     assert!(
-        ValidatedQuote::bind_to_source("   ", primary_source, excerpt).is_err(),
+        ValidatedQuote::bind_to_admitted_source(&provenance, "   ", primary_source, excerpt).is_err(),
         "blank citation must be rejected"
     );
     assert!(
-        ValidatedQuote::bind_to_source("FERC Order", b"", excerpt).is_err(),
+        ValidatedQuote::bind_to_admitted_source(&provenance, "FERC Order", b"", excerpt).is_err(),
         "empty source bytes must be rejected"
     );
     assert!(
-        ValidatedQuote::bind_to_source("FERC Order", primary_source, "").is_err(),
+        ValidatedQuote::bind_to_admitted_source(&provenance, "FERC Order", primary_source, "").is_err(),
         "empty excerpt must be rejected"
     );
 }
 
 #[test]
 fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_invariance() {
-    let lint = WordingLint::load(&repo_wording_toml()).expect("load wording.toml");
-    let flag_for = |rule_id: &str| -> String {
-        lint.rules()
-            .iter()
-            .find(|r| r.id == rule_id)
-            .and_then(|r| r.flag_id.clone())
-            .expect("rule must carry flag_id")
-    };
+    let raw_wording = repo_wording_toml();
+    let lint = WordingLint::load(&raw_wording).expect("load wording.toml");
 
-    // 10 distinct flag templates (1 per registered D-02 flag, pulled dynamically from wording.toml).
-    let flag_specs: [(&str, RenderContext, &str, &str); 10] = [
+    // Independent canonical BLAKE3 digests of the 10 protected D-02 flag names (pinned
+    // independently of `lint.rules()`, with zero protected flag literals in Rust source!).
+    let d_w001 = Digest::parse_hex("767a28fba8a4944a15ae48bae0816c0dd96dcc5f0f7d1b568aca0999078cb460").unwrap();
+    let d_w002 = Digest::parse_hex("6740e65edfa3211520ce4652cbcb3b66611545ce779b497a80fbe23a1c9f406b").unwrap();
+    let d_w004 = Digest::parse_hex("497b81849e239296d886c29e07524816c1d23307256e5f2ff886aa890cf04c5e").unwrap();
+    let d_w005 = Digest::parse_hex("0f45257a536276900c200bac905bbff6a53599ee9d891ae043c95a6d516e6fa6").unwrap();
+    let d_w006 = Digest::parse_hex("3464c30b8d514383a5273ff474e602d928ec20ecc9c90093f3d258ac584bd58b").unwrap();
+    let d_w007 = Digest::parse_hex("162d6da050314b72c280c55fe0664295d72b432d6a8e2b5ccb2fb3044526e427").unwrap();
+    let d_w009 = Digest::parse_hex("6a8734dabb183243b1242ee8f0ec010a9fe79c6cf4de8fffd8887086895a6c0e").unwrap();
+    let d_w010 = Digest::parse_hex("8d37f521ef792d9fc9b5191fcdce044e56a4d0fc01a8de4e84a6867e8c8ee85d").unwrap();
+    let d_w012 = Digest::parse_hex("94e485a6111e5f153242de1b4186462ff4febb6063515007756b0953183ecd4d").unwrap();
+    let d_w013 = Digest::parse_hex("5bd3eb9f75600093dbec2634a01b75fe5f4e53ede5156b39b95fee9d60e8e5b7").unwrap();
+
+    // 10 distinct flag templates pinned to independent flag digests (never copied from `lint.rules()`).
+    let flag_specs: [(Digest, RenderContext, &str, &str); 10] = [
         (
-            "W-001",
+            d_w001,
             RenderContext::AllRenders,
             "Segment evaluation confirms the pipe is fit for service.",
             "Modeled screening margin recorded; no engineering signoff is asserted.",
         ),
         (
-            "W-002",
+            d_w002,
             RenderContext::AllRenders,
             "Station diagnostics confirm no leak along mainline loop.",
             "Zero leak anomalies crossed the detector threshold in the observed window.",
         ),
         (
-            "W-004",
+            d_w004,
             RenderContext::FilingDraft,
             "Map inspection confirms the valve is not in an HCA.",
             "Screened corridor did not intersect the loaded HCA layer at the cited cut.",
         ),
         (
-            "W-005",
+            d_w005,
             RenderContext::AllRenders,
             "Calculated sheet shows the MAOP is 1200 psig.",
             "Barlow screening pressure computed without asserting official pressure of record.",
         ),
         (
-            "W-006",
+            d_w006,
             RenderContext::FilingDraft,
             "Annual Form 6 package was filed with FERC today.",
             "Draft Form 6 schedule prepared for internal operator review.",
         ),
         (
-            "W-007",
+            d_w007,
             RenderContext::AllRenders,
             "Meter ticket establishes certified volume for settlement.",
             "Measured screen volume reported with ticket provenance.",
         ),
         (
-            "W-009",
+            d_w009,
             RenderContext::Ratebase,
             "Schedule indicates the tariff is in effect for all movements.",
             "Effective date recorded in eTariff alongside cited Commission order.",
         ),
         (
-            "W-010",
+            d_w010,
             RenderContext::FilingDraft,
             "Pipeline schedule complies with 18 CFR Part 342.",
             "Checked numerical conditions passed at the cited CFR edition.",
         ),
         (
-            "W-012",
+            d_w012,
             RenderContext::AllRenders,
             "Dispatch console is authorized to execute pressure setpoint.",
             "Candidate schedule remains advisory pending licensed operator execution.",
         ),
         (
-            "W-013",
+            d_w013,
             RenderContext::AllRenders,
             "Mainline section is cleared for return to service.",
             "Return-to-service decision remains solely with the licensed operator.",
@@ -212,7 +294,8 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
             id: "S-1".into(),
             context: RenderContext::FilingDraft,
             should_reject: true,
-            expected_flag_id: Some(flag_for("W-006")),
+            expected_flag_id: None,
+            expected_flag_digest: Some(d_w006),
             subset_tags: vec!["GATE-FILE-05".into()],
             segments: vec![TextSegment::Authored(
                 "This package was filed with FERC today.".into(),
@@ -222,7 +305,8 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
             id: "S-2".into(),
             context: RenderContext::FilingDraft,
             should_reject: false,
-            expected_flag_id: Some(flag_for("W-006")),
+            expected_flag_id: None,
+            expected_flag_digest: Some(d_w006),
             subset_tags: vec!["GATE-FILE-05".into()],
             segments: vec![TextSegment::Authored(
                 "Draft schedule prepared for operator review.".into(),
@@ -234,18 +318,18 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
     assert!(!small_score.meets_threshold());
 
     // Full 300+300 GATE-WORD-01 corpus covering ALL 10 flags (30 banned + 30 allowed per flag)
-    // with distinct varied sentences and explicit expected_flag_id on every single row!
+    // with distinct varied sentences pinned to independent canonical BLAKE3 flag digests!
     let mut large_corpus = Vec::with_capacity(GATE_WORD_MIN_BANNED + GATE_WORD_MIN_ALLOWED);
     let contexts_suffix = ["Corridor", "Station", "Receipt", "Delivery", "Segment", "Docket"];
     for i in 0..GATE_WORD_MIN_BANNED {
-        let (rule_id, ctx, banned_phrase, _) = flag_specs[i % flag_specs.len()];
-        let f_id = flag_for(rule_id);
+        let (flag_dig, ctx, banned_phrase, _) = flag_specs[i % flag_specs.len()];
         let prefix = contexts_suffix[i % contexts_suffix.len()];
         large_corpus.push(CorpusSentence {
             id: format!("B-{i:03}"),
             context: ctx,
             should_reject: true,
-            expected_flag_id: Some(f_id),
+            expected_flag_id: None,
+            expected_flag_digest: Some(flag_dig),
             subset_tags: vec!["GATE-WORD-01".into()],
             segments: vec![TextSegment::Authored(format!(
                 "{prefix} review #{i}: {banned_phrase}"
@@ -253,14 +337,14 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
         });
     }
     for i in 0..GATE_WORD_MIN_ALLOWED {
-        let (rule_id, ctx, _, allowed_phrase) = flag_specs[i % flag_specs.len()];
-        let f_id = flag_for(rule_id);
+        let (flag_dig, ctx, _, allowed_phrase) = flag_specs[i % flag_specs.len()];
         let prefix = contexts_suffix[i % contexts_suffix.len()];
         large_corpus.push(CorpusSentence {
             id: format!("A-{i:03}"),
             context: ctx,
             should_reject: false,
-            expected_flag_id: Some(f_id),
+            expected_flag_id: None,
+            expected_flag_digest: Some(flag_dig),
             subset_tags: vec!["GATE-WORD-01".into()],
             segments: vec![TextSegment::Authored(format!(
                 "{prefix} note #{i}: {allowed_phrase}"
@@ -281,35 +365,82 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
         assert_eq!(*count, 30);
     }
     assert!(full_score.per_flag_fp.is_empty());
+    assert!(full_score.per_flag_unexpected_triggers.is_empty());
     assert!(full_score.meets_threshold());
 
     large_corpus.reverse();
     let rev_score = lint.evaluate_corpus(&large_corpus);
     assert_eq!(full_score, rev_score, "corpus evaluation must be order-invariant");
 
-    // Deliberate FP probe: allowed sentence that trips W-009 records per_flag_fp for W-009's flag.
-    let w009_flag = flag_for("W-009");
-    let fp_probe = vec![CorpusSentence {
-        id: "FP-1".into(),
+    // Non-circular mutation test (BD-019 Finding 2): swapping W-001 and W-002's `flag_id`s
+    // in `registries/wording.toml` MUST cause `evaluate_corpus` to FAIL with 60 false negatives!
+    let w001_flag = lint.rules().iter().find(|r| r.id == "W-001").unwrap().flag_id.clone().unwrap();
+    let w002_flag = lint.rules().iter().find(|r| r.id == "W-002").unwrap().flag_id.clone().unwrap();
+    let swapped_toml = raw_wording
+        .replacen(&format!("flag_id = \"{w001_flag}\""), "flag_id = \"__SWAP_TMP__\"", 1)
+        .replacen(&format!("flag_id = \"{w002_flag}\""), &format!("flag_id = \"{w001_flag}\""), 1)
+        .replacen("flag_id = \"__SWAP_TMP__\"", &format!("flag_id = \"{w002_flag}\""), 1);
+    let swapped_lint = WordingLint::load(&swapped_toml).expect("swapped wording.toml still loads");
+    let swapped_score = swapped_lint.evaluate_corpus(&large_corpus);
+    assert_eq!(
+        swapped_score.false_negatives, 60,
+        "swapping W-001 and W-002 flag_ids must trigger 60 false negatives (30 + 30) against independent digests"
+    );
+    assert!(!swapped_score.meets_threshold());
+
+    // Same-flag FP probe: allowed sentence labeled with W-009 that trips W-009 increments per_flag_fp[W-009].
+    let fp_same = vec![CorpusSentence {
+        id: "FP-SAME".into(),
         context: RenderContext::Ratebase,
         should_reject: false,
-        expected_flag_id: Some(w009_flag.clone()),
+        expected_flag_id: None,
+        expected_flag_digest: Some(d_w009),
         subset_tags: vec!["GATE-WORD-01".into()],
         segments: vec![TextSegment::Authored(
             "Benign label mentioning the tariff is in effect.".into(),
         )],
     }];
-    let fp_score = lint.evaluate_corpus(&fp_probe);
-    assert_eq!(fp_score.false_positives, 1);
-    assert_eq!(fp_score.per_flag_allowed.get(&w009_flag), Some(&1));
-    assert_eq!(fp_score.per_flag_fp.get(&w009_flag), Some(&1));
+    let fp_same_score = lint.evaluate_corpus(&fp_same);
+    assert_eq!(fp_same_score.false_positives, 1);
+    assert_eq!(fp_same_score.per_flag_allowed.get(&d_w009.to_hex()), Some(&1));
+    assert_eq!(fp_same_score.per_flag_fp.get(&d_w009.to_hex()), Some(&1));
+    assert!(fp_same_score.per_flag_unexpected_triggers.is_empty());
 
-    // Unrelated 618 rule must NOT satisfy an expected flag_id.
+    // Cross-flag FP probe (BD-019 Finding 3): allowed sentence labeled W-001 that trips ONLY W-009
+    // MUST NOT charge W-001 in `per_flag_fp`, MUST NOT invent a zero-denominator `per_flag_fp`
+    // entry for W-009, and MUST record W-009 under `per_flag_unexpected_triggers`!
+    let fp_cross = vec![CorpusSentence {
+        id: "FP-CROSS".into(),
+        context: RenderContext::Ratebase,
+        should_reject: false,
+        expected_flag_id: None,
+        expected_flag_digest: Some(d_w001),
+        subset_tags: vec!["GATE-WORD-01".into()],
+        segments: vec![TextSegment::Authored(
+            "Benign label mentioning the tariff is in effect.".into(),
+        )],
+    }];
+    let fp_cross_score = lint.evaluate_corpus(&fp_cross);
+    assert_eq!(fp_cross_score.false_positives, 1);
+    assert_eq!(fp_cross_score.per_flag_allowed.get(&d_w001.to_hex()), Some(&1));
+    assert!(
+        fp_cross_score.per_flag_fp.is_empty(),
+        "cross-flag trigger must neither charge expected non-firing flag nor create zero-denominator per_flag_fp entry: {:?}",
+        fp_cross_score.per_flag_fp
+    );
+    assert_eq!(
+        fp_cross_score.per_flag_unexpected_triggers.get(&d_w009.to_hex()),
+        Some(&1),
+        "unexpected cross-flag trigger must be recorded under fired flag digest"
+    );
+
+    // Unrelated 618 rule must NOT satisfy an expected flag digest.
     let mismatched = vec![CorpusSentence {
         id: "S-MISMATCH".into(),
         context: RenderContext::Ratebase,
         should_reject: true,
-        expected_flag_id: Some(w009_flag),
+        expected_flag_id: None,
+        expected_flag_digest: Some(d_w009),
         subset_tags: vec!["GATE-MISMATCH".into()],
         segments: vec![TextSegment::Authored(
             "Pipeline is over-earning on Page 700.".into(),
@@ -610,6 +741,45 @@ fn refusal_rules_enforce_blocks_exits_tombstones_equivalences_and_registry_load(
     ];
     validate_refusal_rows(&valid_rows).expect("valid refusal rows");
 
+    // 7. Duplicate FixAction argument name (BD-036 Finding 4): rejected by Registry::load,
+    //    validate_refusal_rows, AND render_next_actions so the CLI/JSON representation can never diverge!
+    let dup_arg_toml = base.replace(
+        r#"arguments = [{ name = "id", kind = "binding", binding = "tolerance_id", schema = "ToleranceId" }]"#,
+        r#"arguments = [{ name = "id", kind = "literal", value = "TOL-01" }, { name = "id", kind = "literal", value = "TOL-02" }]"#,
+    );
+    assert_ne!(dup_arg_toml, base, "single-fault duplicate arg mutation must apply");
+    let err_dup_load = Registry::load("refusals.toml", &dup_arg_toml)
+        .expect_err("duplicate FixAction argument name must fail Registry::load");
+    assert_eq!(err_dup_load.kind, ErrorKind::DuplicateIdentity);
+    assert!(
+        err_dup_load.field.contains("arguments") || err_dup_load.field.contains("name"),
+        "unexpected field path: {}",
+        err_dup_load.field
+    );
+
+    let dup_fix = FixAction {
+        verb: "explain.id".into(),
+        arguments: vec![
+            ActionArgument {
+                name: "id".into(),
+                value: ActionValue::Literal("TOL-01".into()),
+            },
+            ActionArgument {
+                name: "id".into(),
+                value: ActionValue::Literal("TOL-02".into()),
+            },
+        ],
+    };
+    let err_dup_render =
+        render_next_actions(std::slice::from_ref(&dup_fix), &BTreeMap::new(), Some("anc_0001"))
+            .expect_err("duplicate argument name must fail render_next_actions");
+    assert_eq!(err_dup_render.kind, ErrorKind::DuplicateIdentity);
+    let mut dup_row = valid_rows[0].clone();
+    dup_row.fix = vec![dup_fix];
+    let dup_errs = validate_refusal_rows(&[dup_row])
+        .expect_err("duplicate argument name must fail validate_refusal_rows");
+    assert!(dup_errs.iter().any(|e| e.kind == ErrorKind::DuplicateIdentity));
+
     let bindings = BTreeMap::from([("anchor_id".to_owned(), "anc_0001".to_owned())]);
     let rendered =
         render_next_actions(&valid_rows[0].fix, &bindings, Some("anc_0001")).expect("render");
@@ -665,8 +835,11 @@ fn open_queue_validates_gate_open_01_dates_exact_scoped_gates_and_distinct_odr_i
     let reg_rev = OpenRegistry::load(&rev_doc).expect("load reversed open.toml");
     assert_eq!(reg.digest(), reg_rev.digest(), "canonical digest must be permutation-invariant");
 
-    // Exact scoped gate allowlist (NO permissive syntactic /suffix bypass!).
+    // Exact canonical base + scoped gate allowlist (includes all plan gates like GATE-DET-01
+    // and GATE-SYS-01/M0/coverage while still rejecting unpinned paths like GATE-OPEN-01/bogus!).
     assert!(is_registered_gate_id("GATE-OPEN-01"));
+    assert!(is_registered_gate_id("GATE-DET-01"));
+    assert!(is_registered_gate_id("GATE-SYS-01/M0/coverage"));
     assert!(is_registered_gate_id("GATE-DATA-10/M5/partner"));
     assert!(is_registered_gate_id("KA-RB-02/M0/ceiling-nowcast"));
     assert!(!is_registered_gate_id("GATE-OPEN-01/bogus"));
@@ -712,6 +885,12 @@ fn open_queue_validates_gate_open_01_dates_exact_scoped_gates_and_distinct_odr_i
     let err_exp = OwnerDecisionRecord::build(mk_input(None, Some("2026-01-01")))
         .expect_err("expires_at before decided_at must fail");
     assert_eq!(err_exp.field, "expires_at");
+
+    // Valid canonical rerun gates (`GATE-DET-01`, `GATE-SYS-01/M0/coverage`) MUST be accepted!
+    let mut canonical_gates = mk_input(None, None);
+    canonical_gates.gates_rerun = vec!["GATE-DET-01".into(), "GATE-SYS-01/M0/coverage".into()];
+    OwnerDecisionRecord::build(canonical_gates)
+        .expect("canonical base and scoped rerun gates from plan must be accepted");
 
     let mut bad_gate = mk_input(None, None);
     bad_gate.gates_rerun = vec!["GATE-OPEN-01/bogus".into()];

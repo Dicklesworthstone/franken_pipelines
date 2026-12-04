@@ -935,6 +935,7 @@ pub(crate) fn source_links(
 }
 fn action(r: Reader<'_>) -> Result<FixAction, RegistryError> {
     r.fields(&["verb", "arguments"])?;
+    let mut seen_names = BTreeSet::new();
     let arguments = r
         .children("arguments")?
         .into_iter()
@@ -954,10 +955,15 @@ fn action(r: Reader<'_>) -> Result<FixAction, RegistryError> {
                 }
                 _ => return Err(a.invalid("kind", "action argument must be literal or binding")),
             };
-            Ok(ActionArgument {
-                name: id(&a, "name")?,
-                value,
-            })
+            let name = id(&a, "name")?;
+            if !seen_names.insert(name.clone()) {
+                return Err(a.err(
+                    "name",
+                    ErrorKind::DuplicateIdentity,
+                    "duplicate argument name in fix action",
+                ));
+            }
+            Ok(ActionArgument { name, value })
         })
         .collect::<Result<_, RegistryError>>()?;
     Ok(FixAction {

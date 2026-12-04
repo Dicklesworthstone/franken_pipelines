@@ -283,6 +283,18 @@ pub fn render_next_actions(
             cli_parts.push(token.to_owned());
         }
         for ActionArgument { name, value } in &fix.arguments {
+            if args.contains_key(name) {
+                return Err(RegistryError {
+                    registry: "refusals".into(),
+                    row: fix.verb.clone(),
+                    field: "arguments".into(),
+                    kind: ErrorKind::DuplicateIdentity,
+                    message: format!(
+                        "duplicate argument name '{}' in fix action '{}'",
+                        name, fix.verb
+                    ),
+                });
+            }
             let resolved = match value {
                 ActionValue::Literal(v) => v.clone(),
                 ActionValue::Binding { name: var, .. } => {
@@ -408,6 +420,24 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
                 kind: ErrorKind::InvalidValue,
                 message: "refusal row must provide at least one typed fix action".into(),
             });
+        } else {
+            for fix in &row.fix {
+                let mut seen_arg_names = BTreeSet::new();
+                for arg in &fix.arguments {
+                    if !seen_arg_names.insert(arg.name.as_str()) {
+                        errors.push(RegistryError {
+                            registry: "refusals".into(),
+                            row: row_id.clone(),
+                            field: "fix".into(),
+                            kind: ErrorKind::DuplicateIdentity,
+                            message: format!(
+                                "duplicate argument name '{}' in fix action '{}'",
+                                arg.name, fix.verb
+                            ),
+                        });
+                    }
+                }
+            }
         }
     }
 

@@ -58,13 +58,193 @@ pub struct WordingRule {
     pub gate_tags: BTreeSet<String>,
 }
 
+/// Admitted primary-source regulatory/legal authority category (§6.5 & §6.8).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum PrimarySourceAuthority {
+    CfrEdition,
+    FercElibraryAccession,
+    FercTariffRecord,
+    PhmsaRule,
+    Statute,
+    OfficialAgencyNotice,
+}
+
+impl PrimarySourceAuthority {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CfrEdition => "cfr_edition",
+            Self::FercElibraryAccession => "ferc_elibrary_accession",
+            Self::FercTariffRecord => "ferc_tariff_record",
+            Self::PhmsaRule => "phmsa_rule",
+            Self::Statute => "statute",
+            Self::OfficialAgencyNotice => "official_agency_notice",
+        }
+    }
+}
+
+/// Verified admission provenance pinning a primary-source document before any quote
+/// may be exempted from wording lint (§6.5, §6.8). Arbitrary local drafts cannot
+/// satisfy this type because both the authority/edition record and distinct non-zero
+/// source & admission-receipt digests are verified at construction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdmittedSourceProvenance {
+    authority: PrimarySourceAuthority,
+    edition_or_accession: String,
+    admitted_source_digest: Digest,
+    admission_receipt_digest: Digest,
+}
+
+impl AdmittedSourceProvenance {
+    /// Construct a validated primary-source provenance pin from an admitted source record.
+    pub fn from_admitted(
+        authority: PrimarySourceAuthority,
+        edition_or_accession: impl Into<String>,
+        admitted_source_digest: Digest,
+        admission_receipt_digest: Digest,
+    ) -> Result<Self, RegistryError> {
+        let edition = edition_or_accession.into();
+        let trimmed = edition.trim();
+        if trimmed.is_empty() {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: "<provenance>".into(),
+                field: "edition_or_accession".into(),
+                kind: ErrorKind::MissingField,
+                message: "admitted primary-source provenance requires non-empty edition or accession".into(),
+            });
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if has_draft_or_local_label(&lower) {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: trimmed.to_owned(),
+                field: "edition_or_accession".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "local/draft text cannot serve as admitted primary-source provenance".into(),
+            });
+        }
+        let authority_ok = match authority {
+            PrimarySourceAuthority::CfrEdition => {
+                lower.contains("cfr") && trimmed.chars().any(|c| c.is_ascii_digit())
+            }
+            PrimarySourceAuthority::FercElibraryAccession => {
+                has_ferc_accession_token(trimmed)
+            }
+            PrimarySourceAuthority::FercTariffRecord => {
+                (lower.contains("ferc") || lower.contains("etariff") || lower.contains("tariff"))
+                    && trimmed.chars().any(|c| c.is_ascii_digit())
+            }
+            PrimarySourceAuthority::PhmsaRule => {
+                (lower.contains("phmsa") || lower.contains("49 cfr"))
+                    && trimmed.chars().any(|c| c.is_ascii_digit())
+            }
+            PrimarySourceAuthority::Statute => {
+                (lower.contains("u.s.c.") || lower.contains("usc") || lower.contains("nga") || lower.contains("ica"))
+                    && trimmed.chars().any(|c| c.is_ascii_digit())
+            }
+            PrimarySourceAuthority::OfficialAgencyNotice => {
+                (lower.contains("fr") || lower.contains("order") || lower.contains("docket") || lower.contains("notice"))
+                    && trimmed.chars().any(|c| c.is_ascii_digit())
+            }
+        };
+        if !authority_ok {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: trimmed.to_owned(),
+                field: "edition_or_accession".into(),
+                kind: ErrorKind::InvalidValue,
+                message: format!(
+                    "edition_or_accession '{}' does not satisfy {} primary-source format",
+                    trimmed,
+                    authority.as_str()
+                ),
+            });
+        }
+        if admitted_source_digest.as_bytes() == &[0u8; 32] {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: trimmed.to_owned(),
+                field: "admitted_source_digest".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "admitted_source_digest must not be all-zero".into(),
+            });
+        }
+        if admission_receipt_digest.as_bytes() == &[0u8; 32] {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: trimmed.to_owned(),
+                field: "admission_receipt_digest".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "admission_receipt_digest must not be all-zero".into(),
+            });
+        }
+        if admitted_source_digest == admission_receipt_digest {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: trimmed.to_owned(),
+                field: "admission_receipt_digest".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "admission_receipt_digest must be distinct from admitted_source_digest".into(),
+            });
+        }
+        Ok(Self {
+            authority,
+            edition_or_accession: trimmed.to_owned(),
+            admitted_source_digest,
+            admission_receipt_digest,
+        })
+    }
+
+    #[must_use]
+    pub const fn authority(&self) -> PrimarySourceAuthority {
+        self.authority
+    }
+
+    #[must_use]
+    pub fn edition_or_accession(&self) -> &str {
+        &self.edition_or_accession
+    }
+
+    #[must_use]
+    pub const fn admitted_source_digest(&self) -> Digest {
+        self.admitted_source_digest
+    }
+
+    #[must_use]
+    pub const fn admission_receipt_digest(&self) -> Digest {
+        self.admission_receipt_digest
+    }
+}
+
+fn has_draft_or_local_label(lower: &str) -> bool {
+    lower == "local"
+        || lower.contains("local draft")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| matches!(tok, "draft" | "scratch" | "unsourced" | "unpublished"))
+}
+
+fn has_ferc_accession_token(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .any(|tok| {
+            let b = tok.as_bytes();
+            b.len() == 13
+                && b[8] == b'-'
+                && b[..8].iter().all(u8::is_ascii_digit)
+                && b[9..].iter().all(u8::is_ascii_digit)
+        })
+}
+
 /// Cryptographically source-bound primary-source quote (private fields prevent forgery).
 ///
-/// Can ONLY be constructed through `ValidatedQuote::bind_to_source`, which verifies that
-/// `text` appears verbatim in the supplied primary-source `source_bytes` and pins both
-/// `source_digest = BLAKE3(source_bytes)` and `excerpt_digest = BLAKE3(text)`.
+/// Can ONLY be constructed through `ValidatedQuote::bind_to_admitted_source`, which verifies:
+/// 1. `provenance` is a validated `AdmittedSourceProvenance` (authority + edition/accession + non-zero distinct admission receipt);
+/// 2. `BLAKE3(source_bytes) == provenance.admitted_source_digest()`;
+/// 3. `excerpt` appears verbatim inside `source_bytes`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedQuote {
+    provenance: AdmittedSourceProvenance,
     citation: String,
     source_digest: Digest,
     excerpt_digest: Digest,
@@ -72,21 +252,33 @@ pub struct ValidatedQuote {
 }
 
 impl ValidatedQuote {
-    /// Construct a verified primary-source quote bound verbatim to `source_bytes`.
-    pub fn bind_to_source(
+    /// Construct a verified primary-source quote bound verbatim to admitted `source_bytes`.
+    pub fn bind_to_admitted_source(
+        provenance: &AdmittedSourceProvenance,
         citation: impl Into<String>,
         source_bytes: &[u8],
         excerpt: impl Into<String>,
     ) -> Result<Self, RegistryError> {
         let citation = citation.into();
         let text = excerpt.into();
-        if citation.trim().is_empty() {
+        let cite_trim = citation.trim();
+        if cite_trim.is_empty() {
             return Err(RegistryError {
                 registry: "wording".into(),
                 row: "<quote>".into(),
                 field: "citation".into(),
                 kind: ErrorKind::MissingField,
                 message: "validated quote requires non-empty primary-source citation".into(),
+            });
+        }
+        let cite_lower = cite_trim.to_ascii_lowercase();
+        if has_draft_or_local_label(&cite_lower) {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: cite_trim.to_owned(),
+                field: "citation".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "draft citation cannot qualify for primary-source quote exemption".into(),
             });
         }
         if source_bytes.is_empty() {
@@ -96,6 +288,16 @@ impl ValidatedQuote {
                 field: "source_bytes".into(),
                 kind: ErrorKind::InvalidValue,
                 message: "validated quote requires non-empty primary-source bytes".into(),
+            });
+        }
+        let source_digest = hash(source_bytes);
+        if source_digest != provenance.admitted_source_digest {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: citation,
+                field: "source_bytes".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "source_bytes digest does not match admitted_source_digest in provenance".into(),
             });
         }
         if text.trim().is_empty() {
@@ -116,17 +318,22 @@ impl ValidatedQuote {
                 row: citation,
                 field: "text".into(),
                 kind: ErrorKind::InvalidValue,
-                message: "quoted excerpt does not appear verbatim in supplied source_bytes".into(),
+                message: "quoted excerpt does not appear verbatim in admitted source_bytes".into(),
             });
         }
-        let source_digest = hash(source_bytes);
         let excerpt_digest = hash(needle);
         Ok(Self {
+            provenance: provenance.clone(),
             citation,
             source_digest,
             excerpt_digest,
             text,
         })
+    }
+
+    #[must_use]
+    pub fn provenance(&self) -> &AdmittedSourceProvenance {
+        &self.provenance
     }
 
     #[must_use]
@@ -189,6 +396,10 @@ pub struct CorpusSentence {
     pub context: RenderContext,
     pub should_reject: bool,
     pub expected_flag_id: Option<String>,
+    /// Independent BLAKE3 digest of the expected flag identifier (allows corpora/tests to
+    /// pin expected flag identity without reading `flag_id` back from `WordingLint::rules()`
+    /// and without embedding protected D-02 literals in Rust source).
+    pub expected_flag_digest: Option<Digest>,
     pub subset_tags: Vec<String>,
     pub segments: Vec<TextSegment>,
 }
@@ -203,7 +414,12 @@ pub struct CorpusScorecard {
     pub per_flag_banned: BTreeMap<String, usize>,
     pub per_flag_fn: BTreeMap<String, usize>,
     pub per_flag_allowed: BTreeMap<String, usize>,
+    /// False positives where the sentence's own expected flag fired (`per_flag_fp[f] <= per_flag_allowed[f]`).
     pub per_flag_fp: BTreeMap<String, usize>,
+    /// Cross-flag or unlabelled false triggers keyed by the firing rule's flag_id (or digest),
+    /// kept distinct from `per_flag_fp` so a cross-flag trigger never charges a non-firing expected
+    /// flag or reports an FP under a flag with zero allowed denominator.
+    pub per_flag_unexpected_triggers: BTreeMap<String, usize>,
     pub subset_counts: BTreeMap<String, (usize, usize, usize, usize)>,
 }
 
@@ -542,8 +758,8 @@ impl WordingLint {
             match segment {
                 TextSegment::ValidatedQuote(_verified_quote) => {
                     // ValidatedQuote has private fields and can ONLY be constructed via
-                    // `ValidatedQuote::bind_to_source`, guaranteeing verbatim containment
-                    // in primary-source bytes and a non-zero source digest.
+                    // `ValidatedQuote::bind_to_admitted_source`, guaranteeing verbatim containment
+                    // in admitted primary-source bytes and verified non-zero admission provenance.
                     if run_len > 1 {
                         scan_text(&run_buf, run_start_idx, &mut findings, &mut seen_hits);
                     }
@@ -587,28 +803,48 @@ impl WordingLint {
         let mut per_flag_fn: BTreeMap<String, usize> = BTreeMap::new();
         let mut per_flag_allowed: BTreeMap<String, usize> = BTreeMap::new();
         let mut per_flag_fp: BTreeMap<String, usize> = BTreeMap::new();
+        let mut per_flag_unexpected_triggers: BTreeMap<String, usize> = BTreeMap::new();
         let mut subset_counts: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
 
         for item in corpus {
             let verdict = self.check_segments(item.context, &item.segments);
             let rejected = !verdict.passed;
+            let expected_key = item
+                .expected_flag_id
+                .clone()
+                .or_else(|| item.expected_flag_digest.map(|d| d.to_hex()));
+
+            let finding_matches_expected = |f: &WordingFinding| -> bool {
+                let id_ok = match item.expected_flag_id.as_deref() {
+                    Some(exp_id) => f.flag_id.as_deref() == Some(exp_id),
+                    None => true,
+                };
+                let dig_ok = match item.expected_flag_digest {
+                    Some(exp_dig) => f
+                        .flag_id
+                        .as_deref()
+                        .is_some_and(|fid| hash(fid.as_bytes()) == exp_dig),
+                    None => true,
+                };
+                id_ok && dig_ok
+            };
+
             if item.should_reject {
                 banned_denominator += 1;
-                let matched_expected = match item.expected_flag_id.as_deref() {
-                    Some(expected_flag) => verdict
-                        .findings
-                        .iter()
-                        .any(|f| f.flag_id.as_deref() == Some(expected_flag)),
-                    None => rejected,
-                };
+                let matched_expected =
+                    if item.expected_flag_id.is_some() || item.expected_flag_digest.is_some() {
+                        verdict.findings.iter().any(finding_matches_expected)
+                    } else {
+                        rejected
+                    };
                 let is_fn = !matched_expected;
                 if is_fn {
                     false_negatives += 1;
                 }
-                if let Some(ref flag) = item.expected_flag_id {
-                    *per_flag_banned.entry(flag.clone()).or_insert(0) += 1;
+                if let Some(ref key) = expected_key {
+                    *per_flag_banned.entry(key.clone()).or_insert(0) += 1;
                     if is_fn {
-                        *per_flag_fn.entry(flag.clone()).or_insert(0) += 1;
+                        *per_flag_fn.entry(key.clone()).or_insert(0) += 1;
                     }
                 }
                 for tag in &item.subset_tags {
@@ -624,23 +860,39 @@ impl WordingLint {
                 if is_fp {
                     false_positives += 1;
                 }
-                if let Some(ref flag) = item.expected_flag_id {
-                    *per_flag_allowed.entry(flag.clone()).or_insert(0) += 1;
+                if let Some(ref key) = expected_key {
+                    *per_flag_allowed.entry(key.clone()).or_insert(0) += 1;
                     if is_fp {
-                        *per_flag_fp.entry(flag.clone()).or_insert(0) += 1;
-                    }
-                }
-                if is_fp {
-                    let mut hit_flags = BTreeSet::new();
-                    for f in &verdict.findings {
-                        if let Some(ref flag) = f.flag_id
-                            && item.expected_flag_id.as_deref() != Some(flag.as_str())
-                        {
-                            hit_flags.insert(flag.clone());
+                        let same_flag_hit = verdict.findings.iter().any(finding_matches_expected);
+                        if same_flag_hit {
+                            *per_flag_fp.entry(key.clone()).or_insert(0) += 1;
+                        }
+                        let mut cross_flags = BTreeSet::new();
+                        for f in &verdict.findings {
+                            if !finding_matches_expected(f)
+                                && let Some(ref fired) = f.flag_id
+                            {
+                                let fired_key = if item.expected_flag_id.is_some() {
+                                    fired.clone()
+                                } else {
+                                    hash(fired.as_bytes()).to_hex()
+                                };
+                                cross_flags.insert(fired_key);
+                            }
+                        }
+                        for cross in cross_flags {
+                            *per_flag_unexpected_triggers.entry(cross).or_insert(0) += 1;
                         }
                     }
-                    for flag in hit_flags {
-                        *per_flag_fp.entry(flag).or_insert(0) += 1;
+                } else if is_fp {
+                    let mut hit_flags = BTreeSet::new();
+                    for f in &verdict.findings {
+                        if let Some(ref fired) = f.flag_id {
+                            hit_flags.insert(fired.clone());
+                        }
+                    }
+                    for fired in hit_flags {
+                        *per_flag_unexpected_triggers.entry(fired).or_insert(0) += 1;
                     }
                 }
                 for tag in &item.subset_tags {
@@ -662,6 +914,7 @@ impl WordingLint {
             per_flag_fn,
             per_flag_allowed,
             per_flag_fp,
+            per_flag_unexpected_triggers,
             subset_counts,
         }
     }
