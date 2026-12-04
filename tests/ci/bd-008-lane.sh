@@ -25,9 +25,15 @@ case "$target/$(uname -s)/$(uname -m)" in
     *) echo "BD-008 requires a native $target host" >&2; exit 1 ;;
 esac
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 candidate=$(git rev-parse --verify HEAD)
-git diff --quiet --no-ext-diff HEAD --
+checkout_status=$(git status --porcelain --untracked-files=all --ignore-submodules=none)
+# Cargo reads checkout configuration even when Git ignores the file.
+cargo_config_status=$(git status --porcelain --untracked-files=all --ignored -- .cargo)
+if [[ -n "$checkout_status" || -n "$cargo_config_status" ]]; then
+    echo 'BD-008 requires a clean checkout with no untracked build inputs' >&2
+    exit 1
+fi
 # DSR stages a Git checkout. An inherited build selector must agree with this lane.
 if [[ ${CARGO_BUILD_TARGET:-$target} != "$target" ]]; then
     echo "CARGO_BUILD_TARGET differs from the selected lane $target" >&2
@@ -43,8 +49,8 @@ esac
 cargo_flags=(--locked --target "$target")
 if [[ "$mode" == release ]]; then cargo_flags+=(--release); fi
 products="$CARGO_TARGET_DIR/$target/$mode"
-mkdir -p ci-receipts
-receipts=$(mktemp -d "$PWD/ci-receipts/$lane.XXXXXX")
+mkdir -p target/bd-008-receipts
+receipts=$(mktemp -d "$PWD/target/bd-008-receipts/$lane.XXXXXX")
 echo "BD-008 $lane evidence: $receipts"
 checks="$receipts/checks.kv"
 : > "$checks"
@@ -207,5 +213,6 @@ test -s "$receipts/$lane.json"
 
 # DSR collects the companion archive beside the xtask binary. Fresh, per-lane
 # evidence directories prevent a rerun from picking up an earlier artifact.
+cp "$receipts/$lane.json" "$products/$lane.json"
 tar -czf "$products/$lane-ci-receipts.tar.gz" -C "$receipts" \
     "$lane.json" "$lane-profile-gates" "$lane-bd012" "$lane-formats" checks.kv ka-sub-12.txt

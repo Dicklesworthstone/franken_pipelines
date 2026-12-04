@@ -32,8 +32,12 @@ artifact_naming: "franken_pipelines-ci-release-${os}-${arch}"
 archive_format: tar.gz
 workspace_additional_artifacts:
   linux/amd64:
+    - name: L2.json
+      format: json
     - name: L2-ci-receipts.tar.gz
       format: tar.gz
   darwin/arm64:
+    - name: L4.json
+      format: json
     - name: L4-ci-receipts.tar.gz
       format: tar.gz

@@ -20,6 +20,7 @@ use crate::hash::{blake3, is_valid_blake3_digest, is_valid_sha256_digest};
 use crate::json::{self, escape_str as jstr, opt_str, str_array, Json};
 use crate::toml_lite::{self, Value};
 
+mod dsr_evidence;
 mod dsr_lanes;
 mod profile_receipts;
 
@@ -122,6 +123,7 @@ pub(crate) struct AggregateReceipt {
     pub(crate) lanes_present: Vec<String>,
     pub(crate) lanes_missing: Vec<String>,
     dsr_config_digests: BTreeMap<String, String>,
+    dsr_run_evidence: BTreeMap<String, Json>,
     pub(crate) exact_digest: Option<String>,
     pub(crate) bitwise_portable_digest: Option<String>,
     pub(crate) formats_output_digest: Option<String>,
@@ -1218,14 +1220,21 @@ fn current_revision(root: &Path) -> Result<String, String> {
         .map_err(|err| format!("ci_live_identity: git: {err}"))
 }
 
-fn require_clean_tracked_checkout(root: &Path) -> Result<(), String> {
-    let out = timed_output(
-        Command::new("git").args(["diff", "--quiet", "--no-ext-diff", "HEAD", "--"]).current_dir(root),
-        CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo::Capture,
-    ).map_err(|err| format!("ci_live_identity: git diff: {err}"))?;
-    if out.status.success() { Ok(()) } else {
-        Err(format!("ci_live_checkout: git diff against HEAD exited {}", out.status))
+fn require_clean_checkout(root: &Path) -> Result<(), String> {
+    for scope in [&[][..], &["--ignored", "--", ".cargo"][..]] {
+        let out = timed_output(
+            Command::new("git").args(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])
+                .args(scope).current_dir(root),
+            CARGO_METADATA_ONLINE_TIMEOUT, ProcessIo::Capture,
+        ).map_err(|err| format!("ci_live_checkout: git status: {err}"))?;
+        if !out.status.success() {
+            return Err(format!("ci_live_checkout: git status exited {}", out.status));
+        }
+        if !out.stdout.is_empty() {
+            return Err("ci_live_checkout: checkout contains modified or untracked build inputs".into());
+        }
     }
+    Ok(())
 }
 
 fn observe_live_identity(root: &Path, revision: &str, target: &str) -> Result<(), String> {
@@ -1243,7 +1252,7 @@ fn observe_live_identity(root: &Path, revision: &str, target: &str) -> Result<()
     let head = current_revision(root)?;
     let toolchain = observe("rustup", &["show", "active-toolchain"])?;
     validate_live_identity(revision, &head, &toolchain, target)?;
-    require_clean_tracked_checkout(root)
+    require_clean_checkout(root)
 }
 
 pub(crate) fn compute_determinism_digests(
@@ -1485,8 +1494,11 @@ pub(crate) fn render_aggregate_receipt_json(a: &AggregateReceipt) -> String {
         }).collect();
         format!(",\"dsr_config_digests\":{}", Json::Object(digests).to_canonical_json())
     };
+    let dsr_runs = if a.dsr_run_evidence.is_empty() { String::new() } else {
+        format!(",\"dsr_run_evidence\":{}", Json::Object(a.dsr_run_evidence.clone()).to_canonical_json())
+    };
     format!(
-        "{{\"schema\":\"fpline.ci_aggregate_receipt/1\",\"receipt_kind\":\"aggregate\",\"evidence_class\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"toolchain\":{},\"declared_profiles\":{},\"resolved_profiles\":{}{activation}{dsr},\"lanes_present\":{},\"lanes_missing\":{},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"qualified\":{},\"verdict\":{},\"diagnostics\":{}}}",
+        "{{\"schema\":\"fpline.ci_aggregate_receipt/1\",\"receipt_kind\":\"aggregate\",\"evidence_class\":{},\"candidate_rev\":{},\"plan_rev\":{},\"stack_lock_digest\":{},\"toolchain\":{},\"declared_profiles\":{},\"resolved_profiles\":{}{activation}{dsr}{dsr_runs},\"lanes_present\":{},\"lanes_missing\":{},\"exact_digest\":{},\"bitwise_portable_digest\":{},\"formats_output_digest\":{},\"qualified\":{},\"verdict\":{},\"diagnostics\":{}}}",
         observed(&a.evidence_class), observed(&a.candidate_rev), observed(&a.plan_rev), observed(&a.stack_lock_digest),
         observed(&a.toolchain), str_array(&a.declared_profiles), str_array(&a.resolved_profiles),
         str_array(&a.lanes_present), str_array(&a.lanes_missing),
@@ -1768,7 +1780,8 @@ pub(crate) fn aggregate_lane_receipts(receipts_raw: &[(String, String)], lanes: 
     }).collect();
     AggregateReceipt {
         evidence_class, candidate_rev, plan_rev, stack_lock_digest, toolchain, declared_profiles,
-        resolved_profiles, inactive_profiles, profiles_digest, lanes_present, lanes_missing, dsr_config_digests, exact_digest, bitwise_portable_digest,
+        resolved_profiles, inactive_profiles, profiles_digest, lanes_present, lanes_missing, dsr_config_digests,
+        dsr_run_evidence: BTreeMap::new(), exact_digest, bitwise_portable_digest,
         formats_output_digest: baseline_formats.filter(|_| complete).cloned(),
         qualified, verdict: verdict.into(), diagnostics,
     }
@@ -2224,6 +2237,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 .collect();
             paths.sort();
             let mut receipts = Vec::new();
+            let mut native_receipts = Vec::new();
             let mut read_errs = Vec::new();
             let aggregate_roster = root.join(&roster_p);
             let roster = fs::read_to_string(&aggregate_roster);
@@ -2239,6 +2253,9 @@ pub fn run(args: &[String]) -> ExitCode {
                             {
                                 read_errs.push(error);
                             }
+                            if lane.dsr_config_digest.is_some() {
+                                native_receipts.push((lane, receipts.len()));
+                            }
                         }
                         receipts.push((p.display().to_string(), raw));
                     }
@@ -2249,6 +2266,24 @@ pub fn run(args: &[String]) -> ExitCode {
             if require_live {
                 let candidate_rev = vals.get("--candidate-rev").map(String::as_str);
                 require_live_aggregate(&mut agg, candidate_rev);
+                if let Some(candidate) = candidate_rev {
+                    for mode in ["debug", "release"] {
+                        let mut lanes = native_receipts.iter().filter(|(lane, _)| lane.mode == mode).peekable();
+                        if lanes.peek().is_none() { continue; }
+                        match dsr_evidence::RunEvidence::load(&root, &dir, mode, candidate) {
+                            Ok(run) => for (lane, index) in lanes {
+                                match run.verify_lane(lane, &receipts[*index].1) {
+                                    Ok(evidence) => { agg.dsr_run_evidence.insert(lane.lane_id.clone(), evidence); }
+                                    Err(error) => read_errs.push(error),
+                                }
+                            },
+                            Err(error) => read_errs.push(error),
+                        }
+                    }
+                }
+                if agg.verdict != "FAIL" && agg.dsr_run_evidence.len() != cfg.lanes.len() {
+                    read_errs.push("ci_dsr_manifest_required: native aggregate requires run evidence for all four lanes".into());
+                }
                 if agg.verdict != "FAIL"
                     && let Err(error) = verify_live_aggregate_inputs(
                         &agg, &root.join(PLAN_PATH), &root.join(STACK_LOCK_PATH),
@@ -2260,7 +2295,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 if agg.verdict != "FAIL" {
                     match current_revision(&root) {
                         Ok(head) if candidate_rev == Some(head.as_str()) => {
-                            if let Err(error) = require_clean_tracked_checkout(&root) { read_errs.push(error); }
+                            if let Err(error) = require_clean_checkout(&root) { read_errs.push(error); }
                         }
                         Ok(_) => read_errs.push("ci_agg_stale_lane: requested candidate differs from checkout HEAD".into()),
                         Err(error) => read_errs.push(error),

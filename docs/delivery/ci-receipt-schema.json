@@ -12,6 +12,10 @@
       "type": "string",
       "pattern": "^blake3:[0-9a-f]{64}$"
     },
+    "Sha256Digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "LaneId": {
       "type": "string",
       "enum": ["L1", "L2", "L3", "L4"]
@@ -267,6 +271,22 @@
           "propertyNames": { "$ref": "#/$defs/LaneId" },
           "additionalProperties": { "$ref": "#/$defs/Blake3Digest" }
         },
+        "dsr_run_evidence": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/LaneId" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["run_id", "manifest_sha256", "state_sha256", "repo_config_sha256", "lane_receipt_sha256"],
+            "properties": {
+              "run_id": { "type": "string", "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$" },
+              "manifest_sha256": { "$ref": "#/$defs/Sha256Digest" },
+              "state_sha256": { "$ref": "#/$defs/Sha256Digest" },
+              "repo_config_sha256": { "$ref": "#/$defs/Sha256Digest" },
+              "lane_receipt_sha256": { "$ref": "#/$defs/Sha256Digest" }
+            }
+          }
+        },
         "exact_digest": { "type": ["string", "null"] },
         "bitwise_portable_digest": { "type": ["string", "null"] },
         "formats_output_digest": {
@@ -289,8 +309,11 @@
             }
           },
           "then": {
-            "required": ["formats_output_digest"],
-            "properties": { "formats_output_digest": { "$ref": "#/$defs/Blake3Digest" } }
+            "required": ["formats_output_digest", "dsr_run_evidence"],
+            "properties": {
+              "formats_output_digest": { "$ref": "#/$defs/Blake3Digest" },
+              "dsr_run_evidence": { "required": ["L1", "L2", "L3", "L4"] }
+            }
           }
         },
         {

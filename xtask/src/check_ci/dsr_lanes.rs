@@ -13,10 +13,10 @@ pub(super) const AGGREGATE: &str = "tests/ci/bd-008-aggregate.sh";
 pub(super) const DEBUG_CONFIG: &str = "docs/delivery/bd-008-dsr-debug.yaml";
 pub(super) const RELEASE_CONFIG: &str = "docs/delivery/bd-008-dsr-release.yaml";
 
-const DRIVER_PIN: &str = "blake3:2eeff5067ffc63d6cfd9a5651c063fe4706639a5a8ca9ea8deb6489bc662c725";
+const DRIVER_PIN: &str = "blake3:16e438bfa517765ddcbfa6bc1dbf08543574702a97bcc78167a8b3a24b9f119b";
 const AGGREGATE_PIN: &str = "blake3:5d3efbf7b489e533e80aa87914ffef507c805dd4706b1fcee2575710848a1264";
-const DEBUG_PIN: &str = "blake3:4d91330cc9521fd03488b4fc3644a849a87fa3135c138bb5e45776494d483e0c";
-const RELEASE_PIN: &str = "blake3:3fa19ca0a5c8e9e2a7d5730199c15315a7aee200155960d4f2205d21f7a91a5f";
+const DEBUG_PIN: &str = "blake3:2d396ff3e6713cdd8e0ef32c10f07ed344d567f8cdd837165b126894bbef8811";
+const RELEASE_PIN: &str = "blake3:bebc00b2880624e9cd0df3a2ad2bd55578ef7528627a1179e30d8e6fb822196e";
 
 pub(super) const REQUIRED_STEPS: &[&str] = &[
     "cargo-deny-pin",

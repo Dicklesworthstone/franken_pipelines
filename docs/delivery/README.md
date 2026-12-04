@@ -24,31 +24,31 @@ Durable delivery controls, CI lane definitions, and BDF-010 receipt contracts fo
 
 ## Roster-First & Fail-Closed Rules
 
-1. **Roster admission.** The std-only xtask bootstraps the gate. The lane runs `check-roster` and `check-ci --check-runner` before building covered code. M0 includes `asupersync` through `fpline-runtime` and `fsqlite` through `fpline-projection`. The metadata guard checks covered packages across features and requires the supplied operator and model family to have covered CI scope under OPEN-001 (b).
+1. **Roster admission.** The lane checks for modified or untracked files and ignored checkout Cargo configuration before running Cargo. The std-only xtask bootstraps the gate. The lane runs `check-roster` and `check-ci --check-runner` before building covered code. M0 includes `asupersync` through `fpline-runtime` and `fsqlite` through `fpline-projection`. The metadata guard checks covered packages across features and requires the supplied operator and model family to have covered CI scope under OPEN-001 (b).
 2. **Tool admission.** The driver sets `BD004_REQUIRE_CARGO_DENY=1` and checks the SHA-256 and version of the exact `cargo-deny 0.20.2` archive before using its binary.
-3. **BDF-010 aggregation.** All four receipts must agree on candidate, plan, lock, toolchain, declared and resolved profiles and determinism outputs. The verifier checks the candidate, plan, lock, roster and dsr configuration against the checkout. A missing, stale, failed or inactive lane blocks qualification. The aggregate requires the BD-009 plan-lint checks.
+3. **BDF-010 aggregation.** All four receipts must agree on candidate, plan, lock, toolchain, declared and resolved profiles and determinism outputs. The verifier checks the candidate, plan, lock and roster against the checkout. It also verifies that the completed dsr runs used the reviewed recipes, the expected native hosts and the exact collected lane JSON bytes. A missing, stale, failed or inactive lane blocks qualification. The aggregate requires the BD-009 plan-lint checks.
 
 ## Run and collect the native lanes
 
-The owner maintains `/Users/jemanuel/projects/franken_pipelines-dsr` as a build-only Git clone. Both recipes use it as `local_path` and as the native `mmini` checkout. dsr syncs source from that clone to `/home/ubuntu/franken_pipelines` on `ts1`. Before each run, fetch the candidate commit into the build clone, detach at its SHA, and confirm that `git status --porcelain` is empty.
+The owner maintains `/Users/jemanuel/projects/franken_pipelines-dsr` as a build-only Git clone. Both recipes use it as `local_path` and as the native `mmini` checkout. dsr syncs source from that clone to `/home/ubuntu/franken_pipelines` on `ts1`. Before each run, fetch the candidate commit into the build clone, detach at its SHA, and confirm that `git status --porcelain --untracked-files=all` is empty.
 
 ```sh
 candidate='FULL_CANDIDATE_SHA'
 cd /Users/jemanuel/projects/franken_pipelines-dsr &&
     git fetch /Users/jemanuel/projects/franken_pipelines "$candidate" &&
     git checkout --detach "$candidate" &&
-    checkout_status=$(git status --porcelain) &&
+    checkout_status=$(git status --porcelain --untracked-files=all) &&
     test -z "$checkout_status"
 ```
 
-After the checkout check succeeds, install exact copies of the candidate's two configurations as `franken_pipelines-ci-debug.yaml` and `franken_pipelines-ci-release.yaml` under `~/.config/dsr/repos.d/`. Both recipes pass `owner claude` as explicit runner arguments. Run both from the build clone and retain each dsr run manifest with its `repo_config_sha256`.
+After the checkout check succeeds, install exact copies of the candidate's two configurations as `franken_pipelines-ci-debug.yaml` and `franken_pipelines-ci-release.yaml` under `~/.config/dsr/repos.d/`. Both recipes pass `owner claude` as explicit runner arguments. Run both from the build clone and retain each final dsr manifest and its matching `state.json`. The run state stores `context.repo_config_sha256`, the hash of the installed recipe. By default the state is under `~/.local/state/dsr/builds/<tool>/<version>/<run-id>/state.json`.
 
 ```sh
 dsr build --repo franken_pipelines-ci-debug --targets linux/amd64,darwin/arm64
 dsr build --repo franken_pipelines-ci-release --targets linux/amd64,darwin/arm64
 ```
 
-Extract `L1-ci-receipts.tar.gz` through `L4-ci-receipts.tar.gz` from the two outputs into one fresh evidence directory. Each archive contains a lane JSON and its profile, BD-012 and BD-013 evidence. For failed builds, `DSR_KEEP_BUILD_STAGES=1` retains the worker staging directory and the driver prints the path to its receipt directory. Failure before xtask bootstrap yields a missing lane and a dsr failure log.
+Extract `L1-ci-receipts.tar.gz` through `L4-ci-receipts.tar.gz` into one fresh evidence directory outside the checkout. Each archive contains the lane JSON and its profile, BD-012 and BD-013 evidence. Copy the four standalone dsr-collected `L1.json` through `L4.json` into the evidence root. Copy the debug run's original files to `dsr/debug/manifest.json` and `dsr/debug/state.json` under that root. Do the same for the release run under `dsr/release/`. For failed builds, `DSR_KEEP_BUILD_STAGES=1` retains the worker staging directory and the driver prints the path to its receipt directory. Failure before xtask bootstrap yields a missing lane and a dsr failure log.
 
 Use the xtask binary collected from the Darwin build to verify the populated directory on the same candidate checkout.
 
@@ -56,6 +56,6 @@ Use the xtask binary collected from the Darwin build to verify the populated dir
 XTASK_BIN=/path/to/xtask bash tests/ci/bd-008-aggregate.sh /path/to/receipts "$(git rev-parse HEAD)"
 ```
 
-For BD-107 cite the four native receipts, the aggregate and the two dsr build manifests. The lane receipts carry `live_ci`, `dsr_reported` and a digest of the committed configuration. The separate dsr manifest binds the installed configuration bytes and the host run. Historical workflow receipts are ineligible for native qualification. The GitHub workflow is disabled.
+For BD-107 cite the four native receipts, the aggregate, and the paired dsr manifests and run states. The lane receipts carry `live_ci`, `dsr_reported` and a digest of the committed configuration. The aggregate's `dsr_run_evidence` cites each lane's run UUID and the SHA-256 digests of the manifest, state, installed recipe and lane receipt. Historical workflow receipts are ineligible for native qualification. The GitHub workflow is disabled.
 
 Local synthetic checks cover matrix completeness, roster refusal, pinned driver and recipe integrity, ADR provenance and planted failures. They carry `local_synthetic` and supply no native execution evidence. Review and repin changed driver or recipe bytes in `xtask/src/check_ci/dsr_lanes.rs`.
