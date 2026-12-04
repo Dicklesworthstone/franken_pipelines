@@ -202,6 +202,8 @@ def init_fixture_checkout(checkout: Path, files: list[str]) -> tuple[str, dict[s
 
 
 QUALIFYING_PROFILES = ["m0", "m0-kill-fsql"]
+# BLAKE3 of independently canonicalized fixture TOML, including process defaults.
+QUALIFYING_PROFILE_DIGEST = "blake3:f2ef3fdca1b790e7ce6c601688d2f7b9958381dfeed21f7ff3836068ef9050d7"
 
 
 def qualification_checkout(checkout: Path) -> tuple[str, str]:
@@ -280,19 +282,18 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     checkout = workdir / "candidate-fixture"
     receipts = workdir / "synthetic-receipts"
     candidate, corpus_digest = qualification_checkout(checkout)
-    _, activation = run_step(
+    run_step(
         step="aggregate.dsr_fixture_profiles_active", argv=["profile-activation"], cwd=str(checkout),
         expect_rc=0, expected_src="BD-008/dsr-synthetic-qualification-fixture",
         inputs={"bin:xtask": bin_digest, "profiles": tl.blake3_file(str(checkout / "registries/build_profiles.toml")),
-                "fixture_checkout": tl.blake3_bytes(candidate.encode())},
+                "fixture_checkout": tl.blake3_bytes(candidate.encode()), "profile_digest_pin": QUALIFYING_PROFILE_DIGEST},
         extra_check=lambda _o, _e, p: (
-            isinstance(p, dict) and isinstance(p.get("manifest_digest"), str)
+            isinstance(p, dict) and p.get("manifest_digest") == QUALIFYING_PROFILE_DIGEST
             and [(row.get("profile_id"), row.get("verdict")) for row in p.get("profiles", [])]
             == [(name, "ACTIVE") for name in QUALIFYING_PROFILES],
-            f"fixture profiles did not resolve as active: {p}",
+            f"fixture profiles must be active with manifest digest {QUALIFYING_PROFILE_DIGEST}: {p}",
         ),
     )
-    profile_digest = (activation or {}).get("manifest_digest") or tl.blake3_bytes(b"false-binary-smoke")
     plan_digest = tl.blake3_file(str(checkout / "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"))
     lock = tl.blake3_file(str(checkout / "franken-stack.lock"))
     exact = tl.blake3_bytes((
@@ -302,9 +303,9 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     bitwise = tl.blake3_bytes((
         f"fpline.ci.bitwise_portable/2\nexact={exact}\nka_sub_12_output={KA_SUB_12_OUT_DIGEST}\n"
     ).encode())
-    profile_reports = qualifying_profile_reports(profile_digest, lock)
+    profile_reports = qualifying_profile_reports(QUALIFYING_PROFILE_DIGEST, lock)
     profile_evidence = {
-        "activation_history": "current_workspace_snapshot_only", "profiles_digest": profile_digest,
+        "activation_history": "current_workspace_snapshot_only", "profiles_digest": QUALIFYING_PROFILE_DIGEST,
         "inactive_profiles": {}, "gate_digests": {gate: tl.blake3_bytes(raw) for gate, raw in profile_reports.items()},
     }
     native_checks = ["cargo-deny-pin", "foundation-contract-tests", "check-security", "workspace-clippy",
