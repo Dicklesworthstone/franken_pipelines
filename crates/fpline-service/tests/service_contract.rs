@@ -2885,6 +2885,17 @@ fn bd_047_retains_filing_and_open_cuts_after_restart() {
     assert_eq!(open_before.exit, ExitCode::Ok, "{}", open_before.human);
     assert_eq!(open_before.envelope.data()["effective_status"], JsonValue::string("open"));
 
+    #[cfg(feature = "m0")]
+    let screen_id = {
+        let mut args = ror_args("C000118", 2025);
+        args.insert("as_of".into(), JsonValue::string(old_id));
+        let screen = node.dispatch(invoke("ratebase.screen.register", args,
+            Some(screen_key("rsc", "C000118", "ror_interval", 2025))));
+        assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
+        assert_eq!(screen.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
+        screen.envelope.data()["screen_id"].as_str().unwrap().to_owned()
+    };
+
     let new = node.dispatch(invoke("filing.ingest", filing("20000"), None));
     assert_eq!(new.exit, ExitCode::Ok, "{}", new.human);
     let resolved = node.dispatch(invoke("open.resolve", BTreeMap::from([
@@ -2921,6 +2932,28 @@ fn bd_047_retains_filing_and_open_cuts_after_restart() {
     assert_eq!(found.exit, ExitCode::Ok, "{}", found.human);
     assert_eq!(found.envelope.anchor(), Some(new_id));
     assert_eq!(found.envelope.data()["kind"], JsonValue::string("owner_decision"));
+
+    #[cfg(feature = "m0")]
+    {
+        let head_before = reopened.ledger().head(ContextId::CellScr).seq;
+        assert_eq!(head_before, 1, "the cut has only the registered screen");
+        let packet = reopened.dispatch(after_restart(invoke("packet.prepare", BTreeMap::from([
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("screen_ref".into(), JsonValue::string(&screen_id)),
+        ]), Some(screen_key("pkt", "C000118", &screen_id, 2025)))));
+        assert_eq!(packet.exit, ExitCode::Ok, "{}", packet.human);
+        assert_eq!(packet.envelope.data()["already_prepared"], JsonValue::Bool(false));
+        assert_eq!(packet.envelope.data()["cut_anchor_id"], JsonValue::string(old_id));
+        assert_eq!(packet.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
+        assert_eq!(reopened.ledger().head(ContextId::CellScr).seq, head_before + 1);
+        let batch = reopened.ledger().batches_for(ContextId::CellScr).last().unwrap();
+        let [delta] = batch.deltas.as_slice() else { panic!("packet must commit exactly one delta") };
+        assert_eq!(delta.kind, "packet.ratebase");
+        let payload = json::parse(&delta.payload).unwrap();
+        let Some(JsonValue::Array(facts)) = payload.get("facts") else { panic!("packet must carry its filing facts") };
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].get("amount_mantissa"), Some(&JsonValue::string("10000")));
+    }
 }
 
 #[test]
@@ -3005,6 +3038,67 @@ fn bd_047_open_dates_and_supersession_govern_the_effective_approval() {
     let stamp = implicit.envelope.data()["decided_at"].as_str().unwrap();
     let seconds = fpline_registry::open_queue::parse_iso_timestamp_unix_secs(stamp).unwrap();
     assert!((current_start..=now()).contains(&(seconds as u64)));
+}
+
+#[test]
+fn bd_047_open_reads_stop_at_last_published_anchor_after_archive_failure() {
+    let dir = scratch_dir("bd047-anchor-publication-fault");
+    let secret = *hash(b"bd047-anchor-publication-fault").as_bytes();
+    let roles = BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::Owner]);
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).unwrap();
+    let credential = node.sessions_mut().issue(
+        "owner", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let invoke = |verb: &str, args, idempotency_key| ServiceRequest {
+        credential: credential.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: verb.into(),
+        args,
+        idempotency_key,
+    };
+    let show_args = || BTreeMap::from([("open_id".into(), JsonValue::string("OPEN-010"))]);
+    let before = node.dispatch(invoke("open.show", show_args(), None));
+    assert_eq!(before.exit, ExitCode::Ok);
+    assert_eq!(before.envelope.data()["effective_status"], JsonValue::string("open"));
+    let old_anchor = before.envelope.anchor().unwrap();
+    let next = old_anchor.strip_prefix("anc_").unwrap().parse::<u64>().unwrap() + 1;
+    let blocked_path = dir.join("ops").join(format!("anc_{next:016}.json"));
+    fs::create_dir(&blocked_path).expect("occupy the next archive file with a directory");
+
+    let head_before = node.ledger().head(ContextId::CellDec).seq;
+    let write = node.dispatch(invoke("open.resolve", BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-010")),
+        ("decision".into(), JsonValue::string("Enable the fixture collection.")),
+        ("decided_at".into(), JsonValue::string("2001-01-01")),
+        ("evidence".into(), JsonValue::string(hash(b"archive-fault-fixture").to_hex())),
+    ]), Some(format!("fpline1:{}:odr:OPEN-010:decision:NT:g0", shadow_world()))));
+    assert_eq!(write.exit, ExitCode::Indeterminate, "{}", write.human);
+    assert_eq!(write.envelope.refusal().unwrap().code(), 505);
+    assert!(write.human.contains("anchor publish failed"));
+    assert_eq!(node.ledger().head(ContextId::CellDec).seq, head_before + 1);
+
+    let live = node.dispatch(invoke("open.show", show_args(), None));
+    let mut pinned_args = show_args();
+    pinned_args.insert("as_of".into(), JsonValue::string(old_anchor));
+    let pinned = node.dispatch(invoke("open.show", pinned_args, None));
+    for reply in [&live, &pinned] {
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        assert_eq!(reply.envelope.anchor(), Some(old_anchor));
+        assert_eq!(reply.envelope.data()["effective_status"], JsonValue::string("open"));
+        assert_eq!(reply.envelope.data()["decision_count"], JsonValue::unsigned(0));
+    }
+
+    drop(node);
+    fs::rename(&blocked_path, blocked_path.with_extension("blocked")).expect("clear archive fault");
+    let mut reopened = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None).unwrap();
+    let credential = reopened.sessions_mut().issue("owner", roles, CallerSurface::InteractiveHuman, "fplined", 501);
+    let live = reopened.dispatch(ServiceRequest { credential, ..invoke("open.show", show_args(), None) });
+    assert_eq!(live.exit, ExitCode::Ok, "{}", live.human);
+    assert_ne!(live.envelope.anchor(), Some(old_anchor));
+    assert_eq!(live.envelope.data()["effective_status"], JsonValue::string("resolved"));
+    assert_eq!(live.envelope.data()["decision_count"], JsonValue::unsigned(1));
+    assert_eq!(reopened.ledger().head(ContextId::CellDec).seq, head_before + 1);
 }
 
 #[test]

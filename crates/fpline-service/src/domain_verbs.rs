@@ -1428,16 +1428,14 @@ impl ServiceNode {
         &self,
         args: &BTreeMap<String, JsonValue>,
     ) -> Result<(Option<u64>, Option<String>), String> {
-        let as_of = optional_opt_str_arg(args, "as_of").map_err(str::to_owned)?;
-        if let Some(anc_id) = as_of {
-            let Some(anc) = self.anchor_at(&anc_id) else {
-                return Err(format!("unknown --as-of anchor '{anc_id}'"));
-            };
-            let seq = anc.contexts.get(&ContextId::CellDec).map_or(0, |h| h.seq);
-            Ok((Some(seq), Some(anc_id)))
-        } else {
-            Ok((None, self.latest_anchor_id.clone()))
-        }
+        // A failed anchor publication can leave new CELL-DEC batches beyond the
+        // latest published cut. Both read paths must cap history at the named cut.
+        let id = optional_opt_str_arg(args, "as_of").map_err(str::to_owned)?
+            .or_else(|| self.latest_anchor_id.clone())
+            .ok_or("no published anchor for CELL-DEC")?;
+        let anchor = self.anchor_at(&id).ok_or_else(|| format!("unavailable CELL-DEC anchor '{id}'"))?;
+        let seq = anchor.contexts.get(&ContextId::CellDec).map_or(0, |head| head.seq);
+        Ok((Some(seq), Some(id)))
     }
 
     fn open_as_of(&self, args: &BTreeMap<String, JsonValue>) -> Result<i64, String> {
