@@ -145,7 +145,7 @@ authority = "synthetic:test-spec"
     assert_eq!(batch.require_complete().unwrap_err().refusal_code, 270);
 }
 #[test]
-fn required_numeric_nil_is_observed_but_never_complete_or_usable() {
+fn required_numeric_nil_is_observed_and_admissible_but_never_complete() {
     // Only the nil cell is present, so completeness cannot be failing on a
     // blank or absent neighbour as in the mixed fixture above.
     let rows = row("deliveries", "Deliveries", "16");
@@ -153,7 +153,8 @@ fn required_numeric_nil_is_observed_but_never_complete_or_usable() {
     let nil = extract(&nil_xml, &rows);
     let fact = &nil.cell("deliveries").unwrap().facts()[0];
     assert_eq!(fact.value(), Some(&MappedValue::Nil));
-    assert_eq!(fact.require_usable().unwrap_err().refusal_code, 270);
+    // The observation stays typed Nil for admission; it is not a value for completeness.
+    assert_eq!(fact.require_usable().unwrap(), &MappedValue::Nil);
     assert_eq!(nil.require_complete().unwrap_err().refusal_code, 270);
     // The same required cell reported as an explicit zero is complete.
     let zero_xml = source(&amount("Deliveries", "c", "dth", "0"));

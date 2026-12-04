@@ -141,10 +141,6 @@ impl ExtractedFact {
     pub fn require_usable(&self) -> Result<&MappedValue, ExtractionUseError> {
         match self.require_observed()? {
             MappedValue::Blank => Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: blank or unavailable cell is not a numerical zero" }),
-            // xsi:nil is retained as an observation (admission keeps the nil fact
-            // and its bytes) but reports no value, so it cannot satisfy a
-            // required cell or enter a calculation as if it were zero.
-            MappedValue::Nil => Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: xsi:nil cell reports no value and is not a numerical zero" }),
             value => Ok(value),
         }
     }
@@ -206,7 +202,14 @@ impl<'a> ExtractionBatch<'a> {
         for cell in &self.cells {
             let rule = self.mapping.rule(&cell.rule_id).ok_or(ExtractionUseError { refusal_code: 242, detail: "mapping identity is absent" })?;
             if rule.required() {
-                for fact in cell.require_present()? { fact.require_usable()?; }
+                for fact in cell.require_present()? {
+                    // xsi:nil stays an admissible observation (admission keeps the
+                    // typed nil fact and its bytes), but it reports no value, so it
+                    // never satisfies a required cell and is never a numerical zero.
+                    if fact.require_usable()? == &MappedValue::Nil {
+                        return Err(ExtractionUseError { refusal_code: 270, detail: "FilingIncomplete: a required cell reported as xsi:nil has no value" });
+                    }
+                }
             }
         }
         Ok(())
