@@ -263,7 +263,14 @@ def prepare(row, directory, seeded):
         replace_file(directory / "digests.blake3", "155a76af", "00000000")
     elif operation == "wrong_lane_target" and seeded:
         path = directory / "lanes.toml"
-        replace_file(path, 'id = "L4"\ntarget = "aarch64-apple-darwin"', 'id = "L4"\ntarget = "x86_64-unknown-linux-gnu"')
+        source = text(path)
+        lanes = {lane["id"]: lane for lane in tomllib.loads(source)["lane"]}
+        linux = lanes["L2"]
+        darwin_host = lanes["L4"]["dsr_host"]
+        # Keep the seeded target and host paired so only L4's required tuple fails.
+        old = f'id = "L4"\ntarget = "aarch64-apple-darwin"\nmode = "release"\ndsr_host = "{darwin_host}"'
+        new = f'id = "L4"\ntarget = "{linux["target"]}"\nmode = "release"\ndsr_host = "{linux["dsr_host"]}"'
+        write(path, replace_once(source, old, new))
     elif operation == "remove_rss" and seeded:
         path = directory / "fuzz.toml"
         write(path, omit_table(text(path), "[[target]]", "target_id", "ferc_rss"))
