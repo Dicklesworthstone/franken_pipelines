@@ -17,7 +17,7 @@ use fpline_envelope::{
     Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Envelope, ExitCode, IdempotencyKey,
     JsonValue, McpRoute, Refusal, json,
 };
-use fpline_ledger::{ContextId, ContextRef, DeltaRecord, HeadWitness};
+use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_projection::{FilingQuery, ProjectionCut};
 use fpline_registry::open_queue::{
     OpenStatus, OwnerDecisionInput, OwnerDecisionRecord, parse_iso_timestamp_unix_secs,
@@ -1565,6 +1565,49 @@ impl ServiceNode {
         None
     }
 
+    fn screen_head_witness(
+        &self,
+        session: &VerifiedSession,
+        verb: &str,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> Result<HeadWitness, Box<ServiceReply>> {
+        let expected = match args.get("expect_anchor") {
+            None | Some(JsonValue::Null) => self.ledger.head(ContextId::CellScr),
+            Some(JsonValue::String(id)) => {
+                let Some(anchor) = self.anchor_at(id) else {
+                    return Err(Box::new(self.reply_refusal_for(
+                        Some(session), Some("CELL-SCR"), verb, 561, "StaleAnchor",
+                        "Refresh the CELL-SCR write witness from a retained anchor.",
+                        ExitCode::Conflict, vec![],
+                    )));
+                };
+                anchor.contexts.get(&ContextId::CellScr).copied().unwrap_or(ContextHead::GENESIS)
+            }
+            Some(_) => return Err(Box::new(self.reply_refusal(
+                verb, 201, "InvalidWitness", "--expect-anchor requires an anchor ID.",
+                ExitCode::Usage, vec![],
+            ))),
+        };
+        Ok(HeadWitness {
+            context: ContextId::CellScr,
+            subject: "*".into(),
+            expected_seq: expected.seq,
+            expected_digest: expected.digest,
+        })
+    }
+
+    fn screen_append_refusal(&self, session: &VerifiedSession, verb: &str, error: LedgerError) -> ServiceReply {
+        let (code, title, exit) = match &error {
+            LedgerError::StaleWitness { .. } => (561, "StaleAnchor", ExitCode::Conflict),
+            LedgerError::PersistenceFault { .. } => (505, "Indeterminate", ExitCode::Indeterminate),
+            LedgerError::DuplicateWriter { .. } => (306, "DuplicateWriter", ExitCode::Authorization),
+            LedgerError::Law(law) => (law.code, law.title, ExitCode::try_from(law.exit_code).unwrap_or(ExitCode::DomainLaw)),
+            LedgerError::WriterDegraded(_) | LedgerError::StoreLocked { .. } => (542, "WriterDegraded", ExitCode::Degraded),
+            _ => (542, "LedgerAppendFailed", ExitCode::Degraded),
+        };
+        self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, code, title, &error.to_string(), exit, vec![])
+    }
+
     /// Assemble a wording-checked internal draft from a committed screen and its filing cut.
     pub(crate) fn handle_packet_prepare(
         &mut self,
@@ -1711,8 +1754,12 @@ impl ServiceNode {
         }
         if screen.get("recipe").and_then(JsonValue::as_str) != Some("ror_interval") {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
-                "The selected screen has no admitted RateBasis join at its cut.", ExitCode::DomainLaw, vec![]);
+                "This packet needs an admitted RateBasis join at the screen cut or BD-081's frozen Keystone known-basis fixture.", ExitCode::DomainLaw, vec![]);
         }
+        let witness = match self.screen_head_witness(session, verb, args) {
+            Ok(witness) => witness,
+            Err(refusal) => return *refusal,
+        };
         let batches = self.ledger.batches_for(ContextId::CellFil);
         if cut_seq != 0 && !batches.iter().any(|batch| {
             batch.seq == cut_seq && Some(batch.digest()) == anchor.contexts.get(&ContextId::CellFil).map(|head| head.digest)
@@ -1849,12 +1896,6 @@ impl ServiceNode {
             refs: vec![screen_commit],
             payload,
         };
-        let witness = HeadWitness {
-            context: ContextId::CellScr,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
         let scr_writer = self
             .ledger
             .writer_owner(ContextId::CellScr)
@@ -1872,18 +1913,7 @@ impl ServiceNode {
             Some(evidence),
         ) {
             Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-SCR"),
-                    "packet.prepare",
-                    542,
-                    "LedgerAppendFailed",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
-            }
+            Err(e) => return self.screen_append_refusal(session, verb, e),
         };
         let _ = self
             .supervisor
@@ -2222,8 +2252,8 @@ impl ServiceNode {
                 let anchor = self.latest_anchor_id.clone();
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
-            "keystone" => self.run_keystone_screen(args, "ratebase.screen", None),
-            "census" => self.run_page520_census_screen(args, "ratebase.screen", None),
+            "keystone" => self.run_keystone_screen(args, "ratebase.screen"),
+            "census" => self.run_page520_census_screen(args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "ror_interval" | "ror-interval" => {
                 self.run_ror_interval_screen(session, args, "ratebase.screen")
@@ -2313,6 +2343,10 @@ impl ServiceNode {
         if reply.exit != ExitCode::Ok {
             return reply;
         }
+        let witness = match self.screen_head_witness(session, verb, args) {
+            Ok(witness) => witness,
+            Err(refusal) => return *refusal,
+        };
         let mut data = reply.envelope.data().clone();
         data.remove("untrusted");
         data.insert("recipe".into(), JsonValue::string(recipe));
@@ -2358,12 +2392,6 @@ impl ServiceNode {
             refs,
             payload,
         };
-        let witness = HeadWitness {
-            context: ContextId::CellScr,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
         let scr_writer = self
             .ledger
             .writer_owner(ContextId::CellScr)
@@ -2381,9 +2409,7 @@ impl ServiceNode {
             Some(evidence),
         ) {
             Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(e) => return self.screen_append_refusal(session, verb, e),
         };
         let _ = self
             .supervisor
@@ -2572,14 +2598,39 @@ impl ServiceNode {
         computed.sort_by(|a, b| cmp_rational(*a, *b));
         let min_r = computed[0];
         let max_r = computed[computed.len() - 1];
+        let rank_requested = match optional_bool_arg(args, "rank", false) {
+            Ok(value) => value,
+            Err(message) => return self.reply_refusal(verb, 201, "InvalidRankRequest", message, ExitCode::Usage, vec![]),
+        };
+        if rank_requested {
+            let median = match optional_opt_str_arg(args, "comparison_median") {
+                Ok(None) => None,
+                Ok(Some(value)) => match parse_rational_str(&value) {
+                    Ok(median) => Some(median),
+                    Err(message) => return self.reply_refusal(verb, 201, "InvalidComparisonMedian", &message, ExitCode::Usage, vec![]),
+                },
+                Err(message) => return self.reply_refusal(verb, 201, "InvalidComparisonMedian", message, ExitCode::Usage, vec![]),
+            };
+            // A supplied comparison median can explain a refusal. A rank requires
+            // the admitted, source-bound BD-085 population in every case.
+            let reason = if median.is_some_and(|median| {
+                !cmp_rational(min_r, median).is_gt() && !cmp_rational(median, max_r).is_gt()
+            }) {
+                "The interval spans or touches the supplied comparison median. Ranking requires the admitted BD-085 population."
+            } else {
+                "Ranking requires the admitted BD-085 population. Run the interval screen without --rank for the computed bounds."
+            };
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-SCR"), verb, 271, "RankRefused", reason, ExitCode::DomainLaw, vec![],
+            );
+        }
         data.insert("min_return_exact".into(), JsonValue::string(format!("{}/{}", min_r.numerator(), min_r.denominator())));
         data.insert("max_return_exact".into(), JsonValue::string(format!("{}/{}", max_r.numerator(), max_r.denominator())));
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok(verb, anchor, data, "ratebase ror_interval total-capital ROR screen complete".into())
     }
 
-    /// `fpline ratebase known-answer run <KA-RB-01..04>` (`BD-092`): runs real M0 known-answer
-    /// calculators (`kahn`, `ceiling` + `pct`, `keystone::compare_volumes`, `census::run_page520`).
+    /// Require independent evidence from the producer for every installed M0 known answer.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_ratebase_known_answer(
         &self,
@@ -2596,37 +2647,35 @@ impl ServiceNode {
             .map(str::trim)
             .unwrap_or("");
         let verb = "ratebase.known_answer";
-        let oracle = match optional_opt_str_arg(args, "oracle") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidOracle", m, ExitCode::Usage, vec![]),
-        };
+        if let Err(message) = optional_opt_str_arg(args, "oracle") {
+            return self.reply_refusal(verb, 201, "InvalidOracle", message, ExitCode::Usage, vec![]);
+        }
         if let Some(value) = args.get("index_year")
             && !matches!(value, JsonValue::Null)
             && !json_u64(value).is_some_and(|year| (1995..=2100).contains(&year))
         {
             return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
         }
-        let missing_receipt = match ka_id {
-            "KA-RB-01" => Some("KA-RB-01 needs a pinned proposed/final workpaper and independent replay receipt from BD-076 and BD-060."),
-            "KA-RB-02" => Some("KA-RB-02 needs pinned effective-index and comparable-basis inputs with independent ceiling and PCT receipts from BD-078, BD-079 and BD-062."),
-            "KA-RB-03" | "KA-RB-04" if oracle.is_some() => Some("An oracle selector requires a pinned producer receipt for the selected oracle."),
-            _ => None,
-        };
-        if let Some(message) = missing_receipt {
-            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "IndependentReceiptRequired", message, ExitCode::DomainLaw, vec![]);
+        // BD-097 has yet to publish gates.toml. Keep the installed IDs and their
+        // custody requirements together until the authoritative rows exist.
+        const PRODUCERS: [(&str, &str); 4] = [
+            ("KA-RB-01", "pinned proposed/final workpapers and independent replay receipts from BD-076 and BD-060"),
+            ("KA-RB-02", "pinned effective-index and comparable-basis inputs with independent ceiling and PCT receipts from BD-078, BD-079 and BD-062"),
+            ("KA-RB-03", "BD-080's pinned Keystone reconciliation and independently bound CER and filing receipts"),
+            ("KA-RB-04", "BD-083's frozen Page 520 census and independent snapshot, linkbase and denominator receipts"),
+        ];
+        if let Some((_, requirement)) = PRODUCERS.iter().find(|(id, _)| *id == ka_id) {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-SCR"), verb, 270, "IndependentReceiptRequired",
+                &format!("{ka_id} requires {requirement}."),
+                ExitCode::DomainLaw, vec![],
+            );
         }
-        match ka_id {
-            "KA-RB-03" => self.run_keystone_screen(args, "ratebase.known_answer", Some("KA-RB-03")),
-            "KA-RB-04" => self.run_page520_census_screen(args, "ratebase.known_answer", Some("KA-RB-04")),
-            _ => self.reply_refusal(
-                "ratebase.known_answer",
-                201,
-                "UnknownKnownAnswer",
-                "ratebase known-answer supports KA-RB-01, KA-RB-02, KA-RB-03, and KA-RB-04.",
-                ExitCode::Usage,
-                vec![],
-            ),
-        }
+        let installed = PRODUCERS.map(|(id, _)| id).join(", ");
+        self.reply_refusal(
+            verb, 201, "UnknownKnownAnswer", &format!("Choose an installed M0 known answer: {installed}."),
+            ExitCode::Usage, vec![],
+        )
     }
 
     #[cfg(feature = "m0")]
@@ -2634,7 +2683,6 @@ impl ServiceNode {
         &self,
         args: &BTreeMap<String, JsonValue>,
         verb: &str,
-        ka_id: Option<&str>,
     ) -> ServiceReply {
         use fpline_regscreen::keystone::{
             BorderDirection, CerFlow, FlowUnit, HASKETT, Product, compare_volumes,
@@ -2800,9 +2848,6 @@ impl ServiceNode {
         let (abs_num, abs_den) = cmp.absolute_relative_residual();
         let mut data = BTreeMap::new();
         data.insert("recipe".into(), JsonValue::string("keystone"));
-        if let Some(ka) = ka_id {
-            data.insert("ka_id".into(), JsonValue::string(ka));
-        }
         data.insert("engine".into(), JsonValue::string("fpline-regscreen::keystone"));
         data.insert("year".into(), JsonValue::unsigned(year_u as u64));
         data.insert("row_count".into(), JsonValue::unsigned(cmp.rows.len() as u64));
@@ -2851,7 +2896,6 @@ impl ServiceNode {
         &self,
         args: &BTreeMap<String, JsonValue>,
         verb: &str,
-        ka_id: Option<&str>,
     ) -> ServiceReply {
         use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};
         use fpline_ratebase::census::{CensusKey, CensusPins, FiledDth, Page520Filing, run_page520};
@@ -3011,9 +3055,6 @@ impl ServiceNode {
         };
         let mut data = BTreeMap::new();
         data.insert("recipe".into(), JsonValue::string("census"));
-        if let Some(ka) = ka_id {
-            data.insert("ka_id".into(), JsonValue::string(ka));
-        }
         data.insert("engine".into(), JsonValue::string("fpline-ratebase::census"));
         data.insert("row_count".into(), JsonValue::unsigned(res.rows.len() as u64));
         data.insert("filed_arithmetic".into(), tally_obj(&res.filed_arithmetic));

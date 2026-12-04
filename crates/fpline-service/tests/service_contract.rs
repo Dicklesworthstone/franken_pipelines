@@ -2410,6 +2410,23 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         let pure = node.dispatch(invoke("ratebase.screen", ror.clone(), None));
         assert_eq!(pure.exit, ExitCode::Ok);
         assert!(!pure.envelope.data().contains_key("screen_id"));
+        assert_eq!(pure.envelope.data()["min_return_exact"], JsonValue::string("2/25"));
+        assert_eq!(pure.envelope.data()["max_return_exact"], JsonValue::string("1/10"));
+        for median in ["9/100", "1/10"] {
+            let mut request = ror.clone();
+            request.insert("rank".into(), JsonValue::Bool(true));
+            request.insert("comparison_median".into(), JsonValue::string(median));
+            let straddle = node.dispatch(invoke("ratebase.screen", request, None));
+            assert_eq!(straddle.exit, ExitCode::DomainLaw);
+            assert_eq!(straddle.envelope.refusal().unwrap().code(), 271);
+            assert!(straddle.human.contains("spans or touches the supplied comparison median"));
+        }
+        let mut no_population = ror.clone();
+        no_population.insert("rank".into(), JsonValue::Bool(true));
+        no_population.insert("comparison_median".into(), JsonValue::string("1/5"));
+        let outside = node.dispatch(invoke("ratebase.screen", no_population, None));
+        assert_eq!(outside.envelope.refusal().unwrap().code(), 271);
+        assert!(!outside.human.contains("spans or touches"));
         let mut implicit_write = ror.clone();
         implicit_write.insert("record_screen".into(), JsonValue::Bool(true));
         let refused = node.dispatch(invoke("ratebase.screen", implicit_write, None));
@@ -2429,6 +2446,13 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
         assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(screen_id));
         assert_eq!(replay.envelope.data()["cut_anchor_digest"], ror_ok.envelope.data()["cut_anchor_digest"]);
+        let mut stale_record = ror.clone();
+        stale_record.insert("expect_anchor".into(), JsonValue::string(&anc1));
+        let stale = node.dispatch(invoke("ratebase.screen.register", stale_record,
+            Some(key.replace(":g0", ":g1"))));
+        assert_eq!(stale.exit, ExitCode::Conflict);
+        assert_eq!(stale.envelope.refusal().unwrap().code(), 561);
+        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, initial_scr + 1);
         ror.insert("operating_income_cents".into(), JsonValue::string("10001"));
         let conflict = node.dispatch(invoke("ratebase.screen.register", ror, Some(key)));
         assert_eq!(conflict.envelope.refusal().unwrap().code(), 560);
@@ -2452,6 +2476,13 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         }
         assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, recorded);
         let packet_key = screen_key("pkt", "C000412", screen_id, 2024);
+        let mut stale_packet = packet_args(screen_id);
+        stale_packet.insert("expect_anchor".into(), JsonValue::string(&anc1));
+        let stale = node.dispatch(invoke("packet.prepare", stale_packet, Some(packet_key.clone())));
+        assert_eq!(stale.exit, ExitCode::Conflict);
+        assert_eq!(stale.envelope.refusal().unwrap().code(), 561);
+        assert_eq!(stale.envelope.next_actions()[0].verb_id(), Some("log.show"));
+        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, recorded);
         let mut future_cut = packet_args(screen_id);
         future_cut.insert("as_of".into(), JsonValue::string(&anc2));
         let wrong_cut = node.dispatch(invoke("packet.prepare", future_cut, Some(packet_key.clone())));
@@ -2481,6 +2512,8 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         let no_basis = node.dispatch(invoke("packet.prepare", packet_args(basis_id),
             Some(screen_key("pkt", "C000412", basis_id, 2024))));
         assert_eq!(no_basis.envelope.refusal().unwrap().code(), 272);
+        assert!(no_basis.human.contains("BD-081"));
+        assert!(no_basis.human.contains("Keystone"));
         assert_eq!(no_basis.envelope.next_actions()[0].disposition(), fpline_envelope::Disposition::Terminal);
         assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, before_refusal);
 
@@ -2577,7 +2610,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(exact_pct.envelope.data()["gap_pp_exact"], JsonValue::string("13/1"));
         assert_eq!(exact_pct.envelope.data()["disposition"], JsonValue::string("above_threshold"));
 
-        // KA-RB-03 Keystone: missing source_sha256/receipt_digest refuses 201 MissingSourcePin!
+        // Keystone compute still requires pins. Caller operands and pins cannot certify KA-RB-03.
         let mut cer_flows = Vec::with_capacity(24);
         let mut rec = 1u64;
         for month in 1u64..=12 {
@@ -2595,9 +2628,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             credential: admin_human.clone(),
             peer_uid: 602,
             audience: "fplined".into(),
-            verb: "ratebase.known_answer".into(),
+            verb: "ratebase.screen".into(),
             args: BTreeMap::from([
-                ("ka_id".into(), JsonValue::string("KA-RB-03")),
+                ("recipe".into(), JsonValue::string("keystone")),
                 ("year".into(), JsonValue::unsigned(2023)),
                 ("company".into(), JsonValue::string("TransCanada Keystone Pipeline, LP")),
                 ("filed_barrels".into(), JsonValue::string("229578096")),
@@ -2608,33 +2641,34 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(ka3_unpinned.exit, ExitCode::Usage);
         assert_eq!(ka3_unpinned.envelope.refusal().unwrap().code(), 201);
 
-        let ka3 = node.dispatch(ServiceRequest {
-            credential: admin_human.clone(),
-            peer_uid: 602,
-            audience: "fplined".into(),
-            verb: "ratebase.known_answer".into(),
-            args: BTreeMap::from([
-                ("ka_id".into(), JsonValue::string("KA-RB-03")),
+        let mut keystone_inputs = BTreeMap::from([
+                ("recipe".into(), JsonValue::string("keystone")),
                 ("year".into(), JsonValue::unsigned(2023)),
                 ("company".into(), JsonValue::string("TransCanada Keystone Pipeline, LP")),
                 ("filed_barrels".into(), JsonValue::string("229578096")),
                 ("source_sha256".into(), JsonValue::string("11".repeat(32))),
                 ("receipt_digest".into(), JsonValue::string("22".repeat(32))),
                 ("cer_flows".into(), JsonValue::Array(cer_flows)),
-            ]),
-            idempotency_key: None,
-        });
+        ]);
+        let ka3 = node.dispatch(invoke("ratebase.screen", keystone_inputs.clone(), None));
         assert_eq!(ka3.exit, ExitCode::Ok, "KA-RB-03 failed: {}", ka3.human);
         assert_eq!(ka3.envelope.data()["within_one_percent"], JsonValue::Bool(true));
+        assert!(!ka3.envelope.data().contains_key("ka_id"));
+        keystone_inputs.insert("ka_id".into(), JsonValue::string("KA-RB-03"));
+        let blocked = node.dispatch(invoke("ratebase.known_answer", keystone_inputs, None));
+        assert_eq!(blocked.exit, ExitCode::DomainLaw);
+        assert_eq!(blocked.envelope.refusal().unwrap().code(), 270);
+        assert!(blocked.human.contains("BD-080"));
+        assert!(!blocked.envelope.data().contains_key("within_one_percent"));
 
-        // KA-RB-04 Page 520 census: missing snapshot/linkbase/tolerance pins refuses 201 MissingSourcePin!
+        // Page 520 compute still requires pins. Caller operands and pins cannot certify KA-RB-04.
         let ka4_unpinned = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
             audience: "fplined".into(),
-            verb: "ratebase.known_answer".into(),
+            verb: "ratebase.screen".into(),
             args: BTreeMap::from([
-                ("ka_id".into(), JsonValue::string("KA-RB-04")),
+                ("recipe".into(), JsonValue::string("census")),
                 (
                     "filings".into(),
                     JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
@@ -2648,13 +2682,8 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(ka4_unpinned.exit, ExitCode::Usage);
         assert_eq!(ka4_unpinned.envelope.refusal().unwrap().code(), 201);
 
-        let ka4 = node.dispatch(ServiceRequest {
-            credential: admin_human.clone(),
-            peer_uid: 602,
-            audience: "fplined".into(),
-            verb: "ratebase.known_answer".into(),
-            args: BTreeMap::from([
-                ("ka_id".into(), JsonValue::string("KA-RB-04")),
+        let mut census_inputs = BTreeMap::from([
+                ("recipe".into(), JsonValue::string("census")),
                 ("snapshot_sha256".into(), JsonValue::string("33".repeat(32))),
                 ("linkbase_sha256".into(), JsonValue::string("44".repeat(32))),
                 ("tolerance_sha256".into(), JsonValue::string("55".repeat(32))),
@@ -2672,15 +2701,21 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
                         ("filed_total_34".into(), JsonValue::string("1000000")),
                     ]))]),
                 ),
-            ]),
-            idempotency_key: None,
-        });
+        ]);
+        let ka4 = node.dispatch(invoke("ratebase.screen", census_inputs.clone(), None));
         assert_eq!(ka4.exit, ExitCode::Ok, "KA-RB-04 failed: {}", ka4.human);
         assert_eq!(ka4.envelope.data()["row_count"], JsonValue::unsigned(1));
         assert_eq!(
             ka4.envelope.data()["complete_receipts"].get("matched"),
             Some(&JsonValue::unsigned(1))
         );
+        assert!(!ka4.envelope.data().contains_key("ka_id"));
+        census_inputs.insert("ka_id".into(), JsonValue::string("KA-RB-04"));
+        let blocked = node.dispatch(invoke("ratebase.known_answer", census_inputs, None));
+        assert_eq!(blocked.exit, ExitCode::DomainLaw);
+        assert_eq!(blocked.envelope.refusal().unwrap().code(), 270);
+        assert!(blocked.human.contains("BD-083"));
+        assert!(!blocked.envelope.data().contains_key("complete_receipts"));
     }
 
     // 5. Real OS post-commit 505 Indeterminate fault injection (`EISDIR` on idempotency.json):

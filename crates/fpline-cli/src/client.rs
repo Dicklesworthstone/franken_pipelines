@@ -515,6 +515,18 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("as_of".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--expect-anchor" if i + 1 < rest.len() => {
+                args.insert("expect_anchor".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--rank" => {
+                args.insert("rank".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--comparison-median" if i + 1 < rest.len() => {
+                args.insert("comparison_median".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--as-of-date" if i + 1 < rest.len() => {
                 args.insert("as_of_date".into(), JsonValue::string(rest[i + 1]));
                 i += 2;

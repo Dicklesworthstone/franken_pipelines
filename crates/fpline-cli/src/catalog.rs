@@ -137,6 +137,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("recipe", "Screen recipe name.", false),
             bool_arg("require_complete", "Refuse 270 when required operands are missing."),
+            bool_arg("rank", "Request a rank from the ROR screen."),
+            str_arg("comparison_median", "Optional exact comparison for a rank refusal diagnostic.", false),
         ],
         None,
     );
@@ -149,6 +151,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("company_id", "Company CID.", true),
             str_arg("year", "Screen filing year.", true),
             str_arg("as_of", "Anchor ID cut.", false),
+            str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
         None,
     );
@@ -171,6 +174,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("kind", "Packet kind (ratebase).", false),
             str_arg("company_id", "CID bound to the committed screen.", true),
             str_arg("screen_ref", "Committed CELL-SCR rsc_ screen reference.", true),
+            str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
         Some("prepare"),
     );
