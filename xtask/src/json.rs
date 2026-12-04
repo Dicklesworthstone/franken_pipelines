@@ -191,23 +191,23 @@ pub fn str_array(items: &[String]) -> String {
 }
 
 pub fn parse(src: &str) -> Result<Json, String> {
-    let mut p = Parser { bytes: src.as_bytes(), pos: 0 };
+    let mut p = Parser { source: src, pos: 0 };
     let val = p.parse_value(0)?;
     p.skip_ws();
-    if p.pos != p.bytes.len() {
+    if p.pos != src.len() {
         return Err(format!("trailing bytes in JSON at byte {}", p.pos));
     }
     Ok(val)
 }
 
 struct Parser<'a> {
-    bytes: &'a [u8],
+    source: &'a str,
     pos: usize,
 }
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.source.as_bytes().get(self.pos).copied()
     }
 
     fn skip_ws(&mut self) {
@@ -235,7 +235,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_lit(&mut self, lit: &[u8], val: Json) -> Result<Json, String> {
-        if self.bytes[self.pos..].starts_with(lit) {
+        if self.source.as_bytes()[self.pos..].starts_with(lit) {
             self.pos += lit.len();
             Ok(val)
         } else {
@@ -244,10 +244,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
-        if self.pos + 4 > self.bytes.len() {
+        if self.pos + 4 > self.source.len() {
             return Err("truncated \\uXXXX escape".to_owned());
         }
-        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
+        let s = std::str::from_utf8(&self.source.as_bytes()[self.pos..self.pos + 4])
             .map_err(|e| format!("invalid hex escape: {e}"))?;
         let val = u16::from_str_radix(s, 16).map_err(|_| format!("invalid hex escape '\\u{s}'"))?;
         self.pos += 4;
@@ -281,7 +281,7 @@ impl<'a> Parser<'a> {
                     b'u' => {
                         let code = self.parse_hex4()?;
                         let cp = if (0xD800..=0xDBFF).contains(&code) {
-                            if !self.bytes[self.pos..].starts_with(b"\\u") {
+                            if !self.source.as_bytes()[self.pos..].starts_with(b"\\u") {
                                 return Err("unpaired high surrogate in JSON string".to_owned());
                             }
                             self.pos += 2;
@@ -300,9 +300,10 @@ impl<'a> Parser<'a> {
                     other => return Err(format!("invalid JSON escape \\{} at byte {}", other as char, self.pos)),
                 }
             } else {
-                let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|e| format!("invalid UTF-8 in JSON string: {e}"))?;
-                let ch = rest.chars().next().ok_or_else(|| "unexpected EOF in JSON string".to_owned())?;
+                // `source` is already UTF-8. Successful escapes consume ASCII bytes,
+                // and raw characters advance by their full UTF-8 width.
+                let ch = self.source.get(self.pos..).and_then(|rest| rest.chars().next())
+                    .ok_or_else(|| "unexpected EOF in JSON string".to_owned())?;
                 if (ch as u32) < 0x20 {
                     return Err(format!("unescaped control char at byte {}", self.pos));
                 }
@@ -349,7 +350,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
             }
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
+        let s = std::str::from_utf8(&self.source.as_bytes()[start..self.pos])
             .map_err(|e| format!("UTF-8 error in number: {e}"))?;
         Ok(Json::Number(s.to_owned()))
     }

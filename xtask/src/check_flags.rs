@@ -1899,6 +1899,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_flags_metadata_decodes_large_crate_within_budget() {
+        use std::fmt::Write as _;
+        use std::time::{Duration, Instant};
+
+        let target_count = 32_768;
+        let mut metadata = String::from(
+            r#"{"packages":[{"id":"synthetic","name":"fpline-large","version":"0.0.1","targets":["#,
+        );
+        for index in 0..target_count {
+            if index > 0 {
+                metadata.push(',');
+            }
+            write!(
+                metadata,
+                r#"{{"name":"outil-é-\u65E5-{index:05}","kind":["bin"],"src_path":"/workspace/crates/fpline-large/generated/cases/run-{index:05}/main.rs"}}"#,
+            )
+            .unwrap();
+        }
+        metadata.push_str("]}]}");
+
+        let start = Instant::now();
+        let decoded = crate::check_deps::parse_projected_cargo_metadata_json(&metadata, None)
+            .expect("synthetic Cargo metadata");
+        let elapsed = start.elapsed();
+        let targets = &decoded.packages["synthetic"].bin_targets;
+        assert_eq!(targets.len(), target_count);
+        assert_eq!(targets.last().map(String::as_str), Some("outil-é-日-32767"));
+        // Leave headroom for a loaded worker while catching whole-document revalidation.
+        assert!(elapsed < Duration::from_secs(30), "{elapsed:?} to decode {} bytes", metadata.len());
+    }
+
+    #[test]
     fn conjunction_refuses_non_string_required_profiles() {
         let payload = r#"{
             "cut":{"candidate_digest":"c","profiles_digest":"p","registry_digest":"r","anchor":"a"},
