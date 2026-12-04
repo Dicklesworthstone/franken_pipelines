@@ -20,9 +20,9 @@ An unguarded prefix collides with unrelated crates.io packages (notably `fpipe`)
 4. **Retired draft synonyms (21 synonyms banned as crates).** The 21 draft synonyms documented in §42.1 (`fpline-claim::envelope` -> `fpline-envelope`, `-effect` -> `-automata`, `-calib` -> `-forecast`, `-linepack` -> `-hydro`, `-verify` -> `-gym-verify`, `-lrs`/`-net` -> `-alignment`, `-meter` -> `-prover`, `-parcel`/`-station` -> `-hydro`, `-fidelity` -> `-numerics`, `-acct-pack`/`-metrics` -> `-books`, `-acct-outbox`/`-acct-shadow` -> `-fa-bridge`, `-capital` -> `-openseason`, `-survey-core`/`-survey-harvest` -> `-harvest`, `-survey-xwalk` -> `-crosswalk`, `-survey-synth` -> `-synth`, `-survey-calib` -> `fpline-harvest::calib`) and non-crate names (`fpline-v1`, `fpline-scored`, `fpline-gym`) never become crates.
 
 <!-- copy: ADR-LEAD-03 -->
-The accounting CLI noun is **`books`**, matching crate `fpline-books`.
-The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.
-The noun `ledger` is retired as a top-level CLI command.
+1. **Accounting CLI noun:** The accounting CLI noun is **`books`**, matching crate `fpline-books`.
+2. **Trench CLI noun:** The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.
+3. **Retired noun:** `ledger` is retired as a CLI noun and must not appear as a top-level command.
 <!-- end copy -->
 
 ## Consequences

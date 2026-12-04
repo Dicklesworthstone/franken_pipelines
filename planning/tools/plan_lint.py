@@ -2758,19 +2758,19 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
 
     owner_docs = [repo_root / f"docs/adr/{name}.md" for name in ("ADR-LEAD-03", "ADR-NAME-01")]
     registry = Registry(reg_file, source_mode="bootstrap")
+    retired_noun = "3. **Retired noun:** `ledger` is retired as a CLI noun and must not appear as a top-level command."
     pointer_body = {
-        "The accounting CLI noun is **`books`**, matching crate `fpline-books`.": "See ADR-LEAD-03.",
-        "The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.": "",
-        "The noun `ledger` is retired as a top-level CLI command.": "",
+        "1. **Accounting CLI noun:** The accounting CLI noun is **`books`**, matching crate `fpline-books`.": "See ADR-LEAD-03.",
+        "2. **Trench CLI noun:** The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.": "",
+        retired_noun: "",
     }
     missed_owners = []
     for name, file_index, replacements, diagnostic in (
         ("owner_removed", 0, {"<!-- owner: ADR-LEAD-03 -->": "", "<!-- end owner -->": ""}, "missing from the live markers"),
         ("copy_removed", 1, {"<!-- copy: ADR-LEAD-03 -->": "", "<!-- end copy -->": ""}, "copy locations"),
-        ("copy_drift", 1, {"The noun `ledger` is retired as a top-level CLI command.":
-                            "The noun `ledger` is allowed as a top-level CLI command."}, "drifted from owner"),
-        ("copy_whitespace", 1, {"The noun `ledger` is retired as a top-level CLI command.":
-                                 "The noun `ledger` is  retired as a top-level CLI command."}, "drifted from owner"),
+        ("copy_drift", 1, {retired_noun: "3. **Retired noun:** `ledger` is retired as a top-level CLI command."},
+         "drifted from owner"),
+        ("copy_whitespace", 1, {retired_noun: retired_noun.replace("retired as", "retired  as")}, "drifted from owner"),
         ("copy_relocated", 1, {"## Decision": "## Other Decision"}, "copy locations"),
         ("owner_pointer", 1, pointer_body, None),
         ("wrong_pointer", 1, {key: value.replace("ADR-LEAD-03", "ADR-LEAD-02")
