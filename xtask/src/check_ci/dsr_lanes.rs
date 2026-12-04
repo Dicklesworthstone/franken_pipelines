@@ -15,8 +15,8 @@ pub(super) const RELEASE_CONFIG: &str = "docs/delivery/bd-008-dsr-release.yaml";
 
 const DRIVER_PIN: &str = "blake3:2eeff5067ffc63d6cfd9a5651c063fe4706639a5a8ca9ea8deb6489bc662c725";
 const AGGREGATE_PIN: &str = "blake3:5d3efbf7b489e533e80aa87914ffef507c805dd4706b1fcee2575710848a1264";
-const DEBUG_PIN: &str = "blake3:fb82e9cd22b6df48d93739b15d9098e0b691249fb77d53136d46322587398a1a";
-const RELEASE_PIN: &str = "blake3:34b418f695df927f72801db711a3b67a0fe4c481d95fd7b7357012ef70f489b1";
+const DEBUG_PIN: &str = "blake3:4d91330cc9521fd03488b4fc3644a849a87fa3135c138bb5e45776494d483e0c";
+const RELEASE_PIN: &str = "blake3:3fa19ca0a5c8e9e2a7d5730199c15315a7aee200155960d4f2205d21f7a91a5f";
 
 pub(super) const REQUIRED_STEPS: &[&str] = &[
     "cargo-deny-pin",

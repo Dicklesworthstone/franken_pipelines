@@ -30,7 +30,18 @@ Durable delivery controls, CI lane definitions, and BDF-010 receipt contracts fo
 
 ## Run and collect the native lanes
 
-The owner installs exact copies of the two configurations as `franken_pipelines-ci-debug.yaml` and `franken_pipelines-ci-release.yaml` under `~/.config/dsr/repos.d/`. Both recipes use native hosts and pass `owner claude` as explicit runner arguments. Run both from the clean candidate checkout and retain each dsr run manifest with its `repo_config_sha256`.
+The owner maintains `/Users/jemanuel/projects/franken_pipelines-dsr` as a build-only Git clone. Both recipes use it as `local_path` and as the native `mmini` checkout. dsr syncs source from that clone to `/home/ubuntu/franken_pipelines` on `ts1`. Before each run, fetch the candidate commit into the build clone, detach at its SHA, and confirm that `git status --porcelain` is empty.
+
+```sh
+candidate='FULL_CANDIDATE_SHA'
+cd /Users/jemanuel/projects/franken_pipelines-dsr &&
+    git fetch /Users/jemanuel/projects/franken_pipelines "$candidate" &&
+    git checkout --detach "$candidate" &&
+    checkout_status=$(git status --porcelain) &&
+    test -z "$checkout_status"
+```
+
+After the checkout check succeeds, install exact copies of the candidate's two configurations as `franken_pipelines-ci-debug.yaml` and `franken_pipelines-ci-release.yaml` under `~/.config/dsr/repos.d/`. Both recipes pass `owner claude` as explicit runner arguments. Run both from the build clone and retain each dsr run manifest with its `repo_config_sha256`.
 
 ```sh
 dsr build --repo franken_pipelines-ci-debug --targets linux/amd64,darwin/arm64
