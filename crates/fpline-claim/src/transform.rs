@@ -588,23 +588,33 @@ fn refuse_daily_label_on_slice(
 ) -> Result<(), ClaimError> {
     if output_resolution != TemporalResolution::DailyOrCoarser { return Ok(()); }
     for input in inputs.iter().filter(|input| input.parts.resolution == TemporalResolution::DailyOrCoarser) {
-        for component in input.parts.coverage.domain().cells() {
-            let span = component.interval();
+        let domain = input.parts.coverage.domain();
+        let components = domain.cells();
+        // One linear intersection. Its pieces and the domain's components are both
+        // sorted by subject then time, and each piece lies inside exactly one
+        // component, so a single forward pointer pairs them (no per-component pass).
+        let mut index = 0;
+        for piece in domain.intersection(output)?.cells() {
+            while components.get(index).is_some_and(|component|
+                component.subject() != piece.subject() || !component.interval().contains_interval(piece.interval())) {
+                index += 1;
+            }
+            let Some(component) = components.get(index) else {
+                return Err(ClaimError::invalid("support", "an intersection piece lies outside its input domain"));
+            };
+            let (span, kept) = (component.interval(), piece.interval());
+            let cut_start = kept.start() > span.start();
+            let cut_end = kept.end() < span.end();
+            if !cut_start && !cut_end { continue; }
             let origin = span.start().unix_seconds();
             let on_day_boundary = |seconds: i64| -> Result<bool, ClaimError> {
                 let offset = seconds.checked_sub(origin).ok_or(ClaimError::Arithmetic)?.rem_euclid(DAY_SECONDS);
                 Ok(offset <= DST_SHIFT_SECONDS || offset >= DAY_SECONDS - DST_SHIFT_SECONDS)
             };
-            for piece in Support::new(vec![component.clone()])?.intersection(output)?.cells() {
-                let kept = piece.interval();
-                let cut_start = kept.start() > span.start();
-                let cut_end = kept.end() < span.end();
-                if !cut_start && !cut_end { continue; }
-                if kept.seconds() < DAY_SECONDS - DST_SHIFT_SECONDS
-                    || (cut_start && !on_day_boundary(kept.start().unix_seconds())?)
-                    || (cut_end && !on_day_boundary(kept.end().unix_seconds())?) {
-                    return Err(refuse(RefusalCode::IntradayCap, "NL-20", "a sub-daily slice of daily-or-coarser support is intraday output and cannot be labelled daily"));
-                }
+            if kept.seconds() < DAY_SECONDS - DST_SHIFT_SECONDS
+                || (cut_start && !on_day_boundary(kept.start().unix_seconds())?)
+                || (cut_end && !on_day_boundary(kept.end().unix_seconds())?) {
+                return Err(refuse(RefusalCode::IntradayCap, "NL-20", "a sub-daily slice of daily-or-coarser support is intraday output and cannot be labelled daily"));
             }
         }
     }
