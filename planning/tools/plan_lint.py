@@ -2531,6 +2531,19 @@ def dsr_plan_lint_mutations(script: str) -> dict[str, str]:
     }
 
 
+def check_dsr_plan_lint_mutations(
+    script: str, mutations: dict[str, str], expected_ids: set[str],
+) -> tuple[set[str], str | None]:
+    """Require the expected inventory before checking whether any mutation is caught."""
+    missing = expected_ids - mutations.keys()
+    unexpected = mutations.keys() - expected_ids
+    if missing or unexpected:
+        return set(), f"DSR mutation inventory mismatch: missing={sorted(missing)}, unexpected={sorted(unexpected)}"
+    caught = {name for name, mutant in mutations.items()
+              if mutant != script and validate_dsr_plan_lint(mutant)}
+    return caught, None
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Programmatic lint runner (reused by CLI and --self-test)
 # ---------------------------------------------------------------------------------------------------------------
@@ -2974,15 +2987,18 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         script = dsr_path.read_text(encoding="utf-8")
         problems = validate_dsr_plan_lint(script)
         check("ci.dsr_aggregate_wiring_valid", not problems, f"problems={problems}")
-        mutations = dsr_plan_lint_mutations(script)
-        missed = {name for name, mutant in mutations.items()
-                  if mutant == script or not validate_dsr_plan_lint(mutant)}
         bypasses = {"ignored_failure", "dead_branch", "absent_call", "absent_pipefail",
                     "later_disable_pipefail", "later_disable_errexit", "faked_aggregate_outcome"}
-        check("ci.dsr_aggregate_bypass_negatives", not problems and not (missed & bypasses),
-              f"missed={sorted(missed & bypasses)}")
-        check("ci.dsr_required_steps_and_receipts", not problems and not (missed - bypasses),
-              f"missed={sorted(missed - bypasses)}")
+        required_steps = {"missing_lmeaning", "missing_owner_inventory", "missing_pass2_spine",
+                          "missing_e2e", "missing_receipt", "missing_nonempty_check", "missing_candidate"}
+        caught, inventory_error = check_dsr_plan_lint_mutations(
+            script, dsr_plan_lint_mutations(script), bypasses | required_steps,
+        )
+        for name, expected in (("ci.dsr_aggregate_bypass_negatives", bypasses),
+                               ("ci.dsr_required_steps_and_receipts", required_steps)):
+            missed = expected - caught
+            check(name, not problems and inventory_error is None and not missed,
+                  inventory_error or f"baseline={problems}, missed={sorted(missed)}")
     else:
         failures.append(f"ci.missing: {dsr_path}")
 

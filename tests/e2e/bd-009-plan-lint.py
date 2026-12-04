@@ -778,10 +778,28 @@ writer.emit(
 )
 
 t0 = time.monotonic_ns()
-dsr_mutations = pl_mod.dsr_plan_lint_mutations(dsr_script)
-missed_dsr = [name for name, mutant in dsr_mutations.items()
-              if mutant == dsr_script or not pl_mod.validate_dsr_plan_lint(mutant)]
-ok_dsr_neg = ok_dsr and not missed_dsr
+# Pin the expected inventory independently of the linter and its mutation generator.
+expected_dsr_ids = {
+    "absent_call",
+    "absent_pipefail",
+    "dead_branch",
+    "faked_aggregate_outcome",
+    "ignored_failure",
+    "later_disable_errexit",
+    "later_disable_pipefail",
+    "missing_candidate",
+    "missing_e2e",
+    "missing_lmeaning",
+    "missing_nonempty_check",
+    "missing_owner_inventory",
+    "missing_pass2_spine",
+    "missing_receipt",
+}
+caught_dsr, inventory_error = pl_mod.check_dsr_plan_lint_mutations(
+    dsr_script, pl_mod.dsr_plan_lint_mutations(dsr_script), expected_dsr_ids,
+)
+missed_dsr = expected_dsr_ids - caught_dsr
+ok_dsr_neg = ok_dsr and inventory_error is None and not missed_dsr
 el_dsr_neg = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
 trial_num += 1
 writer.emit(
@@ -789,12 +807,12 @@ writer.emit(
     gate=GATE,
     stage=STAGE,
     inputs={"dsr_aggregate": dsr_digest},
-    expected={"t": "int", "v": str(len(dsr_mutations)), "src": "BD-009:9.4"},
-    observed={"t": "int", "v": str(len(dsr_mutations) - len(missed_dsr))},
+    expected={"t": "int", "v": str(len(expected_dsr_ids)), "src": "BD-009:9.4"},
+    observed={"t": "int", "v": str(len(caught_dsr))},
     cmp_op="eq",
     verdict="PASS" if ok_dsr_neg else "FAIL",
     decision="caught" if ok_dsr_neg else "missed",
-    reason=None if ok_dsr_neg else f"invalid baseline={dsr_problems}, missed DSR bypasses={missed_dsr}",
+    reason=None if ok_dsr_neg else inventory_error or f"invalid baseline={dsr_problems}, missed DSR bypasses={sorted(missed_dsr)}",
     refusal=None,
     fault={
         "class": "CI_DSR_BYPASS",
@@ -804,6 +822,34 @@ writer.emit(
     },
     exec_rec=None,
     elapsed_ms=el_dsr_neg,
+)
+
+t0 = time.monotonic_ns()
+empty_caught, empty_error = pl_mod.check_dsr_plan_lint_mutations(dsr_script, {}, expected_dsr_ids)
+empty_rejected = not empty_caught and empty_error == (
+    f"DSR mutation inventory mismatch: missing={sorted(expected_dsr_ids)}, unexpected=[]"
+)
+trial_num += 1
+writer.emit(
+    step="mutation.dsr_empty_inventory",
+    gate=GATE,
+    stage=STAGE,
+    inputs={"dsr_aggregate": dsr_digest},
+    expected={"t": "int", "v": "1", "src": "BD-009:9.4"},
+    observed={"t": "int", "v": str(int(empty_rejected))},
+    cmp_op="eq",
+    verdict="PASS" if empty_rejected else "FAIL",
+    decision="caught" if empty_rejected else "missed",
+    reason=None if empty_rejected else f"empty inventory was not refused: caught={sorted(empty_caught)}, error={empty_error}",
+    refusal=None,
+    fault={
+        "class": "CI_DSR_EMPTY_MUTATION_INVENTORY",
+        "library": dsr_digest,
+        "trial": trial_num,
+        "control": "plan_lint:check_dsr_plan_lint_mutations" if empty_rejected else "missed",
+    },
+    exec_rec=None,
+    elapsed_ms=round((time.monotonic_ns() - t0) / 1_000_000.0, 3),
 )
 
 # ----------------------------------------------------------------------------

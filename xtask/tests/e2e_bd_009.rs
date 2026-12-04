@@ -66,6 +66,7 @@ fn plan_lint_self_test_and_fixtures_pass() {
         "mutation.historical_parity_input_substitution",
         "case.parity_pr4_known_answer",
         "case.parity_pr4_l8_07_clean",
+        "ci.dsr_aggregate_bypass_negatives",
         "ci.dsr_required_steps_and_receipts",
     ] {
         assert!(stdout.contains(case), "plan_lint.py --self-test did not run {case}: {stdout}");
@@ -116,8 +117,8 @@ fn e2e_bd_009_plan_lint() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
     assert!(
-        pass_count >= 48 && total_lines >= 50,
-        "expected >= 48 passed BD-009 steps (>= 50 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 49 && total_lines >= 51,
+        "expected >= 49 passed BD-009 steps (>= 51 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_out)
@@ -172,6 +173,7 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"mutation.scope_unclassified_file\"",
         "\"step\":\"ci.dsr_plan_lint_wiring\"",
         "\"step\":\"mutation.dsr_bypass_guards\"",
+        "\"step\":\"mutation.dsr_empty_inventory\"",
     ] {
         assert!(
             log_text.contains(required),
