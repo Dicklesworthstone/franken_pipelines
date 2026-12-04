@@ -195,7 +195,7 @@ fn daily_label_needs_whole_daily_runs_and_no_intraday_input() {
         let capped=compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:window},TemporalResolution::Intraday).unwrap();
         assert_eq!(capped.evidence().ceiling(),Ceiling::Uncalibrated);
     }
-    // Only integration coarsens time. Hourly heating values shifted by a declared
+    // No composed operator coarsens time. Hourly heating values shifted by a declared
     // map stay hourly, so a pushforward cannot relabel them daily (they could then
     // join a daily flow as a matching "daily" run and render hourly cells).
     let hourly_heat=input(reported(),Coverage::complete(domain("meter",0,DAY)).unwrap(),InputRole::Input,
