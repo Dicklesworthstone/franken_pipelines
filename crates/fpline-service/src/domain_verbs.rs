@@ -2596,6 +2596,8 @@ impl ServiceNode {
         computed.sort_by(|a, b| cmp_rational(*a, *b));
         let min_r = computed[0];
         let max_r = computed[computed.len() - 1];
+        data.insert("min_return_exact".into(), JsonValue::string(format!("{}/{}", min_r.numerator(), min_r.denominator())));
+        data.insert("max_return_exact".into(), JsonValue::string(format!("{}/{}", max_r.numerator(), max_r.denominator())));
         let rank_requested = match optional_bool_arg(args, "rank", false) {
             Ok(value) => value,
             Err(message) => return self.reply_refusal(verb, 201, "InvalidRankRequest", message, ExitCode::Usage, vec![]),
@@ -2618,12 +2620,24 @@ impl ServiceNode {
             } else {
                 "Ranking requires the admitted BD-085 population. Run the interval screen without --rank for the computed bounds."
             };
-            return self.reply_refusal_for(
+            let reply = self.reply_refusal_for(
                 Some(session), Some("CELL-SCR"), verb, 271, "RankRefused", reason, ExitCode::DomainLaw, vec![],
             );
+            let mut refusal_data = reply.envelope.data().clone();
+            refusal_data.extend(data);
+            let envelope = Envelope::new(fpline_envelope::EnvelopeSpec {
+                event: reply.envelope.event(),
+                verb: verb.into(),
+                anchor: reply.envelope.anchor().map(str::to_owned),
+                mode: reply.envelope.mode(),
+                data: refusal_data,
+                certificate: None,
+                warnings: vec![],
+                refusal: reply.envelope.refusal().cloned(),
+                next_actions: reply.envelope.next_actions().to_vec(),
+            }).expect("computed interval is valid FMT-ENV-1 refusal data");
+            return ServiceReply { envelope, ..reply };
         }
-        data.insert("min_return_exact".into(), JsonValue::string(format!("{}/{}", min_r.numerator(), min_r.denominator())));
-        data.insert("max_return_exact".into(), JsonValue::string(format!("{}/{}", max_r.numerator(), max_r.denominator())));
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok(verb, anchor, data, "ratebase ror_interval total-capital ROR screen complete".into())
     }

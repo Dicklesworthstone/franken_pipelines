@@ -7,7 +7,33 @@ use fpline_verbs::{
 use std::collections::BTreeMap;
 
 const VERBS: &str = include_str!("../catalog/verbs.toml");
-const REFUSALS: &str = "registry = \"refusals\"\nschema_version = 1\nepoch = 1\nrefusals = []\n";
+const REFUSALS: &str = r#"
+registry = "refusals"
+schema_version = 1
+epoch = 1
+
+[[refusals]]
+code = 271
+family = "evidence"
+exit = 3
+title = "RankRefused"
+why = "The interval spans a comparison median or the admitted return population is unavailable. The computed interval remains available."
+disposition = "read_or_compute"
+fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-271" }] }]
+retryable = false
+docs = "spec:19.8.8"
+
+[[refusals]]
+code = 561
+family = "integration"
+exit = 6
+title = "StaleAnchor"
+why = "The expected CELL-SCR head no longer matches the current head. Refresh the write witness before retrying."
+disposition = "read_or_compute"
+fix = [{ verb = "log.show", arguments = [{ name = "context", kind = "literal", value = "CELL-SCR" }] }]
+retryable = true
+docs = "spec:44.4"
+"#;
 const SCHEMA: &[u8] = include_bytes!("../catalog/stack-show.schema.json");
 pub const VERB: &str = "stack.show";
 
@@ -173,7 +199,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("kind", "Packet kind (ratebase).", false),
             str_arg("company_id", "CID bound to the committed screen.", true),
-            str_arg("screen_ref", "Committed CELL-SCR rsc_ screen reference.", true),
+            str_arg("screen_ref", "Committed CELL-SCR rsc_ reference. In the examples, substitute the registration's data.screen_id in both --screen and --key.", true),
             str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
         Some("prepare"),

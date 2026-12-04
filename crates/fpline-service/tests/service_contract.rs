@@ -2420,6 +2420,12 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             assert_eq!(straddle.exit, ExitCode::DomainLaw);
             assert_eq!(straddle.envelope.refusal().unwrap().code(), 271);
             assert!(straddle.human.contains("spans or touches the supplied comparison median"));
+            assert_eq!(straddle.envelope.data()["min_return_exact"], JsonValue::string("2/25"));
+            assert_eq!(straddle.envelope.data()["max_return_exact"], JsonValue::string("1/10"));
+            assert_eq!(straddle.envelope.data()["status"], JsonValue::string("screen-only"));
+            assert!(!straddle.envelope.data().contains_key("rank"));
+            let wire = straddle.envelope.encode_line().expect("encode bounded refusal data");
+            assert_eq!(fpline_envelope::validate_ndjson(&wire).unwrap(), straddle.envelope);
         }
         let mut no_population = ror.clone();
         no_population.insert("rank".into(), JsonValue::Bool(true));

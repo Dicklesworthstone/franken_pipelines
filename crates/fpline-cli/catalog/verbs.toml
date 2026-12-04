@@ -49,7 +49,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = []
+refusals = [271]
 idempotency = "none"
 examples = [
   { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
@@ -66,7 +66,7 @@ key_family = "rsc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:ratebase.screen.register:input:1"
 output_schema = "urn:fpline:ratebase.screen.register:output:1"
-refusals = []
+refusals = [271, 561]
 idempotency = "required"
 examples = [
   { description = "Record the FY2025 ROR screen for C000118 in sho.local.1. Use data.screen_id as SCREEN_ID_2025 in packet prepare after admitting the filing facts.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
@@ -96,7 +96,7 @@ key_family = "pkt"
 modes = ["S", "L"]
 input_schema = "urn:fpline:packet.prepare:input:1"
 output_schema = "urn:fpline:packet.prepare:output:1"
-refusals = []
+refusals = [561]
 idempotency = "required"
 examples = [
   { description = "Prepare the FY2025 packet. Replace SCREEN_ID_2025 in both positions with data.screen_id returned by the FY2025 screen register example.", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2025:FY2025:g0"] },

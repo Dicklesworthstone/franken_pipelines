@@ -269,6 +269,20 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     assert_eq!(record.get("class"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("effect"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("key_family"), Some(&JsonValue::string("rsc")));
+    for (verb, code, exit, title) in [
+        (compute, 271, 3, "RankRefused"),
+        (record, 271, 3, "RankRefused"),
+        (record, 561, 6, "StaleAnchor"),
+        (row("packet.prepare"), 561, 6, "StaleAnchor"),
+    ] {
+        let Some(JsonValue::Array(refusals)) = verb.get("refusals") else {
+            panic!("expected refusal metadata");
+        };
+        let refusal = refusals.iter().find(|value| value.get("code") == Some(&JsonValue::unsigned(code)))
+            .expect("missing published refusal");
+        assert_eq!(refusal.get("exit"), Some(&JsonValue::unsigned(exit)));
+        assert_eq!(refusal.get("title"), Some(&JsonValue::string(title)));
+    }
 
     // Filtered --cluster ratebase returns all 6 ratebase cluster verbs (<= 7 cluster limit).
     let rb_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
