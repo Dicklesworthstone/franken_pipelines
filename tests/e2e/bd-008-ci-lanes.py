@@ -28,6 +28,10 @@ LANES = [
     ("L3", "aarch64-apple-darwin", "debug"),
     ("L4", "aarch64-apple-darwin", "release"),
 ]
+DSR_RECIPE_SHA256 = {
+    "debug": "5a561f6af61c758b39cfcc6da1369ef79257d59309b942f97fc18ab12861f276",
+    "release": "369d4608673987c8d3229ae610db718ddc46279e8d64633b092899d883e037ba",
+}
 
 REQUIRED_14_CHECKS = [
     "check-roster",
@@ -186,45 +190,54 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     # Synthetic custody records exercise the CLI reader. This deliberately
     # incomplete lane set must never qualify, even with matching DSR records.
     workdir.mkdir()
-    lane_path = workdir / "L3.json"
-    lane = json.loads(Path(fpath("data/fixtures/bd-008/receipt_l3_seeded_fail.json")).read_bytes())
+    seed = json.loads(Path(fpath("data/fixtures/bd-008/receipt_l3_seeded_fail.json")).read_bytes())
     candidate = "a" * 40
-    lane.update(
-        evidence_class="live_ci", results_provenance="dsr_reported", dsr_config_digest=dsr_inputs["dsr_debug"],
-        candidate_rev=candidate, runner_model_family="claude", covered_build=True, roster_digest=roster_digest,
-        formats_output_digest=None,
-    )
-    lane_path.write_text(tl.canonical_json(lane), encoding="utf-8")
-    raw = lane_path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    recipe_sha = hashlib.sha256(Path(fpath("docs/delivery/bd-008-dsr-debug.yaml")).read_bytes()).hexdigest()
+    recipe_sha = DSR_RECIPE_SHA256["debug"]
     evidence = workdir / "dsr" / "debug"
     evidence.mkdir(parents=True)
     manifest_path = evidence / "manifest.json"
     state_path = evidence / "state.json"
     run_id = "9462bd5b-10d8-44d1-a918-121868bf8ef1"
     tool = "franken_pipelines-ci-debug"
-    native = {"host": "mmini", "method": "native", "target_triple": lane["target"]}
-    artifact = {"sha256": digest, "size_bytes": len(raw)}
     manifest = {
         "schema_version": "1.0.0", "tool": tool, "run_id": run_id, "source": {"git_sha": candidate},
         "status": "success", "summary": {"total": 2, "success": 2, "failed": 0},
-        "build_environments": [{**native, "target": "darwin/arm64"}],
-        "artifacts": [{**artifact, "name": lane_path.name, "target": "darwin/arm64", "target_triple": lane["target"]}],
+        "build_environments": [], "artifacts": [],
     }
-    collected = {**artifact, "path": str(lane_path)}
     state = {
         "tool": tool, "run_id": run_id, "git_sha": candidate, "status": "completed",
-        "context": {"repo_config_sha256": recipe_sha},
-        "target_statuses": {
-            "darwin/arm64": {"status": "completed", "host": "mmini", "result": {
-                **native, "platform": "darwin/arm64", "status": "success", "exit_code": 0,
-                "additional_artifacts": [collected], "resume_artifacts": [collected],
-            }},
-        },
+        "context": {"repo_config_sha256": recipe_sha}, "target_statuses": {},
     }
+    inputs = dict(base_inputs)
+    digest_by_lane = {}
+    for lane_id, target, platform_name, host in [
+        ("L1", LANES[0][1], "linux/amd64", "trj"), ("L3", LANES[2][1], "darwin/arm64", "mmini"),
+    ]:
+        lane = dict(seed)
+        lane.update(
+            lane_id=lane_id, target=target, evidence_class="live_ci", results_provenance="dsr_reported",
+            dsr_config_digest=dsr_inputs["dsr_debug"], candidate_rev=candidate, runner_model_family="claude",
+            covered_build=True, roster_digest=roster_digest, formats_output_digest=None,
+            diagnostic="seeded incomplete lane set",
+        )
+        lane_path = workdir / f"{lane_id}.json"
+        raw = tl.canonical_json(lane).encode("utf-8")
+        lane_path.write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        digest_by_lane[lane_id] = digest
+        inputs[f"lane:{lane_id}"] = tl.blake3_file(str(lane_path))
+        native = {"host": host, "method": "native", "target_triple": target}
+        artifact = {"sha256": digest, "size_bytes": len(raw)}
+        manifest["build_environments"].append({**native, "target": platform_name})
+        manifest["artifacts"].append({**artifact, "name": lane_path.name, "target": platform_name, "target_triple": target})
+        collected = {**artifact, "path": str(lane_path)}
+        state["target_statuses"][platform_name] = {
+            "status": "completed", "host": host, "result": {
+                **native, "platform": platform_name, "status": "success", "exit_code": 0,
+                "additional_artifacts": [collected], "resume_artifacts": [collected],
+            },
+        }
     argv = ["check-ci", "--aggregate-receipts", str(workdir), "--require-live", "--candidate-rev", candidate, "--json"]
-    inputs = {**base_inputs, "lane": tl.blake3_file(str(lane_path))}
 
     def case(name, trial, diagnostic, text):
         documents = {key: tl.blake3_file(str(path)) for key, path in (("manifest", manifest_path), ("state", state_path))
@@ -232,7 +245,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
 
         def verify(_stdout, _stderr, payload):
             errors = (payload or {}).get("diagnostics", [])
-            run = (payload or {}).get("dsr_run_evidence", {}).get("L3")
+            run = (payload or {}).get("dsr_run_evidence", {}).get("L1")
             return (
                 (payload or {}).get("qualified") is False and run is None
                 and any(diagnostic in error and text in error for error in errors),
@@ -247,26 +260,30 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     manifest_path.write_text(tl.canonical_json(manifest), encoding="utf-8")
     case("negative.missing_dsr_run_state", 32, "ci_dsr_manifest_read", "state.json")
     state_path.write_text(tl.canonical_json(state), encoding="utf-8")
-    expected = {
-        "run_id": run_id, "repo_config_sha256": f"sha256:{recipe_sha}", "lane_receipt_sha256": f"sha256:{digest}",
+    expected_run = {
+        "run_id": run_id, "repo_config_sha256": f"sha256:{recipe_sha}",
         "manifest_sha256": f"sha256:{hashlib.sha256(manifest_path.read_bytes()).hexdigest()}",
         "state_sha256": f"sha256:{hashlib.sha256(state_path.read_bytes()).hexdigest()}",
     }
+    expected = {lane_id: {**expected_run, "lane_receipt_sha256": f"sha256:{digest}"}
+                for lane_id, digest in digest_by_lane.items()}
     run_step(
         step="aggregate.dsr_manifest_binds_lane", argv=argv, expect_rc=1,
         inputs={**inputs, "manifest": tl.blake3_file(str(manifest_path)), "state": tl.blake3_file(str(state_path))},
         expected_src="BD-008/dsr-run-binding-partial-lane-set",
         extra_check=lambda _o, _e, p: (
-            (p or {}).get("qualified") is False and (p or {}).get("dsr_run_evidence", {}).get("L3") == expected,
-            f"expected exact binding for the present lane in a red aggregate: {p}",
+            (p or {}).get("qualified") is False and (p or {}).get("dsr_run_evidence") == expected,
+            f"expected exact bindings for both debug lanes in a red aggregate: {p}",
         ),
     )
 
+    linux_env, darwin_env = manifest["build_environments"]
+    linux_artifact, darwin_artifact = manifest["artifacts"]
     for name, trial, key, wrong, detail in [
         ("candidate", 33, "source", {"git_sha": "b" * 40}, "requested candidate"),
         ("run_id", 34, "run_id", "2ceccbd0-65a9-46bd-a3b6-159265ed5489", "same expected DSR run"),
-        ("host", 35, "build_environments", [{**native, "target": "darwin/arm64", "host": "impostor"}], "target and host"),
-        ("receipt", 36, "artifacts", [{**manifest["artifacts"][0], "sha256": "0" * 64}], "exact lane JSON artifact"),
+        ("host", 35, "build_environments", [{**linux_env, "host": "ts1"}, darwin_env], "target and host"),
+        ("receipt", 36, "artifacts", [{**linux_artifact, "sha256": "0" * 64}, darwin_artifact], "exact lane JSON artifact"),
     ]:
         manifest_path.write_text(tl.canonical_json({**manifest, key: wrong}), encoding="utf-8")
         case(f"mutation.dsr_manifest_{name}_mismatch", trial, "ci_dsr_manifest_", detail)
@@ -276,7 +293,7 @@ def check_dsr_manifest_binding(workdir: Path) -> None:
     state_path.write_text(tl.canonical_json(wrong_state), encoding="utf-8")
     case("mutation.dsr_recipe_hash_mismatch", 37, "ci_dsr_manifest_binding", "installed recipe SHA-256")
     wrong_state = copy.deepcopy(state)
-    wrong_state["target_statuses"]["darwin/arm64"]["result"]["exit_code"] = 1
+    wrong_state["target_statuses"]["linux/amd64"]["result"]["exit_code"] = 1
     state_path.write_text(tl.canonical_json(wrong_state), encoding="utf-8")
     case("mutation.dsr_target_failed", 38, "ci_dsr_manifest_lane", "successful native target")
 
@@ -343,13 +360,20 @@ try:
     check_pre_bootstrap_guard(Path(tmpdir) / "pre-bootstrap")
 
     # 1. Live full verification: lanes, dsr inputs, all 10 ADRs, golden rulings, roster.
+    observed_recipe_sha256 = {
+        mode: hashlib.sha256(Path(fpath(f"docs/delivery/bd-008-dsr-{mode}.yaml")).read_bytes()).hexdigest()
+        for mode in DSR_RECIPE_SHA256
+    }
     run_step(
         step="verify.live_all",
         argv=["check-ci", "--verify-all", "--json"],
         inputs={**base_inputs, "golden_manifest": golden_mf_digest, "lead_rulings": rulings_digest},
         expect_rc=0,
         expected_src="BD-008/live-verify-all",
-        extra_check=lambda _o, _e, p: (isinstance(p, dict) and p.get("verdict") == "PASS", "verdict!=PASS"),
+        extra_check=lambda _o, _e, p: (
+            isinstance(p, dict) and p.get("verdict") == "PASS" and observed_recipe_sha256 == DSR_RECIPE_SHA256,
+            f"verification verdict or recipe SHA-256 mismatch: {p}, {observed_recipe_sha256}",
+        ),
     )
 
     # 2. Pinned fixture suite verification (21 BLAKE3-pinned fixtures).

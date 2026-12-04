@@ -13,7 +13,7 @@ act_job_map:
   linux/amd64: null
   darwin/arm64: null
 host_paths:
-  ts1: /home/ubuntu/franken_pipelines
+  trj: /data/dsr-build-root/franken_pipelines
   mmini: /Users/jemanuel/projects/franken_pipelines-dsr
 target_triples:
   linux/amd64: x86_64-unknown-linux-gnu
@@ -21,7 +21,7 @@ target_triples:
 linux_glibc_floor: native
 cross_compile:
   linux/amd64:
-    host: ts1
+    host: trj
     env:
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
   darwin/arm64:

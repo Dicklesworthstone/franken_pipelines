@@ -13,10 +13,18 @@ pub(super) const AGGREGATE: &str = "tests/ci/bd-008-aggregate.sh";
 pub(super) const DEBUG_CONFIG: &str = "docs/delivery/bd-008-dsr-debug.yaml";
 pub(super) const RELEASE_CONFIG: &str = "docs/delivery/bd-008-dsr-release.yaml";
 
+pub(super) fn native_runner(target: &str) -> Option<(&'static str, &'static str)> {
+    match target {
+        "x86_64-unknown-linux-gnu" => Some(("linux/amd64", "trj")),
+        "aarch64-apple-darwin" => Some(("darwin/arm64", "mmini")),
+        _ => None,
+    }
+}
+
 const DRIVER_PIN: &str = "blake3:16e438bfa517765ddcbfa6bc1dbf08543574702a97bcc78167a8b3a24b9f119b";
 const AGGREGATE_PIN: &str = "blake3:5d3efbf7b489e533e80aa87914ffef507c805dd4706b1fcee2575710848a1264";
-const DEBUG_PIN: &str = "blake3:2d396ff3e6713cdd8e0ef32c10f07ed344d567f8cdd837165b126894bbef8811";
-const RELEASE_PIN: &str = "blake3:bebc00b2880624e9cd0df3a2ad2bd55578ef7528627a1179e30d8e6fb822196e";
+const DEBUG_PIN: &str = "blake3:23d687ce0a0c1dc334d0da576dcfe6f4551cf72009e017f50acc387a7a0414f9";
+const RELEASE_PIN: &str = "blake3:57e168f532c58df63e0be25a43f637d14ebff04237146784d24fd3876cf766b0";
 
 pub(super) const REQUIRED_STEPS: &[&str] = &[
     "cargo-deny-pin",
@@ -80,7 +88,7 @@ mod tests {
             (DRIVER, DRIVER_PIN, "if run_check check-roster roster_gate &&", "if : &&"),
             (DRIVER, DRIVER_PIN, "check-ci --validate-receipt", "check-ci --help"),
             (AGGREGATE, AGGREGATE_PIN, "--require-live", " "),
-            (DEBUG_CONFIG, DEBUG_PIN, "host: ts1", "host: mmini"),
+            (DEBUG_CONFIG, DEBUG_PIN, "host: trj", "host: ts1"),
             (RELEASE_CONFIG, RELEASE_PIN, "linux/amd64: null", "linux/amd64: lane"),
         ] {
             let raw = std::fs::read_to_string(root.join(relative)).unwrap();

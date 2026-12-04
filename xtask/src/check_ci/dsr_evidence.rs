@@ -155,11 +155,8 @@ impl RunEvidence {
                 "receipt recipe differs from the verified run recipe",
             ));
         }
-        let (platform, host) = match lane.target.as_str() {
-            "x86_64-unknown-linux-gnu" => ("linux/amd64", "ts1"),
-            "aarch64-apple-darwin" => ("darwin/arm64", "mmini"),
-            _ => return Err(invalid("unsupported native target")),
-        };
+        let (platform, host) = dsr_lanes::native_runner(&lane.target)
+            .ok_or_else(|| invalid("unsupported native target"))?;
         let target = self
             .state
             .get("target_statuses")

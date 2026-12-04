@@ -240,8 +240,9 @@ pub(crate) fn validate_lanes_toml(raw: &str, label: &str) -> Result<LanesConfig,
             if !is_valid_sha256_digest(&format!("sha256:{sha}")) {
                 errs.push(format!("ci_lanes_sha256 ({label}): lane `{id}` invalid cargo_deny_sha256"));
             }
-            let host = if target == "x86_64-unknown-linux-gnu" { "ts1" } else { "mmini" };
-            if toml_str(t, "dsr_host") != host {
+            if let Some((_, host)) = dsr_lanes::native_runner(target)
+                && toml_str(t, "dsr_host") != host
+            {
                 errs.push(format!("ci_lanes_dsr_host ({label}): lane `{id}` must name its native host `{host}`"));
             }
             for cls in ["Exact", "BitwisePortable"] {

@@ -10,7 +10,7 @@
     },
     {
       "path": "lanes.toml",
-      "blake3": "blake3:ead0079fc544a098628637653478e9f21e3747eb9173d2a0d8d4c156a6e0890d",
+      "blake3": "blake3:97c60499838517e50c7bf8db76c567d23ac4b14ed9c3ffc78173becc1240db94",
       "description": "Authoritative 4-tuple PO-NUM-3 determinism lane matrix (L1-L4), pinned toolchain nightly-2026-08-31, declared BuildProfiles, and pinned cargo-deny 0.20.2 SHA-256 checksums"
     }
   ]

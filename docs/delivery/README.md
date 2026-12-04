@@ -15,8 +15,8 @@ Durable delivery controls, CI lane definitions, and BDF-010 receipt contracts fo
 
 | Lane | Target Triple | Build Mode | Runner | Determinism Classes Compared |
 |---|---|---|---|---|
-| `L1` | `x86_64-unknown-linux-gnu` | `debug` | `ts1` | `Exact`, `BitwisePortable` |
-| `L2` | `x86_64-unknown-linux-gnu` | `release` | `ts1` | `Exact`, `BitwisePortable` |
+| `L1` | `x86_64-unknown-linux-gnu` | `debug` | `trj` | `Exact`, `BitwisePortable` |
+| `L2` | `x86_64-unknown-linux-gnu` | `release` | `trj` | `Exact`, `BitwisePortable` |
 | `L3` | `aarch64-apple-darwin` | `debug` | `mmini` | `Exact`, `BitwisePortable` |
 | `L4` | `aarch64-apple-darwin` | `release` | `mmini` | `Exact`, `BitwisePortable` |
 
@@ -30,7 +30,7 @@ Durable delivery controls, CI lane definitions, and BDF-010 receipt contracts fo
 
 ## Run and collect the native lanes
 
-The owner maintains `/Users/jemanuel/projects/franken_pipelines-dsr` as a build-only Git clone. Both recipes use it as `local_path` and as the native `mmini` checkout. dsr syncs source from that clone to `/home/ubuntu/franken_pipelines` on `ts1`. Before each run, fetch the candidate commit into the build clone, detach at its SHA, and confirm that `git status --porcelain --untracked-files=all` is empty.
+The owner maintains `/Users/jemanuel/projects/franken_pipelines-dsr` as a build-only Git clone. Both recipes use it as `local_path` and as the native `mmini` checkout. dsr syncs source from that clone to `/data/dsr-build-root/franken_pipelines` on `trj`. Before each run, fetch the candidate commit into the build clone, detach at its SHA, and confirm that `git status --porcelain --untracked-files=all` is empty.
 
 ```sh
 candidate='FULL_CANDIDATE_SHA'
