@@ -566,16 +566,14 @@ pub fn compose(
 /// The output grain is bound to support, never to the caller's label (NL-20).
 /// Pointwise and Integrate are the operators that can keep only part of an
 /// input's support (union, join, weighted mix and pushforward retain every
-/// input's mapped support by construction).
+/// input's mapped support by construction). Whether an Intraday input may feed
+/// a daily label is decided for every operator in `refuse_daily_label_on_finer_input`.
 ///
 /// The claim layer has no period calendar, and support merges adjacent cells,
 /// so it cannot tell where a day boundary falls inside a contiguous run (gas
 /// days are 23, 24 or 25 hours and a domain need not start on a boundary). A
-/// daily label is therefore admitted only where daily grain follows from the
-/// declared inputs alone:
-/// - no input is declared Intraday, because the finest declared input grain
-///   bounds the output (hourly heating values over a daily flow give hourly
-///   values even when their support merges to one day);
+/// daily label over daily-or-coarser inputs is therefore admitted only where
+/// daily grain follows from the declared support alone:
 /// - each contiguous component of every daily-or-coarser input's domain is kept
 ///   whole or dropped whole (fewer subjects, or separate runs), never cut;
 /// - the output lies inside every such input's declared domain, so an Integrate
@@ -589,14 +587,10 @@ fn refuse_daily_label_on_slice(
     inputs: &[&ClaimInput], output: &Support, output_resolution: TemporalResolution,
 ) -> Result<(), ClaimError> {
     if output_resolution != TemporalResolution::DailyOrCoarser { return Ok(()); }
-    let slice = |detail: &'static str| refuse(RefusalCode::IntradayCap, "NL-20", detail);
-    if inputs.iter().any(|input| input.parts.resolution == TemporalResolution::Intraday) {
-        return Err(slice("an intraday input makes the output intraday, so it cannot be labelled daily"));
-    }
-    for input in inputs {
+    for input in inputs.iter().filter(|input| input.parts.resolution == TemporalResolution::DailyOrCoarser) {
         let domain = input.parts.coverage.domain();
         if !output.is_subset_of(domain)? {
-            return Err(slice("a daily label cannot cover time outside a daily input's declared domain"));
+            return Err(refuse(RefusalCode::IntradayCap, "NL-20", "a daily label cannot cover time outside a daily input's declared domain"));
         }
         // One linear intersection. Its pieces and the domain's components are both
         // sorted by subject then time, so a forward pointer pairs each piece with
@@ -606,9 +600,26 @@ fn refuse_daily_label_on_slice(
         for piece in domain.intersection(output)?.cells() {
             while components.get(index).is_some_and(|component| component < piece) { index += 1; }
             if components.get(index) != Some(piece) {
-                return Err(slice("a cut inside a contiguous run of daily-or-coarser support is intraday output and cannot be labelled daily"));
+                return Err(refuse(RefusalCode::IntradayCap, "NL-20", "a cut inside a contiguous run of daily-or-coarser support is intraday output and cannot be labelled daily"));
             }
         }
+    }
+    Ok(())
+}
+
+/// Integrate is the only operator that aggregates time: an Intraday rate summed
+/// over a window is a total over that window, so it may carry a daily label (any
+/// daily input it touches is held to `refuse_daily_label_on_slice`). Every other
+/// operator (pointwise, union, spatial aggregate, identity join, pushforward and
+/// the weighted mix) keeps each output cell's duration, so an Intraday input keeps
+/// the output Intraday. Without this, hourly values relabelled daily by a
+/// pushforward could join a daily flow and render hourly cells above the cap.
+fn refuse_daily_label_on_finer_input(
+    inputs: &[&ClaimInput], operator: Operator, output_resolution: TemporalResolution,
+) -> Result<(), ClaimError> {
+    if output_resolution == TemporalResolution::DailyOrCoarser && operator != Operator::Integrate
+        && inputs.iter().any(|input| input.parts.resolution == TemporalResolution::Intraday) {
+        return Err(refuse(RefusalCode::IntradayCap, "NL-20", "only integration aggregates time; an intraday input keeps this output intraday, so it cannot be labelled daily"));
     }
     Ok(())
 }
@@ -636,6 +647,7 @@ fn compose_material(
     validity: TimeInterval, dimension: Dimension, output_resolution: TemporalResolution,
 ) -> Result<DerivedState, ClaimError> {
     validate_material_inputs(inputs, transform)?;
+    refuse_daily_label_on_finer_input(inputs, transform.contract.operator, output_resolution)?;
     let first = inputs.first().ok_or_else(|| ClaimError::invalid("inputs", "empty material input"))?;
     let mut cap = Ceiling::Measured;
     if !coverage.imputed().is_empty() { cap = Ceiling::Uncalibrated; }
