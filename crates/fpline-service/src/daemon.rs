@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use fpline_core::hash::{Hasher, hash};
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{
-    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Envelope, ExitCode, JsonValue,
-    Mode, Refusal, json,
+    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Disposition, Envelope, ExitCode,
+    JsonValue, Mode, Refusal, json,
 };
 use fpline_ledger::{
     Anchor, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
@@ -402,7 +402,7 @@ impl ServiceNode {
             .authenticate(&req.credential, req.peer_uid, &req.audience)
         {
             Ok(s) => s.clone(),
-            Err(e) => return self.reply_auth_err(&req.verb, &e),
+            Err(e) => return self.reply_auth_err_unauthenticated(&req.verb, &e),
         };
 
         match req.verb.as_str() {
@@ -452,7 +452,9 @@ impl ServiceNode {
             "explain.id" => self.handle_explain_id(&session, &req.args),
             "cert.show" => self.handle_cert_show(&session, &req.args),
             "snapshot.export_public" => self.handle_export_public_snapshot(&session),
-            _ => self.reply_refusal(
+            _ => self.reply_refusal_for(
+                Some(&session),
+                None,
                 "service.dispatch",
                 201,
                 "UnknownVerb",
@@ -702,7 +704,7 @@ impl ServiceNode {
                             542,
                             "QuarantineWriteFailed",
                             &format!("failed creating quarantine dir: {e}"),
-                            ExitCode::FoundationIo,
+                            ExitCode::Degraded,
                             vec![],
                         );
                     }
@@ -727,7 +729,7 @@ impl ServiceNode {
                             542,
                             "QuarantineWriteFailed",
                             &format!("failed persisting torn tail quarantine: {e}"),
-                            ExitCode::FoundationIo,
+                            ExitCode::Degraded,
                             vec![],
                         );
                     }
@@ -1084,7 +1086,7 @@ impl ServiceNode {
                     542,
                     "RepairInspectFailed",
                     &e,
-                    ExitCode::FoundationIo,
+                    ExitCode::Degraded,
                     vec![],
                 );
             }
@@ -1116,7 +1118,7 @@ impl ServiceNode {
                     542,
                     "RepairPrepareFailed",
                     &e.to_string(),
-                    ExitCode::FoundationIo,
+                    ExitCode::Degraded,
                     vec![],
                 );
             }
@@ -1207,7 +1209,9 @@ impl ServiceNode {
                     );
                 }
                 IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal(
+                    return self.reply_refusal_for(
+                        Some(session),
+                        None,
                         "repair.run",
                         560,
                         "KeyConflict",
@@ -1260,7 +1264,9 @@ impl ServiceNode {
             Ok(r) => r,
             Err(e) => {
                 if e.exit_code() == 6 {
-                    return self.reply_refusal(
+                    return self.reply_refusal_for(
+                        Some(session),
+                        Some(plan.context.as_str()),
                         "repair.run",
                         561,
                         "StaleAnchor",
@@ -1269,12 +1275,14 @@ impl ServiceNode {
                         vec![],
                     );
                 }
-                return self.reply_refusal(
+                return self.reply_refusal_for(
+                    Some(session),
+                    Some(plan.context.as_str()),
                     "repair.run",
                     542,
                     "RepairRunFailed",
                     &e.to_string(),
-                    ExitCode::FoundationIo,
+                    ExitCode::Degraded,
                     vec![],
                 );
             }
@@ -1300,15 +1308,18 @@ impl ServiceNode {
 
         if let Some(key) = scoped_key {
             let outcome_json = json::encode(&receipt_obj).unwrap_or_default();
-            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+            let rec = StoredIdempotencyRecord {
                 key,
                 request_digest: req_digest,
                 origin_principal: session.principal_id.clone(),
                 status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]),
                 outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
-            }) {
-                // Repair generation switch already committed durably; report 505 Indeterminate (exit 9).
-                return self.reply_refusal(
+            };
+            self.idempotency.record_committed_in_memory(rec);
+            if let Err(e) = self.idempotency.persist() {
+                return self.reply_refusal_for(
+                    Some(session),
+                    Some(receipt.context.as_str()),
                     "repair.run",
                     505,
                     "Indeterminate",
@@ -1320,7 +1331,9 @@ impl ServiceNode {
         }
 
         if let Err(e) = self.publish_current_anchor() {
-            return self.reply_refusal(
+            return self.reply_refusal_for(
+                Some(session),
+                Some(receipt.context.as_str()),
                 "repair.run",
                 505,
                 "Indeterminate",
@@ -1330,7 +1343,9 @@ impl ServiceNode {
             );
         }
         if let Err(e) = self.rebuild_projection_from_ledger() {
-            return self.reply_refusal(
+            return self.reply_refusal_for(
+                Some(session),
+                Some(receipt.context.as_str()),
                 "repair.run",
                 541,
                 "ProjectionRebuildFailed",
@@ -1399,7 +1414,9 @@ impl ServiceNode {
                     );
                 }
                 IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal(
+                    return self.reply_refusal_for(
+                        Some(session),
+                        Some("CELL-FIL"),
                         "filing.ingest",
                         560,
                         "KeyConflict",
@@ -1592,7 +1609,7 @@ impl ServiceNode {
                     542,
                     "CasWriteFailed",
                     &e.to_string(),
-                    ExitCode::FoundationIo,
+                    ExitCode::Degraded,
                     vec![],
                 );
             }
@@ -1640,9 +1657,11 @@ impl ServiceNode {
                     3 => (101, "CommitLawRefused", ExitCode::DomainLaw),
                     7 => (306, "DuplicateWriter", ExitCode::Authorization),
                     9 => (505, "Indeterminate", ExitCode::Indeterminate),
-                    _ => (542, "LedgerAppendFailed", ExitCode::FoundationIo),
+                    _ => (542, "LedgerAppendFailed", ExitCode::Degraded),
                 };
-                return self.reply_refusal(
+                return self.reply_refusal_for(
+                    Some(session),
+                    Some("CELL-FIL"),
                     "filing.ingest",
                     code,
                     title,
@@ -1655,6 +1674,26 @@ impl ServiceNode {
         let _ = self
             .supervisor
             .record_verified_commit(ContextId::CellFil.as_str(), receipt.seq);
+
+        // Record in-memory idempotency IMMEDIATELY after authoritative ledger commit
+        // so any post-commit failure (projection/anchor/idempotency disk) still prevents
+        // duplicate CELL-FIL appends on same-process retry.
+        if let Some(ref key) = scoped_key {
+            let prelim = JsonValue::Object(BTreeMap::from([
+                ("already_prepared".into(), JsonValue::Bool(false)),
+                ("fact_id".into(), JsonValue::string(&fact_id)),
+                ("seq".into(), JsonValue::unsigned(receipt.seq)),
+                ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),
+            ]));
+            let prelim_json = json::encode(&prelim).unwrap_or_default();
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+                key: key.clone(),
+                request_digest: req_digest.clone(),
+                origin_principal: session.principal_id.clone(),
+                status_ref: format!("fil_{:08}", receipt.seq),
+                outcome_json: String::from_utf8_lossy(&prelim_json).into_owned(),
+            });
+        }
 
         // 3. Project batch into `ProjectionStore` and seal new whole cut.
         let row = FilingFactRow {
@@ -1683,7 +1722,9 @@ impl ServiceNode {
         if let Err(e) = self.projection.apply_batch(&proj_batch) {
             self.projection
                 .begin_rebuild("projection apply failed after authoritative ledger commit");
-            return self.reply_refusal(
+            return self.reply_refusal_for(
+                Some(session),
+                Some("CELL-FIL"),
                 "filing.ingest",
                 541,
                 "ProjectionRebuilding",
@@ -1699,7 +1740,9 @@ impl ServiceNode {
             Err(e) => {
                 self.projection
                     .begin_rebuild("anchor publish failed after authoritative ledger commit");
-                return self.reply_refusal(
+                return self.reply_refusal_for(
+                    Some(session),
+                    Some("CELL-FIL"),
                     "filing.ingest",
                     505,
                     "Indeterminate",
@@ -1715,7 +1758,9 @@ impl ServiceNode {
             Err(e) => {
                 self.projection
                     .begin_rebuild("projection cut seal failed after authoritative commit");
-                return self.reply_refusal(
+                return self.reply_refusal_for(
+                    Some(session),
+                    Some("CELL-FIL"),
                     "filing.ingest",
                     541,
                     "CutSealFailed",
@@ -1747,7 +1792,9 @@ impl ServiceNode {
                 outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
             }) {
                 // Ledger already committed durably; report 505 Indeterminate (exit 9), never exit 5.
-                return self.reply_refusal(
+                return self.reply_refusal_for(
+                    Some(session),
+                    Some("CELL-FIL"),
                     "filing.ingest",
                     505,
                     "Indeterminate",
@@ -2308,7 +2355,7 @@ impl ServiceNode {
                 542,
                 "SnapshotWriteFailed",
                 &e.to_string(),
-                ExitCode::FoundationIo,
+                ExitCode::Degraded,
                 vec![],
             );
         }
@@ -2358,6 +2405,33 @@ impl ServiceNode {
         data: BTreeMap<String, JsonValue>,
         human: String,
     ) -> ServiceReply {
+        // BD-019: enforce unified wording lint over EVERY rendered human prose line emitted by fplined!
+        if let Some(ref lint) = self.wording {
+            let ctx = if verb.starts_with("ratebase.")
+                || verb.starts_with("tariff.")
+                || verb.starts_with("packet.")
+            {
+                RenderContext::Ratebase
+            } else {
+                RenderContext::AllRenders
+            };
+            let verdict = lint.check_text(ctx, &human);
+            if !verdict.passed {
+                let first = &verdict.findings[0];
+                return self.reply_refusal(
+                    verb,
+                    first.refusal_code,
+                    if first.refusal_code == 307 {
+                        "FlagAssertion"
+                    } else {
+                        "BannedWording"
+                    },
+                    &first.replacement,
+                    ExitCode::Authorization,
+                    vec![first.rule_id.clone()],
+                );
+            }
+        }
         match Envelope::result(verb, anchor, self.mode, data) {
             Ok(envelope) => ServiceReply {
                 envelope,
@@ -2369,14 +2443,29 @@ impl ServiceNode {
                 542,
                 "EnvelopeEncodeFailed",
                 &format!("failed encoding FMT-ENV-1 result envelope: {e}"),
-                ExitCode::FoundationIo,
+                ExitCode::Degraded,
                 vec![],
             ),
         }
     }
 
     pub(crate) fn reply_auth_err(&self, verb: &str, err: &AuthError) -> ServiceReply {
-        self.reply_refusal(
+        self.reply_refusal_for(
+            None,
+            None,
+            verb,
+            err.refusal_code(),
+            err.title(),
+            &err.to_string(),
+            ExitCode::Authorization,
+            vec![],
+        )
+    }
+
+    fn reply_auth_err_unauthenticated(&self, verb: &str, err: &AuthError) -> ServiceReply {
+        self.reply_refusal_for(
+            None,
+            None,
             verb,
             err.refusal_code(),
             err.title(),
@@ -2395,13 +2484,28 @@ impl ServiceNode {
         exit: ExitCode,
         evidence: Vec<String>,
     ) -> ServiceReply {
+        self.reply_refusal_for(None, None, verb, code, title, why, exit, evidence)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reply_refusal_for(
+        &self,
+        session: Option<&VerifiedSession>,
+        context_hint: Option<&str>,
+        verb: &str,
+        code: u16,
+        title: &str,
+        why: &str,
+        exit: ExitCode,
+        evidence: Vec<String>,
+    ) -> ServiceReply {
         let safe_title = sanitize_envelope_token(title, "ServiceRefusal");
         let safe_why = sanitize_envelope_token(why, "Operation refused.");
         let safe_evidence: Vec<String> = evidence
             .iter()
             .map(|e| sanitize_envelope_token(e, "evidence"))
             .collect();
-        let next_actions = self.default_next_actions_for_refusal(code);
+        let next_actions = self.eligible_next_actions_for_refusal(session, context_hint, code);
         let refusal = Refusal::new(code, &safe_title, &safe_why, safe_evidence, next_actions.clone())
             .expect("sanitized FMT-ENV-1 refusal");
         let envelope = Envelope::from_outcome(
@@ -2419,24 +2523,60 @@ impl ServiceNode {
         }
     }
 
-    fn default_next_actions_for_refusal(&self, code: u16) -> Vec<Action> {
+    /// Build caller-eligible typed `FMT-ENV-1` `next_actions`:
+    /// - NEVER suggests `doctor.run` or `log.show` unless the authenticated caller holds `OperatorRead`;
+    /// - Binds the exact ledger `context` (e.g. `CELL-DEC`, `CELL-SCR`, `CELL-FIL`) on `log.show`;
+    /// - Falls back to `explain.id` (requires `PublicRead`) for authenticated non-operator callers,
+    ///   or `Action::wait(Disposition::HumanReview, ...)` for unauthenticated / auth failures.
+    fn eligible_next_actions_for_refusal(
+        &self,
+        session: Option<&VerifiedSession>,
+        context_hint: Option<&str>,
+        code: u16,
+    ) -> Vec<Action> {
+        let has_operator = session.is_some_and(|s| s.roles.contains(&ServiceRoleCap::OperatorRead));
+        let has_public = session.is_some_and(|s| s.roles.contains(&ServiceRoleCap::PublicRead));
+        let principal = session.map_or("unauthenticated", |s| s.principal_id.as_str());
+
+        if matches!(code, 305 | 306 | 309) && session.is_none() {
+            return Action::wait(
+                Disposition::AwaitOutcome,
+                format!("FPLINE-REF-{code:03}"),
+                "Authenticate with a valid session credential holding the required role and surface.",
+            )
+            .into_iter()
+            .collect();
+        }
+
         let (verb_id, args, why) = match code {
-            540..=542 => (
+            540..=542 if has_operator => (
                 "doctor.run",
                 BTreeMap::new(),
                 "Inspect daemon health, ledger F2 segment integrity, and projection cut.",
             ),
-            560 | 561 => (
-                "log.show",
-                BTreeMap::new(),
-                "Inspect committed ledger sequence before retrying with a fresh key or witness.",
-            ),
-            505 => (
-                "log.show",
-                BTreeMap::new(),
-                "Write status is indeterminate; inspect ledger or replay the identical idempotency key.",
-            ),
-            _ => (
+            560 | 561 if has_operator => {
+                let mut a = BTreeMap::new();
+                if let Some(ctx) = context_hint {
+                    a.insert("context".into(), JsonValue::string(ctx));
+                }
+                (
+                    "log.show",
+                    a,
+                    "Inspect committed ledger sequence before retrying with a fresh key or witness.",
+                )
+            }
+            505 if has_operator => {
+                let mut a = BTreeMap::new();
+                if let Some(ctx) = context_hint {
+                    a.insert("context".into(), JsonValue::string(ctx));
+                }
+                (
+                    "log.show",
+                    a,
+                    "Write status is indeterminate; inspect ledger or replay the identical idempotency key.",
+                )
+            }
+            _ if has_public || session.is_none() => (
                 "explain.id",
                 BTreeMap::from([(
                     "id".into(),
@@ -2444,17 +2584,22 @@ impl ServiceNode {
                 )]),
                 "Inspect refusal code semantics, owner block, cause parents, and allowed exit codes.",
             ),
+            _ => {
+                return Action::wait(
+                    Disposition::Terminal,
+                    format!("FPLINE-REF-{code:03}"),
+                    "Caller holds no eligible read verb for follow-up inspection.",
+                )
+                .into_iter()
+                .collect();
+            }
         };
         let row = VerbRow {
             id: verb_id.into(),
             class: VerbClass::Read,
             effect: VerbEffect::None,
             key_family: None,
-            modes: vec![
-                fpline_registry::Mode::Gym,
-                fpline_registry::Mode::Shadow,
-                fpline_registry::Mode::Live,
-            ],
+            modes: vec![self.mode.into_registry_mode()],
             input_schema: "fpline.read/1".into(),
             output_schema: "fpline.env/1".into(),
             refusals: vec![],
@@ -2476,11 +2621,25 @@ impl ServiceNode {
         let ctx = ActionContext {
             world: self.sessions.active_world(),
             mode: self.mode,
-            principal: "caller",
-            interactive: false,
+            principal,
+            interactive: session.is_some_and(|s| s.surface == crate::session::CallerSurface::InteractiveHuman),
             expected_schema_version: 1,
         };
         Action::from_registry(&row, spec, &ctx).into_iter().collect()
+    }
+}
+
+trait ModeToRegistry {
+    fn into_registry_mode(self) -> fpline_registry::Mode;
+}
+
+impl ModeToRegistry for Mode {
+    fn into_registry_mode(self) -> fpline_registry::Mode {
+        match self {
+            Mode::Gym => fpline_registry::Mode::Gym,
+            Mode::Shadow => fpline_registry::Mode::Shadow,
+            Mode::LiveAdvisory => fpline_registry::Mode::Live,
+        }
     }
 }
 
@@ -2645,7 +2804,7 @@ fn parse_optional_decimal_bound(
     Ok(Some((mantissa, scale)))
 }
 
-fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {
+pub(crate) fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {
     let source_cas_digest = delta
         .cas_root
         .map(|d| *d.as_bytes())

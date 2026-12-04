@@ -115,12 +115,17 @@ impl IdempotencyTable {
         self.records.entry(record.key.clone()).or_insert(record);
     }
 
-    /// Record a committed outcome durably via `fpline-runtime::publish_durable_with_fs`.
-    /// Mutates the in-memory map ONLY after the durable publish succeeds.
-    pub fn commit(&mut self, record: StoredIdempotencyRecord) -> Result<(), String> {
-        let mut staged = self.records.clone();
-        staged.insert(record.key.clone(), record.clone());
-        let arr: Vec<JsonValue> = staged
+    /// Record a committed ledger outcome in memory immediately after an authoritative
+    /// ledger append succeeds, BEFORE anchor publish or disk persistence, so a same-process
+    /// retry after a post-commit 505 Indeterminate can NEVER append a second batch.
+    pub fn record_committed_in_memory(&mut self, record: StoredIdempotencyRecord) {
+        self.records.insert(record.key.clone(), record);
+    }
+
+    /// Persist the current in-memory table durably to `idempotency.json`.
+    pub fn persist(&self) -> Result<(), String> {
+        let arr: Vec<JsonValue> = self
+            .records
             .values()
             .map(|r| {
                 JsonValue::Object(BTreeMap::from([
@@ -146,7 +151,14 @@ impl IdempotencyTable {
             false,
         )
         .map_err(|e| format!("durable commit idempotency table: {e}"))?;
-        self.records.insert(record.key.clone(), record);
         Ok(())
+    }
+
+    /// Record a committed outcome in memory immediately and persist durably.
+    /// Keeps the in-memory entry even if disk persistence fails so subsequent same-process
+    /// retries never double-commit after an authoritative ledger append.
+    pub fn commit(&mut self, record: StoredIdempotencyRecord) -> Result<(), String> {
+        self.records.insert(record.key.clone(), record);
+        self.persist()
     }
 }

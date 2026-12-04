@@ -72,7 +72,7 @@ fn invoke(
         ["--help"] | ["stack", "show", "--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing ingest|query, tariff search|ceiling, ratebase pct|kahn, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run]|known-answer [run]|pct|kahn, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
@@ -106,8 +106,11 @@ fn invoke(
             argv.extend_from_slice(args);
             let parsed = catalog.parse_cli(&argv)?;
             let handler = catalog.handler_for(&parsed)?;
+            let Handler::OfflineStackShow(func) = handler else {
+                return Err(SurfaceError::InvalidArgument);
+            };
             let row = parsed.arguments().get("row").and_then(JsonValue::as_str);
-            data = handler(snapshot, row).ok_or(SurfaceError::InvalidArgument)?;
+            data = func(snapshot, row).ok_or(SurfaceError::InvalidArgument)?;
             let mut human = String::from("Public build snapshot of franken-stack.lock (stale)\n");
             if let Some(JsonValue::Array(rows)) = data.get("rows") {
                 for item in rows {
@@ -205,4 +208,16 @@ fn main() -> process::ExitCode {
         );
     }
     process::ExitCode::from(reply.exit as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_command_catalog_builds_without_error() {
+        let snapshot = Snapshot::embedded().expect("embedded stack snapshot");
+        let cat = catalog::build(&snapshot).expect("embedded command catalog must validate cleanly");
+        assert!(cat.robot_docs(DocsFilter::All).is_ok());
+    }
 }

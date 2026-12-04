@@ -504,6 +504,72 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("as_of".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--as-of-date" if i + 1 < rest.len() => {
+                args.insert("as_of_date".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--vintage" if i + 1 < rest.len() => {
+                let v: u64 = rest[i + 1].parse().map_err(|_| "invalid --vintage")?;
+                args.insert("vintage".into(), JsonValue::unsigned(v));
+                i += 2;
+            }
+            "--oracle" if i + 1 < rest.len() => {
+                args.insert("oracle".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--index-year" if i + 1 < rest.len() => {
+                let y: u64 = rest[i + 1].parse().map_err(|_| "invalid --index-year")?;
+                args.insert("index_year".into(), JsonValue::unsigned(y));
+                i += 2;
+            }
+            "--record-screen" => {
+                args.insert("record_screen".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--metric" if i + 1 < rest.len() => {
+                args.insert("metric".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--source-sha256" if i + 1 < rest.len() => {
+                args.insert("source_sha256".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--receipt-digest" if i + 1 < rest.len() => {
+                args.insert("receipt_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--snapshot-sha256" if i + 1 < rest.len() => {
+                args.insert("snapshot_sha256".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--linkbase-sha256" if i + 1 < rest.len() => {
+                args.insert("linkbase_sha256".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--tolerance-sha256" if i + 1 < rest.len() => {
+                args.insert("tolerance_sha256".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--revenue-cents" if i + 1 < rest.len() => {
+                args.insert("revenue_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--filed-cos-cents" if i + 1 < rest.len() => {
+                args.insert("filed_cos_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--operating-income-cents" if i + 1 < rest.len() => {
+                args.insert("operating_income_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--net-utility-plant-cents" if i + 1 < rest.len() => {
+                args.insert("net_utility_plant_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--adit-cents" if i + 1 < rest.len() => {
+                args.insert("adit_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--recipe" if i + 1 < rest.len() => {
                 args.insert("recipe".into(), JsonValue::string(rest[i + 1]));
                 i += 2;

@@ -17,10 +17,10 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
         vec!["doctor"],
         vec!["log", "show", "--context", "CELL-FIL"],
         vec!["filing", "query"],
-        vec!["filing", "get", "ff_001", "--as-of", "anc_0000000000000001"],
+        vec!["filing", "get", "ff_001", "--as-of", "anc_0000000000000001", "--vintage", "1"],
         vec!["filing", "ingest", "--fact-id", "f1", "--amount-mantissa", "100"],
-        vec!["open", "list", "--owner", "--blocking", "M0"],
-        vec!["open", "show", "OPEN-EBB-HARVEST"],
+        vec!["open", "list", "--owner", "--blocking", "M0", "--as-of-date", "2026-12-03"],
+        vec!["open", "show", "OPEN-EBB-HARVEST", "--as-of", "anc_0000000000000001"],
         vec![
             "open",
             "resolve",
@@ -30,8 +30,8 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
             "--gates-rerun",
             "GATE-OPEN-01",
         ],
-        vec!["ratebase", "screen", "run", "--recipe", "pct", "--require-complete"],
-        vec!["ratebase", "known-answer", "run", "KA-RB-01"],
+        vec!["ratebase", "screen", "run", "--recipe", "ror_interval", "--metric", "return_on_rate_base", "--record-screen"],
+        vec!["ratebase", "known-answer", "run", "KA-RB-02", "--oracle", "ferc-july-2026", "--index-year", "2026"],
         vec!["repair", "prepare", "--context", "CELL-FIL"],
         vec!["cert", "show", "--cert-id", "cert_001"],
         vec!["explain", "FPLINE-REF-381"],
@@ -214,6 +214,8 @@ fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
             .env("FPLINE_SOCKET", &sock_path)
             .output()
             .expect("spawn fpline against mock socket");
+        // Wake mock listener if fpline exited before connecting so join never hangs.
+        let _ = std::os::unix::net::UnixStream::connect(&sock_path);
         let _ = server.join();
         let _ = fs::remove_file(&sock_path);
         let _ = fs::remove_dir(&sock_dir);
@@ -226,4 +228,47 @@ fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
         let env = validate_ndjson(&out.stdout).expect("schema-valid FMT-ENV-1 505 envelope");
         assert_eq!(env.refusal().expect("refusal").code(), 505);
     }
+}
+
+#[test]
+fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["robot-docs"])
+        .output()
+        .expect("spawn fpline robot-docs");
+    assert_eq!(out.status.code(), Some(0), "robot-docs failed: {out:?}");
+    let env = validate_ndjson(&out.stdout).expect("valid FMT-ENV-1");
+    let Some(JsonValue::Array(verbs)) = env.data()["catalog"].get("verbs") else {
+        panic!("expected verbs array");
+    };
+    let ids: Vec<&str> = verbs
+        .iter()
+        .filter_map(|v| v.get("id").and_then(JsonValue::as_str))
+        .collect();
+    for expected in [
+        "stack.show",
+        "filing.get",
+        "tariff.ceiling.run",
+        "ratebase.screen.run",
+        "ratebase.known-answer.run",
+        "packet.prepare",
+        "open.list",
+        "open.show",
+        "open.resolve",
+        "repair.run",
+    ] {
+        assert!(ids.contains(&expected), "robot-docs catalog missing {expected}: {ids:?}");
+    }
+
+    // Filtered --cluster ratebase returns all 5 ratebase cluster verbs (<= 7 cluster limit).
+    let rb_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["robot-docs", "--cluster", "ratebase"])
+        .output()
+        .expect("spawn fpline robot-docs --cluster ratebase");
+    assert_eq!(rb_out.status.code(), Some(0));
+    let rb_env = validate_ndjson(&rb_out.stdout).expect("valid FMT-ENV-1");
+    let Some(JsonValue::Array(rb_verbs)) = rb_env.data()["catalog"].get("verbs") else {
+        panic!("expected ratebase verbs array");
+    };
+    assert_eq!(rb_verbs.len(), 5);
 }

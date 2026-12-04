@@ -40,6 +40,7 @@ fn main() -> process::ExitCode {
     let mut data_dir = PathBuf::from("./fplined-data");
     let mut socket_path = PathBuf::from("./fplined-data/fplined.sock");
     let mut credential_out: Option<PathBuf> = None;
+    let mut owner_credential_out: Option<PathBuf> = None;
     let mut max_requests: Option<usize> = None;
 
     let mut i = 0;
@@ -67,6 +68,10 @@ fn main() -> process::ExitCode {
                 credential_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--owner-credential-out" if i + 1 < args.len() => {
+                owner_credential_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--max-requests" if i + 1 < args.len() => {
                 match args[i + 1].parse::<usize>() {
                     Ok(n) => max_requests = Some(n),
@@ -79,7 +84,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--max-requests N]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--max-requests N]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -207,6 +212,83 @@ fn main() -> process::ExitCode {
         bootstrap_cred.credential_id,
         cred_path.display()
     );
+
+    if let Some(owner_path) = owner_credential_out {
+        let owner_roles: BTreeSet<ServiceRoleCap> = [
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::Owner,
+        ]
+        .into_iter()
+        .collect();
+        let owner_cred = node.sessions_mut().issue(
+            "owner-local",
+            owner_roles,
+            CallerSurface::InteractiveHuman,
+            "fplined",
+            effective_uid,
+        );
+        if let Some(parent) = owner_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("fplined failed creating owner credential parent dir: {e}");
+            return process::ExitCode::from(5);
+        }
+        let owner_json = JsonValue::Object(BTreeMap::from([
+            (
+                "credential_id".into(),
+                JsonValue::string(&owner_cred.credential_id),
+            ),
+            ("token".into(), JsonValue::string(&owner_cred.token)),
+            ("peer_uid".into(), JsonValue::unsigned(u64::from(effective_uid))),
+            (
+                "socket".into(),
+                JsonValue::string(socket_path.display().to_string()),
+            ),
+            ("role".into(), JsonValue::string("owner")),
+        ]));
+        if let Err(e) = json::encode(&owner_json).map_err(|e| e.to_string()).and_then(|bytes| {
+            let staging = owner_path.with_file_name(format!(
+                ".{}.staging.{}.tmp",
+                owner_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("owner.cred.json"),
+                process::id()
+            ));
+            let mut f = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(&staging)
+                .map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+            f.write_all(&bytes)
+                .and_then(|()| f.write_all(b"\n"))
+                .and_then(|()| f.sync_all())
+                .map_err(|e| e.to_string())?;
+            drop(f);
+            std::fs::rename(&staging, &owner_path).map_err(|e| e.to_string())?;
+            if let Some(parent) = owner_path.parent()
+                && !parent.as_os_str().is_empty()
+                && let Ok(dir) = File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        }) {
+            eprintln!("fplined failed writing 0600 owner credential file: {e}");
+            return process::ExitCode::from(5);
+        }
+        eprintln!(
+            "fplined owner credential_id={} written 0600 to {}",
+            owner_cred.credential_id,
+            owner_path.display()
+        );
+    }
 
     match serve_unix_socket(&mut node, &socket_path, max_requests) {
         Ok(_) => process::ExitCode::from(0),

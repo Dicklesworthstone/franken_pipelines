@@ -1,4 +1,4 @@
-# Commands implemented in the offline binary. This is a build-local catalog.
+# Commands installed in the fpline binary (offline discovery + daemon-backed M0 verbs).
 registry = "verbs"
 schema_version = 1
 epoch = 1
@@ -15,3 +15,232 @@ idempotency = "none"
 examples = [{ description = "Show the public dependency snapshot", argv = ["fpline", "stack", "show"] }, { description = "Inspect the Rust toolchain pin", argv = ["fpline", "stack", "show", "--row", "FD-RUST-00"] }]
 mcp_cluster = "stack"
 tui_view = "stack"
+
+[[verbs]]
+id = "filing.get"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:filing.get:input:1"
+output_schema = "urn:fpline:filing.get:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Look up a filing fact at a CELL-FIL vintage", argv = ["fpline", "filing", "get", "ff_rb_001", "--vintage", "1"] }, { description = "Look up a filing fact at a pinned anchor cut", argv = ["fpline", "filing", "get", "ff_rb_001", "--as-of", "anc_0000000000000001"] }]
+mcp_cluster = "ratebase"
+tui_view = "filing"
+
+[[verbs]]
+id = "tariff.ceiling.run"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:tariff.ceiling.run:input:1"
+output_schema = "urn:fpline:tariff.ceiling.run:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Compute an exact FERC 18 CFR 342.3 oil-index ceiling for July 2026", argv = ["fpline", "tariff", "ceiling", "run", "--prior-units", "13906", "--multiplier-millionths", "1014290"] }, { description = "Compute an exact oil-index ceiling with human summary", argv = ["fpline", "tariff", "ceiling", "run", "--prior-units", "10000", "--multiplier-millionths", "1014290"] }]
+mcp_cluster = "ratebase"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "ratebase.screen.run"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:ratebase.screen.run:input:1"
+output_schema = "urn:fpline:ratebase.screen.run:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Run the PCT Ratebase screen recipe", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct"] }, { description = "Run the total-capital ROR interval screen recipe and record in CELL-SCR", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--record-screen"] }]
+mcp_cluster = "ratebase"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "ratebase.known-answer.run"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:ratebase.known-answer.run:input:1"
+output_schema = "urn:fpline:ratebase.known-answer.run:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
+mcp_cluster = "ratebase"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "packet.prepare"
+class = "prepare"
+effect = "record"
+key_family = "pkt"
+modes = ["S", "L"]
+input_schema = "urn:fpline:packet.prepare:input:1"
+output_schema = "urn:fpline:packet.prepare:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Prepare an anchor-pinned, wording-linted Ratebase evidence packet", argv = ["fpline", "packet", "prepare", "--kind", "ratebase"] }, { description = "Prepare a Ratebase packet linked to a recorded CELL-SCR screen reference", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--screen-ref", "scr_0123456789abcdef"] }]
+mcp_cluster = "ratebase"
+tui_view = "packet"
+
+[[verbs]]
+id = "open.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:open.list:input:1"
+output_schema = "urn:fpline:open.list:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "List open architectural/owner queue items blocking M0", argv = ["fpline", "open", "list", "--blocking", "M0"] }, { description = "List owner-queue OPEN items evaluated as of a specific ISO date", argv = ["fpline", "open", "list", "--owner", "--as-of-date", "2026-12-03"] }]
+mcp_cluster = "open"
+tui_view = "open"
+
+[[verbs]]
+id = "open.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:open.show:input:1"
+output_schema = "urn:fpline:open.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Inspect an OPEN item by canonical ID", argv = ["fpline", "open", "show", "OPEN-001"] }, { description = "Inspect an OPEN item by alias at a pinned anchor cut", argv = ["fpline", "open", "show", "OPEN-EBB-HARVEST", "--as-of", "anc_0000000000000001"] }]
+mcp_cluster = "open"
+tui_view = "open"
+
+[[verbs]]
+id = "open.resolve"
+class = "record"
+effect = "record"
+key_family = "odr"
+modes = ["S", "L"]
+input_schema = "urn:fpline:open.resolve:input:1"
+output_schema = "urn:fpline:open.resolve:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Record an unconditional owner decision (odr_) into CELL-DEC", argv = ["fpline", "open", "resolve", "OPEN-001", "--decision", "Approve"] }, { description = "Record a scoped owner decision with expiry date", argv = ["fpline", "open", "resolve", "OPEN-001", "--scope", "M0-covered-roster", "--expires-at", "2027-06-01"] }]
+mcp_cluster = "none"
+tui_view = "open"
+required_principal = "owner"
+
+[[verbs]]
+id = "log.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:log.show:input:1"
+output_schema = "urn:fpline:log.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Inspect committed CELL-FIL ledger sequences", argv = ["fpline", "log", "show", "--context", "CELL-FIL"] }, { description = "Inspect committed CELL-DEC ledger sequences", argv = ["fpline", "log", "show", "--context", "CELL-DEC"] }]
+mcp_cluster = "ops"
+tui_view = "log"
+
+[[verbs]]
+id = "log.verify"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:log.verify:input:1"
+output_schema = "urn:fpline:log.verify:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Verify CELL-FIL ledger segment CRC32C and chain integrity", argv = ["fpline", "log", "verify", "--context", "CELL-FIL"] }, { description = "Verify CELL-DEC ledger segment CRC32C and chain integrity", argv = ["fpline", "log", "verify", "--context", "CELL-DEC"] }]
+mcp_cluster = "ops"
+tui_view = "log"
+
+[[verbs]]
+id = "anchor.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:anchor.show:input:1"
+output_schema = "urn:fpline:anchor.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Show the latest published FMT-ANCHOR-1 anchor", argv = ["fpline", "anchor", "show"] }, { description = "Show a specific published anchor by ID", argv = ["fpline", "anchor", "show", "--anchor", "anc_0000000000000001"] }]
+mcp_cluster = "ops"
+tui_view = "anchor"
+
+[[verbs]]
+id = "anchor.diff"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:anchor.diff:input:1"
+output_schema = "urn:fpline:anchor.diff:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Diff context head sequences between two anchors", argv = ["fpline", "anchor", "diff", "--from", "anc_0000000000000001", "--to", "anc_0000000000000002"] }, { description = "Diff consecutive anchors in JSON mode", argv = ["fpline", "anchor", "diff", "--from", "anc_0000000000000002", "--to", "anc_0000000000000003"] }]
+mcp_cluster = "ops"
+tui_view = "anchor"
+
+[[verbs]]
+id = "repair.prepare"
+class = "prepare"
+effect = "record"
+key_family = "rep"
+modes = ["S", "L"]
+input_schema = "urn:fpline:repair.prepare:input:1"
+output_schema = "urn:fpline:repair.prepare:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Prepare a non-mutating F2 repair plan for CELL-FIL", argv = ["fpline", "repair", "prepare", "--context", "CELL-FIL"] }, { description = "Prepare a non-mutating F2 repair plan for CELL-SCR", argv = ["fpline", "repair", "prepare", "--context", "CELL-SCR"] }]
+mcp_cluster = "ops"
+tui_view = "repair"
+
+[[verbs]]
+id = "repair.run"
+class = "admin"
+effect = "admin"
+key_family = "rep"
+modes = ["S", "L"]
+input_schema = "urn:fpline:repair.run:input:1"
+output_schema = "urn:fpline:repair.run:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Apply an approved repair plan digest (interactive admin only)", argv = ["fpline", "repair", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }, { description = "Apply a second reviewed repair plan digest", argv = ["fpline", "repair", "run", "--digest", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
+mcp_cluster = "none"
+tui_view = "none"
+required_principal = "admin"
+
+[[verbs]]
+id = "forecast.register"
+class = "record"
+effect = "record"
+key_family = "fc"
+modes = ["S", "L"]
+input_schema = "urn:fpline:forecast.register:input:1"
+output_schema = "urn:fpline:forecast.register:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118"] }]
+mcp_cluster = "forecast"
+tui_view = "forecast"
+
+[[verbs]]
+id = "forecast.resolve"
+class = "record"
+effect = "record"
+key_family = "fc"
+modes = ["S", "L"]
+input_schema = "urn:fpline:forecast.resolve:input:1"
+output_schema = "urn:fpline:forecast.resolve:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210"] }]
+mcp_cluster = "forecast"
+tui_view = "forecast"
+
+[[verbs]]
+id = "cert.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:cert.show:input:1"
+output_schema = "urn:fpline:cert.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Inspect an admitted M0 verification certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_001"] }, { description = "Inspect a second M0 certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_002"] }]
+mcp_cluster = "ops"
+tui_view = "cert"
