@@ -289,7 +289,9 @@ impl ServiceNode {
                             .and_then(JsonValue::as_str)
                             .map(ToOwned::to_owned)
                             .unwrap_or_else(|| format!("{prefix}_{:08}", b.seq));
-                        let outcome_json = String::from_utf8_lossy(&d.payload).into_owned();
+                        let outcome_json = map.get("_idem_outcome")
+                            .and_then(JsonValue::as_str)
+                            .map_or_else(|| String::from_utf8_lossy(&d.payload).into_owned(), str::to_owned);
                         self.idempotency.insert_recovered(StoredIdempotencyRecord {
                             key: key.to_owned(),
                             request_digest: req_digest.to_owned(),
@@ -429,6 +431,10 @@ impl ServiceNode {
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.screen" => self.handle_ratebase_screen(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "ratebase.screen.register" => {
+                self.handle_ratebase_screen_record(&session, &req.args, req.idempotency_key.as_deref())
+            }
             #[cfg(feature = "m0")]
             "ratebase.known_answer" => self.handle_ratebase_known_answer(&session, &req.args),
             #[cfg(feature = "m0")]
@@ -2538,6 +2544,13 @@ impl ServiceNode {
         let has_public = session.is_some_and(|s| s.roles.contains(&ServiceRoleCap::PublicRead));
         let principal = session.map_or("unauthenticated", |s| s.principal_id.as_str());
 
+        if code == 272 && context_hint == Some("CELL-SCR") {
+            return Action::wait(
+                Disposition::Terminal,
+                "FPLINE-REF-272",
+                "The requested cut requires admitted RateBasis evidence from its producer.",
+            ).into_iter().collect();
+        }
         if matches!(code, 305 | 306 | 309) && session.is_none() {
             return Action::wait(
                 Disposition::AwaitOutcome,

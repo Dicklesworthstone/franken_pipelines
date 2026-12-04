@@ -13,8 +13,11 @@ use std::collections::BTreeMap;
 use fpline_core::{Digest, WorldId};
 #[cfg(feature = "m0")]
 use fpline_core::hash::hash;
-use fpline_envelope::{ExitCode, IdempotencyKey, JsonValue, json};
-use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
+use fpline_envelope::{
+    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Envelope, ExitCode, IdempotencyKey,
+    JsonValue, McpRoute, Refusal, json,
+};
+use fpline_ledger::{ContextId, ContextRef, DeltaRecord, HeadWitness};
 use fpline_projection::{FilingQuery, ProjectionCut};
 use fpline_registry::open_queue::{
     OpenStatus, OwnerDecisionInput, OwnerDecisionRecord, parse_iso_timestamp_unix_secs,
@@ -24,6 +27,7 @@ use fpline_registry::refusal_rules::{
     resolve_tombstone,
 };
 use fpline_registry::wording::RenderContext;
+use fpline_registry::{Idempotency, Mode, VerbClass, VerbEffect, VerbRow};
 use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -33,6 +37,10 @@ use crate::daemon::{
 };
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
+
+fn is_cid(id: &str) -> bool {
+    id.len() == 7 && id.starts_with('C') && id.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+}
 
 const DEFAULT_AS_OF_DATE: &str = "2026-12-03T23:59:59Z";
 
@@ -1168,8 +1176,10 @@ impl ServiceNode {
             Ok(v) => v,
             Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.get", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]),
         };
+        let latest_at_cut = args.get("vintage").and_then(JsonValue::as_str) == Some("latest-at-cut");
         let vintage_seq = match args.get("vintage") {
             None | Some(JsonValue::Null) => None,
+            Some(_) if latest_at_cut => None,
             Some(v) => match json_u64(v) {
                 Some(s) if s > 0 => Some(s),
                 _ => {
@@ -1179,7 +1189,7 @@ impl ServiceNode {
                         "filing.get",
                         201,
                         "InvalidVintage",
-                        "filing get --vintage must be a positive CELL-FIL sequence integer.",
+                        "filing get --vintage must be a positive CELL-FIL sequence or latest-at-cut.",
                         ExitCode::Usage,
                         vec![],
                     );
@@ -1236,30 +1246,39 @@ impl ServiceNode {
             }
         };
 
-        // For historical `--as-of` or explicit `--vintage`, reconstruct the exact fact revision
-        // directly from the authoritative append-only `CELL-FIL` ledger so subsequent overwrites
-        // of the same `fact_id` in the live projection NEVER erase historical vintages!
+        let effective_cap = max_fil_seq.unwrap_or_else(|| {
+            ans.anchor.context_heads.get("CELL-FIL").copied().unwrap_or(0)
+        });
+        let revisions: BTreeMap<_, _> = self.ledger.batches_for(ContextId::CellFil).iter()
+            .take_while(|batch| batch.seq <= effective_cap)
+            .flat_map(|batch| batch.deltas.iter()
+                .filter(|delta| delta.kind == "filing.fact" && delta.subject == fact_id)
+                .filter_map(|delta| decode_filing_delta(batch.seq, delta).map(|row| (batch.seq, row))))
+            .collect();
+        if vintage_seq.is_none() && !latest_at_cut && revisions.len() > 1 {
+            let vintages: Vec<_> = revisions.keys().take(12).copied().collect();
+            let choices = vintages.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+            let suffix = if revisions.len() > 12 { ", …" } else { "" };
+            let cut = as_of.or(Some(ans.anchor.anchor_id));
+            return self.reply_vintage_required(
+                session, fact_id, cut, vintages,
+                format!("vintage_required: use --vintage latest-at-cut or an explicit CELL-FIL sequence: {choices}{suffix}."),
+            );
+        }
+        if vintage_seq.is_some_and(|wanted| wanted > effective_cap) {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-FIL"), "filing.get", 208, "AvailabilityLookahead",
+                "The requested CELL-FIL sequence is later than the selected cut.", ExitCode::DomainLaw, vec![],
+            );
+        }
+
+        // Historical reads use the retained authority revisions rather than the latest projected row.
         let (row, served_from) = if max_fil_seq.is_some() || vintage_seq.is_some() {
-            let effective_cap = max_fil_seq.unwrap_or(u64::MAX);
-            let mut matched = None;
-            for b in self.ledger.batches_for(ContextId::CellFil) {
-                if b.seq > effective_cap {
-                    break;
-                }
-                if let Some(wanted) = vintage_seq
-                    && b.seq != wanted
-                {
-                    continue;
-                }
-                for d in &b.deltas {
-                    if d.kind == "filing.fact"
-                        && d.subject == fact_id
-                        && let Some(decoded) = decode_filing_delta(b.seq, d)
-                    {
-                        matched = Some(decoded);
-                    }
-                }
-            }
+            let mut revisions = revisions;
+            let matched = match vintage_seq {
+                Some(wanted) => revisions.remove(&wanted),
+                None => revisions.pop_last().map(|(_, row)| row),
+            };
             let Some(historical) = matched else {
                 return self.reply_refusal_for(
                     Some(session),
@@ -1326,6 +1345,57 @@ impl ServiceNode {
             data,
             format!("filing fact {} (vintage={})", row.fact_id, row.seq),
         )
+    }
+
+    fn reply_vintage_required(
+        &self,
+        session: &VerifiedSession,
+        fact_id: &str,
+        cut: Option<String>,
+        vintages: Vec<u64>,
+        why: String,
+    ) -> ServiceReply {
+        let verb = "filing.get";
+        // Every action repeats the fact identifier in the bounded NDJSON envelope.
+        if fact_id.len() > 4096 {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-FIL"), verb, 221, "VintageUnspecified",
+                &why, ExitCode::DomainLaw, vec![],
+            );
+        }
+        let row = VerbRow {
+            id: verb.into(), class: VerbClass::Read, effect: VerbEffect::None, key_family: None,
+            modes: vec![Mode::Gym, Mode::Shadow, Mode::Live],
+            input_schema: "urn:fpline:filing.get:input:1".into(),
+            output_schema: "urn:fpline:filing.get:output:1".into(),
+            refusals: vec![], idempotency: Idempotency::None, examples: vec![],
+            mcp_cluster: "ratebase".into(), tui_view: "filing".into(), required_principal: None,
+        };
+        let ctx = ActionContext {
+            world: self.sessions.active_world(), mode: self.mode, principal: &session.principal_id,
+            interactive: session.surface == crate::session::CallerSurface::InteractiveHuman,
+            expected_schema_version: 1,
+        };
+        let policies = std::iter::once(JsonValue::string("latest-at-cut"))
+            .chain(vintages.into_iter().map(JsonValue::unsigned));
+        let actions: Vec<_> = policies.filter_map(|vintage| {
+            let mut args = BTreeMap::from([("fact_id".into(), JsonValue::string(fact_id)), ("vintage".into(), vintage)]);
+            if let Some(id) = &cut {
+                args.insert("as_of".into(), JsonValue::string(id));
+            }
+            Action::from_registry(&row, ActionSpec {
+                schema_version: 1, args, anchor: cut.clone(),
+                route: Some(McpRoute { cluster: "ratebase".into(), tool: "filing_get".into() }),
+                key: ActionKey::None, bindings: ActionBindings::default(),
+                why: "Read the selected filing vintage at this cut.".into(),
+            }, &ctx).ok()
+        }).collect();
+        let refusal = Refusal::new(221, "VintageUnspecified", &why, vec![], actions.clone())
+            .expect("bounded vintage-refusal text");
+        let envelope = Envelope::from_outcome(verb, cut, self.mode, Err(refusal))
+            .and_then(|env| env.with_actions(actions))
+            .expect("bounded vintage-refusal actions");
+        ServiceReply { envelope, exit: ExitCode::DomainLaw, human: format!("FPLINE-REF-221 VintageUnspecified: {why}") }
     }
 
     fn resolve_dec_cut(
@@ -1403,21 +1473,61 @@ impl ServiceNode {
         None
     }
 
-    fn find_committed_screen(&self, screen_id: &str) -> Option<(u64, Option<Digest>)> {
-        for b in self.ledger.batches_for(ContextId::CellScr) {
-            for d in &b.deltas {
-                if d.kind == "screen.ratebase" && d.subject == screen_id {
-                    return Some((b.seq, d.cas_root));
+    fn screen_write_key(
+        &self,
+        session: &VerifiedSession,
+        verb: &str,
+        raw: Option<&str>,
+        coords: [&str; 4],
+    ) -> Result<String, Box<ServiceReply>> {
+        let Some((raw, key)) = raw.and_then(|s| IdempotencyKey::parse(s).ok().map(|key| (s, key))) else {
+            return Err(Box::new(self.reply_refusal(
+                verb, 201, "InvalidIdempotencyKey",
+                "Supply --key fpline1:<world>:<family>:<cid>:<subject>:FY<year>:g0.",
+                ExitCode::Usage, vec![],
+            )));
+        };
+        if key.world() != self.sessions.active_world() {
+            return Err(Box::new(self.reply_refusal_for(
+                Some(session), Some("CELL-SCR"), verb, 305, "WorldMismatch",
+                "Idempotency key must name the active world.", ExitCode::Authorization, vec![],
+            )));
+        }
+        if !raw.split(':').skip(2).take(4).eq(coords) {
+            return Err(Box::new(self.reply_refusal(
+                verb, 201, "InvalidIdempotencyKey",
+                "Idempotency key must bind the verb family, CID, screen subject and filing year.",
+                ExitCode::Usage, vec![],
+            )));
+        }
+        Ok(scoped_idem_key(self.sessions.active_world(), &session.principal_id, raw))
+    }
+
+    fn find_committed_screen(&self, screen_id: &str) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
+        let suffix = screen_id.strip_prefix("rsc_")?;
+        if suffix.len() != 16 {
+            return None;
+        }
+        for batch in self.ledger.batches_for(ContextId::CellScr) {
+            for delta in &batch.deltas {
+                if delta.kind == "screen.ratebase" && delta.subject == screen_id {
+                    let root = delta.cas_root?;
+                    if !root.to_hex().starts_with(suffix) {
+                        return None;
+                    }
+                    let (_, bytes) = self.cas.get_verified(root).ok()?;
+                    if let Ok(JsonValue::Object(data)) = json::parse(&bytes) {
+                        return Some((ContextRef {
+                            context: ContextId::CellScr, seq: batch.seq, digest: batch.digest(),
+                        }, root, data));
+                    }
                 }
             }
         }
         None
     }
 
-    /// `fpline packet prepare --kind ratebase` (`BD-092`): assembles an anchor-pinned,
-    /// wording-lint-checked Ratebase evidence packet over live `ProjectionStore` facts,
-    /// stores it durably in CAS (`FMT-CAS-1`), and commits a `CELL-SCR` delta with
-    /// authorize-before-dedup idempotency.
+    /// Assemble a wording-checked internal draft from a committed screen and its filing cut.
     pub(crate) fn handle_packet_prepare(
         &mut self,
         session: &VerifiedSession,
@@ -1426,51 +1536,6 @@ impl ServiceNode {
     ) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("packet.prepare", &e);
-        }
-        let scoped_key =
-            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, "packet.prepare", args) {
-            Ok(d) => d,
-            Err(e) => {
-                return self.reply_refusal(
-                    "packet.prepare",
-                    201,
-                    "InvalidRequestPayload",
-                    &e,
-                    ExitCode::Usage,
-                    vec![],
-                );
-            }
-        };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let mut data = BTreeMap::new();
-                    data.insert("already_prepared".into(), JsonValue::Bool(true));
-                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
-                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                    let anchor = self.latest_anchor_id.clone();
-                    return self.reply_ok(
-                        "packet.prepare",
-                        anchor,
-                        data,
-                        format!("packet prepare replay (already_prepared) for key {key}"),
-                    );
-                }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(
-                        Some(session),
-                        Some("CELL-SCR"),
-                        "packet.prepare",
-                        560,
-                        "KeyConflict",
-                        "Idempotency key already committed with a different packet.prepare payload.",
-                        ExitCode::Conflict,
-                        vec![],
-                    );
-                }
-                IdempotencyDecision::Fresh => {}
-            }
         }
         let kind = match optional_str_arg(args, "kind", "ratebase") {
             Ok(s) => s,
@@ -1516,24 +1581,6 @@ impl ServiceNode {
                 return self.reply_refusal("packet.prepare", 201, "InvalidScreenRef", msg, ExitCode::Usage, vec![]);
             }
         };
-        let verified_screen = if let Some(ref sref) = screen_ref {
-            let Some((scr_seq, scr_cas)) = self.find_committed_screen(sref) else {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-SCR"),
-                    "packet.prepare",
-                    201,
-                    "UnknownScreenRef",
-                    "Requested --screen-ref does not resolve to a committed CELL-SCR screen record.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            };
-            Some((sref.clone(), scr_seq, scr_cas))
-        } else {
-            None
-        };
-
         // Enforce unified wording lint (`BD-019` / `INV-RB-02`) before admitting packet prose!
         if let Some(ref lint) = self.wording {
             for authored in [Some(summary_note), title_opt.as_deref()]
@@ -1559,32 +1606,92 @@ impl ServiceNode {
             }
         }
 
-        let query = FilingQuery {
-            company_id: company_id.clone(),
-            ..FilingQuery::default()
+        let verb = "packet.prepare";
+        let Some(cid) = company_id.as_deref().filter(|id| is_cid(id)) else {
+            return self.reply_refusal(verb, 201, "InvalidCompanyId", "Packet requires --cid C followed by six digits.", ExitCode::Usage, vec![]);
         };
-        let ans = match self.projection.query_filing_facts(&query) {
-            Ok(a) => a,
-            Err(e) => {
-                let code = match e.refusal_code() {
-                    Some("FPLINE-REF-540") => 540,
-                    Some("FPLINE-REF-541") => 541,
-                    _ => 542,
-                };
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "packet.prepare",
-                    code,
-                    "ProjectionUnavailable",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
+        let Some(sref) = screen_ref.as_deref() else {
+            return self.reply_refusal(verb, 201, "ScreenRequired", "Select a committed --screen rsc_ record.", ExitCode::Usage, vec![]);
+        };
+        let Some((screen_commit, screen_cas, screen)) = self.find_committed_screen(sref) else {
+            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "UnknownScreenRef", "Select an available committed CELL-SCR screen.", ExitCode::DomainLaw, vec![]);
+        };
+        let scope_error = || self.reply_refusal_for(
+            Some(session), Some("CELL-SCR"), verb, 201, "ScreenScopeMismatch",
+            "Select a screen committed for the requested company and filing year.",
+            ExitCode::DomainLaw, vec![],
+        );
+        let Some(year) = screen.get("report_year").and_then(json_u64) else {
+            return scope_error();
+        };
+        if screen.get("company_id").and_then(JsonValue::as_str) != Some(cid) {
+            return scope_error();
+        }
+        let scoped_key = match self.screen_write_key(session, verb, idem_key, ["pkt", cid, sref, &format!("FY{year}")]) {
+            Ok(key) => key,
+            Err(reply) => return *reply,
+        };
+        let req_digest = match request_fingerprint(&session.principal_id, verb, args) {
+            Ok(digest) => digest,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &m, ExitCode::Usage, vec![]),
+        };
+        let cut_id = screen.get("cut_anchor_id").and_then(JsonValue::as_str);
+        match self.idempotency.check(&scoped_key, &req_digest) {
+            IdempotencyDecision::Replay(rec) => {
+                let data = BTreeMap::from([
+                    ("already_prepared".into(), JsonValue::Bool(true)),
+                    ("status_ref".into(), JsonValue::string(&rec.status_ref)),
+                    ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),
+                ]);
+                return self.reply_ok(verb, cut_id.map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref));
             }
+            IdempotencyDecision::Conflict { .. } => {
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different packet payload.", ExitCode::Conflict, vec![]);
+            }
+            IdempotencyDecision::Fresh => {}
+        }
+        let cut_error = || self.reply_refusal_for(
+            Some(session), Some("CELL-FIL"), verb, 201, "ScreenCutUnavailable",
+            "Select a screen whose original anchor and filing history are retained.",
+            ExitCode::DomainLaw, vec![],
+        );
+        let Some(anchor) = cut_id.and_then(|id| self.anchors.get(id)) else {
+            return cut_error();
         };
+        if args.get("as_of").is_some_and(|cut| cut.as_str() != cut_id) {
+            return cut_error();
+        }
+        let cut_digest = anchor.digest().to_hex();
+        let cut_seq = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
+        if screen.get("cut_anchor_digest").and_then(JsonValue::as_str) != Some(cut_digest.as_str())
+            || screen.get("cell_fil_seq").and_then(json_u64) != Some(cut_seq)
+        {
+            return cut_error();
+        }
+        if screen.get("recipe").and_then(JsonValue::as_str) != Some("ror_interval") {
+            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
+                "The selected screen has no admitted RateBasis join at its cut.", ExitCode::DomainLaw, vec![]);
+        }
+        let batches = self.ledger.batches_for(ContextId::CellFil);
+        if cut_seq != 0 && !batches.iter().any(|batch| {
+            batch.seq == cut_seq && Some(batch.digest()) == anchor.contexts.get(&ContextId::CellFil).map(|head| head.digest)
+        }) {
+            return cut_error();
+        }
+        let mut facts = BTreeMap::new();
+        for batch in batches.iter().take_while(|batch| batch.seq <= cut_seq) {
+            for delta in batch.deltas.iter().filter(|delta| delta.kind == "filing.fact") {
+                let Some(row) = decode_filing_delta(batch.seq, delta) else {
+                    return cut_error();
+                };
+                facts.insert(row.fact_id.clone(), row);
+            }
+        }
+        let facts: Vec<_> = facts.into_values()
+            .filter(|row| row.company_id == cid && u64::from(row.report_year) <= year)
+            .collect();
 
-        if ans.value.is_empty() {
+        if facts.is_empty() {
             return self.reply_refusal(
                 "packet.prepare",
                 201,
@@ -1595,8 +1702,7 @@ impl ServiceNode {
             );
         }
 
-        let fact_refs: Vec<JsonValue> = ans
-            .value
+        let fact_refs: Vec<JsonValue> = facts
             .iter()
             .map(|r| {
                 JsonValue::Object(BTreeMap::from([
@@ -1613,8 +1719,11 @@ impl ServiceNode {
         let mut packet_map = BTreeMap::from([
             ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")),
             ("status".into(), JsonValue::string("screen-only-internal-draft")),
-            ("anchor".into(), JsonValue::string(&ans.anchor.anchor_id)),
-            ("projection_digest".into(), JsonValue::string(hex_bytes(&ans.projection_digest))),
+            ("anchor".into(), JsonValue::string(&anchor.anchor_id)),
+            ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)),
+            ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)),
+            ("company_id".into(), JsonValue::string(cid)),
+            ("report_year".into(), JsonValue::unsigned(year)),
             ("prepared_by".into(), JsonValue::string(&session.principal_id)),
             ("summary_note".into(), JsonValue::string(summary_note)),
             ("fact_count".into(), JsonValue::unsigned(fact_refs.len() as u64)),
@@ -1623,23 +1732,11 @@ impl ServiceNode {
         if let Some(ref title) = title_opt {
             packet_map.insert("title".into(), JsonValue::string(title));
         }
-        if let Some((ref sref, scr_seq, scr_cas)) = verified_screen {
-            packet_map.insert("screen_ref".into(), JsonValue::string(sref));
-            packet_map.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(scr_seq));
-            if let Some(root) = scr_cas {
-                packet_map.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
-            }
-        }
-        if let Some(ref key) = scoped_key {
-            packet_map.insert("_idem_key".into(), JsonValue::string(key));
-            packet_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            packet_map.insert(
-                "_idem_principal".into(),
-                JsonValue::string(&session.principal_id),
-            );
-        }
-        let packet_obj = JsonValue::Object(packet_map);
-        let packet_bytes = match json::encode(&packet_obj) {
+        packet_map.insert("screen_ref".into(), JsonValue::string(sref));
+        packet_map.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq));
+        packet_map.insert("screen_cas_blake3".into(), JsonValue::string(screen_cas.to_hex()));
+        packet_map.insert("write_key_digest".into(), JsonValue::string(fpline_core::hash::hash(scoped_key.as_bytes()).to_hex()));
+        let packet_bytes = match json::encode(&JsonValue::Object(packet_map.clone())) {
             Ok(b) => b,
             Err(e) => {
                 return self.reply_refusal_for(
@@ -1672,6 +1769,35 @@ impl ServiceNode {
         let packet_id = format!("pkt_{}", &cas_manifest.root.to_hex()[..16]);
 
         let head = self.ledger.head(ContextId::CellScr);
+        let next_seq = head.seq + 1;
+        let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("packet_id".into(), JsonValue::string(&packet_id));
+        data.insert("kind".into(), JsonValue::string(kind));
+        data.insert("status".into(), JsonValue::string("screen-only-internal-draft"));
+        data.insert("fact_count".into(), JsonValue::unsigned(facts.len() as u64));
+        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
+        data.insert("cell_scr_seq".into(), JsonValue::unsigned(next_seq));
+        data.insert("screen_ref".into(), JsonValue::string(sref));
+        data.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq));
+        data.insert("cut_anchor_id".into(), JsonValue::string(&anchor.anchor_id));
+        data.insert("cut_anchor_digest".into(), JsonValue::string(&cut_digest));
+        data.insert("cell_fil_seq".into(), JsonValue::unsigned(cut_seq));
+
+        let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+        let outcome_json = String::from_utf8(outcome_json).expect("canonical JSON is UTF-8");
+        packet_map.insert("_idem_key".into(), JsonValue::string(&scoped_key));
+        packet_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+        packet_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+        packet_map.insert("_idem_status_ref".into(), JsonValue::string(&packet_id));
+        packet_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_json));
+        let payload = match json::encode(&JsonValue::Object(packet_map)) {
+            Ok(bytes) => bytes,
+            Err(e) => return self.reply_refusal_for(
+                Some(session), Some("CELL-SCR"), verb, 542, "PacketEncodeFailed",
+                &e.to_string(), ExitCode::Degraded, vec![],
+            ),
+        };
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
@@ -1679,8 +1805,8 @@ impl ServiceNode {
             kind: "packet.ratebase".into(),
             lane: "operator".into(),
             cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload: packet_bytes,
+            refs: vec![screen_commit],
+            payload,
         };
         let witness = HeadWitness {
             context: ContextId::CellScr,
@@ -1722,31 +1848,13 @@ impl ServiceNode {
             .supervisor
             .record_verified_commit(ContextId::CellScr.as_str(), receipt.seq);
 
-        let mut data = BTreeMap::new();
-        data.insert("already_prepared".into(), JsonValue::Bool(false));
-        data.insert("packet_id".into(), JsonValue::string(&packet_id));
-        data.insert("kind".into(), JsonValue::string(kind));
-        data.insert("status".into(), JsonValue::string("screen-only-internal-draft"));
-        data.insert("fact_count".into(), JsonValue::unsigned(ans.value.len() as u64));
-        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-        data.insert("cell_scr_seq".into(), JsonValue::unsigned(receipt.seq));
-        if let Some((ref sref, scr_seq, _)) = verified_screen {
-            data.insert("screen_ref".into(), JsonValue::string(sref));
-            data.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(scr_seq));
-        }
-
-        // Record in-memory idempotency IMMEDIATELY after authoritative CELL-SCR commit
-        // (BEFORE anchor publish and disk persist) so retries after 505 never double-append!
-        if let Some(ref key) = scoped_key {
-            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-                key: key.clone(),
-                request_digest: req_digest,
-                origin_principal: session.principal_id.clone(),
-                status_ref: packet_id.clone(),
-                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
-            });
-        }
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+            key: scoped_key,
+            request_digest: req_digest,
+            origin_principal: session.principal_id.clone(),
+            status_ref: packet_id.clone(),
+            outcome_json,
+        });
 
         let anchor_id = match self.publish_current_anchor() {
             Ok(a) => a,
@@ -1764,9 +1872,7 @@ impl ServiceNode {
             }
         };
 
-        if scoped_key.is_some()
-            && let Err(e) = self.idempotency.persist()
-        {
+        if let Err(e) = self.idempotency.persist() {
             return self.reply_refusal_for(
                 Some(session),
                 Some("CELL-SCR"),
@@ -1784,7 +1890,7 @@ impl ServiceNode {
             data,
             format!(
                 "prepared ratebase packet {packet_id} ({} facts, cas={})",
-                ans.value.len(),
+                facts.len(),
                 &cas_manifest.root.to_hex()[..12]
             ),
         )
@@ -1992,11 +2098,9 @@ impl ServiceNode {
 
     /// `fpline ratebase screen run` (`BD-092`): unified M0 Ratebase screen dispatcher
     /// over real `fpline-tariff`, `fpline-regscreen`, and `fpline-ratebase` engines.
-    /// Supports `ceiling|pct|kahn|keystone|census|rev_cos|ror_interval` and optional
-    /// `--record-screen` persistence into CAS + `CELL-SCR` (`scr_...`).
     #[cfg(feature = "m0")]
     pub(crate) fn handle_ratebase_screen(
-        &mut self,
+        &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
@@ -2037,13 +2141,15 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "InvalidFlag", m, ExitCode::Usage, vec![]);
             }
         };
-        if record_screen
-            && let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite)
-        {
-            return self.reply_auth_err("ratebase.screen", &e);
+        if record_screen {
+            return self.reply_refusal(
+                "ratebase.screen", 201, "RecordVerbRequired",
+                "Use ratebase screen register with a canonical idempotency key.",
+                ExitCode::Usage, vec![],
+            );
         }
 
-        let mut reply = match recipe {
+        match recipe {
             "ceiling" => {
                 let inner = self.handle_tariff_ceiling(session, args);
                 if inner.exit != ExitCode::Ok {
@@ -2093,86 +2199,169 @@ impl ServiceNode {
                     vec![],
                 );
             }
-        };
-
-        if record_screen && reply.exit == ExitCode::Ok {
-            let mut data = reply.envelope.data().clone();
-            data.remove("untrusted");
-            let screen_bytes = match json::encode(&JsonValue::Object(data.clone())) {
-                Ok(b) => b,
-                Err(e) => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-                }
-            };
-            let (cas_manifest, _) = match self.cas.put_bytes(&screen_bytes) {
-                Ok(m) => m,
-                Err(e) => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-                }
-            };
-            let screen_id = format!("scr_{}", &cas_manifest.root.to_hex()[..16]);
-            let head = self.ledger.head(ContextId::CellScr);
-            let ts = Instant::from_unix_seconds(1_751_328_000);
-            let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-            let delta = DeltaRecord {
-                subject: screen_id.clone(),
-                kind: "screen.ratebase".into(),
-                lane: "operator".into(),
-                cas_root: Some(cas_manifest.root),
-                refs: Vec::new(),
-                payload: screen_bytes,
-            };
-            let witness = HeadWitness {
-                context: ContextId::CellScr,
-                subject: "*".into(),
-                expected_seq: head.seq,
-                expected_digest: head.digest,
-            };
-            let scr_writer = self
-                .ledger
-                .writer_owner(ContextId::CellScr)
-                .unwrap_or("fplined-CELL-SCR")
-                .to_owned();
-            let receipt = match self.ledger.append_batch(
-                ContextId::CellScr,
-                format!("batch-scr-{}", head.seq + 1),
-                &scr_writer,
-                "m0-dev",
-                self.stack_lock_digest,
-                DurabilityClass::Durable,
-                vec![delta],
-                vec![witness],
-                Some(evidence),
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-                }
-            };
-            let _ = self
-                .supervisor
-                .record_verified_commit(ContextId::CellScr.as_str(), receipt.seq);
-            let anchor_id = match self.publish_current_anchor() {
-                Ok(a) => a,
-                Err(e) => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 505, "Indeterminate", &format!("CELL-SCR committed seq {} ({screen_id}) but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
-                }
-            };
-            data.insert("screen_id".into(), JsonValue::string(&screen_id));
-            data.insert("cell_scr_seq".into(), JsonValue::unsigned(receipt.seq));
-            data.insert("screen_cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-            reply = self.reply_ok(
-                "ratebase.screen",
-                Some(anchor_id),
-                data,
-                format!("{} (recorded {screen_id})", reply.human),
-            );
         }
-        reply
     }
 
-    /// Exact Page 700 Revenue/COS screen enforcing `272 RateBasisJoinMissing`,
-    /// `182 CurrencyMismatch`, and `103 MetricBasisMismatch` (`BD-081` / `BD-092`).
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_ratebase_screen_record(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        let verb = "ratebase.screen.register";
+        if matches!(session.world, WorldId::Sim { .. }) {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-SCR"), verb, 305, "WorldMismatch",
+                "Screen registration requires a Shadow or Live session.", ExitCode::Authorization, vec![],
+            );
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
+            return self.reply_auth_err(verb, &e);
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(verb, &e);
+        }
+        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|id| is_cid(id)) else {
+            return self.reply_refusal(verb, 201, "InvalidCompanyId", "Record requires --cid C followed by six digits.", ExitCode::Usage, vec![]);
+        };
+        let Some(year) = args.get("year").and_then(json_u64).filter(|year| (1900..=9999).contains(year)) else {
+            return self.reply_refusal(verb, 201, "InvalidReportYear", "Record requires a four-digit --year.", ExitCode::Usage, vec![]);
+        };
+        let recipe = match optional_str_arg(args, "recipe", "pct") {
+            Ok("rev-cos") => "rev_cos",
+            Ok("ror-interval") => "ror_interval",
+            Ok(recipe) => recipe,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
+        };
+        let key = match self.screen_write_key(session, verb, idem_key, ["rsc", cid, recipe, &format!("FY{year}")]) {
+            Ok(key) => key,
+            Err(reply) => return *reply,
+        };
+        let req_digest = match request_fingerprint(&session.principal_id, verb, args) {
+            Ok(digest) => digest,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &m, ExitCode::Usage, vec![]),
+        };
+        match self.idempotency.check(&key, &req_digest) {
+            IdempotencyDecision::Replay(rec) => {
+                if let Some((screen_ref, root, mut data)) = self.find_committed_screen(&rec.status_ref) {
+                    let anchor = data.get("cut_anchor_id").and_then(JsonValue::as_str).map(str::to_owned);
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("screen_id".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("cell_scr_seq".into(), JsonValue::unsigned(screen_ref.seq));
+                    data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
+                    return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
+                }
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
+            }
+            IdempotencyDecision::Conflict { .. } => {
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different screen payload.", ExitCode::Conflict, vec![]);
+            }
+            IdempotencyDecision::Fresh => {}
+        }
+        let cut = match optional_opt_str_arg(args, "as_of") {
+            Ok(cut) => cut.or_else(|| self.latest_anchor_id.clone()),
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
+        };
+        let Some(anchor) = cut.as_ref().and_then(|id| self.anchors.get(id)) else {
+            return self.reply_refusal(verb, 201, "UnknownAnchor", "Screen requires a committed cut.", ExitCode::DomainLaw, vec![]);
+        };
+        let cut_digest = anchor.digest().to_hex();
+        let filing_head = anchor.contexts.get(&ContextId::CellFil).copied();
+        let reply = self.handle_ratebase_screen(session, args);
+        if reply.exit != ExitCode::Ok {
+            return reply;
+        }
+        let mut data = reply.envelope.data().clone();
+        data.remove("untrusted");
+        data.insert("recipe".into(), JsonValue::string(recipe));
+        data.insert("company_id".into(), JsonValue::string(cid));
+        data.insert("report_year".into(), JsonValue::unsigned(year));
+        data.insert("cut_anchor_id".into(), JsonValue::string(&anchor.anchor_id));
+        data.insert("cut_anchor_digest".into(), JsonValue::string(cut_digest));
+        data.insert("write_key_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex()));
+        data.insert("cell_fil_seq".into(), JsonValue::unsigned(filing_head.map_or(0, |head| head.seq)));
+        let screen_bytes = match json::encode(&JsonValue::Object(data.clone())) {
+            Ok(b) => b,
+            Err(e) => {
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
+            }
+        };
+        let (cas_manifest, _) = match self.cas.put_bytes(&screen_bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
+            }
+        };
+        let screen_id = format!("rsc_{}", &cas_manifest.root.to_hex()[..16]);
+        let mut ledger_data = data.clone();
+        ledger_data.insert("_idem_key".into(), JsonValue::string(&key));
+        ledger_data.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+        ledger_data.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+        ledger_data.insert("_idem_status_ref".into(), JsonValue::string(&screen_id));
+        let payload = match json::encode(&JsonValue::Object(ledger_data)) {
+            Ok(bytes) => bytes,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let refs = filing_head.filter(|head| head.seq != 0).map(|head| ContextRef {
+            context: ContextId::CellFil, seq: head.seq, digest: head.digest,
+        }).into_iter().collect();
+        let head = self.ledger.head(ContextId::CellScr);
+        let ts = Instant::from_unix_seconds(1_751_328_000);
+        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
+        let delta = DeltaRecord {
+            subject: screen_id.clone(),
+            kind: "screen.ratebase".into(),
+            lane: "operator".into(),
+            cas_root: Some(cas_manifest.root),
+            refs,
+            payload,
+        };
+        let witness = HeadWitness {
+            context: ContextId::CellScr,
+            subject: "*".into(),
+            expected_seq: head.seq,
+            expected_digest: head.digest,
+        };
+        let scr_writer = self
+            .ledger
+            .writer_owner(ContextId::CellScr)
+            .unwrap_or("fplined-CELL-SCR")
+            .to_owned();
+        let receipt = match self.ledger.append_batch(
+            ContextId::CellScr,
+            format!("batch-scr-{}", head.seq + 1),
+            &scr_writer,
+            "m0-dev",
+            self.stack_lock_digest,
+            DurabilityClass::Durable,
+            vec![delta],
+            vec![witness],
+            Some(evidence),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
+            }
+        };
+        let _ = self
+            .supervisor
+            .record_verified_commit(ContextId::CellScr.as_str(), receipt.seq);
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+            key, request_digest: req_digest, origin_principal: session.principal_id.clone(),
+            status_ref: screen_id.clone(), outcome_json: String::new(),
+        });
+        if let Err(e) = self.publish_current_anchor().and_then(|_| self.idempotency.persist()) {
+            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", &format!("CELL-SCR committed seq {} ({screen_id}) but publication failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
+        }
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("screen_id".into(), JsonValue::string(&screen_id));
+        data.insert("cell_scr_seq".into(), JsonValue::unsigned(receipt.seq));
+        data.insert("screen_cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
+        self.reply_ok(verb, cut, data, format!("{} (recorded {screen_id})", reply.human))
+    }
+
+    /// Check explicit operand incompatibilities before requiring admitted BD-081 evidence.
     #[cfg(feature = "m0")]
     fn run_rev_cos_screen(
         &self,
@@ -2180,32 +2369,13 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
         verb: &str,
     ) -> ServiceReply {
-        let require_basis_join = match optional_bool_arg(args, "require_basis_join", true) {
-            Ok(b) => b,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
-        };
-        let require_complete = match optional_bool_arg(args, "require_complete", false) {
-            Ok(b) => b,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
-        };
-        let basis_count = match args.get("basis_rows") {
-            Some(JsonValue::Array(arr)) => arr.len(),
-            None | Some(JsonValue::Null) => 0,
-            Some(_) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidBasisRows", "basis_rows must be an array.", ExitCode::Usage, vec![]);
+        for flag in ["require_basis_join", "require_complete"] {
+            if let Err(m) = optional_bool_arg(args, flag, false) {
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]);
             }
-        };
-        if require_basis_join && basis_count == 0 {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-SCR"),
-                verb,
-                272,
-                "RateBasisJoinMissing",
-                "FPLINE-REF-272: Page 700 revenue/COS screen requires an explicit non-empty rate-basis join.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+        }
+        if !matches!(args.get("basis_rows"), None | Some(JsonValue::Null | JsonValue::Array(_))) {
+            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidBasisRows", "basis_rows must be an array.", ExitCode::Usage, vec![]);
         }
         let rev_ccy = match optional_str_arg(args, "revenue_currency", "USD") {
             Ok(s) => s,
@@ -2243,58 +2413,13 @@ impl ServiceNode {
                 vec![],
             );
         }
-        let parse_opt_i128 = |key: &str| -> Result<Option<i128>, String> {
-            match args.get(key) {
-                None | Some(JsonValue::Null) => Ok(None),
-                Some(JsonValue::String(s)) => s
-                    .trim()
-                    .parse::<i128>()
-                    .map(Some)
-                    .map_err(|_| format!("{key} must be an exact signed i128 integer string")),
-                Some(_) => Err(format!("{key} must be an exact signed i128 integer string")),
-            }
-        };
-        let rev_cents = match parse_opt_i128("revenue_cents") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
-        };
-        let cos_cents = match parse_opt_i128("filed_cos_cents") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
-        };
-        let mut data = BTreeMap::new();
-        data.insert("recipe".into(), JsonValue::string("rev_cos"));
-        data.insert("engine".into(), JsonValue::string("fpline-regscreen::rev_cos"));
-        data.insert("status".into(), JsonValue::string("screen-only"));
-        data.insert("basis_row_count".into(), JsonValue::unsigned(basis_count as u64));
-        match (rev_cents, cos_cents) {
-            (Some(rev), Some(cos)) if cos > 0 => {
-                let Ok(ratio) = fpline_units::Rational::new(rev, cos as u128) else {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 180, "ArithmeticFailed", "failed computing exact revenue/COS rational.", ExitCode::DomainLaw, vec![]);
-                };
-                data.insert("ratio_state".into(), JsonValue::string("exact"));
-                data.insert("ratio_exact".into(), JsonValue::string(format!("{}/{}", ratio.numerator(), ratio.denominator())));
-                data.insert("above_unity".into(), JsonValue::Bool(rev > cos));
-            }
-            _ => {
-                if require_complete {
-                    return self.reply_refusal_for(
-                        Some(session),
-                        Some("CELL-SCR"),
-                        verb,
-                        270,
-                        "FilingIncomplete",
-                        "FPLINE-REF-270: rev_cos screen requires revenue_cents and positive filed_cos_cents when require_complete is set.",
-                        ExitCode::DomainLaw,
-                        vec![],
-                    );
-                }
-                data.insert("ratio_state".into(), JsonValue::string("undecidable"));
-                data.insert("ratio_exact".into(), JsonValue::Null);
-            }
-        }
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(verb, anchor, data, "ratebase rev_cos screen-only complete".into())
+        // The service's filing projection has no admitted mapping, FilingSelections or
+        // LegalFact selections for the BD-081 engine. Submitted rows cannot supply them.
+        self.reply_refusal_for(
+            Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
+            "No admitted BD-081 Page 700 mapping and RateBasis evidence are available at this cut.",
+            ExitCode::DomainLaw, vec![],
+        )
     }
 
     /// Exact total-capital return-on-rate-base interval screen (`BD-085` / `BD-092`)
@@ -2356,7 +2481,11 @@ impl ServiceNode {
                 vec![],
             );
         };
-        let c1_base = nup.saturating_sub(adit);
+        let overflow = || self.reply_refusal_for(
+            Some(session), Some("CELL-SCR"), verb, 180, "ArithmeticFailed",
+            "The rate-base adjustment is outside the signed integer range.", ExitCode::DomainLaw, vec![],
+        );
+        let Some(c1_base) = nup.checked_sub(adit) else { return overflow() };
         if c1_base <= 0 {
             return self.reply_refusal_for(
                 Some(session),
@@ -2381,7 +2510,8 @@ impl ServiceNode {
         data.insert("status".into(), JsonValue::string("screen-only"));
         data.insert("c1_return_exact".into(), JsonValue::string(format!("{}/{}", c1_ret.numerator(), c1_ret.denominator())));
         if let (Some(wc_v), Some(ra_v), Some(rl_v)) = (wc, reg_a, reg_l) {
-            let c2_base = c1_base.saturating_add(wc_v).saturating_add(ra_v).saturating_sub(rl_v);
+            let Some(c2_base) = c1_base.checked_add(wc_v).and_then(|base| base.checked_add(ra_v))
+                .and_then(|base| base.checked_sub(rl_v)) else { return overflow() };
             if c2_base > 0
                 && let Ok(c2_ret) = fpline_units::Rational::new(noi, c2_base as u128)
             {
@@ -2390,7 +2520,7 @@ impl ServiceNode {
             }
         }
         if let Some(cwip_v) = cwip {
-            let c4_base = c1_base.saturating_add(cwip_v);
+            let Some(c4_base) = c1_base.checked_add(cwip_v) else { return overflow() };
             if c4_base > 0
                 && let Ok(c4_ret) = fpline_units::Rational::new(noi, c4_base as u128)
             {
@@ -2424,123 +2554,27 @@ impl ServiceNode {
             .and_then(JsonValue::as_str)
             .map(str::trim)
             .unwrap_or("");
-        let oracle_opt = match optional_opt_str_arg(args, "oracle") {
+        let verb = "ratebase.known_answer";
+        let oracle = match optional_opt_str_arg(args, "oracle") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.known_answer", 201, "InvalidOracle", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidOracle", m, ExitCode::Usage, vec![]),
         };
-        let index_year_opt = match args.get("index_year") {
-            None | Some(JsonValue::Null) => None,
-            Some(v) => match json_u64(v) {
-                Some(y) if (1995..=2100).contains(&y) => Some(y),
-                _ => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.known_answer", 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
-                }
-            },
+        if let Some(value) = args.get("index_year")
+            && !matches!(value, JsonValue::Null)
+            && !json_u64(value).is_some_and(|year| (1995..=2100).contains(&year))
+        {
+            return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
+        }
+        let missing_receipt = match ka_id {
+            "KA-RB-01" => Some("KA-RB-01 needs a pinned proposed/final workpaper and independent replay receipt from BD-076 and BD-060."),
+            "KA-RB-02" => Some("KA-RB-02 needs pinned effective-index and comparable-basis inputs with independent ceiling and PCT receipts from BD-078, BD-079 and BD-062."),
+            "KA-RB-03" | "KA-RB-04" if oracle.is_some() => Some("An oracle selector requires a pinned producer receipt for the selected oracle."),
+            _ => None,
         };
+        if let Some(message) = missing_receipt {
+            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "IndependentReceiptRequired", message, ExitCode::DomainLaw, vec![]);
+        }
         match ka_id {
-            "KA-RB-01" => {
-                let inner = self.handle_ratebase_kahn(session, args);
-                if inner.exit != ExitCode::Ok {
-                    return inner;
-                }
-                let mut data = inner.envelope.data().clone();
-                data.remove("untrusted");
-                data.insert("ka_id".into(), JsonValue::string("KA-RB-01"));
-                data.insert("engine".into(), JsonValue::string("fpline-ratebase::kahn"));
-                data.insert("qualification".into(), JsonValue::string("synthetic-operand-check"));
-                if let Some(ref oracle) = oracle_opt {
-                    data.insert("oracle".into(), JsonValue::string(oracle));
-                }
-                if let Some(exp_s) = args.get("expected_adder_pp").and_then(JsonValue::as_str)
-                    && let Ok(expected) = exp_s.parse::<f64>()
-                    && let Some(comp_s) = data.get("differential_pp").and_then(JsonValue::as_str)
-                    && let Ok(computed) = comp_s.parse::<f64>()
-                {
-                    let tol = args
-                        .get("tolerance_pp")
-                        .and_then(JsonValue::as_str)
-                        .and_then(|s| s.parse::<f64>().ok())
-                        .unwrap_or(1e-4);
-                    let abs_err = (computed - expected).abs();
-                    data.insert("expected_adder_pp".into(), JsonValue::string(exp_s));
-                    data.insert("abs_error_pp".into(), JsonValue::string(format!("{abs_err:.12}")));
-                    data.insert("within_tolerance".into(), JsonValue::Bool(abs_err <= tol));
-                }
-                let anchor = self.latest_anchor_id.clone();
-                self.reply_ok("ratebase.known_answer", anchor, data, "known-answer KA-RB-01 ok".into())
-            }
-            "KA-RB-02" => {
-                let mut data = BTreeMap::new();
-                data.insert("ka_id".into(), JsonValue::string("KA-RB-02"));
-                data.insert(
-                    "engine".into(),
-                    JsonValue::string("fpline-tariff::ceiling + fpline-regscreen::pct"),
-                );
-                if let Some(ref oracle) = oracle_opt {
-                    data.insert("oracle".into(), JsonValue::string(oracle));
-                }
-                if let Some(iy) = index_year_opt {
-                    data.insert("index_year".into(), JsonValue::unsigned(iy));
-                    if iy == 2026 {
-                        data.insert(
-                            "published_july_2026_multiplier_millionths".into(),
-                            JsonValue::string("1014290"),
-                        );
-                    }
-                }
-                let mut ran_any = false;
-                if args.contains_key("prior_units") && args.contains_key("multiplier_millionths") {
-                    let ceil_reply = self.handle_tariff_ceiling(session, args);
-                    if ceil_reply.exit != ExitCode::Ok {
-                        return ceil_reply;
-                    }
-                    let mut sub = ceil_reply.envelope.data().clone();
-                    sub.remove("untrusted");
-                    if index_year_opt == Some(2026) {
-                        let supplied_mult = args
-                            .get("multiplier_millionths")
-                            .and_then(JsonValue::as_str)
-                            .and_then(|s| s.trim().parse::<i128>().ok());
-                        data.insert(
-                            "matches_july_2026_multiplier".into(),
-                            JsonValue::Bool(supplied_mult == Some(1_014_290)),
-                        );
-                    }
-                    data.insert("ceiling".into(), JsonValue::Object(sub));
-                    ran_any = true;
-                }
-                if args.contains_key("prior_rate_units")
-                    || args.contains_key("proposed_rate_units")
-                    || args.contains_key("earlier_cos_cents")
-                    || args.contains_key("later_cos_cents")
-                {
-                    let pct_reply = self.evaluate_ratebase_pct_reply(
-                        session,
-                        args,
-                        "ratebase.known_answer",
-                        false,
-                    );
-                    if pct_reply.exit != ExitCode::Ok {
-                        return pct_reply;
-                    }
-                    let mut sub = pct_reply.envelope.data().clone();
-                    sub.remove("untrusted");
-                    data.insert("pct".into(), JsonValue::Object(sub));
-                    ran_any = true;
-                }
-                if !ran_any {
-                    return self.reply_refusal(
-                        "ratebase.known_answer",
-                        201,
-                        "MissingOperands",
-                        "KA-RB-02 requires ceiling operands (--prior-units + --multiplier-millionths) and/or PCT operands.",
-                        ExitCode::Usage,
-                        vec![],
-                    );
-                }
-                let anchor = self.latest_anchor_id.clone();
-                self.reply_ok("ratebase.known_answer", anchor, data, "known-answer KA-RB-02 ok".into())
-            }
             "KA-RB-03" => self.run_keystone_screen(args, "ratebase.known_answer", Some("KA-RB-03")),
             "KA-RB-04" => self.run_page520_census_screen(args, "ratebase.known_answer", Some("KA-RB-04")),
             _ => self.reply_refusal(

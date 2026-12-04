@@ -44,14 +44,28 @@ tui_view = "ratebase"
 
 [[verbs]]
 id = "ratebase.screen.run"
-class = "read"
+class = "compute"
 effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
 refusals = []
 idempotency = "none"
-examples = [{ description = "Run the PCT Ratebase screen recipe", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct"] }, { description = "Run the total-capital ROR interval screen recipe and record in CELL-SCR", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--record-screen"] }]
+examples = [{ description = "Run the PCT Ratebase screen recipe", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct"] }]
+mcp_cluster = "ratebase"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "ratebase.screen.register"
+class = "record"
+effect = "record"
+key_family = "rsc"
+modes = ["S", "L"]
+input_schema = "urn:fpline:ratebase.screen.register:input:1"
+output_schema = "urn:fpline:ratebase.screen.register:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Record a total-capital ROR interval screen", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] }]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
 
@@ -78,7 +92,7 @@ input_schema = "urn:fpline:packet.prepare:input:1"
 output_schema = "urn:fpline:packet.prepare:output:1"
 refusals = []
 idempotency = "required"
-examples = [{ description = "Prepare an anchor-pinned, wording-linted Ratebase evidence packet", argv = ["fpline", "packet", "prepare", "--kind", "ratebase"] }, { description = "Prepare a Ratebase packet linked to a recorded CELL-SCR screen reference", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--screen-ref", "scr_0123456789abcdef"] }]
+examples = [{ description = "Prepare a packet using the CID, filing year and screen returned by screen record", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "rsc_0123456789abcdef", "--key", "fpline1:sho.local.1:pkt:C000118:rsc_0123456789abcdef:FY2025:g0"] }]
 mcp_cluster = "ratebase"
 tui_view = "packet"
 

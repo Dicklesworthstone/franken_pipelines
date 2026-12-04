@@ -56,6 +56,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
         ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
         ["ratebase", "screen", "run", rest @ ..] => ("ratebase.screen", rest),
+        ["ratebase", "screen", "register" | "record", rest @ ..] => ("ratebase.screen.register", rest),
         ["ratebase", "screen", rest @ ..] => ("ratebase.screen", rest),
         ["ratebase", "known-answer", "run", rest @ ..] => ("ratebase.known_answer", rest),
         ["ratebase", "known-answer", rest @ ..] => ("ratebase.known_answer", rest),
@@ -113,7 +114,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 public_snapshot_path = Some(rest[i + 1].to_owned());
                 i += 2;
             }
-            "--idempotency-key" if i + 1 < rest.len() => {
+            "--idempotency-key" | "--key" if i + 1 < rest.len() => {
                 idempotency_key = Some(rest[i + 1].to_owned());
                 i += 2;
             }
@@ -158,7 +159,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("fact_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--company-id" if i + 1 < rest.len() => {
+            "--company-id" | "--cid" if i + 1 < rest.len() => {
                 args.insert("company_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -305,6 +306,16 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                     return Err("--rows-file must contain a JSON array");
                 }
                 args.insert("rows".into(), parsed);
+                i += 2;
+            }
+            "--basis-rows-file" if i + 1 < rest.len() => {
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --basis-rows-file")?;
+                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --basis-rows-file")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--basis-rows-file must contain a JSON array");
+                }
+                args.insert("basis_rows".into(), parsed);
                 i += 2;
             }
             "--question-id" if i + 1 < rest.len() => {
@@ -509,8 +520,13 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--vintage" if i + 1 < rest.len() => {
-                let v: u64 = rest[i + 1].parse().map_err(|_| "invalid --vintage")?;
-                args.insert("vintage".into(), JsonValue::unsigned(v));
+                let vintage = rest[i + 1];
+                let value = if vintage == "latest-at-cut" {
+                    JsonValue::string(vintage)
+                } else {
+                    JsonValue::unsigned(vintage.parse().map_err(|_| "invalid --vintage")?)
+                };
+                args.insert("vintage".into(), value);
                 i += 2;
             }
             "--oracle" if i + 1 < rest.len() => {
@@ -582,7 +598,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("title".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--screen-ref" if i + 1 < rest.len() => {
+            "--screen-ref" | "--screen" if i + 1 < rest.len() => {
                 args.insert("screen_ref".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -680,6 +696,11 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         }
     }
 
+    let verb = if verb == "ratebase.screen" && args.remove("record_screen").is_some() {
+        "ratebase.screen.register"
+    } else {
+        verb
+    };
     Ok(Some(DaemonInvocation {
         verb,
         args,
@@ -832,5 +853,34 @@ fn daemon_io_refusal(
         envelope_line,
         exit,
         human: format!("FPLINE-REF-{code:03} {title}: {why}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn ratebase_routes_keep_compute_and_keyed_record_separate() {
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let rows_file = std::env::temp_dir().join(format!("fpline-basis-{}-{timestamp}.json", std::process::id()));
+        let rows = br#"[{"cid":"C000118","period":"FY2025"}]"#;
+        fs::write(&rows_file, rows).unwrap();
+        let compute = parse_daemon_command(&[
+            "ratebase", "screen", "run", "--recipe", "rev_cos", "--basis-rows-file",
+            rows_file.to_str().unwrap(),
+        ]).unwrap().unwrap();
+        assert_eq!(compute.verb, "ratebase.screen");
+        assert_eq!(compute.args.get("basis_rows"), Some(&json::parse(rows).unwrap()));
+        assert_eq!(compute.idempotency_key, None);
+
+        let key = "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0";
+        let record = parse_daemon_command(&[
+            "ratebase", "screen", "run", "--record-screen", "--key", key,
+        ]).unwrap().unwrap();
+        assert_eq!(record.verb, "ratebase.screen.register");
+        assert_eq!(record.idempotency_key.as_deref(), Some(key));
+        assert!(!record.args.contains_key("record_screen"));
     }
 }

@@ -116,7 +116,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("fact_id", "Filing fact identifier.", true),
             str_arg("as_of", "Anchor ID cut.", false),
-            str_arg("vintage", "Explicit positive CELL-FIL sequence vintage.", false),
+            str_arg("vintage", "Positive CELL-FIL sequence or latest-at-cut.", false),
         ],
         None,
     );
@@ -136,8 +136,19 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval).",
         vec![
             str_arg("recipe", "Screen recipe name.", false),
-            bool_arg("record_screen", "Persist screen result to CAS and CELL-SCR."),
             bool_arg("require_complete", "Refuse 270 when required operands are missing."),
+        ],
+        None,
+    );
+    add_daemon(
+        "ratebase.screen.register",
+        "ratebase_screen_register",
+        "Record a screen result at an anchor cut in CAS and CELL-SCR.",
+        vec![
+            str_arg("recipe", "Screen recipe name.", false),
+            str_arg("company_id", "Company CID.", true),
+            str_arg("year", "Screen filing year.", true),
+            str_arg("as_of", "Anchor ID cut.", false),
         ],
         None,
     );
@@ -158,8 +169,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Assemble an anchor-pinned, wording-lint-checked Ratebase evidence packet in CAS and CELL-SCR.",
         vec![
             str_arg("kind", "Packet kind (ratebase).", false),
-            str_arg("company_id", "Optional company filter.", false),
-            str_arg("screen_ref", "Committed CELL-SCR scr_ screen reference.", false),
+            str_arg("company_id", "CID bound to the committed screen.", true),
+            str_arg("screen_ref", "Committed CELL-SCR rsc_ screen reference.", true),
         ],
         Some("prepare"),
     );

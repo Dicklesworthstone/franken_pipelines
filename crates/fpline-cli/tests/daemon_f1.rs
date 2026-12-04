@@ -250,6 +250,7 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         "filing.get",
         "tariff.ceiling.run",
         "ratebase.screen.run",
+        "ratebase.screen.register",
         "ratebase.known-answer.run",
         "packet.prepare",
         "open.list",
@@ -259,8 +260,17 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     ] {
         assert!(ids.contains(&expected), "robot-docs catalog missing {expected}: {ids:?}");
     }
+    let row = |id| verbs.iter().find(|verb| verb.get("id").and_then(JsonValue::as_str) == Some(id)).unwrap();
+    let compute = row("ratebase.screen.run");
+    assert_eq!(compute.get("class"), Some(&JsonValue::string("compute")));
+    assert_eq!(compute.get("effect"), Some(&JsonValue::string("none")));
+    assert_eq!(compute.get("key_family"), Some(&JsonValue::Null));
+    let record = row("ratebase.screen.register");
+    assert_eq!(record.get("class"), Some(&JsonValue::string("record")));
+    assert_eq!(record.get("effect"), Some(&JsonValue::string("record")));
+    assert_eq!(record.get("key_family"), Some(&JsonValue::string("rsc")));
 
-    // Filtered --cluster ratebase returns all 5 ratebase cluster verbs (<= 7 cluster limit).
+    // Filtered --cluster ratebase returns all 6 ratebase cluster verbs (<= 7 cluster limit).
     let rb_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["robot-docs", "--cluster", "ratebase"])
         .output()
@@ -270,5 +280,5 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     let Some(JsonValue::Array(rb_verbs)) = rb_env.data()["catalog"].get("verbs") else {
         panic!("expected ratebase verbs array");
     };
-    assert_eq!(rb_verbs.len(), 5);
+    assert_eq!(rb_verbs.len(), 6);
 }
