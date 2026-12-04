@@ -91,8 +91,7 @@ pub const TOMBSTONES: &[TombstoneEntry] = &[
     TombstoneEntry { retired_code: 766, replacement_code: 798, reason: "Retired under §7.6; replaced by 798 Page700IdentityUnexplained" },
 ];
 
-/// All 9 canonical §7.6 subset/cause-parent relations across the 5 parent groups (`230`, `203`, `206`, `207`, `601`),
-/// plus the §7.6 equivalence pair `138 ~ 605` (validated in `validate_cause_relations`).
+/// All 9 canonical §7.6 subset/cause-parent relations across the 5 parent groups (`230`, `203`, `206`, `207`, `601`).
 pub const CAUSE_RELATIONS: &[CauseRelation] = &[
     CauseRelation { child_code: 209, parent_code: 230, note: "209 subset of 230 EvidenceCeilingExceeded" },
     CauseRelation { child_code: 123, parent_code: 203, note: "123 OutsideEosDomain subset of 203" },
@@ -108,18 +107,14 @@ pub const CAUSE_RELATIONS: &[CauseRelation] = &[
 /// Symmetric equivalence pairs declared in §7.6 (`138 ~ 605`).
 pub const EQUIVALENT_CODES: &[(u16, u16)] = &[(138, 605)];
 
+fn ref_err(row: impl Into<String>, field: &str, kind: ErrorKind, message: impl Into<String>) -> RegistryError {
+    RegistryError { registry: "refusals".into(), row: row.into(), field: field.into(), kind, message: message.into() }
+}
+
 /// Return all canonical §7.6 codes declared equivalent to `code`.
 #[must_use]
 pub fn equivalent_codes_for(code: u16) -> Vec<u16> {
-    let mut out = Vec::new();
-    for &(a, b) in EQUIVALENT_CODES {
-        if a == code {
-            out.push(b);
-        } else if b == code {
-            out.push(a);
-        }
-    }
-    out
+    EQUIVALENT_CODES.iter().filter_map(|&(a, b)| if a == code { Some(b) } else if b == code { Some(a) } else { None }).collect()
 }
 
 /// Validate the static §7.6 symmetric equivalence table (`138 ~ 605`).
@@ -128,62 +123,31 @@ pub fn validate_equivalences() -> Result<(), Vec<RegistryError>> {
     for &(a, b) in EQUIVALENT_CODES {
         let label = format!("FPLINE-REF-{a:03}~FPLINE-REF-{b:03}");
         if a == b {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: label.clone(),
-                field: "equivalence".into(),
-                kind: ErrorKind::InvalidValue,
-                message: "self-referential equivalence pair".into(),
-            });
+            errors.push(ref_err(&label, "equivalence", ErrorKind::InvalidValue, "self-referential equivalence pair"));
         }
         for code in [a, b] {
             if resolve_tombstone(code).is_some() || owner_block_for(code).is_none() {
-                errors.push(RegistryError {
-                    registry: "refusals".into(),
-                    row: label.clone(),
-                    field: "equivalence".into(),
-                    kind: ErrorKind::InvalidValue,
-                    message: format!("equivalent code {code} is tombstoned or outside owner blocks"),
-                });
+                errors.push(ref_err(&label, "equivalence", ErrorKind::InvalidValue, format!("equivalent code {code} is tombstoned or outside owner blocks")));
             }
         }
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// Resolve a code through the tombstone table (for explanation surfaces only).
 #[must_use]
 pub fn resolve_tombstone(code: u16) -> Option<TombstoneEntry> {
-    TOMBSTONES
-        .iter()
-        .copied()
-        .find(|entry| entry.retired_code == code)
+    TOMBSTONES.iter().copied().find(|entry| entry.retired_code == code)
 }
 
 /// Look up the canonical owner block for a refusal code.
 #[must_use]
 pub fn owner_block_for(code: u16) -> Option<RefusalOwnerBlock> {
-    OWNER_BLOCKS
-        .iter()
-        .copied()
-        .find(|b| code >= b.start && code <= b.end)
+    OWNER_BLOCKS.iter().copied().find(|b| code >= b.start && code <= b.end)
 }
 
 /// Allowed process exit code(s) for a refusal row (§7.6, §44.2, ADR-LEAD-04, BD-036).
-///
-/// Key exceptions:
-/// - 3xx (authority/walls/flags), 4xx (safety-semantic), and 6xx (gym/wording, ADR-LEAD-04) exit 7.
-/// - 505 (`CommitIndeterminate`) exits 9.
-/// - 506, 540, 541, 542, 543 exit 4 (transient / operational degradation).
-/// - 560, 561 exit 6 (optimistic concurrency / stale anchor).
-/// - 500–504, 507 (as a refusal), 508–521, 530–533, 550 exit 8 (verification/foundation failure;
-///   507 as a non-refusal warning envelope exits 0 with `refusal: null`, never as a refusal row!).
-/// - 1xx, 2xx, 7xx exit 3.
-/// - Exit 1 is NEVER legal for any designed refusal.
+/// Exit 1 is NEVER legal for any designed refusal.
 #[must_use]
 pub fn allowed_exits_for_code(code: u16) -> &'static [u8] {
     if resolve_tombstone(code).is_some() || code == RESERVED_REFUSAL_CODE || owner_block_for(code).is_none() {
@@ -207,28 +171,15 @@ pub fn validate_cause_relations() -> Result<(), Vec<RegistryError>> {
     for rel in CAUSE_RELATIONS {
         let label = format!("FPLINE-REF-{:03}->FPLINE-REF-{:03}", rel.child_code, rel.parent_code);
         if rel.child_code == rel.parent_code {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: label.clone(),
-                field: "cause_relation".into(),
-                kind: ErrorKind::InvalidValue,
-                message: "self-referential cause-parent relation".into(),
-            });
+            errors.push(ref_err(&label, "cause_relation", ErrorKind::InvalidValue, "self-referential cause-parent relation"));
         }
         for (role, code) in [("child", rel.child_code), ("parent", rel.parent_code)] {
             if resolve_tombstone(code).is_some() || owner_block_for(code).is_none() {
-                errors.push(RegistryError {
-                    registry: "refusals".into(),
-                    row: label.clone(),
-                    field: role.into(),
-                    kind: ErrorKind::InvalidValue,
-                    message: format!("cause-parent {role} code {code} is tombstoned or outside owner blocks"),
-                });
+                errors.push(ref_err(&label, role, ErrorKind::InvalidValue, format!("cause-parent {role} code {code} is tombstoned or outside owner blocks")));
             }
         }
         parents_of.entry(rel.child_code).or_default().push(rel.parent_code);
     }
-    // Check acyclicity.
     for &start in parents_of.keys() {
         let mut stack = vec![start];
         let mut visited = BTreeSet::new();
@@ -236,27 +187,15 @@ pub fn validate_cause_relations() -> Result<(), Vec<RegistryError>> {
             if let Some(ps) = parents_of.get(&cur) {
                 for &p in ps {
                     if p == start {
-                        errors.push(RegistryError {
-                            registry: "refusals".into(),
-                            row: format!("FPLINE-REF-{start:03}"),
-                            field: "cause_relation".into(),
-                            kind: ErrorKind::InvalidValue,
-                            message: "cycle detected in cause-parent relation table".into(),
-                        });
+                        errors.push(ref_err(format!("FPLINE-REF-{start:03}"), "cause_relation", ErrorKind::InvalidValue, "cycle detected in cause-parent relation table"));
                         break;
                     }
-                    if visited.insert(p) {
-                        stack.push(p);
-                    }
+                    if visited.insert(p) { stack.push(p); }
                 }
             }
         }
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// Rendered envelope `next_action` derived independently from a `RefusalRow`'s typed `fix` templates.
@@ -278,50 +217,30 @@ pub fn render_next_actions(
     let mut actions = Vec::with_capacity(fixes.len());
     for fix in fixes {
         let mut args = BTreeMap::new();
-        let mut cli_parts = vec!["fpline".to_owned()];
-        for token in fix.verb.split('.') {
-            cli_parts.push(token.to_owned());
-        }
+        let mut cli_parts: Vec<String> = std::iter::once("fpline".to_owned())
+            .chain(fix.verb.split('.').map(ToOwned::to_owned))
+            .collect();
         for ActionArgument { name, value } in &fix.arguments {
             if args.contains_key(name) {
-                return Err(RegistryError {
-                    registry: "refusals".into(),
-                    row: fix.verb.clone(),
-                    field: "arguments".into(),
-                    kind: ErrorKind::DuplicateIdentity,
-                    message: format!(
-                        "duplicate argument name '{}' in fix action '{}'",
-                        name, fix.verb
-                    ),
-                });
+                return Err(ref_err(&fix.verb, "arguments", ErrorKind::DuplicateIdentity, format!("duplicate argument name '{name}' in fix action '{}'", fix.verb)));
             }
             let resolved = match value {
                 ActionValue::Literal(v) => v.clone(),
-                ActionValue::Binding { name: var, .. } => {
-                    bindings.get(var).cloned().unwrap_or_else(|| format!("<{var}>"))
-                }
+                ActionValue::Binding { name: var, .. } => bindings.get(var).cloned().unwrap_or_else(|| format!("<{var}>")),
             };
             cli_parts.push(format!("--{name}"));
             cli_parts.push(shell_quote_arg(&resolved));
             args.insert(name.clone(), resolved);
         }
         actions.push(RenderedNextAction {
-            verb_id: fix.verb.clone(),
-            schema_version: 1,
-            args,
-            cli_command: cli_parts.join(" "),
-            anchor: anchor.map(ToOwned::to_owned),
+            verb_id: fix.verb.clone(), schema_version: 1, args,
+            cli_command: cli_parts.join(" "), anchor: anchor.map(ToOwned::to_owned),
         });
     }
     Ok(actions)
 }
 
-/// Validate a full table of `RefusalRow`s against BD-036's invariants:
-/// - No duplicate codes;
-/// - Every code lies in a declared owner block and matches its block family;
-/// - Zero tombstoned codes appear as live rows;
-/// - Exit code matches §7.6 / §44.2 / ADR-LEAD-04 and is never 1;
-/// - Non-empty title, why, docs, and typed `fix` templates.
+/// Validate a full table of `RefusalRow`s against BD-036's invariants.
 pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryError>> {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
@@ -329,161 +248,64 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
     for row in rows {
         let row_id = format!("FPLINE-REF-{:03}", row.code);
         if !seen.insert(row.code) {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: row_id.clone(),
-                field: "code".into(),
-                kind: ErrorKind::DuplicateIdentity,
-                message: format!("duplicate refusal code {}", row.code),
-            });
+            errors.push(ref_err(&row_id, "code", ErrorKind::DuplicateIdentity, format!("duplicate refusal code {}", row.code)));
         }
         if row.code == RESERVED_REFUSAL_CODE {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: row_id.clone(),
-                field: "code".into(),
-                kind: ErrorKind::InvalidValue,
-                message: "code 799 is reserved and cannot be used as a live refusal row".into(),
-            });
+            errors.push(ref_err(&row_id, "code", ErrorKind::InvalidValue, "code 799 is reserved and cannot be used as a live refusal row"));
         }
         if let Some(tomb) = resolve_tombstone(row.code) {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: row_id.clone(),
-                field: "code".into(),
-                kind: ErrorKind::InvalidValue,
-                message: format!(
-                    "tombstoned code {} cannot be live (use {} instead)",
-                    tomb.retired_code, tomb.replacement_code
-                ),
-            });
+            errors.push(ref_err(&row_id, "code", ErrorKind::InvalidValue, format!("tombstoned code {} cannot be live (use {} instead)", tomb.retired_code, tomb.replacement_code)));
         }
         match owner_block_for(row.code) {
             Some(block) => {
-                // If the row declares a numeric §7.6 family label (`1xx`..`7xx`), it MUST match
-                // the owning block's family; non-numeric semantic family labels (e.g. BD-017's
-                // `"units"` for code 187) remain permitted.
                 let is_numeric_family = row.family.len() == 3
                     && row.family.ends_with("xx")
                     && matches!(row.family.as_bytes()[0], b'1'..=b'7');
                 if is_numeric_family && row.family != block.family {
-                    errors.push(RegistryError {
-                        registry: "refusals".into(),
-                        row: row_id.clone(),
-                        field: "family".into(),
-                        kind: ErrorKind::InvalidValue,
-                        message: format!(
-                            "code {} belongs to family '{}' ({}), not '{}'",
-                            row.code, block.family, block.owner_section, row.family
-                        ),
-                    });
+                    errors.push(ref_err(&row_id, "family", ErrorKind::InvalidValue, format!("code {} belongs to family '{}' ({}), not '{}'", row.code, block.family, block.owner_section, row.family)));
                 }
             }
-            None => {
-                errors.push(RegistryError {
-                    registry: "refusals".into(),
-                    row: row_id.clone(),
-                    field: "code".into(),
-                    kind: ErrorKind::InvalidValue,
-                    message: format!("code {} is outside all registered owner blocks", row.code),
-                });
-            }
+            None => errors.push(ref_err(&row_id, "code", ErrorKind::InvalidValue, format!("code {} is outside all registered owner blocks", row.code))),
         }
         if row.exit == 1 {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: row_id.clone(),
-                field: "exit".into(),
-                kind: ErrorKind::InvalidValue,
-                message: "exit 1 is reserved for crashes and never allowed for a refusal".into(),
-            });
+            errors.push(ref_err(&row_id, "exit", ErrorKind::InvalidValue, "exit 1 is reserved for crashes and never allowed for a refusal"));
         } else {
             let allowed = allowed_exits_for_code(row.code);
             if !allowed.contains(&row.exit) {
-                errors.push(RegistryError {
-                    registry: "refusals".into(),
-                    row: row_id.clone(),
-                    field: "exit".into(),
-                    kind: ErrorKind::InvalidValue,
-                    message: format!(
-                        "code {} exit {} not in allowed exits {:?}",
-                        row.code, row.exit, allowed
-                    ),
-                });
+                errors.push(ref_err(&row_id, "exit", ErrorKind::InvalidValue, format!("code {} exit {} not in allowed exits {allowed:?}", row.code, row.exit)));
             }
         }
         if row.fix.is_empty() {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: row_id.clone(),
-                field: "fix".into(),
-                kind: ErrorKind::InvalidValue,
-                message: "refusal row must provide at least one typed fix action".into(),
-            });
+            errors.push(ref_err(&row_id, "fix", ErrorKind::InvalidValue, "refusal row must provide at least one typed fix action"));
         } else {
             for fix in &row.fix {
                 let mut seen_arg_names = BTreeSet::new();
                 for arg in &fix.arguments {
                     if !seen_arg_names.insert(arg.name.as_str()) {
-                        errors.push(RegistryError {
-                            registry: "refusals".into(),
-                            row: row_id.clone(),
-                            field: "fix".into(),
-                            kind: ErrorKind::DuplicateIdentity,
-                            message: format!(
-                                "duplicate argument name '{}' in fix action '{}'",
-                                arg.name, fix.verb
-                            ),
-                        });
+                        errors.push(ref_err(&row_id, "fix", ErrorKind::DuplicateIdentity, format!("duplicate argument name '{}' in fix action '{}'", arg.name, fix.verb)));
                     }
                 }
             }
         }
     }
 
-    if let Err(mut rel_errs) = validate_cause_relations() {
-        errors.append(&mut rel_errs);
-    }
-    if let Err(mut eq_errs) = validate_equivalences() {
-        errors.append(&mut eq_errs);
-    }
-    // Cross-check live rows against cause-parent and equivalence tables: if a live child code
-    // appears alongside a full multi-row registry containing its family, ensure no live row
-    // violates its family exit invariants (already checked per-row) and record live-set checks
-    // when both endpoints of an equivalence pair appear with conflicting dispositions.
+    if let Err(mut rel_errs) = validate_cause_relations() { errors.append(&mut rel_errs); }
+    if let Err(mut eq_errs) = validate_equivalences() { errors.append(&mut eq_errs); }
     let by_code: BTreeMap<u16, &RefusalRow> = rows.iter().map(|r| (r.code, r)).collect();
     for &(a, b) in EQUIVALENT_CODES {
-        if let (Some(ra), Some(rb)) = (by_code.get(&a), by_code.get(&b))
-            && ra.disposition != rb.disposition
-        {
-            errors.push(RegistryError {
-                registry: "refusals".into(),
-                row: format!("FPLINE-REF-{a:03}~FPLINE-REF-{b:03}"),
-                field: "disposition".into(),
-                kind: ErrorKind::InvalidValue,
-                message: format!(
-                    "equivalent codes {a} and {b} disagree on disposition ('{}' vs '{}')",
-                    ra.disposition, rb.disposition
-                ),
-            });
+        if let (Some(ra), Some(rb)) = (by_code.get(&a), by_code.get(&b)) && ra.disposition != rb.disposition {
+            errors.push(ref_err(
+                format!("FPLINE-REF-{a:03}~FPLINE-REF-{b:03}"), "disposition", ErrorKind::InvalidValue,
+                format!("equivalent codes {a} and {b} disagree on disposition ('{}' vs '{}')", ra.disposition, rb.disposition),
+            ));
         }
     }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
-    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 fn shell_quote_arg(value: &str) -> String {
-    if value.is_empty() {
-        return "''".to_owned();
-    }
-    let safe = value.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'+' | b'=')
-    });
-    if safe {
+    if value.is_empty() { return "''".to_owned(); }
+    if value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'+' | b'=')) {
         value.to_owned()
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
