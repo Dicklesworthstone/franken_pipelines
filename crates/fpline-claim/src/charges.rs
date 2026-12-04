@@ -771,9 +771,15 @@ pub fn synthetic_refund(request: &SyntheticRefundRequest) -> Result<SyntheticRef
         return Err(ChargeError::Invalid("refund timeline exceeds bounded exact execution"));
     }
     let mut collections = BTreeMap::new();
+    let mut receipt_claims = BTreeSet::new();
     let mut currency = None;
     let mut basis = None;
     for flow in &request.collections {
+        // One admitted receipt Claim supports exactly one civil day; reusing it
+        // across two days would count the same measurement twice.
+        if !receipt_claims.insert(flow.receipts.claim()) {
+            return Err(ChargeError::InputMismatch("one receipt Claim cannot supply two daily refund determinants"));
+        }
         if flow.day < start || flow.day > collection_end || flow.receipts.world != request.world || flow.receipts.cut != request.cut {
             return Err(ChargeError::InputMismatch("refund collection day, world or knowledge cut differs"));
         }
@@ -900,7 +906,8 @@ pub fn assess_refund_exposure(exposure: SyntheticRefundExposure, prerequisites: 
             && e.role == role && e.world == request.world
             && e.order == prerequisites.order && e.convention == prerequisites.convention && e.calendar == prerequisites.calendar
             && e.domain.contains_interval(domain) && e.cut == request.cut
-            && e.available.available_by(request.cut.at()) && e.admitted_sequence <= request.cut.sequence());
+            && e.available.available_by(request.cut.at())
+            && e.admitted_sequence != 0 && e.admitted_sequence <= request.cut.sequence());
         if !valid { unresolved.insert(reason); }
     }
     if let Some(oracle) = &prerequisites.independent_oracle

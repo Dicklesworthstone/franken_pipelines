@@ -544,10 +544,27 @@ fn production_prerequisites_are_independent_and_synthetic_amount_never_becomes_p
 }
 
 #[test]
+fn one_receipt_claim_cannot_supply_two_refund_days() {
+    let mut request = refund_request("2028-03-30", "2028-03-31", "2028-04-01");
+    let honest = synthetic_refund(&request).unwrap();
+    // Day two keeps its own exact civil-day support, quantity and rate basis but
+    // reuses day one's receipt Claim identity.
+    let reused = request.collections[0].receipts().claim().clone();
+    let day = request.collections[1].day();
+    let support = request.collections[1].receipts().support();
+    let known = request.collections[1].receipts().cut().clone();
+    let basis = request.collections[1].rate_basis().clone();
+    let receipts = AdmittedReceipt::from_admitted(reused, digest(7), world(), known, support, quantity(500_000, 0)).unwrap();
+    request.collections[1] = RefundCollection::new(day, receipts, price(46, 2), price(43, 2), basis).unwrap();
+    assert!(matches!(synthetic_refund(&request), Err(ChargeError::InputMismatch(_))));
+    assert_ne!(honest.exact_refund(), Rational::ZERO);
+}
+
+#[test]
 fn production_proofs_bind_role_source_order_calendar_domain_world_and_known_cut() {
     let request = refund_request("2028-03-31", "2028-03-31", "2028-04-01");
     let exposure = synthetic_refund(&request).unwrap();
-    for mutation in 0..9 {
+    for mutation in 0..10 {
         let mut proofs = prerequisites(&request); let oracle = proofs.independent_oracle.as_mut().unwrap();
         match mutation {
             0 => oracle.role = RefundQualificationRole::GoverningOrder,
@@ -558,7 +575,9 @@ fn production_proofs_bind_role_source_order_calendar_domain_world_and_known_cut(
             5 => oracle.cut = cut("2029-01-01", 101),
             6 => oracle.available = AvailabilityTime::at(at("2029-01-02")),
             7 => oracle.reviewed_by = scope("order-reviewer"),
-            _ => oracle.source = source(41),
+            8 => oracle.source = source(41),
+            // Sequence 0 is never an admission; the usage bridge refuses it too.
+            _ => oracle.admitted_sequence = 0,
         }
         assert!(assess_refund_exposure(exposure.clone(), proofs).unwrap().unresolved().contains(&RefundUnresolved::IndependentOracle));
     }
