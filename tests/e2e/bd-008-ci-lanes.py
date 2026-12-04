@@ -222,9 +222,13 @@ bd008-provenance-fixture = ["qualifying"]
 fixture = { os_user = "fixture", package = "bd008-provenance-fixture", uses_runtime = false }
 '''
     profile_toml = "schema = 1\n" + "".join(f'\n[[profile]]\nid = "{name}"{profile_row}' for name in QUALIFYING_PROFILES)
+    # The empty [workspace] table makes the fixture its own workspace root. The
+    # temporary directory can sit inside the repository (RCH points TMPDIR at
+    # .rch-tmp/ under the project), and without it Cargo walks up to the
+    # repository's workspace manifest and refuses the fixture package.
     authored = {
         "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md": "# Synthetic BD-008 candidate\n",
-        "Cargo.toml": f'[package]\nname = "{package}"\nversion = "0.0.0"\nedition = "2024"\n[features]\nqualifying = []\n',
+        "Cargo.toml": f'[package]\nname = "{package}"\nversion = "0.0.0"\nedition = "2024"\n[features]\nqualifying = []\n[workspace]\n',
         "Cargo.lock": f'version = 4\n\n[[package]]\nname = "{package}"\nversion = "0.0.0"\n',
         "src/lib.rs": "//! Metadata-only qualification fixture.\n",
         "registries/build_profiles.toml": profile_toml,
