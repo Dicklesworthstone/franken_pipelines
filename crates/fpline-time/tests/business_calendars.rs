@@ -395,6 +395,47 @@ fn expired_filing_rule_does_not_produce_a_deadline() {
             .deadline(FilingPeriod::Year(2026), &registry)
             .is_err()
     );
+    // The nominal 2027-04-18 is inside a rule that ends 2027-04-19 (exclusive), but the
+    // calendar rolls that Sunday to Monday 2027-04-19, which the rule no longer covers.
+    let ends_before_roll = FilingCalendar::new(
+        FilingForm::Form2,
+        "ends-before-roll-fixture",
+        DateRange::new(d(2026, 1, 1), d(2027, 4, 19)).unwrap(),
+        req(),
+        vec![source("ends-before-roll")],
+    )
+    .unwrap();
+    assert_eq!(
+        book().roll(&req(), d(2027, 4, 18)).unwrap().date(),
+        d(2027, 4, 19)
+    );
+    let CalendarError::Unavailable(refused) = ends_before_roll
+        .deadline(FilingPeriod::Year(2026), &book())
+        .unwrap_err()
+    else {
+        panic!("expected the post-roll guard to refuse")
+    };
+    assert_eq!(
+        refused.cause(),
+        CalendarUnavailableCause::OutsideEffectiveInterval
+    );
+    // One more covered day admits the same rolled deadline.
+    let covers_roll = FilingCalendar::new(
+        FilingForm::Form2,
+        "covers-roll-fixture",
+        DateRange::new(d(2026, 1, 1), d(2027, 4, 20)).unwrap(),
+        req(),
+        vec![source("covers-roll")],
+    )
+    .unwrap();
+    assert_eq!(
+        covers_roll
+            .deadline(FilingPeriod::Year(2026), &book())
+            .unwrap()
+            .adjusted()
+            .date(),
+        d(2027, 4, 19)
+    );
 }
 
 fn zones() -> ZoneDatabase {
@@ -510,7 +551,39 @@ fn commercial_coordinates_cannot_mix_gas_cycles_and_liquids() {
     assert!(CommercialCoordinate::from_parts(None, None, None).is_err());
     // A gas cycle without a gas day is invalid even when a liquids month exists.
     assert!(
-        CommercialCoordinate::from_parts(None, Some(fpline_time::Cycle::Timely), Some(month))
-            .is_err()
+        CommercialCoordinate::from_parts(
+            None,
+            Some(fpline_time::Cycle::Timely),
+            Some(month.clone())
+        )
+        .is_err()
+    );
+    // A complete gas coordinate is valid alone and refused when a liquids month is also present.
+    let zones = zones();
+    let gas_days = fpline_time::GasDayCalendar::new(
+        "CAL-NAESB-REGRESSION".parse().unwrap(),
+        "America/Chicago",
+        fpline_time::LocalTime::new(9, 0, 0).unwrap(),
+        zones.snapshot(),
+        fpline_time::CalendarEvidence::synthetic(
+            "spec:BD-016 (unqualified regression)",
+            hash::hash(b"spec:BD-016"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let day = gas_days.day(d(2027, 9, 1), &zones).unwrap();
+    let timely = Some(fpline_time::Cycle::Timely);
+    assert!(matches!(
+        CommercialCoordinate::from_parts(Some(day.clone()), timely, None),
+        Ok(CommercialCoordinate::Gas { .. })
+    ));
+    assert_eq!(
+        CommercialCoordinate::from_parts(Some(day.clone()), timely, Some(month.clone())),
+        Err(fpline_time::TimeError::SupportMismatch)
+    );
+    assert_eq!(
+        CommercialCoordinate::from_parts(Some(day), None, Some(month)),
+        Err(fpline_time::TimeError::SupportMismatch)
     );
 }

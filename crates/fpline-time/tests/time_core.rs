@@ -277,13 +277,11 @@ fn all_cycle_deadlines_and_epsq_coordinates_match_stipulated_table() {
             Bumping::Forbidden,
         ),
     ];
-    let parts = |m: CycleMoment| {
-        (
-            m.day_offset(),
-            m.local_time().hour(),
-            m.local_time().minute(),
-        )
-    };
+    // Whole seconds since local midnight: a one-second deadline change must fail.
+    let parts = |m: CycleMoment| (m.day_offset(), m.local_time().seconds_since_midnight());
+    let at = |(day, hour, minute): (i8, u32, u32)| (day, hour * 3600 + minute * 60);
+    let expected =
+        expected.map(|(cycle, n, c, s, f, bumping)| (cycle, at(n), at(c), at(s), at(f), bumping));
     for (row, e) in registry.rows().zip(expected) {
         assert_eq!(
             (
@@ -532,12 +530,19 @@ fn retroactive_legal_time_keeps_the_known_at_cut() {
 fn evidence_bounds_and_declared_import_clocks_are_required() {
     let manual =
         TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(100), None).unwrap();
+    assert_eq!(manual.source(), TimeSource::Manual);
+    assert_eq!(manual.observed_at(), Instant::from_unix_seconds(100));
     assert_eq!(manual.offset_bound(), 60);
     assert_eq!(manual.supported().earliest().unix_seconds(), 40);
     assert_eq!(manual.supported().latest().unix_seconds(), 160);
     let gnss =
         TimeEvidence::new(TimeSource::Gnss, Instant::from_unix_seconds(100), Some(1)).unwrap();
+    assert_eq!(gnss.source(), TimeSource::Gnss);
     assert_eq!(gnss.offset_bound(), 1);
+    assert_ne!(
+        gnss,
+        TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(100), Some(1)).unwrap()
+    );
     assert!(TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(100), None).is_err());
     assert!(
         TimeEvidence::new(
