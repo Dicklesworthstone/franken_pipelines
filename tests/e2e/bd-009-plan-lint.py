@@ -25,6 +25,9 @@ sys.path.insert(0, script_dir_s)
 import testlog_v1 as tl  # noqa: E402
 
 repo_root = pathlib.Path(repo_root_s).resolve()
+sys.path.insert(0, str(repo_root / "planning/tools"))
+import plan_lint as pl_mod  # noqa: E402
+
 fixture_dir = pathlib.Path(fixture_dir_s).resolve()
 lint_script = pathlib.Path(lint_script_s).resolve()
 render_script = pathlib.Path(render_script_s).resolve()
@@ -36,7 +39,6 @@ reg_path = repo_root / "planning/draft/REGISTRIES.md"
 manifest_path = repo_root / "planning/tools/plan_render_manifest.json"
 index_path = fixture_dir / "index.json"
 stack_lock_path = repo_root / "franken-stack.lock"
-ci_wf_path = repo_root / ".github/workflows/ci.yml"
 
 use_override_bin = bool(lint_bin_s)
 lint_bin_path = str(pathlib.Path(lint_bin_s).resolve()) if use_override_bin else str(lint_script)
@@ -164,6 +166,10 @@ for rel, exp_b3 in sorted(idx_doc.get("pinned_files", {}).items()):
         got_b3 = tl.blake3_file(str(fp))
         if got_b3 != exp_b3:
             pin_errors.append(f"mismatch:{rel}")
+for rel, expected_sha in idx_doc["historical_sha256"].items():
+    fp = repo_root / rel
+    if not fp.is_file() or sha256_file(fp) != expected_sha:
+        pin_errors.append(f"historical_sha256_mismatch:{rel}")
 
 plan_sha = sha256_file(plan_path)
 reg_sha = sha256_file(reg_path)
@@ -282,13 +288,18 @@ proc, ex, el_ms, finds, summ = invoke_linter([
     "--source", "auto",
     "--require-lmeaning",
     "--require-reg-parity",
+    "--require-owner-inventory",
     "--render-manifest", "planning/tools/plan_render_manifest.json",
     "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md",
     *doc_rel_paths,
     *contract_rel_paths,
 ])
 errs = [f for f in finds if f.get("severity") == "error"]
-ok_docs = proc.returncode == 0 and summ is not None and len(errs) == 0
+live_markers = (summ or {}).get("owner_copy_markers", {})
+ok_docs = (
+    proc.returncode == 0 and summ is not None and len(errs) == 0
+    and live_markers == {"owners": 1, "copies": 1, "inventory_checked": True, "status": "active"}
+)
 writer.emit(
     step="lint.live_docs_clean",
     gate=GATE,
@@ -302,12 +313,15 @@ writer.emit(
             "doc_count": {"t": "int", "v": str(len(doc_rel_paths))},
             "errors": {"t": "int", "v": str(len(errs))},
             "exit": {"t": "int", "v": str(proc.returncode)},
+            "owner_markers": {"t": "int", "v": str(live_markers.get("owners", -1))},
+            "copy_markers": {"t": "int", "v": str(live_markers.get("copies", -1))},
+            "owner_inventory_checked": {"t": "bool", "v": live_markers.get("inventory_checked") is True},
         },
     },
     cmp_op="eq",
     verdict="PASS" if ok_docs else "FAIL",
     decision="accepted" if ok_docs else "refused",
-    reason=None if ok_docs else f"rc={proc.returncode} errs={errs[:3]}",
+    reason=None if ok_docs else f"rc={proc.returncode} errs={errs[:3]} markers={live_markers}",
     refusal=None,
     fault=None,
     exec_rec=ex,
@@ -388,6 +402,8 @@ for case in idx_doc.get("cases", []):
         argv.append("--require-lmeaning")
     if case.get("require_reg_parity"):
         argv.append("--require-reg-parity")
+    if kind == "historical_parity":
+        argv.append("--refusal-table-only")
     argv.extend(c_files)
     step_inputs["target"] = tl.blake3_file(str(repo_root / c_files[0]))
 
@@ -422,6 +438,11 @@ for case in idx_doc.get("cases", []):
             ok = ok and got_codes == sorted(exp_codes)
         if exp_mode is not None:
             ok = ok and (summ or {}).get("source_mode") == exp_mode
+        for count in ("canonical_codes", "sec76_codes"):
+            if f"expected_{count}" in case:
+                ok = ok and (summ or {}).get(count) == case[f"expected_{count}"]
+        if kind == "historical_parity":
+            ok = ok and pl_mod.historical_parity_pins_match(case, summ or {}, idx_doc["historical_sha256"])
         fault_cls = exp_check or ("SUPPRESSION_BYPASS" if exp_checks else "NONE")
         control_id = f"plan_lint:{fault_cls}" if ok else "missed"
 
@@ -455,6 +476,7 @@ for case in idx_doc.get("cases", []):
             "t": "map",
             "v": {
                 "checks": {"t": "str", "v": ",".join(sorted({str(e.get("check")) for e in cerrs})) or "none"},
+                "codes": {"t": "str", "v": ",".join(sorted(str(e["code"]) for e in cerrs if e.get("code"))) or "none"},
                 "error_count": {"t": "int", "v": str(len(cerrs))},
                 "exit": {"t": "int", "v": str(proc.returncode)},
                 "source_mode": {"t": "str", "v": str((summ or {}).get("source_mode") or "none")},
@@ -729,70 +751,59 @@ writer.emit(
 )
 
 # ----------------------------------------------------------------------------
-# 8. Verify CI workflow wiring structurally (.github/workflows/ci.yml) + bypass negatives
+# 8. Verify the DSR aggregate's live lint invocation and bypass controls
 # ----------------------------------------------------------------------------
-sys.path.insert(0, str(repo_root / "planning/tools"))
-import plan_lint as pl_mod  # noqa: E402
-
 t0 = time.monotonic_ns()
-wf_text = ci_wf_path.read_text(encoding="utf-8")
-wf_problems = pl_mod.validate_ci_workflow(wf_text)
-ok_wf = len(wf_problems) == 0
-el_wf = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
+dsr_path = repo_root / pl_mod.DSR_AGGREGATE_PATH
+dsr_script = dsr_path.read_text(encoding="utf-8")
+dsr_digest = tl.blake3_file(str(dsr_path))
+dsr_problems = pl_mod.validate_dsr_plan_lint(dsr_script)
+ok_dsr = not dsr_problems
+el_dsr = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
 writer.emit(
-    step="ci.workflow_plan_lint_wiring",
+    step="ci.dsr_plan_lint_wiring",
     gate=GATE,
     stage=STAGE,
-    inputs={"workflow": tl.blake3_file(str(ci_wf_path))},
+    inputs={"dsr_aggregate": dsr_digest},
     expected={"t": "int", "v": "0", "src": "BD-009:AC3,9.4"},
-    observed={"t": "int", "v": str(len(wf_problems))},
+    observed={"t": "int", "v": str(len(dsr_problems))},
     cmp_op="eq",
-    verdict="PASS" if ok_wf else "FAIL",
-    decision="accepted" if ok_wf else "refused",
-    reason=None if ok_wf else "; ".join(wf_problems),
+    verdict="PASS" if ok_dsr else "FAIL",
+    decision="accepted" if ok_dsr else "refused",
+    reason=None if ok_dsr else "; ".join(dsr_problems),
     refusal=None,
     fault=None,
     exec_rec=None,
-    elapsed_ms=el_wf,
+    elapsed_ms=el_dsr,
 )
 
 t0 = time.monotonic_ns()
-wf_muts = [
-    ("or_true", wf_text.replace("plan-lint-live-pass1.ndjson", "plan-lint-live-pass1.ndjson || true", 1)),
-    ("commented_pass1", wf_text.replace("          python3 planning/tools/plan_lint.py \\\n            --source auto \\\n            --require-lmeaning \\\n            --require-reg-parity \\\n            --render-manifest", "          # python3 planning/tools/plan_lint.py \\\n            # --source auto \\\n            # --require-lmeaning \\\n            # --require-reg-parity \\\n            # --render-manifest", 1)),
-    ("missing_require_lmeaning", wf_text.replace("            --require-lmeaning \\\n", "", 1)),
-    ("missing_aggregate_needs", wf_text.replace("needs: [lane, plan_lint]", "needs: [lane]", 1)),
-    ("missing_aggregate_gate", wf_text.replace("needs.plan_lint.result", "needs.other.result")),
-    ("continue_on_error", wf_text.replace("      - name: Run GATE-PLAN-LINT-01 Pass 1", "      - name: Run GATE-PLAN-LINT-01 Pass 1\n        continue-on-error: true", 1)),
-    ("missing_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
-    ("later_disable_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          set -euo pipefail\n          set +o pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
-    ("later_disable_errexit", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          set -euo pipefail\n          set +e\n          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
-    ("missing_pass2_spine", wf_text.replace("            planning/PLAN_SPINE.md \\\n", "", 1)),
-]
-missed_wf = [mname for mname, mtext in wf_muts if mtext == wf_text or not pl_mod.validate_ci_workflow(mtext)]
-ok_wf_neg = len(missed_wf) == 0
-el_wfn = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
+dsr_mutations = pl_mod.dsr_plan_lint_mutations(dsr_script)
+missed_dsr = [name for name, mutant in dsr_mutations.items()
+              if mutant == dsr_script or not pl_mod.validate_dsr_plan_lint(mutant)]
+ok_dsr_neg = ok_dsr and not missed_dsr
+el_dsr_neg = round((time.monotonic_ns() - t0) / 1_000_000.0, 3)
 trial_num += 1
 writer.emit(
-    step="mutation.ci_workflow_bypass_guards",
+    step="mutation.dsr_bypass_guards",
     gate=GATE,
     stage=STAGE,
-    inputs={"workflow": tl.blake3_file(str(ci_wf_path))},
-    expected={"t": "int", "v": str(len(wf_muts)), "src": "BD-009:9.4"},
-    observed={"t": "int", "v": str(len(wf_muts) - len(missed_wf))},
+    inputs={"dsr_aggregate": dsr_digest},
+    expected={"t": "int", "v": str(len(dsr_mutations)), "src": "BD-009:9.4"},
+    observed={"t": "int", "v": str(len(dsr_mutations) - len(missed_dsr))},
     cmp_op="eq",
-    verdict="PASS" if ok_wf_neg else "FAIL",
-    decision="caught" if ok_wf_neg else "missed",
-    reason=None if ok_wf_neg else f"missed workflow bypasses: {missed_wf}",
+    verdict="PASS" if ok_dsr_neg else "FAIL",
+    decision="caught" if ok_dsr_neg else "missed",
+    reason=None if ok_dsr_neg else f"invalid baseline={dsr_problems}, missed DSR bypasses={missed_dsr}",
     refusal=None,
     fault={
-        "class": "CI_WORKFLOW_BYPASS",
-        "library": tl.blake3_file(str(ci_wf_path)),
+        "class": "CI_DSR_BYPASS",
+        "library": dsr_digest,
         "trial": trial_num,
-        "control": "plan_lint:validate_ci_workflow" if ok_wf_neg else "missed",
+        "control": "plan_lint:validate_dsr_plan_lint" if ok_dsr_neg else "missed",
     },
     exec_rec=None,
-    elapsed_ms=el_wfn,
+    elapsed_ms=el_dsr_neg,
 )
 
 # ----------------------------------------------------------------------------

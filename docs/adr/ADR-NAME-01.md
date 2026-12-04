@@ -14,11 +14,16 @@ An unguarded prefix collides with unrelated crates.io packages (notably `fpipe`)
 1. **Reserved prefix and unpublished crates (D-32).** Every workspace crate (other than `xtask`) uses the prefix `fpline-` and sets `publish = false`. Crates or binaries named `fpipe` or `fpipe-*` are forbidden.
 2. **Reserved binaries, environment prefix, and format magic.** Shipped binaries are `fpline` (robot CLI), `fplined` (daemon), `fpline-mcp`, `fpline-tui`, and `fpline-scored` (feature-gated scorer binary of `fpline-service`, D-20). Environment variables use `FPLINE_*`; binary format magic is `FPLN`.
 3. **Subsystem-to-crate crosswalk (75 crates total).**
-   - Accounting subsystem ("Ledger" in S2) maps to crate `fpline-books`, CLI noun `books` (ADR-LEAD-03).
-   - Trench authority-log subsystem maps to crate `fpline-ledger`, CLI noun `log` (ADR-LEAD-03); `ledger` is retired as a CLI noun.
+   - The accounting and Trench CLI nouns follow ADR-LEAD-03 below.
    - Survey calibration and hindcast code maps to `fpline-harvest::calib` (ADR-LEAD-02); there is no `fpline-survey` crate.
    - Unified wording lint (IW-12) maps to `fpline-registry::wording`, not a 76th crate.
 4. **Retired draft synonyms (21 synonyms banned as crates).** The 21 draft synonyms documented in §42.1 (`fpline-claim::envelope` -> `fpline-envelope`, `-effect` -> `-automata`, `-calib` -> `-forecast`, `-linepack` -> `-hydro`, `-verify` -> `-gym-verify`, `-lrs`/`-net` -> `-alignment`, `-meter` -> `-prover`, `-parcel`/`-station` -> `-hydro`, `-fidelity` -> `-numerics`, `-acct-pack`/`-metrics` -> `-books`, `-acct-outbox`/`-acct-shadow` -> `-fa-bridge`, `-capital` -> `-openseason`, `-survey-core`/`-survey-harvest` -> `-harvest`, `-survey-xwalk` -> `-crosswalk`, `-survey-synth` -> `-synth`, `-survey-calib` -> `fpline-harvest::calib`) and non-crate names (`fpline-v1`, `fpline-scored`, `fpline-gym`) never become crates.
+
+<!-- copy: ADR-LEAD-03 -->
+The accounting CLI noun is **`books`**, matching crate `fpline-books`.
+The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.
+The noun `ledger` is retired as a top-level CLI command.
+<!-- end copy -->
 
 ## Consequences
 

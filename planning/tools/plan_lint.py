@@ -119,8 +119,12 @@ class Doc:
         self.path = path
         self.name = os.path.basename(path)
         self.key = file_key(self.name)
-        with open(path, encoding="utf-8") as fh:
-            self.text = fh.read()
+        with open(path, encoding="utf-8", newline="") as fh:
+            raw_text = fh.read()
+        # Keep alternating text and separators only when universal newlines
+        # would hide a byte difference in an owner/copy block.
+        self.raw_lines = re.split(r"(\r\n|\r|\n)", raw_text) if "\r" in raw_text else None
+        self.text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
         self.lines = self.text.split("\n")
         self.in_fence: list[bool] = []
         open_char: str | None = None
@@ -937,6 +941,7 @@ class Linter:
         render_dest_root: str | None = None,
         require_lmeaning: bool = False,
         require_reg_parity: bool = False,
+        owner_inventory_root: pathlib.Path | None = None,
     ):
         self.docs = docs
         self.remap_applied = set(remap_applied)
@@ -948,6 +953,7 @@ class Linter:
         self.render_dest_root = render_dest_root
         self.require_lmeaning = require_lmeaning
         self.require_reg_parity = require_reg_parity
+        self.owner_inventory_root = owner_inventory_root
         self.findings: list[dict[str, Any]] = []
         self.sec76_codes: int | None = None
         self.lmeaning_report: dict[str, Any] = {"checked": False, "total": len(registry.lmeaning_pairs), "pairs": []}
@@ -1446,7 +1452,7 @@ class Linter:
                 registry_source=dup["source"],
             )
 
-    def check_reg_parity(self) -> None:
+    def check_reg_parity(self, *, include_verb_mirror: bool = True) -> None:
         sec76, sec76_doc, sec76_line, _, sec76_dups = parse_sec76_refusals(self.docs)
         if sec76 is None or len(sec76) == 0:
             expects_76, hint_doc, hint_line = _docs_expect_sec76(self.docs)
@@ -1463,7 +1469,8 @@ class Linter:
                     ERROR,
                     f"{why} (REG-PARITY cannot skip; expected `### 7.6 Refusal codes` with formal code rows)",
                 )
-            self._check_tariff_hazard_mirror(None, None)
+            if include_verb_mirror:
+                self._check_tariff_hazard_mirror(None, None)
             return
         self.sec76_codes = len(sec76)
         for dup in sec76_dups:
@@ -1551,7 +1558,8 @@ class Linter:
                     )
 
         # L10-11 verb-refusal mirror parity for `fpline tariff hazard run` (active in both bootstrap and TOML)
-        self._check_tariff_hazard_mirror(sec76, sec76_doc)
+        if include_verb_mirror:
+            self._check_tariff_hazard_mirror(sec76, sec76_doc)
 
     def _check_tariff_hazard_mirror(
         self,
@@ -2153,6 +2161,7 @@ class Linter:
     OWNER_CLOSE_RE = re.compile(r"^<!--\s*end\s+owner\s*-->$")
     COPY_OPEN_RE = re.compile(r"^<!--\s*copy:\s*([A-Za-z0-9_.:/-]+)\s*-->$")
     COPY_CLOSE_RE = re.compile(r"^<!--\s*end\s+copy\s*-->$")
+    OWNER_COPY_LOCATIONS = {"ADR-LEAD-03": (("docs/adr/ADR-NAME-01.md", "## Decision"),)}
     # Pure pointer only (end-anchored, case-sensitive on UPPERCASE IDs):
     # prevents `"Per §12.1, <drifted normative prose>"` from bypassing OWNER-DRIFT.
     _PTR_TARGET = r"(?:§\d+(?:\.\d+)*|[A-Z][A-Z0-9_-]{2,}|`[^`]+`)"
@@ -2170,17 +2179,19 @@ class Linter:
 
     def check_owner_drift(self) -> None:
         owners: dict[str, tuple[Doc, int, str]] = {}
-        copies: list[tuple[str, Doc, int, str]] = []
+        copies: list[tuple[str, Doc, int, str, str]] = []
 
         for doc in self.docs:
             cur_kind: str | None = None
             cur_id: str | None = None
             cur_line = 0
             cur_buf: list[str] = []
+            section = cur_section = ""
             for idx, ln in enumerate(doc.lines, 1):
+                raw_line = ln + "\n" if doc.raw_lines is None else "".join(doc.raw_lines[2 * (idx - 1):2 * idx])
                 if doc.in_fence[idx - 1]:
                     if cur_kind is not None:
-                        cur_buf.append(ln)
+                        cur_buf.append(raw_line)
                     continue
                 s = ln.strip()
                 mo = self.OWNER_OPEN_RE.match(s)
@@ -2199,32 +2210,35 @@ class Linter:
                         cur_kind, cur_id, cur_line, cur_buf = "owner", mo.group(1), idx, []
                     elif mc is not None:
                         cur_kind, cur_id, cur_line, cur_buf = "copy", mc.group(1), idx, []
+                    cur_section = section
                     continue
                 if cur_kind == "owner" and self.OWNER_CLOSE_RE.match(s):
-                    norm = self._norm_normative_body(cur_buf)
+                    body = "".join(cur_buf)
                     if cur_id is not None:
-                        if cur_id in owners and owners[cur_id][2] != norm:
+                        if cur_id in owners:
                             prev_doc, prev_ln, _ = owners[cur_id]
                             self.add(
                                 doc,
                                 cur_line,
                                 "OWNER-DRIFT",
                                 ERROR,
-                                f"duplicate conflicting owning statement `{cur_id}` (first at {prev_doc.name}:{prev_ln})",
+                                f"duplicate owning statement `{cur_id}` (first at {prev_doc.name}:{prev_ln})",
                                 owner_id=cur_id,
                                 owner_site=f"{prev_doc.name}:{prev_ln}",
                             )
                         else:
-                            owners[cur_id] = (doc, cur_line, norm)
+                            owners[cur_id] = (doc, cur_line, body)
                     cur_kind = None
                     continue
                 if cur_kind == "copy" and self.COPY_CLOSE_RE.match(s):
                     if cur_id is not None:
-                        copies.append((cur_id, doc, cur_line, self._norm_normative_body(cur_buf)))
+                        copies.append((cur_id, doc, cur_line, "".join(cur_buf), cur_section))
                     cur_kind = None
                     continue
                 if cur_kind is not None:
-                    cur_buf.append(ln)
+                    cur_buf.append(raw_line)
+                elif re.match(r"^#{1,6}\s+\S", s):
+                    section = s
             if cur_kind is not None:
                 self.add(
                     doc,
@@ -2238,7 +2252,7 @@ class Linter:
         self.owner_markers_count = len(owners)
         self.copy_markers_count = len(copies)
 
-        for cid, cdoc, cline, cnorm in copies:
+        for cid, cdoc, cline, body, _section in copies:
             if cid not in owners:
                 self.add(
                     cdoc,
@@ -2249,11 +2263,15 @@ class Linter:
                     owner_id=cid,
                 )
                 continue
-            odoc, oline, onorm = owners[cid]
-            if cnorm == onorm:
+            odoc, oline, owner_body = owners[cid]
+            if body == owner_body:
                 continue  # exact repeat is permitted
-            if self.POINTER_COPY_RE.match(cnorm):
-                continue  # explicit pointer to owning section is permitted
+            pointer = self._norm_normative_body(body.splitlines())
+            points_to_owner = cid not in self.OWNER_COPY_LOCATIONS or re.search(
+                rf"(?<![A-Za-z0-9_-]){re.escape(cid)}(?![A-Za-z0-9_-])", pointer
+            )
+            if points_to_owner and self.POINTER_COPY_RE.match(pointer):
+                continue  # explicit pointer to the owning section is permitted
             self.add(
                 cdoc,
                 cline,
@@ -2265,9 +2283,26 @@ class Linter:
                 ),
                 owner_id=cid,
                 owner_site=f"{odoc.name}:{oline}",
-                expected=onorm[:200],
-                observed=cnorm[:200],
+                expected=owner_body[:200],
+                observed=body[:200],
             )
+
+        if self.owner_inventory_root is not None:
+            observed: dict[str, Counter[tuple[str, str]]] = defaultdict(Counter)
+            for cid, doc, _line, _body, section in copies:
+                path = pathlib.Path(doc.path).resolve()
+                relative = os.path.relpath(path, self.owner_inventory_root)
+                observed[cid][relative, section] += 1
+            for cid in sorted(owners.keys() | observed.keys() | self.OWNER_COPY_LOCATIONS.keys()):
+                target = owners[cid][0] if cid in owners else None
+                if cid not in owners or cid not in self.OWNER_COPY_LOCATIONS:
+                    self.add(target, 1, "OWNER-DRIFT", ERROR,
+                             f"owner `{cid}` is missing from the live markers or pinned inventory", owner_id=cid)
+                expected = Counter(self.OWNER_COPY_LOCATIONS.get(cid, ()))
+                if observed[cid] != expected:
+                    self.add(target, 1, "OWNER-DRIFT", ERROR,
+                             f"copy locations for `{cid}` differ: expected {sorted(expected.elements())}, "
+                             f"observed {sorted(observed[cid].elements())}", owner_id=cid)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -2411,224 +2446,89 @@ def check_scope(scope_path: str, repo_root: pathlib.Path) -> tuple[int, list[dic
     return (1 if findings else 0), findings, summary
 
 
-def _extract_yaml_job(wf_text: str, job_name: str) -> str | None:
-    m = re.search(rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M | re.S)
-    return m.group(1) if m else None
+DSR_AGGREGATE_PATH = "tests/ci/bd-008-aggregate.sh"
+
+# Exact shell structure at the DSR aggregate entry point. Commands inside an
+# echo, a disabled branch, or after an option reset cannot satisfy this check.
+_DSR_AGGREGATE_SETUP = r'''set -euo pipefail
+if [[ $# != 2 || -z ${XTASK_BIN:-} ]]; then
+echo 'Usage: XTASK_BIN=/path/to/xtask bd-008-aggregate.sh RECEIPT_DIR CANDIDATE_SHA' >&2
+exit 2
+fi
+receipts=$(cd "$1" && pwd -P)
+candidate=$2
+case "$XTASK_BIN" in
+/*) ;;
+*) XTASK_BIN="$PWD/$XTASK_BIN" ;;
+esac
+cd "$(dirname "$0")/../.."
+if [[ "$candidate" != "$(git rev-parse --verify HEAD)" ]]; then
+echo 'BD-008 aggregate candidate differs from this checkout' >&2
+exit 1
+fi'''
+_DSR_AGGREGATE_LINT = r'''lint_receipts=$(mktemp -d "$receipts/plan-lint.XXXXXX")
+plan_lint() {
+local path
+local -a primary=(COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
+local -a draft=()
+while IFS= read -r path; do primary+=("$path"); done < <(find docs -type f -name '*.md' | LC_ALL=C sort)
+while IFS= read -r path; do primary+=("$path"); done < <(find crates -maxdepth 2 -type f -name CONTRACT.md | LC_ALL=C sort)
+while IFS= read -r path; do draft+=("$path"); done < <(find planning/draft -maxdepth 1 -type f -name 'P*.md' | LC_ALL=C sort)
+draft+=(planning/PLAN_SPINE.md)
+python3 planning/tools/plan_lint.py --check-scope planning/tools/plan_lint_scope.toml --root . --json |
+tee "$lint_receipts/scope.json" || return
+python3 planning/tools/plan_lint.py --source auto --require-lmeaning --require-reg-parity --require-owner-inventory \
+--render-manifest planning/tools/plan_render_manifest.json "${primary[@]}" |
+tee "$lint_receipts/pass1.ndjson" || return
+python3 planning/tools/plan_lint.py --source auto --require-lmeaning --require-reg-parity "${draft[@]}" |
+tee "$lint_receipts/pass2.ndjson" || return
+python3 planning/tools/plan_lint.py --self-test --json | tee "$lint_receipts/self-test.json" || return
+FPLINE_TESTLOG_OUT="$lint_receipts/bd-009.ndjson" bash tests/e2e/bd-009-plan-lint.sh || return
+for path in scope.json pass1.ndjson pass2.ndjson self-test.json bd-009.ndjson; do
+test -s "$lint_receipts/$path" || return 1
+done
+}'''
+_DSR_AGGREGATE_GATE = r'''lint_result=success
+plan_lint || lint_result=failure
+"$XTASK_BIN" check-ci --aggregate-receipts "$receipts" --require-live \
+--candidate-rev "$candidate" --plan-lint-result "$lint_result" \
+--out "$receipts/aggregate.json" --json
+test -s "$receipts/aggregate.json"'''
 
 
-def _strip_shell_comment(line: str) -> str:
-    in_sq = False
-    in_dq = False
-    for idx, ch in enumerate(line):
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif ch == "#" and not in_sq and not in_dq and (idx == 0 or line[idx - 1].isspace()):
-            return line[:idx].rstrip()
-    return line.rstrip()
+def validate_dsr_plan_lint(script: str) -> list[str]:
+    """Verify the complete live plan-lint call and receipt guard under DSR."""
+    actual = [line.lstrip() for line in script.splitlines()
+              if line.strip() and not line.lstrip().startswith("#")]
+    expected = "\n".join((_DSR_AGGREGATE_SETUP, _DSR_AGGREGATE_LINT, _DSR_AGGREGATE_GATE)).splitlines()
+    for line, (observed, required) in enumerate(zip(actual, expected), 1):
+        if observed != required:
+            return [f"DSR aggregate shell line {line}: expected {required!r}, got {observed!r}"]
+    if len(actual) != len(expected):
+        return [f"DSR aggregate expected {len(expected)} active shell lines, got {len(actual)}"]
+    return []
 
 
-def _parse_job_step_commands(job_body: str) -> list[dict[str, Any]]:
-    """Parse each `- name:` step in a GitHub Actions job into active, uncommented logical shell commands."""
-    steps_out: list[dict[str, Any]] = []
-    lines = job_body.splitlines()
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
-        m_step = re.match(r"^      -\s+name:\s*(.+)$", ln)
-        if not m_step:
-            i += 1
-            continue
-        step_name = m_step.group(1).strip().strip("'\"")
-        step_lines: list[str] = []
-        i += 1
-        while i < len(lines) and not re.match(r"^      -\s+", lines[i]):
-            step_lines.append(lines[i])
-            i += 1
-        properties = [
-            sl[8:] for sl in step_lines
-            if sl.startswith("        ") and sl[8:9] not in ("", " ", "\t", "#")
-        ]
-        # This stdlib-only parser supports plain step mapping keys. Quoted keys
-        # can decode to reserved names, and explicit or merge keys can add them.
-        keys = [re.match(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)", prop) for prop in properties]
-        continue_on_error = any(
-            re.match(r"^continue-on-error:\s*true\b", prop, re.I) for prop in properties
-        )
-        run_lines: list[str] = []
-        j = 0
-        while j < len(step_lines):
-            sl = step_lines[j]
-            if sl.lstrip().startswith("#"):
-                j += 1
-                continue
-            m_run_block = re.match(r"^( {8})run:\s*\|[-+]?\s*$", sl)
-            m_run_inline = re.match(r"^( {8})run:\s*(.+)$", sl)
-            if m_run_block:
-                base_indent = len(m_run_block.group(1))
-                j += 1
-                while j < len(step_lines):
-                    rl = step_lines[j]
-                    if rl.strip() == "":
-                        j += 1
-                        continue
-                    indent = len(rl) - len(rl.lstrip(" "))
-                    if indent <= base_indent:
-                        break
-                    run_lines.append(rl[base_indent + 2 :] if len(rl) >= base_indent + 2 else rl.lstrip())
-                    j += 1
-                continue
-            if m_run_inline and not m_run_inline.group(2).strip().startswith("|"):
-                run_lines.append(m_run_inline.group(2).strip())
-            j += 1
-
-        # Join backslash-continued logical commands after stripping shell comments.
-        cmds: list[str] = []
-        buf = ""
-        for rl in run_lines:
-            cleaned = _strip_shell_comment(rl).strip()
-            if not cleaned:
-                continue
-            if cleaned.endswith("\\"):
-                buf = (buf + " " + cleaned[:-1].rstrip()).strip()
-            else:
-                full = (buf + " " + cleaned).strip() if buf else cleaned
-                cmds.append(full)
-                buf = ""
-        if buf:
-            cmds.append(buf)
-        steps_out.append({
-            "name": step_name,
-            "continue_on_error": continue_on_error,
-            "conditional": any(key and key.group(1) == "if" for key in keys),
-            "unsupported_key": any(key is None for key in keys),
-            "yaml_lines": [sl.strip() for sl in step_lines if not sl.lstrip().startswith("#")],
-            "commands": cmds,
-        })
-    return steps_out
-
-
-def validate_ci_workflow(wf_text: str) -> list[str]:
-    """Parse `.github/workflows/ci.yml` structurally to verify BD-009 / 9.4 CI enforcement."""
-    problems: list[str] = []
-    uncommented_wf = "\n".join(ln for ln in wf_text.splitlines() if not ln.lstrip().startswith("#"))
-    if not re.search(r"^\s*push:\s*$", uncommented_wf, re.M):
-        problems.append("workflow missing uncommented `push:` trigger")
-    if not re.search(r"^\s*pull_request:\s*$", uncommented_wf, re.M):
-        problems.append("workflow missing uncommented `pull_request:` trigger")
-
-    # 1. Check aggregate job depends on plan_lint and fails if plan_lint did not succeed
-    agg_body = _extract_yaml_job(wf_text, "aggregate")
-    if agg_body is None:
-        problems.append("missing `aggregate` job")
-    else:
-        agg_uncommented = "\n".join(ln for ln in agg_body.splitlines() if not ln.lstrip().startswith("#"))
-        m_needs_inline = re.search(r"^\s*needs:\s*\[([^\]]+)\]", agg_uncommented, re.M)
-        needs_items: set[str] = set()
-        if m_needs_inline:
-            needs_items = {x.strip().strip("'\"") for x in m_needs_inline.group(1).split(",") if x.strip()}
-        else:
-            m_needs_blk = re.search(r"^\s*needs:\s*\n((?:\s+-\s+\S+\s*\n?)+)", agg_uncommented, re.M)
-            if m_needs_blk:
-                needs_items = {
-                    re.sub(r"^\s*-\s*", "", ln).strip().strip("'\"")
-                    for ln in m_needs_blk.group(1).splitlines()
-                    if ln.strip()
-                }
-        if "plan_lint" not in needs_items:
-            problems.append("`aggregate.needs` does not include `plan_lint`")
-        if re.search(r"^\s*if:\s*always\(\)", agg_uncommented, re.M):
-            if "needs.plan_lint.result" not in agg_uncommented:
-                problems.append("`aggregate` uses `if: always()` without gating on `needs.plan_lint.result`")
-
-    # 2. Check plan_lint job
-    job_body = _extract_yaml_job(wf_text, "plan_lint")
-    if job_body is None:
-        problems.append("missing `plan_lint` job")
-        return problems
-    job_uncommented = "\n".join(ln for ln in job_body.splitlines() if not ln.lstrip().startswith("#"))
-    if not re.search(r"^\s*contents:\s*read\b", job_uncommented, re.M):
-        problems.append("missing uncommented `contents: read` permission in `plan_lint` job")
-
-    steps = _parse_job_step_commands(job_body)
-    has_strict_upload = False
-    receipt_paths = (
-        "ci-receipts/plan-lint-scope.json",
-        "ci-receipts/plan-lint-live-pass1.ndjson",
-        "ci-receipts/plan-lint-live-pass2.ndjson",
-        "ci-receipts/plan-lint-self-test.json",
-        "ci-receipts/bd-009-plan-lint.ndjson",
-    )
-    # Pin the commands as a body so a later option change, dead branch, or
-    # other shell statement cannot make a lint error disappear into tee.
-    preamble = ("set -euo pipefail",)
-    lint = "python3 planning/tools/plan_lint.py"
-    live_lint = f"{lint} --source auto --require-lmeaning --require-reg-parity"
-    mkdir = ("mkdir -p ci-receipts",)
-    required_bodies = {
-        "scope": preamble + mkdir + (
-            "python3 --version",
-            f"{lint} --check-scope planning/tools/plan_lint_scope.toml --root . --json | tee {receipt_paths[0]}",
-        ),
-        "Pass 1": preamble + mkdir + (
-            "mapfile -t doc_files < <(find docs -type f -name '*.md' | LC_ALL=C sort)",
-            "mapfile -t contract_files < <(find crates -maxdepth 2 -type f -name 'CONTRACT.md' | LC_ALL=C sort)",
-            f"{live_lint} --render-manifest planning/tools/plan_render_manifest.json "
-            'COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md "${doc_files[@]}" "${contract_files[@]}"'
-            f" | tee {receipt_paths[1]}",
-        ),
-        "Pass 2": preamble + mkdir + (
-            "mapfile -t draft_parts < <(find planning/draft -maxdepth 1 -type f -name 'P*.md' | LC_ALL=C sort)",
-            f'{live_lint} "${{draft_parts[@]}}" planning/PLAN_SPINE.md | tee {receipt_paths[2]}',
-        ),
-        "self-test": preamble + (f"{lint} --self-test --json | tee {receipt_paths[3]}",),
-        "BD-009 e2e": preamble + (f'FPLINE_TESTLOG_OUT="{receipt_paths[4]}" bash tests/e2e/bd-009-plan-lint.sh',),
-        "receipt check": preamble + tuple(f"test -s {path}" for path in receipt_paths),
+def dsr_plan_lint_mutations(script: str) -> dict[str, str]:
+    """Mutate the actual runner once per failure-propagation or receipt control."""
+    return {
+        "ignored_failure": script.replace('tee "$lint_receipts/pass1.ndjson" || return',
+                                          'tee "$lint_receipts/pass1.ndjson" || true', 1),
+        "dead_branch": script.replace('plan_lint || lint_result=failure',
+                                      'if false; then plan_lint || lint_result=failure; fi', 1),
+        "absent_call": script.replace('plan_lint || lint_result=failure', ':', 1),
+        "absent_pipefail": script.replace("set -euo pipefail\n", "set -eu\n", 1),
+        "later_disable_pipefail": script.replace('plan_lint() {\n', 'plan_lint() {\n    set +o pipefail\n', 1),
+        "later_disable_errexit": script.replace('plan_lint() {\n', 'plan_lint() {\n    set +e\n', 1),
+        "missing_lmeaning": script.replace("--require-lmeaning ", "", 1),
+        "missing_owner_inventory": script.replace(" --require-owner-inventory", "", 1),
+        "missing_pass2_spine": script.replace("    draft+=(planning/PLAN_SPINE.md)\n", "", 1),
+        "missing_e2e": script.replace("bash tests/e2e/bd-009-plan-lint.sh || return", "true", 1),
+        "missing_receipt": script.replace(" self-test.json bd-009.ndjson; do", " self-test.json; do", 1),
+        "missing_nonempty_check": script.replace('test -s "$lint_receipts/$path" || return 1', ':', 1),
+        "missing_candidate": script.replace('--candidate-rev "$candidate" ', '', 1),
+        "faked_aggregate_outcome": script.replace('--plan-lint-result "$lint_result"', '--plan-lint-result success', 1),
     }
-    role_by_body = {body: role for role, body in required_bodies.items()}
-    seen_roles: set[str] = set()
-
-    swallow_re = re.compile(r"(?:\|\|\s*(?:true|:|exit\s+0)\b|;\s*true\b|\bset\s+\+e\b)")
-    download_re = re.compile(r"\b(?:curl|wget|pip\s+install)\b")
-
-    for st in steps:
-        sname = st["name"]
-        if st["continue_on_error"]:
-            problems.append(f"plan_lint step `{sname}` sets `continue-on-error: true`")
-        yaml_lines = st["yaml_lines"]
-        if "name: ci-plan-lint-artifacts" in yaml_lines:
-            has_strict_upload = (
-                any(line.startswith("uses: actions/upload-artifact@") for line in yaml_lines)
-                and "if-no-files-found: error" in yaml_lines
-                and all(path in yaml_lines for path in receipt_paths)
-            )
-        for cmd in st["commands"]:
-            if swallow_re.search(cmd):
-                problems.append(f"plan_lint step `{sname}` swallows errors: `{cmd[:90]}`")
-            if download_re.search(cmd):
-                problems.append(f"plan_lint step `{sname}` makes unpinned download: `{cmd[:90]}`")
-
-        role = role_by_body.get(tuple(st["commands"]))
-        if role is None:
-            continue
-        if role in seen_roles:
-            problems.append(f"plan_lint job has a duplicate shell body for {role}")
-        seen_roles.add(role)
-        if st["conditional"]:
-            problems.append(f"plan_lint required step `{sname}` must run without an `if:` condition")
-        if st["unsupported_key"]:
-            problems.append(f"plan_lint required step `{sname}` contains an unsupported YAML step key")
-
-    for role in required_bodies:
-        if role not in seen_roles:
-            problems.append(f"plan_lint job missing exact fail-closed shell body for {role}")
-    if "receipt check" not in seen_roles:
-        problems.append("plan_lint job must verify that all five receipt files exist and are nonempty")
-    if not has_strict_upload:
-        problems.append("ci-plan-lint-artifacts must upload all five receipt paths with if-no-files-found: error")
-
-    return problems
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -2653,6 +2553,8 @@ def run_lint(
     render_dest_root: str | None = None,
     require_lmeaning: bool = False,
     require_reg_parity: bool = False,
+    refusal_table_only: bool = False,
+    owner_inventory_root: pathlib.Path | None = None,
 ) -> tuple[int, list[dict[str, Any]], dict[str, Any]]:
     mode = resolve_source_mode(source, toml_dir)
     docs = [Doc(p) for p in files]
@@ -2689,9 +2591,15 @@ def run_lint(
         render_root=render_root,
         render_dest_root=render_dest_root,
         require_lmeaning=require_lmeaning,
-        require_reg_parity=require_reg_parity,
+        require_reg_parity=require_reg_parity or refusal_table_only,
+        owner_inventory_root=owner_inventory_root,
     )
-    findings = linter.run()
+    if refusal_table_only:
+        linter.check_registry_duplicates()
+        linter.check_reg_parity(include_verb_mirror=False)
+        findings = linter.findings
+    else:
+        findings = linter.run()
 
     by_check: Counter[str] = Counter()
     by_sev: Counter[str] = Counter()
@@ -2715,6 +2623,7 @@ def run_lint(
         "owner_copy_markers": {
             "owners": linter.owner_markers_count,
             "copies": linter.copy_markers_count,
+            "inventory_checked": owner_inventory_root is not None and not refusal_table_only,
             "status": (
                 "active"
                 if (linter.owner_markers_count or linter.copy_markers_count)
@@ -2739,6 +2648,16 @@ def run_lint(
         }
     exit_code = 1 if by_sev.get(ERROR) else 0
     return exit_code, findings, summary
+
+
+def historical_parity_pins_match(case: dict, summary: dict, pins: dict[str, str]) -> bool:
+    plan, = case["files"]
+    registry = case["registry"]
+    return (
+        plan in pins and registry in pins
+        and summary.get("file_digests", {}).get(plan, {}).get("sha256") == pins[plan]
+        and summary.get("input_digests", {}).get(registry, {}).get("sha256") == pins[registry]
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -2822,7 +2741,7 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
     # 2. Golden: Pass 1 (plan + docs/ + crates/*/CONTRACT.md) and Pass 2 (planning/draft/P*.md + PLAN_SPINE.md)
     doc_files = sorted(str(p) for p in (repo_root / "docs").rglob("*.md") if p.is_file())
     contract_files = sorted(str(p) for p in (repo_root / "crates").glob("*/CONTRACT.md") if p.is_file())
-    rc_d, f_d, _ = run_lint(
+    rc_d, f_d, s_d = run_lint(
         [plan_file] + doc_files + contract_files,
         source="bootstrap",
         registry_path=reg_file,
@@ -2830,9 +2749,45 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
         spine_path=spine_file,
         require_lmeaning=True,
         require_reg_parity=True,
+        owner_inventory_root=repo_root,
     )
     errs_d = [f for f in f_d if f["severity"] == ERROR]
-    check("golden.live_docs_and_contracts_zero_errors", rc_d == 0 and not errs_d, f"errs={errs_d[:5]}")
+    check("golden.live_docs_and_contracts_zero_errors", rc_d == 0 and not errs_d
+          and s_d["owner_copy_markers"] == {"owners": 1, "copies": 1, "inventory_checked": True, "status": "active"},
+          f"errs={errs_d[:5]} markers={s_d['owner_copy_markers']}")
+
+    owner_docs = [repo_root / f"docs/adr/{name}.md" for name in ("ADR-LEAD-03", "ADR-NAME-01")]
+    registry = Registry(reg_file, source_mode="bootstrap")
+    pointer_body = {
+        "The accounting CLI noun is **`books`**, matching crate `fpline-books`.": "See ADR-LEAD-03.",
+        "The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.": "",
+        "The noun `ledger` is retired as a top-level CLI command.": "",
+    }
+    missed_owners = []
+    for name, file_index, replacements, diagnostic in (
+        ("owner_removed", 0, {"<!-- owner: ADR-LEAD-03 -->": "", "<!-- end owner -->": ""}, "missing from the live markers"),
+        ("copy_removed", 1, {"<!-- copy: ADR-LEAD-03 -->": "", "<!-- end copy -->": ""}, "copy locations"),
+        ("copy_drift", 1, {"The noun `ledger` is retired as a top-level CLI command.":
+                            "The noun `ledger` is allowed as a top-level CLI command."}, "drifted from owner"),
+        ("copy_whitespace", 1, {"The noun `ledger` is retired as a top-level CLI command.":
+                                 "The noun `ledger` is  retired as a top-level CLI command."}, "drifted from owner"),
+        ("copy_relocated", 1, {"## Decision": "## Other Decision"}, "copy locations"),
+        ("owner_pointer", 1, pointer_body, None),
+        ("wrong_pointer", 1, {key: value.replace("ADR-LEAD-03", "ADR-LEAD-02")
+                              for key, value in pointer_body.items()}, "drifted from owner"),
+    ):
+        docs = [Doc(str(path)) for path in owner_docs]
+        original = docs[file_index].lines
+        docs[file_index].lines = [replacements.get(line, line) for line in original]
+        checker = Linter(docs, registry, set(), owner_inventory_root=repo_root)
+        checker.check_owner_drift()
+        outcome = not checker.findings if diagnostic is None else any(
+            f["check"] == "OWNER-DRIFT" and f["severity"] == ERROR
+            and f["owner_id"] == "ADR-LEAD-03" and diagnostic in f["msg"] for f in checker.findings
+        )
+        if not replacements.keys() <= set(original) or not outcome:
+            missed_owners.append(name)
+    check("mutation.live_owner_inventory", not missed_owners, str(missed_owners))
 
     draft_parts = sorted(str(p) for p in (repo_root / "planning/draft").glob("P*.md") if p.is_file())
     rc_p2, f_p2, s_p2 = run_lint(
@@ -2879,8 +2834,13 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 pin_errs.append(f"missing:{rel}")
             elif plan_render.blake3_file(fp) != exp_dig:
                 pin_errs.append(f"mismatch:{rel}")
+        for rel, expected_sha in idx_doc["historical_sha256"].items():
+            fp = repo_root / rel
+            if not fp.is_file() or hashlib.sha256(fp.read_bytes()).hexdigest() != expected_sha:
+                pin_errs.append(f"historical_sha256_mismatch:{rel}")
         check("golden.all_bd009_fixtures_pinned", not pin_errs, f"pin_errs={pin_errs}")
 
+        historical_controls = []
         for case in idx_doc.get("cases", []):
             cid = case["id"]
             kind = case.get("kind", "seed")
@@ -2913,6 +2873,7 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 render_root=str(repo_root),
                 require_lmeaning=c_req_lm,
                 require_reg_parity=c_req_rp,
+                refusal_table_only=kind == "historical_parity",
             )
             cerrs = [f for f in cfindings if f["severity"] == ERROR]
             exp_exit = case["expected_exit"]
@@ -2936,11 +2897,26 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
                 ok = ok and (got_codes == sorted(exp_codes))
             if case.get("expected_source_mode"):
                 ok = ok and (csum["source_mode"] == case["expected_source_mode"])
+            for count in ("canonical_codes", "sec76_codes"):
+                if f"expected_{count}" in case:
+                    ok = ok and csum[count] == case[f"expected_{count}"]
+            if kind == "historical_parity":
+                pins = idx_doc["historical_sha256"]
+                pin_ok = historical_parity_pins_match(case, csum, pins)
+                wrong_plan = {**case, "files": ["COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"]}
+                wrong_registry = {**case, "registry": "data/fixtures/bd-009/parity/reg_268_pre_l8_07.md"}
+                historical_controls.append(pin_ok and all(
+                    not historical_parity_pins_match(mutant, csum, pins)
+                    for mutant in (wrong_plan, wrong_registry)
+                ))
+                ok = ok and pin_ok
             check(
                 f"case.{cid}",
                 ok,
                 f"exit={crc} (exp {exp_exit}) errs={cerrs}",
             )
+        check("mutation.historical_parity_input_substitution", historical_controls == [True, True],
+              f"controls={historical_controls}")
 
         # 5. Property: bootstrap vs TOML source parity on identical fixture snapshot + full assembled plan
         toml_dir = fdir / "toml_source"
@@ -2992,81 +2968,23 @@ def run_self_test(repo_root: pathlib.Path) -> dict[str, Any]:
     else:
         failures.append(f"scope.missing: {scope_path}")
 
-    # 7. CI workflow structural wiring & bypass-negative guards (9.4)
-    ci_path = repo_root / ".github/workflows/ci.yml"
-    if ci_path.is_file():
-        wf_text = ci_path.read_text(encoding="utf-8")
-        wf_probs = validate_ci_workflow(wf_text)
-        check("ci.workflow_wiring_valid", not wf_probs, f"problems={wf_probs}")
-        wf_muts = [
-            ("or_true", wf_text.replace("plan-lint-live-pass1.ndjson", "plan-lint-live-pass1.ndjson || true", 1)),
-            ("commented_pass1", wf_text.replace("          python3 planning/tools/plan_lint.py \\\n            --source auto \\\n            --require-lmeaning \\\n            --require-reg-parity \\\n            --render-manifest", "          # python3 planning/tools/plan_lint.py \\\n            # --source auto \\\n            # --require-lmeaning \\\n            # --require-reg-parity \\\n            # --render-manifest", 1)),
-            ("missing_require_lmeaning", wf_text.replace("            --require-lmeaning \\\n", "", 1)),
-            ("missing_aggregate_needs", wf_text.replace("needs: [lane, plan_lint]", "needs: [lane]", 1)),
-            ("missing_aggregate_gate", wf_text.replace("needs.plan_lint.result", "needs.other.result")),
-            ("continue_on_error", wf_text.replace("      - name: Run GATE-PLAN-LINT-01 Pass 1", "      - name: Run GATE-PLAN-LINT-01 Pass 1\n        continue-on-error: true", 1)),
-            ("missing_pipefail", wf_text.replace("          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files", "          mkdir -p ci-receipts\n          mapfile -t doc_files", 1)),
-            ("missing_pass2_spine", wf_text.replace("            planning/PLAN_SPINE.md \\\n", "", 1)),
-        ]
-        missed_muts = [mname for mname, mtext in wf_muts if mtext == wf_text or not validate_ci_workflow(mtext)]
-        check("ci.workflow_bypass_negatives", not missed_muts, f"missed={missed_muts}")
-        required_steps = (
-            "Run GATE-PLAN-LINT-01 Pass 1",
-            "Run GATE-PLAN-LINT-01 Pass 2",
-            "Run BD-009 FMT-TESTLOG-1 e2e verification",
-            "Require all GATE-PLAN-LINT-01 receipts",
-        )
-        missing_guards = []
-        for step in required_steps:
-            for key, expected in (
-                ("if", "must run without an"),
-                ("'if'", "unsupported YAML step key"),
-                (r'"\x69f"', "unsupported YAML step key"),
-                (r'"\u0069f"', "unsupported YAML step key"),
-                ("<<", "unsupported YAML step key"),
-            ):
-                variant, edits = re.subn(
-                    rf"(^      - name: {re.escape(step)}[^\n]*$)",
-                    lambda match: f"{match[1]}\n        {key}: " + "${{ false }}",
-                    wf_text, count=1, flags=re.M,
-                )
-                if edits != 1 or not any(
-                    step in p and expected in p for p in validate_ci_workflow(variant)
-                ):
-                    missing_guards.append(f"{step} ({key})")
-        for name, variant, diagnostic in (
-            *(
-                (
-                    f"later_{option}",
-                    wf_text.replace(
-                        "          set -euo pipefail\n          mkdir -p ci-receipts\n          mapfile -t doc_files",
-                        f"          set -euo pipefail\n          set {option}\n          mkdir -p ci-receipts\n          mapfile -t doc_files",
-                        1,
-                    ),
-                    "missing exact fail-closed shell body for Pass 1",
-                )
-                for option in ("+o pipefail", "+e")
-            ),
-            (
-                "missing_receipt_check",
-                wf_text.replace("          test -s ci-receipts/bd-009-plan-lint.ndjson\n", "", 1),
-                "must verify that all five receipt files exist and are nonempty",
-            ),
-            (
-                "warn_on_missing_receipts",
-                wf_text.replace(
-                    "            ci-receipts/bd-009-plan-lint.ndjson\n          if-no-files-found: error",
-                    "            ci-receipts/bd-009-plan-lint.ndjson\n          if-no-files-found: warn",
-                    1,
-                ),
-                "must upload all five receipt paths with if-no-files-found: error",
-            ),
-        ):
-            if variant == wf_text or not any(diagnostic in p for p in validate_ci_workflow(variant)):
-                missing_guards.append(name)
-        check("ci.workflow_required_steps_and_receipts", not missing_guards, str(missing_guards))
+    # 7. Validate the DSR aggregate that runs both live lint passes.
+    dsr_path = repo_root / DSR_AGGREGATE_PATH
+    if dsr_path.is_file():
+        script = dsr_path.read_text(encoding="utf-8")
+        problems = validate_dsr_plan_lint(script)
+        check("ci.dsr_aggregate_wiring_valid", not problems, f"problems={problems}")
+        mutations = dsr_plan_lint_mutations(script)
+        missed = {name for name, mutant in mutations.items()
+                  if mutant == script or not validate_dsr_plan_lint(mutant)}
+        bypasses = {"ignored_failure", "dead_branch", "absent_call", "absent_pipefail",
+                    "later_disable_pipefail", "later_disable_errexit", "faked_aggregate_outcome"}
+        check("ci.dsr_aggregate_bypass_negatives", not problems and not (missed & bypasses),
+              f"missed={sorted(missed & bypasses)}")
+        check("ci.dsr_required_steps_and_receipts", not problems and not (missed - bypasses),
+              f"missed={sorted(missed - bypasses)}")
     else:
-        failures.append(f"ci.missing: {ci_path}")
+        failures.append(f"ci.missing: {dsr_path}")
 
     return {
         "check": "plan_lint.self_test",
@@ -3101,6 +3019,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--render-dest-root", default=None, help="destination root for plan_render manifest")
     ap.add_argument("--require-lmeaning", action="store_true", help="require dated §0.8 L-MEANING dispositions")
     ap.add_argument("--require-reg-parity", action="store_true", help="require parseable §7.6 refusal table and verb mirror")
+    ap.add_argument("--require-owner-inventory", action="store_true", help="enforce the pinned live owner/copy locations")
+    ap.add_argument("--refusal-table-only", action="store_true", help="compare §7.6 code, name and exit for historical fixtures")
     ap.add_argument("--check-scope", default=None, help="validate checked-in plan_lint_scope.toml coverage and exit")
     ap.add_argument("--list-lmeaning", action="store_true", help="print L-MEANING pair evidence report and exit")
     ap.add_argument("--all-numbers", action="store_true", help="one NUM-UNLABELLED finding per sentence")
@@ -3156,6 +3076,8 @@ def main(argv: list[str] | None = None) -> int:
             render_dest_root=args.render_dest_root,
             require_lmeaning=args.require_lmeaning,
             require_reg_parity=args.require_reg_parity,
+            refusal_table_only=args.refusal_table_only,
+            owner_inventory_root=pathlib.Path(args.root).resolve() if args.require_owner_inventory else None,
         )
     except (OSError, ValueError) as exc:
         print(json.dumps({"check": "INPUT", "severity": ERROR, "msg": str(exc)}))

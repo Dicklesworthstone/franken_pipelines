@@ -2,6 +2,11 @@
   "schema": "fpline.bd009_fixture_index/1",
   "bead": "BD-009",
   "gate": "GATE-PLAN-LINT-01",
+  "historical_sha256": {
+    "data/fixtures/bd-009/parity/pr4_assembled_plan.md": "99683d9a0c57e69e3f66ce482631395fe2f4e90910ed96cd6a879aa5a6ad32cd",
+    "data/fixtures/bd-009/parity/pr4_registry_before_l8_07.md": "86c7a0477d703fde94ab5cf130692f5b77d2860a65a339619a4b374d53cbf091",
+    "data/fixtures/bd-009/parity/pr4_registry_after_l8_07.md": "9b9ac3ebc07a6fb1705588b4bc737229de9e711a8ec1f8ebdd374cd4f2f7fde8"
+  },
   "golden_pins": {
     "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md": {
       "sha256": "7715deb20e27dadfd3ecdd4be1200593492c0f30ed90cd30a4a460d8d3fd0385",
@@ -274,7 +279,7 @@
         "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md"
       ],
       "registry": "data/fixtures/bd-009/parity/reg_268_pre_l8_07.md",
-      "input_provenance": "Five-defect control using the pinned current assembled plan and the pinned 268-row fixture. The byte-exact historical PR4 pair is unavailable in local Git history, so this case does not replay it.",
+      "input_provenance": "Five-defect control using the pinned current assembled plan and the pinned 268-row fixture.",
       "expected_exit": 1,
       "expected_check": "REG-PARITY",
       "expected_error_count": 5,
@@ -285,6 +290,31 @@
         "542",
         "543"
       ]
+    },
+    {
+      "id": "parity_pr4_known_answer",
+      "kind": "historical_parity",
+      "files": ["data/fixtures/bd-009/parity/pr4_assembled_plan.md"],
+      "registry": "data/fixtures/bd-009/parity/pr4_registry_before_l8_07.md",
+      "expected_exit": 1,
+      "expected_check": "REG-PARITY",
+      "expected_error_count": 5,
+      "expected_codes": ["125", "159", "344", "542", "543"],
+      "expected_msg_contains": "`LicenceBlocksPublication`, §7.6 has `GrantConditionsExceeded`",
+      "expected_canonical_codes": 268,
+      "expected_sec76_codes": 272,
+      "expected_source_mode": "bootstrap"
+    },
+    {
+      "id": "parity_pr4_l8_07_clean",
+      "kind": "historical_parity",
+      "files": ["data/fixtures/bd-009/parity/pr4_assembled_plan.md"],
+      "registry": "data/fixtures/bd-009/parity/pr4_registry_after_l8_07.md",
+      "expected_exit": 0,
+      "expected_error_count": 0,
+      "expected_canonical_codes": 272,
+      "expected_sec76_codes": 272,
+      "expected_source_mode": "bootstrap"
     },
     {
       "id": "malformed_registry_exits_2",

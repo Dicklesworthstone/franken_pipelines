@@ -29,7 +29,7 @@ plan_lint() {
     draft+=(planning/PLAN_SPINE.md)
     python3 planning/tools/plan_lint.py --check-scope planning/tools/plan_lint_scope.toml --root . --json |
         tee "$lint_receipts/scope.json" || return
-    python3 planning/tools/plan_lint.py --source auto --require-lmeaning --require-reg-parity \
+    python3 planning/tools/plan_lint.py --source auto --require-lmeaning --require-reg-parity --require-owner-inventory \
         --render-manifest planning/tools/plan_render_manifest.json "${primary[@]}" |
         tee "$lint_receipts/pass1.ndjson" || return
     python3 planning/tools/plan_lint.py --source auto --require-lmeaning --require-reg-parity "${draft[@]}" |

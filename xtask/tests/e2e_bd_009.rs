@@ -57,10 +57,17 @@ fn plan_lint_self_test_and_fixtures_pass() {
         "plan_lint.py --self-test reported non-zero cases_failed: {stdout}"
     );
     assert!(
-        stdout.contains("\"cases_passed\":47"),
-        "plan_lint.py --self-test expected cases_passed=47: {stdout}"
+        stdout.contains("\"cases_passed\":51"),
+        "plan_lint.py --self-test expected cases_passed=51: {stdout}"
     );
-    for case in ["mutation.lmeaning_source_denominator", "ci.workflow_required_steps_and_receipts"] {
+    for case in [
+        "mutation.lmeaning_source_denominator",
+        "mutation.live_owner_inventory",
+        "mutation.historical_parity_input_substitution",
+        "case.parity_pr4_known_answer",
+        "case.parity_pr4_l8_07_clean",
+        "ci.dsr_required_steps_and_receipts",
+    ] {
         assert!(stdout.contains(case), "plan_lint.py --self-test did not run {case}: {stdout}");
     }
 }
@@ -109,8 +116,8 @@ fn e2e_bd_009_plan_lint() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_out);
     assert!(
-        pass_count >= 46 && total_lines >= 48,
-        "expected >= 46 passed BD-009 steps (>= 48 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 48 && total_lines >= 50,
+        "expected >= 48 passed BD-009 steps (>= 50 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_out)
@@ -139,6 +146,8 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"mutation.bootstrap_711_name_drift\"",
         "\"step\":\"mutation.stale_704_name\"",
         "\"step\":\"mutation.parity_five_defects_current_inputs\"",
+        "\"step\":\"mutation.parity_pr4_known_answer\"",
+        "\"step\":\"lint.parity_pr4_l8_07_clean\"",
         "\"step\":\"mutation.malformed_registry_exits_2\"",
         "\"step\":\"lint.toml_source_assembled_plan_clean\"",
         "\"step\":\"lint.auto_switch_toml_source\"",
@@ -161,8 +170,8 @@ fn e2e_bd_009_plan_lint() {
         "\"step\":\"mutation.renderer_reports_success_without_writing\"",
         "\"step\":\"lint.scope_classification_clean\"",
         "\"step\":\"mutation.scope_unclassified_file\"",
-        "\"step\":\"ci.workflow_plan_lint_wiring\"",
-        "\"step\":\"mutation.ci_workflow_bypass_guards\"",
+        "\"step\":\"ci.dsr_plan_lint_wiring\"",
+        "\"step\":\"mutation.dsr_bypass_guards\"",
     ] {
         assert!(
             log_text.contains(required),

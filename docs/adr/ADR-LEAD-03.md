@@ -11,9 +11,11 @@ The S2 accounting subsystem is termed "Ledger" in prose while the Trench authori
 
 ## Decision
 
-1. **Accounting CLI noun:** The accounting CLI noun is **`books`**, matching crate `fpline-books`.
-2. **Trench CLI noun:** The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.
-3. **Retired noun:** `ledger` is retired as a CLI noun and must not appear as a top-level command.
+<!-- owner: ADR-LEAD-03 -->
+The accounting CLI noun is **`books`**, matching crate `fpline-books`.
+The Trench authority-log CLI noun is **`log`**, matching crate `fpline-ledger`.
+The noun `ledger` is retired as a top-level CLI command.
+<!-- end owner -->
 
 ## Consequences
 
