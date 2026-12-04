@@ -2407,6 +2407,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         let mut ror = ror_args("C000412", 2024);
         ror.insert("as_of".into(), JsonValue::string(&anc1));
         let initial_scr = node.ledger_mut().head(ContextId::CellScr).seq;
+        let key = screen_key("rsc", "C000412", "ror_interval", 2024);
         let pure = node.dispatch(invoke("ratebase.screen", ror.clone(), None));
         assert_eq!(pure.exit, ExitCode::Ok);
         assert!(!pure.envelope.data().contains_key("screen_id"));
@@ -2416,7 +2417,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             let mut request = ror.clone();
             request.insert("rank".into(), JsonValue::Bool(true));
             request.insert("comparison_median".into(), JsonValue::string(median));
-            let straddle = node.dispatch(invoke("ratebase.screen", request, None));
+            let straddle = node.dispatch(invoke("ratebase.screen", request.clone(), None));
             assert_eq!(straddle.exit, ExitCode::DomainLaw);
             assert_eq!(straddle.envelope.refusal().unwrap().code(), 271);
             assert!(straddle.human.contains("spans or touches the supplied comparison median"));
@@ -2426,6 +2427,16 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             assert!(!straddle.envelope.data().contains_key("rank"));
             let wire = straddle.envelope.encode_line().expect("encode bounded refusal data");
             assert_eq!(fpline_envelope::validate_ndjson(&wire).unwrap(), straddle.envelope);
+
+            let register = node.dispatch(invoke("ratebase.screen.register", request, Some(key.clone())));
+            assert_eq!(register.exit, ExitCode::DomainLaw);
+            let wire = register.envelope.encode_line().expect("encode register refusal");
+            let envelope = fpline_envelope::validate_ndjson(&wire).unwrap();
+            assert_eq!(envelope.verb(), "ratebase.screen.register");
+            assert_eq!(envelope.refusal().unwrap().code(), 271);
+            assert_eq!(envelope.data(), straddle.envelope.data());
+            assert_eq!(envelope.next_actions(), straddle.envelope.next_actions());
+            assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr);
         }
         let mut no_population = ror.clone();
         no_population.insert("rank".into(), JsonValue::Bool(true));
@@ -2440,7 +2451,6 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         let missing_key = node.dispatch(invoke("ratebase.screen.register", ror.clone(), None));
         assert_eq!(missing_key.envelope.refusal().unwrap().code(), 201);
         assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, initial_scr);
-        let key = screen_key("rsc", "C000412", "ror_interval", 2024);
         let ror_ok = node.dispatch(invoke("ratebase.screen.register", ror.clone(), Some(key.clone())));
         assert_eq!(ror_ok.exit, ExitCode::Ok, "ror_interval failed: {}", ror_ok.human);
         assert_eq!(ror_ok.envelope.data()["c1_return_exact"], JsonValue::string("1/10"));

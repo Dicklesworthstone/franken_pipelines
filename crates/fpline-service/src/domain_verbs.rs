@@ -2339,7 +2339,7 @@ impl ServiceNode {
         let filing_head = anchor.contexts.get(&ContextId::CellFil).copied();
         let reply = self.handle_ratebase_screen(session, args);
         if reply.exit != ExitCode::Ok {
-            return reply;
+            return Self::screen_refusal_with_data(verb, reply, BTreeMap::new());
         }
         let witness = match self.screen_head_witness(session, verb, args) {
             Ok(witness) => witness,
@@ -2623,23 +2623,33 @@ impl ServiceNode {
             let reply = self.reply_refusal_for(
                 Some(session), Some("CELL-SCR"), verb, 271, "RankRefused", reason, ExitCode::DomainLaw, vec![],
             );
-            let mut refusal_data = reply.envelope.data().clone();
-            refusal_data.extend(data);
-            let envelope = Envelope::new(fpline_envelope::EnvelopeSpec {
-                event: reply.envelope.event(),
-                verb: verb.into(),
-                anchor: reply.envelope.anchor().map(str::to_owned),
-                mode: reply.envelope.mode(),
-                data: refusal_data,
-                certificate: None,
-                warnings: vec![],
-                refusal: reply.envelope.refusal().cloned(),
-                next_actions: reply.envelope.next_actions().to_vec(),
-            }).expect("computed interval is valid FMT-ENV-1 refusal data");
-            return ServiceReply { envelope, ..reply };
+            return Self::screen_refusal_with_data(verb, reply, data);
         }
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok(verb, anchor, data, "ratebase ror_interval total-capital ROR screen complete".into())
+    }
+
+    #[cfg(feature = "m0")]
+    fn screen_refusal_with_data(
+        verb: &str,
+        reply: ServiceReply,
+        data: BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        let mut refusal_data = reply.envelope.data().clone();
+        refusal_data.extend(data);
+        let envelope = Envelope::new(fpline_envelope::EnvelopeSpec {
+            event: reply.envelope.event(),
+            verb: verb.into(),
+            anchor: reply.envelope.anchor().map(str::to_owned),
+            mode: reply.envelope.mode(),
+            data: refusal_data,
+            certificate: None,
+            warnings: vec![],
+            refusal: reply.envelope.refusal().cloned(),
+            next_actions: reply.envelope.next_actions().to_vec(),
+        })
+        .expect("screen refusal metadata and computed data are valid FMT-ENV-1");
+        ServiceReply { envelope, ..reply }
     }
 
     /// Require independent evidence from the producer for every installed M0 known answer.
