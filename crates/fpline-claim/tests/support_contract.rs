@@ -113,9 +113,16 @@ fn pointwise_checks_shared_support_bases_and_declared_dst_day_grain() {
     // BD-032 P1: the 17-hour slice of a daily flow cannot be relabelled daily to escape the cap.
     let relabelled=compose(&[&flow,&heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap_err();
     assert_eq!(refusal(relabelled).code,RefusalCode::IntradayCap);
-    // A heat input that covers the whole 23-hour DST gas day keeps the daily grain and the reported ceiling.
-    let whole_day_heat=input(reported(),Coverage::complete(domain("meter",0,30*3600)).unwrap(),InputRole::HeatingValue,
+    // A daily heating value whose support covers the whole 23-hour DST gas day
+    // (its own run is the same 23 hours) keeps the daily grain and the reported ceiling.
+    let whole_day_heat=input(reported(),Coverage::complete(domain("meter",0,23*3600)).unwrap(),InputRole::HeatingValue,
+        Dimension::heating_value(gas.clone(),energy.clone()),RES);
+    // Declared hourly heating values over the same day are intraday, even though
+    // their support merges to one day: the finest declared input grain bounds the output.
+    let hourly_heat=input(reported(),Coverage::complete(domain("meter",0,23*3600)).unwrap(),InputRole::HeatingValue,
         Dimension::heating_value(gas.clone(),energy.clone()),TemporalResolution::Intraday);
+    assert_eq!(refusal(compose(&[&flow,&hourly_heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap_err()).code,
+        RefusalCode::IntradayCap);
     let daily=compose(&[&flow,&whole_day_heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap();
     assert_eq!(daily.coverage().domain().seconds().unwrap(),23*3600);
     assert_eq!(daily.evidence().ceiling(),reported().ceiling());
@@ -133,35 +140,54 @@ fn pointwise_checks_shared_support_bases_and_declared_dst_day_grain() {
 }
 
 #[test]
-fn whole_day_and_whole_subject_restrictions_keep_daily_grain_but_slivers_do_not() {
+fn daily_label_needs_whole_runs_of_daily_support_and_no_intraday_input() {
     let gas=BasisId::parse("BASE-TEST-GAS").unwrap();
     let energy=BasisId::parse("BTU-IT").unwrap();
-    // A two-day daily flow at two meters, joined with a daily heating value that
-    // covers only the second day at one meter: whole days and a whole subject are
-    // kept, so the output stays daily at the reported ceiling (no NL-20 cap).
+    // Dropping a whole subject keeps daily grain: a two-day daily flow at two meters
+    // joined with a daily heating value over the same two days at one meter.
     let flow=input(reported(),Coverage::complete(domain("meter",0,2*DAY).union(&domain("other",0,2*DAY)).unwrap()).unwrap(),
         InputRole::Flow,Dimension::rate(KindId::GasVolume,gas.clone()),RES);
-    let heat=input(reported(),Coverage::complete(domain("meter",DAY,2*DAY)).unwrap(),InputRole::HeatingValue,
+    let heat=input(reported(),Coverage::complete(domain("meter",0,2*DAY)).unwrap(),InputRole::HeatingValue,
         Dimension::heating_value(gas.clone(),energy.clone()),RES);
     let daily=compose(&[&flow,&heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap();
-    assert_eq!(daily.coverage().domain(),&domain("meter",DAY,2*DAY));
+    assert_eq!(daily.coverage().domain(),&domain("meter",0,2*DAY));
     assert_eq!(daily.evidence().ceiling(),reported().ceiling());
-    // The same heating value starting six hours into the second day cuts a day.
-    let offset=input(reported(),Coverage::complete(domain("meter",DAY+6*3600,2*DAY)).unwrap(),InputRole::HeatingValue,
+    // Without a calendar a cut inside a contiguous daily run cannot be proven to
+    // fall on a day boundary, so even an apparently aligned second-day join is
+    // refused as daily; it stays available as intraday output under the cap.
+    let second_day=input(reported(),Coverage::complete(domain("meter",DAY,2*DAY)).unwrap(),InputRole::HeatingValue,
+        Dimension::heating_value(gas.clone(),energy.clone()),RES);
+    assert_eq!(refusal(compose(&[&flow,&second_day],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap_err()).code,
+        RefusalCode::IntradayCap);
+    let capped=compose(&[&flow,&second_day],&qualified("transform.pointwise"),MappingRequest::Natural,TemporalResolution::Intraday).unwrap();
+    assert_eq!(capped.evidence().ceiling(),Ceiling::Uncalibrated);
+    let offset=input(reported(),Coverage::complete(domain("meter",DAY+6*3600,2*DAY+6*3600)).unwrap(),InputRole::HeatingValue,
         Dimension::heating_value(gas,energy.clone()),RES);
     assert_eq!(refusal(compose(&[&flow,&offset],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap_err()).code,
         RefusalCode::IntradayCap);
-    // Integrating one whole day of a two-day daily rate is daily; a one-hour piece
-    // that starts on the day boundary is still a sub-daily slice.
-    let rate=input(reported(),Coverage::complete(domain("meter",0,2*DAY)).unwrap(),InputRole::Rate,
-        Dimension::rate(KindId::Energy,energy),RES);
-    let one_day=compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",DAY,2*DAY)},RES).unwrap();
-    assert_eq!(one_day.coverage().domain(),&domain("meter",DAY,2*DAY));
-    assert_eq!(one_day.evidence().ceiling(),reported().ceiling());
-    assert_eq!(refusal(compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,3600)},RES).unwrap_err()).code,
+    // Dropping a whole separate run keeps daily grain: integrate the second of two
+    // disjoint daily runs exactly.
+    let runs=input(reported(),Coverage::complete(domain("meter",0,DAY).union(&domain("meter",2*DAY,3*DAY)).unwrap()).unwrap(),
+        InputRole::Rate,Dimension::rate(KindId::Energy,energy.clone()),RES);
+    let one_run=compose(&[&runs],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",2*DAY,3*DAY)},RES).unwrap();
+    assert_eq!(one_run.coverage().domain(),&domain("meter",2*DAY,3*DAY));
+    assert_eq!(one_run.evidence().ceiling(),reported().ceiling());
+    // A 25-hour fall-back day followed by a 24-hour day: 23 hours from the start is
+    // two hours short of the true boundary, and any cut inside the run is refused.
+    let fall_back=input(reported(),Coverage::complete(domain("meter",0,49*3600)).unwrap(),InputRole::Rate,
+        Dimension::rate(KindId::Energy,energy.clone()),RES);
+    assert_eq!(refusal(compose(&[&fall_back],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,23*3600)},RES).unwrap_err()).code,
         RefusalCode::IntradayCap);
-    let sliver=compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,3600)},TemporalResolution::Intraday).unwrap();
-    assert_eq!(sliver.evidence().ceiling(),Ceiling::Uncalibrated);
+    // A one-hour piece on the run boundary, and a one-hour window wholly outside the
+    // declared domain, are sub-daily: refused as daily, admitted only under the cap.
+    let rate=input(reported(),Coverage::complete(domain("meter",0,DAY)).unwrap(),InputRole::Rate,
+        Dimension::rate(KindId::Energy,energy),RES);
+    for window in [domain("meter",0,3600),domain("meter",DAY,DAY+3600)] {
+        assert_eq!(refusal(compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:window.clone()},RES).unwrap_err()).code,
+            RefusalCode::IntradayCap);
+        let capped=compose(&[&rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:window},TemporalResolution::Intraday).unwrap();
+        assert_eq!(capped.evidence().ceiling(),Ceiling::Uncalibrated);
+    }
 }
 
 #[test]

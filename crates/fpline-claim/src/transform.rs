@@ -563,58 +563,50 @@ pub fn compose(
     compose_material(inputs, transform, coverage, validity, dimension, output_resolution)
 }
 
-const DAY_SECONDS: i64 = 86_400;
-/// A local day boundary sits at most one DST shift away from a whole number of
-/// 24-hour spans counted from an earlier boundary (23- and 25-hour days).
-const DST_SHIFT_SECONDS: i64 = 3_600;
-
 /// The output grain is bound to support, never to the caller's label (NL-20).
 /// Pointwise and Integrate are the operators that can keep only part of an
 /// input's support (union, join, weighted mix and pushforward retain every
 /// input's mapped support by construction).
 ///
-/// Each contiguous component of a daily-or-coarser input's domain is a run of
-/// whole days. Keeping whole components (a shorter date range, or fewer
-/// subjects) keeps daily grain. Cutting inside a component yields daily grain
-/// only when every cut falls on a day boundary and the kept piece is at least a
-/// short (23-hour) day. Otherwise the output is a sub-daily slice of daily data,
-/// which is Intraday and takes the public intraday cap, so a daily label is
-/// refused. The claim layer has no gas-day calendar, so a boundary is accepted
-/// within one DST shift of a whole number of days from the component start. A
-/// piece one hour off a true boundary is therefore not detected; every coarser
-/// mismatch is.
+/// The claim layer has no period calendar, and support merges adjacent cells,
+/// so it cannot tell where a day boundary falls inside a contiguous run (gas
+/// days are 23, 24 or 25 hours and a domain need not start on a boundary). A
+/// daily label is therefore admitted only where daily grain follows from the
+/// declared inputs alone:
+/// - no input is declared Intraday, because the finest declared input grain
+///   bounds the output (hourly heating values over a daily flow give hourly
+///   values even when their support merges to one day);
+/// - each contiguous component of every daily-or-coarser input's domain is kept
+///   whole or dropped whole (fewer subjects, or separate runs), never cut;
+/// - the output lies inside every such input's declared domain, so an Integrate
+///   window cannot attach a daily label to time the input never declared.
+/// Anything else is a sub-daily slice of daily data: Intraday output under the
+/// public intraday cap, so a daily label is refused. Joining a contiguous daily
+/// series with a shorter one therefore needs matching input spans or an
+/// Intraday label; refusing an aligned cut is the price of never admitting a
+/// misaligned one.
 fn refuse_daily_label_on_slice(
     inputs: &[&ClaimInput], output: &Support, output_resolution: TemporalResolution,
 ) -> Result<(), ClaimError> {
     if output_resolution != TemporalResolution::DailyOrCoarser { return Ok(()); }
-    for input in inputs.iter().filter(|input| input.parts.resolution == TemporalResolution::DailyOrCoarser) {
+    let slice = |detail: &'static str| refuse(RefusalCode::IntradayCap, "NL-20", detail);
+    if inputs.iter().any(|input| input.parts.resolution == TemporalResolution::Intraday) {
+        return Err(slice("an intraday input makes the output intraday, so it cannot be labelled daily"));
+    }
+    for input in inputs {
         let domain = input.parts.coverage.domain();
-        let components = domain.cells();
+        if !output.is_subset_of(domain)? {
+            return Err(slice("a daily label cannot cover time outside a daily input's declared domain"));
+        }
         // One linear intersection. Its pieces and the domain's components are both
-        // sorted by subject then time, and each piece lies inside exactly one
-        // component, so a single forward pointer pairs them (no per-component pass).
+        // sorted by subject then time, so a forward pointer pairs each piece with
+        // the component it must equal; any strict sub-interval is a cut.
+        let components = domain.cells();
         let mut index = 0;
         for piece in domain.intersection(output)?.cells() {
-            while components.get(index).is_some_and(|component|
-                component.subject() != piece.subject() || !component.interval().contains_interval(piece.interval())) {
-                index += 1;
-            }
-            let Some(component) = components.get(index) else {
-                return Err(ClaimError::invalid("support", "an intersection piece lies outside its input domain"));
-            };
-            let (span, kept) = (component.interval(), piece.interval());
-            let cut_start = kept.start() > span.start();
-            let cut_end = kept.end() < span.end();
-            if !cut_start && !cut_end { continue; }
-            let origin = span.start().unix_seconds();
-            let on_day_boundary = |seconds: i64| -> Result<bool, ClaimError> {
-                let offset = seconds.checked_sub(origin).ok_or(ClaimError::Arithmetic)?.rem_euclid(DAY_SECONDS);
-                Ok(offset <= DST_SHIFT_SECONDS || offset >= DAY_SECONDS - DST_SHIFT_SECONDS)
-            };
-            if kept.seconds() < DAY_SECONDS - DST_SHIFT_SECONDS
-                || (cut_start && !on_day_boundary(kept.start().unix_seconds())?)
-                || (cut_end && !on_day_boundary(kept.end().unix_seconds())?) {
-                return Err(refuse(RefusalCode::IntradayCap, "NL-20", "a sub-daily slice of daily-or-coarser support is intraday output and cannot be labelled daily"));
+            while components.get(index).is_some_and(|component| component < piece) { index += 1; }
+            if components.get(index) != Some(piece) {
+                return Err(slice("a cut inside a contiguous run of daily-or-coarser support is intraday output and cannot be labelled daily"));
             }
         }
     }
