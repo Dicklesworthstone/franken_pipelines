@@ -432,8 +432,9 @@ fn same_measures(a: &UnitMeasures, b: &UnitMeasures) -> bool {
     let (an, ad) = parts(a); let (bn, bd) = parts(b);
     same(an, bn) && same(ad, bd)
 }
-// The decoder preserves language as an aspect because it also handles textual
-// facts. A quantity or observed-date cell cannot use language to select two values. A map
+// The decoder ignores language for numeric duplicates but keeps it for textual
+// facts, and observed-date cells may be textual. Defence in depth: a quantity or
+// observed-date cell can never use language to select two values. A map
 // row already fixes concept, entity, exact period and unit; complete dimensional
 // scope is the remaining identity. Compute it once per source context, ignoring
 // context IDs and fact language but preserving every typed-domain distinction.

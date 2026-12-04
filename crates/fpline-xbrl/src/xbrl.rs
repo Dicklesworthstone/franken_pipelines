@@ -1048,6 +1048,10 @@ fn decode_fact<'a>(
                     XbrlValue::BlankNumeric
                 } else {
                     let number = parse_numeric(token, encoding).ok_or_else(|| error(node, XbrlErrorKind::InvalidFact, "invalid or unsupported numeric lexical token"))?;
+                    if encoding == Encoding::Integer
+                        && !declaration.type_name.as_ref().and_then(builtin_type_local).is_none_or(|local| integer_in_value_space(local, &number)) {
+                        return Err(error(node, XbrlErrorKind::InvalidFact, "integer outside the declared built-in type's value space"));
+                    }
                     XbrlValue::Numeric(number)
                 }
             }
@@ -1061,6 +1065,40 @@ fn decode_fact<'a>(
         unit_ref, unit_index, parent_tuple, raw_lexical_token: raw_inner(xml, node), text, nil, nil_lexical,
         decimals, precision, language, value, locator: locator(xml, index, digest),
     })
+}
+
+/// The XSD or XBRL-instance built-in type name that `encoding` classifies.
+fn builtin_type_local(name: &ExpandedName) -> Option<&str> {
+    if name.namespace == INSTANCE { name.local.strip_suffix("ItemType") }
+    else if name.namespace == XSD { Some(&name.local) } else { None }
+}
+
+/// Built-in XSD integer subtypes keep their sign and range facets: a lexically
+/// valid integer outside them is not a value of the declared type.
+fn integer_in_value_space(type_local: &str, token: &NumericToken) -> bool {
+    let NumericToken::Finite { negative, coefficient, exponent } = token else { return false; };
+    let zero = coefficient == "0";
+    let (min, max): (i128, i128) = match type_local {
+        "nonPositiveInteger" => return *negative || zero,
+        "negativeInteger" => return *negative && !zero,
+        "nonNegativeInteger" => return !*negative,
+        "positiveInteger" => return !*negative && !zero,
+        "long" => (i64::MIN.into(), i64::MAX.into()),
+        "int" => (i32::MIN.into(), i32::MAX.into()),
+        "short" => (i16::MIN.into(), i16::MAX.into()),
+        "byte" => (i8::MIN.into(), i8::MAX.into()),
+        "unsignedLong" => (0, u64::MAX.into()),
+        "unsignedInt" => (0, u32::MAX.into()),
+        "unsignedShort" => (0, u16::MAX.into()),
+        "unsignedByte" => (0, u8::MAX.into()),
+        _ => return true,
+    };
+    // Integer tokens carry no fraction, so the exponent counts trailing zeros.
+    let magnitude = u32::try_from(*exponent).ok()
+        .and_then(|power| coefficient.parse::<i128>().ok()?.checked_mul(10_i128.checked_pow(power)?));
+    let Some(magnitude) = magnitude else { return false; };
+    let value = if *negative { -magnitude } else { magnitude };
+    (min..=max).contains(&value)
 }
 
 fn valid_accuracy(value: &str, non_negative: bool) -> bool {
@@ -1260,7 +1298,12 @@ fn group_duplicates(
     let mut groups: BTreeMap<DuplicateKey, Vec<usize>> = BTreeMap::new();
     for (index, fact) in facts.iter().enumerate() {
         let Some(context) = fact.context_index else { continue; };
-        groups.entry(DuplicateKey { concept: fact.concept.clone(), context: context_classes[context], unit: fact.unit_index.map(|unit| unit_classes[unit]), parent: fact.parent_tuple, language: fact.language.as_deref().filter(|tag| !tag.is_empty()).map(str::to_ascii_lowercase) }).or_default().push(index);
+        // Language is a duplicate aspect of non-numeric facts only. Numeric items
+        // (which always carry a unit) with equal concept, context, unit and parent
+        // are duplicates whatever their inherited xml:lang.
+        let language = if fact.unit_index.is_some() { None }
+            else { fact.language.as_deref().filter(|tag| !tag.is_empty()).map(str::to_ascii_lowercase) };
+        groups.entry(DuplicateKey { concept: fact.concept.clone(), context: context_classes[context], unit: fact.unit_index.map(|unit| unit_classes[unit]), parent: fact.parent_tuple, language }).or_default().push(index);
     }
     let mut duplicates = Vec::new();
     for indices in groups.into_values().filter(|indices| indices.len() > 1) {
@@ -1364,13 +1407,24 @@ impl<'a> KeyWriter<'a> {
     fn container(&mut self, xml: &XmlDocument<'_>, container: Option<&ContextContainer<'_>>) -> Result<(), XbrlError> {
         let Some(container) = container else { return self.string("absent"); };
         self.string("container")?;
+        // Each member is encoded (and charged to the budget) separately. A
+        // container holding only recognized dimension members is an unordered set
+        // of axis/member pairs, so those encodings are sorted; any opaque
+        // extension content keeps the whole container in source order.
+        let pure = container.members.iter().all(|member| !matches!(member, ContextMember::Other(_)));
+        let mut encoded = Vec::with_capacity(container.members.len());
         for member in &container.members {
-            match member {
-                ContextMember::Explicit { dimension, member, .. } => { self.string("explicit")?; self.name(dimension)?; self.name(member)?; }
-                ContextMember::Typed { dimension, domain_node, .. } => { self.string("typed")?; self.name(dimension)?; self.element(xml, *domain_node)?; }
-                ContextMember::Other(fragment) => { self.string("other")?; self.element(xml, fragment.locator.node_index)?; }
-            }
+            let outer = std::mem::take(&mut self.bytes);
+            let written = match member {
+                ContextMember::Explicit { dimension, member, .. } => self.string("explicit").and_then(|()| self.name(dimension)).and_then(|()| self.name(member)),
+                ContextMember::Typed { dimension, domain_node, .. } => self.string("typed").and_then(|()| self.name(dimension)).and_then(|()| self.element(xml, *domain_node)),
+                ContextMember::Other(fragment) => self.string("other").and_then(|()| self.element(xml, fragment.locator.node_index)),
+            };
+            encoded.push(std::mem::replace(&mut self.bytes, outer));
+            written?;
         }
+        if pure { encoded.sort(); }
+        for member in encoded { self.bytes.extend_from_slice(&member); }
         self.string("end-container")
     }
     fn element(&mut self, xml: &XmlDocument<'_>, index: usize) -> Result<(), XbrlError> {

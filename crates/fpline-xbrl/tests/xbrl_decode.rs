@@ -27,6 +27,8 @@ const SCHEMA: &[u8] = br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
  <xs:element name="Derived" type="xbrli:decimalItemType" substitutionGroup="t:Count" xbrli:periodType="duration" nillable="true"/>
  <xs:element name="Custom" type="t:CustomType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
  <xs:element name="Abstract" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" abstract="true"/>
+ <xs:element name="Small" type="xbrli:unsignedByteItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
+ <xs:element name="Positive" type="xbrli:positiveIntegerItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>
 </xs:schema>"#;
 
 fn with_taxonomy<T>(callback: impl FnOnce(&TaxonomySet<'_>) -> T) -> T {
@@ -332,6 +334,58 @@ fn duplicate_context_ids_are_not_required_for_equivalent_aspects() {
     let doc = decode(&source).unwrap();
     assert_eq!(doc.duplicate_groups.len(), 1);
     assert_eq!(doc.duplicate_groups[0].status, DuplicateStatus::Identical);
+}
+
+#[test]
+fn numeric_duplicates_ignore_language_but_text_facts_keep_it() {
+    let numeric = basic(r#"<t:Amount contextRef="c" unitRef="usd" decimals="INF" xml:lang="en">10</t:Amount><t:Amount contextRef="c" unitRef="usd" decimals="INF" xml:lang="fr">11</t:Amount>"#);
+    let doc = decode(&numeric).unwrap();
+    assert_eq!(doc.duplicate_groups.len(), 1);
+    assert_eq!(doc.duplicate_groups[0].fact_indices, vec![0, 1]);
+    assert_eq!(doc.duplicate_groups[0].status, DuplicateStatus::Conflicting);
+    assert_ne!(doc.facts[0].locator, doc.facts[1].locator);
+    assert_eq!(doc.facts[0].language.as_deref(), Some("en"));
+    assert_eq!(doc.facts[1].language.as_deref(), Some("fr"));
+    // Language remains an aspect of non-numeric facts.
+    let text = basic(r#"<t:Note contextRef="c" xml:lang="en">a</t:Note><t:Note contextRef="c" xml:lang="fr">b</t:Note>"#);
+    assert!(decode(&text).unwrap().duplicate_groups.is_empty());
+}
+
+#[test]
+fn dimension_member_order_does_not_hide_a_duplicate_context() {
+    let a1 = r#"<xbrldi:explicitMember dimension="t:AxisA">t:A1</xbrldi:explicitMember>"#;
+    let b1 = r#"<xbrldi:explicitMember dimension="t:AxisB">t:B1</xbrldi:explicitMember>"#;
+    let b2 = r#"<xbrldi:explicitMember dimension="t:AxisB">t:B2</xbrldi:explicitMember>"#;
+    let other = r#"<t:Other code="kept">opaque</t:Other>"#;
+    let context_for = |id: &str, members: String| context(id, "<xbrli:forever/>", &format!("<xbrli:segment>{members}</xbrli:segment>"), "");
+    let pair = |first: String, second: String| wrap(&format!(
+        "{}{}{}<t:Amount contextRef=\"a\" unitRef=\"usd\" decimals=\"INF\">1</t:Amount><t:Amount contextRef=\"b\" unitRef=\"usd\" decimals=\"INF\">2</t:Amount>",
+        context_for("a", first), context_for("b", second), unit()));
+    // Same axis/member set in swapped source order: one conflicting group, raw XML kept.
+    let swapped = pair(format!("{a1}{b1}"), format!("{b1}{a1}"));
+    let doc = decode(&swapped).unwrap();
+    assert_eq!(doc.duplicate_groups.len(), 1);
+    assert_eq!(doc.duplicate_groups[0].status, DuplicateStatus::Conflicting);
+    assert_ne!(doc.contexts[0].segment.as_ref().unwrap().raw_xml, doc.contexts[1].segment.as_ref().unwrap().raw_xml);
+    // A different member is never merged, in either order.
+    assert!(decode(&pair(format!("{a1}{b1}"), format!("{b2}{a1}"))).unwrap().duplicate_groups.is_empty());
+    // Opaque extension content keeps the container in source order.
+    assert!(decode(&pair(format!("{a1}{other}{b1}"), format!("{b1}{other}{a1}"))).unwrap().duplicate_groups.is_empty());
+    assert_eq!(decode(&pair(format!("{a1}{other}{b1}"), format!("{a1}{other}{b1}"))).unwrap().duplicate_groups.len(), 1);
+}
+
+#[test]
+fn builtin_integer_subtypes_enforce_their_value_space() {
+    for (concept, value, valid) in [
+        ("Small", "0", true), ("Small", "255", true), ("Small", "256", false), ("Small", "-1", false), ("Small", "2560", false),
+        ("Positive", "1", true), ("Positive", "100", true), ("Positive", "0", false), ("Positive", "-0", false), ("Positive", "-5", false),
+        ("Integer", "-123456789012345678901234567890123456789012345", true),
+    ] {
+        let source = basic(&format!(r#"<t:{concept} contextRef="c" unitRef="usd" decimals="INF">{value}</t:{concept}>"#));
+        let result = decode(&source);
+        if valid { assert!(result.is_ok(), "{concept} {value} must decode"); }
+        else { assert_eq!(result.unwrap_err().kind, XbrlErrorKind::InvalidFact, "{concept} {value} must be refused"); }
+    }
 }
 
 #[test]

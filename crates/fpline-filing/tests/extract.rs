@@ -399,7 +399,12 @@ fn numeric_language_variants_cannot_create_two_usable_values_for_one_cell() {
         let second = amount("Receipts", "c", "dth", second).replace("contextRef", "xml:lang=\"fr\" contextRef");
         let xml = source(&(first + &second));
         let batch = extract(&xml, &row("receipts", "Receipts", "16"));
-        assert!(batch.document().duplicate_groups.is_empty(), "decoder language aspects stay distinct");
+        // Language is not a duplicate aspect of numeric facts (BD-053): the decoder
+        // groups both observations, and the cell still refuses both with 207.
+        let groups = &batch.document().duplicate_groups;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].fact_indices, vec![0, 1]);
+        assert_eq!(groups[0].status, if second == "10" { DuplicateStatus::Identical } else { DuplicateStatus::Conflicting });
         let facts = batch.cell("receipts").unwrap().facts();
         assert_eq!(facts.len(), 2);
         for fact in facts { assert_eq!(fact.require_usable().unwrap_err().refusal_code, 207); }
@@ -416,7 +421,10 @@ fn numeric_scope_collision_ignores_context_id_and_equivalent_unit_id() {
         + &amount("Receipts", "c1", "dth", "10").replace("contextRef", "xml:lang=\"en\" contextRef")
         + &amount("Receipts", "c2", "alias", "11").replace("contextRef", "xml:lang=\"fr\" contextRef")));
     let batch = extract(&xml, &row("receipts", "Receipts", "16"));
-    assert!(batch.document().duplicate_groups.is_empty());
+    // Equivalent contexts and units with different fact languages are one decoder
+    // duplicate group (BD-053); the mapped cell refuses both observations.
+    assert_eq!(batch.document().duplicate_groups.len(), 1);
+    assert_eq!(batch.document().duplicate_groups[0].status, DuplicateStatus::Conflicting);
     for fact in batch.cell("receipts").unwrap().facts() {
         assert_eq!(fact.require_usable().unwrap_err().refusal_code, 207);
     }
