@@ -74,7 +74,8 @@ fn pointwise_retains_output_energy_kind_for_totals_and_rates() {
         let dimension = if is_rate { Dimension::gas_volume_rate(gas(), WaterBasis::Dry) }
             else { Dimension::gas_volume(gas(), WaterBasis::Dry) };
         let flow = claim("meter", 0, 15, InputRole::Flow, dimension);
-        let output = compose(&[&flow, &heat], &transform, MappingRequest::Natural, RES).unwrap();
+        // The 5..15 intersection is a slice of the daily flow, so the output is intraday (BD-032).
+        let output = compose(&[&flow, &heat], &transform, MappingRequest::Natural, TemporalResolution::Intraday).unwrap();
         let output_basis = energy_basis();
         let expected = Some((KindId::Energy, &output_basis));
         if is_rate {

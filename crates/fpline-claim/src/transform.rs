@@ -504,6 +504,7 @@ pub fn compose(
             let mut domain = first.parts.coverage.domain().clone();
             for input in &coverage_inputs { domain = domain.intersection(input.domain())?; }
             if domain.is_empty() { return Err(refuse(RefusalCode::SupportMismatch, "NL-2", "pointwise inputs share no physical support")); }
+            refuse_daily_label_on_slice(inputs, &domain, output_resolution)?;
             (Coverage::pointwise(&coverage_inputs, domain, transform.contract.id.clone(), transform.witness)?, pointwise_dimension(inputs)?)
         }
         (Operator::AdditiveUnion, MappingRequest::Natural) => {
@@ -520,6 +521,7 @@ pub fn compose(
                 return Err(refuse(RefusalCode::NonAdditiveAggregate, "NL-2", "integration requires a rate of an additive total kind"));
             }
             dimension.gas_water = first.parts.dimension.gas_water;
+            refuse_daily_label_on_slice(inputs, &domain, output_resolution)?;
             (first.parts.coverage.restrict(domain)?, dimension)
         }
         (Operator::SpatialAggregate, mapping) => {
@@ -559,6 +561,24 @@ pub fn compose(
         _ => return Err(ClaimError::invalid("mapping", "mapping request does not match the registered operator")),
     };
     compose_material(inputs, transform, coverage, validity, dimension, output_resolution)
+}
+
+/// The output grain is bound to support, never to the caller's label. Pointwise
+/// and Integrate are the operators that can keep only part of an input's support
+/// (union, join, weighted mix and pushforward retain every input's mapped support
+/// by construction). A daily-or-coarser input kept only in part yields a sub-daily
+/// slice of daily data: that output is Intraday, so the public intraday cap applies.
+/// A whole period of any length, such as a 23-hour DST gas day, keeps daily grain.
+fn refuse_daily_label_on_slice(
+    inputs: &[&ClaimInput], output: &Support, output_resolution: TemporalResolution,
+) -> Result<(), ClaimError> {
+    if output_resolution != TemporalResolution::DailyOrCoarser { return Ok(()); }
+    for input in inputs {
+        if input.parts.resolution == TemporalResolution::DailyOrCoarser && !input.parts.coverage.domain().is_subset_of(output)? {
+            return Err(refuse(RefusalCode::IntradayCap, "NL-20", "a partial slice of daily-or-coarser support is intraday output and cannot be labelled daily"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_material_inputs(inputs: &[&ClaimInput], transform: &QualifiedTransform) -> Result<(), ClaimError> {

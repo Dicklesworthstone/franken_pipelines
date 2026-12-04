@@ -110,6 +110,20 @@ fn pointwise_checks_shared_support_bases_and_declared_dst_day_grain() {
     let result=compose(&[&flow,&heat],&qualified("transform.pointwise"),MappingRequest::Natural,TemporalResolution::Intraday).unwrap();
     assert_eq!(result.coverage().domain().seconds().unwrap(),17*3600);
     assert_eq!(result.evidence().ceiling(),Ceiling::Uncalibrated);
+    // BD-032 P1: the 17-hour slice of a daily flow cannot be relabelled daily to escape the cap.
+    let relabelled=compose(&[&flow,&heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap_err();
+    assert_eq!(refusal(relabelled).code,RefusalCode::IntradayCap);
+    // A heat input that covers the whole 23-hour DST gas day keeps the daily grain and the reported ceiling.
+    let whole_day_heat=input(reported(),Coverage::complete(domain("meter",0,30*3600)).unwrap(),InputRole::HeatingValue,
+        Dimension::heating_value(gas.clone(),energy.clone()),TemporalResolution::Intraday);
+    let daily=compose(&[&flow,&whole_day_heat],&qualified("transform.pointwise"),MappingRequest::Natural,RES).unwrap();
+    assert_eq!(daily.coverage().domain().seconds().unwrap(),23*3600);
+    assert_eq!(daily.evidence().ceiling(),reported().ceiling());
+    assert!(daily.evidence().ceiling()>Ceiling::Uncalibrated);
+    // Integrating part of that daily output is again an intraday slice.
+    let part=input(reported(),daily.coverage().clone(),InputRole::Rate,Dimension::rate(KindId::Energy,energy.clone()),RES);
+    assert_eq!(refusal(compose(&[&part],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,12*3600)},RES).unwrap_err()).code,RefusalCode::IntradayCap);
+    assert!(compose(&[&part],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,12*3600)},TemporalResolution::Intraday).is_ok());
     let wrong=input(reported(),Coverage::complete(domain("meter",6*3600,30*3600)).unwrap(),InputRole::HeatingValue,
         Dimension::heating_value(BasisId::parse("BASE-OTHER").unwrap(),energy),TemporalResolution::Intraday);
     assert_eq!(refusal(compose(&[&flow,&wrong],&qualified("transform.pointwise"),MappingRequest::Natural,TemporalResolution::Intraday).unwrap_err()).code,RefusalCode::BasisMismatch);
@@ -189,9 +203,13 @@ fn pointwise_stipulated_twenty_four_hour_flow_has_eighteen_shared_hours() {
         Dimension::rate(KindId::GasVolume, gas.clone()), RES);
     let heat = input(reported(), Coverage::complete(domain("meter", 6 * 3600, 30 * 3600)).unwrap(), InputRole::HeatingValue,
         Dimension::heating_value(gas, BasisId::parse("BTU-IT").unwrap()), RES);
-    let output = compose(&[&flow, &heat], &qualified("transform.pointwise"), MappingRequest::Natural, RES).unwrap();
+    // Eighteen shared hours of a daily flow are an intraday slice (BD-032): a daily label is refused.
+    assert_eq!(refusal(compose(&[&flow, &heat], &qualified("transform.pointwise"), MappingRequest::Natural, RES).unwrap_err()).code,
+        RefusalCode::IntradayCap);
+    let output = compose(&[&flow, &heat], &qualified("transform.pointwise"), MappingRequest::Natural, TemporalResolution::Intraday).unwrap();
     assert_eq!(output.coverage().domain(), &domain("meter", 6 * 3600, 24 * 3600));
     assert_eq!(output.coverage().domain().seconds().unwrap(), 18 * 3600);
+    assert_eq!(output.evidence().ceiling(), Ceiling::Uncalibrated);
 }
 
 
