@@ -1693,10 +1693,13 @@ impl ServiceNode {
             "Select a screen whose original anchor and filing history are retained.",
             ExitCode::DomainLaw, vec![],
         );
-        let Some(anchor) = cut_id.and_then(|id| self.anchor_at(id)) else {
+        let Some(cut_id) = cut_id else {
             return cut_error();
         };
-        if args.get("as_of").is_some_and(|cut| cut.as_str() != cut_id) {
+        let Some(anchor) = self.anchor_at(cut_id) else {
+            return cut_error();
+        };
+        if args.get("as_of").is_some_and(|cut| cut.as_str() != Some(cut_id)) {
             return cut_error();
         }
         let cut_digest = anchor.digest().to_hex();
@@ -1757,7 +1760,7 @@ impl ServiceNode {
         let mut packet_map = BTreeMap::from([
             ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")),
             ("status".into(), JsonValue::string("screen-only-internal-draft")),
-            ("anchor".into(), JsonValue::string(&anchor.anchor_id)),
+            ("anchor".into(), JsonValue::string(cut_id)),
             ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)),
             ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)),
             ("company_id".into(), JsonValue::string(cid)),
@@ -1818,7 +1821,7 @@ impl ServiceNode {
         data.insert("cell_scr_seq".into(), JsonValue::unsigned(next_seq));
         data.insert("screen_ref".into(), JsonValue::string(sref));
         data.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq));
-        data.insert("cut_anchor_id".into(), JsonValue::string(&anchor.anchor_id));
+        data.insert("cut_anchor_id".into(), JsonValue::string(cut_id));
         data.insert("cut_anchor_digest".into(), JsonValue::string(&cut_digest));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(cut_seq));
 
