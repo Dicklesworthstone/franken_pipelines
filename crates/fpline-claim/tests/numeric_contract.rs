@@ -12,11 +12,15 @@ fn cell(subject: &str, a: i64, b: i64) -> SupportCell {
 fn metadata() -> RenderMetadata { RenderMetadata::new("original filing", "source uncertainty retained").unwrap() }
 fn numeric(id: &str, subject: &str, dimension: Dimension, semantics: ScalarSemantics,
     bounds: (i64, i64), values: &[(i64, i64, i128)]) -> NumericClaim {
+    numeric_at(id, subject, dimension, semantics, bounds, values, DAILY)
+}
+fn numeric_at(id: &str, subject: &str, dimension: Dimension, semantics: ScalarSemantics,
+    bounds: (i64, i64), values: &[(i64, i64, i128)], resolution: TemporalResolution) -> NumericClaim {
     let cells: Vec<_> = values.iter().map(|(a, b, value)| (cell(subject, *a, *b), Rational::from_integer(*value))).collect();
     let observed = Support::new(cells.iter().map(|(cell, _)| cell.clone()).collect()).unwrap();
     let coverage = Coverage::measured(domain(subject, bounds.0, bounds.1), observed).unwrap();
     NumericClaim::from_admitted(
-        input(reported(), coverage, InputRole::Series, dimension, DAILY),
+        input(reported(), coverage, InputRole::Series, dimension, resolution),
         semantics, cells, ClaimId::parse(&format!("clm_{id}")).unwrap(), metadata(),
     ).unwrap()
 }
@@ -89,12 +93,39 @@ fn gas_heat_and_integration_retain_eighteen_hours_and_intraday_ceiling() {
     assert_eq!(shown.values(), &BTreeMap::from([(cell("meter", 6*3600, 24*3600), Rational::from_integer(6))]));
     assert_eq!(shown.metadata().coverage().domain().seconds().unwrap(), 18*3600);
     assert_eq!(shown.metadata().admission().ceiling(), Ceiling::Uncalibrated);
-    let integrated = product.integrate(domain("meter", 6*3600, 24*3600), &qualified("transform.integrate"), DAILY).unwrap();
+    // The hourly product integrates to hourly totals, so it stays Intraday; only the
+    // rendered total sums them.
+    let integrate = |resolution| product.integrate(domain("meter", 6*3600, 24*3600), &qualified("transform.integrate"), resolution);
+    assert_eq!(refusal(integrate(DAILY).unwrap_err()).code, RefusalCode::IntradayCap);
+    let integrated = integrate(TemporalResolution::Intraday).unwrap();
     let output = total(&integrated, TotalScope::Complete).unwrap();
     assert_eq!(output.value(), Rational::from_integer(388_800));
     assert_eq!(output.metadata().sources().len(), 2);
     assert_eq!(output.metadata().transforms().len(), 2);
     assert_eq!(output.metadata().admission().ceiling(), Ceiling::Uncalibrated);
+}
+
+#[test]
+fn integrating_hourly_rates_keeps_one_total_per_hour_so_it_cannot_be_labelled_daily() {
+    // 24 distinct hourly gas rates over one day, honestly declared Intraday.
+    let hours: Vec<_> = (0..24).map(|h| (h*3600, (h+1)*3600, (h+1) as i128)).collect();
+    let gas = numeric_at("hourlygas", "meter", gas_rate(WaterBasis::Dry),
+        ScalarSemantics::ConstantRatePerSecond, (0, 24*3600), &hours, TemporalResolution::Intraday);
+    let integrate = |resolution| gas.integrate(domain("meter", 0, 24*3600), &qualified("transform.integrate"), resolution);
+    assert_eq!(refusal(integrate(DAILY).unwrap_err()).code, RefusalCode::IntradayCap);
+    let integrated = integrate(TemporalResolution::Intraday).unwrap();
+    // The integral is a series of 24 hourly totals, not one daily cell.
+    let shown = value(render_numeric_series(Some(&integrated), &display_request()).unwrap());
+    let expected: BTreeMap<_, _> = (0..24i64)
+        .map(|h| (cell("meter", h*3600, (h+1)*3600), Rational::from_integer(i128::from(h+1) * 3600)))
+        .collect();
+    assert_eq!(shown.values(), &expected);
+    // Only the rendered total sums across hours: 3600 * (1 + ... + 24).
+    assert_eq!(total(&integrated, TotalScope::Complete).unwrap().value(), Rational::from_integer(1_080_000));
+    // Integrating each hour separately and unioning the touching totals back into a
+    // whole day cannot reach a daily label either.
+    let first_hour = gas.integrate(domain("meter", 0, 3600), &qualified("transform.integrate"), DAILY);
+    assert_eq!(refusal(first_hour.unwrap_err()).code, RefusalCode::IntradayCap);
 }
 
 #[test]

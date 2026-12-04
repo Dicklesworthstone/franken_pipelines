@@ -140,7 +140,7 @@ fn pointwise_checks_shared_support_bases_and_declared_dst_day_grain() {
 }
 
 #[test]
-fn daily_label_needs_whole_daily_runs_and_only_integration_coarsens_intraday() {
+fn daily_label_needs_whole_daily_runs_and_no_intraday_input() {
     let gas=BasisId::parse("BASE-TEST-GAS").unwrap();
     let energy=BasisId::parse("BTU-IT").unwrap();
     // Dropping a whole subject keeps daily grain: a two-day daily flow at two meters
@@ -204,12 +204,15 @@ fn daily_label_needs_whole_daily_runs_and_only_integration_coarsens_intraday() {
         MappingRequest::ShiftSeconds{seconds:3600,map_receipt:digest("hourly heat map")},resolution);
     assert_eq!(refusal(shift(RES).unwrap_err()).code,RefusalCode::IntradayCap);
     assert_eq!(shift(TemporalResolution::Intraday).unwrap().coverage().domain(),&domain("meter",3600,DAY+3600));
-    // Integrating an hourly rate over its whole day is a daily total; with no daily
-    // input involved there is nothing for the public intraday cap to protect.
+    // Integration keeps one total per input cell, so hourly rates integrated over a
+    // whole day are still hourly totals: refused as daily. As Intraday output with no
+    // daily input involved, nothing triggers the public cap.
     let hourly_rate=input(reported(),Coverage::complete(domain("meter",0,DAY)).unwrap(),InputRole::Rate,
         Dimension::rate(KindId::Energy,energy),TemporalResolution::Intraday);
-    let total=compose(&[&hourly_rate],&qualified("transform.integrate"),MappingRequest::Integrate{domain:domain("meter",0,DAY)},RES).unwrap();
-    assert_eq!(total.evidence().ceiling(),reported().ceiling());
+    let integrate=|resolution| compose(&[&hourly_rate],&qualified("transform.integrate"),
+        MappingRequest::Integrate{domain:domain("meter",0,DAY)},resolution);
+    assert_eq!(refusal(integrate(RES).unwrap_err()).code,RefusalCode::IntradayCap);
+    assert_eq!(integrate(TemporalResolution::Intraday).unwrap().evidence().ceiling(),reported().ceiling());
 }
 
 #[test]

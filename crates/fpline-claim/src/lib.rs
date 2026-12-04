@@ -60,8 +60,10 @@
 //!     let energy_rate = gas_rate.pointwise_heat(
 //!         heat, pointwise, TemporalResolution::Intraday,
 //!     )?;
+//!     // Integration keeps one total per hourly cell, so the energy stays
+//!     // Intraday; the rendered total below is the sum over the domain.
 //!     let energy = energy_rate.integrate(
-//!         domain, integration, TemporalResolution::DailyOrCoarser,
+//!         domain, integration, TemporalResolution::Intraday,
 //!     )?;
 //!     render_numeric_total(Some(&energy), requested_use, TotalScope::Complete)
 //! }
