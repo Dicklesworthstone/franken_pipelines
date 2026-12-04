@@ -166,6 +166,13 @@ fn submitted_fields_and_exact_decimal_tokens_bind_the_request() {
     assert_ne!(original.digest(), CanonicalRequest::new(&changed_row, world(),
         BTreeMap::from([("a".into(), JsonValue::Number("1.0".into())), ("b".into(), JsonValue::unsigned(2))]),
         bindings()).unwrap().digest());
+    // Same id, class, family, input schema, args, world and bindings; only the
+    // registered effect changes (Prepare+Record -> Prepare+Effect, both valid).
+    let JsonValue::Object(same_args) = json::parse(br#"{"b":2,"a":1.0}"#).unwrap() else { panic!("object fixture"); };
+    assert_eq!(original.digest(), CanonicalRequest::new(&row("fc"), world(), same_args.clone(), bindings()).unwrap().digest());
+    let mut effect_row = row("fc");
+    effect_row.effect = VerbEffect::Effect;
+    assert_ne!(original.digest(), CanonicalRequest::new(&effect_row, world(), same_args, bindings()).unwrap().digest());
     assert!(CanonicalRequest::new(&row("fc"), world(),
         BTreeMap::from([("anchor".into(), JsonValue::string("anc_hidden"))]), bindings()).is_err());
 }

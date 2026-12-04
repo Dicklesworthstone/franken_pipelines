@@ -130,10 +130,14 @@ impl CanonicalRequest {
         // Bound a borrowed input before moving it into the canonical object.
         json::encode_object(&normalized_args).map_err(|_| VerbError::InvalidRequest)?;
         let value = JsonValue::Object(BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.request/1")),
+            // /2 binds the registered effect: Prepare+Record and Prepare+Effect are
+            // both valid rows, so a same-id revision of the effect must not
+            // replay an outcome recorded under the other semantics.
+            ("schema".into(), JsonValue::string("fpline.request/2")),
             ("world".into(), JsonValue::string(world.to_string())),
             ("verb".into(), JsonValue::string(&row.id)),
             ("class".into(), JsonValue::string(row.class.as_str())),
+            ("effect".into(), JsonValue::string(row.effect.as_str())),
             ("input_schema".into(), JsonValue::string(&row.input_schema)),
             ("args".into(), JsonValue::Object(normalized_args)),
             ("explicit_anchor".into(), optional(bindings.explicit_anchor.as_ref().map(RuntimeId::as_str))),
