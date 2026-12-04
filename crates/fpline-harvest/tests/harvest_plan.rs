@@ -8,11 +8,12 @@ use fpline_claim::{
 use fpline_core::Digest;
 use fpline_harvest::{
     AcquisitionAction, CeaseNotice, ConditionalGet, EndpointTarget, HarvestCadence, HarvestError,
-    HarvestPlan, HarvestPlanSpec, PlannedDispatch, PolicyDocuments, SourceOperation, SourceRequest,
+    HarvestPlan, HarvestPlanSpec, PlannedDispatch, SourceCatalog, SourceOperation, SourceRequest,
     governor::{Governor, GovernorConfig, GovernorError, HostClass, HostConfig, TransportOutcome},
 };
+use fpline_registry::ErrorKind;
 use fpline_time::TimeInterval;
-use source_common::{Fixture, LICENCE, ROBOTS, TERMS, at, digest, id, refusal, registry, visible};
+use source_common::{Fixture, ROBOTS, at, digest, id, refusal, registry, visible};
 
 fn config() -> GovernorConfig {
     GovernorConfig::new(
@@ -556,32 +557,29 @@ fn cross_source_mirror_and_policy_document_requests_cannot_join_data_allowlist()
 }
 
 #[test]
-fn canonical_http_source_is_insufficient_for_an_https_transport_plan() {
-    let text = registry(&["fixture.one"], ROBOTS).replace(
+fn canonical_http_source_is_refused_at_catalogue_load_and_https_plans() {
+    // BD-050 requires an HTTPS client. The source registry refuses an HTTP
+    // template when the catalogue loads, so no HTTP card can reach a plan.
+    let https = registry(&["fixture.one"], ROBOTS);
+    let http = https.replace(
         "https://example.invalid/fixture.one/data",
         "http://example.invalid/fixture.one/data",
     );
-    let mut fixture = Fixture::from_text(text, ROBOTS);
-    let mut capture = fixture.spec.states[0]
-        .current
-        .as_ref()
-        .unwrap()
-        .capture()
-        .clone();
-    capture.robots_url = "http://example.invalid/robots.txt".into();
-    let documents = PolicyDocuments::from_received_bytes(capture, LICENCE, TERMS, ROBOTS).unwrap();
-    fixture.spec.states[0].current = Some(documents.clone());
-    fixture.spec.states[0].reading.as_mut().unwrap().documents = documents;
+    assert_ne!(
+        http, https,
+        "the fixture must contain the replaced template"
+    );
+    let Some(HarvestError::Registry(error)) = SourceCatalog::load(&http).err() else {
+        panic!("an HTTP source template must be a typed registry refusal")
+    };
+    assert_eq!(error.field, "url_template");
+    assert_eq!(error.kind, ErrorKind::InvalidValue);
+    assert!(error.message.contains("HTTPS"), "{}", error.message);
+    // The same single-request plan over the canonical HTTPS template is admitted.
+    let fixture = Fixture::from_text(https, ROBOTS);
     let mut specification = spec(&fixture);
     specification.requests.truncate(1);
-    // The source layer independently accepts canonical HTTP; this transport
-    // plan imposes its stricter HTTPS boundary before any governor transition.
-    visible(fixture.catalog.admit(
-        &specification.requests[0],
-        &fixture.policy(),
-        &fixture.context(),
-    ));
-    assert_invalid(HarvestPlan::prepare(
+    visible(HarvestPlan::prepare(
         specification,
         &fixture.catalog,
         &fixture.policy(),
