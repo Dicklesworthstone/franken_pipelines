@@ -395,9 +395,9 @@ fn unsupported_non_dimensional_context_content_remains_an_explicit_gap() {
 
 #[test]
 fn numeric_language_variants_cannot_create_two_usable_values_for_one_cell() {
-    for second in ["10", "11"] {
+    for value in ["10", "11"] {
         let first = amount("Receipts", "c", "dth", "10").replace("contextRef", "xml:lang=\"en\" contextRef");
-        let second = amount("Receipts", "c", "dth", second).replace("contextRef", "xml:lang=\"fr\" contextRef");
+        let second = amount("Receipts", "c", "dth", value).replace("contextRef", "xml:lang=\"fr\" contextRef");
         let xml = source(&(first + &second));
         let batch = extract(&xml, &row("receipts", "Receipts", "16"));
         // Language is not a duplicate aspect of numeric facts (BD-053): the decoder
@@ -405,7 +405,7 @@ fn numeric_language_variants_cannot_create_two_usable_values_for_one_cell() {
         let groups = &batch.document().duplicate_groups;
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].fact_indices, vec![0, 1]);
-        assert_eq!(groups[0].status, if second == "10" { DuplicateStatus::Identical } else { DuplicateStatus::Conflicting });
+        assert_eq!(groups[0].status, if value == "10" { DuplicateStatus::Identical } else { DuplicateStatus::Conflicting });
         let facts = batch.cell("receipts").unwrap().facts();
         assert_eq!(facts.len(), 2);
         for fact in facts { assert_eq!(fact.require_usable().unwrap_err().refusal_code, 207); }
