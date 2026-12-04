@@ -58,8 +58,8 @@ fn e2e_bd_008_ci_lanes() {
 
     let (pass_count, total_lines) = common::assert_testlog_pass(&log_path);
     assert!(
-        pass_count >= 69 && total_lines >= 71,
-        "expected >= 69 passed BD-008 steps (>= 71 records), got pass={pass_count}, lines={total_lines}"
+        pass_count >= 72 && total_lines >= 74,
+        "expected >= 72 passed BD-008 steps (>= 74 records), got pass={pass_count}, lines={total_lines}"
     );
 
     let log_text = fs::read_to_string(&log_path)
@@ -75,6 +75,7 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"mutation.missing_dsr_driver\"",
         "\"step\":\"negative.missing_dsr_run_manifest\"",
         "\"step\":\"negative.missing_dsr_run_state\"",
+        "\"step\":\"aggregate.dsr_fixture_profiles_active\"",
         "\"step\":\"aggregate.dsr_manifest_binds_lane\"",
         "\"step\":\"mutation.dsr_manifest_candidate_mismatch\"",
         "\"step\":\"mutation.dsr_manifest_run_id_mismatch\"",
@@ -82,6 +83,8 @@ fn e2e_bd_008_ci_lanes() {
         "\"step\":\"mutation.dsr_manifest_receipt_mismatch\"",
         "\"step\":\"mutation.dsr_recipe_hash_mismatch\"",
         "\"step\":\"mutation.dsr_target_failed\"",
+        "\"step\":\"mutation.dsr_worker_collection_sha_mismatch\"",
+        "\"step\":\"mutation.dsr_frozen_inventory_sha_mismatch\"",
         "\"step\":\"mutation.untracked_inputs_block_cargo\"",
         "\"step\":\"mutation.wf_cargo_deny_env_only\"",
         "\"step\":\"mutation.wf_missing_needs_result\"",
