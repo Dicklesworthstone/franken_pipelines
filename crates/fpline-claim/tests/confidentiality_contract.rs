@@ -346,6 +346,13 @@ fn world_challenge_scope_and_public_naming_fail_without_content_leaks() {
     assert_eq!(code(error),RefusalCode::AccessClassViolation);
     let public=public_use(DisclosureForm::WorldChallenge);
     assert_eq!(code(guard_world_challenge(Some(output(&w,&private,&existence,&rights)),&ViewContext{viewer:&bob,policy:&policy,usage:&public},||panic!("both scope and public naming fail")).unwrap_err()),RefusalCode::AccessClassViolation);
+    // The entitled principal that sees the Internal view above is refused 602 when
+    // only the venue changes to an External recipient, before the closure runs.
+    let external=DisclosureUse{venue:DisclosureVenue::External(id("outside-counsel")),form:DisclosureForm::WorldChallenge,sources:BTreeMap::new()};
+    let error=guard_world_challenge(Some(output(&w,&private,&existence,&rights)),&ViewContext{viewer:&alice,policy:&policy,usage:&external},||panic!("external-venue-canary")).unwrap_err();
+    assert!(!format!("{error}").contains("external-venue-canary"));
+    assert_eq!(code(error),RefusalCode::AccessClassViolation);
+    assert_eq!(RefusalCode::AccessClassViolation.number(),602);
     assert_eq!(code(request_public_naming_m0().unwrap_err()),RefusalCode::RealPipelineNamed);
 }
 

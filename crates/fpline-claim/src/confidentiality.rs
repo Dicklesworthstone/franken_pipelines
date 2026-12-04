@@ -768,7 +768,10 @@ pub fn guard_world_challenge<T>(
     output: Option<GuardedOutput<'_>>, context: &ViewContext<'_>,
     materialize_internal: impl FnOnce() -> T,
 ) -> Result<Projected<T>, ClaimError> {
+    // WorldChallenge views are project-internal: an External recipient venue is
+    // as ineligible as a Public one, even for an entitled Internal principal.
     if context.usage.form != DisclosureForm::WorldChallenge || context.usage.is_public()
+        || !matches!(context.usage.venue, DisclosureVenue::Internal(_))
         || !matches!(context.viewer.recipient, Recipient::Principal(_)) {
         return Err(refuse(RefusalCode::AccessClassViolation, "G-WORLD-CHALLENGE", "the requested publication scope is not eligible"));
     }
