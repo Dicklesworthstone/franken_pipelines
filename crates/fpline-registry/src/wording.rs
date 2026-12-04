@@ -58,15 +58,103 @@ pub struct WordingRule {
     pub gate_tags: BTreeSet<String>,
 }
 
-/// Typed document segment separating authored prose (linted) from validated primary-source quotes (exempt).
+/// Cryptographically source-bound primary-source quote (private fields prevent forgery).
+///
+/// Can ONLY be constructed through `ValidatedQuote::bind_to_source`, which verifies that
+/// `text` appears verbatim in the supplied primary-source `source_bytes` and pins both
+/// `source_digest = BLAKE3(source_bytes)` and `excerpt_digest = BLAKE3(text)`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatedQuote {
+    citation: String,
+    source_digest: Digest,
+    excerpt_digest: Digest,
+    text: String,
+}
+
+impl ValidatedQuote {
+    /// Construct a verified primary-source quote bound verbatim to `source_bytes`.
+    pub fn bind_to_source(
+        citation: impl Into<String>,
+        source_bytes: &[u8],
+        excerpt: impl Into<String>,
+    ) -> Result<Self, RegistryError> {
+        let citation = citation.into();
+        let text = excerpt.into();
+        if citation.trim().is_empty() {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: "<quote>".into(),
+                field: "citation".into(),
+                kind: ErrorKind::MissingField,
+                message: "validated quote requires non-empty primary-source citation".into(),
+            });
+        }
+        if source_bytes.is_empty() {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: citation,
+                field: "source_bytes".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "validated quote requires non-empty primary-source bytes".into(),
+            });
+        }
+        if text.trim().is_empty() {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: citation,
+                field: "text".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "validated quote excerpt must not be empty".into(),
+            });
+        }
+        let needle = text.as_bytes();
+        let found = needle.len() <= source_bytes.len()
+            && source_bytes.windows(needle.len()).any(|w| w == needle);
+        if !found {
+            return Err(RegistryError {
+                registry: "wording".into(),
+                row: citation,
+                field: "text".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "quoted excerpt does not appear verbatim in supplied source_bytes".into(),
+            });
+        }
+        let source_digest = hash(source_bytes);
+        let excerpt_digest = hash(needle);
+        Ok(Self {
+            citation,
+            source_digest,
+            excerpt_digest,
+            text,
+        })
+    }
+
+    #[must_use]
+    pub fn citation(&self) -> &str {
+        &self.citation
+    }
+
+    #[must_use]
+    pub const fn source_digest(&self) -> Digest {
+        self.source_digest
+    }
+
+    #[must_use]
+    pub const fn excerpt_digest(&self) -> Digest {
+        self.excerpt_digest
+    }
+
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// Typed document segment separating authored prose (linted) from verified primary-source quotes (exempt).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TextSegment {
     Authored(String),
-    ValidatedQuote {
-        citation: String,
-        source_digest: Digest,
-        text: String,
-    },
+    ValidatedQuote(ValidatedQuote),
 }
 
 /// One deterministic wording lint hit.
@@ -114,6 +202,8 @@ pub struct CorpusScorecard {
     pub false_positives: usize,
     pub per_flag_banned: BTreeMap<String, usize>,
     pub per_flag_fn: BTreeMap<String, usize>,
+    pub per_flag_allowed: BTreeMap<String, usize>,
+    pub per_flag_fp: BTreeMap<String, usize>,
     pub subset_counts: BTreeMap<String, (usize, usize, usize, usize)>,
 }
 
@@ -205,6 +295,17 @@ impl WordingLint {
                 message: "epoch must be positive".into(),
             });
         }
+        for key in doc.keys() {
+            if !matches!(key.as_str(), "schema_version" | "epoch" | "rules" | "registry") {
+                return Err(RegistryError {
+                    registry: "wording".into(),
+                    row: "<document>".into(),
+                    field: key.clone(),
+                    kind: ErrorKind::UnknownField,
+                    message: "unexpected top-level field in wording.toml".into(),
+                });
+            }
+        }
         let Some(Value::Array(raw_rules)) = doc.get("rules") else {
             return Err(RegistryError {
                 registry: "wording".into(),
@@ -229,6 +330,26 @@ impl WordingLint {
                 });
             };
             let id = req_nonempty_str(tbl, &row_label, "id")?;
+            for key in tbl.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "id" | "pattern"
+                        | "contexts"
+                        | "flag_id"
+                        | "refusal_code"
+                        | "replacement"
+                        | "source_rule"
+                        | "gate_tags"
+                ) {
+                    return Err(RegistryError {
+                        registry: "wording".into(),
+                        row: id.clone(),
+                        field: key.clone(),
+                        kind: ErrorKind::UnknownField,
+                        message: "unexpected field in [[rules]] row".into(),
+                    });
+                }
+            }
             if !seen_ids.insert(id.clone()) {
                 return Err(RegistryError {
                     registry: "wording".into(),
@@ -419,30 +540,16 @@ impl WordingLint {
 
         for (seg_idx, segment) in segments.iter().enumerate() {
             match segment {
-                TextSegment::ValidatedQuote {
-                    citation,
-                    source_digest,
-                    text,
-                } => {
-                    let valid_quote = !citation.trim().is_empty()
-                        && source_digest.as_bytes() != &[0u8; 32];
-                    if valid_quote {
-                        if run_len > 1 {
-                            scan_text(&run_buf, run_start_idx, &mut findings, &mut seen_hits);
-                        }
-                        run_buf.clear();
-                        run_len = 0;
-                        quotes_exempted += 1;
-                    } else {
-                        // Unverified/forged quote wrapper -> treat strictly as authored text!
-                        authored_checked += 1;
-                        scan_text(text, seg_idx, &mut findings, &mut seen_hits);
-                        if run_len == 0 {
-                            run_start_idx = seg_idx;
-                        }
-                        run_buf.push_str(text);
-                        run_len += 1;
+                TextSegment::ValidatedQuote(_verified_quote) => {
+                    // ValidatedQuote has private fields and can ONLY be constructed via
+                    // `ValidatedQuote::bind_to_source`, guaranteeing verbatim containment
+                    // in primary-source bytes and a non-zero source digest.
+                    if run_len > 1 {
+                        scan_text(&run_buf, run_start_idx, &mut findings, &mut seen_hits);
                     }
+                    run_buf.clear();
+                    run_len = 0;
+                    quotes_exempted += 1;
                 }
                 TextSegment::Authored(raw) => {
                     authored_checked += 1;
@@ -478,6 +585,8 @@ impl WordingLint {
         let mut false_positives = 0usize;
         let mut per_flag_banned: BTreeMap<String, usize> = BTreeMap::new();
         let mut per_flag_fn: BTreeMap<String, usize> = BTreeMap::new();
+        let mut per_flag_allowed: BTreeMap<String, usize> = BTreeMap::new();
+        let mut per_flag_fp: BTreeMap<String, usize> = BTreeMap::new();
         let mut subset_counts: BTreeMap<String, (usize, usize, usize, usize)> = BTreeMap::new();
 
         for item in corpus {
@@ -515,6 +624,25 @@ impl WordingLint {
                 if is_fp {
                     false_positives += 1;
                 }
+                if let Some(ref flag) = item.expected_flag_id {
+                    *per_flag_allowed.entry(flag.clone()).or_insert(0) += 1;
+                    if is_fp {
+                        *per_flag_fp.entry(flag.clone()).or_insert(0) += 1;
+                    }
+                }
+                if is_fp {
+                    let mut hit_flags = BTreeSet::new();
+                    for f in &verdict.findings {
+                        if let Some(ref flag) = f.flag_id
+                            && item.expected_flag_id.as_deref() != Some(flag.as_str())
+                        {
+                            hit_flags.insert(flag.clone());
+                        }
+                    }
+                    for flag in hit_flags {
+                        *per_flag_fp.entry(flag).or_insert(0) += 1;
+                    }
+                }
                 for tag in &item.subset_tags {
                     let entry = subset_counts.entry(tag.clone()).or_insert((0, 0, 0, 0));
                     entry.1 += 1;
@@ -532,6 +660,8 @@ impl WordingLint {
             false_positives,
             per_flag_banned,
             per_flag_fn,
+            per_flag_allowed,
+            per_flag_fp,
             subset_counts,
         }
     }

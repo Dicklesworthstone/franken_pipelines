@@ -163,6 +163,15 @@ impl Registry {
                 "canonical output exceeds the 4 MiB replay bound",
             ));
         }
+        if let Rows::Refusals(ref refusals) = rows
+            && let Err(errs) = refusal_rules::validate_refusal_rows(refusals)
+            && let Some(first) = errs.into_iter().next()
+        {
+            return Err(RegistryError {
+                registry: name.into(),
+                ..first
+            });
+        }
         let digest = hash(canonical.as_bytes());
         Ok(Self {
             kind,

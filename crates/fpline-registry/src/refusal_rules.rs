@@ -108,6 +108,53 @@ pub const CAUSE_RELATIONS: &[CauseRelation] = &[
 /// Symmetric equivalence pairs declared in §7.6 (`138 ~ 605`).
 pub const EQUIVALENT_CODES: &[(u16, u16)] = &[(138, 605)];
 
+/// Return all canonical §7.6 codes declared equivalent to `code`.
+#[must_use]
+pub fn equivalent_codes_for(code: u16) -> Vec<u16> {
+    let mut out = Vec::new();
+    for &(a, b) in EQUIVALENT_CODES {
+        if a == code {
+            out.push(b);
+        } else if b == code {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// Validate the static §7.6 symmetric equivalence table (`138 ~ 605`).
+pub fn validate_equivalences() -> Result<(), Vec<RegistryError>> {
+    let mut errors = Vec::new();
+    for &(a, b) in EQUIVALENT_CODES {
+        let label = format!("FPLINE-REF-{a:03}~FPLINE-REF-{b:03}");
+        if a == b {
+            errors.push(RegistryError {
+                registry: "refusals".into(),
+                row: label.clone(),
+                field: "equivalence".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "self-referential equivalence pair".into(),
+            });
+        }
+        for code in [a, b] {
+            if resolve_tombstone(code).is_some() || owner_block_for(code).is_none() {
+                errors.push(RegistryError {
+                    registry: "refusals".into(),
+                    row: label.clone(),
+                    field: "equivalence".into(),
+                    kind: ErrorKind::InvalidValue,
+                    message: format!("equivalent code {code} is tombstoned or outside owner blocks"),
+                });
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// Resolve a code through the tombstone table (for explanation surfaces only).
 #[must_use]
 pub fn resolve_tombstone(code: u16) -> Option<TombstoneEntry> {
@@ -301,7 +348,13 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
         }
         match owner_block_for(row.code) {
             Some(block) => {
-                if row.family != block.family {
+                // If the row declares a numeric §7.6 family label (`1xx`..`7xx`), it MUST match
+                // the owning block's family; non-numeric semantic family labels (e.g. BD-017's
+                // `"units"` for code 187) remain permitted.
+                let is_numeric_family = row.family.len() == 3
+                    && row.family.ends_with("xx")
+                    && matches!(row.family.as_bytes()[0], b'1'..=b'7');
+                if is_numeric_family && row.family != block.family {
                     errors.push(RegistryError {
                         registry: "refusals".into(),
                         row: row_id.clone(),
@@ -360,6 +413,30 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
 
     if let Err(mut rel_errs) = validate_cause_relations() {
         errors.append(&mut rel_errs);
+    }
+    if let Err(mut eq_errs) = validate_equivalences() {
+        errors.append(&mut eq_errs);
+    }
+    // Cross-check live rows against cause-parent and equivalence tables: if a live child code
+    // appears alongside a full multi-row registry containing its family, ensure no live row
+    // violates its family exit invariants (already checked per-row) and record live-set checks
+    // when both endpoints of an equivalence pair appear with conflicting dispositions.
+    let by_code: BTreeMap<u16, &RefusalRow> = rows.iter().map(|r| (r.code, r)).collect();
+    for &(a, b) in EQUIVALENT_CODES {
+        if let (Some(ra), Some(rb)) = (by_code.get(&a), by_code.get(&b))
+            && ra.disposition != rb.disposition
+        {
+            errors.push(RegistryError {
+                registry: "refusals".into(),
+                row: format!("FPLINE-REF-{a:03}~FPLINE-REF-{b:03}"),
+                field: "disposition".into(),
+                kind: ErrorKind::InvalidValue,
+                message: format!(
+                    "equivalent codes {a} and {b} disagree on disposition ('{}' vs '{}')",
+                    ra.disposition, rb.disposition
+                ),
+            });
+        }
     }
 
     if errors.is_empty() {

@@ -428,13 +428,31 @@ impl OwnerDecisionRecord {
             ));
         }
         let decided_at = input.decided_at.trim();
-        if decided_at.is_empty() {
-            return Err(err(
+        let decided_unix = parse_iso_timestamp_unix_secs(decided_at).map_err(|msg| {
+            err(
                 open_id,
                 "decided_at",
-                ErrorKind::MissingField,
-                "decided_at timestamp or ISO date must be non-empty",
-            ));
+                ErrorKind::InvalidValue,
+                msg,
+            )
+        })?;
+        if let Some(ref exp) = input.expires_at {
+            let exp_unix = parse_iso_timestamp_unix_secs(exp.trim()).map_err(|msg| {
+                err(
+                    open_id,
+                    "expires_at",
+                    ErrorKind::InvalidValue,
+                    msg,
+                )
+            })?;
+            if exp_unix < decided_unix {
+                return Err(err(
+                    open_id,
+                    "expires_at",
+                    ErrorKind::InvalidValue,
+                    "expires_at must not precede decided_at",
+                ));
+            }
         }
         if input.evidence.is_empty() {
             return Err(err(
@@ -483,7 +501,11 @@ impl OwnerDecisionRecord {
             decided_at,
             &input.evidence,
             input.supersedes.as_deref(),
+            &input.affected_sections,
             &input.gates_rerun,
+            input.adr.as_deref(),
+            input.scope.as_deref(),
+            input.expires_at.as_deref(),
         );
 
         Ok(Self {
@@ -504,7 +526,9 @@ impl OwnerDecisionRecord {
     }
 }
 
-/// Deterministic `odr_<hex16>` identity over canonical decision fields.
+/// Deterministic `odr_<hex16>` identity over ALL canonical §54.5 decision fields
+/// (including `affected_sections`, `adr`, `scope`, and `expires_at` so distinct narrow or
+/// time-bounded approvals never collide).
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn compute_odr_id(
@@ -515,14 +539,29 @@ pub fn compute_odr_id(
     decided_at: &str,
     evidence: &[Digest],
     supersedes: Option<&str>,
+    affected_sections: &[String],
     gates_rerun: &[String],
+    adr: Option<&str>,
+    scope: Option<&str>,
+    expires_at: Option<&str>,
 ) -> String {
     fn lp(h: &mut Hasher, s: &str) {
         h.update(&(s.len() as u32).to_le_bytes());
         h.update(s.as_bytes());
     }
+    fn lp_opt(h: &mut Hasher, opt: Option<&str>) {
+        match opt {
+            None => {
+                h.update(&[0u8]);
+            }
+            Some(s) => {
+                h.update(&[1u8]);
+                lp(h, s);
+            }
+        }
+    }
     let mut h = Hasher::new();
-    h.update(b"fpline.odr.v1\0");
+    h.update(b"fpline.odr.v2\0");
     lp(&mut h, open_id);
     h.update(question_digest.as_bytes());
     lp(&mut h, decision);
@@ -532,42 +571,110 @@ pub fn compute_odr_id(
     for d in evidence {
         h.update(d.as_bytes());
     }
-    lp(&mut h, supersedes.unwrap_or(""));
+    lp_opt(&mut h, supersedes);
+    h.update(&(affected_sections.len() as u32).to_le_bytes());
+    for sec in affected_sections {
+        lp(&mut h, sec);
+    }
     h.update(&(gates_rerun.len() as u32).to_le_bytes());
     for g in gates_rerun {
         lp(&mut h, g);
     }
+    lp_opt(&mut h, adr);
+    lp_opt(&mut h, scope);
+    lp_opt(&mut h, expires_at);
     let digest = h.finalize();
     format!("odr_{}", &digest.to_hex()[..16])
 }
 
+/// Strictly parse canonical ISO date (`YYYY-MM-DD`) or UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`)
+/// into exact proleptic Gregorian Unix seconds. Rejects arbitrary non-date tokens.
+pub fn parse_iso_timestamp_unix_secs(raw: &str) -> Result<i64, &'static str> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    let parse_u32 = |slice: &[u8]| -> Option<u32> {
+        let mut acc = 0u32;
+        for &c in slice {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            acc = acc * 10 + u32::from(c - b'0');
+        }
+        Some(acc)
+    };
+    let (year, month, day, hour, min, sec) = if b.len() == 10 {
+        if b[4] != b'-' || b[7] != b'-' {
+            return Err("expected canonical ISO date YYYY-MM-DD or UTC YYYY-MM-DDTHH:MM:SSZ");
+        }
+        let y = parse_u32(&b[0..4]).ok_or("invalid year in ISO date")?;
+        let m = parse_u32(&b[5..7]).ok_or("invalid month in ISO date")?;
+        let d = parse_u32(&b[8..10]).ok_or("invalid day in ISO date")?;
+        (y, m, d, 0, 0, 0)
+    } else if b.len() == 20 {
+        if b[4] != b'-'
+            || b[7] != b'-'
+            || b[10] != b'T'
+            || b[13] != b':'
+            || b[16] != b':'
+            || b[19] != b'Z'
+        {
+            return Err("expected canonical ISO date YYYY-MM-DD or UTC YYYY-MM-DDTHH:MM:SSZ");
+        }
+        let y = parse_u32(&b[0..4]).ok_or("invalid year in ISO timestamp")?;
+        let m = parse_u32(&b[5..7]).ok_or("invalid month in ISO timestamp")?;
+        let d = parse_u32(&b[8..10]).ok_or("invalid day in ISO timestamp")?;
+        let hh = parse_u32(&b[11..13]).ok_or("invalid hour in ISO timestamp")?;
+        let mm = parse_u32(&b[14..16]).ok_or("invalid minute in ISO timestamp")?;
+        let ss = parse_u32(&b[17..19]).ok_or("invalid second in ISO timestamp")?;
+        (y, m, d, hh, mm, ss)
+    } else {
+        return Err("expected canonical ISO date YYYY-MM-DD or UTC YYYY-MM-DDTHH:MM:SSZ");
+    };
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return Err("ISO date year/month out of valid range");
+    }
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => unreachable!(),
+    };
+    if day == 0 || day > max_day || hour > 23 || min > 59 || sec > 59 {
+        return Err("ISO date/time component out of calendar range");
+    }
+    // Howard Hinnant civil-from-days inverse (exact proleptic Gregorian days since 1970-01-01).
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Ok(days * 86_400 + i64::from(hour) * 3_600 + i64::from(min) * 60 + i64::from(sec))
+}
+
 /// Canonical registered M0-M6 gate and known-answer IDs (§52.3, §54.2).
 ///
-/// Scoped gate ids such as `GATE-DATA-10/M5/partner` are accepted when the base id
-/// before the first `/` is registered and every trailing path segment is non-empty ASCII.
+/// Both base gate IDs AND scoped gate IDs must match the exact registered allowlists;
+/// arbitrary unpinned `/suffix` paths are refused.
 #[must_use]
 pub fn is_registered_gate_id(gate_id: &str) -> bool {
     let trimmed = gate_id.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return false;
-    }
-    let (base, scope_rest) = match trimmed.split_once('/') {
-        Some((b, r)) => (b, Some(r)),
-        None => (trimmed, None),
-    };
-    if let Some(rest) = scope_rest
-        && (rest.is_empty()
-            || rest.split('/').any(|seg| {
-                seg.is_empty()
-                    || !seg
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            }))
-    {
-        return false;
-    }
-    REGISTERED_GATE_IDS.contains(&base)
+    REGISTERED_GATE_IDS.contains(&trimmed) || REGISTERED_SCOPED_GATE_IDS.contains(&trimmed)
 }
+
+const REGISTERED_SCOPED_GATE_IDS: &[&str] = &[
+    "GATE-CORE-02/M0/static",
+    "GATE-CORE-12/M0/internal",
+    "GATE-DATA-10/M5/partner",
+    "GATE-DLV-05/M5/evidence-map",
+    "GATE-GYM-STATREV-01/M6/tail-severity",
+    "GATE-RB-02/M1/internal",
+    "GATE-VERBS-01/M1/transport",
+    "KA-RB-02/M0/ceiling-nowcast",
+];
 
 const REGISTERED_GATE_IDS: &[&str] = &[
     // M0 foundation & governance gates
