@@ -1588,3 +1588,480 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
     });
     assert_eq!(r_upg.exit, ExitCode::Ok, "upgraded CELL-FIL ingest failed: {}", r_upg.human);
 }
+
+#[test]
+fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
+    let dir = scratch_dir("bd047-bd092");
+    let secret = *hash(b"bd047-bd092-secret").as_bytes();
+    let owner_roles = BTreeSet::from([
+        ServiceRoleCap::PublicRead,
+        ServiceRoleCap::OperatorRead,
+        ServiceRoleCap::FilingWrite,
+        ServiceRoleCap::Owner,
+    ]);
+    let admin_non_owner = BTreeSet::from([
+        ServiceRoleCap::PublicRead,
+        ServiceRoleCap::OperatorRead,
+        ServiceRoleCap::FilingWrite,
+        ServiceRoleCap::RepairAdmin,
+    ]);
+
+    // 1. Gym/Sim world refuses open.resolve with 305 WorldMismatch even for an interactive Owner!
+    let sim_dir = scratch_dir("bd047-sim");
+    let sim_world = WorldId::parse("sim.wabcdef.01234567").expect("valid sim world");
+    let mut sim_node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &sim_dir,
+        sim_world,
+        secret,
+        Some(&wording_toml()),
+    )
+    .expect("open sim node");
+    let sim_owner = sim_node.sessions_mut().issue(
+        "owner-sim",
+        owner_roles.clone(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        600,
+    );
+    let sim_res = sim_node.dispatch(ServiceRequest {
+        credential: sim_owner,
+        peer_uid: 600,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Should refuse in gym")),
+            ("evidence".into(), JsonValue::string(hash(b"ev").to_hex())),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(sim_res.exit, ExitCode::Authorization);
+    assert_eq!(sim_res.envelope.refusal().unwrap().code(), 305);
+    assert!(
+        !sim_res.envelope.next_actions().is_empty(),
+        "refusal envelopes must attach typed next_actions"
+    );
+    drop(sim_node);
+
+    // 2. Shadow node: open.list, open.show (via alias), explain (OPEN alias + odr_), and open.resolve walls.
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        shadow_world(),
+        secret,
+        Some(&wording_toml()),
+    )
+    .expect("open shadow node");
+
+    let owner_human = node.sessions_mut().issue(
+        "owner-human",
+        owner_roles.clone(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        601,
+    );
+    let owner_mcp = node.sessions_mut().issue(
+        "owner-mcp",
+        owner_roles,
+        CallerSurface::Mcp,
+        "fplined",
+        601,
+    );
+    let admin_human = node.sessions_mut().issue(
+        "admin-non-owner",
+        admin_non_owner,
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        602,
+    );
+
+    let list_r = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "open.list".into(),
+        args: BTreeMap::from([
+            ("owner".into(), JsonValue::Bool(true)),
+            ("blocking".into(), JsonValue::string("M0")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(list_r.exit, ExitCode::Ok, "open.list failed: {}", list_r.human);
+    let JsonValue::Array(m0_rows) = &list_r.envelope.data()["rows"] else {
+        panic!("expected rows array");
+    };
+    assert!(m0_rows.len() >= 2);
+    assert!(m0_rows.iter().any(|r| r.get("id") == Some(&JsonValue::string("OPEN-001"))));
+    assert!(m0_rows.iter().any(|r| r.get("id") == Some(&JsonValue::string("OPEN-010"))));
+
+    // Alias resolution on open.show and explain.id
+    let show_alias = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "open.show".into(),
+        args: BTreeMap::from([("open_id".into(), JsonValue::string("OPEN-EBB-HARVEST"))]),
+        idempotency_key: None,
+    });
+    assert_eq!(show_alias.exit, ExitCode::Ok);
+    assert_eq!(show_alias.envelope.data()["id"], JsonValue::string("OPEN-010"));
+
+    let explain_alias = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "explain.id".into(),
+        args: BTreeMap::from([("id".into(), JsonValue::string("OPEN-FSIM-LICENSE"))]),
+        idempotency_key: None,
+    });
+    assert_eq!(explain_alias.exit, ExitCode::Ok);
+    assert_eq!(explain_alias.envelope.data()["id"], JsonValue::string("OPEN-001"));
+
+    // MCP surface -> 309 MintSurface; non-owner RepairAdmin -> 306 RoleNotHeld.
+    let mcp_res = node.dispatch(ServiceRequest {
+        credential: owner_mcp,
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Denied via MCP")),
+            ("evidence".into(), JsonValue::string(hash(b"ev1").to_hex())),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(mcp_res.exit, ExitCode::Authorization);
+    assert_eq!(mcp_res.envelope.refusal().unwrap().code(), 309);
+
+    let non_owner_res = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Denied for non-owner")),
+            ("evidence".into(), JsonValue::string(hash(b"ev2").to_hex())),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(non_owner_res.exit, ExitCode::Authorization);
+    assert_eq!(non_owner_res.envelope.refusal().unwrap().code(), 306);
+
+    // Unknown gate in gates_rerun[] refuses BEFORE any CELL-DEC write!
+    let bad_gate = node.dispatch(ServiceRequest {
+        credential: owner_human.clone(),
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Bad gate test")),
+            ("evidence".into(), JsonValue::string(hash(b"ev3").to_hex())),
+            ("gates_rerun".into(), JsonValue::string("GATE-BOGUS-99")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(bad_gate.exit, ExitCode::DomainLaw);
+    assert_eq!(bad_gate.envelope.refusal().unwrap().code(), 201);
+    assert_eq!(node.ledger().head(ContextId::CellDec).seq, 0);
+
+    // Owner interactive resolve (importing pre-BD-001 decision with original date & valid gates_rerun[]).
+    let odr_args = BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-FSIM-LICENSE")),
+        (
+            "decision".into(),
+            JsonValue::string("Permit documented M0 runner roster for question (b)."),
+        ),
+        ("decided_at".into(), JsonValue::string("2026-11-30")),
+        ("evidence".into(), JsonValue::string(hash(b"owner-letter-2026-11-30").to_hex())),
+        ("gates_rerun".into(), JsonValue::string("GATE-OPEN-01")),
+        ("scope".into(), JsonValue::string("M0-covered-roster")),
+    ]);
+    let ok_odr = node.dispatch(ServiceRequest {
+        credential: owner_human.clone(),
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: odr_args.clone(),
+        idempotency_key: Some("fpline1:odr:open-001:v1".into()),
+    });
+    assert_eq!(ok_odr.exit, ExitCode::Ok, "open.resolve failed: {}", ok_odr.human);
+    let odr_id = ok_odr.envelope.data()["odr_id"]
+        .as_str()
+        .expect("odr_id")
+        .to_owned();
+    assert!(odr_id.starts_with("odr_"));
+    assert_eq!(ok_odr.envelope.data()["open_id"], JsonValue::string("OPEN-001"));
+    assert_eq!(ok_odr.envelope.data()["decided_at"], JsonValue::string("2026-11-30"));
+    assert_eq!(node.ledger().head(ContextId::CellDec).seq, 1);
+
+    // Idempotent replay succeeds without second CELL-DEC append; conflicting payload -> 560.
+    let replay_odr = node.dispatch(ServiceRequest {
+        credential: owner_human.clone(),
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: odr_args,
+        idempotency_key: Some("fpline1:odr:open-001:v1".into()),
+    });
+    assert_eq!(replay_odr.exit, ExitCode::Ok);
+    assert_eq!(replay_odr.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(node.ledger().head(ContextId::CellDec).seq, 1);
+
+    let conflict_odr = node.dispatch(ServiceRequest {
+        credential: owner_human.clone(),
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Different decision on same key")),
+            ("evidence".into(), JsonValue::string(hash(b"ev4").to_hex())),
+        ]),
+        idempotency_key: Some("fpline1:odr:open-001:v1".into()),
+    });
+    assert_eq!(conflict_odr.exit, ExitCode::Conflict);
+    assert_eq!(conflict_odr.envelope.refusal().unwrap().code(), 560);
+    assert_eq!(
+        conflict_odr.envelope.next_actions()[0].verb_id(),
+        Some("log.show")
+    );
+
+    // open.show & explain.id <odr_id> reflect the committed decision and its gates_rerun[].
+    let show_resolved = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "open.show".into(),
+        args: BTreeMap::from([("open_id".into(), JsonValue::string("OPEN-001"))]),
+        idempotency_key: None,
+    });
+    assert_eq!(show_resolved.exit, ExitCode::Ok);
+    assert_eq!(
+        show_resolved.envelope.data()["effective_status"],
+        JsonValue::string("resolved")
+    );
+    assert_eq!(
+        show_resolved.envelope.data()["closed_by"],
+        JsonValue::string(&odr_id)
+    );
+
+    let explain_odr = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "explain.id".into(),
+        args: BTreeMap::from([("id".into(), JsonValue::string(&odr_id))]),
+        idempotency_key: None,
+    });
+    assert_eq!(explain_odr.exit, ExitCode::Ok);
+    assert_eq!(
+        explain_odr.envelope.data()["kind"],
+        JsonValue::string("owner_decision")
+    );
+    assert_eq!(explain_odr.envelope.data()["found_live"], JsonValue::Bool(true));
+
+    // 3. BD-092: filing.get (exact + as_of + missing 201)
+    let ing1 = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "filing.ingest".into(),
+        args: BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_rb_001")),
+            ("company_id".into(), JsonValue::string("C000412")),
+            ("form_kind".into(), JsonValue::string("FORM-6")),
+            ("report_year".into(), JsonValue::unsigned(2024)),
+            ("amount_mantissa".into(), JsonValue::string("125000000")),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(ing1.exit, ExitCode::Ok);
+    let anc1 = ing1.envelope.anchor().expect("anchor 1").to_owned();
+
+    let get_ok = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "filing.get".into(),
+        args: BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_rb_001")),
+            ("as_of".into(), JsonValue::string(&anc1)),
+        ]),
+        idempotency_key: None,
+    });
+    assert_eq!(get_ok.exit, ExitCode::Ok, "filing.get failed: {}", get_ok.human);
+    assert_eq!(get_ok.envelope.data()["company_id"], JsonValue::string("C000412"));
+
+    let get_miss = node.dispatch(ServiceRequest {
+        credential: admin_human.clone(),
+        peer_uid: 602,
+        audience: "fplined".into(),
+        verb: "filing.get".into(),
+        args: BTreeMap::from([("fact_id".into(), JsonValue::string("ff_absent"))]),
+        idempotency_key: None,
+    });
+    assert_eq!(get_miss.exit, ExitCode::DomainLaw);
+    assert_eq!(get_miss.envelope.refusal().unwrap().code(), 201);
+
+    // 4. BD-092: ratebase.screen + ratebase.known_answer (PCT 270 incomplete, KA-RB-01..04)
+    #[cfg(feature = "m0")]
+    {
+        // Incomplete PCT screen with require_complete=true refuses 270 FilingIncomplete!
+        let pct_inc = node.dispatch(ServiceRequest {
+            credential: admin_human.clone(),
+            peer_uid: 602,
+            audience: "fplined".into(),
+            verb: "ratebase.screen".into(),
+            args: BTreeMap::from([
+                ("recipe".into(), JsonValue::string("pct")),
+                ("require_complete".into(), JsonValue::Bool(true)),
+                ("prior_rate_units".into(), JsonValue::string("10000")),
+                ("proposed_rate_units".into(), JsonValue::string("11500")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(pct_inc.exit, ExitCode::DomainLaw);
+        assert_eq!(pct_inc.envelope.refusal().unwrap().code(), 270);
+        assert!(!pct_inc.envelope.next_actions().is_empty());
+
+        // KA-RB-02 combined ceiling + pct
+        let ka2 = node.dispatch(ServiceRequest {
+            credential: admin_human.clone(),
+            peer_uid: 602,
+            audience: "fplined".into(),
+            verb: "ratebase.known_answer".into(),
+            args: BTreeMap::from([
+                ("ka_id".into(), JsonValue::string("KA-RB-02")),
+                ("prior_units".into(), JsonValue::string("13906")),
+                ("multiplier_millionths".into(), JsonValue::string("1019976")),
+                ("prior_rate_units".into(), JsonValue::string("10000")),
+                ("proposed_rate_units".into(), JsonValue::string("11500")),
+                ("earlier_cos_cents".into(), JsonValue::string("1000000")),
+                ("later_cos_cents".into(), JsonValue::string("1020000")),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(ka2.exit, ExitCode::Ok, "KA-RB-02 failed: {}", ka2.human);
+        assert_eq!(ka2.envelope.data()["ka_id"], JsonValue::string("KA-RB-02"));
+        assert!(ka2.envelope.data().contains_key("ceiling"));
+        assert!(ka2.envelope.data().contains_key("pct"));
+
+        // KA-RB-03 Keystone real 24-row monthly Haskett volume reconciliation
+        // Constant 100 thousand m3/day across 365 days in 2023 (Heavy + Light each 50 = 100 total)
+        // = 36,500,000 m3 / 0.158987294928 m3/bbl = ~229,578,096 bbl
+        let mut cer_flows = Vec::with_capacity(24);
+        let mut rec = 1u64;
+        for month in 1u64..=12 {
+            for product in ["heavy", "light"] {
+                cer_flows.push(JsonValue::Object(BTreeMap::from([
+                    ("record".into(), JsonValue::unsigned(rec)),
+                    ("month".into(), JsonValue::unsigned(month)),
+                    ("product".into(), JsonValue::string(product)),
+                    ("daily_token".into(), JsonValue::string("50")),
+                ])));
+                rec += 1;
+            }
+        }
+        let ka3 = node.dispatch(ServiceRequest {
+            credential: admin_human.clone(),
+            peer_uid: 602,
+            audience: "fplined".into(),
+            verb: "ratebase.known_answer".into(),
+            args: BTreeMap::from([
+                ("ka_id".into(), JsonValue::string("KA-RB-03")),
+                ("year".into(), JsonValue::unsigned(2023)),
+                ("company".into(), JsonValue::string("TransCanada Keystone Pipeline, LP")),
+                ("filed_barrels".into(), JsonValue::string("229578096")),
+                ("cer_flows".into(), JsonValue::Array(cer_flows)),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(ka3.exit, ExitCode::Ok, "KA-RB-03 failed: {}", ka3.human);
+        assert_eq!(ka3.envelope.data()["ka_id"], JsonValue::string("KA-RB-03"));
+        assert_eq!(ka3.envelope.data()["within_one_percent"], JsonValue::Bool(true));
+
+        // KA-RB-04 Page 520 census over real Page520Filing rows
+        let ka4 = node.dispatch(ServiceRequest {
+            credential: admin_human.clone(),
+            peer_uid: 602,
+            audience: "fplined".into(),
+            verb: "ratebase.known_answer".into(),
+            args: BTreeMap::from([
+                ("ka_id".into(), JsonValue::string("KA-RB-04")),
+                (
+                    "filings".into(),
+                    JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+                        ("cid".into(), JsonValue::string("C000118")),
+                        ("year".into(), JsonValue::unsigned(2024)),
+                        ("system".into(), JsonValue::string("mainline")),
+                        ("filing_id".into(), JsonValue::string("fil-520-1")),
+                        ("receipts_16".into(), JsonValue::string("1000000")),
+                        ("deliveries_30".into(), JsonValue::string("995000")),
+                        ("lauf_32".into(), JsonValue::string("5000")),
+                        ("filed_total_34".into(), JsonValue::string("1000000")),
+                    ]))]),
+                ),
+            ]),
+            idempotency_key: None,
+        });
+        assert_eq!(ka4.exit, ExitCode::Ok, "KA-RB-04 failed: {}", ka4.human);
+        assert_eq!(ka4.envelope.data()["ka_id"], JsonValue::string("KA-RB-04"));
+        assert_eq!(ka4.envelope.data()["row_count"], JsonValue::unsigned(1));
+        assert_eq!(
+            ka4.envelope.data()["complete_receipts"].get("matched"),
+            Some(&JsonValue::unsigned(1))
+        );
+    }
+
+    // 5. Restart persistence for CELL-DEC ODR & idempotency recovery even if idempotency.json is removed!
+    drop(node);
+    let _ = fs::remove_file(dir.join("idempotency/idempotency.json"));
+    let mut restarted = ServiceNode::open(
+        ProcessRole::Daemon,
+        &dir,
+        shadow_world(),
+        secret,
+        Some(&wording_toml()),
+    )
+    .expect("reopen node after odr commit");
+    let owner_re = restarted.sessions_mut().issue(
+        "owner-human",
+        BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::Owner,
+        ]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        601,
+    );
+    let explain_after = restarted.dispatch(ServiceRequest {
+        credential: owner_re.clone(),
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "explain.id".into(),
+        args: BTreeMap::from([("id".into(), JsonValue::string(&odr_id))]),
+        idempotency_key: None,
+    });
+    assert_eq!(explain_after.exit, ExitCode::Ok);
+    assert_eq!(explain_after.envelope.data()["found_live"], JsonValue::Bool(true));
+
+    // Replaying the same CELL-DEC idempotency key with a changed body STILL returns 560 after crash recovery!
+    let crash_conflict = restarted.dispatch(ServiceRequest {
+        credential: owner_re,
+        peer_uid: 601,
+        audience: "fplined".into(),
+        verb: "open.resolve".into(),
+        args: BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Changed after restart")),
+            ("evidence".into(), JsonValue::string(hash(b"ev5").to_hex())),
+        ]),
+        idempotency_key: Some("fpline1:odr:open-001:v1".into()),
+    });
+    assert_eq!(crash_conflict.exit, ExitCode::Conflict);
+    assert_eq!(crash_conflict.envelope.refusal().unwrap().code(), 560);
+}

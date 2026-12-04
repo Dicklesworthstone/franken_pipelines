@@ -10,11 +10,13 @@
 
 use std::collections::BTreeMap;
 
+use fpline_core::{Digest, WorldId};
 #[cfg(feature = "m0")]
 use fpline_core::hash::hash;
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
-use fpline_projection::FilingQuery;
+use fpline_projection::{FilingQuery, ProjectionCut};
+use fpline_registry::open_queue::{OpenStatus, OwnerDecisionInput, OwnerDecisionRecord};
 use fpline_registry::refusal_rules::{
     CAUSE_RELATIONS, allowed_exits_for_code, owner_block_for, resolve_tombstone,
 };
@@ -22,11 +24,9 @@ use fpline_registry::wording::RenderContext;
 use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
-#[cfg(feature = "m0")]
-use crate::daemon::{json_u64, optional_bool_arg};
 use crate::daemon::{
-    ServiceNode, ServiceReply, hex_bytes, optional_opt_str_arg, optional_str_arg,
-    request_fingerprint, scoped_idem_key,
+    ServiceNode, ServiceReply, hex_bytes, json_u64, optional_bool_arg, optional_opt_str_arg,
+    optional_str_arg, request_fingerprint, scoped_idem_key,
 };
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
@@ -121,6 +121,97 @@ impl ServiceNode {
             data.insert("cause_parents".into(), JsonValue::Array(parents));
             let anchor = self.latest_anchor_id.clone();
             return self.reply_ok("explain.id", anchor, data, format!("explain {id}"));
+        }
+
+        // 1b. OPEN items (canonical IDs and registered aliases from `registries/open.toml`).
+        if let Some(open_row) = self.open_registry.resolve_id(id) {
+            let decisions = self.committed_open_decisions_for(&open_row.id);
+            let closed_by = decisions.last().and_then(|d| {
+                d.get("odr_id")
+                    .and_then(JsonValue::as_str)
+                    .map(ToOwned::to_owned)
+            });
+            let effective_status = if closed_by.is_some() {
+                "resolved"
+            } else {
+                open_row.status.as_str()
+            };
+            data.insert("kind".into(), JsonValue::string("open_item"));
+            data.insert("id".into(), JsonValue::string(&open_row.id));
+            data.insert("matched_as".into(), JsonValue::string(id));
+            data.insert(
+                "aliases".into(),
+                JsonValue::Array(open_row.aliases.iter().map(JsonValue::string).collect()),
+            );
+            data.insert("owner".into(), JsonValue::string(open_row.owner.as_str()));
+            data.insert("owner_detail".into(), JsonValue::string(&open_row.owner_detail));
+            data.insert("default".into(), JsonValue::string(&open_row.default));
+            data.insert(
+                "blocks".into(),
+                JsonValue::Array(open_row.blocks.iter().map(JsonValue::string).collect()),
+            );
+            data.insert(
+                "blocking_milestones".into(),
+                JsonValue::Array(
+                    open_row
+                        .blocking_milestones
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            );
+            data.insert("needed_by".into(), JsonValue::string(&open_row.needed_by));
+            data.insert(
+                "needed_by_display".into(),
+                JsonValue::string(&open_row.needed_by_display),
+            );
+            data.insert("status".into(), JsonValue::string(open_row.status.as_str()));
+            data.insert("effective_status".into(), JsonValue::string(effective_status));
+            data.insert(
+                "closed_by".into(),
+                closed_by.map_or(JsonValue::Null, JsonValue::string),
+            );
+            data.insert(
+                "open_registry_digest".into(),
+                JsonValue::string(self.open_registry.digest().to_hex()),
+            );
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok(
+                "explain.id",
+                anchor,
+                data,
+                format!("explain {} (open_item {})", id, open_row.id),
+            );
+        }
+
+        // 1c. Owner Decision Records (`odr_`) committed to `CELL-DEC` (BD-047).
+        if id.starts_with("odr_") {
+            if let Some((seq, cas_root, record)) = self.find_committed_odr(id) {
+                data.insert("kind".into(), JsonValue::string("owner_decision"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-DEC (BD-047)"));
+                data.insert("cell_dec_seq".into(), JsonValue::unsigned(seq));
+                if let Some(root) = cas_root {
+                    data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
+                }
+                data.insert("record".into(), record);
+                data.insert("found_live".into(), JsonValue::Bool(true));
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok(
+                    "explain.id",
+                    anchor,
+                    data,
+                    format!("explain {id} (owner_decision)"),
+                );
+            }
+            return self.reply_refusal(
+                "explain.id",
+                201,
+                "RecordNotFound",
+                "Requested record was not found or is not visible at the caller's authority level.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
         }
 
         // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) MUST resolve against real committed state
@@ -266,10 +357,779 @@ impl ServiceNode {
             "explain.id",
             201,
             "UnknownIdPrefix",
-            "Unrecognized identifier prefix; expected FPLINE-REF-nnn or registered runtime prefix (anc_, pkt_, fc_, cert_, ff_).",
+            "Unrecognized identifier prefix; expected FPLINE-REF-nnn, OPEN-*, or registered runtime prefix (odr_, anc_, pkt_, fc_, cert_, ff_).",
             ExitCode::DomainLaw,
             vec![],
         )
+    }
+
+    /// `fpline open list` (`BD-047`, §54.2/§54.5): deterministic `(needed_by, id)` listing
+    /// from `registries/open.toml` overlaid with committed `CELL-DEC` `odr_` closures.
+    pub(crate) fn handle_open_list(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("open.list", &e);
+        }
+        let owner_only = match optional_bool_arg(args, "owner", false) {
+            Ok(b) => b,
+            Err(msg) => {
+                return self.reply_refusal("open.list", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let blocking = match optional_opt_str_arg(args, "blocking") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("open.list", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let status_filter = match optional_opt_str_arg(args, "status") {
+            Ok(None) => None,
+            Ok(Some(s)) => match OpenStatus::parse(&s) {
+                Some(st) => Some(st),
+                None => {
+                    return self.reply_refusal(
+                        "open.list",
+                        201,
+                        "InvalidStatus",
+                        "open list --status must be open|partial|resolved.",
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+            },
+            Err(msg) => {
+                return self.reply_refusal("open.list", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+
+        let decisions_by_open = self.all_committed_open_decisions();
+        let filtered_base = self
+            .open_registry
+            .list(owner_only, blocking.as_deref(), None);
+
+        let mut rows = Vec::new();
+        for row in filtered_base {
+            let history = decisions_by_open.get(&row.id);
+            let closed_by = history.and_then(|list| {
+                list.last().and_then(|rec| {
+                    rec.get("odr_id")
+                        .and_then(JsonValue::as_str)
+                        .map(ToOwned::to_owned)
+                })
+            });
+            let effective_status = if closed_by.is_some() {
+                OpenStatus::Resolved
+            } else {
+                row.status
+            };
+            if let Some(wanted) = status_filter
+                && effective_status != wanted
+            {
+                continue;
+            }
+            rows.push(JsonValue::Object(BTreeMap::from([
+                ("id".into(), JsonValue::string(&row.id)),
+                (
+                    "aliases".into(),
+                    JsonValue::Array(row.aliases.iter().map(JsonValue::string).collect()),
+                ),
+                ("owner".into(), JsonValue::string(row.owner.as_str())),
+                ("owner_detail".into(), JsonValue::string(&row.owner_detail)),
+                ("status".into(), JsonValue::string(row.status.as_str())),
+                (
+                    "effective_status".into(),
+                    JsonValue::string(effective_status.as_str()),
+                ),
+                (
+                    "closed_by".into(),
+                    closed_by.map_or(JsonValue::Null, JsonValue::string),
+                ),
+                ("needed_by".into(), JsonValue::string(&row.needed_by)),
+                (
+                    "needed_by_display".into(),
+                    JsonValue::string(&row.needed_by_display),
+                ),
+                (
+                    "blocks".into(),
+                    JsonValue::Array(row.blocks.iter().map(JsonValue::string).collect()),
+                ),
+                (
+                    "blocking_milestones".into(),
+                    JsonValue::Array(
+                        row.blocking_milestones
+                            .iter()
+                            .map(JsonValue::string)
+                            .collect(),
+                    ),
+                ),
+                ("default".into(), JsonValue::string(&row.default)),
+                (
+                    "question_digest".into(),
+                    JsonValue::string(row.question_digest.to_hex()),
+                ),
+            ])));
+        }
+
+        let count = rows.len() as u64;
+        let mut data = BTreeMap::new();
+        data.insert(
+            "open_registry_digest".into(),
+            JsonValue::string(self.open_registry.digest().to_hex()),
+        );
+        data.insert(
+            "open_authored_digest".into(),
+            JsonValue::string(self.open_registry.authored_digest().to_hex()),
+        );
+        data.insert("count".into(), JsonValue::unsigned(count));
+        data.insert("rows".into(), JsonValue::Array(rows));
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "open.list",
+            anchor,
+            data,
+            format!("open list returned {count} item(s)"),
+        )
+    }
+
+    /// `fpline open show <id>` (`BD-047`): resolves canonical ID or alias and returns
+    /// full metadata plus append-only `CELL-DEC` `odr_` decision history.
+    pub(crate) fn handle_open_show(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("open.show", &e);
+        }
+        let raw_id = args
+            .get("open_id")
+            .or_else(|| args.get("id"))
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if raw_id.is_empty() {
+            return self.reply_refusal(
+                "open.show",
+                201,
+                "MissingOpenId",
+                "open show requires <OPEN-id|alias>.",
+                ExitCode::Usage,
+                vec![],
+            );
+        }
+        let Some(row) = self.open_registry.resolve_id(raw_id) else {
+            return self.reply_refusal(
+                "open.show",
+                201,
+                "UnknownOpenId",
+                "Requested OPEN identifier or alias does not exist in registries/open.toml.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let history = self.committed_open_decisions_for(&row.id);
+        let closed_by = history.last().and_then(|rec| {
+            rec.get("odr_id")
+                .and_then(JsonValue::as_str)
+                .map(ToOwned::to_owned)
+        });
+        let effective_status = if closed_by.is_some() {
+            "resolved"
+        } else {
+            row.status.as_str()
+        };
+
+        let mut data = BTreeMap::new();
+        data.insert("id".into(), JsonValue::string(&row.id));
+        data.insert("matched_as".into(), JsonValue::string(raw_id));
+        data.insert(
+            "aliases".into(),
+            JsonValue::Array(row.aliases.iter().map(JsonValue::string).collect()),
+        );
+        data.insert("question".into(), JsonValue::string(&row.question));
+        data.insert(
+            "question_digest".into(),
+            JsonValue::string(row.question_digest.to_hex()),
+        );
+        data.insert("owner".into(), JsonValue::string(row.owner.as_str()));
+        data.insert("owner_detail".into(), JsonValue::string(&row.owner_detail));
+        data.insert("decided_by".into(), JsonValue::string(&row.decided_by));
+        data.insert("default".into(), JsonValue::string(&row.default));
+        data.insert(
+            "blocks".into(),
+            JsonValue::Array(row.blocks.iter().map(JsonValue::string).collect()),
+        );
+        data.insert(
+            "blocking_milestones".into(),
+            JsonValue::Array(
+                row.blocking_milestones
+                    .iter()
+                    .map(JsonValue::string)
+                    .collect(),
+            ),
+        );
+        data.insert("needed_by".into(), JsonValue::string(&row.needed_by));
+        data.insert(
+            "needed_by_display".into(),
+            JsonValue::string(&row.needed_by_display),
+        );
+        data.insert(
+            "options".into(),
+            JsonValue::Array(row.options.iter().map(JsonValue::string).collect()),
+        );
+        data.insert(
+            "evidence_links".into(),
+            JsonValue::Array(row.evidence_links.iter().map(JsonValue::string).collect()),
+        );
+        data.insert("status".into(), JsonValue::string(row.status.as_str()));
+        data.insert("effective_status".into(), JsonValue::string(effective_status));
+        data.insert(
+            "closed_by".into(),
+            closed_by.map_or(JsonValue::Null, JsonValue::string),
+        );
+        data.insert(
+            "open_registry_digest".into(),
+            JsonValue::string(self.open_registry.digest().to_hex()),
+        );
+        data.insert("decision_history".into(), JsonValue::Array(history));
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "open.show",
+            anchor,
+            data,
+            format!("open {} ({effective_status})", row.id),
+        )
+    }
+
+    /// `fpline open resolve <id>` (`BD-047`, §54.5, ADR-LEAD-07): owner-only, interactive-human,
+    /// non-gym record verb writing an append-only `odr_` record to CAS + `CELL-DEC`.
+    pub(crate) fn handle_open_resolve(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        // Authorize FIRST (§44.4 & §54.5) BEFORE touching idempotency or registry!
+        if matches!(session.world, WorldId::Sim { .. }) {
+            return self.reply_refusal(
+                "open.resolve",
+                305,
+                "WorldMismatch",
+                "open resolve is refused in gym/sim worlds; owner decisions apply only in shadow/live authority contexts.",
+                ExitCode::Authorization,
+                vec![],
+            );
+        }
+        if let Err(e) = self.sessions.require_interactive_human(session) {
+            return self.reply_auth_err("open.resolve", &e);
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Owner) {
+            return self.reply_auth_err("open.resolve", &e);
+        }
+
+        let scoped_key =
+            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "open.resolve", args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal("open.resolve", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok(
+                        "open.resolve",
+                        anchor,
+                        data,
+                        format!("open resolve replay (already_prepared) for key {key}"),
+                    );
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal(
+                        "open.resolve",
+                        560,
+                        "KeyConflict",
+                        "Idempotency key already committed with a different open.resolve payload.",
+                        ExitCode::Conflict,
+                        vec![],
+                    );
+                }
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+
+        let raw_id = args
+            .get("open_id")
+            .or_else(|| args.get("id"))
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let Some(open_row) = self.open_registry.resolve_id(raw_id).cloned() else {
+            return self.reply_refusal(
+                "open.resolve",
+                201,
+                "UnknownOpenId",
+                "Cannot resolve unknown OPEN identifier or alias.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let Some(decision) = args
+            .get("decision")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return self.reply_refusal(
+                "open.resolve",
+                201,
+                "MissingDecision",
+                "open resolve requires non-empty --decision text.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let decided_at = match optional_str_arg(args, "decided_at", "2026-12-03T00:00:00Z") {
+            Ok(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => {
+                return self.reply_refusal("open.resolve", 201, "InvalidDecidedAt", "decided_at must be a non-empty timestamp string.", ExitCode::Usage, vec![]);
+            }
+        };
+        let evidence_strs = match parse_string_list_arg(args, "evidence") {
+            Ok(v) => v,
+            Err(m) => {
+                return self.reply_refusal("open.resolve", 201, "InvalidEvidence", &m, ExitCode::Usage, vec![]);
+            }
+        };
+        if evidence_strs.is_empty() {
+            return self.reply_refusal(
+                "open.resolve",
+                201,
+                "MissingEvidence",
+                "open resolve requires at least one 64-hex evidence digest.",
+                ExitCode::Usage,
+                vec![],
+            );
+        }
+        let mut evidence_digests = Vec::with_capacity(evidence_strs.len());
+        for hex_s in &evidence_strs {
+            let Ok(d) = Digest::parse_hex(hex_s.trim()) else {
+                return self.reply_refusal(
+                    "open.resolve",
+                    201,
+                    "InvalidEvidenceDigest",
+                    &format!("evidence entry '{hex_s}' must be 64 lowercase hex characters."),
+                    ExitCode::Usage,
+                    vec![],
+                );
+            };
+            evidence_digests.push(d);
+        }
+        let gates_rerun = match parse_string_list_arg(args, "gates_rerun") {
+            Ok(v) => v,
+            Err(m) => {
+                return self.reply_refusal("open.resolve", 201, "InvalidGatesRerun", &m, ExitCode::Usage, vec![]);
+            }
+        };
+        let affected_sections = match parse_string_list_arg(args, "affected_sections") {
+            Ok(v) => v,
+            Err(m) => {
+                return self.reply_refusal("open.resolve", 201, "InvalidAffectedSections", &m, ExitCode::Usage, vec![]);
+            }
+        };
+        let supersedes = match optional_opt_str_arg(args, "supersedes") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("open.resolve", 201, "InvalidSupersedes", m, ExitCode::Usage, vec![]),
+        };
+        let adr = match optional_opt_str_arg(args, "adr") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("open.resolve", 201, "InvalidAdr", m, ExitCode::Usage, vec![]),
+        };
+        let scope = match optional_opt_str_arg(args, "scope") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("open.resolve", 201, "InvalidScope", m, ExitCode::Usage, vec![]),
+        };
+        let expires_at = match optional_opt_str_arg(args, "expires_at") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("open.resolve", 201, "InvalidExpiresAt", m, ExitCode::Usage, vec![]),
+        };
+
+        // Validate complete §54.5 rule 5 ODR (including registered gates_rerun[]) BEFORE any CAS/ledger write!
+        let odr = match OwnerDecisionRecord::build(OwnerDecisionInput {
+            open_id: open_row.id.clone(),
+            question_digest: open_row.question_digest,
+            decision: decision.to_owned(),
+            decider_role: "owner".into(),
+            decided_at,
+            evidence: evidence_digests,
+            supersedes,
+            affected_sections,
+            gates_rerun,
+            adr,
+            scope,
+            expires_at,
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                let title = if e.field == "gates_rerun" {
+                    "UnknownGate"
+                } else {
+                    "InvalidOwnerDecision"
+                };
+                return self.reply_refusal(
+                    "open.resolve",
+                    201,
+                    title,
+                    &e.to_string(),
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            }
+        };
+
+        let mut payload_map = BTreeMap::from([
+            ("schema".into(), JsonValue::string("fpline.odr/1")),
+            ("odr_id".into(), JsonValue::string(&odr.odr_id)),
+            ("open_id".into(), JsonValue::string(&odr.open_id)),
+            (
+                "question_digest".into(),
+                JsonValue::string(odr.question_digest.to_hex()),
+            ),
+            ("decision".into(), JsonValue::string(&odr.decision)),
+            ("decider_role".into(), JsonValue::string(&odr.decider_role)),
+            ("decider_principal".into(), JsonValue::string(&session.principal_id)),
+            ("decided_at".into(), JsonValue::string(&odr.decided_at)),
+            (
+                "evidence".into(),
+                JsonValue::Array(odr.evidence.iter().map(|d| JsonValue::string(d.to_hex())).collect()),
+            ),
+            (
+                "supersedes".into(),
+                odr.supersedes
+                    .as_deref()
+                    .map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "affected_sections".into(),
+                JsonValue::Array(odr.affected_sections.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "gates_rerun".into(),
+                JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "adr".into(),
+                odr.adr.as_deref().map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "scope".into(),
+                odr.scope.as_deref().map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "expires_at".into(),
+                odr.expires_at
+                    .as_deref()
+                    .map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "open_registry_digest".into(),
+                JsonValue::string(self.open_registry.digest().to_hex()),
+            ),
+        ]);
+        if let Some(ref key) = scoped_key {
+            payload_map.insert("_idem_key".into(), JsonValue::string(key));
+            payload_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            payload_map.insert(
+                "_idem_principal".into(),
+                JsonValue::string(&session.principal_id),
+            );
+            payload_map.insert("_idem_status_ref".into(), JsonValue::string(&odr.odr_id));
+        }
+        let payload_bytes = match json::encode(&JsonValue::Object(payload_map)) {
+            Ok(b) => b,
+            Err(e) => {
+                return self.reply_refusal("open.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
+            }
+        };
+        let (cas_manifest, _) = match self.cas.put_bytes(&payload_bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                return self.reply_refusal("open.resolve", 542, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
+            }
+        };
+        let head = self.ledger.head(ContextId::CellDec);
+        let ts = Instant::from_unix_seconds(1_751_328_000);
+        let evidence_time = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
+        let delta = DeltaRecord {
+            subject: odr.odr_id.clone(),
+            kind: "open.decision".into(),
+            lane: "operator".into(),
+            cas_root: Some(cas_manifest.root),
+            refs: Vec::new(),
+            payload: payload_bytes,
+        };
+        let witness = HeadWitness {
+            context: ContextId::CellDec,
+            subject: "*".into(),
+            expected_seq: head.seq,
+            expected_digest: head.digest,
+        };
+        let dec_writer = self
+            .ledger
+            .writer_owner(ContextId::CellDec)
+            .unwrap_or("fplined-CELL-DEC")
+            .to_owned();
+        let receipt = match self.ledger.append_batch(
+            ContextId::CellDec,
+            format!("batch-dec-{}", head.seq + 1),
+            &dec_writer,
+            "m0-dev",
+            self.stack_lock_digest,
+            DurabilityClass::Durable,
+            vec![delta],
+            vec![witness],
+            Some(evidence_time),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                return self.reply_refusal("open.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
+            }
+        };
+        let _ = self
+            .supervisor
+            .record_verified_commit(ContextId::CellDec.as_str(), receipt.seq);
+        let new_anchor = match self.publish_current_anchor() {
+            Ok(a) => a,
+            Err(e) => {
+                return self.reply_refusal(
+                    "open.resolve",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-DEC committed seq {} ({}) but anchor publish failed: {e}", receipt.seq, odr.odr_id),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
+            }
+        };
+
+        let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("odr_id".into(), JsonValue::string(&odr.odr_id));
+        data.insert("open_id".into(), JsonValue::string(&odr.open_id));
+        data.insert(
+            "question_digest".into(),
+            JsonValue::string(odr.question_digest.to_hex()),
+        );
+        data.insert("decider_role".into(), JsonValue::string(&odr.decider_role));
+        data.insert("decided_at".into(), JsonValue::string(&odr.decided_at));
+        data.insert(
+            "gates_rerun".into(),
+            JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect()),
+        );
+        data.insert("cell_dec_seq".into(), JsonValue::unsigned(receipt.seq));
+        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
+
+        if let Some(key) = scoped_key {
+            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+            if let Err(e) = self.idempotency.commit(StoredIdempotencyRecord {
+                key,
+                request_digest: req_digest,
+                origin_principal: session.principal_id.clone(),
+                status_ref: odr.odr_id.clone(),
+                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+            }) {
+                return self.reply_refusal(
+                    "open.resolve",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-DEC committed seq {} ({}) but idempotency persist failed (replay with same key): {e}", receipt.seq, odr.odr_id),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
+            }
+        }
+        self.reply_ok(
+            "open.resolve",
+            Some(new_anchor),
+            data,
+            format!("resolved {} with {} at CELL-DEC seq {}", odr.open_id, odr.odr_id, receipt.seq),
+        )
+    }
+
+    /// `fpline filing get <fact_id>` (`BD-092`): exact single-fact lookup pinned to current or `--as-of` anchor.
+    pub(crate) fn handle_filing_get(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("filing.get", &e);
+        }
+        let fact_id = args
+            .get("fact_id")
+            .or_else(|| args.get("id"))
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if fact_id.is_empty() {
+            return self.reply_refusal(
+                "filing.get",
+                201,
+                "MissingFactId",
+                "filing get requires <fact_id>.",
+                ExitCode::Usage,
+                vec![],
+            );
+        }
+        let as_of = match optional_opt_str_arg(args, "as_of") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("filing.get", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]),
+        };
+        let allow_older_cut = match optional_bool_arg(args, "allow_older_cut", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("filing.get", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+        };
+        let (required_cut, max_fil_seq) = if let Some(ref anc_id) = as_of {
+            let Some(anc) = self.anchors.get(anc_id) else {
+                return self.reply_refusal(
+                    "filing.get",
+                    201,
+                    "UnknownAnchor",
+                    "Requested --as-of anchor does not exist in this service node.",
+                    ExitCode::DomainLaw,
+                    vec![],
+                );
+            };
+            let seq = anc
+                .contexts
+                .get(&ContextId::CellFil)
+                .map_or(0, |h| h.seq);
+            let cut = ProjectionCut::from_heads(
+                anc_id.clone(),
+                BTreeMap::from([("CELL-FIL".into(), seq)]),
+            );
+            (Some(cut), Some(seq))
+        } else {
+            (None, None)
+        };
+        let query = FilingQuery {
+            allow_older_cut,
+            required_cut,
+            ..FilingQuery::default()
+        };
+        let ans = match self.projection.query_filing_facts(&query) {
+            Ok(a) => a,
+            Err(e) => {
+                let (code, exit) = match e.refusal_code() {
+                    Some("FPLINE-REF-540") => (540, ExitCode::Degraded),
+                    Some("FPLINE-REF-541") => (541, ExitCode::Degraded),
+                    Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
+                    _ => (542, ExitCode::Degraded),
+                };
+                return self.reply_refusal("filing.get", code, "ProjectionUnavailable", &e.to_string(), exit, vec![]);
+            }
+        };
+        let Some(row) = ans.value.iter().find(|r| {
+            r.fact_id == fact_id && max_fil_seq.is_none_or(|max_s| r.seq <= max_s)
+        }) else {
+            return self.reply_refusal(
+                "filing.get",
+                201,
+                "FactNotFound",
+                "Requested filing fact_id was not found at the selected cut.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        let mut data = BTreeMap::new();
+        data.insert("fact_id".into(), JsonValue::string(&row.fact_id));
+        data.insert("company_id".into(), JsonValue::string(&row.company_id));
+        data.insert("form_kind".into(), JsonValue::string(&row.form_kind));
+        data.insert("report_year".into(), JsonValue::unsigned(u64::from(row.report_year)));
+        data.insert("schedule".into(), JsonValue::string(&row.schedule));
+        data.insert("line_code".into(), JsonValue::string(&row.line_code));
+        data.insert("account".into(), JsonValue::string(&row.account));
+        data.insert("amount_mantissa".into(), JsonValue::string(row.amount_mantissa.to_string()));
+        data.insert("amount_scale".into(), JsonValue::unsigned(u64::from(row.amount_scale)));
+        data.insert("amount_unit".into(), JsonValue::string(&row.amount_unit));
+        data.insert("cell_fil_seq".into(), JsonValue::unsigned(row.seq));
+        data.insert(
+            "source_cas_digest".into(),
+            JsonValue::string(hex_bytes(&row.source_cas_digest)),
+        );
+        data.insert(
+            "projection_backend".into(),
+            JsonValue::string(ans.backend.as_str()),
+        );
+        data.insert(
+            "projection_digest".into(),
+            JsonValue::string(hex_bytes(&ans.projection_digest)),
+        );
+        let served_anchor = as_of.unwrap_or(ans.anchor.anchor_id);
+        self.reply_ok(
+            "filing.get",
+            Some(served_anchor),
+            data,
+            format!("filing fact {} (seq={})", row.fact_id, row.seq),
+        )
+    }
+
+    fn all_committed_open_decisions(&self) -> BTreeMap<String, Vec<JsonValue>> {
+        let mut out: BTreeMap<String, Vec<JsonValue>> = BTreeMap::new();
+        for b in self.ledger.batches_for(ContextId::CellDec) {
+            for d in &b.deltas {
+                if d.kind != "open.decision" {
+                    continue;
+                }
+                if let Ok(JsonValue::Object(mut map)) = json::parse(&d.payload)
+                    && let Some(open_id) = map.get("open_id").and_then(JsonValue::as_str).map(ToOwned::to_owned)
+                {
+                    map.remove("_idem_key");
+                    map.remove("_idem_req_digest");
+                    map.remove("_idem_principal");
+                    map.remove("_idem_status_ref");
+                    map.insert("cell_dec_seq".into(), JsonValue::unsigned(b.seq));
+                    if let Some(root) = d.cas_root {
+                        map.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
+                    }
+                    out.entry(open_id).or_default().push(JsonValue::Object(map));
+                }
+            }
+        }
+        out
+    }
+
+    fn committed_open_decisions_for(&self, open_id: &str) -> Vec<JsonValue> {
+        self.all_committed_open_decisions()
+            .remove(open_id)
+            .unwrap_or_default()
+    }
+
+    fn find_committed_odr(&self, odr_id: &str) -> Option<(u64, Option<Digest>, JsonValue)> {
+        for b in self.ledger.batches_for(ContextId::CellDec) {
+            for d in &b.deltas {
+                if d.kind == "open.decision"
+                    && d.subject == odr_id
+                    && let Ok(JsonValue::Object(mut map)) = json::parse(&d.payload)
+                {
+                    map.remove("_idem_key");
+                    map.remove("_idem_req_digest");
+                    map.remove("_idem_principal");
+                    map.remove("_idem_status_ref");
+                    return Some((b.seq, d.cas_root, JsonValue::Object(map)));
+                }
+            }
+        }
+        None
     }
 
     /// `fpline packet prepare --kind ratebase` (`BD-092`): assembles an anchor-pinned,
@@ -360,24 +1220,41 @@ impl ServiceNode {
                 return self.reply_refusal("packet.prepare", 201, "InvalidSummaryNote", msg, ExitCode::Usage, vec![]);
             }
         };
+        let title_opt = match optional_opt_str_arg(args, "title") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("packet.prepare", 201, "InvalidTitle", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let screen_ref = match optional_opt_str_arg(args, "screen_ref") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("packet.prepare", 201, "InvalidScreenRef", msg, ExitCode::Usage, vec![]);
+            }
+        };
 
         // Enforce unified wording lint (`BD-019` / `INV-RB-02`) before admitting packet prose!
         if let Some(ref lint) = self.wording {
-            let verdict = lint.check_text(RenderContext::Ratebase, summary_note);
-            if !verdict.passed {
-                let first = &verdict.findings[0];
-                return self.reply_refusal(
-                    "packet.prepare",
-                    first.refusal_code,
-                    if first.refusal_code == 307 {
-                        "FlagAssertion"
-                    } else {
-                        "BannedWording"
-                    },
-                    &first.replacement,
-                    ExitCode::Authorization,
-                    vec![first.rule_id.clone()],
-                );
+            for authored in [Some(summary_note), title_opt.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let verdict = lint.check_text(RenderContext::Ratebase, authored);
+                if !verdict.passed {
+                    let first = &verdict.findings[0];
+                    return self.reply_refusal(
+                        "packet.prepare",
+                        first.refusal_code,
+                        if first.refusal_code == 307 {
+                            "FlagAssertion"
+                        } else {
+                            "BannedWording"
+                        },
+                        &first.replacement,
+                        ExitCode::Authorization,
+                        vec![first.rule_id.clone()],
+                    );
+                }
             }
         }
 
@@ -440,6 +1317,12 @@ impl ServiceNode {
             ("fact_count".into(), JsonValue::unsigned(fact_refs.len() as u64)),
             ("facts".into(), JsonValue::Array(fact_refs)),
         ]);
+        if let Some(ref title) = title_opt {
+            packet_map.insert("title".into(), JsonValue::string(title));
+        }
+        if let Some(ref sref) = screen_ref {
+            packet_map.insert("screen_ref".into(), JsonValue::string(sref));
+        }
         if let Some(ref key) = scoped_key {
             packet_map.insert("_idem_key".into(), JsonValue::string(key));
             packet_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
@@ -530,10 +1413,10 @@ impl ServiceNode {
             Err(e) => {
                 return self.reply_refusal(
                     "packet.prepare",
-                    542,
-                    "AnchorPublishFailed",
-                    &e,
-                    ExitCode::FoundationIo,
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-SCR committed seq {} ({packet_id}) but anchor publish failed: {e}", receipt.seq),
+                    ExitCode::Indeterminate,
                     vec![],
                 );
             }
@@ -585,13 +1468,30 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
+        let require_complete = match optional_bool_arg(args, "require_complete", false) {
+            Ok(b) => b,
+            Err(m) => {
+                return self.reply_refusal("ratebase.pct", 201, "InvalidFlag", m, ExitCode::Usage, vec![]);
+            }
+        };
+        self.evaluate_ratebase_pct_reply(session, args, "ratebase.pct", require_complete)
+    }
+
+    #[cfg(feature = "m0")]
+    fn evaluate_ratebase_pct_reply(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        verb: &str,
+        require_complete: bool,
+    ) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
-            return self.reply_auth_err("ratebase.pct", &e);
+            return self.reply_auth_err(verb, &e);
         }
         let draft_note = match optional_opt_str_arg(args, "draft_note") {
             Ok(v) => v,
             Err(m) => {
-                return self.reply_refusal("ratebase.pct", 201, "InvalidDraftNote", m, ExitCode::Usage, vec![]);
+                return self.reply_refusal(verb, 201, "InvalidDraftNote", m, ExitCode::Usage, vec![]);
             }
         };
         if let Some(ref lint) = self.wording
@@ -601,7 +1501,7 @@ impl ServiceNode {
             if !verdict.passed {
                 let first = &verdict.findings[0];
                 return self.reply_refusal(
-                    "ratebase.pct",
+                    verb,
                     first.refusal_code,
                     if first.refusal_code == 307 {
                         "FlagAssertion"
@@ -628,23 +1528,23 @@ impl ServiceNode {
 
         let prior_rate_u = match parse_opt_i128("prior_rate_units") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal("ratebase.pct", 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
         };
         let proposed_rate_u = match parse_opt_i128("proposed_rate_units") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal("ratebase.pct", 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
         };
         let earlier_cos_cents = match parse_opt_i128("earlier_cos_cents") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal("ratebase.pct", 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
         };
         let later_cos_cents = match parse_opt_i128("later_cos_cents") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal("ratebase.pct", 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
         };
 
         let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else {
-            return self.reply_refusal("ratebase.pct", 180, "BasisError", "Invalid barrel basis.", ExitCode::DomainLaw, vec![]);
+            return self.reply_refusal(verb, 180, "BasisError", "Invalid barrel basis.", ExitCode::DomainLaw, vec![]);
         };
         let make_price = |units: Option<i128>| -> Result<Option<fpline_money::Price>, String> {
             units
@@ -664,11 +1564,11 @@ impl ServiceNode {
         };
         let prior_filed_rate = match make_price(prior_rate_u) {
             Ok(p) => p,
-            Err(m) => return self.reply_refusal("ratebase.pct", 182, "InvalidPrice", &m, ExitCode::DomainLaw, vec![]),
+            Err(m) => return self.reply_refusal(verb, 182, "InvalidPrice", &m, ExitCode::DomainLaw, vec![]),
         };
         let proposed_rate = match make_price(proposed_rate_u) {
             Ok(p) => p,
-            Err(m) => return self.reply_refusal("ratebase.pct", 182, "InvalidPrice", &m, ExitCode::DomainLaw, vec![]),
+            Err(m) => return self.reply_refusal(verb, 182, "InvalidPrice", &m, ExitCode::DomainLaw, vec![]),
         };
         let inputs = fpline_regscreen::pct::PctInputs {
             prior_filed_rate,
@@ -681,7 +1581,7 @@ impl ServiceNode {
             Ok(r) => r,
             Err(e) => {
                 return self.reply_refusal(
-                    "ratebase.pct",
+                    verb,
                     180,
                     "PctEvalFailed",
                     &e.to_string(),
@@ -690,6 +1590,20 @@ impl ServiceNode {
                 );
             }
         };
+
+        if require_complete
+            && report.disposition() == fpline_regscreen::pct::PctDisposition::Undecidable
+        {
+            let reason_list: Vec<String> = report.reasons().iter().map(|r| format!("{r:?}")).collect();
+            return self.reply_refusal(
+                verb,
+                270,
+                "FilingIncomplete",
+                "PCT screen requires complete rate and cost-of-service operands when require_complete is set.",
+                ExitCode::DomainLaw,
+                reason_list,
+            );
+        }
 
         let disp_str = match report.disposition() {
             fpline_regscreen::pct::PctDisposition::BelowThreshold => "below_threshold",
@@ -703,6 +1617,7 @@ impl ServiceNode {
             .collect();
 
         let mut data = BTreeMap::new();
+        data.insert("recipe".into(), JsonValue::string("pct"));
         data.insert("disposition".into(), JsonValue::string(disp_str));
         data.insert(
             "threshold_pp".into(),
@@ -739,10 +1654,545 @@ impl ServiceNode {
         }
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok(
-            "ratebase.pct",
+            verb,
             anchor,
             data,
             format!("ratebase pct screen: disposition={disp_str}"),
+        )
+    }
+
+    /// `fpline ratebase screen run` (`BD-092`): unified M0 Ratebase screen dispatcher
+    /// over real `fpline-tariff`, `fpline-regscreen`, and `fpline-ratebase` engines.
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_ratebase_screen(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("ratebase.screen", &e);
+        }
+        if let Some(ref lint) = self.wording
+            && let Some(note) = args.get("draft_note").and_then(JsonValue::as_str)
+        {
+            let verdict = lint.check_text(RenderContext::Ratebase, note);
+            if !verdict.passed {
+                let first = &verdict.findings[0];
+                return self.reply_refusal(
+                    "ratebase.screen",
+                    first.refusal_code,
+                    if first.refusal_code == 307 {
+                        "FlagAssertion"
+                    } else {
+                        "BannedWording"
+                    },
+                    &first.replacement,
+                    ExitCode::Authorization,
+                    vec![first.rule_id.clone()],
+                );
+            }
+        }
+        let recipe = match optional_str_arg(args, "recipe", "pct") {
+            Ok(r) => r,
+            Err(m) => {
+                return self.reply_refusal("ratebase.screen", 201, "InvalidRecipe", m, ExitCode::Usage, vec![]);
+            }
+        };
+        match recipe {
+            "ceiling" => self.handle_tariff_ceiling(session, args),
+            "pct" => {
+                let require_complete = match optional_bool_arg(args, "require_complete", false) {
+                    Ok(b) => b,
+                    Err(m) => {
+                        return self.reply_refusal("ratebase.screen", 201, "InvalidFlag", m, ExitCode::Usage, vec![]);
+                    }
+                };
+                self.evaluate_ratebase_pct_reply(session, args, "ratebase.screen", require_complete)
+            }
+            "kahn" => self.handle_ratebase_kahn(session, args),
+            "keystone" => self.run_keystone_screen(args, "ratebase.screen", None),
+            "census" => self.run_page520_census_screen(args, "ratebase.screen", None),
+            _ => self.reply_refusal(
+                "ratebase.screen",
+                201,
+                "UnknownScreenRecipe",
+                "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census.",
+                ExitCode::Usage,
+                vec![],
+            ),
+        }
+    }
+
+    /// `fpline ratebase known-answer run <KA-RB-01..04>` (`BD-092`): runs real M0 known-answer
+    /// calculators (`kahn`, `ceiling` + `pct`, `keystone::compare_volumes`, `census::run_page520`).
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_ratebase_known_answer(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("ratebase.known_answer", &e);
+        }
+        let ka_id = args
+            .get("ka_id")
+            .or_else(|| args.get("id"))
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        match ka_id {
+            "KA-RB-01" => {
+                let inner = self.handle_ratebase_kahn(session, args);
+                if inner.exit != ExitCode::Ok {
+                    return inner;
+                }
+                let mut data = inner.envelope.data().clone();
+                data.remove("untrusted");
+                data.insert("ka_id".into(), JsonValue::string("KA-RB-01"));
+                data.insert("engine".into(), JsonValue::string("fpline-ratebase::kahn"));
+                if let Some(exp_s) = args.get("expected_adder_pp").and_then(JsonValue::as_str)
+                    && let Ok(expected) = exp_s.parse::<f64>()
+                    && let Some(comp_s) = data.get("differential_pp").and_then(JsonValue::as_str)
+                    && let Ok(computed) = comp_s.parse::<f64>()
+                {
+                    let tol = args
+                        .get("tolerance_pp")
+                        .and_then(JsonValue::as_str)
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .unwrap_or(1e-4);
+                    let abs_err = (computed - expected).abs();
+                    data.insert("expected_adder_pp".into(), JsonValue::string(exp_s));
+                    data.insert("abs_error_pp".into(), JsonValue::string(format!("{abs_err:.12}")));
+                    data.insert("within_tolerance".into(), JsonValue::Bool(abs_err <= tol));
+                }
+                let anchor = self.latest_anchor_id.clone();
+                self.reply_ok("ratebase.known_answer", anchor, data, "known-answer KA-RB-01 ok".into())
+            }
+            "KA-RB-02" => {
+                let mut data = BTreeMap::new();
+                data.insert("ka_id".into(), JsonValue::string("KA-RB-02"));
+                data.insert(
+                    "engine".into(),
+                    JsonValue::string("fpline-tariff::ceiling + fpline-regscreen::pct"),
+                );
+                let mut ran_any = false;
+                if args.contains_key("prior_units") && args.contains_key("multiplier_millionths") {
+                    let ceil_reply = self.handle_tariff_ceiling(session, args);
+                    if ceil_reply.exit != ExitCode::Ok {
+                        return ceil_reply;
+                    }
+                    let mut sub = ceil_reply.envelope.data().clone();
+                    sub.remove("untrusted");
+                    data.insert("ceiling".into(), JsonValue::Object(sub));
+                    ran_any = true;
+                }
+                if args.contains_key("prior_rate_units")
+                    || args.contains_key("proposed_rate_units")
+                    || args.contains_key("earlier_cos_cents")
+                    || args.contains_key("later_cos_cents")
+                {
+                    let pct_reply = self.evaluate_ratebase_pct_reply(
+                        session,
+                        args,
+                        "ratebase.known_answer",
+                        false,
+                    );
+                    if pct_reply.exit != ExitCode::Ok {
+                        return pct_reply;
+                    }
+                    let mut sub = pct_reply.envelope.data().clone();
+                    sub.remove("untrusted");
+                    data.insert("pct".into(), JsonValue::Object(sub));
+                    ran_any = true;
+                }
+                if !ran_any {
+                    return self.reply_refusal(
+                        "ratebase.known_answer",
+                        201,
+                        "MissingOperands",
+                        "KA-RB-02 requires ceiling operands (--prior-units + --multiplier-millionths) and/or PCT operands.",
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+                let anchor = self.latest_anchor_id.clone();
+                self.reply_ok("ratebase.known_answer", anchor, data, "known-answer KA-RB-02 ok".into())
+            }
+            "KA-RB-03" => self.run_keystone_screen(args, "ratebase.known_answer", Some("KA-RB-03")),
+            "KA-RB-04" => self.run_page520_census_screen(args, "ratebase.known_answer", Some("KA-RB-04")),
+            _ => self.reply_refusal(
+                "ratebase.known_answer",
+                201,
+                "UnknownKnownAnswer",
+                "ratebase known-answer supports KA-RB-01, KA-RB-02, KA-RB-03, and KA-RB-04.",
+                ExitCode::Usage,
+                vec![],
+            ),
+        }
+    }
+
+    #[cfg(feature = "m0")]
+    fn run_keystone_screen(
+        &self,
+        args: &BTreeMap<String, JsonValue>,
+        verb: &str,
+        ka_id: Option<&str>,
+    ) -> ServiceReply {
+        use fpline_regscreen::keystone::{
+            BorderDirection, CerFlow, FlowUnit, HASKETT, Product, compare_volumes,
+        };
+        use fpline_regscreen::multiplier::{SourcePin, SourcePinSpec};
+        use fpline_time::{AvailabilityTime, Month, SupportedTime};
+
+        let year_u = match args.get("year").and_then(json_u64) {
+            Some(y) if (2020..=2025).contains(&y) => y as i32,
+            _ => {
+                return self.reply_refusal(
+                    verb,
+                    201,
+                    "InvalidYear",
+                    "keystone screen requires year in 2020..=2025.",
+                    ExitCode::Usage,
+                    vec![],
+                );
+            }
+        };
+        let company = match optional_str_arg(args, "company", "TransCanada Keystone Pipeline, LP") {
+            Ok(s) if !s.trim().is_empty() => s,
+            _ => {
+                return self.reply_refusal(verb, 201, "InvalidCompany", "company must be a non-empty string.", ExitCode::Usage, vec![]);
+            }
+        };
+        let Some(filed_str) = args.get("filed_barrels").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(verb, 201, "MissingFiledBarrels", "keystone screen requires filed_barrels rational string.", ExitCode::Usage, vec![]);
+        };
+        let Ok(filed_barrels) = parse_rational_str(filed_str) else {
+            return self.reply_refusal(verb, 201, "InvalidFiledBarrels", "filed_barrels must be an exact integer or num/den rational.", ExitCode::Usage, vec![]);
+        };
+        let Some(JsonValue::Array(raw_flows)) = args.get("cer_flows") else {
+            return self.reply_refusal(verb, 270, "FilingIncomplete", "keystone screen requires cer_flows array (24 Heavy/Light monthly records).", ExitCode::DomainLaw, vec![]);
+        };
+        let locator = args
+            .get("snapshot_locator")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("cer:open-canada:crude-oil-exports-haskett");
+        let vintage = args
+            .get("snapshot_vintage")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("2025-12-31");
+        let sha_bytes = match args.get("source_sha256").and_then(JsonValue::as_str) {
+            Some(hex_s) => match Digest::parse_hex(hex_s.trim()) {
+                Ok(d) => *d.as_bytes(),
+                Err(_) => {
+                    return self.reply_refusal(verb, 201, "InvalidSourceSha256", "source_sha256 must be 64 hex chars.", ExitCode::Usage, vec![]);
+                }
+            },
+            None => *hash(format!("keystone:{year_u}:{locator}:{vintage}").as_bytes()).as_bytes(),
+        };
+        let Ok(receipt_id) = fpline_units::RuntimeId::parse("rcpt_m0_keystone") else {
+            return self.reply_refusal(verb, 542, "InternalReceiptId", "invalid internal receipt id", ExitCode::FoundationIo, vec![]);
+        };
+        let pub_ts = Instant::from_unix_seconds(1_751_328_000);
+        let snapshot = match SourcePin::from_supplied(SourcePinSpec {
+            world: self.sessions.active_world().clone(),
+            receipt: receipt_id,
+            receipt_digest: hash(b"fpline.m0.keystone.receipt.v1"),
+            source_sha256: sha_bytes,
+            locator: locator.to_owned(),
+            vintage: vintage.to_owned(),
+            publication_time: SupportedTime::at(pub_ts),
+            available_to_decider: AvailabilityTime::at(pub_ts),
+            sequence: 1,
+        }) {
+            Ok(s) => s,
+            Err(e) => {
+                return self.reply_refusal(verb, e.refusal_code().unwrap_or(201), "InvalidSourcePin", &e.to_string(), ExitCode::DomainLaw, vec![]);
+            }
+        };
+
+        let mut flows = Vec::with_capacity(raw_flows.len());
+        for (idx, item) in raw_flows.iter().enumerate() {
+            let record = item.get("record").and_then(json_u64).unwrap_or((idx + 1) as u64);
+            let Some(month_u) = item.get("month").and_then(json_u64).and_then(|m| u8::try_from(m).ok()) else {
+                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing month 1..=12.", ExitCode::Usage, vec![]);
+            };
+            let row_year = item
+                .get("year")
+                .and_then(json_u64)
+                .map_or(year_u, |y| y as i32);
+            let Ok(period) = Month::new(row_year, month_u) else {
+                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year/month.", ExitCode::Usage, vec![]);
+            };
+            let product = match item.get("product").and_then(JsonValue::as_str) {
+                Some("heavy" | "Heavy") => Product::Heavy,
+                Some("light" | "Light") => Product::Light,
+                _ => {
+                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows product must be heavy|light.", ExitCode::Usage, vec![]);
+                }
+            };
+            let row_company = item
+                .get("company")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(company);
+            let point = item
+                .get("point")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(HASKETT);
+            let trade_type = item
+                .get("trade_type")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("Export");
+            let direction = match item
+                .get("direction")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("into_us")
+            {
+                "into_us" | "IntoUnitedStates" => BorderDirection::IntoUnitedStates,
+                "into_canada" | "IntoCanada" => BorderDirection::IntoCanada,
+                _ => {
+                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "direction must be into_us|into_canada.", ExitCode::Usage, vec![]);
+                }
+            };
+            let unit = match item
+                .get("unit")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("thousand_m3_per_day")
+            {
+                "thousand_m3_per_day" | "ThousandCubicMetresPerDay" => {
+                    FlowUnit::ThousandCubicMetresPerDay
+                }
+                "m3_per_day" | "CubicMetresPerDay" => FlowUnit::CubicMetresPerDay,
+                _ => {
+                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "unit must be thousand_m3_per_day|m3_per_day.", ExitCode::Usage, vec![]);
+                }
+            };
+            let Some(daily_token) = item.get("daily_token").and_then(JsonValue::as_str) else {
+                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing daily_token decimal string.", ExitCode::Usage, vec![]);
+            };
+            flows.push(CerFlow {
+                source: snapshot.fingerprint(),
+                record,
+                period,
+                product,
+                company: row_company.to_owned(),
+                point: point.to_owned(),
+                trade_type: trade_type.to_owned(),
+                direction,
+                unit,
+                daily_token: daily_token.to_owned(),
+            });
+        }
+
+        let cmp = match compare_volumes(year_u, company, &snapshot, &flows, filed_barrels) {
+            Ok(c) => c,
+            Err(e) => {
+                let code = e.refusal_code().unwrap_or(101);
+                let exit = if code == 380 {
+                    ExitCode::Authorization
+                } else {
+                    ExitCode::DomainLaw
+                };
+                return self.reply_refusal(verb, code, "KeystoneCheckRefused", &e.to_string(), exit, vec![]);
+            }
+        };
+
+        let (abs_num, abs_den) = cmp.absolute_relative_residual();
+        let mut data = BTreeMap::new();
+        data.insert("recipe".into(), JsonValue::string("keystone"));
+        if let Some(ka) = ka_id {
+            data.insert("ka_id".into(), JsonValue::string(ka));
+        }
+        data.insert("engine".into(), JsonValue::string("fpline-regscreen::keystone"));
+        data.insert("year".into(), JsonValue::unsigned(year_u as u64));
+        data.insert("row_count".into(), JsonValue::unsigned(cmp.rows.len() as u64));
+        data.insert(
+            "cubic_metres_exact".into(),
+            JsonValue::string(format!("{}/{}", cmp.cubic_metres.numerator(), cmp.cubic_metres.denominator())),
+        );
+        data.insert(
+            "cer_barrels_exact".into(),
+            JsonValue::string(format!("{}/{}", cmp.cer_barrels.numerator(), cmp.cer_barrels.denominator())),
+        );
+        data.insert(
+            "filed_barrels_exact".into(),
+            JsonValue::string(format!("{}/{}", cmp.filed_barrels.numerator(), cmp.filed_barrels.denominator())),
+        );
+        data.insert(
+            "signed_relative_residual_exact".into(),
+            JsonValue::string(format!(
+                "{}/{}",
+                cmp.signed_relative_residual.numerator(),
+                cmp.signed_relative_residual.denominator()
+            )),
+        );
+        data.insert(
+            "abs_relative_residual_exact".into(),
+            JsonValue::string(format!("{abs_num}/{abs_den}")),
+        );
+        data.insert(
+            "within_one_percent".into(),
+            JsonValue::Bool(cmp.within_one_percent),
+        );
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            verb,
+            anchor,
+            data,
+            format!(
+                "keystone volume reconciliation {year_u}: within_one_percent={}",
+                cmp.within_one_percent
+            ),
+        )
+    }
+
+    #[cfg(feature = "m0")]
+    fn run_page520_census_screen(
+        &self,
+        args: &BTreeMap<String, JsonValue>,
+        verb: &str,
+        ka_id: Option<&str>,
+    ) -> ServiceReply {
+        use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};
+        use fpline_ratebase::census::{CensusKey, CensusPins, FiledDth, Page520Filing, run_page520};
+
+        let Some(JsonValue::Array(raw_filings)) = args.get("filings") else {
+            return self.reply_refusal(verb, 270, "FilingIncomplete", "census screen requires filings array.", ExitCode::DomainLaw, vec![]);
+        };
+        let cut_secs = args
+            .get("cut_unix_secs")
+            .and_then(json_u64)
+            .and_then(|u| i64::try_from(u).ok())
+            .unwrap_or(1_751_328_000);
+        let make_sha = |label: &str| -> SourceSha256 {
+            SourceSha256::parse_hex(&hash(label.as_bytes()).to_hex()).expect("non-zero blake3 hex")
+        };
+        let pins = CensusPins {
+            snapshot: make_sha("fpline.m0.census.snapshot.v1"),
+            linkbase: make_sha("fpline.m0.census.linkbase.v1"),
+            tolerance_row: make_sha("fpline.m0.census.tolerance.v1"),
+        };
+
+        let parse_dth = |item: &JsonValue, field: &str, tag: &str| -> Result<FiledDth, String> {
+            match item.get(field) {
+                None => Ok(FiledDth::Absent),
+                Some(JsonValue::Null) => Ok(FiledDth::Nil {
+                    fact: hash(format!("{tag}:{field}:nil").as_bytes()),
+                }),
+                Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("absent") => Ok(FiledDth::Absent),
+                Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("nil") => Ok(FiledDth::Nil {
+                    fact: hash(format!("{tag}:{field}:nil").as_bytes()),
+                }),
+                Some(JsonValue::String(s)) => {
+                    let dth = parse_rational_str(s)?;
+                    Ok(FiledDth::Value {
+                        dth,
+                        fact: hash(format!("{tag}:{field}:{s}").as_bytes()),
+                    })
+                }
+                Some(_) => Err(format!("{field} must be rational string, \"nil\", \"absent\", or null")),
+            }
+        };
+
+        let mut filings = Vec::with_capacity(raw_filings.len());
+        for (idx, item) in raw_filings.iter().enumerate() {
+            let Some(cid_s) = item.get("cid").and_then(JsonValue::as_str) else {
+                return self.reply_refusal(verb, 201, "InvalidFiling", "census filing missing cid.", ExitCode::Usage, vec![]);
+            };
+            let Ok(cid) = ScopeId::parse(cid_s) else {
+                return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census cid token.", ExitCode::Usage, vec![]);
+            };
+            let Some(year_u) = item.get("year").and_then(json_u64) else {
+                return self.reply_refusal(verb, 201, "InvalidFiling", "census filing missing year.", ExitCode::Usage, vec![]);
+            };
+            let system_s = item
+                .get("system")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("system-default");
+            let fid_s = item
+                .get("filing_id")
+                .and_then(JsonValue::as_str)
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("fil-{idx}"));
+            let Ok(filing_id) = ScopeId::parse(&fid_s) else {
+                return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census filing_id token.", ExitCode::Usage, vec![]);
+            };
+            let pub_ts = item
+                .get("published_unix_secs")
+                .and_then(json_u64)
+                .and_then(|u| i64::try_from(u).ok())
+                .unwrap_or(cut_secs);
+            let total_member = matches!(
+                item.get("total_or_default_member"),
+                Some(JsonValue::Bool(true))
+            );
+            let tag = format!("census:{cid_s}:{year_u}:{system_s}:{fid_s}:{idx}");
+            let (Ok(r16), Ok(d30), Ok(l32), Ok(t34)) = (
+                parse_dth(item, "receipts_16", &tag),
+                parse_dth(item, "deliveries_30", &tag),
+                parse_dth(item, "lauf_32", &tag),
+                parse_dth(item, "filed_total_34", &tag),
+            ) else {
+                return self.reply_refusal(verb, 201, "InvalidFilingLine", "invalid rational in census filing line.", ExitCode::Usage, vec![]);
+            };
+            filings.push(Page520Filing {
+                key: CensusKey {
+                    cid,
+                    year: year_u as i32,
+                    system: FilingDimensionValue::Typed(system_s.to_owned()),
+                },
+                filing_id,
+                published: Instant::from_unix_seconds(pub_ts),
+                source: make_sha(&tag),
+                total_or_default_member: total_member,
+                receipts_16: r16,
+                deliveries_30: d30,
+                lauf_32: l32,
+                filed_total_34: t34,
+            });
+        }
+
+        let res = match run_page520(&filings, Instant::from_unix_seconds(cut_secs), pins) {
+            Ok(r) => r,
+            Err(e) => {
+                return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]);
+            }
+        };
+
+        let tally_obj = |t: &fpline_ratebase::census::CensusTally| -> JsonValue {
+            JsonValue::Object(BTreeMap::from([
+                ("matched".into(), JsonValue::unsigned(t.matched.len() as u64)),
+                ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64)),
+            ]))
+        };
+        let mut data = BTreeMap::new();
+        data.insert("recipe".into(), JsonValue::string("census"));
+        if let Some(ka) = ka_id {
+            data.insert("ka_id".into(), JsonValue::string(ka));
+        }
+        data.insert("engine".into(), JsonValue::string("fpline-ratebase::census"));
+        data.insert("row_count".into(), JsonValue::unsigned(res.rows.len() as u64));
+        data.insert("filed_arithmetic".into(), tally_obj(&res.filed_arithmetic));
+        data.insert("complete_receipts".into(), tally_obj(&res.complete_receipts));
+        data.insert("zero_fill_receipts".into(), tally_obj(&res.zero_fill_receipts));
+        data.insert(
+            "missing_line_30_count".into(),
+            JsonValue::unsigned(res.missing_line_30.len() as u64),
+        );
+        data.insert(
+            "missing_line_32_count".into(),
+            JsonValue::unsigned(res.missing_line_32.len() as u64),
+        );
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            verb,
+            anchor,
+            data,
+            format!(
+                "page 520 census: {} rows, complete_receipts={}/{}",
+                res.rows.len(),
+                res.complete_receipts.matched.len(),
+                res.complete_receipts.denominator.len()
+            ),
         )
     }
 
@@ -1207,7 +2657,14 @@ impl ServiceNode {
         let new_anchor = match self.publish_current_anchor() {
             Ok(a) => a,
             Err(e) => {
-                return self.reply_refusal("forecast.register", 542, "AnchorPublishFailed", &e, ExitCode::FoundationIo, vec![]);
+                return self.reply_refusal(
+                    "forecast.register",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-FCST committed seq {} ({reg_id}) but anchor publish failed: {e}", receipt.seq),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
             }
         };
 
@@ -1662,7 +3119,14 @@ impl ServiceNode {
         let anchor_id = match self.publish_current_anchor() {
             Ok(a) => a,
             Err(e) => {
-                return self.reply_refusal("forecast.resolve", 542, "AnchorPublishFailed", &e, ExitCode::FoundationIo, vec![]);
+                return self.reply_refusal(
+                    "forecast.resolve",
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-FCST committed seq {} ({reg_id}) but anchor publish failed: {e}", ledger_rec.seq),
+                    ExitCode::Indeterminate,
+                    vec![],
+                );
             }
         };
         data.insert("already_prepared".into(), JsonValue::Bool(false));
@@ -2148,6 +3612,55 @@ impl ServiceNode {
             );
         }
         Ok(())
+    }
+}
+
+fn parse_string_list_arg(
+    args: &BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(Vec::new()),
+        Some(JsonValue::String(s)) => Ok(s
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(ToOwned::to_owned)
+            .collect()),
+        Some(JsonValue::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("{key} array entries must be strings"));
+                };
+                if !s.trim().is_empty() {
+                    out.push(s.trim().to_owned());
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("{key} must be a string array or comma-separated string")),
+    }
+}
+
+#[cfg(feature = "m0")]
+fn parse_rational_str(s: &str) -> Result<fpline_units::Rational, String> {
+    if let Some((n_str, d_str)) = s.split_once('/') {
+        let n: i128 = n_str
+            .trim()
+            .parse()
+            .map_err(|_| "invalid rational numerator".to_owned())?;
+        let d: u128 = d_str
+            .trim()
+            .parse()
+            .map_err(|_| "invalid rational denominator".to_owned())?;
+        fpline_units::Rational::new(n, d).map_err(|e| e.to_string())
+    } else {
+        let n: i128 = s
+            .trim()
+            .parse()
+            .map_err(|_| "invalid rational integer".to_owned())?;
+        Ok(fpline_units::Rational::from_integer(n))
     }
 }
 

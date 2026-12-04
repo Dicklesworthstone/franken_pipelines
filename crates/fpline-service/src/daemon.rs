@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 
 use fpline_core::hash::{Hasher, hash};
 use fpline_core::{Digest, WorldId};
-use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, Refusal, json};
+use fpline_envelope::{
+    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Envelope, ExitCode, JsonValue,
+    Mode, Refusal, json,
+};
 use fpline_ledger::{
     Anchor, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
     ServedAnchor, ServedContextHead, anchor_diff, publish_anchor, verify_segment_bytes,
@@ -19,7 +22,11 @@ use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut,
     ProjectionEvent, ProjectionStore, RegisteredScale, TariffTextRow,
 };
+use fpline_registry::open_queue::OpenRegistry;
 use fpline_registry::wording::{RenderContext, WordingLint};
+use fpline_registry::{Idempotency, VerbClass, VerbEffect, VerbRow};
+
+const DEFAULT_OPEN_TOML: &str = include_str!("../../../registries/open.toml");
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
 use fpline_runtime::storage::{
     BackendManifest, DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable,
@@ -110,6 +117,7 @@ pub struct ServiceNode {
     pub(crate) sessions: SessionAuthority,
     pub(crate) idempotency: IdempotencyTable,
     pub(crate) wording: Option<WordingLint>,
+    pub(crate) open_registry: OpenRegistry,
     pub(crate) anchors: BTreeMap<String, Anchor>,
     pub(crate) latest_anchor_id: Option<String>,
     pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
@@ -190,6 +198,8 @@ impl ServiceNode {
             Some(src) => Some(WordingLint::load(src).map_err(|e| format!("wording lint: {e}"))?),
             None => None,
         };
+        let open_registry = OpenRegistry::load(DEFAULT_OPEN_TOML)
+            .map_err(|e| format!("open registry: {e}"))?;
 
         let mut h = Hasher::new();
         h.update(b"fpline.service.lane_secret.v1");
@@ -227,6 +237,7 @@ impl ServiceNode {
             sessions,
             idempotency,
             wording,
+            open_registry,
             anchors: BTreeMap::new(),
             latest_anchor_id: None,
             prepared_repairs: BTreeMap::new(),
@@ -251,13 +262,14 @@ impl ServiceNode {
     }
 
     /// Recover committed idempotency keys embedded in authoritative ledger deltas across
-    /// `CELL-FIL`, `CELL-SCR`, and `CELL-FCST`, closing the crash window between durable
-    /// ledger append and `idempotency.json` persistence.
+    /// `CELL-FIL`, `CELL-SCR`, `CELL-FCST`, and `CELL-DEC`, closing the crash window between
+    /// durable ledger append and `idempotency.json` persistence.
     fn reconcile_idempotency_from_ledger(&mut self) {
         for (ctx, prefix) in [
             (ContextId::CellFil, "fil"),
             (ContextId::CellScr, "scr"),
             (ContextId::CellFcst, "fcst"),
+            (ContextId::CellDec, "odr"),
         ] {
             for b in self.ledger.batches_for(ctx) {
                 for d in &b.deltas {
@@ -373,6 +385,11 @@ impl ServiceNode {
         &self.cas
     }
 
+    #[must_use]
+    pub fn open_registry(&self) -> &OpenRegistry {
+        &self.open_registry
+    }
+
     /// Register a certificate record served through authorized `cert.show`.
     pub fn register_certificate(&mut self, cert: CertificateRecord) {
         self.certificates.insert(cert.cert_id.clone(), cert);
@@ -402,6 +419,7 @@ impl ServiceNode {
                 self.handle_filing_ingest(&session, &req.args, req.idempotency_key.as_deref())
             }
             "filing.query" => self.handle_filing_query(&session, &req.args),
+            "filing.get" => self.handle_filing_get(&session, &req.args),
             "tariff.search" => self.handle_tariff_search(&session, &req.args),
             #[cfg(feature = "m0")]
             "tariff.ceiling" => self.handle_tariff_ceiling(&session, &req.args),
@@ -409,6 +427,10 @@ impl ServiceNode {
             "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "ratebase.screen" => self.handle_ratebase_screen(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "ratebase.known_answer" => self.handle_ratebase_known_answer(&session, &req.args),
             #[cfg(feature = "m0")]
             "forecast.register" => {
                 self.handle_forecast_register(&session, &req.args, req.idempotency_key.as_deref())
@@ -421,6 +443,11 @@ impl ServiceNode {
             "crosswalk.normalize" => self.handle_crosswalk_normalize(&session, &req.args),
             "packet.prepare" => {
                 self.handle_packet_prepare(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "open.list" => self.handle_open_list(&session, &req.args),
+            "open.show" => self.handle_open_show(&session, &req.args),
+            "open.resolve" => {
+                self.handle_open_resolve(&session, &req.args, req.idempotency_key.as_deref())
             }
             "explain.id" => self.handle_explain_id(&session, &req.args),
             "cert.show" => self.handle_cert_show(&session, &req.args),
@@ -1280,12 +1307,13 @@ impl ServiceNode {
                 status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]),
                 outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
             }) {
+                // Repair generation switch already committed durably; report 505 Indeterminate (exit 9).
                 return self.reply_refusal(
                     "repair.run",
-                    542,
-                    "IdempotencyCommitFailed",
-                    &e,
-                    ExitCode::FoundationIo,
+                    505,
+                    "Indeterminate",
+                    &format!("repair switched generation {} but idempotency persist failed (replay with same key): {e}", receipt.new_generation),
+                    ExitCode::Indeterminate,
                     vec![],
                 );
             }
@@ -1294,10 +1322,10 @@ impl ServiceNode {
         if let Err(e) = self.publish_current_anchor() {
             return self.reply_refusal(
                 "repair.run",
-                542,
-                "AnchorPublishFailed",
-                &e,
-                ExitCode::FoundationIo,
+                505,
+                "Indeterminate",
+                &format!("repair switched generation {} but anchor publish failed: {e}", receipt.new_generation),
+                ExitCode::Indeterminate,
                 vec![],
             );
         }
@@ -1670,13 +1698,13 @@ impl ServiceNode {
             Ok(id) => id,
             Err(e) => {
                 self.projection
-                    .begin_rebuild("anchor publish failed after projection apply");
+                    .begin_rebuild("anchor publish failed after authoritative ledger commit");
                 return self.reply_refusal(
                     "filing.ingest",
-                    542,
-                    "AnchorPublishFailed",
-                    &e,
-                    ExitCode::FoundationIo,
+                    505,
+                    "Indeterminate",
+                    &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", receipt.seq),
+                    ExitCode::Indeterminate,
                     vec![],
                 );
             }
@@ -1976,7 +2004,7 @@ impl ServiceNode {
 
     /// Exact FERC 18 CFR 342.3 oil-index ceiling calculation wired directly to `fpline-tariff::ceiling::next`.
     #[cfg(feature = "m0")]
-    fn handle_tariff_ceiling(
+    pub(crate) fn handle_tariff_ceiling(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
@@ -2373,7 +2401,8 @@ impl ServiceNode {
             .iter()
             .map(|e| sanitize_envelope_token(e, "evidence"))
             .collect();
-        let refusal = Refusal::new(code, &safe_title, &safe_why, safe_evidence, vec![])
+        let next_actions = self.default_next_actions_for_refusal(code);
+        let refusal = Refusal::new(code, &safe_title, &safe_why, safe_evidence, next_actions.clone())
             .expect("sanitized FMT-ENV-1 refusal");
         let envelope = Envelope::from_outcome(
             verb,
@@ -2381,12 +2410,77 @@ impl ServiceNode {
             self.mode,
             Err(refusal),
         )
+        .and_then(|env| env.with_actions(next_actions))
         .expect("valid FMT-ENV-1 refusal envelope");
         ServiceReply {
             envelope,
             exit,
             human: format!("FPLINE-REF-{code:03} {safe_title}: {safe_why}"),
         }
+    }
+
+    fn default_next_actions_for_refusal(&self, code: u16) -> Vec<Action> {
+        let (verb_id, args, why) = match code {
+            540..=542 => (
+                "doctor.run",
+                BTreeMap::new(),
+                "Inspect daemon health, ledger F2 segment integrity, and projection cut.",
+            ),
+            560 | 561 => (
+                "log.show",
+                BTreeMap::new(),
+                "Inspect committed ledger sequence before retrying with a fresh key or witness.",
+            ),
+            505 => (
+                "log.show",
+                BTreeMap::new(),
+                "Write status is indeterminate; inspect ledger or replay the identical idempotency key.",
+            ),
+            _ => (
+                "explain.id",
+                BTreeMap::from([(
+                    "id".into(),
+                    JsonValue::string(format!("FPLINE-REF-{code:03}")),
+                )]),
+                "Inspect refusal code semantics, owner block, cause parents, and allowed exit codes.",
+            ),
+        };
+        let row = VerbRow {
+            id: verb_id.into(),
+            class: VerbClass::Read,
+            effect: VerbEffect::None,
+            key_family: None,
+            modes: vec![
+                fpline_registry::Mode::Gym,
+                fpline_registry::Mode::Shadow,
+                fpline_registry::Mode::Live,
+            ],
+            input_schema: "fpline.read/1".into(),
+            output_schema: "fpline.env/1".into(),
+            refusals: vec![],
+            idempotency: Idempotency::None,
+            examples: vec![],
+            mcp_cluster: "none".into(),
+            tui_view: "none".into(),
+            required_principal: None,
+        };
+        let spec = ActionSpec {
+            schema_version: 1,
+            args,
+            anchor: self.latest_anchor_id.clone(),
+            route: None,
+            key: ActionKey::None,
+            bindings: ActionBindings::default(),
+            why: why.into(),
+        };
+        let ctx = ActionContext {
+            world: self.sessions.active_world(),
+            mode: self.mode,
+            principal: "caller",
+            interactive: false,
+            expected_schema_version: 1,
+        };
+        Action::from_registry(&row, spec, &ctx).into_iter().collect()
     }
 }
 

@@ -52,6 +52,7 @@ pub enum ServiceRoleCap {
     FilingWrite,
     CertRead,
     RepairAdmin,
+    Owner,
     Harvester,
 }
 
@@ -64,6 +65,7 @@ impl ServiceRoleCap {
             Self::FilingWrite => "filing-write",
             Self::CertRead => "cert-read",
             Self::RepairAdmin => "repair-admin",
+            Self::Owner => "owner",
             Self::Harvester => "harvester",
         }
     }

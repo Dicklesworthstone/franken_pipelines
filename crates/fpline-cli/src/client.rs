@@ -49,15 +49,23 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["repair", "run", rest @ ..] => ("repair.run", rest),
         ["filing", "ingest", rest @ ..] => ("filing.ingest", rest),
         ["filing", "query", rest @ ..] => ("filing.query", rest),
+        ["filing", "get", rest @ ..] => ("filing.get", rest),
         ["tariff", "search", rest @ ..] => ("tariff.search", rest),
         ["tariff", "ceiling", "run", rest @ ..] => ("tariff.ceiling", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
         ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
+        ["ratebase", "screen", "run", rest @ ..] => ("ratebase.screen", rest),
+        ["ratebase", "screen", rest @ ..] => ("ratebase.screen", rest),
+        ["ratebase", "known-answer", "run", rest @ ..] => ("ratebase.known_answer", rest),
+        ["ratebase", "known-answer", rest @ ..] => ("ratebase.known_answer", rest),
         ["forecast", "register", rest @ ..] => ("forecast.register", rest),
         ["forecast", "resolve", rest @ ..] => ("forecast.resolve", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
+        ["open", "list", rest @ ..] => ("open.list", rest),
+        ["open", "show", rest @ ..] => ("open.show", rest),
+        ["open", "resolve", rest @ ..] => ("open.resolve", rest),
         ["explain", rest @ ..] => ("explain.id", rest),
         ["cert", "show", rest @ ..] => ("cert.show", rest),
         ["snapshot", "export-public", rest @ ..] => ("snapshot.export_public", rest),
@@ -444,8 +452,135 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("identifier".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--owner" => {
+                args.insert("owner".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--blocking" if i + 1 < rest.len() => {
+                args.insert("blocking".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--status" if i + 1 < rest.len() => {
+                args.insert("status".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--decision" if i + 1 < rest.len() => {
+                args.insert("decision".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--evidence" if i + 1 < rest.len() => {
+                args.insert("evidence".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--gates-rerun" if i + 1 < rest.len() => {
+                args.insert("gates_rerun".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--affected-sections" if i + 1 < rest.len() => {
+                args.insert("affected_sections".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--decided-at" if i + 1 < rest.len() => {
+                args.insert("decided_at".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--supersedes" if i + 1 < rest.len() => {
+                args.insert("supersedes".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--adr" if i + 1 < rest.len() => {
+                args.insert("adr".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--scope" if i + 1 < rest.len() => {
+                args.insert("scope".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--expires-at" if i + 1 < rest.len() => {
+                args.insert("expires_at".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--as-of" if i + 1 < rest.len() => {
+                args.insert("as_of".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--recipe" if i + 1 < rest.len() => {
+                args.insert("recipe".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--require-complete" => {
+                args.insert("require_complete".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--title" if i + 1 < rest.len() => {
+                args.insert("title".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--screen-ref" if i + 1 < rest.len() => {
+                args.insert("screen_ref".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--year" if i + 1 < rest.len() => {
+                let y: u64 = rest[i + 1].parse().map_err(|_| "invalid --year")?;
+                args.insert("year".into(), JsonValue::unsigned(y));
+                i += 2;
+            }
+            "--company" if i + 1 < rest.len() => {
+                args.insert("company".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--filed-barrels" if i + 1 < rest.len() => {
+                args.insert("filed_barrels".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--expected-adder-pp" if i + 1 < rest.len() => {
+                args.insert("expected_adder_pp".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--tolerance-pp" if i + 1 < rest.len() => {
+                args.insert("tolerance_pp".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--cer-flows-file" if i + 1 < rest.len() => {
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --cer-flows-file")?;
+                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --cer-flows-file")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--cer-flows-file must contain a JSON array");
+                }
+                args.insert("cer_flows".into(), parsed);
+                i += 2;
+            }
+            "--filings-file" if i + 1 < rest.len() => {
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --filings-file")?;
+                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --filings-file")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--filings-file must contain a JSON array");
+                }
+                args.insert("filings".into(), parsed);
+                i += 2;
+            }
             tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if matches!(verb, "open.show" | "open.resolve")
+                && !tok.starts_with('-')
+                && !args.contains_key("open_id") =>
+            {
+                args.insert("open_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if verb == "filing.get" && !tok.starts_with('-') && !args.contains_key("fact_id") => {
+                args.insert("fact_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if verb == "ratebase.known_answer"
+                && !tok.starts_with('-')
+                && !args.contains_key("ka_id") =>
+            {
+                args.insert("ka_id".into(), JsonValue::string(tok));
                 i += 1;
             }
             _ => return Err("unknown or incomplete daemon option"),
