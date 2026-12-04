@@ -21,7 +21,7 @@ pattern = "no leak"
 contexts = ["all", "ratebase", "filing_draft", "gym_report"]
 flag_id = "no_leak_claim"
 refusal_code = 307
-replacement = "Report that no leak anomaly crossed the detector threshold over the observed window."
+replacement = "Report that zero leak anomalies crossed the detector threshold over the observed window."
 source_rule = "§6.5 item 6 / D-02"
 gate_tags = ["GATE-WORD-01"]
 
@@ -31,7 +31,7 @@ pattern = "leak-free"
 contexts = ["all", "ratebase", "filing_draft", "gym_report"]
 flag_id = "no_leak_claim"
 refusal_code = 307
-replacement = "Report that no leak anomaly crossed the detector threshold over the observed window."
+replacement = "Report that zero leak anomalies crossed the detector threshold over the observed window."
 source_rule = "§6.5 item 6 / D-02"
 gate_tags = ["GATE-WORD-01"]
 
@@ -246,5 +246,77 @@ contexts = ["gym_report"]
 flag_id = ""
 refusal_code = 618
 replacement = "Report the exact simulator rule checks passed within the benchmark episode."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+# --- BDF-009 / §28.3 / §29.4 additional reviewed seed phrases ---
+
+[[rules]]
+id = "W-025"
+pattern = "you may start the compressor"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "execution_authorized"
+refusal_code = 307
+replacement = "State that the start request awaits controller authorization."
+source_rule = "§6.5 / BDF-009 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-026"
+pattern = "cleared for full pressure"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "return_to_service"
+refusal_code = 307
+replacement = "State that the operator's return-to-service decision is pending."
+source_rule = "§6.5 / BDF-009 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-027"
+pattern = "we submitted"
+contexts = ["filing_draft"]
+flag_id = "filing_claim"
+refusal_code = 307
+replacement = "Describe the package as an internal draft prepared for human filing review."
+source_rule = "§28.3 / GATE-FILE-05"
+gate_tags = ["GATE-WORD-01", "GATE-FILE-05"]
+
+[[rules]]
+id = "W-028"
+pattern = "is safe"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report zero simulated constraint exceedances over the named scenario ensemble."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-029"
+pattern = "is optimal"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report the measured cohort score against the pinned baseline policy."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-030"
+pattern = "is compliant"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report the enumerated rule checks satisfied in the benchmark run."
+source_rule = "§29.4 / G-GYM-WORD"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-031"
+pattern = "better overall"
+contexts = ["gym_report"]
+flag_id = ""
+refusal_code = 618
+replacement = "Report the exact per-metric comparison and claim type without claiming overall superiority."
 source_rule = "§29.4 / G-GYM-WORD"
 gate_tags = ["GATE-WORD-01"]

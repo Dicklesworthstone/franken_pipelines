@@ -6,6 +6,7 @@
 #[path = "bin/registry-check.rs"]
 mod cli;
 mod model;
+pub mod open_queue;
 pub mod refusal_rules;
 mod schema;
 mod toml;

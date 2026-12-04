@@ -8,11 +8,17 @@ use std::fs;
 use std::path::PathBuf;
 
 use fpline_core::hash::hash;
-use fpline_registry::refusal_rules::{
-    allowed_exits_for_code, owner_block_for, render_next_actions, resolve_tombstone,
-    validate_refusal_rows,
+use fpline_registry::open_queue::{
+    OpenRegistry, OwnerDecisionInput, OwnerDecisionRecord, is_registered_gate_id,
 };
-use fpline_registry::wording::{CorpusSentence, RenderContext, TextSegment, WordingLint};
+use fpline_registry::refusal_rules::{
+    CAUSE_RELATIONS, RESERVED_REFUSAL_CODE, TOMBSTONES, allowed_exits_for_code, owner_block_for,
+    render_next_actions, resolve_tombstone, validate_cause_relations, validate_refusal_rows,
+};
+use fpline_registry::wording::{
+    CorpusSentence, GATE_WORD_MIN_ALLOWED, GATE_WORD_MIN_BANNED, RenderContext, TextSegment,
+    WordingLint,
+};
 use fpline_registry::{ActionArgument, ActionValue, FixAction, RefusalRow};
 
 fn repo_wording_toml() -> String {
@@ -20,6 +26,13 @@ fn repo_wording_toml() -> String {
         .join("../..")
         .join("registries/wording.toml");
     fs::read_to_string(&path).expect("read registries/wording.toml")
+}
+
+fn repo_open_toml() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("registries/open.toml");
+    fs::read_to_string(&path).expect("read registries/open.toml")
 }
 
 #[test]
@@ -114,8 +127,138 @@ fn wording_corpus_evaluator_tracks_denominators_and_subsets() {
     assert_eq!(score.allowed_denominator, 1);
     assert_eq!(score.false_negatives, 0);
     assert_eq!(score.false_positives, 0);
-    assert!(score.meets_threshold());
+    // 1+1 sample satisfies smoke check ONLY; GATE-WORD-01 requires >= 300 banned and >= 300 allowed!
+    assert!(score.meets_smoke_sample());
+    assert!(!score.meets_threshold());
     assert_eq!(score.subset_counts.get("GATE-FILE-05"), Some(&(1, 1, 0, 0)));
+
+    // Full 300+300 GATE-WORD-01 corpus satisfies meets_threshold() and is invariant to sentence order.
+    let mut large_corpus = Vec::with_capacity(GATE_WORD_MIN_BANNED + GATE_WORD_MIN_ALLOWED);
+    for i in 0..GATE_WORD_MIN_BANNED {
+        large_corpus.push(CorpusSentence {
+            id: format!("B-{i:03}"),
+            context: RenderContext::FilingDraft,
+            should_reject: true,
+            expected_flag_id: None,
+            subset_tags: vec!["GATE-FILE-05".into()],
+            segments: vec![TextSegment::Authored(format!(
+                "Draft note {i}: we submitted the schedule to FERC."
+            ))],
+        });
+    }
+    for i in 0..GATE_WORD_MIN_ALLOWED {
+        large_corpus.push(CorpusSentence {
+            id: format!("A-{i:03}"),
+            context: RenderContext::FilingDraft,
+            should_reject: false,
+            expected_flag_id: None,
+            subset_tags: vec!["GATE-FILE-05".into()],
+            segments: vec![TextSegment::Authored(format!(
+                "Draft note {i}: schedule prepared for internal review."
+            ))],
+        });
+    }
+    let full_score = lint.evaluate_corpus(&large_corpus);
+    assert!(full_score.meets_threshold());
+    large_corpus.reverse();
+    let rev_score = lint.evaluate_corpus(&large_corpus);
+    assert_eq!(full_score, rev_score, "corpus evaluation must be order-invariant");
+}
+
+#[test]
+fn wording_lint_catches_evasion_new_seeds_forged_quotes_and_bad_registries() {
+    let lint = WordingLint::load(&repo_wording_toml()).expect("load registries/wording.toml");
+
+    // 1. Confusable hyphen U+2011 (non-breaking hyphen) & Cyrillic homoglyph 'о' (\u{043e}).
+    let nb_hyphen = lint.check_text(
+        RenderContext::AllRenders,
+        "Inspection reports the segment is leak\u{2011}free.",
+    );
+    assert!(!nb_hyphen.passed, "U+2011 non-breaking hyphen must be caught");
+    assert_eq!(nb_hyphen.findings[0].refusal_code, 307);
+
+    let homoglyph = lint.check_text(
+        RenderContext::Ratebase,
+        "Pipeline appears \u{043e}ver-earning on Form 6.",
+    );
+    assert!(!homoglyph.passed, "Cyrillic homoglyph must be caught");
+    assert_eq!(homoglyph.findings[0].refusal_code, 618);
+
+    // 2. Split-segment evasion across consecutive Authored segments.
+    let split = lint.check_segments(
+        RenderContext::Ratebase,
+        &[
+            TextSegment::Authored("The tariff is ".into()),
+            TextSegment::Authored("in effect now.".into()),
+        ],
+    );
+    assert!(!split.passed, "phrase split across adjacent authored segments must be caught");
+    assert_eq!(split.findings[0].refusal_code, 307);
+
+    // 3. Forged ValidatedQuote (empty citation or zero digest) is NOT exempt!
+    let forged_empty = lint.check_segments(
+        RenderContext::Ratebase,
+        &[TextSegment::ValidatedQuote {
+            citation: "   ".into(),
+            source_digest: hash(b"some-source"),
+            text: "The tariff is in effect.".into(),
+        }],
+    );
+    assert!(!forged_empty.passed, "empty-citation quote must not bypass lint");
+
+    let forged_zero = lint.check_segments(
+        RenderContext::Ratebase,
+        &[TextSegment::ValidatedQuote {
+            citation: "FERC Order".into(),
+            source_digest: fpline_core::Digest::from_bytes([0u8; 32]),
+            text: "The tariff is in effect.".into(),
+        }],
+    );
+    assert!(!forged_zero.passed, "zero-digest quote must not bypass lint");
+
+    // 4. All new §6.5 / §28.3 / §29.4 seed phrases trigger exact codes.
+    let exec_v = lint.check_text(RenderContext::AllRenders, "Operator: you may start the compressor now.");
+    assert!(!exec_v.passed && exec_v.findings[0].refusal_code == 307);
+    let rts_v = lint.check_text(RenderContext::AllRenders, "Line 4 is cleared for full pressure.");
+    assert!(!rts_v.passed && rts_v.findings[0].refusal_code == 307);
+    let sub_v = lint.check_text(RenderContext::FilingDraft, "We submitted the Form 2 package.");
+    assert!(!sub_v.passed && sub_v.findings[0].refusal_code == 307);
+    for gym_phrase in [
+        "Arm A is safe for operation.",
+        "Arm A is optimal across worlds.",
+        "Arm A is compliant with rules.",
+        "Arm A is better overall.",
+    ] {
+        let gv = lint.check_text(RenderContext::GymReport, gym_phrase);
+        assert!(!gv.passed, "gym phrase must be refused: {gym_phrase}");
+        assert_eq!(gv.findings[0].refusal_code, 618);
+    }
+
+    // 5. Unknown flag_id and self-tripping replacement text are rejected at WordingLint::load time.
+    let unknown_flag_toml = r#"
+schema_version = 1
+[[rules]]
+id = "W-900"
+pattern = "magic approval"
+flag_id = "unregistered_fake_flag"
+refusal_code = 307
+contexts = ["all"]
+replacement = "Do not state approval."
+gate_subsets = ["GATE-WORD-01"]
+"#;
+    assert!(WordingLint::load(unknown_flag_toml).is_err(), "unknown flag_id must fail load");
+
+    let self_trip_toml = r#"
+schema_version = 1
+[[rules]]
+id = "W-901"
+pattern = "over-earning"
+refusal_code = 618
+contexts = ["ratebase"]
+replacement = "State that the pipeline is over-earning."
+gate_subsets = ["GATE-WORD-01"]
+"#;
+    assert!(WordingLint::load(self_trip_toml).is_err(), "self-tripping replacement must fail load");
 }
 
 #[test]
@@ -128,13 +271,40 @@ fn refusal_rules_validate_blocks_exits_tombstones_and_next_actions() {
     assert_eq!(allowed_exits_for_code(542), &[4]);
     assert_eq!(allowed_exits_for_code(560), &[6]);
     assert_eq!(allowed_exits_for_code(561), &[6]);
-    assert_eq!(allowed_exits_for_code(507), &[0, 8]);
+    // 507 refusal row itself is exit 8 (warning path is result envelope exit 0, never refusal row exit 0).
+    assert_eq!(allowed_exits_for_code(507), &[8]);
+    assert_eq!(allowed_exits_for_code(500), &[8]);
     assert_eq!(allowed_exits_for_code(618), &[7]);
     assert_eq!(allowed_exits_for_code(711), &[3]);
+    // Unassigned 690, retired tombstone 150, and reserved 799 have NO allowed exit!
+    assert_eq!(allowed_exits_for_code(690), &[]);
+    assert_eq!(allowed_exits_for_code(150), &[]);
+    assert_eq!(allowed_exits_for_code(RESERVED_REFUSAL_CODE), &[]);
+    assert!(owner_block_for(690).is_none());
+    assert!(owner_block_for(150).is_none());
 
-    // Tombstone 381 resolves permanently to 301.
-    let tomb = resolve_tombstone(381).expect("381 tombstoned");
-    assert_eq!(tomb.replacement_code, 301);
+    // All 13 canonical §7.6 tombstones and 9 cause-parent relations are registered and valid.
+    assert_eq!(TOMBSTONES.len(), 13);
+    assert_eq!(CAUSE_RELATIONS.len(), 9);
+    validate_cause_relations().expect("all canonical cause relations valid and acyclic");
+    for &(retired, replacement) in &[
+        (150u16, 101u16),
+        (152, 141),
+        (153, 142),
+        (156, 145),
+        (157, 146),
+        (188, 130),
+        (231, 220),
+        (243, 221),
+        (244, 208),
+        (381, 301),
+        (519, 560),
+        (531, 506),
+        (766, 798),
+    ] {
+        let tomb = resolve_tombstone(retired).expect("canonical tombstone registered");
+        assert_eq!(tomb.replacement_code, replacement);
+    }
     assert!(owner_block_for(711).is_some());
 
     let valid_rows = vec![
@@ -245,4 +415,121 @@ fn refusal_rules_validate_blocks_exits_tombstones_and_next_actions() {
     }];
     let score = lint.evaluate_corpus(&mismatched);
     assert_eq!(score.false_negatives, 1, "unrelated 618 rule must not satisfy expected flag");
+}
+
+#[test]
+fn open_queue_validates_gate_open_01_sorting_aliases_and_odr() {
+    let raw = repo_open_toml();
+    let reg = OpenRegistry::load(&raw).expect("load registries/open.toml");
+    assert!(reg.rows().len() >= 20, "expected >= 20 canonical OPEN rows");
+
+    // All 15 §54.2 owner-queue IDs must be present and flagged as owner_queue.
+    for owner_id in [
+        "OPEN-001", "OPEN-002", "OPEN-003", "OPEN-004", "OPEN-005", "OPEN-006", "OPEN-007",
+        "OPEN-008", "OPEN-009", "OPEN-010", "OPEN-011", "OPEN-012", "OPEN-017", "OPEN-022",
+        "OPEN-023",
+    ] {
+        let row = reg.resolve_id(owner_id).expect("owner queue row present");
+        assert!(row.owner.is_owner_queue(), "{owner_id} must be owner queue");
+    }
+
+    // Alias resolution (`OPEN-EBB-HARVEST` -> `OPEN-010`, `OPEN-FSIM-LICENSE` -> `OPEN-001`, `GasLib` -> `OPEN-017`).
+    assert_eq!(reg.resolve_id("OPEN-EBB-HARVEST").unwrap().id, "OPEN-010");
+    assert_eq!(reg.resolve_id("OPEN-FSIM-LICENSE").unwrap().id, "OPEN-001");
+    assert_eq!(reg.resolve_id("GasLib").unwrap().id, "OPEN-017");
+
+    // Deterministic sorting by `(needed_by, id)` and filtering.
+    let m0_owner = reg.list(true, Some("M0"), None);
+    let m0_ids: Vec<&str> = m0_owner.iter().map(|r| r.id.as_str()).collect();
+    assert!(m0_ids.contains(&"OPEN-001"));
+    assert!(m0_ids.contains(&"OPEN-010"));
+    for pair in reg.rows().windows(2) {
+        assert!(
+            (&pair[0].needed_by, &pair[0].id) <= (&pair[1].needed_by, &pair[1].id),
+            "rows must be deterministically ordered by (needed_by, id)"
+        );
+    }
+
+    // Input row permutation produces the EXACT same canonical digest!
+    let header_end = raw.find("[[opens]]").expect("first [[opens]]");
+    let header = &raw[..header_end];
+    let blocks: Vec<&str> = raw[header_end..].split("\n[[opens]]\n").collect();
+    let mut rev_doc = String::from(header);
+    for (i, blk) in blocks.iter().rev().enumerate() {
+        if i > 0 {
+            rev_doc.push('\n');
+        }
+        if !blk.starts_with("[[opens]]") {
+            rev_doc.push_str("[[opens]]\n");
+        }
+        rev_doc.push_str(blk);
+        rev_doc.push('\n');
+    }
+    let reg_rev = OpenRegistry::load(&rev_doc).expect("load reversed open.toml");
+    assert_eq!(reg.digest(), reg_rev.digest(), "canonical digest must be permutation-invariant");
+
+    // GATE-OPEN-01: missing/empty blocks and colliding aliases must fail load!
+    let bad_empty_blocks = r#"
+registry = "open"
+schema_version = 1
+epoch = 1
+[[opens]]
+id = "OPEN-901"
+aliases = []
+question = "Missing blocks test"
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "odr_"
+default = "Refuse."
+blocks = []
+blocking_milestones = []
+needed_by = "2027-01-01"
+needed_by_display = "2027-01-01"
+options = ["Refuse"]
+evidence_links = []
+status = "open"
+"#;
+    assert!(OpenRegistry::load(bad_empty_blocks).is_err(), "empty blocks=[] must fail GATE-OPEN-01");
+
+    // OwnerDecisionRecord validates registered gates_rerun[] including scoped gate IDs.
+    assert!(is_registered_gate_id("GATE-OPEN-01"));
+    assert!(is_registered_gate_id("GATE-DATA-10/M5/partner"));
+    assert!(!is_registered_gate_id("GATE-NONEXISTENT-99"));
+
+    let open1 = reg.resolve_id("OPEN-001").unwrap();
+    let ok_odr = OwnerDecisionRecord::build(OwnerDecisionInput {
+        open_id: open1.id.clone(),
+        question_digest: open1.question_digest,
+        decision: "Grant scoped permission for documented runner roster.".into(),
+        decider_role: "owner".into(),
+        decided_at: "2026-11-30".into(),
+        evidence: vec![hash(b"signed-owner-memo")],
+        supersedes: None,
+        affected_sections: vec!["§54.2".into()],
+        gates_rerun: vec!["GATE-OPEN-01".into()],
+        adr: None,
+        scope: Some("M0-roster".into()),
+        expires_at: None,
+    })
+    .expect("valid odr_");
+    assert!(ok_odr.odr_id.starts_with("odr_"));
+
+    assert!(
+        OwnerDecisionRecord::build(OwnerDecisionInput {
+            open_id: open1.id.clone(),
+            question_digest: open1.question_digest,
+            decision: "Attempt with unknown gate".into(),
+            decider_role: "owner".into(),
+            decided_at: "2026-11-30".into(),
+            evidence: vec![hash(b"signed-owner-memo")],
+            supersedes: None,
+            affected_sections: vec![],
+            gates_rerun: vec!["GATE-UNKNOWN-99".into()],
+            adr: None,
+            scope: None,
+            expires_at: None,
+        })
+        .is_err(),
+        "unknown gate in gates_rerun must fail ODR validation"
+    );
 }

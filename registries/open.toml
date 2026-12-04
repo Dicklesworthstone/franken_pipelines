@@ -1,0 +1,393 @@
+# Canonical OPEN Decision Queue Registry (§54.2, §54.3, §54.5, BD-047, GATE-OPEN-01)
+# Bounded registry TOML profile (fpline_registry::toml).
+# Every row must declare: id, aliases, question, owner, owner_detail, decided_by,
+# default, blocks (non-empty; ["none"] when non-blocking), blocking_milestones,
+# needed_by, needed_by_display, options, evidence_links, status.
+
+registry = "open"
+schema_version = 1
+epoch = 1
+
+[[opens]]
+id = "OPEN-001"
+aliases = ["OPEN-FSIM-LICENSE", "OPEN-GYM-6"]
+question = "Licence rider (frankensim/LICENSE:18-44, identical in asupersync and frankensqlite): (a) May the gym evaluate models from Restricted-Party families? (b) What roster does the owner decision cover for execution or testing of frankensim-, asupersync- or fsqlite-derived code? (c) May any score be published?"
+owner = "owner_with_counsel"
+owner_detail = "Owner, on counsel's advice"
+decided_by = "Owner written decision recorded as odr_ (with counsel advice for (a)-(c))"
+default = "No covered use by or for a Restricted Party without prior written permission; BD-001 roster records operator, model family and covering odr_ id for any covered bead; M0-M2 carry no frankensim code, while asupersync and fsqlite carry the same rider."
+blocks = ["BD-001", "covered development assignment pending (b)", "covered evaluation pending (a)", "score publication pending (c)"]
+blocking_milestones = ["M0", "M1"]
+needed_by = "2026-12-01"
+needed_by_display = "(b) before BD-001; (a) and (c) by 2027-02-26"
+options = ["Grant scoped written permission covering explicit runner roster for (b)", "Restrict covered execution to non-Restricted-Party runners only", "Defer (a) and (c) until 2027-02-26 while recording (b) before BD-001"]
+evidence_links = ["frankensim/LICENSE:18-44", "docs/delivery/roster.toml", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-010"
+aliases = ["OPEN-EBB-HARVEST", "OPEN-SCHED-5", "OPEN-DATA-8", "OPEN-DATA-9", "OPEN-DATA-10"]
+question = "EBB harvesting posture: whether to collect posted EBB operational data, at what rate, buying archived EBB history for a reasonable fee under 18 CFR 284.12(b)(3)(v), NAESB R26007 registration, and the NBPL browser test."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_"
+default = "No collection, probes included; M0-M2 do not depend on the archive; no purchase, registration or browser session. After approval, a collector applies posted terms and operator limits."
+blocks = ["GATE-DATA-04", "GATE-DATA-05", "GATE-SCHED-03", "KA-DATA-05", "KA-DATA-09", "KA-DATA-10"]
+blocking_milestones = ["M0", "M1", "M2"]
+needed_by = "2026-12-15"
+needed_by_display = "Week 1 of M0 (December 2026)"
+options = ["Keep keyless/no-collection default through M0-M2", "Approve rate-limited public EBB harvest respecting robots and posted terms", "Approve archived EBB purchase under 18 CFR 284.12(b)(3)(v)"]
+evidence_links = ["18 CFR 284.12(b)(3)(v)", "18 CFR 284.13(b)", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-002"
+aliases = ["OPEN-RB-ADOPTION", "OPEN-RB-3"]
+question = "First reader class for the Ratebase wedge, its reviewers, and whether packets naming a pipeline may reach external reviewers (>= 3 rdt_ trials in each of >= 4 classes by end of M1)."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_ from registered rdt_ trial scores"
+default = "Private reader trials: packets go only to reviewers inside the project; no external adoption claim."
+blocks = ["GATE-RB-02", "GATE-CBR-03"]
+blocking_milestones = ["M1"]
+needed_by = "2027-02-26"
+needed_by_display = "Classes 2027-02-26; choice 2027-05-28"
+options = ["Select highest would-cite x would-pay reader class from M1 rdt_ trials", "Keep private internal review only"]
+evidence_links = ["§54.2", "INV-RB-09", "C-33"]
+status = "open"
+
+[[opens]]
+id = "OPEN-008"
+aliases = ["OPEN-DATA-KEY", "OPEN-DATA-4"]
+question = "Whether to provision a FERC eLibrary or data key under the owner's identity for keyed routes (dataset-26 CIDs, dataset 34, dataset 45)."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_"
+default = "Keyless public sources only; key inputs refused; posted 18 CFR 284.13(c) Index of Customers supplies Form 549B scope without a key."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2027-05-28"
+needed_by_display = "2027-05-28"
+options = ["Remain keyless-only", "Authorize owner-credentialed FERC data key for dataset-26/34/45"]
+evidence_links = ["§54.2", "OPEN-DLV-6", "C-27"]
+status = "open"
+
+[[opens]]
+id = "OPEN-011"
+aliases = ["OPEN-SOC-AI", "OPEN-CORE-2", "OPEN-SCHED-3", "OPEN-GYM-12"]
+question = "Do the 18 CFR Part 358 Standards of Conduct bind AI agents acting for a transmission function?"
+owner = "owner_with_counsel"
+owner_detail = "Owner, on counsel's written opinion"
+decided_by = "Owner written decision recorded as odr_ citing counsel opinion"
+default = "D-05 walls apply in the gym as physics; single-function agents in real modes; no real-world Standards of Conduct claim."
+blocks = ["real-mode commercial effect (M6)"]
+blocking_milestones = ["M6"]
+needed_by = "2027-05-28"
+needed_by_display = "2027-05-28 for design"
+options = ["Maintain D-05 separation walls and single-function agents", "Adopt counsel-approved Part 358 compliance architecture before M6"]
+evidence_links = ["18 CFR Part 358", "D-05", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-004"
+aliases = ["OPEN-VALUE-CONVENTIONS", "OPEN-GYM-3", "OPEN-DEC-1"]
+question = "Discount rate and valuation horizon conventions for multi-period value reporting."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_"
+default = "D-24 preregistered provisional rate with three-rate sign check; records carry the rate as an explicit input."
+blocks = ["final value wording"]
+blocking_milestones = ["M2"]
+needed_by = "2027-11-30"
+needed_by_display = "2027-11-30"
+options = ["Adopt D-24 provisional discount rate permanently", "Register updated owner discount rate and horizon table"]
+evidence_links = ["D-24", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-009"
+aliases = ["OPEN-NAMING-PUBLIC", "OPEN-DATA-5", "OPEN-FILE-4", "OPEN-SAFE-6", "OPEN-DLV-7"]
+question = "Naming real pipelines in public packets, forecast records, evidence profiles, investor-channel outputs, and consequence products."
+owner = "owner_with_counsel"
+owner_detail = "Owner, counsel advising"
+decided_by = "Owner written decision recorded as odr_ with counsel review"
+default = "Unnamed stable IDs (SYS-GAS-2, OPID-A); omit real names, CIDs, OPIDs, docket/tariff numbers and locators in public releases; publish D-26 blinded commitments only; private reader trials under INV-RB-09 stand in for GATE-PROG-01."
+blocks = ["GATE-GIRTH-PUB-01", "public release of named packets"]
+blocking_milestones = ["M2"]
+needed_by = "2027-11-30"
+needed_by_display = "2027-11-30"
+options = ["Keep public artifacts anonymized under stable IDs", "Authorize named public packets under counsel-approved disclaimer regime"]
+evidence_links = ["D-26", "INV-RB-09", "GATE-PROG-01", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-017"
+aliases = ["OPEN-HYD-6", "GasLib"]
+question = "Approve terms for GasLib instances (GasLib-40, -134, -582) in SYS-HYD-1, the D-19 scale fixture, GATE-PHYS-VER and gym worlds, and publishing derived networks naming them."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_ reviewing CC BY 3.0 licence"
+default = "SYS-HYD-1 runs on the manufactured network alone; GasLib instances are excluded; nothing naming them is published (FINAL D-14)."
+blocks = ["GATE-PHYS-VER", "GATE-PHYS-THRU", "GATE-FSIM-LEAF-02"]
+blocking_milestones = ["M3"]
+needed_by = "2028-05-31"
+needed_by_display = "2028-05-31 (M3)"
+options = ["Approve GasLib CC BY 3.0 attribution use in SYS-HYD-1 and benchmarks", "Continue manufactured networks only"]
+evidence_links = ["gaslib.zib.de CC BY 3.0", "FINAL D-14", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-003"
+aliases = ["OPEN-LEADERBOARD", "OPEN-GYM-7"]
+question = "Whether gym benchmark leaderboards are published publicly or kept strictly private (after OPEN-001)."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_"
+default = "Private release channel only; a rank passing D-21 or D-33 goes nowhere public."
+blocks = ["public ranks"]
+blocking_milestones = ["M4"]
+needed_by = "2028-11-30"
+needed_by_display = "2028-11-30"
+options = ["Keep leaderboard private only", "Authorize public leaderboard after OPEN-001(c) and D-21 calibration"]
+evidence_links = ["D-21", "D-33", "OPEN-001", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-005"
+aliases = ["OPEN-GYM-HUMANS", "OPEN-GYM-10"]
+question = "Human participants for T6 approver parity, expert ranking, tutorial play, and advisory trials (P4 §36.8, with OPEN-GYM-15), including consent terms."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_ with consent protocol"
+default = "None; synthetic reviewers only."
+blocks = ["GATE-GYM-HUMAN-01", "GATE-GYM-ADVISE-01"]
+blocking_milestones = ["M4"]
+needed_by = "2028-11-30"
+needed_by_display = "2028-11-30"
+options = ["No human study; synthetic baseline only", "Approve consented human participant protocol for T6 and advisory trials"]
+evidence_links = ["§36.8", "OPEN-GYM-15", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-006"
+aliases = ["OPEN-OPERATOR-SHADOW", "OPEN-SAFE-3", "OPEN-SAFE-9"]
+question = "Any real-operator shadow deployment or data partner, including AOC scenarios, requiring a written data agreement."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_ plus signed partner data agreement"
+default = "None; M5 is the public-data evidence map only; operations scores ModelledUncalibrated."
+blocks = ["GATE-DATA-10/M5/partner", "GATE-GYM-RESPONSE-01", "GATE-OT-01"]
+blocking_milestones = ["M5"]
+needed_by = "2028-11-30"
+needed_by_display = "2028-11-30"
+options = ["Public-data M5 evidence map only (BD-224)", "Execute partner data agreement and unlock partner shadow lane after GATE-OT-01 PASS"]
+evidence_links = ["GATE-DLV-05", "GATE-OT-01", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-007"
+aliases = ["OPEN-RL-TRAINING", "OPEN-GYM-2"]
+question = "Whether to permit RL training on the gym or restrict to frozen-arm evaluation only (after every required DefenseContract passes under KILL-GYM-HACK)."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_"
+default = "Evaluation only; frozen arms; no training on a confirmation or holdout ensemble."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2028-11-30"
+needed_by_display = "2028-11-30"
+options = ["Remain evaluation-only with frozen arms", "Permit RL training on non-holdout training split after DefenseContract PASS"]
+evidence_links = ["§34.6", "AM-36", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-012"
+aliases = ["OPEN-ADVISORY-LIABILITY", "OPEN-SCHED-4", "OPEN-SAFE-10", "OPEN-CORE-10", "OPEN-CORE-11"]
+question = "Liability posture for external advisory outputs, commercial effect release, 49 CFR 192.631(b)(5) controller advice, and 49 CFR 192.801(b) covered tasks."
+owner = "owner_with_counsel"
+owner_detail = "Owner, on counsel's advice"
+decided_by = "Owner written decision recorded as odr_ on counsel advice"
+default = "No advisory output leaves the project; outputs carry D-02 hard-false flags; agent work treated as covered-task preparation, gym-only; M6 API private."
+blocks = ["external advisory output (M6)"]
+blocking_milestones = ["M6"]
+needed_by = "2028-11-30"
+needed_by_display = "2028-11-30"
+options = ["Keep advisory outputs strictly internal and gym-only", "Approve external advisory posture after counsel review"]
+evidence_links = ["49 CFR 192.631(b)(5)", "49 CFR 192.801(b)", "D-02", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-022"
+aliases = ["OPEN-CONTROLLER-ADVISORY"]
+question = "Any post-M6 read-only controller tool requiring separate owner approval, operator qualification, CRM, MOC, workload/alarm review and point-to-point verification under 192.631 or 195.446."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner written decision recorded as odr_ plus operator CRM/MOC qualification"
+default = "No route to controllers, consoles, setpoint advisory or alarm management through M6 (KILL-LIVE-CR)."
+blocks = ["post-M6 controller-exposed stages"]
+blocking_milestones = ["M6"]
+needed_by = "2029-05-31"
+needed_by_display = "After M6"
+options = ["Keep KILL-LIVE-CR absolute; no controller path", "Initiate post-M6 read-only controller qualification program"]
+evidence_links = ["D-04", "49 CFR 192.631", "49 CFR 195.446", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-023"
+aliases = ["OPEN-GYM-LONG-CONFIRM"]
+question = "Budgeted confirmation protocol for multi-year or 30-year ranks, with horizon-valid controls and terminal valuation."
+owner = "owner"
+owner_detail = "Owner (budget), §34"
+decided_by = "Owner written budget decision recorded as odr_"
+default = "No multi-year rank; M6 playability does not require one."
+blocks = ["multi-year rank"]
+blocking_milestones = ["M6"]
+needed_by = "2029-11-30"
+needed_by_display = "2029-11-30"
+options = ["Omit multi-year rank", "Fund budgeted 30-year confirmation protocol"]
+evidence_links = ["D-21", "§34", "§54.2"]
+status = "open"
+
+[[opens]]
+id = "OPEN-SUB-4"
+aliases = ["OPEN-REF-HOST"]
+question = "Reference host hardware behind every §39 SLO."
+owner = "owner"
+owner_detail = "Owner"
+decided_by = "Owner names a host (odr_) or CI reference runner hardware manifest pinned in gates.toml by BD-097"
+default = "SLOs certified on the pinned CI reference runner hardware manifest, never on an unrecorded machine; a later owner-named host re-runs every F half."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2027-02-26"
+needed_by_display = "M0 (default applies; non-blocking)"
+options = ["Use pinned CI reference runner manifest", "Name dedicated reference hardware host and rerun F-half SLO suite"]
+evidence_links = ["§39", "BD-097", "§54.4"]
+status = "open"
+
+[[opens]]
+id = "OPEN-SUB-13"
+aliases = ["OPEN-PERSIST-CONTRACT"]
+question = "Supported filesystems, storage devices, and flush modes of the Layer-R persistence contract (A-05)."
+owner = "section"
+owner_detail = "§39"
+decided_by = "GATE-TRENCH-LAB-01 power-loss runs per filesystem and flush mode plus ADR"
+default = "M0 persistence is candidate-only on a pinned host, filesystem/device and flush mode until BD-109 power-loss qualification passes."
+blocks = ["GATE-TRENCH-LAB-01"]
+blocking_milestones = ["M0", "M1"]
+needed_by = "2027-02-26"
+needed_by_display = "M0/M1 (BD-109)"
+options = ["Keep candidate-only label until BD-109 qualification passes", "Certify tested filesystem/device/flush tuples via GATE-TRENCH-LAB-01 ADR"]
+evidence_links = ["A-05", "BD-109", "§39", "§54.4"]
+status = "open"
+
+[[opens]]
+id = "OPEN-SUB-15"
+aliases = ["OPEN-TLS-BOUNDARY"]
+question = "The TLS boundary: accept ring's admitted native code, or qualify a provider through tls-core (A-08)."
+owner = "lead"
+owner_detail = "Lead, §41"
+decided_by = "ADR with crypto known-answer vectors, side-channel posture, both determinism platforms and actual unsafe/FFI boundary"
+default = "ring native code is admitted and listed in the generated inventory."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2027-02-26"
+needed_by_display = "M0"
+options = ["Retain admitted ring TLS boundary", "Qualify alternative provider through tls-core ADR"]
+evidence_links = ["A-08", "§41", "§54.4"]
+status = "open"
+
+[[opens]]
+id = "OPEN-014"
+aliases = ["OPEN-KA-RB-05-RULE"]
+question = "The KA-RB-05 pass rule (C-09)."
+owner = "lead"
+owner_detail = "Lead"
+decided_by = "D_B7 FINAL D-11"
+default = "Resolved (B7): KA-RB-05 is the historical replay with its official fallback. GATE-TRF-COS (GATE-TRF-01) is the >= 95%-within-$1 production gate."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2027-02-26"
+needed_by_display = "M0 (Resolved)"
+options = ["B7 FINAL D-11 resolution binding"]
+evidence_links = ["D_B7 FINAL D-11", "C-09", "§54.3"]
+status = "resolved"
+
+[[opens]]
+id = "OPEN-015"
+aliases = ["OPEN-P7-CONFLICTS"]
+question = "Accept the resolutions Part VII recommends: C-32 and C-33, plus the INV-RB-02 renaming in §52.5."
+owner = "lead"
+owner_detail = "Lead"
+decided_by = "One DEC- record per conflict"
+default = "§52.3 is written to the recommendation."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2027-02-26"
+needed_by_display = "M0"
+options = ["Record DEC- resolutions accepting C-32, C-33 and INV-RB-02 naming"]
+evidence_links = ["§52.3", "§52.5", "§54.3"]
+status = "open"
+
+[[opens]]
+id = "OPEN-019"
+aliases = ["OPEN-B7-DISAGREEMENT-REG"]
+question = "B7's written disagreement register."
+owner = "lead"
+owner_detail = "Lead"
+decided_by = "Written register reconciled in §52.5"
+default = "Resolved: written 2026-11-27 (distillations/disagreement_register.md, 29 KB); §52.5 reconciles against it."
+blocks = ["none"]
+blocking_milestones = []
+needed_by = "2027-02-26"
+needed_by_display = "M0 (Resolved)"
+options = ["Reconciled against §52.5"]
+evidence_links = ["§52.5", "§54.3"]
+status = "resolved"
+
+[[opens]]
+id = "OPEN-016"
+aliases = ["OPEN-VIKING-HEAT"]
+question = "Viking's heat-content basis: is 37.500 GJ/10^3 m^3 the issuer's basis, and is the 0.66 pp margin in 2025 Q1 above its uncertainty?"
+owner = "section"
+owner_detail = "§50"
+decided_by = "Independently bounded matched heat basis (D-14) attempted in BD-123"
+default = "Viking provisional; energy parity held; volumetric forecast and fuel lanes proceed on CER Emerson I and FERC filings."
+blocks = ["GATE-SYS-01"]
+blocking_milestones = ["M1", "M3"]
+needed_by = "2027-05-28"
+needed_by_display = "M1 attempt (BD-123); M3 decision"
+options = ["Confirm issuer heat basis in BD-123", "Trigger OPEN-024 SYS-GAS-2 fallback roster"]
+evidence_links = ["D-14", "BD-123", "§50", "§54.3"]
+status = "open"
+
+[[opens]]
+id = "OPEN-024"
+aliases = ["OPEN-SYS-GAS-2-FALLBACK"]
+question = "If Viking fails the heat-margin test or forward harvest is unavailable for 12 consecutive months, which system takes SYS-GAS-2?"
+owner = "lead"
+owner_detail = "Lead, §50"
+decided_by = "Frozen ranked roster, tie-break and data/test windows logged before any fallback result is opened (FINAL D-14)"
+default = "Viking provisional; with no frozen successor roster SYS-GAS-2 is recorded unfilled after trigger and M3 proceeds on SYS-HYD-1."
+blocks = ["GATE-SYS-01"]
+blocking_milestones = ["M1", "M3"]
+needed_by = "2027-05-28"
+needed_by_display = "M1 roster freeze (BD-123); M3 slot decision"
+options = ["Freeze ranked successor roster at BD-123", "Record SYS-GAS-2 unfilled and proceed on SYS-HYD-1"]
+evidence_links = ["FINAL D-14", "BD-123", "§50", "§54.3"]
+status = "open"
+
+[[opens]]
+id = "OPEN-THESIS-5"
+aliases = ["OPEN-SPEC-BUNDLE-SOURCES"]
+question = "Which sibling sources and planning artifacts may be archived in Part 0's release bundle under their licences (A-09), where hosted, and who may read cited B7 artifacts."
+owner = "owner"
+owner_detail = "Owner and lead"
+decided_by = "Owner decision recorded as odr_ before implementation baseline freeze"
+default = "Bundle carries every planning-repository file and script and cites sibling commits by identity with a retrievable public snapshot; unshippable inputs are historical report only (GATE-SPEC-02)."
+blocks = ["GATE-SPEC-02"]
+blocking_milestones = ["M0"]
+needed_by = "2027-02-26"
+needed_by_display = "Before the first implementation baseline is frozen"
+options = ["Archive planning repo files and cite sibling commits by digest", "Expand release bundle archive scope under owner licence ruling"]
+evidence_links = ["A-09", "GATE-SPEC-02", "§54.3"]
+status = "open"

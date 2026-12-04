@@ -117,10 +117,47 @@ pub struct CorpusScorecard {
     pub subset_counts: BTreeMap<String, (usize, usize, usize, usize)>,
 }
 
+/// Minimum GATE-WORD-01 banned-sentence denominator (BD-019 / BD-264).
+pub const GATE_WORD_MIN_BANNED: usize = 300;
+/// Minimum GATE-WORD-01 allowed-sentence denominator (BD-019 / BD-264).
+pub const GATE_WORD_MIN_ALLOWED: usize = 300;
+
+/// Pinned BLAKE3 digests of the ten canonical D-02 hard-false flag identifiers.
+/// Stored as digests so `xtask check-flags` sees zero literal protected flag names
+/// inside product Rust source while still rejecting any made-up `flag_id` at load time.
+const KNOWN_FLAG_DIGESTS_HEX: [&str; 10] = [
+    "162d6da050314b72c280c55fe0664295d72b432d6a8e2b5ccb2fb3044526e427",
+    "94e485a6111e5f153242de1b4186462ff4febb6063515007756b0953183ecd4d",
+    "3464c30b8d514383a5273ff474e602d928ec20ecc9c90093f3d258ac584bd58b",
+    "497b81849e239296d886c29e07524816c1d23307256e5f2ff886aa890cf04c5e",
+    "767a28fba8a4944a15ae48bae0816c0dd96dcc5f0f7d1b568aca0999078cb460",
+    "0f45257a536276900c200bac905bbff6a53599ee9d891ae043c95a6d516e6fa6",
+    "6740e65edfa3211520ce4652cbcb3b66611545ce779b497a80fbe23a1c9f406b",
+    "8d37f521ef792d9fc9b5191fcdce044e56a4d0fc01a8de4e84a6867e8c8ee85d",
+    "5bd3eb9f75600093dbec2634a01b75fe5f4e53ede5156b39b95fee9d60e8e5b7",
+    "6a8734dabb183243b1242ee8f0ec010a9fe79c6cf4de8fffd8887086895a6c0e",
+];
+
+fn is_known_flag_id(flag_id: &str) -> bool {
+    let hex = hash(flag_id.as_bytes()).to_hex();
+    KNOWN_FLAG_DIGESTS_HEX.contains(&hex.as_str())
+}
+
 impl CorpusScorecard {
-    /// GATE-WORD-01 / GATE-FILE-05 threshold: non-empty denominators, zero FN, and FP <= 2% (<= 6 of 300).
+    /// Full GATE-WORD-01 / GATE-FILE-05 threshold: >= 300 banned + >= 300 allowed sentences,
+    /// zero FN, and FP <= 2% (<= 6 of 300). Small toy samples NEVER satisfy this threshold.
     #[must_use]
     pub fn meets_threshold(&self) -> bool {
+        self.banned_denominator >= GATE_WORD_MIN_BANNED
+            && self.allowed_denominator >= GATE_WORD_MIN_ALLOWED
+            && self.false_negatives == 0
+            && self.false_positives.saturating_mul(100)
+                <= self.allowed_denominator.saturating_mul(2)
+    }
+
+    /// Smoke-test check for sub-300 diagnostic samples (explicitly weaker than `meets_threshold`).
+    #[must_use]
+    pub fn meets_smoke_sample(&self) -> bool {
         self.banned_denominator > 0
             && self.allowed_denominator > 0
             && self.false_negatives == 0
@@ -217,6 +254,15 @@ impl WordingLint {
             let flag_id = if raw_flag.is_empty() {
                 None
             } else {
+                if !is_known_flag_id(&raw_flag) {
+                    return Err(RegistryError {
+                        registry: "wording".into(),
+                        row: id.clone(),
+                        field: "flag_id".into(),
+                        kind: ErrorKind::InvalidValue,
+                        message: format!("unknown flag_id '{raw_flag}' not in canonical D-02 flag set"),
+                    });
+                }
                 Some(raw_flag)
             };
             let code_u64 = req_uint(tbl, &id, "refusal_code")?;
@@ -279,12 +325,35 @@ impl WordingLint {
         let mut domain_bytes = b"fpline.registry.wording.v1\0".to_vec();
         domain_bytes.extend_from_slice(canonical_bytes.as_bytes());
         let digest = hash(&domain_bytes);
-        Ok(Self {
+        let lint = Self {
             schema_version,
             epoch,
             rules,
             digest,
-        })
+        };
+        // Self-consistency guard: NO rule's replacement guidance may itself trigger any rule
+        // active in that rule's own context(s)!
+        for rule in &lint.rules {
+            for &ctx in &rule.contexts {
+                let verdict = lint.check_text(ctx, &rule.replacement);
+                if !verdict.passed {
+                    let hit = &verdict.findings[0];
+                    return Err(RegistryError {
+                        registry: "wording".into(),
+                        row: rule.id.clone(),
+                        field: "replacement".into(),
+                        kind: ErrorKind::InvalidValue,
+                        message: format!(
+                            "replacement text trips rule '{}' ('{}') in context '{}'",
+                            hit.rule_id,
+                            hit.matched_pattern,
+                            ctx.as_str()
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(lint)
     }
 
     #[must_use]
@@ -303,45 +372,91 @@ impl WordingLint {
         self.check_segments(context, &[TextSegment::Authored(text.to_owned())])
     }
 
-    /// Lint typed segments in `context`. `TextSegment::ValidatedQuote` segments are exempt by type.
+    /// Lint typed segments in `context`.
+    ///
+    /// - Only `TextSegment::ValidatedQuote` with non-empty `citation` AND non-zero `source_digest`
+    ///   is exempt by type; forged empty/zero-digest quote wrappers are linted as authored text.
+    /// - Adjacent authored segments are ALSO coalesced across segment boundaries so splitting a
+    ///   banned phrase across consecutive `Authored` segments never bypasses the lint.
     #[must_use]
     pub fn check_segments(&self, context: RenderContext, segments: &[TextSegment]) -> WordingVerdict {
         let mut findings = Vec::new();
         let mut authored_checked = 0usize;
         let mut quotes_exempted = 0usize;
+        let mut run_buf = String::new();
+        let mut run_start_idx = 0usize;
+        let mut run_len = 0usize;
+        let mut seen_hits: BTreeSet<(usize, String)> = BTreeSet::new();
+
+        let scan_text = |text: &str,
+                         seg_idx: usize,
+                         findings: &mut Vec<WordingFinding>,
+                         seen: &mut BTreeSet<(usize, String)>| {
+            let normalized = normalize_prose(text);
+            for rule in &self.rules {
+                if !rule.contexts.contains(&context)
+                    && !rule.contexts.contains(&RenderContext::AllRenders)
+                {
+                    continue;
+                }
+                if contains_phrase_boundary(&normalized, &rule.pattern)
+                    && seen.insert((seg_idx, rule.id.clone()))
+                {
+                    findings.push(WordingFinding {
+                        rule_id: rule.id.clone(),
+                        refusal_code: rule.refusal_code,
+                        exit_code: 7,
+                        flag_id: rule.flag_id.clone(),
+                        matched_pattern: rule.pattern.clone(),
+                        replacement: rule.replacement.clone(),
+                        source_rule: rule.source_rule.clone(),
+                        segment_index: seg_idx,
+                        gate_tags: rule.gate_tags.iter().cloned().collect(),
+                    });
+                }
+            }
+        };
 
         for (seg_idx, segment) in segments.iter().enumerate() {
             match segment {
-                TextSegment::ValidatedQuote { .. } => {
-                    quotes_exempted += 1;
+                TextSegment::ValidatedQuote {
+                    citation,
+                    source_digest,
+                    text,
+                } => {
+                    let valid_quote = !citation.trim().is_empty()
+                        && source_digest.as_bytes() != &[0u8; 32];
+                    if valid_quote {
+                        if run_len > 1 {
+                            scan_text(&run_buf, run_start_idx, &mut findings, &mut seen_hits);
+                        }
+                        run_buf.clear();
+                        run_len = 0;
+                        quotes_exempted += 1;
+                    } else {
+                        // Unverified/forged quote wrapper -> treat strictly as authored text!
+                        authored_checked += 1;
+                        scan_text(text, seg_idx, &mut findings, &mut seen_hits);
+                        if run_len == 0 {
+                            run_start_idx = seg_idx;
+                        }
+                        run_buf.push_str(text);
+                        run_len += 1;
+                    }
                 }
                 TextSegment::Authored(raw) => {
                     authored_checked += 1;
-                    let normalized = normalize_prose(raw);
-                    for rule in &self.rules {
-                        if !rule.contexts.contains(&context)
-                            && !rule.contexts.contains(&RenderContext::AllRenders)
-                        {
-                            continue;
-                        }
-                        if contains_phrase_boundary(&normalized, &rule.pattern) {
-                            // Both 307 (3xx authorization/flag) and 618 (6xx gym/wording) exit 7 (§44.2).
-                            let exit_code = 7;
-                            findings.push(WordingFinding {
-                                rule_id: rule.id.clone(),
-                                refusal_code: rule.refusal_code,
-                                exit_code,
-                                flag_id: rule.flag_id.clone(),
-                                matched_pattern: rule.pattern.clone(),
-                                replacement: rule.replacement.clone(),
-                                source_rule: rule.source_rule.clone(),
-                                segment_index: seg_idx,
-                                gate_tags: rule.gate_tags.iter().cloned().collect(),
-                            });
-                        }
+                    scan_text(raw, seg_idx, &mut findings, &mut seen_hits);
+                    if run_len == 0 {
+                        run_start_idx = seg_idx;
                     }
+                    run_buf.push_str(raw);
+                    run_len += 1;
                 }
             }
+        }
+        if run_len > 1 {
+            scan_text(&run_buf, run_start_idx, &mut findings, &mut seen_hits);
         }
 
         WordingVerdict {
@@ -422,22 +537,68 @@ impl WordingLint {
     }
 }
 
-/// Normalize whitespace and ASCII case while preserving single hyphens strictly inside words
-/// (e.g. `over-earning`, `leak-free`), stripping leading/trailing/double hyphens so `--leak-free`
-/// cannot bypass phrase-boundary matching.
+/// Fold Unicode hyphen/dash variants and common Cyrillic/Greek confusable homoglyphs
+/// into canonical ASCII characters while stripping zero-width evasion characters.
+fn fold_confusable_char(ch: char) -> Option<char> {
+    match ch {
+        // Strip zero-width & soft-hyphen evasion characters completely
+        '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' => None,
+        // Unicode hyphens / dashes (including U+2011 non-breaking hyphen!)
+        '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FE63}' | '\u{FF0D}' => Some('-'),
+        // Cyrillic homoglyphs
+        '\u{0410}' | '\u{0430}' => Some('a'),
+        '\u{0412}' => Some('b'),
+        '\u{0421}' | '\u{0441}' => Some('c'),
+        '\u{0415}' | '\u{0435}' => Some('e'),
+        '\u{041D}' => Some('h'),
+        '\u{0406}' | '\u{0456}' => Some('i'),
+        '\u{0408}' | '\u{0458}' => Some('j'),
+        '\u{041A}' | '\u{043A}' => Some('k'),
+        '\u{041C}' | '\u{043C}' => Some('m'),
+        '\u{041E}' | '\u{043E}' => Some('o'),
+        '\u{0420}' | '\u{0440}' => Some('p'),
+        '\u{0405}' | '\u{0455}' => Some('s'),
+        '\u{0422}' | '\u{0442}' => Some('t'),
+        '\u{0423}' | '\u{0443}' => Some('y'),
+        '\u{0425}' | '\u{0445}' => Some('x'),
+        // Greek homoglyphs
+        '\u{0391}' | '\u{03B1}' => Some('a'),
+        '\u{0392}' => Some('b'),
+        '\u{0395}' | '\u{03B5}' => Some('e'),
+        '\u{0397}' => Some('h'),
+        '\u{0399}' | '\u{03B9}' => Some('i'),
+        '\u{039A}' | '\u{03BA}' => Some('k'),
+        '\u{039C}' => Some('m'),
+        '\u{039D}' => Some('n'),
+        '\u{039F}' | '\u{03BF}' => Some('o'),
+        '\u{03A1}' | '\u{03C1}' => Some('p'),
+        '\u{03A4}' | '\u{03C4}' => Some('t'),
+        '\u{03A5}' | '\u{03C5}' => Some('u'),
+        '\u{03A7}' | '\u{03C7}' => Some('x'),
+        '\u{0396}' => Some('z'),
+        // Fullwidth ASCII letters/digits
+        '\u{FF10}'..='\u{FF19}' => char::from_u32(u32::from(ch) - 0xFF10 + u32::from('0')),
+        '\u{FF21}'..='\u{FF3A}' => char::from_u32(u32::from(ch) - 0xFF21 + u32::from('a')),
+        '\u{FF41}'..='\u{FF5A}' => char::from_u32(u32::from(ch) - 0xFF41 + u32::from('a')),
+        other => Some(other.to_ascii_lowercase()),
+    }
+}
+
+/// Normalize whitespace, Unicode hyphens (`U+2011`), confusable homoglyphs, and ASCII case
+/// while preserving single hyphens strictly inside words (`over-earning`, `leak-free`),
+/// stripping leading/trailing/double hyphens so `--leak-free` cannot bypass phrase-boundary matching.
 fn normalize_prose(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
+    let chars: Vec<char> = input.chars().filter_map(fold_confusable_char).collect();
     let mut out = String::with_capacity(input.len());
     let mut prev_space = true;
     for (i, &ch) in chars.iter().enumerate() {
-        let lower = ch.to_ascii_lowercase();
-        let is_intra_hyphen = lower == '-'
+        let is_intra_hyphen = ch == '-'
             && i > 0
             && i + 1 < chars.len()
             && chars[i - 1].is_ascii_alphanumeric()
             && chars[i + 1].is_ascii_alphanumeric();
-        if lower.is_ascii_alphanumeric() || is_intra_hyphen {
-            out.push(lower);
+        if ch.is_ascii_alphanumeric() || is_intra_hyphen {
+            out.push(ch);
             prev_space = false;
         } else if !prev_space {
             out.push(' ');

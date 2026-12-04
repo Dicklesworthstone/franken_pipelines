@@ -1,0 +1,848 @@
+//! Strict OPEN decision queue registry (`registries/open.toml`) and Owner Decision Records (`odr_`).
+//!
+//! Enforces **GATE-OPEN-01** (§54.2, §54.5, BD-047):
+//! - Every row has an owner, deciding evidence (`decided_by`), fail-closed `default`,
+//!   explicit non-empty `blocks` (or `["none"]`), non-empty `options`, and `needed_by`.
+//! - Canonical IDs and aliases are unique with zero collisions.
+//! - Rows are deterministically ordered by `(needed_by, id)` so the canonical digest
+//!   is invariant to input row permutation.
+//! - `OwnerDecisionRecord` (`odr_`) binds `open_id`, `question_digest`, `decision`,
+//!   `decider_role`, `decided_at`, non-empty `evidence[]`, optional `supersedes`,
+//!   `affected_sections[]`, validated `gates_rerun[]`, and optional `adr`/`scope`/`expires_at`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fpline_core::Digest;
+use fpline_core::hash::{Hasher, hash};
+
+use crate::toml::{self, Table, Value};
+use crate::{ErrorKind, MAX_REGISTRY_BYTES, RegistryError, SCHEMA_VERSION};
+
+/// Who owns and may close an OPEN item (§54.5 rule 2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum OpenOwnerClass {
+    Owner,
+    OwnerWithCounsel,
+    Lead,
+    Section,
+}
+
+impl OpenOwnerClass {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "owner" => Some(Self::Owner),
+            "owner_with_counsel" => Some(Self::OwnerWithCounsel),
+            "lead" => Some(Self::Lead),
+            "section" => Some(Self::Section),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::OwnerWithCounsel => "owner_with_counsel",
+            Self::Lead => "lead",
+            Self::Section => "section",
+        }
+    }
+
+    /// True if this item belongs to the §54.2 Owner Decision Queue (only closed by `odr_`).
+    #[must_use]
+    pub const fn is_owner_queue(self) -> bool {
+        matches!(self, Self::Owner | Self::OwnerWithCounsel)
+    }
+}
+
+/// Lifecycle status of a row in `registries/open.toml`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum OpenStatus {
+    Open,
+    Partial,
+    Resolved,
+}
+
+impl OpenStatus {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "open" => Some(Self::Open),
+            "partial" => Some(Self::Partial),
+            "resolved" => Some(Self::Resolved),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Partial => "partial",
+            Self::Resolved => "resolved",
+        }
+    }
+}
+
+/// One validated row in `registries/open.toml`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenRow {
+    pub id: String,
+    pub aliases: Vec<String>,
+    pub question: String,
+    pub owner: OpenOwnerClass,
+    pub owner_detail: String,
+    pub decided_by: String,
+    pub default: String,
+    pub blocks: Vec<String>,
+    pub blocking_milestones: Vec<String>,
+    pub needed_by: String,
+    pub needed_by_display: String,
+    pub options: Vec<String>,
+    pub evidence_links: Vec<String>,
+    pub status: OpenStatus,
+    pub question_digest: Digest,
+}
+
+impl OpenRow {
+    /// True if `blocks` names at least one concrete target (i.e., not `["none"]`).
+    #[must_use]
+    pub fn blocks_anything(&self) -> bool {
+        !(self.blocks.len() == 1 && self.blocks[0] == "none")
+    }
+}
+
+/// Loaded, validated, canonically ordered OPEN decision queue registry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenRegistry {
+    epoch: u64,
+    rows: Vec<OpenRow>,
+    id_index: BTreeMap<String, usize>,
+    alias_index: BTreeMap<String, usize>,
+    canonical: String,
+    digest: Digest,
+    authored_digest: Digest,
+}
+
+impl OpenRegistry {
+    /// Load and validate `registries/open.toml` under GATE-OPEN-01.
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let authored_digest = hash(text.as_bytes());
+        let mut doc = toml::parse(text)
+            .map_err(|e| err("<document>", "<syntax>", ErrorKind::Syntax, e))?;
+
+        let version = req_uint(&doc, "<document>", "schema_version")?;
+        if version != u64::from(SCHEMA_VERSION) {
+            return Err(err(
+                "<document>",
+                "schema_version",
+                ErrorKind::UnsupportedSchema,
+                "only schema_version = 1 is supported",
+            ));
+        }
+        let reg_name = req_string(&doc, "<document>", "registry")?;
+        if reg_name != "open" {
+            return Err(err(
+                "<document>",
+                "registry",
+                ErrorKind::InvalidValue,
+                "registry must be \"open\"",
+            ));
+        }
+        let epoch = req_uint(&doc, "<document>", "epoch")?;
+        if epoch == 0 {
+            return Err(err(
+                "<document>",
+                "epoch",
+                ErrorKind::InvalidValue,
+                "epoch must be positive",
+            ));
+        }
+        for key in doc.keys() {
+            if !matches!(key.as_str(), "registry" | "schema_version" | "epoch" | "opens") {
+                return Err(err(
+                    "<document>",
+                    key,
+                    ErrorKind::UnknownField,
+                    "unexpected top-level field in open.toml",
+                ));
+            }
+        }
+
+        let raw_rows = match doc.remove("opens") {
+            Some(Value::Array(arr)) if !arr.is_empty() => arr,
+            Some(Value::Array(_)) => {
+                return Err(err(
+                    "<document>",
+                    "opens",
+                    ErrorKind::InvalidValue,
+                    "opens array must not be empty",
+                ));
+            }
+            Some(_) => {
+                return Err(err(
+                    "<document>",
+                    "opens",
+                    ErrorKind::WrongType,
+                    "opens must be an array of [[opens]] tables",
+                ));
+            }
+            None => {
+                return Err(err(
+                    "<document>",
+                    "opens",
+                    ErrorKind::MissingField,
+                    "required [[opens]] rows are absent",
+                ));
+            }
+        };
+
+        let mut parsed_pairs: Vec<(OpenRow, Value)> = Vec::with_capacity(raw_rows.len());
+        let mut seen_ids = BTreeSet::new();
+        let mut seen_aliases = BTreeSet::new();
+
+        for (idx, val) in raw_rows.into_iter().enumerate() {
+            let Value::Table(table) = val else {
+                return Err(err(
+                    &format!("opens[{idx}]"),
+                    "opens",
+                    ErrorKind::WrongType,
+                    "expected [[opens]] row table",
+                ));
+            };
+            let row = parse_open_row(&table, idx)?;
+            if !seen_ids.insert(row.id.clone()) {
+                return Err(err(
+                    &row.id,
+                    "id",
+                    ErrorKind::DuplicateIdentity,
+                    "duplicate canonical OPEN id",
+                ));
+            }
+            for alias in &row.aliases {
+                if alias == &row.id || !seen_aliases.insert(alias.clone()) {
+                    return Err(err(
+                        &row.id,
+                        "aliases",
+                        ErrorKind::DuplicateIdentity,
+                        format!("duplicate or self-colliding alias '{alias}'"),
+                    ));
+                }
+            }
+            parsed_pairs.push((row, Value::Table(table)));
+        }
+
+        // Cross-check that no alias collides with any canonical OPEN id.
+        for (row, _) in &parsed_pairs {
+            for alias in &row.aliases {
+                if seen_ids.contains(alias) {
+                    return Err(err(
+                        &row.id,
+                        "aliases",
+                        ErrorKind::DuplicateIdentity,
+                        format!("alias '{alias}' collides with a canonical OPEN id"),
+                    ));
+                }
+            }
+        }
+
+        // Deterministic sort by `(needed_by, id)` invariant to input permutation!
+        parsed_pairs.sort_by(|(a, _), (b, _)| {
+            a.needed_by
+                .cmp(&b.needed_by)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        let mut rows = Vec::with_capacity(parsed_pairs.len());
+        let mut canonical_rows = Vec::with_capacity(parsed_pairs.len());
+        let mut id_index = BTreeMap::new();
+        let mut alias_index = BTreeMap::new();
+        for (pos, (row, table_val)) in parsed_pairs.into_iter().enumerate() {
+            id_index.insert(row.id.clone(), pos);
+            for alias in &row.aliases {
+                alias_index.insert(alias.clone(), pos);
+            }
+            rows.push(row);
+            canonical_rows.push(table_val);
+        }
+
+        doc.insert("opens".into(), Value::Array(canonical_rows));
+        let canonical = toml::canonical(&doc);
+        if canonical.len() > MAX_REGISTRY_BYTES {
+            return Err(err(
+                "<document>",
+                "<canonical>",
+                ErrorKind::InvalidValue,
+                "canonical open.toml exceeds the 4 MiB bound",
+            ));
+        }
+        let digest = hash(canonical.as_bytes());
+
+        Ok(Self {
+            epoch,
+            rows,
+            id_index,
+            alias_index,
+            canonical,
+            digest,
+            authored_digest,
+        })
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[OpenRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub fn canonical_toml(&self) -> &str {
+        &self.canonical
+    }
+
+    /// Canonical BLAKE3 digest (invariant to input row permutation).
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// Raw authored file BLAKE3 digest (`§54.4`, BD-421 boundary).
+    #[must_use]
+    pub const fn authored_digest(&self) -> Digest {
+        self.authored_digest
+    }
+
+    /// Resolve either a canonical OPEN ID (`OPEN-010`) or any registered alias (`OPEN-EBB-HARVEST`).
+    #[must_use]
+    pub fn resolve_id(&self, id_or_alias: &str) -> Option<&OpenRow> {
+        let key = id_or_alias.trim();
+        if let Some(&idx) = self.id_index.get(key) {
+            return self.rows.get(idx);
+        }
+        if let Some(&idx) = self.alias_index.get(key) {
+            return self.rows.get(idx);
+        }
+        None
+    }
+
+    /// Filter rows deterministically (preserving `(needed_by, id)` sort order).
+    #[must_use]
+    pub fn list(
+        &self,
+        owner_only: bool,
+        blocking_milestone: Option<&str>,
+        status: Option<OpenStatus>,
+    ) -> Vec<&OpenRow> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                if owner_only && !row.owner.is_owner_queue() {
+                    return false;
+                }
+                if let Some(m) = blocking_milestone
+                    && !row
+                        .blocking_milestones
+                        .iter()
+                        .any(|bm| bm.eq_ignore_ascii_case(m))
+                {
+                    return false;
+                }
+                if let Some(st) = status
+                    && row.status != st
+                {
+                    return false;
+                }
+                true
+            })
+            .collect()
+    }
+}
+
+/// Append-only Owner Decision Record (`odr_`, §54.5 rule 5, BD-047).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerDecisionRecord {
+    pub odr_id: String,
+    pub open_id: String,
+    pub question_digest: Digest,
+    pub decision: String,
+    pub decider_role: String,
+    pub decided_at: String,
+    pub evidence: Vec<Digest>,
+    pub supersedes: Option<String>,
+    pub affected_sections: Vec<String>,
+    pub gates_rerun: Vec<String>,
+    pub adr: Option<String>,
+    pub scope: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+/// Inputs to construct and validate a canonical `OwnerDecisionRecord`.
+#[derive(Clone, Debug)]
+pub struct OwnerDecisionInput {
+    pub open_id: String,
+    pub question_digest: Digest,
+    pub decision: String,
+    pub decider_role: String,
+    pub decided_at: String,
+    pub evidence: Vec<Digest>,
+    pub supersedes: Option<String>,
+    pub affected_sections: Vec<String>,
+    pub gates_rerun: Vec<String>,
+    pub adr: Option<String>,
+    pub scope: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+impl OwnerDecisionRecord {
+    /// Validate §54.5 rule 5 fields, verify every `gates_rerun[]` identifier against
+    /// registered gate IDs, and derive the deterministic `odr_<hex16>` identity.
+    pub fn build(input: OwnerDecisionInput) -> Result<Self, RegistryError> {
+        let open_id = input.open_id.trim();
+        if !open_id.starts_with("OPEN-") {
+            return Err(err(
+                open_id,
+                "open_id",
+                ErrorKind::InvalidValue,
+                "open_id must start with OPEN-",
+            ));
+        }
+        let decision = input.decision.trim();
+        if decision.is_empty() {
+            return Err(err(
+                open_id,
+                "decision",
+                ErrorKind::MissingField,
+                "decision text must be non-empty",
+            ));
+        }
+        let decider_role = input.decider_role.trim();
+        if decider_role.is_empty() {
+            return Err(err(
+                open_id,
+                "decider_role",
+                ErrorKind::MissingField,
+                "decider_role must be non-empty",
+            ));
+        }
+        let decided_at = input.decided_at.trim();
+        if decided_at.is_empty() {
+            return Err(err(
+                open_id,
+                "decided_at",
+                ErrorKind::MissingField,
+                "decided_at timestamp or ISO date must be non-empty",
+            ));
+        }
+        if input.evidence.is_empty() {
+            return Err(err(
+                open_id,
+                "evidence",
+                ErrorKind::MissingField,
+                "owner decision requires at least one evidence digest",
+            ));
+        }
+        for d in &input.evidence {
+            if d.as_bytes() == &[0u8; 32] {
+                return Err(err(
+                    open_id,
+                    "evidence",
+                    ErrorKind::InvalidValue,
+                    "evidence digest cannot be all-zero",
+                ));
+            }
+        }
+        if let Some(ref sup) = input.supersedes
+            && !sup.starts_with("odr_")
+        {
+            return Err(err(
+                open_id,
+                "supersedes",
+                ErrorKind::InvalidValue,
+                "supersedes must reference an existing odr_ identifier",
+            ));
+        }
+        for gate in &input.gates_rerun {
+            if !is_registered_gate_id(gate) {
+                return Err(err(
+                    open_id,
+                    "gates_rerun",
+                    ErrorKind::InvalidValue,
+                    format!("unregistered gate id '{gate}' in gates_rerun"),
+                ));
+            }
+        }
+
+        let odr_id = compute_odr_id(
+            open_id,
+            input.question_digest,
+            decision,
+            decider_role,
+            decided_at,
+            &input.evidence,
+            input.supersedes.as_deref(),
+            &input.gates_rerun,
+        );
+
+        Ok(Self {
+            odr_id,
+            open_id: open_id.to_owned(),
+            question_digest: input.question_digest,
+            decision: decision.to_owned(),
+            decider_role: decider_role.to_owned(),
+            decided_at: decided_at.to_owned(),
+            evidence: input.evidence,
+            supersedes: input.supersedes,
+            affected_sections: input.affected_sections,
+            gates_rerun: input.gates_rerun,
+            adr: input.adr,
+            scope: input.scope,
+            expires_at: input.expires_at,
+        })
+    }
+}
+
+/// Deterministic `odr_<hex16>` identity over canonical decision fields.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn compute_odr_id(
+    open_id: &str,
+    question_digest: Digest,
+    decision: &str,
+    decider_role: &str,
+    decided_at: &str,
+    evidence: &[Digest],
+    supersedes: Option<&str>,
+    gates_rerun: &[String],
+) -> String {
+    fn lp(h: &mut Hasher, s: &str) {
+        h.update(&(s.len() as u32).to_le_bytes());
+        h.update(s.as_bytes());
+    }
+    let mut h = Hasher::new();
+    h.update(b"fpline.odr.v1\0");
+    lp(&mut h, open_id);
+    h.update(question_digest.as_bytes());
+    lp(&mut h, decision);
+    lp(&mut h, decider_role);
+    lp(&mut h, decided_at);
+    h.update(&(evidence.len() as u32).to_le_bytes());
+    for d in evidence {
+        h.update(d.as_bytes());
+    }
+    lp(&mut h, supersedes.unwrap_or(""));
+    h.update(&(gates_rerun.len() as u32).to_le_bytes());
+    for g in gates_rerun {
+        lp(&mut h, g);
+    }
+    let digest = h.finalize();
+    format!("odr_{}", &digest.to_hex()[..16])
+}
+
+/// Canonical registered M0-M6 gate and known-answer IDs (§52.3, §54.2).
+///
+/// Scoped gate ids such as `GATE-DATA-10/M5/partner` are accepted when the base id
+/// before the first `/` is registered and every trailing path segment is non-empty ASCII.
+#[must_use]
+pub fn is_registered_gate_id(gate_id: &str) -> bool {
+    let trimmed = gate_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return false;
+    }
+    let (base, scope_rest) = match trimmed.split_once('/') {
+        Some((b, r)) => (b, Some(r)),
+        None => (trimmed, None),
+    };
+    if let Some(rest) = scope_rest
+        && (rest.is_empty()
+            || rest.split('/').any(|seg| {
+                seg.is_empty()
+                    || !seg
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }))
+    {
+        return false;
+    }
+    REGISTERED_GATE_IDS.contains(&base)
+}
+
+const REGISTERED_GATE_IDS: &[&str] = &[
+    // M0 foundation & governance gates
+    "GATE-OPEN-01",
+    "GATE-WORD-01",
+    "GATE-REF-01",
+    "GATE-VERBS-01",
+    "GATE-PLAN-LINT-01",
+    "GATE-GATE-01",
+    "GATE-SPEC-01",
+    "GATE-SPEC-02",
+    "GATE-TRENCH-LAB-01",
+    "GATE-COUP-01",
+    "GATE-COUP-02",
+    "GATE-COUP-03",
+    // Ratebase & tariff gates
+    "GATE-RB-01",
+    "GATE-RB-02",
+    "GATE-CBR-03",
+    "GATE-PROG-01",
+    "GATE-TRF-01",
+    "GATE-TRF-02",
+    "GATE-TRF-03",
+    "GATE-TRF-COS",
+    // Data, scheduling, filing, crosswalk, core
+    "GATE-DATA-04",
+    "GATE-DATA-05",
+    "GATE-DATA-10",
+    "GATE-SCHED-03",
+    "GATE-FILE-01",
+    "GATE-FILE-02",
+    "GATE-FILE-03",
+    "GATE-FILE-04",
+    "GATE-FILE-05",
+    "GATE-CORE-18",
+    "GATE-CORE-20",
+    "GATE-NET-XWALK-01",
+    "GATE-NET-RECON-01",
+    "GATE-SYS-01",
+    "GATE-REG-01",
+    // Integrity, safety, emissions, storage, finance
+    "GATE-GIRTH-PUB-01",
+    "GATE-GIRTH-REPRO-01",
+    "GATE-HOOP-LDS-01",
+    "GATE-HOOP-SEV-01",
+    "GATE-BLOW-02",
+    "GATE-OT-01",
+    "GATE-DLV-05",
+    "GATE-DEC-01",
+    "GATE-DEC-03",
+    "GATE-WORK-01",
+    "GATE-WF-01",
+    "GATE-AGENDA-01",
+    "GATE-CEO-PLAY-01",
+    "GATE-MKT-03",
+    "GATE-MEAS-04",
+    "GATE-CAPX-01",
+    "GATE-STOR-02",
+    "GATE-STOR-03",
+    "GATE-CRYO-01",
+    // Physics, fluids, upstream leaf
+    "GATE-PHYS-VER",
+    "GATE-PHYS-THRU",
+    "GATE-PHYS-ADEQ",
+    "GATE-FSIM-LEAF-02",
+    "GATE-LIQ-EVENT-01",
+    "GATE-EOS-TABLE-01",
+    "GATE-LRS-META",
+    "GATE-UPSTREAM-01",
+    // Gym & statistical review
+    "GATE-GYM-HUMAN-01",
+    "GATE-GYM-ADVISE-01",
+    "GATE-GYM-RESPONSE-01",
+    "GATE-GYM-STATREV-01",
+    "GATE-GYM-AUDIT-01",
+    "GATE-GYM-BOUND-01",
+    "GATE-GYM-CHALLENGE-01",
+    "GATE-GYM-TV-01",
+    // Known-answer checks
+    "KA-RB-01",
+    "KA-RB-02",
+    "KA-RB-03",
+    "KA-RB-04",
+    "KA-RB-05",
+    "KA-DATA-05",
+    "KA-DATA-09",
+    "KA-DATA-10",
+    "KA-FLU-04",
+    "KA-FLU-08",
+    "KA-SUB-06",
+    "KA-SUB-13",
+    "KA-HOOP-03",
+    "KA-CAP-05",
+    "KA-LIQ-05",
+    "KA-MEAS-04",
+    "KA-MKT-01",
+    "KA-SCHED-03",
+    "KA-SCHED-05",
+    "KA-STOR-01",
+    "KA-STOR-02",
+    "KA-CRYO-01",
+];
+
+fn parse_open_row(table: &Table, idx: usize) -> Result<OpenRow, RegistryError> {
+    let fallback_row = format!("opens[{idx}]");
+    let id = req_string(table, &fallback_row, "id")?;
+    if !id.starts_with("OPEN-") {
+        return Err(err(
+            &id,
+            "id",
+            ErrorKind::InvalidValue,
+            "OPEN id must begin with \"OPEN-\"",
+        ));
+    }
+
+    const ALLOWED: &[&str] = &[
+        "id",
+        "aliases",
+        "question",
+        "owner",
+        "owner_detail",
+        "decided_by",
+        "default",
+        "blocks",
+        "blocking_milestones",
+        "needed_by",
+        "needed_by_display",
+        "options",
+        "evidence_links",
+        "status",
+    ];
+    for key in table.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return Err(err(
+                &id,
+                key,
+                ErrorKind::UnknownField,
+                "unknown field in [[opens]] row",
+            ));
+        }
+    }
+
+    let aliases = opt_string_array(table, &id, "aliases")?;
+    let question = req_string(table, &id, "question")?;
+    let owner_str = req_string(table, &id, "owner")?;
+    let owner = OpenOwnerClass::parse(&owner_str).ok_or_else(|| {
+        err(
+            &id,
+            "owner",
+            ErrorKind::InvalidValue,
+            format!("invalid owner class '{owner_str}'"),
+        )
+    })?;
+    let owner_detail = req_string(table, &id, "owner_detail")?;
+    let decided_by = req_string(table, &id, "decided_by")?;
+    let default = req_string(table, &id, "default")?;
+    let blocks = req_string_array(table, &id, "blocks")?;
+    if blocks.is_empty() {
+        return Err(err(
+            &id,
+            "blocks",
+            ErrorKind::MissingField,
+            "GATE-OPEN-01: blocks must be non-empty (use [\"none\"] when non-blocking)",
+        ));
+    }
+    let blocking_milestones = opt_string_array(table, &id, "blocking_milestones")?;
+    for ms in &blocking_milestones {
+        if !matches!(ms.as_str(), "M0" | "M1" | "M2" | "M3" | "M4" | "M5" | "M6") {
+            return Err(err(
+                &id,
+                "blocking_milestones",
+                ErrorKind::InvalidValue,
+                format!("invalid milestone '{ms}'; expected M0..M6"),
+            ));
+        }
+    }
+    let needed_by = req_string(table, &id, "needed_by")?;
+    let needed_by_display = req_string(table, &id, "needed_by_display")?;
+    let options = req_string_array(table, &id, "options")?;
+    if options.is_empty() {
+        return Err(err(
+            &id,
+            "options",
+            ErrorKind::MissingField,
+            "options must be non-empty",
+        ));
+    }
+    let evidence_links = opt_string_array(table, &id, "evidence_links")?;
+    let status_str = req_string(table, &id, "status")?;
+    let status = OpenStatus::parse(&status_str).ok_or_else(|| {
+        err(
+            &id,
+            "status",
+            ErrorKind::InvalidValue,
+            format!("invalid status '{status_str}'; expected open|partial|resolved"),
+        )
+    })?;
+
+    let mut qh = Hasher::new();
+    qh.update(b"fpline.open.question.v1\0");
+    qh.update(id.as_bytes());
+    qh.update(b"\0");
+    qh.update(question.as_bytes());
+    let question_digest = qh.finalize();
+
+    Ok(OpenRow {
+        id,
+        aliases,
+        question,
+        owner,
+        owner_detail,
+        decided_by,
+        default,
+        blocks,
+        blocking_milestones,
+        needed_by,
+        needed_by_display,
+        options,
+        evidence_links,
+        status,
+        question_digest,
+    })
+}
+
+fn req_uint(table: &Table, row: &str, field: &str) -> Result<u64, RegistryError> {
+    match table.get(field) {
+        Some(Value::Int(n)) if *n >= 0 => Ok(*n as u64),
+        Some(Value::Int(_)) => Err(err(row, field, ErrorKind::InvalidValue, "must be non-negative")),
+        Some(_) => Err(err(row, field, ErrorKind::WrongType, "expected unsigned integer")),
+        None => Err(err(row, field, ErrorKind::MissingField, "required field missing")),
+    }
+}
+
+fn req_string(table: &Table, row: &str, field: &str) -> Result<String, RegistryError> {
+    match table.get(field) {
+        Some(Value::Str(s)) if !s.trim().is_empty() => Ok(s.clone()),
+        Some(Value::Str(_)) => Err(err(row, field, ErrorKind::InvalidValue, "must not be empty")),
+        Some(_) => Err(err(row, field, ErrorKind::WrongType, "expected string")),
+        None => Err(err(row, field, ErrorKind::MissingField, "required field missing")),
+    }
+}
+
+fn req_string_array(table: &Table, row: &str, field: &str) -> Result<Vec<String>, RegistryError> {
+    match table.get(field) {
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::Str(s) if !s.trim().is_empty() => out.push(s.clone()),
+                    Value::Str(_) => {
+                        return Err(err(row, field, ErrorKind::InvalidValue, "array entry must not be empty"));
+                    }
+                    _ => return Err(err(row, field, ErrorKind::WrongType, "expected array of strings")),
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(err(row, field, ErrorKind::WrongType, "expected array of strings")),
+        None => Err(err(row, field, ErrorKind::MissingField, "required array missing")),
+    }
+}
+
+fn opt_string_array(table: &Table, row: &str, field: &str) -> Result<Vec<String>, RegistryError> {
+    if !table.contains_key(field) {
+        return Ok(Vec::new());
+    }
+    req_string_array(table, row, field)
+}
+
+fn err(row: &str, field: &str, kind: ErrorKind, message: impl Into<String>) -> RegistryError {
+    RegistryError {
+        registry: "open".into(),
+        row: row.into(),
+        field: field.into(),
+        kind,
+        message: message.into(),
+    }
+}

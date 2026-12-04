@@ -42,48 +42,71 @@ pub const OWNER_BLOCKS: &[RefusalOwnerBlock] = &[
     RefusalOwnerBlock { family: "1xx", start: 120, end: 129, owner_section: "§12" },
     RefusalOwnerBlock { family: "1xx", start: 130, end: 140, owner_section: "§13" },
     RefusalOwnerBlock { family: "1xx", start: 141, end: 149, owner_section: "§14" },
-    RefusalOwnerBlock { family: "1xx", start: 150, end: 169, owner_section: "§16-§18" },
+    RefusalOwnerBlock { family: "1xx", start: 151, end: 151, owner_section: "§16" },
+    RefusalOwnerBlock { family: "1xx", start: 154, end: 155, owner_section: "§18" },
+    RefusalOwnerBlock { family: "1xx", start: 158, end: 159, owner_section: "§16,§18" },
     RefusalOwnerBlock { family: "1xx", start: 170, end: 179, owner_section: "§20,§24" },
-    RefusalOwnerBlock { family: "1xx", start: 180, end: 189, owner_section: "§38" },
+    RefusalOwnerBlock { family: "1xx", start: 180, end: 187, owner_section: "§38" },
     // 2xx evidence (exit 3)
     RefusalOwnerBlock { family: "2xx", start: 201, end: 209, owner_section: "Plumb" },
-    RefusalOwnerBlock { family: "2xx", start: 210, end: 219, owner_section: "§15,§19" },
+    RefusalOwnerBlock { family: "2xx", start: 210, end: 219, owner_section: "§11,§15,§19" },
     RefusalOwnerBlock { family: "2xx", start: 220, end: 229, owner_section: "Plumb" },
-    RefusalOwnerBlock { family: "2xx", start: 230, end: 299, owner_section: "§19-§28" },
+    RefusalOwnerBlock { family: "2xx", start: 230, end: 299, owner_section: "§12-§28,§46-§50" },
     // 3xx authority, rights, naming, flag assertions (exit 7 per §44.2)
-    RefusalOwnerBlock { family: "3xx", start: 301, end: 399, owner_section: "§6,§19,§28" },
+    RefusalOwnerBlock { family: "3xx", start: 301, end: 399, owner_section: "§6,§19,§28,§45,§47" },
     // 4xx safety-semantic refusals (exit 7 per §44.2)
-    RefusalOwnerBlock { family: "4xx", start: 401, end: 499, owner_section: "§11-§18,§21-§23,§29" },
+    RefusalOwnerBlock { family: "4xx", start: 401, end: 499, owner_section: "§11-§18,§21-§24,§45" },
     // 5xx foundation, bridge, storage, repair, operational (OPEN-CORE-15)
-    RefusalOwnerBlock { family: "5xx", start: 500, end: 509, owner_section: "§40-§41" },
-    RefusalOwnerBlock { family: "5xx", start: 510, end: 529, owner_section: "§25" },
-    RefusalOwnerBlock { family: "5xx", start: 530, end: 559, owner_section: "§7.6,§39" },
-    RefusalOwnerBlock { family: "5xx", start: 560, end: 599, owner_section: "§39,§44" },
-    // 6xx gym / wording / episode refusals (ADR-LEAD-04: exit 7)
-    RefusalOwnerBlock { family: "6xx", start: 600, end: 699, owner_section: "§29" },
-    // 7xx commercial & regulatory legality (OPEN-CORE-14: exit 3)
-    RefusalOwnerBlock { family: "7xx", start: 700, end: 789, owner_section: "§20-§26" },
+    RefusalOwnerBlock { family: "5xx", start: 500, end: 509, owner_section: "§40-§41,§44" },
+    RefusalOwnerBlock { family: "5xx", start: 510, end: 521, owner_section: "§25" },
+    RefusalOwnerBlock { family: "5xx", start: 530, end: 559, owner_section: "§14,§39,§41,§45" },
+    RefusalOwnerBlock { family: "5xx", start: 560, end: 561, owner_section: "§6,§7,§39,§44" },
+    // 6xx gym / wording / episode refusals (ADR-LEAD-04: exit 7; assigned §7.6 blocks only)
+    RefusalOwnerBlock { family: "6xx", start: 601, end: 625, owner_section: "Part IV,§36" },
+    RefusalOwnerBlock { family: "6xx", start: 630, end: 632, owner_section: "§13" },
+    RefusalOwnerBlock { family: "6xx", start: 650, end: 650, owner_section: "§14" },
+    // 7xx commercial & regulatory legality (OPEN-CORE-14: exit 3; 799 is reserved)
+    RefusalOwnerBlock { family: "7xx", start: 700, end: 789, owner_section: "§16-§20,§26-§27" },
     RefusalOwnerBlock { family: "7xx", start: 790, end: 794, owner_section: "§27" },
     RefusalOwnerBlock { family: "7xx", start: 795, end: 798, owner_section: "§28" },
 ];
 
-/// Permanent tombstone table (BD-036, L8-07: tombstoned codes never appear as live rows).
+/// Reserved refusal code that may never appear as a live row (§7.6).
+pub const RESERVED_REFUSAL_CODE: u16 = 799;
+
+/// Complete §7.6 permanent tombstone table (all 13 retired codes, L8-07: never reused as live rows).
 pub const TOMBSTONES: &[TombstoneEntry] = &[
-    TombstoneEntry {
-        retired_code: 381,
-        replacement_code: 301,
-        reason: "Merged into canonical 301 under L8-07; preserved permanently for explanation only",
-    },
+    TombstoneEntry { retired_code: 150, replacement_code: 101, reason: "Retired under §7.6; replaced by 101 or 106" },
+    TombstoneEntry { retired_code: 152, replacement_code: 141, reason: "Retired under §7.6; replaced by 141 or 101" },
+    TombstoneEntry { retired_code: 153, replacement_code: 142, reason: "Retired under §7.6; replaced by 142 or 102" },
+    TombstoneEntry { retired_code: 156, replacement_code: 145, reason: "Retired under §7.6; replaced by 145 or 170" },
+    TombstoneEntry { retired_code: 157, replacement_code: 146, reason: "Retired under §7.6; replaced by 146 or 171" },
+    TombstoneEntry { retired_code: 188, replacement_code: 130, reason: "Retired under §7.6; replaced by 130 NewtonNonConvergence" },
+    TombstoneEntry { retired_code: 231, replacement_code: 220, reason: "Retired under §7.6; replaced by 220" },
+    TombstoneEntry { retired_code: 243, replacement_code: 221, reason: "Retired under §7.6; replaced by 221 VintageUnspecified" },
+    TombstoneEntry { retired_code: 244, replacement_code: 208, reason: "Retired under §7.6; replaced by 208 AvailabilityLookahead" },
+    TombstoneEntry { retired_code: 381, replacement_code: 301, reason: "Merged into canonical 301 under L8-07; preserved permanently for explanation only" },
+    TombstoneEntry { retired_code: 519, replacement_code: 560, reason: "Retired under §7.6; replaced by 560 KeyConflict" },
+    TombstoneEntry { retired_code: 531, replacement_code: 506, reason: "Retired under §7.6; replaced by 506 or 504" },
+    TombstoneEntry { retired_code: 766, replacement_code: 798, reason: "Retired under §7.6; replaced by 798 Page700IdentityUnexplained" },
 ];
 
-/// Directed cause-parent relations (PR5/PR6: nine relations across five parent groups).
+/// All 9 canonical §7.6 subset/cause-parent relations across the 5 parent groups (`230`, `203`, `206`, `207`, `601`),
+/// plus the §7.6 equivalence pair `138 ~ 605` (validated in `validate_cause_relations`).
 pub const CAUSE_RELATIONS: &[CauseRelation] = &[
-    CauseRelation { child_code: 540, parent_code: 541, note: "projection behind may follow active rebuild" },
-    CauseRelation { child_code: 542, parent_code: 506, note: "writer degradation may derive from storage/budget halt" },
-    CauseRelation { child_code: 561, parent_code: 560, note: "stale repair anchor relates to concurrent state conflict" },
-    CauseRelation { child_code: 625, parent_code: 602, note: "gym episode recovery routes relate to episode state validity" },
-    CauseRelation { child_code: 711, parent_code: 346, note: "public-naming legal screen distinct from private recipient scope" },
+    CauseRelation { child_code: 209, parent_code: 230, note: "209 subset of 230 EvidenceCeilingExceeded" },
+    CauseRelation { child_code: 123, parent_code: 203, note: "123 OutsideEosDomain subset of 203" },
+    CauseRelation { child_code: 132, parent_code: 203, note: "132 RungOutsideValidity subset of 203" },
+    CauseRelation { child_code: 407, parent_code: 203, note: "407 OutsideValidityCard subset of 203" },
+    CauseRelation { child_code: 241, parent_code: 206, note: "241 StaleSource subset of 206" },
+    CauseRelation { child_code: 404, parent_code: 206, note: "404 StaleAsCurrent subset of 206" },
+    CauseRelation { child_code: 248, parent_code: 207, note: "248 ConflictedLinkJoin subset of 207" },
+    CauseRelation { child_code: 630, parent_code: 601, note: "630 SealedWorldQuery subset of 601 SealedTruthAccess" },
+    CauseRelation { child_code: 650, parent_code: 601, note: "650 SealedMeasurementQuery subset of 601 SealedTruthAccess" },
 ];
+
+/// Symmetric equivalence pairs declared in §7.6 (`138 ~ 605`).
+pub const EQUIVALENT_CODES: &[(u16, u16)] = &[(138, 605)];
 
 /// Resolve a code through the tombstone table (for explanation surfaces only).
 #[must_use]
@@ -103,28 +126,89 @@ pub fn owner_block_for(code: u16) -> Option<RefusalOwnerBlock> {
         .find(|b| code >= b.start && code <= b.end)
 }
 
-/// Allowed process exit code(s) for a refusal code (§7.6, §44.2, ADR-LEAD-04, BD-036).
+/// Allowed process exit code(s) for a refusal row (§7.6, §44.2, ADR-LEAD-04, BD-036).
 ///
 /// Key exceptions:
 /// - 3xx (authority/walls/flags), 4xx (safety-semantic), and 6xx (gym/wording, ADR-LEAD-04) exit 7.
 /// - 505 (`CommitIndeterminate`) exits 9.
 /// - 506, 540, 541, 542, 543 exit 4 (transient / operational degradation).
 /// - 560, 561 exit 6 (optimistic concurrency / stale anchor).
-/// - 507 (`FoundationStale`) exits 0 (warning) or 8 (`--require-fresh`).
-/// - All other 5xx exit 8 (or 5 for foundation I/O).
+/// - 500–504, 507 (as a refusal), 508–521, 530–533, 550 exit 8 (verification/foundation failure;
+///   507 as a non-refusal warning envelope exits 0 with `refusal: null`, never as a refusal row!).
 /// - 1xx, 2xx, 7xx exit 3.
 /// - Exit 1 is NEVER legal for any designed refusal.
 #[must_use]
 pub fn allowed_exits_for_code(code: u16) -> &'static [u8] {
+    if resolve_tombstone(code).is_some() || code == RESERVED_REFUSAL_CODE || owner_block_for(code).is_none() {
+        return &[];
+    }
     match code {
         505 => &[9],
         506 | 540 | 541 | 542 | 543 => &[4],
         560 | 561 => &[6],
-        507 => &[0, 8],
-        500..=599 => &[5, 8],
+        500..=599 => &[8],
         300..=499 | 600..=699 => &[7],
-        100..=299 | 700..=799 => &[3],
+        100..=299 | 700..=798 => &[3],
         _ => &[],
+    }
+}
+
+/// Validate the static §7.6 cause-parent relation graph (non-tombstoned, in-block, acyclic, non-self).
+pub fn validate_cause_relations() -> Result<(), Vec<RegistryError>> {
+    let mut errors = Vec::new();
+    let mut parents_of: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
+    for rel in CAUSE_RELATIONS {
+        let label = format!("FPLINE-REF-{:03}->FPLINE-REF-{:03}", rel.child_code, rel.parent_code);
+        if rel.child_code == rel.parent_code {
+            errors.push(RegistryError {
+                registry: "refusals".into(),
+                row: label.clone(),
+                field: "cause_relation".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "self-referential cause-parent relation".into(),
+            });
+        }
+        for (role, code) in [("child", rel.child_code), ("parent", rel.parent_code)] {
+            if resolve_tombstone(code).is_some() || owner_block_for(code).is_none() {
+                errors.push(RegistryError {
+                    registry: "refusals".into(),
+                    row: label.clone(),
+                    field: role.into(),
+                    kind: ErrorKind::InvalidValue,
+                    message: format!("cause-parent {role} code {code} is tombstoned or outside owner blocks"),
+                });
+            }
+        }
+        parents_of.entry(rel.child_code).or_default().push(rel.parent_code);
+    }
+    // Check acyclicity.
+    for &start in parents_of.keys() {
+        let mut stack = vec![start];
+        let mut visited = BTreeSet::new();
+        while let Some(cur) = stack.pop() {
+            if let Some(ps) = parents_of.get(&cur) {
+                for &p in ps {
+                    if p == start {
+                        errors.push(RegistryError {
+                            registry: "refusals".into(),
+                            row: format!("FPLINE-REF-{start:03}"),
+                            field: "cause_relation".into(),
+                            kind: ErrorKind::InvalidValue,
+                            message: "cycle detected in cause-parent relation table".into(),
+                        });
+                        break;
+                    }
+                    if visited.insert(p) {
+                        stack.push(p);
+                    }
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
 }
 
@@ -192,6 +276,15 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
                 field: "code".into(),
                 kind: ErrorKind::DuplicateIdentity,
                 message: format!("duplicate refusal code {}", row.code),
+            });
+        }
+        if row.code == RESERVED_REFUSAL_CODE {
+            errors.push(RegistryError {
+                registry: "refusals".into(),
+                row: row_id.clone(),
+                field: "code".into(),
+                kind: ErrorKind::InvalidValue,
+                message: "code 799 is reserved and cannot be used as a live refusal row".into(),
             });
         }
         if let Some(tomb) = resolve_tombstone(row.code) {
@@ -263,6 +356,10 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
                 message: "refusal row must provide at least one typed fix action".into(),
             });
         }
+    }
+
+    if let Err(mut rel_errs) = validate_cause_relations() {
+        errors.append(&mut rel_errs);
     }
 
     if errors.is_empty() {
