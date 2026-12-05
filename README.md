@@ -4,7 +4,7 @@
 
 [![Status](https://img.shields.io/badge/status-early%20implementation-orange)](#honest-status)
 [![Plan](https://img.shields.io/badge/plan-24%2C467%20lines-2ea44f)](COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md)
-[![Beads](https://img.shields.io/badge/beads-361%20%C2%B7%201%2C541%20edges-1f6feb)](.beads/issues.jsonl)
+[![Beads](https://img.shields.io/badge/beads-372%20%C2%B7%201%2C587%20edges-1f6feb)](.beads/issues.jsonl)
 [![Runtime](https://img.shields.io/badge/runtime-asupersync%20%2B%20fsqlite-6f42c1)](#built-on)
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
 
@@ -33,16 +33,25 @@ The plan describes a system that keeps the evidence attached, end to end:
 
 ## Honest status
 
-- **Implementation has started.** The Rust workspace contains shared identity, deterministic arithmetic and
-  serialization libraries, a typed response protocol and evidence/support algebra, plus the bootstrap capture and repository checks in `xtask`. The integrated simulator,
-  agent gym, product CLI and production qualification gates remain incomplete. Each crate's `CONTRACT.md` records
-  its working scope and remaining gaps; library tests do not imply a completed milestone.
+- **Implementation is actively underway (28 workspace crates: 27 in `crates/` plus `xtask`).** Shared identity,
+  deterministic arithmetic, time/gas-day calendars, canonical TOML registries (`registries/*.toml` with all 272
+  refusal codes, verbs, IDs, D-02 flags, 353 gates, questions, obligations, and 6 automata), typed envelopes,
+  evidence/claim algebra, role authorization, table-driven automata (`fpline-automata`), `asupersync` runtime
+  confinement, CAS object store, multi-context authority ledger, `segments` + `fsqlite` projections with verified
+  `FMT-PROJ-1` warm-start checkpoints, `fplined` (`daemon` + governed `harvester` roles, `CELL-GATE` / `OB-M0-STOP`,
+  read-only `question.run`, NS-10 orientation), `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk
+  domain crates, and `xtask` governance checks are compiled and tested remotely via `rch`.
+- **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
+  closed; `xtask check-deps --live` remains blocked by an upstream `asupersync =0.7.0` / `fsqlite-func` transitive
+  `rand` dependency and `franken-*` license-file omissions conflicting with `L-4`; external-host harvest runs beyond
+  loopback fixtures and `BD-232` manual terms readings remain pending; and the M1–M6 hydraulic simulator, agent gym,
+  and `franken_accounting` bridge are not yet built. Each crate's `CONTRACT.md` records its exact working scope and
+  gaps.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
-  reassembles cleanly: its lint reports 0 errors, the 22-warning baseline and 272 registered refusal codes. It is
-  not at steady state.
-- **The beads number 361:** 185 tasks, 106 tests and 70 epics, with 1,541 dependency edges. The graph has no cycles,
-  BD-001 is its only root, and the delivery firewalls hold. They are not at steady state either: PR4, the last full
-  polishing round, still found material defects in every batch.
+  reassembles cleanly: `plan_lint.py --require-lmeaning --require-reg-parity` passes in TOML mode with 0 errors,
+  272 canonical refusal codes, and baseline parity.
+- **The bead graph holds 372 beads and 1,587 edges** (0 cycles; 9 bootstrap beads closed, including `BD-001`–`BD-007`,
+  plus bridge beads `BD-950`–`BD-956` tracking end-to-end integration closure).
 - **The statistics rules (D-21, D-24) are frozen but not converged.** No gym rank or interval is published until
   GATE-GYM-STATREV-01 closes.
 - **Some decisions are reserved for the owner, and each runs on a default until then.** They include whether real
@@ -103,27 +112,38 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-units` | Typed exact quantities, cited basis rows, gas and energy conversions, affine temperatures and explicit rounding |
 | `fpline-money` | Exact USD/CAD amounts, prices and invoice lines, dated FX Claims, conserving allocation and checked FA amount mapping |
 | `fpline-time` | Pinned timezone snapshots, DST-aware gas days and cycles, source-bound business and filing calendars, liquids nomination months, and temporal evidence filters |
-| `fpline-registry` | Strict typed registry loading for seven bootstrap families and support transform contracts, canonical TOML and BLAKE3 identities, scoped source metadata, and the `fpline_registry::run_cli` library entry point |
+| `fpline-registry` | Strict typed registry loading, embedded canonical `registries/*.toml` (272 refusal codes, verbs, IDs, D-02 flags, 353 gates/stages, questions), `BD-397` M0 gate evaluator kernel, wording checks, and `fpline_registry::run_cli` |
 | `fpline-envelope` | Bounded FMT-ENV-1 NDJSON, immutable assurance flags, typed actions and refusals, authenticated paging tokens, and terminal/unknown-outcome handling |
+| `fpline-runtime` | `asupersync` region/`Cx` confinement, durable atomic `publish_durable` rename+fsync storage, and bounded service budgets |
+| `fpline-object` | Content-addressed object store (CAS), chunked verified manifests, and `OB-SEAL` staging primitives |
+| `fpline-ledger` | Append-only multi-context authority log (`CELL-SRC`, `CELL-FIL`, `CELL-MAP`, `CELL-SCR`, `CELL-GATE`, `CELL-DEC`, `CELL-POST`, etc.) with witness-checked commits and deterministic replay |
+| `fpline-projection` | Read-side projection store over `segments` and `fsqlite` backends with verified `FMT-PROJ-1` CRC32C+BLAKE3 warm-start checkpoints and log-tail catch-up |
 | `fpline-claim` | Evidence/support algebra and exact calculations; immutable Claim, LegalFact and FilingFact records; explicit filing-vintage policies at pinned cuts; guarded confidentiality projections and conservative affine calibration transport |
 | `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
+| `fpline-automata` | Table-driven transition automata (`registries/automata/*.toml`), Tarjan SCC reachability/livelock verification, Petri P-invariant obligation conservation (`registries/obligations.toml`), and `OB-PIN`/`OB-OAC`/`OB-NONOTICE` clocks |
+| `fpline-forecast` | Typed pre-registered forecast records, lineage bindings, and proper-scoring primitives |
 | `fpline-verbs` | World-first key admission and registry-derived CLI parsing, help, robot-docs, MCP tool definitions and TUI discovery, joined to installed handler handles |
+| `fpline-service` (`fplined`) | Multi-role service (`daemon` + governed `harvester`), Unix-socket NDJSON dispatch, `CELL-GATE` / `OB-M0-STOP` gate authority, read-only `question.run` runner, NS-10 orientation, and warm-start checkpoint recovery |
 | `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
+| `fpline-harvest` | Source acquisition policy, shared host rate budgets, provenance receipts, and robots/terms enforcement |
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
 | `fpline-ratebase` | Five-year Kahn kernel, workbook reproduction, independently pinned filing operands and transformation ledgers, exact cohort/weight/row comparisons and current source-rights checks; identity and official-source qualification remain pending |
 | `fpline-crosswalk` | Indexed candidate blocking, exact overlap comparisons, explainable matching and EM; six source-bound identifier schemes, immutable history, explicit conflicts and guarded joins; independent statistical qualification remains pending |
-| `fpline-cli` (`fpline`) | Offline command discovery and public foundation pins from the binary’s build-time snapshot |
-| `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks |
+| `fpline-coupon` | Coupon and sealed-fixture verification helpers |
+| `fpline-cli` (`fpline`) | Bare `fpline` NS-10 orientation, unified 272 canonical refusals, universal `--schema`/`--help`, `robot-docs`, offline public snapshot inspection, and daemon-backed M0 verbs (`gate`, `obligation`, `question`, `ratebase`, `filing`, `open`, `survey`) |
+| `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks (`check-contract`, `check-budgets`, `check-flags`, `check-names`, `check-claims`, `check-roster`, `check-lifts`, `check-layers`, `check-stack-lock`, `check-deps`) |
 
-The `fpline` binary can inspect the public dependency snapshot offline. For example:
+The `fpline` binary supports bare orientation, schema discovery, and offline inspection of the public dependency snapshot (and talks to `fplined` over its Unix socket for live M0 reads and keyed writes). For example:
 
 ```bash
+fpline                                      # NS-10 orientation + top 3 M0 questions
 fpline stack show --row FD-FSQL-00
-fpline stack show --schema
-fpline robot-docs --verb stack.show
+fpline gate list --schema
+fpline question run --help
+fpline robot-docs --verb gate.decision.register
 ```
 
 Each command writes a single JSON envelope to stdout. `--human` adds a readable explanation on stderr.

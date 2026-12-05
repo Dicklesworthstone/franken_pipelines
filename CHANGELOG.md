@@ -1,11 +1,12 @@
 # Changelog
 
-All notable changes to franken_pipelines. The project is plan-only: there is no code, no tag and no GitHub
-Release yet, so everything below is unreleased.
+All notable changes to franken_pipelines. No tag or GitHub Release exists yet, so everything below is
+unreleased. Implementation is actively underway across 28 Rust workspace crates (27 in `crates/` plus `xtask`),
+with 9 bootstrap beads closed (`BD-001`–`BD-007` plus chores) and M0 product qualification still open.
 
 ## Scope and method
 
-Scope window: 2026-11-27 (the first research pass) to 2026-11-29 (publication on GitHub).
+Scope window: 2026-11-27 (the first research pass) to 2026-12-05 (active M0 implementation and bridge integration).
 
 - **Window.** The whole project history: no work predates the first research pass.
 - **Evidence.** Git history starts at publication, so the earlier history comes from the project's own records,
@@ -42,6 +43,8 @@ No tags or GitHub Releases exist; every row below is part of "Unreleased".
 | 2026-11-29 | PR4 and round 9 | The cross-model Claude round: 358 beads; 82 defects in groups A–K | [R9 lead decisions][r9] |
 | 2026-11-29 | PR5 (targeted) | Round 9's bead actions and one B04 review applied: 361 beads, 1,541 edges | [PR5 apply table][pr5] |
 | 2026-11-29 | Publication | Public repository with README, CHANGELOG, LICENSE and `.gitignore` | this file |
+| 2026-11-30..12-04 | Bootstrap & M0 crates | Closed `BD-001`–`BD-007`, built `xtask` checks, and implemented 27 Rust crates across S0/R/K/E/V/U layers | `Cargo.toml`, `xtask/CONTRACT.md` |
+| 2026-12-04..12-05 | Bridge integration | Emitted canonical `registries/*.toml` (272 refusals, 353 gates, questions, obligations, 6 automata), unified CLI + bare `fpline`, added `FMT-PROJ-1` warm-start checkpoints, wired `CELL-GATE`/`OB-M0-STOP`/`question.run`/`fplined --role harvester`, and activated `fpline-automata` (`BD-028`) | `registries/`, `crates/fpline-*`, `tests/e2e/bd-956-bridge-integration.sh` |
 
 ## Capability waves
 
@@ -146,10 +149,25 @@ final pair.
   `.gitignore`. The `.gitignore` keeps out local agent state, the bead snapshots, the assembly backups and the
   downloaded public datasets.
 
+### Implementation bring-up and bridge integration (2026-11-30 to 2026-12-05)
+
+**Delivered capability**
+- Closed bootstrap foundation beads `BD-001`–`BD-007` and recorded `OPEN-001 (b)` owner decision `odr_open_001_b_20261202_01`.
+- Built 28 active Rust workspace crates (`xtask` + 27 crates in `crates/`), including `fpline-core`, `fpline-formats`, `fpline-units`, `fpline-money`, `fpline-time`, `fpline-registry`, `fpline-envelope`, `fpline-runtime`, `fpline-object`, `fpline-ledger`, `fpline-projection`, `fpline-claim`, `fpline-authz`, `fpline-automata`, `fpline-forecast`, `fpline-verbs`, `fpline-service`, `fpline-cli`, `fpline-xbrl`, `fpline-harvest`, `fpline-filing`, `fpline-cos`, `fpline-tariff`, `fpline-regscreen`, `fpline-ratebase`, `fpline-crosswalk`, and `fpline-coupon`.
+- Emitted the canonical TOML registries (`registries/{refusals,verbs,ids,flags,gates,questions,obligations}.toml` and `registries/automata/*.toml`) verified by `plan_lint.py --require-lmeaning --require-reg-parity` (TOML mode, 272 canonical refusal codes, baseline parity) and `plan_render.py --self-test` (39/39 pass).
+- Unified `fpline-cli` on all 272 canonical refusal codes, added bare `fpline` NS-10 orientation and universal `--schema`/`--help`, and installed `gate.*`, `obligation.list`, `question.*`, `world.show`, and `survey.source.harvest` verbs.
+- Implemented verified `FMT-PROJ-1` CRC32C+BLAKE3 warm-start checkpoints across `segments` and `fsqlite` projection backends with automatic log-tail recovery in `fpline-service`.
+- Replaced the `fplined --role harvester` placeholder stub with a governed acquisition worker enforcing `OPEN-EBB-HARVEST`, `OPEN-DATA-KEY`, terms, robots, and host rate walls and writing CAS + `CELL-SRC` receipts.
+- Wired `CELL-GATE` / `OB-M0-STOP` (`BD-097`/`BD-310`) and read-only `question.run` (`BD-048`/`BD-096`) in `fpline-service`, compacted `fpline-registry` under its 6.0 kLOC budget, admitted all 15 `fsqlite*` sibling riders in `deny.toml`, enforced `FD-CORE-00` algebraic leaf feature closure in `xtask check-stack-lock`, and implemented/activated `fpline-automata` (`BD-028`).
+
+**Known open**
+- Milestone M0 qualification gates (`GATE-CORE-*`, `GATE-RB-*`) remain open until live verification closes them.
+- `xtask check-deps --live` remains blocked by an upstream `asupersync =0.7.0` / `fsqlite-func` transitive `rand` dependency and `franken-*` license-file packaging vs `L-4`.
+- External-host harvest runs beyond loopback fixtures, `BD-232` manual terms readings, and M1–M6 simulator/gym/accounting crates remain open.
+
 ## Closed workstreams
 
-None yet. All 361 beads are open, because implementation has not started. Each round's workstream
-is its review register and lead decisions, linked in each section above.
+Bootstrap foundation beads `BD-001`–`BD-007` (plus 2 bootstrap chores) are closed in `.beads/issues.jsonl` (9 of 372 beads closed; bridge beads `BD-950`–`BD-956` and active M0 beads are in progress or `batch_pending` awaiting orchestrator verification). Each planning round's workstream remains linked above.
 
 ## Representative commits
 
