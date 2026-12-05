@@ -54,6 +54,8 @@ pub enum ServiceRoleCap {
     RepairAdmin,
     Owner,
     Harvester,
+    CiGateRunner,
+    LeadDecision,
 }
 
 impl ServiceRoleCap {
@@ -67,6 +69,8 @@ impl ServiceRoleCap {
             Self::RepairAdmin => "repair-admin",
             Self::Owner => "owner",
             Self::Harvester => "harvester",
+            Self::CiGateRunner => "ci-gate-runner",
+            Self::LeadDecision => "lead-decision",
         }
     }
 }

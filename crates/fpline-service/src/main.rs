@@ -42,6 +42,12 @@ fn main() -> process::ExitCode {
     let mut credential_out: Option<PathBuf> = None;
     let mut owner_credential_out: Option<PathBuf> = None;
     let mut max_requests: Option<usize> = None;
+    let mut plan_path: Option<PathBuf> = None;
+    let mut once = false;
+    let mut allow_loopback = false;
+    let mut max_bytes: Option<usize> = None;
+    let mut curl_bin: Option<PathBuf> = None;
+    let mut now_unix: Option<i64> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -82,9 +88,45 @@ fn main() -> process::ExitCode {
                 }
                 i += 2;
             }
+            "--plan" if i + 1 < args.len() => {
+                plan_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--once" => {
+                once = true;
+                i += 1;
+            }
+            "--loopback-allow" => {
+                allow_loopback = true;
+                i += 1;
+            }
+            "--max-bytes" if i + 1 < args.len() => {
+                match args[i + 1].parse::<usize>() {
+                    Ok(n) if n > 0 => max_bytes = Some(n),
+                    _ => {
+                        eprintln!("invalid --max-bytes '{}'", args[i + 1]);
+                        return process::ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--curl-bin" if i + 1 < args.len() => {
+                curl_bin = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--now-unix" if i + 1 < args.len() => {
+                match args[i + 1].parse::<i64>() {
+                    Ok(n) => now_unix = Some(n),
+                    Err(_) => {
+                        eprintln!("invalid --now-unix '{}'", args[i + 1]);
+                        return process::ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--max-requests N]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -124,11 +166,16 @@ fn main() -> process::ExitCode {
     };
 
     if role == ProcessRole::Harvester {
-        eprintln!(
-            "fplined harvester role ready (data_dir={}, parsers remain sans-I/O over CAS)",
-            data_dir.display()
+        drop(node);
+        return run_harvester_role(
+            &data_dir,
+            plan_path.as_deref(),
+            once,
+            allow_loopback,
+            max_bytes,
+            curl_bin,
+            now_unix,
         );
-        return process::ExitCode::from(0);
     }
 
     let all_roles: BTreeSet<ServiceRoleCap> = [
@@ -297,4 +344,133 @@ fn main() -> process::ExitCode {
             process::ExitCode::from(5)
         }
     }
+}
+
+#[cfg(feature = "m0")]
+fn run_harvester_role(
+    data_dir: &std::path::Path,
+    plan_path: Option<&std::path::Path>,
+    once: bool,
+    allow_loopback: bool,
+    max_bytes: Option<usize>,
+    curl_bin: Option<PathBuf>,
+    now_unix: Option<i64>,
+) -> process::ExitCode {
+    use fpline_service::harvester::{
+        DefaultHarvesterTransport, HarvesterConfig, HarvesterEngine, load_plan_file,
+    };
+
+    let now_secs = now_unix.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(1_751_328_000)
+    });
+    let mut cfg = HarvesterConfig::new(data_dir.to_path_buf());
+    cfg.allow_loopback = allow_loopback;
+    if let Some(mb) = max_bytes {
+        cfg.max_bytes = mb;
+    }
+    if let Some(cb) = curl_bin {
+        cfg.curl_bin = cb;
+    }
+
+    let mut plan_files: Vec<PathBuf> = Vec::new();
+    if let Some(p) = plan_path {
+        plan_files.push(p.to_path_buf());
+    } else {
+        let pending_dir = data_dir.join("harvester").join("pending_plans");
+        if let Ok(entries) = std::fs::read_dir(&pending_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                    plan_files.push(p);
+                }
+            }
+            plan_files.sort();
+        }
+    }
+
+    if plan_files.is_empty() {
+        let idle = JsonValue::Object(BTreeMap::from([
+            ("role".into(), JsonValue::string("harvester")),
+            ("status".into(), JsonValue::string("idle")),
+            ("once".into(), JsonValue::Bool(once)),
+            ("plans_processed".into(), JsonValue::unsigned(0)),
+            ("data_dir".into(), JsonValue::string(data_dir.display().to_string())),
+        ]));
+        if let Ok(bytes) = json::encode(&idle) {
+            let _ = std::io::stdout().write_all(&bytes);
+            let _ = std::io::stdout().write_all(b"\n");
+        }
+        return process::ExitCode::from(0);
+    }
+
+    let transport = DefaultHarvesterTransport {
+        allow_loopback: cfg.allow_loopback,
+        curl_bin: cfg.curl_bin.clone(),
+    };
+    let mut reports = Vec::new();
+    let mut total_refused = 0usize;
+    let mut total_errors = 0usize;
+    for pf in &plan_files {
+        let (hosts, items) = match load_plan_file(pf) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                eprintln!("fplined harvester plan error ({}): {e}", pf.display());
+                return process::ExitCode::from(2);
+            }
+        };
+        let mut engine = match HarvesterEngine::open(cfg.clone(), hosts, now_secs) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("fplined harvester init error: {e}");
+                return process::ExitCode::from(5);
+            }
+        };
+        let report = match engine.execute_batch(&items, &transport, now_secs) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("fplined harvester execution error: {e}");
+                return process::ExitCode::from(5);
+            }
+        };
+        total_refused += report.refused_count;
+        total_errors += report.error_count;
+        reports.push(report.to_json());
+        if once {
+            break;
+        }
+    }
+
+    let out = JsonValue::Object(BTreeMap::from([
+        ("role".into(), JsonValue::string("harvester")),
+        ("plans_processed".into(), JsonValue::unsigned(reports.len() as u64)),
+        ("reports".into(), JsonValue::Array(reports)),
+    ]));
+    if let Ok(bytes) = json::encode(&out) {
+        let _ = std::io::stdout().write_all(&bytes);
+        let _ = std::io::stdout().write_all(b"\n");
+    }
+    if total_errors > 0 {
+        process::ExitCode::from(4)
+    } else if total_refused > 0 {
+        process::ExitCode::from(3)
+    } else {
+        process::ExitCode::from(0)
+    }
+}
+
+#[cfg(not(feature = "m0"))]
+fn run_harvester_role(
+    _data_dir: &std::path::Path,
+    _plan_path: Option<&std::path::Path>,
+    _once: bool,
+    _allow_loopback: bool,
+    _max_bytes: Option<usize>,
+    _curl_bin: Option<PathBuf>,
+    _now_unix: Option<i64>,
+) -> process::ExitCode {
+    eprintln!("fplined harvester requires feature 'm0' (fpline-harvest)");
+    process::ExitCode::from(2)
 }

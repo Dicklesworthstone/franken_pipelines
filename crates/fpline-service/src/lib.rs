@@ -5,11 +5,21 @@
 
 pub mod daemon;
 mod domain_verbs;
+mod gate_verbs;
+#[cfg(feature = "m0")]
+pub mod harvester;
 pub mod idempotency;
+mod question_verbs;
 pub mod session;
 pub mod socket;
 
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
+#[cfg(feature = "m0")]
+pub use harvester::{
+    DefaultHarvesterTransport, HarvestItemOutcome, HarvestRunReport, HarvestTransport,
+    HarvestWorkItem, HarvesterConfig, HarvesterEngine, LoopbackHttpTransport, PinnedCurlTransport,
+    TransportResponse,
+};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

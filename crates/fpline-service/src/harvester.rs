@@ -1,0 +1,1010 @@
+//! Governed `fplined --role harvester` execution engine (`BD-953`, `§44.5`, `OPEN-SUB-12`).
+//!
+//! `ProcessRole::Harvester` is the sole process role permitted to perform outbound HTTP/HTTPS
+//! fetches. It enforces `fpline-harvest::governor::Governor` write-ahead budget persistence,
+//! `OPEN-EBB-HARVEST` and `OPEN-DATA-KEY` default walls, 90-day terms freshness, robots disallow,
+//! no-redirect / `Accept-Encoding: identity` / byte-cap transport rules, CAS `RawObject` storage,
+//! and immutable `HarvestRun` receipts in `ContextId::CellSrc`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use fpline_core::Digest;
+use fpline_core::hash::{hash, sha256_bytes};
+use fpline_envelope::{JsonValue, json};
+use fpline_harvest::TERMS_REVIEW_SECONDS;
+use fpline_harvest::governor::{
+    BudgetRequest, Governor, GovernorConfig, GovernorError, HostClass, HostConfig,
+    TransportOutcome,
+};
+use fpline_ledger::{ContextId, DeltaRecord, HeadWitness, LedgerStore};
+use fpline_object::{CasStore, RawProvenance};
+use fpline_runtime::storage::{
+    DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+};
+use fpline_time::{Instant, TimeEvidence, TimeSource};
+
+pub const DEFAULT_MAX_HARVEST_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_HARVESTER_UA: &str = "franken-pipelines-harvester/0.1 (+public-data-lane)";
+
+/// Runtime configuration for `HarvesterEngine`.
+#[derive(Clone, Debug)]
+pub struct HarvesterConfig {
+    pub data_dir: PathBuf,
+    pub allow_loopback: bool,
+    pub allow_ebb: bool,
+    pub allow_keyed: bool,
+    pub max_bytes: usize,
+    pub user_agent: String,
+    pub curl_bin: PathBuf,
+}
+
+impl HarvesterConfig {
+    #[must_use]
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            allow_loopback: false,
+            allow_ebb: false,
+            allow_keyed: false,
+            max_bytes: DEFAULT_MAX_HARVEST_BYTES,
+            user_agent: DEFAULT_HARVESTER_UA.to_owned(),
+            curl_bin: PathBuf::from("/usr/bin/curl"),
+        }
+    }
+}
+
+/// One planned source fetch item admitted by the harvester pre-flight checks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HarvestWorkItem {
+    pub request_id: String,
+    pub source_key: String,
+    pub feed: String,
+    pub endpoint: String,
+    pub host_class: HostClass,
+    pub requires_api_key: bool,
+    pub terms_resolved: bool,
+    pub terms_reviewed_at_unix: i64,
+    pub robots_disallowed: bool,
+    pub expected_format: String,
+}
+
+/// Raw HTTP response returned by a non-redirecting, non-decompressing transport.
+#[derive(Clone, Debug)]
+pub struct TransportResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub transfer_complete: bool,
+}
+
+/// Pluggable transport boundary (loopback HTTP for deterministic tests; pinned curl for HTTPS).
+pub trait HarvestTransport {
+    fn get(
+        &self,
+        endpoint: &str,
+        user_agent: &str,
+        max_bytes: usize,
+    ) -> Result<TransportResponse, String>;
+}
+
+/// Outcome recorded for one work item during a harvest run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HarvestItemOutcome {
+    Stored {
+        request_id: String,
+        source_key: String,
+        endpoint: String,
+        cas_root: String,
+        raw_sha256: String,
+        bytes: u64,
+        cell_src_seq: u64,
+        receipt_digest: String,
+    },
+    AlreadyCompleted {
+        request_id: String,
+        source_key: String,
+    },
+    Refused {
+        request_id: String,
+        source_key: String,
+        code: u16,
+        title: String,
+        detail: String,
+        network_attempted: bool,
+    },
+    HttpError {
+        request_id: String,
+        source_key: String,
+        status: u16,
+        consecutive_failures: u32,
+        paused: bool,
+    },
+    TransportError {
+        request_id: String,
+        source_key: String,
+        detail: String,
+        consecutive_failures: u32,
+        paused: bool,
+    },
+}
+
+impl HarvestItemOutcome {
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut m = BTreeMap::new();
+        match self {
+            Self::Stored {
+                request_id,
+                source_key,
+                endpoint,
+                cas_root,
+                raw_sha256,
+                bytes,
+                cell_src_seq,
+                receipt_digest,
+            } => {
+                m.insert("status".into(), JsonValue::string("stored"));
+                m.insert("request_id".into(), JsonValue::string(request_id));
+                m.insert("source_key".into(), JsonValue::string(source_key));
+                m.insert("endpoint".into(), JsonValue::string(endpoint));
+                m.insert("cas_root".into(), JsonValue::string(cas_root));
+                m.insert("raw_sha256".into(), JsonValue::string(raw_sha256));
+                m.insert("bytes".into(), JsonValue::unsigned(*bytes));
+                m.insert("cell_src_seq".into(), JsonValue::unsigned(*cell_src_seq));
+                m.insert("receipt_digest".into(), JsonValue::string(receipt_digest));
+                m.insert("network_attempted".into(), JsonValue::Bool(true));
+            }
+            Self::AlreadyCompleted {
+                request_id,
+                source_key,
+            } => {
+                m.insert("status".into(), JsonValue::string("already_completed"));
+                m.insert("request_id".into(), JsonValue::string(request_id));
+                m.insert("source_key".into(), JsonValue::string(source_key));
+                m.insert("network_attempted".into(), JsonValue::Bool(false));
+            }
+            Self::Refused {
+                request_id,
+                source_key,
+                code,
+                title,
+                detail,
+                network_attempted,
+            } => {
+                m.insert("status".into(), JsonValue::string("refused"));
+                m.insert("request_id".into(), JsonValue::string(request_id));
+                m.insert("source_key".into(), JsonValue::string(source_key));
+                m.insert("refusal_code".into(), JsonValue::unsigned(u64::from(*code)));
+                m.insert("title".into(), JsonValue::string(title));
+                m.insert("detail".into(), JsonValue::string(detail));
+                m.insert("network_attempted".into(), JsonValue::Bool(*network_attempted));
+            }
+            Self::HttpError {
+                request_id,
+                source_key,
+                status,
+                consecutive_failures,
+                paused,
+            } => {
+                m.insert("status".into(), JsonValue::string("http_error"));
+                m.insert("request_id".into(), JsonValue::string(request_id));
+                m.insert("source_key".into(), JsonValue::string(source_key));
+                m.insert("http_status".into(), JsonValue::unsigned(u64::from(*status)));
+                m.insert(
+                    "consecutive_failures".into(),
+                    JsonValue::unsigned(u64::from(*consecutive_failures)),
+                );
+                m.insert("paused".into(), JsonValue::Bool(*paused));
+                m.insert("network_attempted".into(), JsonValue::Bool(true));
+            }
+            Self::TransportError {
+                request_id,
+                source_key,
+                detail,
+                consecutive_failures,
+                paused,
+            } => {
+                m.insert("status".into(), JsonValue::string("transport_error"));
+                m.insert("request_id".into(), JsonValue::string(request_id));
+                m.insert("source_key".into(), JsonValue::string(source_key));
+                m.insert("detail".into(), JsonValue::string(detail));
+                m.insert(
+                    "consecutive_failures".into(),
+                    JsonValue::unsigned(u64::from(*consecutive_failures)),
+                );
+                m.insert("paused".into(), JsonValue::Bool(*paused));
+                m.insert("network_attempted".into(), JsonValue::Bool(true));
+            }
+        }
+        JsonValue::Object(m)
+    }
+}
+
+/// Summary emitted after executing a batch of planned harvest items.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HarvestRunReport {
+    pub items: Vec<HarvestItemOutcome>,
+    pub stored_count: usize,
+    pub refused_count: usize,
+    pub error_count: usize,
+    pub already_completed_count: usize,
+    pub governor_checkpoint_digest: String,
+}
+
+impl HarvestRunReport {
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(BTreeMap::from([
+            (
+                "items".into(),
+                JsonValue::Array(self.items.iter().map(HarvestItemOutcome::to_json).collect()),
+            ),
+            (
+                "stored_count".into(),
+                JsonValue::unsigned(self.stored_count as u64),
+            ),
+            (
+                "refused_count".into(),
+                JsonValue::unsigned(self.refused_count as u64),
+            ),
+            (
+                "error_count".into(),
+                JsonValue::unsigned(self.error_count as u64),
+            ),
+            (
+                "already_completed_count".into(),
+                JsonValue::unsigned(self.already_completed_count as u64),
+            ),
+            (
+                "governor_checkpoint_digest".into(),
+                JsonValue::string(&self.governor_checkpoint_digest),
+            ),
+        ]))
+    }
+}
+
+/// Pure-Rust HTTP/1.1 loopback transport restricted strictly to `127.0.0.1` / `localhost`.
+/// Never follows redirects and always sends `Accept-Encoding: identity`.
+pub struct LoopbackHttpTransport;
+
+impl HarvestTransport for LoopbackHttpTransport {
+    fn get(
+        &self,
+        endpoint: &str,
+        user_agent: &str,
+        max_bytes: usize,
+    ) -> Result<TransportResponse, String> {
+        let (scheme, host, port, path_query) = parse_endpoint_parts(endpoint)?;
+        if scheme != "http" || (host != "127.0.0.1" && host != "localhost") {
+            return Err(format!(
+                "loopback transport only permits http://127.0.0.1 or http://localhost, got {endpoint}"
+            ));
+        }
+        let port = port.unwrap_or(80);
+        let addr: SocketAddr = format!("127.0.0.1:{port}")
+            .parse()
+            .map_err(|e| format!("invalid loopback address: {e}"))?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| format!("connect {addr}: {e}"))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+        let req = format!(
+            "GET {path_query} HTTP/1.1\r\nHost: {host}:{port}\r\nUser-Agent: {user_agent}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|e| format!("write request: {e}"))?;
+        stream.flush().map_err(|e| format!("flush request: {e}"))?;
+
+        let cap = max_bytes.saturating_add(65_536);
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = stream.read(&mut buf).map_err(|e| format!("read response: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if raw.len().saturating_add(n) > cap {
+                return Err(format!("response exceeded {max_bytes} byte limit"));
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        parse_http_response(&raw, max_bytes)
+    }
+}
+
+/// Production HTTPS transport backed by pinned `/usr/bin/curl` (zero extra Rust HTTP crates).
+/// Enforces `--max-redirs 0`, `--proto =https`, `Accept-Encoding: identity`, and byte limits.
+pub struct PinnedCurlTransport {
+    pub curl_bin: PathBuf,
+}
+
+impl HarvestTransport for PinnedCurlTransport {
+    fn get(
+        &self,
+        endpoint: &str,
+        user_agent: &str,
+        max_bytes: usize,
+    ) -> Result<TransportResponse, String> {
+        let (scheme, _, _, _) = parse_endpoint_parts(endpoint)?;
+        if scheme != "https" {
+            return Err(format!(
+                "pinned curl transport requires https:// endpoint, got {endpoint}"
+            ));
+        }
+        if !self.curl_bin.is_file() {
+            return Err(format!(
+                "pinned curl binary not found at {}",
+                self.curl_bin.display()
+            ));
+        }
+        let out = Command::new(&self.curl_bin)
+            .args([
+                "--silent",
+                "--show-error",
+                "--include",
+                "--max-redirs",
+                "0",
+                "--proto",
+                "=https",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "30",
+                "--max-filesize",
+                &max_bytes.to_string(),
+                "-H",
+                "Accept-Encoding: identity",
+                "-H",
+                &format!("User-Agent: {user_agent}"),
+                endpoint,
+            ])
+            .output()
+            .map_err(|e| format!("spawn curl: {e}"))?;
+        if !out.status.success() && out.stdout.is_empty() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(format!("curl exited {}: {err}", out.status));
+        }
+        parse_http_response(&out.stdout, max_bytes)
+    }
+}
+
+/// Combined transport choosing loopback HTTP (only when explicitly enabled) or pinned HTTPS curl.
+pub struct DefaultHarvesterTransport {
+    pub allow_loopback: bool,
+    pub curl_bin: PathBuf,
+}
+
+impl HarvestTransport for DefaultHarvesterTransport {
+    fn get(
+        &self,
+        endpoint: &str,
+        user_agent: &str,
+        max_bytes: usize,
+    ) -> Result<TransportResponse, String> {
+        let (scheme, host, _, _) = parse_endpoint_parts(endpoint)?;
+        if scheme == "http" {
+            if !self.allow_loopback || (host != "127.0.0.1" && host != "localhost") {
+                return Err(format!(
+                    "non-HTTPS endpoint '{endpoint}' refused (loopback requires explicit --loopback-allow)"
+                ));
+            }
+            LoopbackHttpTransport.get(endpoint, user_agent, max_bytes)
+        } else {
+            PinnedCurlTransport {
+                curl_bin: self.curl_bin.clone(),
+            }
+            .get(endpoint, user_agent, max_bytes)
+        }
+    }
+}
+
+/// Stateful governed harvester integrating `CasStore`, `LedgerStore` (`CELL-SRC`), and `Governor`.
+pub struct HarvesterEngine {
+    config: HarvesterConfig,
+    cas: CasStore,
+    ledger: LedgerStore,
+    governor: Governor,
+    stack_lock_digest: Digest,
+}
+
+impl HarvesterEngine {
+    /// Open `CasStore`, `LedgerStore`, and restore or initialize persistent `Governor` state.
+    pub fn open(
+        config: HarvesterConfig,
+        hosts: Vec<HostConfig>,
+        now_unix: i64,
+    ) -> Result<Self, String> {
+        fs::create_dir_all(&config.data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        let harv_dir = config.data_dir.join("harvester");
+        fs::create_dir_all(&harv_dir).map_err(|e| format!("create harvester dir: {e}"))?;
+        let cas = CasStore::open(config.data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
+        let ledger = LedgerStore::open(config.data_dir.join("ledger"), "local-posix-fs")
+            .map_err(|e| format!("open ledger: {e}"))?;
+        let gov_cfg = GovernorConfig::new(hosts, hash(b"fpline.harvester.governor.seed.v1"))
+            .map_err(|e| format!("governor config: {e}"))?;
+        let chk_path = harv_dir.join("governor.chk");
+        let governor = if chk_path.is_file() {
+            let bytes = fs::read(&chk_path).map_err(|e| format!("read governor checkpoint: {e}"))?;
+            Governor::restore(gov_cfg, &bytes).map_err(|e| format!("restore governor checkpoint: {e}"))?
+        } else {
+            Governor::new(gov_cfg, Instant::from_unix_seconds(now_unix))
+        };
+        let mut engine = Self {
+            config,
+            cas,
+            ledger,
+            governor,
+            stack_lock_digest: hash(b"fpline.service.stack_lock.m0.v1"),
+        };
+        engine.persist_governor_checkpoint()?;
+        Ok(engine)
+    }
+
+    #[must_use]
+    pub fn governor(&self) -> &Governor {
+        &self.governor
+    }
+
+    #[must_use]
+    pub fn cas(&self) -> &CasStore {
+        &self.cas
+    }
+
+    #[must_use]
+    pub fn ledger(&self) -> &LedgerStore {
+        &self.ledger
+    }
+
+    fn persist_governor_checkpoint(&mut self) -> Result<Digest, String> {
+        let bytes = self
+            .governor
+            .checkpoint()
+            .map_err(|e| format!("encode governor checkpoint: {e}"))?;
+        let digest = hash(&bytes);
+        let harv_dir = self.config.data_dir.join("harvester");
+        let mut fs_impl = OsDurableFs::default();
+        publish_durable_with_fs(
+            &mut fs_impl,
+            &harv_dir,
+            "governor.chk",
+            &bytes,
+            IntegrityCheck::Blake3(digest),
+            DurabilityClass::Checkpoint,
+            false,
+        )
+        .map_err(|e| format!("persist governor checkpoint: {e}"))?;
+        Ok(digest)
+    }
+
+    /// Execute one batch of planned work items strictly under admission, terms, robots, and governor walls.
+    pub fn execute_batch<T: HarvestTransport>(
+        &mut self,
+        items: &[HarvestWorkItem],
+        transport: &T,
+        now_unix: i64,
+    ) -> Result<HarvestRunReport, String> {
+        let now = Instant::from_unix_seconds(now_unix);
+        let mut outcomes = Vec::with_capacity(items.len());
+        let mut stored_count = 0usize;
+        let mut refused_count = 0usize;
+        let mut error_count = 0usize;
+        let mut already_completed_count = 0usize;
+
+        for item in items {
+            let outcome = self.execute_item(item, transport, now)?;
+            match &outcome {
+                HarvestItemOutcome::Stored { .. } => stored_count += 1,
+                HarvestItemOutcome::AlreadyCompleted { .. } => already_completed_count += 1,
+                HarvestItemOutcome::Refused { .. } => refused_count += 1,
+                HarvestItemOutcome::HttpError { .. } | HarvestItemOutcome::TransportError { .. } => {
+                    error_count += 1;
+                }
+            }
+            outcomes.push(outcome);
+        }
+
+        let chk_digest = self.persist_governor_checkpoint()?;
+        Ok(HarvestRunReport {
+            items: outcomes,
+            stored_count,
+            refused_count,
+            error_count,
+            already_completed_count,
+            governor_checkpoint_digest: chk_digest.to_hex(),
+        })
+    }
+
+    fn execute_item<T: HarvestTransport>(
+        &mut self,
+        item: &HarvestWorkItem,
+        transport: &T,
+        now: Instant,
+    ) -> Result<HarvestItemOutcome, String> {
+        // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
+        if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
+            return Ok(HarvestItemOutcome::Refused {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                code: 340,
+                title: "TermsUnresolved".into(),
+                detail: "OPEN-EBB-HARVEST default forbids EBB collection or probing".into(),
+                network_attempted: false,
+            });
+        }
+        // 2. OPEN-DATA-KEY default wall (zero network bytes, zero budget spent).
+        if item.requires_api_key && !self.config.allow_keyed {
+            return Ok(HarvestItemOutcome::Refused {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                code: 340,
+                title: "TermsUnresolved".into(),
+                detail: "OPEN-DATA-KEY default permits keyless public sources only".into(),
+                network_attempted: false,
+            });
+        }
+        // 3. Terms resolution + 90-day review freshness check.
+        let now_secs = now.unix_seconds();
+        if !item.terms_resolved
+            || item.terms_reviewed_at_unix > now_secs
+            || now_secs.saturating_sub(item.terms_reviewed_at_unix) > TERMS_REVIEW_SECONDS
+        {
+            return Ok(HarvestItemOutcome::Refused {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                code: 340,
+                title: "TermsUnresolved".into(),
+                detail: "source terms are unresolved or older than 90 days".into(),
+                network_attempted: false,
+            });
+        }
+        // 4. Robots disallow check.
+        if item.robots_disallowed {
+            return Ok(HarvestItemOutcome::Refused {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                code: 341,
+                title: "RobotsDisallowed".into(),
+                detail: "robots.txt disallows automated harvest for this path".into(),
+                network_attempted: false,
+            });
+        }
+        // 5. Endpoint scheme & loopback gate.
+        let (scheme, host, _, _) = match parse_endpoint_parts(&item.endpoint) {
+            Ok(parts) => parts,
+            Err(msg) => {
+                return Ok(HarvestItemOutcome::Refused {
+                    request_id: item.request_id.clone(),
+                    source_key: item.source_key.clone(),
+                    code: 342,
+                    title: "InvalidEndpoint".into(),
+                    detail: msg,
+                    network_attempted: false,
+                });
+            }
+        };
+        if scheme == "http" && (!self.config.allow_loopback || (host != "127.0.0.1" && host != "localhost")) {
+            return Ok(HarvestItemOutcome::Refused {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                code: 342,
+                title: "InsecureEndpoint".into(),
+                detail: "http:// endpoints are forbidden outside explicit loopback test mode".into(),
+                network_attempted: false,
+            });
+        }
+
+        // 6. Idempotent completion guard (never double-spend budget or re-fetch).
+        let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
+        if self.governor.completed(req_digest) {
+            return Ok(HarvestItemOutcome::AlreadyCompleted {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+            });
+        }
+
+        // 7. Spend governor budget AND checkpoint write-ahead BEFORE sending any network bytes.
+        let binding = hash(
+            format!(
+                "fpline.harvest.bind.v1:{}:{}:{}",
+                item.source_key, item.feed, item.endpoint
+            )
+            .as_bytes(),
+        );
+        let budget_req = BudgetRequest {
+            request_id: req_digest,
+            binding,
+            endpoint: item.endpoint.clone(),
+            feed: item.feed.clone(),
+            pipeline_day: None,
+        };
+        let reservation = match self.governor.reserve(budget_req, now) {
+            Ok(r) => r,
+            Err(err) => {
+                let code = err.refusal_code().unwrap_or(345);
+                return Ok(HarvestItemOutcome::Refused {
+                    request_id: item.request_id.clone(),
+                    source_key: item.source_key.clone(),
+                    code,
+                    title: match err {
+                        GovernorError::HostBudgetExceeded { .. }
+                        | GovernorError::PipelineBudgetExceeded { .. }
+                        | GovernorError::FeedBusy => "HostBudgetExceeded".into(),
+                        _ => "GovernorRefused".into(),
+                    },
+                    detail: err.to_string(),
+                    network_attempted: false,
+                });
+            }
+        };
+        self.persist_governor_checkpoint()?;
+
+        // 8. Dispatch bounded, non-redirecting HTTP GET.
+        let resp = match transport.get(&item.endpoint, &self.config.user_agent, self.config.max_bytes) {
+            Ok(r) => r,
+            Err(detail) => {
+                let comp = self
+                    .governor
+                    .complete(&reservation, TransportOutcome::Failure, None, now)
+                    .map_err(|e| format!("governor complete failure: {e}"))?;
+                self.persist_governor_checkpoint()?;
+                return Ok(HarvestItemOutcome::TransportError {
+                    request_id: item.request_id.clone(),
+                    source_key: item.source_key.clone(),
+                    detail,
+                    consecutive_failures: comp.consecutive_failures,
+                    paused: comp.paused_until.is_some(),
+                });
+            }
+        };
+
+        let retry_after = resp
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+            .map(|(_, v)| v.as_str());
+
+        // 9. Redirects are NEVER auto-followed; account them in governor and refuse cleanly.
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+            let _ = self
+                .governor
+                .complete(&reservation, TransportOutcome::Http(resp.status), retry_after, now)
+                .map_err(|e| format!("governor complete redirect: {e}"))?;
+            self.persist_governor_checkpoint()?;
+            return Ok(HarvestItemOutcome::Refused {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                code: 342,
+                title: "RedirectNotFollowed".into(),
+                detail: format!("HTTP {} redirect refused without auto-following", resp.status),
+                network_attempted: true,
+            });
+        }
+
+        if !resp.transfer_complete || resp.body.len() > self.config.max_bytes {
+            let comp = self
+                .governor
+                .complete(&reservation, TransportOutcome::Failure, retry_after, now)
+                .map_err(|e| format!("governor complete incomplete: {e}"))?;
+            self.persist_governor_checkpoint()?;
+            return Ok(HarvestItemOutcome::TransportError {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                detail: "response transfer incomplete or exceeded max_bytes".into(),
+                consecutive_failures: comp.consecutive_failures,
+                paused: comp.paused_until.is_some(),
+            });
+        }
+
+        if resp.status != 200 {
+            let comp = self
+                .governor
+                .complete(&reservation, TransportOutcome::Http(resp.status), retry_after, now)
+                .map_err(|e| format!("governor complete http error: {e}"))?;
+            self.persist_governor_checkpoint()?;
+            return Ok(HarvestItemOutcome::HttpError {
+                request_id: item.request_id.clone(),
+                source_key: item.source_key.clone(),
+                status: resp.status,
+                consecutive_failures: comp.consecutive_failures,
+                paused: comp.paused_until.is_some(),
+            });
+        }
+
+        // 10. Persist RawObject into CAS with exact SHA-256 + BLAKE3 provenance.
+        let provenance = RawProvenance {
+            source_key: item.source_key.clone(),
+            parser_id: "fplined-harvester".into(),
+            parser_version: "0.1.0".into(),
+            locator: item.endpoint.clone(),
+            retrieved_at_utc: format!("unix:{now_secs}"),
+        };
+        let cas_receipt = self
+            .cas
+            .put_raw_object(&resp.body, provenance)
+            .map_err(|e| format!("cas put_raw_object: {e}"))?;
+        let sha256_hex = hex_bytes(&sha256_bytes(&resp.body));
+
+        let _ = self
+            .governor
+            .complete(&reservation, TransportOutcome::Http(200), retry_after, now)
+            .map_err(|e| format!("governor complete 200: {e}"))?;
+        self.persist_governor_checkpoint()?;
+
+        // 11. Append immutable HarvestRun receipt delta into CELL-SRC.
+        let payload_obj = JsonValue::Object(BTreeMap::from([
+            ("request_id".into(), JsonValue::string(&item.request_id)),
+            ("source_key".into(), JsonValue::string(&item.source_key)),
+            ("feed".into(), JsonValue::string(&item.feed)),
+            ("endpoint".into(), JsonValue::string(&item.endpoint)),
+            ("expected_format".into(), JsonValue::string(&item.expected_format)),
+            ("http_status".into(), JsonValue::unsigned(200)),
+            ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())),
+            ("raw_sha256".into(), JsonValue::string(&sha256_hex)),
+            ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)),
+            ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string())),
+        ]));
+        let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
+        let head = self.ledger.head(ContextId::CellSrc);
+        let delta = DeltaRecord {
+            kind: "harvest.run".into(),
+            lane: "harvester".into(),
+            subject: item.source_key.clone(),
+            cas_root: Some(cas_receipt.root),
+            refs: Vec::new(),
+            payload,
+        };
+        let witness = HeadWitness {
+            context: ContextId::CellSrc,
+            subject: "*".into(),
+            expected_seq: head.seq,
+            expected_digest: head.digest,
+        };
+        let writer = self
+            .ledger
+            .writer_owner(ContextId::CellSrc)
+            .unwrap_or("fplined-CELL-SRC")
+            .to_owned();
+        let evidence = TimeEvidence::new(TimeSource::Filing, now, Some(1))
+            .map_err(|e| format!("time evidence: {e}"))?;
+        let batch_receipt = self
+            .ledger
+            .append_batch(
+                ContextId::CellSrc,
+                format!("batch-src-{}", head.seq + 1),
+                &writer,
+                "m0-dev",
+                self.stack_lock_digest,
+                DurabilityClass::Durable,
+                vec![delta],
+                vec![witness],
+                Some(evidence),
+            )
+            .map_err(|e| format!("append CELL-SRC harvest receipt: {e}"))?;
+
+        Ok(HarvestItemOutcome::Stored {
+            request_id: item.request_id.clone(),
+            source_key: item.source_key.clone(),
+            endpoint: item.endpoint.clone(),
+            cas_root: cas_receipt.root.to_hex(),
+            raw_sha256: sha256_hex,
+            bytes: cas_receipt.total_bytes,
+            cell_src_seq: batch_receipt.seq,
+            receipt_digest: batch_receipt.digest.to_hex(),
+        })
+    }
+}
+
+/// Parse a JSON harvest plan file (`{ "hosts": [...], "items": [...] }`).
+pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkItem>), String> {
+    let bytes = fs::read(path).map_err(|e| format!("read harvest plan {}: {e}", path.display()))?;
+    let val = json::parse(&bytes).map_err(|e| format!("parse harvest plan JSON: {e}"))?;
+    let JsonValue::Object(root) = val else {
+        return Err("harvest plan root must be a JSON object".into());
+    };
+    let mut hosts = Vec::new();
+    if let Some(JsonValue::Array(arr)) = root.get("hosts") {
+        for h in arr {
+            let JsonValue::Object(hm) = h else {
+                return Err("host entry must be a JSON object".into());
+            };
+            let host = req_str(hm, "host")?;
+            let class = parse_host_class(
+                hm.get("class")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or("federal_bulk"),
+            )?;
+            let initial = json_u64(hm.get("initial_backoff_seconds")).unwrap_or(2) as u32;
+            let max = json_u64(hm.get("maximum_backoff_seconds")).unwrap_or(60) as u32;
+            hosts.push(HostConfig {
+                host,
+                class,
+                initial_backoff_seconds: initial,
+                maximum_backoff_seconds: max,
+            });
+        }
+    }
+    let Some(JsonValue::Array(raw_items)) = root.get("items") else {
+        return Err("harvest plan must contain an 'items' array".into());
+    };
+    let mut items = Vec::with_capacity(raw_items.len());
+    for raw in raw_items {
+        let JsonValue::Object(im) = raw else {
+            return Err("harvest item must be a JSON object".into());
+        };
+        let endpoint = req_str(im, "endpoint")?;
+        let host_class = parse_host_class(
+            im.get("host_class")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("federal_bulk"),
+        )?;
+        let item = HarvestWorkItem {
+            request_id: req_str(im, "request_id")?,
+            source_key: req_str(im, "source_key")?,
+            feed: im
+                .get("feed")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("public.feed")
+                .to_owned(),
+            endpoint: endpoint.clone(),
+            host_class,
+            requires_api_key: json_bool(im.get("requires_api_key")).unwrap_or(false),
+            terms_resolved: json_bool(im.get("terms_resolved")).unwrap_or(false),
+            terms_reviewed_at_unix: json_i64(im.get("terms_reviewed_at_unix")).unwrap_or(0),
+            robots_disallowed: json_bool(im.get("robots_disallowed")).unwrap_or(false),
+            expected_format: im
+                .get("expected_format")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("application/octet-stream")
+                .to_owned(),
+        };
+        if hosts.is_empty()
+            && let Ok((_, host, _, _)) = parse_endpoint_parts(&endpoint)
+            && !hosts.iter().any(|h| h.host == host)
+        {
+            hosts.push(HostConfig {
+                host,
+                class: host_class,
+                initial_backoff_seconds: 2,
+                maximum_backoff_seconds: 60,
+            });
+        }
+        items.push(item);
+    }
+    if hosts.is_empty() {
+        return Err("harvest plan requires at least one host configuration".into());
+    }
+    Ok((hosts, items))
+}
+
+pub fn parse_host_class(s: &str) -> Result<HostClass, String> {
+    match s {
+        "ebb" => Ok(HostClass::Ebb),
+        "sec_edgar" => Ok(HostClass::SecEdgar),
+        "eia_api" => Ok(HostClass::EiaApi),
+        "federal_bulk" => Ok(HostClass::FederalBulk),
+        "elibrary" => Ok(HostClass::ELibrary),
+        other => Err(format!("unknown host_class '{other}'")),
+    }
+}
+
+fn req_str(m: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, String> {
+    m.get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| format!("missing required string field '{key}'"))
+}
+
+fn json_bool(v: Option<&JsonValue>) -> Option<bool> {
+    match v {
+        Some(JsonValue::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+fn json_u64(v: Option<&JsonValue>) -> Option<u64> {
+    match v {
+        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn json_i64(v: Option<&JsonValue>) -> Option<i64> {
+    match v {
+        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
+    let (scheme, rest) = endpoint
+        .split_once("://")
+        .ok_or_else(|| format!("missing scheme in '{endpoint}'"))?;
+    if !matches!(scheme, "http" | "https") {
+        return Err(format!("unsupported scheme '{scheme}'"));
+    }
+    let split = rest.find(['/', '?']).unwrap_or(rest.len());
+    let authority = &rest[..split];
+    let suffix = &rest[split..];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("invalid authority in '{endpoint}'"));
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => {
+            let parsed = p
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port '{p}'"))?;
+            (h.to_owned(), Some(parsed))
+        }
+        None => (authority.to_owned(), None),
+    };
+    let path_query = if suffix.is_empty() {
+        "/".to_owned()
+    } else if suffix.starts_with('?') {
+        format!("/{suffix}")
+    } else {
+        suffix.to_owned()
+    };
+    Ok((scheme.to_owned(), host, port, path_query))
+}
+
+fn parse_http_response(raw: &[u8], max_bytes: usize) -> Result<TransportResponse, String> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response: missing header terminator".to_owned())?;
+    let head_str = std::str::from_utf8(&raw[..split])
+        .map_err(|e| format!("non-UTF-8 HTTP headers: {e}"))?;
+    let body = raw[split + 4..].to_vec();
+    if body.len() > max_bytes {
+        return Err(format!(
+            "HTTP body length {} exceeds max_bytes {max_bytes}",
+            body.len()
+        ));
+    }
+    let mut lines = head_str.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "empty HTTP status line".to_owned())?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("unparseable HTTP status line '{status_line}'"))?;
+    let mut headers = Vec::new();
+    let mut expected_len: Option<usize> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_owned();
+            let val = v.trim().to_owned();
+            if key.eq_ignore_ascii_case("content-length") {
+                expected_len = val.parse::<usize>().ok();
+            }
+            headers.push((key, val));
+        }
+    }
+    let transfer_complete = expected_len.is_none_or(|n| n == body.len());
+    Ok(TransportResponse {
+        status,
+        headers,
+        body,
+        transfer_complete,
+    })
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}

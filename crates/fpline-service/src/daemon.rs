@@ -133,6 +133,7 @@ pub struct ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
     pub(crate) batches_projected: Vec<ProjectionBatch>,
+    pub(crate) projection_warm_status: String,
     pub(crate) anchor_counter: u64,
     pub(crate) cursor_counter: u64,
     pub(crate) lane_secret: [u8; 32],
@@ -261,6 +262,7 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
             batches_projected: Vec::new(),
+            projection_warm_status: "uninitialized".to_owned(),
             anchor_counter: persisted_anchor_counter,
             cursor_counter: 0,
             lane_secret,
@@ -271,7 +273,7 @@ impl ServiceNode {
         #[cfg(feature = "m0")]
         node.reload_forecast_vault()?;
         node.publish_current_anchor()?;
-        node.rebuild_projection_from_ledger()?;
+        node.restore_or_rebuild_projection_from_ledger()?;
         Ok(node)
     }
 
@@ -284,6 +286,7 @@ impl ServiceNode {
             (ContextId::CellScr, "scr"),
             (ContextId::CellFcst, "fcst"),
             (ContextId::CellDec, "odr"),
+            (ContextId::CellGate, "gtr"),
         ] {
             for b in self.ledger.batches_for(ctx) {
                 for d in &b.deltas {
@@ -317,6 +320,51 @@ impl ServiceNode {
                 }
             }
         }
+    }
+
+    /// Attempt a verified disposable `FMT-PROJ-1` warm start (`BD-955`, `SLO-SUB-08`);
+    /// on any missing file, checksum error, scale mismatch, or HWM drift, discard the
+    /// checkpoint and rebuild deterministically from the authoritative ledger (`INV-SUB-12`).
+    fn restore_or_rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
+        let fil_head = self.ledger.head(ContextId::CellFil);
+        let mut expected_hwms: BTreeMap<String, (u64, [u8; 32])> = BTreeMap::new();
+        let mut cut_heads: BTreeMap<String, u64> = BTreeMap::new();
+        if fil_head.seq > 0 {
+            expected_hwms.insert(
+                "CELL-FIL".to_owned(),
+                (fil_head.seq, *fil_head.digest.as_bytes()),
+            );
+            cut_heads.insert("CELL-FIL".to_owned(), fil_head.seq);
+        }
+        let anchor_id = self
+            .latest_anchor_id
+            .clone()
+            .unwrap_or_else(|| "anc_0000000000000000".to_owned());
+        let target_cut = ProjectionCut::from_heads(anchor_id, cut_heads);
+        let checkpoint_path = self.data_dir.join("projection").join("snapshot.fproj");
+
+        let fallback_reason = match fs::read(&checkpoint_path) {
+            Ok(bytes) => match self
+                .projection
+                .try_warm_load_for_cut(&bytes, &expected_hwms, target_cut)
+                .map_err(|e| format!("warm projection load: {e}"))?
+            {
+                Ok(_) => {
+                    self.projection_warm_status = "warm_snapshot".to_owned();
+                    if self.ledger.is_degraded(ContextId::CellFil).is_none() {
+                        self.supervisor.set_projection_ready(fil_head.seq);
+                    }
+                    return Ok(());
+                }
+                Err(reason) => reason.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "missing".to_owned(),
+            Err(e) => format!("io_error:{e}"),
+        };
+
+        self.rebuild_projection_from_ledger()?;
+        self.projection_warm_status = format!("rebuilt_from_log:{fallback_reason}");
+        Ok(())
     }
 
     /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
@@ -359,10 +407,16 @@ impl ServiceNode {
             .rebuild_from_log(&batches, cut)
             .map_err(|e| format!("rebuild projection from ledger: {e}"))?;
         self.batches_projected = batches;
+        self.projection_warm_status = "rebuilt_from_log".to_owned();
         if self.ledger.is_degraded(ContextId::CellFil).is_none() {
             self.supervisor
                 .set_projection_ready(self.ledger.head(ContextId::CellFil).seq);
         }
+        let proj_dir = self.data_dir.join("projection");
+        let _ = fs::create_dir_all(&proj_dir);
+        self.projection
+            .persist_warm_checkpoint(&proj_dir, "snapshot.fproj")
+            .map_err(|e| format!("persist warm projection checkpoint: {e}"))?;
         Ok(())
     }
 
@@ -394,6 +448,11 @@ impl ServiceNode {
     #[must_use]
     pub fn projection(&self) -> &ProjectionStore {
         &self.projection
+    }
+
+    #[must_use]
+    pub fn projection_warm_status(&self) -> &str {
+        &self.projection_warm_status
     }
 
     #[must_use]
@@ -472,6 +531,23 @@ impl ServiceNode {
             "explain.id" => self.handle_explain_id(&session, &req.args),
             "cert.show" => self.handle_cert_show(&session, &req.args),
             "snapshot.export_public" => self.handle_export_public_snapshot(&session),
+            "gate.list" => self.handle_gate_list(&session, &req.args),
+            "gate.show" => self.handle_gate_show(&session, &req.args),
+            "gate.check" => self.handle_gate_check(&session, &req.args),
+            "gate.register" => {
+                self.handle_gate_register(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "gate.decision.register" => self.handle_gate_decision_register(
+                &session,
+                &req.args,
+                req.idempotency_key.as_deref(),
+            ),
+            "obligation.list" => self.handle_obligation_list(&session, &req.args),
+            "question.list" => self.handle_question_list(&session, &req.args),
+            "question.show" => self.handle_question_show(&session, &req.args),
+            "question.run" => self.handle_question_run(&session, &req.args),
+            "orient.show" => self.handle_orient(&session),
+            "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args),
             _ => self.reply_refusal_for(
                 Some(&session),
                 None,
@@ -509,7 +585,7 @@ impl ServiceNode {
     }
 
     /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows.
-    fn handle_doctor(&self, session: &VerifiedSession) -> ServiceReply {
+    pub(crate) fn handle_doctor(&self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("doctor.run", &e);
         }
@@ -601,9 +677,10 @@ impl ServiceNode {
                     "pass"
                 },
                 &format!(
-                    "anchor={} digest={}",
+                    "anchor={} digest={} startup={}",
                     self.projection.cut().anchor_id,
-                    hex_bytes(&d[..8])
+                    hex_bytes(&d[..8]),
+                    self.projection_warm_status,
                 ),
                 "none",
             ),
@@ -789,7 +866,7 @@ impl ServiceNode {
 
     /// Paged `log.show` keeping its pinned cut under concurrent appends; cursor bound to
     /// principal + policy epoch so reuse across principals or epoch changes refuses!
-    fn handle_log_show(
+    pub(crate) fn handle_log_show(
         &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
@@ -916,7 +993,7 @@ impl ServiceNode {
     }
 
     /// Lane-scoped `anchor.show` hiding restricted context sequences behind opaque commitment (ADR-LEAD-08).
-    fn handle_anchor_show(&self, session: &VerifiedSession) -> ServiceReply {
+    pub(crate) fn handle_anchor_show(&self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("anchor.show", &e);
         }
@@ -995,7 +1072,7 @@ impl ServiceNode {
     }
 
     /// Composable `BD-027` `anchor.diff` computed from the authoritative log suffix.
-    fn handle_anchor_diff(
+    pub(crate) fn handle_anchor_diff(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
@@ -1774,7 +1851,14 @@ impl ServiceNode {
         };
         let cut = ProjectionCut::from_heads(anchor_id.clone(), self.projection.high_water_marks());
         let proj_digest = match self.projection.seal_cut(cut) {
-            Ok(d) => d,
+            Ok(d) => {
+                let proj_dir = self.data_dir.join("projection");
+                let _ = fs::create_dir_all(&proj_dir);
+                let _ = self
+                    .projection
+                    .persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
+                d
+            }
             Err(e) => {
                 self.projection
                     .begin_rebuild("projection cut seal failed after authoritative commit");
@@ -1835,7 +1919,7 @@ impl ServiceNode {
 
     /// Query indexed filing facts from `ProjectionStore` pinned to the active whole cut,
     /// supporting exact 16-byte decimal range bounds, year bounds, and checked `i128` aggregation.
-    fn handle_filing_query(
+    pub(crate) fn handle_filing_query(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
