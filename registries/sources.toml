@@ -1,0 +1,620 @@
+# Canonical §46 SourceCard and AccessTerms catalogue (BD-049, GATE-DATA-01).
+#
+# Loaded by fpline-registry::Registry::load("sources", ...) and fpline-harvest::SourceCatalog::load(...).
+#
+# HONESTY NOTE: Every AccessTerms row currently references the explicit placeholder notice
+# `data/fixtures/bd-049/pending_live_terms_notice.txt` (SHA-256:
+# d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a) and carries
+# `valid = false` and `grants = []` so fpline-harvest refuses live automated collection
+# until live licence/terms/robots bytes are captured into CAS and required owner rulings
+# (e.g. OPEN-010 / OPEN-011) are recorded.
+
+registry = "source_schema"
+schema_version = 1
+epoch = 1
+
+# ============================================================================
+# §46.3 FERC sources
+# ============================================================================
+
+[[sources]]
+source_key = "ferc.ecollection"
+publisher = "FERC"
+url_template = "https://ecollection.ferc.gov/api/rssfeed?month={month}&year={year}"
+content = "eCollection RSS feed and Form 2, 2-A, 3-Q, 6, 6-Q XBRL instances"
+granularity = "filing"
+latency = { expected_seconds = 86400, tolerance_seconds = 7200 }
+format = "rss_xbrl"
+access = "public_keyless"
+feeds = ["ferc.form2", "ferc.form6", "ka.rb.04"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-ecollection"
+parser_ids = ["ferc_rss", "xbrl_form2"]
+
+[[access_terms]]
+id = "TERMS-ferc-ecollection"
+licence_class = "L0"
+artifact_scope = "ferc/ecollection"
+rights_holder = "Federal Energy Regulatory Commission (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC eCollection public filing feed"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://ecollection.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "http_get"
+automated_access = "silent"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.elibrary"
+publisher = "FERC"
+url_template = "https://elibrary.ferc.gov/eLibraryWebAPI/api/File/GetFileListFromP8/{accession}"
+content = "Public FERC issuances, RM26-6 workpapers, orders, and rate filings (availability P only)"
+granularity = "document"
+latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
+format = "json_pdf_xlsx"
+access = "public_keyless"
+feeds = ["ka.rb.01", "ka.rb.02", "ka.rb.gas"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-elibrary"
+parser_ids = ["ferc_elibrary"]
+
+[[access_terms]]
+id = "TERMS-ferc-elibrary"
+licence_class = "L0"
+artifact_scope = "ferc/elibrary"
+rights_holder = "Federal Energy Regulatory Commission (FERC issuances L0; filer content per filing)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC eLibrary public issuances"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://elibrary.ferc.gov/eLibrary/search"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "http_get"
+automated_access = "silent"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.etariff"
+publisher = "FERC"
+url_template = "https://etariff.ferc.gov/TariffList.aspx?cid={cid}"
+content = "Pipeline tariffs (XML wrapping RTF/text and PDF) with record status history"
+granularity = "tariff_record_version"
+latency = { expected_seconds = 604800, tolerance_seconds = 86400 }
+format = "etariff_xml"
+access = "public_keyless"
+feeds = ["tariff.m0", "ka.data.01", "ka.sub.09"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-28"
+access_terms = "TERMS-ferc-etariff"
+parser_ids = ["etariff_xml"]
+
+[[access_terms]]
+id = "TERMS-ferc-etariff"
+licence_class = "L0"
+artifact_scope = "ferc/etariff"
+rights_holder = "Federal Energy Regulatory Commission (record-level CUI/CEII screening required)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC eTariff public viewer records"
+robots = { fetched_at = "2026-11-28T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://etariff.ferc.gov/TariffList.aspx"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "silent"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/{dataset}/details"
+content = "data.ferc.gov datasets 26 CIDs, 27 NEPA, 28/29 549D, 34 549B, 45 Form 6 p.700, optional 0/1 552"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.page700", "ferc.549b", "ferc.552"]
+tag = "owner_gated_open_011"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data-api"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data-api"
+licence_class = "L0"
+artifact_scope = "ferc/data_api"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-011)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-011"]
+valid = false
+
+[[sources]]
+source_key = "ferc.pudl"
+publisher = "Catalyst Cooperative"
+url_template = "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/{release}/{artifact}"
+content = "Pinned release-tag PUDL FERC Form 2/6 XBRL and legacy VFP DBF SQLite/Parquet archives"
+granularity = "respondent_table"
+latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
+format = "sqlite_zip"
+access = "public_keyless"
+feeds = ["ferc.form2", "ferc.form6", "vfp.dbf"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-pudl"
+parser_ids = ["vfp_dbf", "xbrl_form2"]
+
+[[access_terms]]
+id = "TERMS-ferc-pudl"
+licence_class = "L1"
+artifact_scope = "catalyst/pudl"
+rights_holder = "Catalyst Cooperative (CC-BY-4.0 outputs; underlying FERC inputs L0)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Catalyst Cooperative Public Utility Data Liberation (PUDL), CC-BY-4.0"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://catalyst.coop/pudl"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "permitted"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+# ============================================================================
+# §46.4 Electronic bulletin boards (gated on OPEN-010 / OPEN-EBB-HARVEST)
+# ============================================================================
+
+[[sources]]
+source_key = "ebb.alliance"
+publisher = "Alliance Pipeline (Pembina)"
+url_template = "https://ips.alliancepipeline.pembina.com/infopost/{dataset}"
+content = "18 CFR 284.13 informational postings for Alliance US (SYS-GAS-1)"
+granularity = "point_cycle"
+latency = { expected_seconds = 3600, tolerance_seconds = 1800 }
+format = "csv_html"
+access = "walled"
+feeds = ["ebb.oac", "ebb.nonotice", "sys.gas.1"]
+tag = "owner_gated_open_010"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ebb-alliance"
+parser_ids = ["ebb_oac"]
+
+[[access_terms]]
+id = "TERMS-ebb-alliance"
+licence_class = "L3"
+artifact_scope = "ebb/alliance"
+rights_holder = "Alliance Pipeline L.P. (Pembina); collection blocked until OPEN-010 approval"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Alliance Pipeline informational postings (18 CFR 284.13)"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = ["/"] }
+terms_url = "https://ips.alliancepipeline.pembina.com/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "manual_import"
+automated_access = "unknown"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-010"]
+valid = false
+
+[[sources]]
+source_key = "ebb.viking"
+publisher = "DT Midstream (Trellis)"
+url_template = "https://dtmidstream.trellisenergy.com/ptms/home/infopost/VGT/{dataset}"
+content = "18 CFR 284.13 informational postings for Viking Gas Transmission (SYS-GAS-2)"
+granularity = "point_cycle"
+latency = { expected_seconds = 3600, tolerance_seconds = 1800 }
+format = "csv_html"
+access = "walled"
+feeds = ["ebb.oac", "ebb.nonotice", "sys.gas.2"]
+tag = "owner_gated_open_010"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ebb-viking"
+parser_ids = ["ebb_oac"]
+
+[[access_terms]]
+id = "TERMS-ebb-viking"
+licence_class = "L3"
+artifact_scope = "ebb/viking"
+rights_holder = "Viking Gas Transmission Company (DT Midstream); blocked until OPEN-010 approval"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Viking Gas Transmission informational postings (18 CFR 284.13)"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = ["/"] }
+terms_url = "https://dtmidstream.trellisenergy.com/ptms/home/infopost/VGT"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "manual_import"
+automated_access = "unknown"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-010"]
+valid = false
+
+[[sources]]
+source_key = "ebb.gtn"
+publisher = "TC Energy (TC PLUS)"
+url_template = "https://tcplus.com/GTN/{dataset}"
+content = "18 CFR 284.13 Historical OAC, Index of Customers, and location master for GTN"
+granularity = "point_cycle"
+latency = { expected_seconds = 3600, tolerance_seconds = 1800 }
+format = "json_csv"
+access = "walled"
+feeds = ["ebb.oac", "ebb.ioc"]
+tag = "owner_gated_open_010"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ebb-gtn"
+parser_ids = ["ebb_oac"]
+
+[[access_terms]]
+id = "TERMS-ebb-gtn"
+licence_class = "L3"
+artifact_scope = "ebb/gtn"
+rights_holder = "Gas Transmission Northwest LLC (TC Energy); blocked until OPEN-010 approval"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "GTN TC PLUS informational postings (18 CFR 284.13)"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = ["/"] }
+terms_url = "https://tcplus.com/GTN"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "manual_import"
+automated_access = "unknown"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-010"]
+valid = false
+
+[[sources]]
+source_key = "ebb.nbpl"
+publisher = "TC Energy (eConnects)"
+url_template = "https://ebb.tceconnects.com/infopost/{dataset}"
+content = "18 CFR 284.13 informational postings and Historical OAC for Northern Border Pipeline"
+granularity = "point_cycle"
+latency = { expected_seconds = 3600, tolerance_seconds = 1800 }
+format = "csv_html"
+access = "walled"
+feeds = ["ebb.oac", "ebb.ioc"]
+tag = "owner_gated_open_010"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ebb-nbpl"
+parser_ids = ["ebb_oac"]
+
+[[access_terms]]
+id = "TERMS-ebb-nbpl"
+licence_class = "L3"
+artifact_scope = "ebb/nbpl"
+rights_holder = "Northern Border Pipeline Company (TC Energy); blocked until OPEN-010 approval"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Northern Border Pipeline eConnects informational postings (18 CFR 284.13)"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = ["/"] }
+terms_url = "https://ebb.tceconnects.com/infopost/"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "manual_import"
+automated_access = "unknown"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-010"]
+valid = false
+
+[[sources]]
+source_key = "ebb.ioc"
+publisher = "Interstate Gas Pipelines (18 CFR 284.13(c))"
+url_template = "https://tcplus.com/{pipeline}/IndexOfCustomers"
+content = "Quarterly Form 549B Index of Customers (H/D/A/P tab-delimited) seeding CapacityRight"
+granularity = "contract_quarter"
+latency = { expected_seconds = 7776000, tolerance_seconds = 604800 }
+format = "tsv"
+access = "public_keyless"
+feeds = ["ferc.549b", "capacity.right"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ebb-ioc"
+parser_ids = ["ebb_ioc_tsv"]
+
+[[access_terms]]
+id = "TERMS-ebb-ioc"
+licence_class = "L0"
+artifact_scope = "ebb/ioc"
+rights_holder = "FERC 18 CFR 284.13(c) mandated public Index of Customers"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Posted 18 CFR 284.13(c) Index of Customers"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://tcplus.com/GTN/IndexOfCustomers"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "silent"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-010"]
+valid = false
+
+# ============================================================================
+# §46.5 PHMSA, §46.6 EIA, §46.8 BLS, §46.10 SEC, §46.11 CER, and §47.9 eCFR
+# ============================================================================
+
+[[sources]]
+source_key = "reg.ecfr"
+publisher = "Office of the Federal Register / GPO (eCFR)"
+url_template = "https://www.ecfr.gov/api/versioner/v1/full/{edition}/title-{title}.xml?part={part}"
+content = "Edition-pinned eCFR versioner XML for every CFR part named in registries/reg_citations.toml (P6 §47.9)"
+granularity = "part_edition"
+latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
+format = "ecfr_xml"
+access = "public_keyless"
+feeds = ["gate.reg.01", "ka.data.01"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-reg-ecfr"
+parser_ids = ["ecfr_xml", "ecfr_xml_json"]
+
+[[access_terms]]
+id = "TERMS-reg-ecfr"
+licence_class = "L0"
+artifact_scope = "ecfr/versioner"
+rights_holder = "U.S. Government Publishing Office / OFR (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "eCFR Versioner API (ecfr.gov)"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.ecfr.gov/developers/documentation/api/v1"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "http_get"
+automated_access = "permitted"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "bls.ppi_fg"
+publisher = "U.S. Bureau of Labor Statistics"
+url_template = "https://api.bls.gov/publicAPI/v1/timeseries/data/{series}"
+content = "Monthly Producer Price Index Finished Goods series named in FERC 18 CFR 342.3 index notices (e.g. WPUFD49207)"
+granularity = "series_month"
+latency = { expected_seconds = 2592000, tolerance_seconds = 604800 }
+format = "json"
+access = "public_keyless"
+feeds = ["ka.rb.02", "oil.index"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-bls-ppi-fg"
+parser_ids = ["bls_ppi_fg"]
+
+[[access_terms]]
+id = "TERMS-bls-ppi-fg"
+licence_class = "L0"
+artifact_scope = "bls/ppi_fg"
+rights_holder = "U.S. Bureau of Labor Statistics (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. Bureau of Labor Statistics Public Data API v1"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.bls.gov/developers/api_faqs.htm"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "http_get"
+automated_access = "permitted"
+key_requirement = "optional"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "cer.throughput"
+publisher = "Canada Energy Regulator"
+url_template = "https://www.cer-rec.gc.ca/open/energy/throughput-capacity/{name}-throughput-and-capacity.csv"
+content = "Daily gas and monthly oil throughput and capacity by key point (tcpl-mainline, foothills, alliance, keystone)"
+granularity = "keypoint_day_or_month"
+latency = { expected_seconds = 4838400, tolerance_seconds = 1209600 }
+format = "csv"
+access = "public_keyless"
+feeds = ["ka.rb.03", "cer.energy.basis", "forecast.m0"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-cer-throughput"
+parser_ids = ["cer_csv"]
+
+[[access_terms]]
+id = "TERMS-cer-throughput"
+licence_class = "L1"
+artifact_scope = "cer/throughput"
+rights_holder = "His Majesty the King in Right of Canada (Canada Energy Regulator, Open Government Licence - Canada)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Contains information licensed under the Open Government Licence - Canada (Canada Energy Regulator)."
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://open.canada.ca/en/open-government-licence-canada"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "permitted"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "cer.conditions"
+publisher = "Canada Energy Regulator"
+url_template = "https://www.cer-rec.gc.ca/open/conditions/conditions.csv"
+content = "CER project compliance conditions by instrument number joined to REGDOCS"
+granularity = "instrument_condition"
+latency = { expected_seconds = 86400, tolerance_seconds = 86400 }
+format = "csv"
+access = "public_keyless"
+feeds = ["cer.conditions", "diligence.m1"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-28"
+access_terms = "TERMS-cer-conditions"
+parser_ids = ["cer_csv"]
+
+[[access_terms]]
+id = "TERMS-cer-conditions"
+licence_class = "L1"
+artifact_scope = "cer/conditions"
+rights_holder = "His Majesty the King in Right of Canada (Canada Energy Regulator, Open Government Licence - Canada)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "Contains information licensed under the Open Government Licence - Canada (Canada Energy Regulator)."
+robots = { fetched_at = "2026-11-28T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://open.canada.ca/en/open-government-licence-canada"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "permitted"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "eia.bulk"
+publisher = "U.S. Energy Information Administration"
+url_template = "https://www.eia.gov/opendata/bulk/{archive}.zip"
+content = "Keyless EIA open-data bulk archives (NG.zip, PET.zip, STEO.zip, EBA.zip) and EIA-176"
+granularity = "series"
+latency = { expected_seconds = 86400, tolerance_seconds = 43200 }
+format = "zip_json"
+access = "public_keyless"
+feeds = ["eia.176", "forecast.m0"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-eia-bulk"
+parser_ids = ["eia_bulk"]
+
+[[access_terms]]
+id = "TERMS-eia-bulk"
+licence_class = "L0"
+artifact_scope = "eia/bulk"
+rights_holder = "U.S. Energy Information Administration (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. Energy Information Administration Open Data Bulk Files"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.eia.gov/opendata/index.php"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "permitted"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "eia.api_v2"
+publisher = "U.S. Energy Information Administration"
+url_template = "https://api.eia.gov/v2/{route}"
+content = "EIA API v2 series queries (free key required; DEMO_KEY refused)"
+granularity = "series"
+latency = { expected_seconds = 86400, tolerance_seconds = 43200 }
+format = "json"
+access = "keyed"
+feeds = ["eia.api"]
+tag = "owner_gated_open_011"
+last_verified = "2026-11-27"
+access_terms = "TERMS-eia-api-v2"
+parser_ids = ["eia_bulk"]
+
+[[access_terms]]
+id = "TERMS-eia-api-v2"
+licence_class = "L0"
+artifact_scope = "eia/api_v2"
+rights_holder = "U.S. Energy Information Administration (free API key gated by OPEN-011)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. Energy Information Administration API v2"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.eia.gov/opendata/register.php"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-011"]
+valid = false
+
+[[sources]]
+source_key = "phmsa.files"
+publisher = "PHMSA (U.S. DOT)"
+url_template = "https://www.phmsa.dot.gov/data-and-statistics/pipeline/{dataset}"
+content = "PHMSA OPID registry, NPMS county mileage, and GT/HL annual report archives (manual import when host returns 403)"
+granularity = "opid_state_year"
+latency = { expected_seconds = 2592000, tolerance_seconds = 1209600 }
+format = "zip_csv_xlsx"
+access = "public_keyless"
+feeds = ["crosswalk.opid", "gate.net.xwalk.01", "integrity.m1"]
+tag = "m0_catalog_manual_host_403"
+last_verified = "2026-11-27"
+access_terms = "TERMS-phmsa-files"
+parser_ids = ["phmsa_opid_csv"]
+
+[[access_terms]]
+id = "TERMS-phmsa-files"
+licence_class = "L0"
+artifact_scope = "phmsa/files"
+rights_holder = "Pipeline and Hazardous Materials Safety Administration (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. DOT PHMSA Pipeline Safety Data"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.phmsa.dot.gov/data-and-statistics/pipeline/data-and-statistics-overview"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "manual_import"
+automated_access = "silent"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "sec.edgar"
+publisher = "U.S. Securities and Exchange Commission"
+url_template = "https://data.sec.gov/submissions/CIK{cik}.json"
+content = "SEC EDGAR submissions and companyfacts JSON (requires owner User-Agent contact identity, <= 10 req/s)"
+granularity = "filer"
+latency = { expected_seconds = 86400, tolerance_seconds = 7200 }
+format = "json"
+access = "public_keyless"
+feeds = ["crosswalk.cik", "corporate.m1"]
+tag = "owner_contact_required"
+last_verified = "2026-11-27"
+access_terms = "TERMS-sec-edgar"
+parser_ids = ["sec_edgar_json"]
+
+[[access_terms]]
+id = "TERMS-sec-edgar"
+licence_class = "L0"
+artifact_scope = "sec/edgar"
+rights_holder = "U.S. Securities and Exchange Commission (requires declared contact User-Agent)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "SEC EDGAR Public Filings"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.sec.gov/os/accessing-edgar-data"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "http_get"
+automated_access = "permitted"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false

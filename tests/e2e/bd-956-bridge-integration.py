@@ -160,6 +160,41 @@ writer.emit(
     elapsed_ms=1,
 )
 
+# 3b. Verify registries/sources.toml (BD-049 / GATE-DATA-01) parses cleanly and resolves every access_terms link.
+sources_err = None
+sources_count = 0
+try:
+    with open(fpath("registries/sources.toml"), "rb") as fh:
+        sdoc = tomllib.load(fh)
+    cards = sdoc.get("sources", [])
+    terms = {t["id"]: t for t in sdoc.get("access_terms", [])}
+    sources_count = len(cards)
+    if sdoc.get("registry") != "source_schema" or sources_count < 15:
+        sources_err = f"unexpected sources.toml shape (registry={sdoc.get('registry')}, count={sources_count})"
+    else:
+        for c in cards:
+            tid = c.get("access_terms")
+            if tid not in terms:
+                sources_err = f"source `{c.get('source_key')}` references missing access_terms `{tid}`"
+                break
+except Exception as exc:
+    sources_err = str(exc)
+
+writer.emit(
+    step="registries.sources_toml_catalog",
+    inputs={"commit": commit_dig},
+    expected={"t": "str", "v": "ok", "src": "spec:BD-049"},
+    observed={"t": "str", "v": "ok" if sources_err is None else f"err:{sources_err}"},
+    cmp_op="eq",
+    verdict="PASS" if sources_err is None else "FAIL",
+    decision="accepted" if sources_err is None else "refused",
+    reason=sources_err,
+    refusal=None,
+    fault=None,
+    exec_rec=None,
+    elapsed_ms=1,
+)
+
 # 4. Verify deny.toml admits fsqlite + all 14 fsqlite-* sibling crates with ../../LICENSE hash 0x3e2e0c66.
 with open(fpath("deny.toml"), "rb") as fh:
     deny_doc = tomllib.load(fh)

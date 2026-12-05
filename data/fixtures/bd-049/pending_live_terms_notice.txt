@@ -1,0 +1,6 @@
+PENDING LIVE CAPTURE (BD-049 / GATE-DATA-01):
+Live licence, terms-of-use, and robots.txt bytes for the corresponding §46 source
+have not yet been captured into CAS by fplined --role harvester. Every AccessTerms
+row referencing this placeholder notice carries valid = false and grants = [] so
+fpline-harvest refuses automated collection until live policy capture and required
+owner rulings (e.g. OPEN-010 / OPEN-011) are recorded.
