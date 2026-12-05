@@ -4,6 +4,7 @@
 
 #[cfg(feature = "m0-ratebase")]
 pub mod bls;
+pub mod live_dependency;
 pub mod metamorphic;
 pub mod oracle;
 pub mod runner;
