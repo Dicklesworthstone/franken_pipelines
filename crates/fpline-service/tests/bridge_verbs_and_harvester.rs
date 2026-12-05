@@ -1804,8 +1804,8 @@ fn survey_source_and_terms_verbs_serve_live_catalog_and_refuse_240() {
         Some(JsonValue::Array(arr)) if arr.iter().any(|v| v.as_str() == Some("OPEN-010"))
     ));
 
-    // 4. Unknown source key refuses 240 NoSourceCard on both source.show and terms.show.
-    for verb in ["survey.source.show", "survey.terms.show"] {
+    // 4. Unknown source key refuses 240 NoSourceCard on source.show, terms.show, and source.check.
+    for verb in ["survey.source.show", "survey.terms.show", "survey.source.check"] {
         let (ex_miss, env_miss) = call(
             &mut node,
             &reader,
@@ -1819,6 +1819,36 @@ fn survey_source_and_terms_verbs_serve_live_catalog_and_refuse_240() {
             Some("FPLINE-REF-240")
         );
     }
+
+    // 5. survey.source.check runs real fpline-harvest::SourceCatalog::admit dry-run:
+    //    missing template param -> 201 Usage; uncaptured valid=false source -> fail-closed refusal (exit 7).
+    let (ex_mp, env_mp) = call(
+        &mut node,
+        &reader,
+        "survey.source.check",
+        BTreeMap::from([("source_key".into(), JsonValue::string("ferc.ecollection"))]),
+        None,
+    );
+    assert_eq!(ex_mp, ExitCode::Usage, "{env_mp:?}");
+
+    let (ex_fc, env_fc) = call(
+        &mut node,
+        &reader,
+        "survey.source.check",
+        BTreeMap::from([
+            ("source_key".into(), JsonValue::string("ebb.alliance")),
+            ("params".into(), JsonValue::Object(BTreeMap::from([("dataset".into(), JsonValue::string("oac"))]))),
+        ]),
+        None,
+    );
+    assert_eq!(ex_fc, ExitCode::Authorization, "{env_fc:?}");
+    assert!(
+        matches!(
+            env_fc.get("refusal").and_then(|r| r.get("code")).and_then(JsonValue::as_str),
+            Some("FPLINE-REF-340" | "FPLINE-REF-341" | "FPLINE-REF-343" | "FPLINE-REF-344")
+        ),
+        "expected fail-closed §47.12 refusal, got {env_fc:?}"
+    );
 }
 
 #[cfg(feature = "m0")]
@@ -2010,4 +2040,124 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
     assert_eq!(d_ok.get("acceptance_permitted"), Some(&JsonValue::Bool(true)));
     assert_eq!(d_ok.get("bd_107_report_attendance_met"), Some(&JsonValue::Bool(false)));
     assert_eq!(d_ok.get("stop_request"), Some(&JsonValue::Null));
+
+    // 3. GATE-RB-05 in Live-advisory refuses 305 WorldMismatch while gate.show GATE-RB-05 succeeds.
+    let (ex_live5, env_live5) = call(
+        &mut live_node,
+        &live_reader,
+        "gate.run",
+        BTreeMap::from([("gate_id".into(), JsonValue::string("GATE-RB-05"))]),
+        None,
+    );
+    assert_eq!(ex_live5, ExitCode::Authorization);
+    assert_eq!(
+        env_live5.get("refusal").and_then(|r| r.get("code")).and_then(JsonValue::as_str),
+        Some("FPLINE-REF-305")
+    );
+    let (ex_show5, _) = call(
+        &mut live_node,
+        &live_reader,
+        "gate.show",
+        BTreeMap::from([("gate_id".into(), JsonValue::string("GATE-RB-05"))]),
+        None,
+    );
+    assert_eq!(ex_show5, ExitCode::Ok);
+
+    // 4. GATE-RB-05 on shadow node: before common-set witnesses -> NOT-RUN (attends=true, publishable=false).
+    let (ex_rb5_inc, env_rb5_inc) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-05")),
+            ("release".into(), JsonValue::string("rel-m0-test")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+            ("commit".into(), JsonValue::string("deadbeef")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_rb5_inc, ExitCode::Ok, "{env_rb5_inc:?}");
+    let d5i = env_rb5_inc.get("data").expect("rb5 data");
+    assert_eq!(d5i.get("outcome").and_then(JsonValue::as_str), Some("NOT-RUN"));
+    assert_eq!(d5i.get("attends"), Some(&JsonValue::Bool(true)));
+    assert_eq!(d5i.get("publishable"), Some(&JsonValue::Bool(false)));
+
+    // Register common-set + GATE-QST-01 PASS (with matched BDF-033 plan digest) AND a failed KA-FA-01!
+    let plan_hex = fpline_core::hash::hash(b"data01-plan-live").to_hex();
+    let extra_stages = [
+        ("GATE-DATA-01", "M0/catalogue", "PASS", Some(plan_hex.as_str()), "g1"),
+        ("GATE-DATA-01", "M0/linkcheck.weekly", "PASS", Some(plan_hex.as_str()), "g2"),
+        ("GATE-SEC-01", "M0", "PASS", None, "g1"),
+        ("GATE-WORD-01", "M0", "PASS", None, "g1"),
+        ("GATE-QST-01", "M0", "PASS", None, "g1"),
+        ("KA-FA-01", "M0", "FAIL", None, "g1"),
+    ];
+    for (gid, stg, out, plan, gen_s) in extra_stages {
+        let key = format!("fpline1:sho.deplocal.1:gate:{gid}:M0:NT:{gen_s}");
+        let mut a = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(gid)),
+            ("stage".into(), JsonValue::string(stg)),
+            ("outcome".into(), JsonValue::string(out)),
+            ("subject".into(), JsonValue::string("M0")),
+            ("commit".into(), JsonValue::string("deadbeef")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+        ]);
+        if let Some(p) = plan {
+            a.insert("catalogue_plan_digest".into(), JsonValue::string(p));
+        }
+        let (ex_e, env_e) = call(&mut node, &ci, "gate.register", a, Some(&key));
+        assert_eq!(ex_e, ExitCode::Ok, "{gid}/{stg}: {env_e:?}");
+    }
+    // Also register a GATE-RB-05 record in CELL-GATE and verify subsequent gate.run GATE-RB-01 STILL PASSES (Pass 6A fix)!
+    let (ex_rb5_ok, env_rb5_ok) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-05")),
+            ("release".into(), JsonValue::string("rel-m0-test")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+            ("commit".into(), JsonValue::string("deadbeef")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_rb5_ok, ExitCode::Ok, "{env_rb5_ok:?}");
+    let d5o = env_rb5_ok.get("data").expect("rb5 ok data");
+    assert_eq!(d5o.get("outcome").and_then(JsonValue::as_str), Some("PASS"));
+    assert_eq!(d5o.get("attends"), Some(&JsonValue::Bool(true)));
+    assert_eq!(d5o.get("publishable"), Some(&JsonValue::Bool(true)));
+    assert_eq!(d5o.get("data_01_plan_digest_matched"), Some(&JsonValue::Bool(true)));
+
+    // Register GATE-RB-05 into CELL-GATE and verify gate.run GATE-RB-01 does NOT falsely fail ProofCycle!
+    let (ex_reg5, _) = call(
+        &mut node,
+        &ci,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-05")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("subject".into(), JsonValue::string("M0")),
+            ("commit".into(), JsonValue::string("deadbeef")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:GATE-RB-05:M0:NT:g1"),
+    );
+    assert_eq!(ex_reg5, ExitCode::Ok);
+    let (ex_recheck1, env_recheck1) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+            ("commit".into(), JsonValue::string("deadbeef")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_recheck1, ExitCode::Ok, "CELL-GATE holding GATE-RB-05 must not trigger false ProofCycle: {env_recheck1:?}");
+    assert_eq!(
+        env_recheck1.get("data").and_then(|d| d.get("disposition")).and_then(JsonValue::as_str),
+        Some("PASS")
+    );
 }

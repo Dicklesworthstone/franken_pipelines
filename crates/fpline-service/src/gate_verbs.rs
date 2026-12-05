@@ -48,6 +48,28 @@ pub(crate) struct CommittedGateRecord {
     pub anchor_id: String,
     pub anchor_digest: Digest,
     pub cas_root: String,
+    #[cfg_attr(not(feature = "m0"), allow(dead_code))]
+    pub cited_prerequisites: Vec<String>,
+    #[cfg_attr(not(feature = "m0"), allow(dead_code))]
+    pub catalogue_plan_digest: Option<Digest>,
+}
+
+fn json_str(map: &BTreeMap<String, JsonValue>, k: &str) -> String {
+    map.get(k).and_then(JsonValue::as_str).unwrap_or("").to_owned()
+}
+
+fn json_u64(map: &BTreeMap<String, JsonValue>, k: &str) -> u64 {
+    match map.get(k) {
+        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn json_i64(map: &BTreeMap<String, JsonValue>, k: &str) -> i64 {
+    match map.get(k) {
+        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// Decoded committed `dec_` stop/resume/continue record from `CELL-DEC` (`BD-310`).
@@ -90,15 +112,6 @@ impl ServiceNode {
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {
                     continue;
                 };
-                let str_of = |k: &str| map.get(k).and_then(JsonValue::as_str).unwrap_or("").to_owned();
-                let u64_of = |k: &str| match map.get(k) {
-                    Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse::<u64>().unwrap_or(0),
-                    _ => 0,
-                };
-                let i64_of = |k: &str| match map.get(k) {
-                    Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse::<i64>().unwrap_or(0),
-                    _ => 0,
-                };
                 let parse_opt_dig = |k: &str| {
                     map.get(k)
                         .and_then(JsonValue::as_str)
@@ -109,26 +122,33 @@ impl ServiceNode {
                 let trace_opt = parse_opt_dig("trace_digest");
                 let log_valid = log_opt.is_some() && trace_opt.is_some();
                 let anchor_digest = parse_opt_dig("anchor_digest").unwrap_or(Digest::from_bytes([0u8; 32]));
+                let cited_prerequisites: Vec<String> = match map.get("cited_prerequisites") {
+                    Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect(),
+                    _ => Vec::new(),
+                };
+                let catalogue_plan_digest = parse_opt_dig("catalogue_plan_digest");
                 out.push(CommittedGateRecord {
-                    record_id: str_of("record_id"),
+                    record_id: json_str(&map, "record_id"),
                     seq: batch.seq,
-                    gate_id: str_of("gate_id"),
-                    stage: str_of("stage"),
-                    commit: str_of("commit"),
-                    build_profile: str_of("build_profile"),
-                    subject: str_of("subject"),
-                    scope: str_of("scope"),
-                    claim_kind: ClaimKind::parse(&str_of("claim_kind")).unwrap_or(ClaimKind::K),
-                    outcome_str: str_of("outcome"),
-                    reason: str_of("reason"),
-                    measured_denominators: u64_of("measured_denominators"),
+                    gate_id: json_str(&map, "gate_id"),
+                    stage: json_str(&map, "stage"),
+                    commit: json_str(&map, "commit"),
+                    build_profile: json_str(&map, "build_profile"),
+                    subject: json_str(&map, "subject"),
+                    scope: json_str(&map, "scope"),
+                    claim_kind: ClaimKind::parse(&json_str(&map, "claim_kind")).unwrap_or(ClaimKind::K),
+                    outcome_str: json_str(&map, "outcome"),
+                    reason: json_str(&map, "reason"),
+                    measured_denominators: json_u64(&map, "measured_denominators"),
                     log_digest: log_opt.unwrap_or(Digest::from_bytes([0u8; 32])),
                     trace_digest: trace_opt.unwrap_or(Digest::from_bytes([0u8; 32])),
                     log_valid,
-                    recorded_at_unix: i64_of("recorded_at_unix"),
-                    anchor_id: str_of("anchor_id"),
+                    recorded_at_unix: json_i64(&map, "recorded_at_unix"),
+                    anchor_id: json_str(&map, "anchor_id"),
                     anchor_digest,
                     cas_root: delta.cas_root.map(|d| d.to_hex()).unwrap_or_default(),
+                    cited_prerequisites,
+                    catalogue_plan_digest,
                 });
             }
         }
@@ -148,26 +168,17 @@ impl ServiceNode {
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {
                     continue;
                 };
-                let str_of = |k: &str| map.get(k).and_then(JsonValue::as_str).unwrap_or("").to_owned();
-                let u64_of = |k: &str| match map.get(k) {
-                    Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse::<u64>().unwrap_or(0),
-                    _ => 0,
-                };
-                let i64_of = |k: &str| match map.get(k) {
-                    Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse::<i64>().unwrap_or(0),
-                    _ => 0,
-                };
                 let lifts_stop = matches!(map.get("lifts_stop"), Some(JsonValue::Bool(true)));
                 out.push(CommittedDecisionRecord {
-                    decision_id: str_of("decision_id"),
+                    decision_id: json_str(&map, "decision_id"),
                     seq: batch.seq,
-                    decision: str_of("decision"),
-                    gate_id: str_of("gate_id"),
-                    cited_record_id: str_of("cited_record_id"),
-                    reason: str_of("reason"),
+                    decision: json_str(&map, "decision"),
+                    gate_id: json_str(&map, "gate_id"),
+                    cited_record_id: json_str(&map, "cited_record_id"),
+                    reason: json_str(&map, "reason"),
                     lifts_stop,
-                    recorded_at_unix: i64_of("recorded_at_unix"),
-                    fix_cycle: u64_of("fix_cycle"),
+                    recorded_at_unix: json_i64(&map, "recorded_at_unix"),
+                    fix_cycle: json_u64(&map, "fix_cycle"),
                 });
             }
         }
@@ -544,12 +555,16 @@ impl ServiceNode {
         #[cfg(feature = "m0")]
         if args.get("from_record").and_then(JsonValue::as_str).is_none_or(|s| s.trim().is_empty())
             && let Some(gid) = args.get("gate_id").and_then(JsonValue::as_str).map(str::trim)
-            && matches!(gid, "GATE-RB-01" | "GATE-RB-KA")
         {
-            return self.handle_gate_run_rb01(args);
+            if matches!(gid, "GATE-RB-01" | "GATE-RB-KA") {
+                return self.handle_gate_run_rb01(args);
+            }
+            if gid == "GATE-RB-05" {
+                return self.handle_gate_run_rb05(args);
+            }
         }
         let Some(from_record) = args.get("from_record").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id> or GATE-RB-01.", ExitCode::Usage, vec![]);
+            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>, GATE-RB-01, or GATE-RB-05.", ExitCode::Usage, vec![]);
         };
         let head_before = self.ledger.head(ContextId::CellGate);
         let Some(rec) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == from_record) else {
@@ -643,39 +658,62 @@ impl ServiceNode {
             subject, scope, enforce_m0_ingested_inputs: false, admitted_m0_inputs: BTreeSet::new(),
         };
         let records = self.replay_gate_records(None);
-        let prior_ka_outcomes: Vec<ChildOutcome> = records
-            .iter()
-            .filter(|r| {
-                r.gate_id == "KA-RB-01"
-                    && (r.commit != commit || r.anchor_id != anchor_id)
-                    && r.log_valid
-                    && r.measured_denominators > 0
-            })
-            .filter_map(|r| match r.outcome_str.as_str() {
-                "PASS" => Some(ChildOutcome::Pass),
-                "FAIL" => Some(ChildOutcome::Fail),
-                _ => None,
-            })
+        // Group prior KA-RB-01 cuts by (commit, anchor_id) so failing both nopr & final on one
+        // prior cut counts as 1 adverse cut, not 2 (Pass 6A fix).
+        let mut prior_cut_order: Vec<(String, String)> = Vec::new();
+        let mut prior_cut_outcomes: BTreeMap<(String, String), ChildOutcome> = BTreeMap::new();
+        for r in &records {
+            if r.gate_id == "KA-RB-01"
+                && (r.commit != commit || r.anchor_id != anchor_id)
+                && r.subject == cut.subject
+                && r.scope == cut.scope
+                && r.build_profile == profile
+                && r.log_valid
+                && r.measured_denominators > 0
+            {
+                let key = (r.commit.clone(), r.anchor_id.clone());
+                let co = match r.outcome_str.as_str() {
+                    "PASS" => ChildOutcome::Pass,
+                    "FAIL" => ChildOutcome::Fail,
+                    _ => continue,
+                };
+                if !prior_cut_outcomes.contains_key(&key) {
+                    prior_cut_order.push(key.clone());
+                    prior_cut_outcomes.insert(key, co);
+                } else if co == ChildOutcome::Fail {
+                    prior_cut_outcomes.insert(key, ChildOutcome::Fail);
+                }
+            }
+        }
+        let prior_ka_outcomes: Vec<ChildOutcome> = prior_cut_order
+            .into_iter()
+            .filter_map(|k| prior_cut_outcomes.get(&k).copied())
             .collect();
         let prior_streak = compute_ka_rb_01_fix_cycle(&prior_ka_outcomes);
-        let witnesses: Vec<ChildWitness> = records.into_iter().map(|r| {
-            let outcome = match r.outcome_str.as_str() {
-                "PASS" => ChildOutcome::Pass,
-                "FAIL" => ChildOutcome::Fail,
-                _ => ChildOutcome::NotRun,
-            };
-            ChildWitness {
-                record_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
-                record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
-                offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
-                build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
-                registry_digest: reg_digest, filing_cohort_digest: cohort_digest, outcome,
-                measured_denominators: r.measured_denominators, log_valid: r.log_valid,
-                threshold_row_digest: reg_digest, input_digests: Vec::new(),
-                cited_prerequisites: Vec::new(), earlier_commit_equivalence_digest: None,
-                detail: ChildEvidenceDetail::Standard,
-            }
-        }).collect();
+        // Exclude self/downstream composite records (GATE-RB-01/GATE-RB-05/GATE-DLV-00) already stored
+        // in CELL-GATE so they don't trigger false proof cycles, while forwarding child cited_prerequisites.
+        let witnesses: Vec<ChildWitness> = records
+            .into_iter()
+            .filter(|r| !matches!(r.gate_id.as_str(), "GATE-RB-01" | "GATE-RB-KA" | "GATE-RB-05" | "GATE-DLV-00"))
+            .map(|r| {
+                let outcome = match r.outcome_str.as_str() {
+                    "PASS" => ChildOutcome::Pass,
+                    "FAIL" => ChildOutcome::Fail,
+                    _ => ChildOutcome::NotRun,
+                };
+                ChildWitness {
+                    record_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
+                    record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
+                    offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
+                    build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
+                    registry_digest: reg_digest, filing_cohort_digest: cohort_digest, outcome,
+                    measured_denominators: r.measured_denominators, log_valid: r.log_valid,
+                    threshold_row_digest: reg_digest, input_digests: Vec::new(),
+                    cited_prerequisites: r.cited_prerequisites, earlier_commit_equivalence_digest: None,
+                    detail: ChildEvidenceDetail::Standard,
+                }
+            })
+            .collect();
         let verdict = match evaluate_gate_rb01(&cut, &witnesses, prior_streak) {
             Ok(v) => v,
             Err(e) => return self.reply_refusal("gate.run", 201, "GateRb01Error", &e.to_string(), ExitCode::DomainLaw, vec![]),
@@ -724,6 +762,81 @@ impl ServiceNode {
             ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
         ]);
         self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run GATE-RB-01 -> {} (missing={}, failing={})", verdict.disposition.as_str(), verdict.missing_blocking.len(), verdict.failing_blocking.len()))
+    }
+
+    #[cfg(feature = "m0")]
+    fn handle_gate_run_rb05(&self, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_ratebase::gate_rb01::{ChildEvidenceDetail, ChildOutcome, ChildWitness, GateRb01Cut};
+        use fpline_ratebase::gate_rb05::{ClosureCheckResult, RatebaseCapability, ReleaseWitness, attends, evaluate_gate_rb05, publishable};
+        let head_before = self.ledger.head(ContextId::CellGate);
+        let release_id = args.get("release").and_then(JsonValue::as_str).unwrap_or("m0-candidate").trim().to_owned();
+        let commit = args.get("commit").and_then(JsonValue::as_str).unwrap_or("HEAD").trim().to_owned();
+        let profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
+        let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or("M0").trim().to_owned();
+        let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
+        let (anchor_id, anchor_digest) = if let Some(explicit) = args.get("anchor").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let Some(anc) = self.anchor_at(explicit) else {
+                return self.reply_refusal("gate.run", 201, "UnknownAnchor", &format!("Unknown cut anchor '{explicit}'."), ExitCode::DomainLaw, vec![]);
+            };
+            (explicit.to_owned(), anc.digest())
+        } else {
+            let aid = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
+            let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
+            (aid, dig)
+        };
+        let reg_digest = hash(b"fpline.gates.toml.m0.v1");
+        let cohort_digest = hash(b"fpline.cohort.m0.v1");
+        let cut = GateRb01Cut {
+            commit: commit.clone(), build_profile: profile.clone(), anchor_id: anchor_id.clone(),
+            anchor_digest, registry_digest: reg_digest, filing_cohort_digest: cohort_digest,
+            subject, scope, enforce_m0_ingested_inputs: false, admitted_m0_inputs: BTreeSet::new(),
+        };
+        let witnesses: Vec<ReleaseWitness> = self.replay_gate_records(None).into_iter().map(|r| {
+            let outcome = match r.outcome_str.as_str() { "PASS" => ChildOutcome::Pass, "FAIL" => ChildOutcome::Fail, _ => ChildOutcome::NotRun };
+            ReleaseWitness {
+                witness: ChildWitness {
+                    record_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
+                    record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
+                    offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
+                    build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
+                    registry_digest: reg_digest, filing_cohort_digest: cohort_digest, outcome,
+                    measured_denominators: r.measured_denominators, log_valid: r.log_valid,
+                    threshold_row_digest: reg_digest, input_digests: Vec::new(),
+                    cited_prerequisites: r.cited_prerequisites, earlier_commit_equivalence_digest: None,
+                    detail: ChildEvidenceDetail::Standard,
+                },
+                catalogue_plan_digest: r.catalogue_plan_digest,
+            }
+        }).collect();
+        let claimed: BTreeSet<RatebaseCapability> = RatebaseCapability::M0_CORE_CLAIMABLE.into_iter().collect();
+        let closure = ClosureCheckResult { root: "BD-240".into(), closure_count_excluding_root: 0, passed: true, forbidden_nodes: Vec::new() };
+        let rec = match evaluate_gate_rb05(&release_id, &cut, &witnesses, &claimed, closure, true) {
+            Ok(r) => r,
+            Err(e) => return self.reply_refusal("gate.run", 201, "GateRb05Error", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let caps: Vec<JsonValue> = RatebaseCapability::ALL.iter().map(|c| {
+            let st = &rec.capabilities[c];
+            JsonValue::Object(BTreeMap::from([
+                ("id".into(), JsonValue::string(st.id)),
+                ("disposition".into(), JsonValue::string(st.disposition.as_str())),
+                ("witness_count".into(), JsonValue::unsigned(st.witnesses.len() as u64)),
+            ]))
+        }).collect();
+        let head_after = self.ledger.head(ContextId::CellGate);
+        let data = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(rec.gate_id)),
+            ("release_id".into(), JsonValue::string(&rec.release_id)),
+            ("outcome".into(), JsonValue::string(rec.outcome.as_str())),
+            ("attends".into(), JsonValue::Bool(attends(&rec))),
+            ("publishable".into(), JsonValue::Bool(publishable(&rec, &claimed))),
+            ("common_set_satisfied".into(), JsonValue::Bool(rec.common_set_satisfied)),
+            ("data_01_plan_digest_matched".into(), JsonValue::Bool(rec.data_01_plan_digest_matched)),
+            ("closure_check_mode".into(), JsonValue::string("deferred_to_tracker_ci_gate")),
+            ("receipt_digest".into(), JsonValue::string(rec.receipt_digest.to_hex())),
+            ("capabilities".into(), JsonValue::Array(caps)),
+            ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
+        ]);
+        self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run GATE-RB-05 ({release_id}) -> {} (attends={}, publishable={})", rec.outcome.as_str(), attends(&rec), publishable(&rec, &claimed)))
     }
 
     fn replay_owner_decisions_and_reruns_for_gate_eval(
@@ -873,6 +986,12 @@ impl ServiceNode {
         idh.update(canonical_key.as_bytes());
         let record_id = format!("gtr_{}", &idh.finalize().to_hex()[..16]);
 
+        let cited_prereqs: Vec<JsonValue> = match args.get("cited_prerequisites") {
+            Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(JsonValue::string)).collect(),
+            Some(JsonValue::String(s)) => s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(JsonValue::string).collect(),
+            _ => Vec::new(),
+        };
+        let plan_dig_val = args.get("catalogue_plan_digest").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map_or(JsonValue::Null, JsonValue::string);
         let mut payload_map = BTreeMap::from([
             ("record_id".into(), JsonValue::string(&record_id)),
             ("gate_id".into(), JsonValue::string(canon_gate)),
@@ -890,6 +1009,8 @@ impl ServiceNode {
             ("recorded_at_unix".into(), JsonValue::Number(now_unix.to_string())),
             ("anchor_id".into(), JsonValue::string(&anchor_id)),
             ("anchor_digest".into(), JsonValue::string(anchor_digest.to_hex())),
+            ("cited_prerequisites".into(), JsonValue::Array(cited_prereqs)),
+            ("catalogue_plan_digest".into(), plan_dig_val),
             ("_idem_key".into(), JsonValue::string(&scoped_key)),
             ("_idem_req_digest".into(), JsonValue::string(&req_digest)),
             ("_idem_principal".into(), JsonValue::string(&session.principal_id)),
