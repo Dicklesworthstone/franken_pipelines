@@ -228,6 +228,8 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         REPO_ROOT,
     )
     open_faults_caught = 0
+    open_exec = None
+    open_dt = 1.0
     if bd_proc.returncode == 0 and os.path.isdir(open_dir_base):
         # Fault A: mismatched authored OPEN digest (valid 64-hex but wrong digest)
         d_a = os.path.join(sandbox, "open_fault_a")
@@ -243,7 +245,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         )
         with open(mp_a, "w", encoding="utf-8") as fh:
             fh.write(mut_a)
-        pa, _, _ = tl.run_binary("xtask", XTASK_BIN, bin_digest, ["spec-bundle", "verify", d_a, "--json"], sandbox)
+        pa, open_exec, open_dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, ["spec-bundle", "verify", d_a, "--json"], sandbox)
         if pa.returncode == 1 and parse_json(pa.stdout).get("open_replay_ok") is False:
             open_faults_caught += 1
 
@@ -279,8 +281,8 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         reason=None if open_ok else f"open_faults_caught={open_faults_caught}",
         refusal=None,
         fault=None,
-        exec_rec=None,
-        elapsed_ms=1.0,
+        exec_rec=open_exec,
+        elapsed_ms=open_dt,
     )
 
     # 6. Transcript custody steps: original digests, AM-43 v1 annotation, and P-03 unreviewed rebind refusal.
@@ -365,7 +367,34 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd243-sandbox-") as sandbox:
         elapsed_ms=cap_dt,
     )
 
-receipt = writer.finish_and_write(LOG_PATH)
+    receipt = writer.finish_and_write(LOG_PATH)
+    if receipt["verdict"] == "PASS" and tar_exists:
+        final_receipt = os.path.join(sandbox, "receipt_with_log.json")
+        fp, _, _ = tl.run_binary(
+            "xtask",
+            XTASK_BIN,
+            bin_digest,
+            [
+                "spec-bundle",
+                "verify",
+                bundle_tar,
+                "--log-digest",
+                receipt["log_digest"],
+                "--receipt-out",
+                final_receipt,
+                "--json",
+            ],
+            sandbox,
+        )
+        fj = parse_json(fp.stdout)
+        if (
+            fp.returncode != 0
+            or fj.get("log_digest") != receipt["log_digest"]
+            or not str(fj.get("receipt_digest", "")).startswith("blake3:")
+        ):
+            print("spec-bundle final receipt log_digest binding failed", file=sys.stderr)
+            sys.exit(1)
+
 print(tl.canonical_json(receipt))
 if receipt["verdict"] != "PASS":
     sys.exit(1)
