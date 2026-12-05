@@ -425,6 +425,27 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "survey.source.list",
+        "survey_source_list",
+        "List registered §46 SourceCard entries and fail-closed terms validity from registries/sources.toml (BD-049).",
+        vec![str_arg("tag", "Optional tag filter.", false)],
+        None,
+    );
+    add_daemon(
+        "survey.source.show",
+        "survey_source_show",
+        "Show a registered §46 SourceCard by source_key (refuses 240 NoSourceCard if absent).",
+        vec![str_arg("source_key", "Source key identifier (e.g. ferc.ecollection).", true)],
+        None,
+    );
+    add_daemon(
+        "survey.terms.show",
+        "survey_terms_show",
+        "Show bound AccessTerms, robots evidence, OPEN rulings, and fail-closed valid flag for a source_key (BD-049).",
+        vec![str_arg("source_key", "Source key identifier (e.g. ebb.alliance).", true)],
+        None,
+    );
+    add_daemon(
         "reg.show",
         "reg_show",
         "Show exact pinned eCFR regulation text at an as-of edition preserving raw text hashes and locators (BD-066).",

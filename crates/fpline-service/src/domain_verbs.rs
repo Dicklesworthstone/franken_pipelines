@@ -54,6 +54,18 @@ pub(crate) struct StoredForecast {
 }
 
 impl ServiceNode {
+    fn explain_not_found(&self, session: Option<&VerifiedSession>) -> ServiceReply {
+        let msg = "Requested record was not found or is not visible at the caller's authority level.";
+        match session {
+            Some(s) => self.reply_refusal_for(Some(s), None, "explain.id", 201, "RecordNotFound", msg, ExitCode::DomainLaw, vec![]),
+            None => self.reply_refusal("explain.id", 201, "RecordNotFound", msg, ExitCode::DomainLaw, vec![]),
+        }
+    }
+
+    fn open_resolve_err(&self, session: &VerifiedSession, code: u16, title: &str, why: &str, exit: ExitCode) -> ServiceReply {
+        self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", code, title, why, exit, vec![])
+    }
+
     /// `fpline explain <id>` (`BD-047`, IW-01): resolves refusal codes (including permanent tombstones
     /// such as `FPLINE-REF-381 -> 301`), runtime ID prefixes, and authorized live records.
     pub(crate) fn handle_explain_id(
@@ -235,16 +247,7 @@ impl ServiceNode {
             let can_read_odr = session.roles.contains(&ServiceRoleCap::OperatorRead)
                 || session.roles.contains(&ServiceRoleCap::Owner);
             if !can_read_odr {
-                return self.reply_refusal_for(
-                    Some(session),
-                    None,
-                    "explain.id",
-                    201,
-                    "RecordNotFound",
-                    "Requested record was not found or is not visible at the caller's authority level.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+                return self.explain_not_found(Some(session));
             }
             let (max_dec_seq, served_anchor) = match self.resolve_dec_cut(args) {
                 Ok(pair) => pair,
@@ -261,38 +264,15 @@ impl ServiceNode {
                 }
                 data.insert("record".into(), record);
                 data.insert("found_live".into(), JsonValue::Bool(true));
-                return self.reply_ok(
-                    "explain.id",
-                    served_anchor,
-                    data,
-                    format!("explain {id} (owner_decision)"),
-                );
+                return self.reply_ok("explain.id", served_anchor, data, format!("explain {id} (owner_decision)"));
             }
-            return self.reply_refusal_for(
-                Some(session),
-                None,
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.explain_not_found(Some(session));
         }
 
         // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) MUST resolve against real committed state
         //    under role + record-level ownership walls (INV-SUB-32: uniform RecordNotFound for absent/walled IDs).
         if id.starts_with("anc_") {
-            let Some(anc) = self.anchor_at(id) else {
-                return self.reply_refusal(
-                    "explain.id",
-                    201,
-                    "RecordNotFound",
-                    "Requested record was not found or is not visible at the caller's authority level.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            };
+            let Some(anc) = self.anchor_at(id) else { return self.explain_not_found(None); };
             data.insert("kind".into(), JsonValue::string("anchor"));
             data.insert("owning_context".into(), JsonValue::string("CELL-ALL (FMT-ANCHOR-1)"));
             data.insert("anchor_digest".into(), JsonValue::string(anc.digest().to_hex()));
@@ -314,24 +294,12 @@ impl ServiceNode {
                             }
                             data.insert("found_live".into(), JsonValue::Bool(true));
                             let anchor = self.latest_anchor_id.clone();
-                            return self.reply_ok(
-                                "explain.id",
-                                anchor,
-                                data,
-                                format!("explain {id} (evidence_packet)"),
-                            );
+                            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (evidence_packet)"));
                         }
                     }
                 }
             }
-            return self.reply_refusal(
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.explain_not_found(None);
         }
 
         if id.starts_with("cert_") {
@@ -346,14 +314,7 @@ impl ServiceNode {
                 let anchor = self.latest_anchor_id.clone();
                 return self.reply_ok("explain.id", anchor, data, format!("explain {id} (certificate)"));
             }
-            return self.reply_refusal(
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.explain_not_found(None);
         }
 
         if id.starts_with("ff_") {
@@ -371,14 +332,7 @@ impl ServiceNode {
                 let anchor = self.latest_anchor_id.clone();
                 return self.reply_ok("explain.id", anchor, data, format!("explain {id} (filing_fact)"));
             }
-            return self.reply_refusal(
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.explain_not_found(None);
         }
 
         if id.starts_with("fc_") {
@@ -393,30 +347,15 @@ impl ServiceNode {
                 data.insert("found_live".into(), JsonValue::Bool(true));
                 data.insert("question_id".into(), JsonValue::string(&fc.registration.question_id));
                 data.insert("respondent_id".into(), JsonValue::string(&fc.registration.respondent_id));
-                data.insert(
-                    "commitment_digest".into(),
-                    JsonValue::string(fc.commitment.commitment_digest.to_hex()),
-                );
+                data.insert("commitment_digest".into(), JsonValue::string(fc.commitment.commitment_digest.to_hex()));
                 data.insert("resolved".into(), JsonValue::Bool(fc.resolved));
                 if let Some(rd) = fc.resolution_digest {
                     data.insert("resolution_digest".into(), JsonValue::string(rd.to_hex()));
                 }
                 let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok(
-                    "explain.id",
-                    anchor,
-                    data,
-                    format!("explain {id} (forecast_registration)"),
-                );
+                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (forecast_registration)"));
             }
-            return self.reply_refusal(
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.explain_not_found(None);
         }
 
         // 2b. Live `gtr_` gate witness records (`CELL-GATE`) and `dec_` decisions (`CELL-DEC`).
@@ -432,7 +371,7 @@ impl ServiceNode {
                 let anchor = self.latest_anchor_id.clone();
                 return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate_record)"));
             }
-            return self.reply_refusal("explain.id", 201, "RecordNotFound", "Requested record was not found or is not visible at the caller's authority level.", ExitCode::DomainLaw, vec![]);
+            return self.explain_not_found(None);
         }
         if id.starts_with("dec_") {
             if let Some(d) = self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id) {
@@ -446,7 +385,7 @@ impl ServiceNode {
                 let anchor = self.latest_anchor_id.clone();
                 return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate_decision)"));
             }
-            return self.reply_refusal("explain.id", 201, "RecordNotFound", "Requested record was not found or is not visible at the caller's authority level.", ExitCode::DomainLaw, vec![]);
+            return self.explain_not_found(None);
         }
 
         // 3. Canonical registries (`gates.toml`, `questions.toml`, `obligations.toml`, `ids.toml`, BD-047 AC #3).
@@ -816,16 +755,7 @@ impl ServiceNode {
     ) -> ServiceReply {
         // Authorize FIRST (§44.4 & §54.5) BEFORE touching idempotency or registry!
         if matches!(session.world, WorldId::Sim { .. }) {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                305,
-                "WorldMismatch",
-                "open resolve is refused in gym/sim worlds; owner decisions apply only in shadow/live authority contexts.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return self.open_resolve_err(session, 305, "WorldMismatch", "open resolve is refused in gym/sim worlds; owner decisions apply only in shadow/live authority contexts.", ExitCode::Authorization);
         }
         if let Err(e) = self.sessions.require_interactive_human(session) {
             return self.reply_auth_err("open.resolve", &e);
@@ -836,202 +766,87 @@ impl ServiceNode {
 
         // Enforce shared `FMT-ENV-1` IdempotencyKey grammar, active world binding, and family `odr`!
         let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                201,
-                "MissingIdempotencyKey",
-                "open resolve is a record verb and requires a canonical --idempotency-key (fpline1:<world>:odr:<scope>:<subject>:<tcoord>:g<gen>).",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.open_resolve_err(session, 201, "MissingIdempotencyKey", "open resolve is a record verb and requires a canonical --idempotency-key (fpline1:<world>:odr:<scope>:<subject>:<tcoord>:g<gen>).", ExitCode::Usage);
         };
         let parsed_key = match IdempotencyKey::parse(raw_key) {
             Ok(k) => k,
-            Err(e) => {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-DEC"),
-                    "open.resolve",
-                    201,
-                    "InvalidIdempotencyKey",
-                    &format!("invalid canonical idempotency key: {e}"),
-                    ExitCode::Usage,
-                    vec![],
-                );
-            }
+            Err(e) => return self.open_resolve_err(session, 201, "InvalidIdempotencyKey", &format!("invalid canonical idempotency key: {e}"), ExitCode::Usage),
         };
         if parsed_key.world() != self.sessions.active_world() {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                305,
-                "WorldMismatch",
-                "Idempotency key world does not match the active service world.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return self.open_resolve_err(session, 305, "WorldMismatch", "Idempotency key world does not match the active service world.", ExitCode::Authorization);
         }
         if parsed_key.family() != "odr" {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                201,
-                "InvalidKeyFamily",
-                "open resolve idempotency key must use key family 'odr'.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.open_resolve_err(session, 201, "InvalidKeyFamily", "open resolve idempotency key must use key family 'odr'.", ExitCode::Usage);
         }
 
         let canonical_key = parsed_key.to_string();
         let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
         let req_digest = match request_fingerprint(&session.principal_id, "open.resolve", args) {
             Ok(d) => d,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
-            }
+            Err(e) => return self.open_resolve_err(session, 201, "InvalidRequestPayload", &e, ExitCode::Usage),
         };
         match self.idempotency.check(&scoped_key, &req_digest) {
             IdempotencyDecision::Replay(rec) => {
-                let mut data = BTreeMap::new();
-                data.insert("already_prepared".into(), JsonValue::Bool(true));
-                data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
-                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                let data = BTreeMap::from([
+                    ("already_prepared".into(), JsonValue::Bool(true)),
+                    ("status_ref".into(), JsonValue::string(&rec.status_ref)),
+                    ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),
+                ]);
                 let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok(
-                    "open.resolve",
-                    anchor,
-                    data,
-                    format!("open resolve replay (already_prepared) for key {canonical_key}"),
-                );
+                return self.reply_ok("open.resolve", anchor, data, format!("open resolve replay (already_prepared) for key {canonical_key}"));
             }
             IdempotencyDecision::Conflict { .. } => {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-DEC"),
-                    "open.resolve",
-                    560,
-                    "KeyConflict",
-                    "Idempotency key already committed with a different open.resolve payload.",
-                    ExitCode::Conflict,
-                    vec![],
-                );
+                return self.open_resolve_err(session, 560, "KeyConflict", "Idempotency key already committed with a different open.resolve payload.", ExitCode::Conflict);
             }
             IdempotencyDecision::Fresh => {}
         }
 
-        let raw_id = args
-            .get("open_id")
-            .or_else(|| args.get("id"))
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+        let raw_id = args.get("open_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).unwrap_or("");
         let Some(open_row) = self.open_registry.resolve_id(raw_id).cloned() else {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                201,
-                "UnknownOpenId",
-                "Cannot resolve unknown OPEN identifier or alias.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.open_resolve_err(session, 201, "UnknownOpenId", "Cannot resolve unknown OPEN identifier or alias.", ExitCode::DomainLaw);
         };
-        let Some(decision) = args
-            .get("decision")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                201,
-                "MissingDecision",
-                "open resolve requires non-empty --decision text.",
-                ExitCode::Usage,
-                vec![],
-            );
+        let Some(decision) = args.get("decision").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.open_resolve_err(session, 201, "MissingDecision", "open resolve requires non-empty --decision text.", ExitCode::Usage);
         };
         let decided_at = match args.get("decided_at") {
             None | Some(JsonValue::Null) => {
-                match wall_clock_seconds().and_then(|now| Instant::from_unix_seconds(now)
-                    .to_utc().map_err(|e| e.to_string()))
-                {
+                match wall_clock_seconds().and_then(|now| Instant::from_unix_seconds(now).to_utc().map_err(|e| e.to_string())) {
                     Ok(utc) => format!("{}T{}Z", utc.date(), utc.time()),
-                    Err(e) => return self.reply_refusal_for(
-                        Some(session), Some("CELL-DEC"), "open.resolve", 542, "ClockUnavailable",
-                        &e, ExitCode::Degraded, vec![],
-                    ),
+                    Err(e) => return self.open_resolve_err(session, 542, "ClockUnavailable", &e, ExitCode::Degraded),
                 }
             }
             Some(JsonValue::String(s)) => s.trim().to_owned(),
-            Some(_) => return self.reply_refusal_for(
-                Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidDecidedAt",
-                "decided_at must be a canonical ISO date or UTC timestamp.", ExitCode::Usage, vec![],
-            ),
+            Some(_) => return self.open_resolve_err(session, 201, "InvalidDecidedAt", "decided_at must be a canonical ISO date or UTC timestamp.", ExitCode::Usage),
         };
         let decided_unix = match parse_iso_timestamp_unix_secs(&decided_at) {
             Ok(u) => u,
-            Err(msg) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidDecidedAt", msg, ExitCode::Usage, vec![]);
-            }
+            Err(msg) => return self.open_resolve_err(session, 201, "InvalidDecidedAt", msg, ExitCode::Usage),
         };
         let evidence_strs = match parse_string_list_arg(args, "evidence") {
             Ok(v) => v,
-            Err(m) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidEvidence", &m, ExitCode::Usage, vec![]);
-            }
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidEvidence", &m, ExitCode::Usage),
         };
         if evidence_strs.is_empty() {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-DEC"),
-                "open.resolve",
-                201,
-                "MissingEvidence",
-                "open resolve requires at least one 64-hex evidence digest.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.open_resolve_err(session, 201, "MissingEvidence", "open resolve requires at least one 64-hex evidence digest.", ExitCode::Usage);
         }
         let mut evidence_digests = Vec::with_capacity(evidence_strs.len());
         for hex_s in &evidence_strs {
             let Ok(d) = Digest::parse_hex(hex_s.trim()) else {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-DEC"),
-                    "open.resolve",
-                    201,
-                    "InvalidEvidenceDigest",
-                    &format!("evidence entry '{hex_s}' must be 64 lowercase hex characters."),
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.open_resolve_err(session, 201, "InvalidEvidenceDigest", &format!("evidence entry '{hex_s}' must be 64 lowercase hex characters."), ExitCode::Usage);
             };
             evidence_digests.push(d);
         }
         let gates_rerun = match parse_string_list_arg(args, "gates_rerun") {
             Ok(v) => v,
-            Err(m) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidGatesRerun", &m, ExitCode::Usage, vec![]);
-            }
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidGatesRerun", &m, ExitCode::Usage),
         };
         let affected_sections = match parse_string_list_arg(args, "affected_sections") {
             Ok(v) => v,
-            Err(m) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidAffectedSections", &m, ExitCode::Usage, vec![]);
-            }
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidAffectedSections", &m, ExitCode::Usage),
         };
         let supersedes = match optional_opt_str_arg(args, "supersedes") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidSupersedes", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidSupersedes", m, ExitCode::Usage),
         };
         if let Some(id) = &supersedes
             && !self.find_committed_odr(id, None).is_some_and(|(_, _, prior)| {
@@ -1039,23 +854,19 @@ impl ServiceNode {
                     && decision_time(&prior).is_some_and(|time| time <= decided_unix)
             })
         {
-            return self.reply_refusal_for(
-                Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidSupersedes",
-                "Supersedes must name an existing decision for this OPEN with an earlier or equal decision time.",
-                ExitCode::DomainLaw, vec![],
-            );
+            return self.open_resolve_err(session, 201, "InvalidSupersedes", "Supersedes must name an existing decision for this OPEN with an earlier or equal decision time.", ExitCode::DomainLaw);
         }
         let adr = match optional_opt_str_arg(args, "adr") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidAdr", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidAdr", m, ExitCode::Usage),
         };
         let scope = match optional_opt_str_arg(args, "scope") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidScope", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidScope", m, ExitCode::Usage),
         };
         let expires_at = match optional_opt_str_arg(args, "expires_at") {
             Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 201, "InvalidExpiresAt", m, ExitCode::Usage, vec![]),
+            Err(m) => return self.open_resolve_err(session, 201, "InvalidExpiresAt", m, ExitCode::Usage),
         };
 
         // Validate complete §54.5 rule 5 ODR (including registered gates_rerun[] and ISO dates) BEFORE any CAS/ledger write!
@@ -1075,21 +886,8 @@ impl ServiceNode {
         }) {
             Ok(r) => r,
             Err(e) => {
-                let title = if e.field == "gates_rerun" {
-                    "UnknownGate"
-                } else {
-                    "InvalidOwnerDecision"
-                };
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-DEC"),
-                    "open.resolve",
-                    201,
-                    title,
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+                let title = if e.field == "gates_rerun" { "UnknownGate" } else { "InvalidOwnerDecision" };
+                return self.open_resolve_err(session, 201, title, &e.to_string(), ExitCode::DomainLaw);
             }
         };
 
@@ -4792,6 +4590,122 @@ impl ServiceNode {
         ]);
         let anchor = Some(self.projection.cut().anchor_id.clone());
         self.reply_ok("reg.list", anchor, data, format!("{n} regulatory citation row(s)"))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_source_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("survey.source.list", &e);
+        }
+        let tag_filter = match optional_opt_str_arg(args, "tag") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("survey.source.list", 201, "InvalidFilter", m, ExitCode::Usage, vec![]),
+        };
+        let cat = match fpline_harvest::SourceCatalog::embedded() {
+            Ok(c) => c,
+            Err(e) => return self.reply_refusal("survey.source.list", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let rows: Vec<JsonValue> = cat.cards()
+            .filter(|c| tag_filter.as_deref().is_none_or(|t| c.tag == t))
+            .map(|c| {
+                let valid = cat.terms(&c.source_key).is_some_and(|t| t.valid);
+                JsonValue::Object(BTreeMap::from([
+                    ("source_key".into(), JsonValue::string(&c.source_key)),
+                    ("publisher".into(), JsonValue::string(&c.publisher)),
+                    ("access".into(), JsonValue::string(c.access.as_str())),
+                    ("access_terms".into(), JsonValue::string(&c.access_terms)),
+                    ("terms_valid".into(), JsonValue::Bool(valid)),
+                    ("tag".into(), JsonValue::string(&c.tag)),
+                    ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
+                ]))
+            })
+            .collect();
+        let count = rows.len() as u64;
+        let data = BTreeMap::from([
+            ("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)),
+            ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
+            ("count".into(), JsonValue::unsigned(count)),
+            ("sources".into(), JsonValue::Array(rows)),
+        ]);
+        let anchor = Some(self.projection.cut().anchor_id.clone());
+        self.reply_ok("survey.source.list", anchor, data, format!("{count} registered source card(s)"))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_source_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("survey.source.show", &e);
+        }
+        let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("survey.source.show", 201, "MissingSourceKey", "survey source show requires <source_key>.", ExitCode::Usage, vec![]);
+        };
+        let cat = match fpline_harvest::SourceCatalog::embedded() {
+            Ok(c) => c,
+            Err(e) => return self.reply_refusal("survey.source.show", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let Some(c) = cat.source(key) else {
+            return self.reply_refusal("survey.source.show", 240, "NoSourceCard", &format!("no SourceCard for `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]);
+        };
+        let terms_valid = cat.terms(key).is_some_and(|t| t.valid);
+        let data = BTreeMap::from([
+            ("source_key".into(), JsonValue::string(&c.source_key)),
+            ("publisher".into(), JsonValue::string(&c.publisher)),
+            ("url_template".into(), JsonValue::string(&c.url_template)),
+            ("content".into(), JsonValue::string(&c.content)),
+            ("granularity".into(), JsonValue::string(&c.granularity)),
+            ("format".into(), JsonValue::string(&c.format)),
+            ("access".into(), JsonValue::string(c.access.as_str())),
+            ("access_terms".into(), JsonValue::string(&c.access_terms)),
+            ("terms_valid".into(), JsonValue::Bool(terms_valid)),
+            ("feeds".into(), JsonValue::Array(c.feeds.iter().map(JsonValue::string).collect())),
+            ("parser_ids".into(), JsonValue::Array(c.parser_ids.iter().map(JsonValue::string).collect())),
+            ("tag".into(), JsonValue::string(&c.tag)),
+            ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
+            ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
+        ]);
+        let anchor = Some(self.projection.cut().anchor_id.clone());
+        self.reply_ok("survey.source.show", anchor, data, format!("source {} ({}, terms_valid={terms_valid})", c.source_key, c.access.as_str()))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_terms_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("survey.terms.show", &e);
+        }
+        let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("survey.terms.show", 201, "MissingSourceKey", "survey terms show requires <source_key>.", ExitCode::Usage, vec![]);
+        };
+        let cat = match fpline_harvest::SourceCatalog::embedded() {
+            Ok(c) => c,
+            Err(e) => return self.reply_refusal("survey.terms.show", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let (Some(t), Some(td)) = (cat.terms(key), cat.terms_digest(key)) else {
+            return self.reply_refusal("survey.terms.show", 240, "NoSourceCard", &format!("no AccessTerms bound to `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]);
+        };
+        let data = BTreeMap::from([
+            ("source_key".into(), JsonValue::string(key)),
+            ("terms_id".into(), JsonValue::string(&t.id)),
+            ("terms_digest".into(), JsonValue::string(td.to_hex())),
+            ("licence_class".into(), JsonValue::string(t.licence_class.as_str())),
+            ("artifact_scope".into(), JsonValue::string(&t.artifact_scope)),
+            ("rights_holder".into(), JsonValue::string(&t.rights_holder)),
+            ("terms_url".into(), JsonValue::string(&t.terms_url)),
+            ("terms_sha256".into(), JsonValue::string(&t.terms_sha256)),
+            ("licence_sha256".into(), JsonValue::string(&t.licence_sha256)),
+            ("access_method".into(), JsonValue::string(t.access_method.as_str())),
+            ("automated_access".into(), JsonValue::string(t.automated_access.as_str())),
+            ("key_requirement".into(), JsonValue::string(t.key_requirement.as_str())),
+            ("robots_agent".into(), JsonValue::string(&t.robots.agent)),
+            ("robots_fetched_at".into(), JsonValue::string(t.robots.fetched_at.as_str())),
+            ("robots_sha256".into(), JsonValue::string(&t.robots.sha256)),
+            ("robots_disallow".into(), JsonValue::Array(t.robots.disallow.iter().map(JsonValue::string).collect())),
+            ("grants_count".into(), JsonValue::unsigned(t.grants.len() as u64)),
+            ("permission_refs".into(), JsonValue::Array(t.permission_refs.iter().map(JsonValue::string).collect())),
+            ("owner_ruling_refs".into(), JsonValue::Array(t.owner_ruling_refs.iter().map(JsonValue::string).collect())),
+            ("valid".into(), JsonValue::Bool(t.valid)),
+        ]);
+        let anchor = Some(self.projection.cut().anchor_id.clone());
+        self.reply_ok("survey.terms.show", anchor, data, format!("terms {} for {key} (valid={}, grants={})", t.id, t.valid, t.grants.len()))
     }
 }
 

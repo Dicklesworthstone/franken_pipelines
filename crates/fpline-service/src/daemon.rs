@@ -561,6 +561,12 @@ impl ServiceNode {
             "world.show" | "orient.show" => self.handle_orient(&session),
             "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args),
             #[cfg(feature = "m0")]
+            "survey.source.list" => self.handle_survey_source_list(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "survey.source.show" => self.handle_survey_source_show(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "survey.terms.show" => self.handle_survey_terms_show(&session, &req.args),
+            #[cfg(feature = "m0")]
             "reg.show" => self.handle_reg_show(&session, &req.args),
             #[cfg(feature = "m0")]
             "reg.diff" => self.handle_reg_diff(&session, &req.args),

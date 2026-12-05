@@ -41,7 +41,14 @@ impl std::fmt::Debug for SourceCatalog {
             .field("source_count", &self.sources.len()).finish()
     }
 }
+/// Embedded canonical §46 `registries/sources.toml` catalog (`BD-049`).
+pub const EMBEDDED_SOURCES_TOML: &str = include_str!("../../../registries/sources.toml");
+
 impl SourceCatalog {
+    pub fn embedded() -> Result<Self, HarvestError> {
+        Self::load(EMBEDDED_SOURCES_TOML)
+    }
+
     pub fn load(text: &str) -> Result<Self, HarvestError> {
         Self::from_registry(Registry::load("sources", text)?)
     }

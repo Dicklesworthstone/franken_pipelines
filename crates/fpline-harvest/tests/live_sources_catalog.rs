@@ -44,6 +44,9 @@ fn live_sources_toml_loads_through_registry_and_harvest_catalog_with_honest_fail
 
     let catalog = SourceCatalog::load(LIVE_SOURCES_TOML)
         .expect("registries/sources.toml must load into fpline-harvest::SourceCatalog");
+    let embedded = SourceCatalog::embedded()
+        .expect("SourceCatalog::embedded() must load registries/sources.toml cleanly");
+    assert_eq!(embedded.pin(), catalog.pin(), "embedded catalog pin must match file load");
 
     let expected_keys = [
         "ferc.ecollection",

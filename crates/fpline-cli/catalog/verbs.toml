@@ -458,6 +458,45 @@ tui_view = "survey"
 required_principal = "harvester"
 
 [[verbs]]
+id = "survey.source.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.source.list:input:1"
+output_schema = "urn:fpline:survey.source.list:output:1"
+refusals = [201]
+idempotency = "none"
+examples = [{ description = "List all registered §46 SourceCard entries from registries/sources.toml", argv = ["fpline", "survey", "source", "list"] }, { description = "List registered SourceCard entries filtered by tag", argv = ["fpline", "survey", "source", "list", "--tag", "m0_catalog_pending_live_terms_capture"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
+id = "survey.source.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.source.show:input:1"
+output_schema = "urn:fpline:survey.source.show:output:1"
+refusals = [201, 240]
+idempotency = "none"
+examples = [{ description = "Show the FERC eCollection SourceCard from registries/sources.toml", argv = ["fpline", "survey", "source", "show", "ferc.ecollection"] }, { description = "Show the CER throughput SourceCard in JSON mode", argv = ["fpline", "survey", "source", "show", "cer.throughput", "--json"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
+id = "survey.terms.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.terms.show:input:1"
+output_schema = "urn:fpline:survey.terms.show:output:1"
+refusals = [201, 240]
+idempotency = "none"
+examples = [{ description = "Show bound AccessTerms and OPEN rulings for ebb.alliance", argv = ["fpline", "survey", "terms", "show", "ebb.alliance"] }, { description = "Show bound AccessTerms and fail-closed valid posture for ferc.data_api", argv = ["fpline", "survey", "terms", "show", "ferc.data_api", "--json"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
 id = "reg.show"
 class = "read"
 effect = "none"

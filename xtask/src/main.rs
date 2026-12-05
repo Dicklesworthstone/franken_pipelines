@@ -18,6 +18,7 @@ mod check_roster;
 mod check_scaffold;
 mod check_scope;
 mod check_security;
+mod check_sources;
 mod check_stack_lock;
 mod hash;
 mod json;
@@ -43,6 +44,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-deps", summary: "Verify deny.toml, L-3/L-4 bans, BuildProfiles, and INT-AS-001 one-package-id (BD-004)", run: check_deps::run },
     Command { name: "check-facts", summary: "Verify every [FACT] in docs/delivery/ cites an eligible passing gtr_ record (§0.7 rule 2, BD-097)", run: check_facts::run },
     Command { name: "check-quotes", summary: "Verify registries/reg_citations.toml spans against pinned eCFR XML under ws-collapse-v1 (GATE-REG-01, BD-066)", run: check_quotes::run },
+    Command { name: "check-sources", summary: "Verify registries/sources.toml §46 SourceCard and AccessTerms catalog (GATE-DATA-01, BD-049)", run: check_sources::run },
     Command { name: "profile-activation", summary: "Report BuildProfile activation from locked Cargo workspace metadata", run: profile_activation::run },
     Command { name: "check-stack-lock", summary: "Verify franken-stack.lock (FMT-LOCK-1), BuildProfiles schema, per-profile inventory, and OB-PIN staleness (BD-005)", run: check_stack_lock::run },
     Command { name: "check-cx", summary: "Enforce D-27 / L-2 Cx confinement across crates and runtime process graphs (BD-005)", run: check_cx::run },
