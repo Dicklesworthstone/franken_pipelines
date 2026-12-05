@@ -66,17 +66,19 @@ pub fn evaluate_pin_cadence(
     freshness_required: bool,
 ) -> PinEvaluation {
     let age_days = as_of.unix_days() - last_verified.unix_days();
-    let stale = age_days > cadence_days;
+    let effective_cadence = cadence_days.max(0);
+    // Negative age (future-dated verification timestamp) or age beyond cadence both fail freshness.
+    let stale = age_days < 0 || age_days > effective_cadence;
     let refusal = stale.then(|| PinRefusal {
         row_id: row_id.to_owned(),
         age_days,
-        cadence_days,
+        cadence_days: effective_cadence,
         freshness_required,
     });
     PinEvaluation {
         row_id: row_id.to_owned(),
         age_days,
-        cadence_days,
+        cadence_days: effective_cadence,
         reserve_ob_pin: stale,
         stale,
         refusal,

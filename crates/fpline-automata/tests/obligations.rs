@@ -107,6 +107,11 @@ fn pin_expiry_reserves_ob_pin_and_sets_507_exit_by_freshness() {
 
     let fresh = evaluate_pin_cadence("FD-AS-00", d("2026-11-27"), 30, d("2026-12-27"), true);
     assert!(!fresh.stale && fresh.refusal.is_none());
+
+    // Future-dated verification timestamp (clock skew/forgery) must fail freshness, never bypass OB-PIN.
+    let future = evaluate_pin_cadence("FD-AS-00", d("2099-01-01"), 30, d("2026-12-27"), true);
+    assert!(future.stale && future.reserve_ob_pin);
+    assert_eq!(future.refusal.unwrap().exit_code(), 8);
 }
 
 #[test]
@@ -373,4 +378,68 @@ obligation_kind = "none"
         AutomatonTable::load(livelock_toml),
         Err(AutomatonError::DeadEndOrLivelockStates(ref s)) if s == &vec!["trap1".to_owned(), "trap2".to_owned()]
     ));
+}
+
+#[test]
+fn duplicate_reserve_on_cyclic_automaton_refused_preserving_conservation() {
+    let cyclic_reserve = r#"
+schema = 1
+registry = "automaton"
+name = "cyclic_reserve"
+initial = "idle"
+states = ["idle", "live", "done"]
+terminals = ["done"]
+
+[[transition]]
+from = "idle"
+event = "reserve"
+to = "live"
+guard = "ok"
+obligation_op = "reserve"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "live"
+event = "re_reserve"
+to = "live"
+guard = "ok"
+obligation_op = "reserve"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "live"
+event = "finish"
+to = "done"
+guard = "ok"
+obligation_op = "commit"
+obligation_kind = "OB-OAC"
+"#;
+    let table = AutomatonTable::load(cyclic_reserve).unwrap();
+    let mut ledger = ObligationLedger::new();
+    let tx1 = ObligationTransition {
+        transition_id: "tx-1".into(),
+        batch_id: 1,
+        obligation_id: "ob-1".into(),
+        kind: ObligationKind::ObOac,
+        event: "reserve".into(),
+        subject: "pipe-a".into(),
+        due_label: None,
+        evidence_digest: hash(b"e1"),
+    };
+    assert_eq!(ledger.apply_transition(&table, &tx1).unwrap(), TransitionDisposition::Applied);
+    let tx2 = ObligationTransition {
+        transition_id: "tx-2".into(),
+        batch_id: 2,
+        obligation_id: "ob-1".into(),
+        kind: ObligationKind::ObOac,
+        event: "re_reserve".into(),
+        subject: "pipe-a".into(),
+        due_label: None,
+        evidence_digest: hash(b"e2"),
+    };
+    assert!(matches!(
+        ledger.apply_transition(&table, &tx2),
+        Err(ObligationTransitionError::AlreadyReserved { .. })
+    ));
+    assert!(ledger.verify_conservation().is_ok());
 }

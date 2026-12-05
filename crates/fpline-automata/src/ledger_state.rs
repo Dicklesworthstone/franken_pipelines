@@ -237,6 +237,8 @@ pub enum ObligationTransitionError {
     KeyConflict { transition_id: String },
     IllegalStep(StepRefusal),
     UnknownObligation { obligation_id: String },
+    AlreadyReserved { obligation_id: String },
+    NotOpen { obligation_id: String, status: ObligationStatus },
     KindMismatch { obligation_id: String, expected: ObligationKind, observed: ObligationKind },
 }
 
@@ -259,6 +261,12 @@ impl fmt::Display for ObligationTransitionError {
             Self::IllegalStep(s) => s.fmt(f),
             Self::UnknownObligation { obligation_id } => {
                 write!(f, "unknown obligation '{obligation_id}'")
+            }
+            Self::AlreadyReserved { obligation_id } => {
+                write!(f, "obligation '{obligation_id}' is already reserved")
+            }
+            Self::NotOpen { obligation_id, status } => {
+                write!(f, "obligation '{obligation_id}' is not open (status={})", status.as_str())
             }
             Self::KindMismatch { obligation_id, expected, observed } => write!(
                 f,
@@ -387,11 +395,24 @@ impl ObligationLedger {
             .step(&current_state, &tx.event)
             .map_err(ObligationTransitionError::IllegalStep)?;
 
-        if !self.records.contains_key(&tx.obligation_id)
-            && outcome.obligation_op != ObligationOp::Reserve
-        {
+        let existing_status = self.records.get(&tx.obligation_id).map(|r| r.status);
+        if existing_status.is_none() && outcome.obligation_op != ObligationOp::Reserve {
             return Err(ObligationTransitionError::UnknownObligation {
                 obligation_id: tx.obligation_id.clone(),
+            });
+        }
+        if existing_status.is_some() && outcome.obligation_op == ObligationOp::Reserve {
+            return Err(ObligationTransitionError::AlreadyReserved {
+                obligation_id: tx.obligation_id.clone(),
+            });
+        }
+        if matches!(outcome.obligation_op, ObligationOp::Commit | ObligationOp::Abort)
+            && let Some(st) = existing_status
+            && !st.is_open()
+        {
+            return Err(ObligationTransitionError::NotOpen {
+                obligation_id: tx.obligation_id.clone(),
+                status: st,
             });
         }
 
@@ -403,12 +424,12 @@ impl ObligationLedger {
                 ObligationStatus::Live
             }
             ObligationOp::Commit => {
-                counter.live = counter.live.saturating_sub(1);
+                counter.live = counter.live.checked_sub(1).unwrap_or(0);
                 counter.committed = counter.committed.saturating_add(1);
                 ObligationStatus::Committed
             }
             ObligationOp::Abort => {
-                counter.live = counter.live.saturating_sub(1);
+                counter.live = counter.live.checked_sub(1).unwrap_or(0);
                 counter.aborted = counter.aborted.saturating_add(1);
                 ObligationStatus::Aborted
             }
@@ -416,9 +437,7 @@ impl ObligationLedger {
                 if outcome.next_state == "overdue" {
                     ObligationStatus::Overdue
                 } else {
-                    self.records
-                        .get(&tx.obligation_id)
-                        .map_or(ObligationStatus::Live, |r| r.status)
+                    ObligationStatus::Live
                 }
             }
         };
