@@ -496,7 +496,20 @@ impl CanonicalGates {
 
     #[must_use]
     pub fn list_for_milestone(&self, milestone: Option<&str>) -> Vec<&CanonicalGateRow> {
-        self.gates.iter().filter(|g| milestone.is_none_or(|m| matches_milestone(&g.milestone, m))).collect()
+        self.gates
+            .iter()
+            .filter(|g| {
+                milestone.is_none_or(|m| {
+                    matches_milestone(&g.milestone, m)
+                        || self.stages.iter().any(|s| {
+                            s.gate_id == g.id
+                                && !s.stage.contains('<')
+                                && (matches_milestone(&s.membership, m)
+                                    || matches_milestone(&s.stage, m))
+                        })
+                })
+            })
+            .collect()
     }
 
     #[must_use]
@@ -531,7 +544,9 @@ impl CanonicalGates {
             }
         }
         for a in &self.admissions {
-            if milestone.is_none_or(|m| matches_milestone(&a.milestone, m)) {
+            if !self.gate_index.contains_key(&a.id)
+                && milestone.is_none_or(|m| matches_milestone(&a.milestone, m))
+            {
                 let st = milestone.map_or_else(|| "default".to_owned(), |m| m.to_ascii_uppercase());
                 if seen.insert((a.id.clone(), st.clone())) {
                     specs.push(default_stage_spec(&a.id, &st, &[], milestone.unwrap_or(&a.milestone), ClaimKind::K, "pass"));

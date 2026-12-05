@@ -70,6 +70,15 @@ fn embedded_verbs_ids_flags_gates_and_stage_catalogue_validate() {
         .build_stage_catalogue(Some("M0"))
         .expect("M0 GateCatalogue must build cleanly from gates.toml");
     assert!(m0_cat.list_stages(None).len() >= 40);
+    // INT-AS-001 has real profile stages in [[stage]] and must never receive a phantom duplicate "M0" stage.
+    let int_as_stages: Vec<&str> = m0_cat
+        .list_stages(None)
+        .into_iter()
+        .filter(|s| s.gate_id == "INT-AS-001")
+        .map(|s| s.stage.as_str())
+        .collect();
+    assert!(!int_as_stages.is_empty(), "INT-AS-001 must have registered M0 stages");
+    assert!(!int_as_stages.contains(&"M0"), "INT-AS-001 must not get a phantom duplicate M0 stage");
 }
 
 #[test]
