@@ -344,10 +344,24 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:obligation.list:input:1"
 output_schema = "urn:fpline:obligation.list:output:1"
-refusals = []
+refusals = [201]
 idempotency = "none"
 examples = [{ description = "List live open durable obligations", argv = ["fpline", "obligation", "list", "--live"] }, { description = "List all obligations including discharged records", argv = ["fpline", "obligation", "list"] }]
-mcp_cluster = "ops"
+mcp_cluster = "obligation"
+tui_view = "obligation"
+
+[[verbs]]
+id = "obligation.register"
+class = "record"
+effect = "record"
+key_family = "post"
+modes = ["S", "L"]
+input_schema = "urn:fpline:obligation.register:input:1"
+output_schema = "urn:fpline:obligation.register:output:1"
+refusals = [201, 305, 306, 542, 560]
+idempotency = "required"
+examples = [{ description = "Reserve an OB-OAC per-cycle obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "reserve"] }, { description = "Commit an open OB-OAC obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "post"] }]
+mcp_cluster = "obligation"
 tui_view = "obligation"
 
 [[verbs]]
@@ -399,6 +413,19 @@ output_schema = "urn:fpline:world.show:output:1"
 refusals = []
 idempotency = "none"
 examples = [{ description = "Display compact NS-10 world orientation and top 3 eligible questions", argv = ["fpline", "world", "show"] }, { description = "Display compact NS-10 world orientation in JSON mode", argv = ["fpline", "world", "show", "--json"] }]
+mcp_cluster = "world"
+tui_view = "world"
+
+[[verbs]]
+id = "world.explain"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:world.explain:input:1"
+output_schema = "urn:fpline:world.explain:output:1"
+refusals = [201]
+idempotency = "none"
+examples = [{ description = "Explain a refusal code from the 272-code registry", argv = ["fpline", "world", "explain", "FPLINE-REF-507"] }, { description = "Explain a gate, question, crate, or retired synonym", argv = ["fpline", "world", "explain", "GATE-RB-01"] }]
 mcp_cluster = "world"
 tui_view = "world"
 

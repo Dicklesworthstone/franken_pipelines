@@ -76,10 +76,12 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["gate", "register", rest @ ..] => ("gate.register", rest),
         ["gate", "decision", "register", rest @ ..] => ("gate.decision.register", rest),
         ["obligation", "list", rest @ ..] => ("obligation.list", rest),
+        ["obligation", "register", rest @ ..] => ("obligation.register", rest),
         ["question", "list", rest @ ..] => ("question.list", rest),
         ["question", "show", rest @ ..] => ("question.show", rest),
         ["question", "run", rest @ ..] => ("question.run", rest),
-        ["orient", "show", rest @ ..] | ["world", "show", rest @ ..] => ("orient.show", rest),
+        ["world", "show", rest @ ..] | ["orient", "show", rest @ ..] => ("world.show", rest),
+        ["world", "explain", rest @ ..] => ("explain.id", rest),
         ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
         _ => return Ok(None),
     };
@@ -609,6 +611,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("adit_cents".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--cwip-cents" if i + 1 < rest.len() => {
+                args.insert("cwip_cents".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--recipe" if i + 1 < rest.len() => {
                 args.insert("recipe".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -673,6 +679,13 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             "--gate-id" if i + 1 < rest.len() => {
                 args.insert("gate_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
+            }
+            "--stage"
+                if verb == "survey.source.harvest"
+                    && (i + 1 >= rest.len() || rest[i + 1].starts_with('-')) =>
+            {
+                args.insert("stage_plan".into(), JsonValue::Bool(true));
+                i += 1;
             }
             "--stage" if i + 1 < rest.len() => {
                 args.insert("stage".into(), JsonValue::string(rest[i + 1]));
@@ -743,8 +756,28 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 1;
             }
             "--stage-plan" => {
-                args.insert("stage".into(), JsonValue::Bool(true));
+                args.insert("stage_plan".into(), JsonValue::Bool(true));
                 i += 1;
+            }
+            "--requires-api-key" => {
+                args.insert("requires_api_key".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--ka-id" if i + 1 < rest.len() => {
+                args.insert("ka_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--open-id" if i + 1 < rest.len() => {
+                args.insert("open_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--world" if i + 1 < rest.len() => {
+                args.insert("world".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--due-label" if i + 1 < rest.len() => {
+                args.insert("due_label".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
             }
             "--request-id" if i + 1 < rest.len() => {
                 args.insert("request_id".into(), JsonValue::string(rest[i + 1]));
@@ -1000,5 +1033,55 @@ mod tests {
         assert_eq!(record.verb, "ratebase.screen.register");
         assert_eq!(record.idempotency_key.as_deref(), Some(key));
         assert!(!record.args.contains_key("record_screen"));
+    }
+
+    #[test]
+    fn pass1_cli_daemon_flag_and_verb_parity() {
+        // 1. Contextual `--stage` bool for survey.source.harvest vs `--stage <val>` for gate.register.
+        let harv_stage = parse_daemon_command(&[
+            "survey", "source", "harvest", "--stage", "--request-id", "req-1", "--requires-api-key",
+        ]).unwrap().unwrap();
+        assert_eq!(harv_stage.verb, "survey.source.harvest");
+        assert_eq!(harv_stage.args.get("stage_plan"), Some(&JsonValue::Bool(true)));
+        assert_eq!(harv_stage.args.get("requires_api_key"), Some(&JsonValue::Bool(true)));
+
+        let harv_stage_plan = parse_daemon_command(&[
+            "survey", "source", "harvest", "--stage-plan", "--request-id", "req-2",
+        ]).unwrap().unwrap();
+        assert_eq!(harv_stage_plan.args.get("stage_plan"), Some(&JsonValue::Bool(true)));
+
+        let gate_reg = parse_daemon_command(&[
+            "gate", "register", "--gate-id", "GATE-RB-01", "--stage", "M0",
+        ]).unwrap().unwrap();
+        assert_eq!(gate_reg.verb, "gate.register");
+        assert_eq!(gate_reg.args.get("stage"), Some(&JsonValue::string("M0")));
+
+        // 2. Canonical world.show, world.explain, obligation.register, and newly wired flags.
+        let ws = parse_daemon_command(&["world", "show", "--world", "sho.deplocal.1"]).unwrap().unwrap();
+        assert_eq!(ws.verb, "world.show");
+        assert_eq!(ws.args.get("world"), Some(&JsonValue::string("sho.deplocal.1")));
+
+        let os = parse_daemon_command(&["orient", "show"]).unwrap().unwrap();
+        assert_eq!(os.verb, "world.show");
+
+        let we = parse_daemon_command(&["world", "explain", "FPLINE-REF-507"]).unwrap().unwrap();
+        assert_eq!(we.verb, "explain.id");
+        assert_eq!(we.args.get("id"), Some(&JsonValue::string("FPLINE-REF-507")));
+
+        let obr = parse_daemon_command(&[
+            "obligation", "register", "--id", "ob-oac-1", "--kind", "OB-OAC",
+            "--event", "reserve_posting", "--due-label", "TIM",
+        ]).unwrap().unwrap();
+        assert_eq!(obr.verb, "obligation.register");
+        assert_eq!(obr.args.get("due_label"), Some(&JsonValue::string("TIM")));
+
+        let rb = parse_daemon_command(&[
+            "ratebase", "kahn", "--cwip-cents", "12500", "--ka-id", "KA-RB-01",
+        ]).unwrap().unwrap();
+        assert_eq!(rb.args.get("cwip_cents"), Some(&JsonValue::string("12500")));
+        assert_eq!(rb.args.get("ka_id"), Some(&JsonValue::string("KA-RB-01")));
+
+        let open_show = parse_daemon_command(&["open", "show", "--open-id", "OPEN-001"]).unwrap().unwrap();
+        assert_eq!(open_show.args.get("open_id"), Some(&JsonValue::string("OPEN-001")));
     }
 }

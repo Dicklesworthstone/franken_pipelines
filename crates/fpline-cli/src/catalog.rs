@@ -340,8 +340,21 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "obligation.list",
         "obligation_list",
-        "List durable obligations (including OB-M0-STOP and CELL-POST postings).",
+        "List durable obligations (including OB-M0-STOP and automaton-verified CELL-POST postings).",
         vec![bool_arg("live", "Show only currently open obligations.")],
+        None,
+    );
+    add_daemon(
+        "obligation.register",
+        "obligation_register",
+        "Apply a keyed automaton-validated obligation transition (BD-028) into CELL-POST.",
+        vec![
+            str_arg("id", "Obligation instance identifier.", true),
+            str_arg("kind", "Obligation kind (OB-PIN|OB-OAC|OB-NONOTICE|OB-SEAL).", true),
+            str_arg("event", "Automaton transition event (reserve|post|deadline_missed|abort).", true),
+            str_arg("subject", "Optional subject identifier.", false),
+            str_arg("due_label", "Optional schedule/clock label (D+3 forbidden on OB-OAC).", false),
+        ],
         None,
     );
     add_daemon(
@@ -380,13 +393,20 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "world.explain",
+        "world_explain",
+        "Explain any refusal code, OPEN item, gate, question, obligation, crate, synonym, prefix, or live authority ID.",
+        vec![str_arg("id", "Identifier or alias to explain.", true)],
+        None,
+    );
+    add_daemon(
         "survey.source.harvest",
         "survey_source_harvest",
         "Inspect CELL-SRC harvest receipts or stage a validated plan for fplined --role harvester.",
         vec![
             str_arg("source_key", "Source key identifier.", false),
             str_arg("endpoint", "Target URL when staging a plan.", false),
-            bool_arg("stage", "Stage a plan file (requires Harvester role; daemon never opens outbound sockets)."),
+            bool_arg("stage_plan", "Stage a plan file (requires Harvester role; daemon never opens outbound sockets)."),
         ],
         None,
     );

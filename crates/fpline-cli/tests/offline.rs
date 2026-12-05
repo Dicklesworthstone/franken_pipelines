@@ -76,7 +76,7 @@ fn malformed_or_uninstalled_invocations_never_echo_user_arguments() {
 #[test]
 fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     let (orient, _) = call(&[], 0);
-    assert_eq!(orient.verb(), "orient.show");
+    assert_eq!(orient.verb(), "world.show");
     assert_eq!(orient.data()["canonical_refusal_count"], JsonValue::unsigned(272));
     let JsonValue::Array(next_actions) = &orient.data()["next_actions"] else {
         panic!("missing next_actions in bare fpline orientation");
@@ -87,6 +87,19 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     assert_eq!(gate_schema.verb(), "faceplate.schema");
     let (q_help, _) = call(&["question", "run", "--help"], 0);
     assert_eq!(q_help.verb(), "faceplate.help");
+    let (ob_schema, _) = call(&["obligation", "register", "--schema"], 0);
+    assert_eq!(ob_schema.verb(), "faceplate.schema");
+    let (exp_schema, _) = call(&["explain", "--schema"], 0);
+    assert_eq!(exp_schema.verb(), "faceplate.schema");
+    let (ori_schema, _) = call(&["orient", "show", "--schema"], 0);
+    assert_eq!(ori_schema.verb(), "faceplate.schema");
+    let (harv_help, _) = call(&["survey", "source", "harvest", "--help"], 0);
+    assert_eq!(harv_help.verb(), "faceplate.help");
+    let harv_help_text = harv_help.data()["help"].as_str().expect("help text");
+    assert!(
+        harv_help_text.contains("--stage-plan"),
+        "survey source harvest --help must expose --stage-plan: {harv_help_text}"
+    );
 
     let (docs, _) = call(&["robot-docs", "--verb", "gate.decision.register"], 0);
     let catalog = &docs.data()["catalog"];

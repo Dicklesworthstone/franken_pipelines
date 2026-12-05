@@ -56,7 +56,7 @@ fn invoke(
         let daemon_configured = std::env::var("FPLINE_SOCKET").is_ok()
             || std::env::var("FPLINE_CREDENTIAL_FILE").is_ok();
         if daemon_configured
-            && let Ok(Some(daemon_inv)) = client::parse_daemon_command(&["orient", "show"])
+            && let Ok(Some(daemon_inv)) = client::parse_daemon_command(&["world", "show"])
         {
             let outcome = client::execute_daemon_invocation(&daemon_inv);
             return Ok(Reply {
@@ -94,7 +94,7 @@ fn invoke(
         );
         data.insert("next_actions".into(), JsonValue::Array(top3));
         return Ok(Reply {
-            verb: "orient.show",
+            verb: "world.show",
             data,
             exit: ExitCode::Ok,
             human: "franken_pipelines (offline) — run `fpline robot-docs`, `fpline stack show`, or start fplined for `fpline question run Q-AGENT-01`.".into(),
@@ -104,7 +104,12 @@ fn invoke(
 
     // Registry-driven `--schema` and `--help` for ANY installed verb BEFORE daemon routing (BD-952).
     if words.len() >= 2 && words.last() == Some(&"--schema") {
-        let verb_id = words[..words.len() - 1].join(".");
+        let raw_id = words[..words.len() - 1].join(".");
+        let verb_id = match raw_id.as_str() {
+            "explain" => "world.explain".to_owned(),
+            "orient.show" => "world.show".to_owned(),
+            _ => raw_id,
+        };
         let schema = catalog.output_schema(&verb_id)?;
         let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
         let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
@@ -119,7 +124,12 @@ fn invoke(
         });
     }
     if words.len() >= 2 && words.last() == Some(&"--help") {
-        let verb_id = words[..words.len() - 1].join(".");
+        let raw_id = words[..words.len() - 1].join(".");
+        let verb_id = match raw_id.as_str() {
+            "explain" => "world.explain".to_owned(),
+            "orient.show" => "world.show".to_owned(),
+            _ => raw_id,
+        };
         let help = catalog.help(&verb_id)?;
         let mut data = Fields::new();
         data.insert("help".into(), JsonValue::string(&help));
@@ -153,7 +163,7 @@ fn invoke(
         ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, gate list|show|check|register|decision register, obligation list, question list|show|run, orient show, survey source harvest, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, gate list|show|check|register|decision register, obligation list|register, question list|show|run, world show|explain, survey source harvest, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
@@ -174,13 +184,6 @@ fn invoke(
                 json::parse(&docs).map_err(|_| SurfaceError::InvalidBinding)?,
             );
             ("faceplate.robot_docs", human)
-        }
-        ["stack", "show", "--schema"] => {
-            let schema = catalog.output_schema(VERB)?;
-            let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
-            let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
-            data.insert("schema".into(), schema.clone());
-            ("faceplate.schema", human)
         }
         _ => {
             let mut argv = vec!["fpline".to_owned()];
