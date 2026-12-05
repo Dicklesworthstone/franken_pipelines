@@ -100,6 +100,15 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         harv_help_text.contains("--stage-plan"),
         "survey source harvest --help must expose --stage-plan: {harv_help_text}"
     );
+    let (grun_schema, _) = call(&["gate", "run", "--schema"], 0);
+    assert_eq!(grun_schema.verb(), "faceplate.schema");
+    let (grun_help, _) = call(&["gate", "run", "--help"], 0);
+    assert_eq!(grun_help.verb(), "faceplate.help");
+    let grun_help_text = grun_help.data()["help"].as_str().expect("gate run help text");
+    assert!(
+        grun_help_text.contains("--from-record"),
+        "BD-097 AC #5: gate run --help must expose --from-record: {grun_help_text}"
+    );
 
     let (docs, _) = call(&["robot-docs", "--verb", "gate.decision.register"], 0);
     let catalog = &docs.data()["catalog"];

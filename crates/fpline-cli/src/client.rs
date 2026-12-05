@@ -73,6 +73,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["gate", "list", rest @ ..] => ("gate.list", rest),
         ["gate", "show", rest @ ..] => ("gate.show", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
+        ["gate", "run", rest @ ..] => ("gate.run", rest),
         ["gate", "register", rest @ ..] => ("gate.register", rest),
         ["gate", "decision", "register", rest @ ..] => ("gate.decision.register", rest),
         ["obligation", "list", rest @ ..] => ("obligation.list", rest),
@@ -723,6 +724,14 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("log_digest".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--from-record" if i + 1 < rest.len() => {
+                args.insert("from_record".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--expected-digest" if i + 1 < rest.len() => {
+                args.insert("expected_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--live" => {
                 args.insert("live".into(), JsonValue::Bool(true));
                 i += 1;
@@ -1083,5 +1092,12 @@ mod tests {
 
         let open_show = parse_daemon_command(&["open", "show", "--open-id", "OPEN-001"]).unwrap().unwrap();
         assert_eq!(open_show.args.get("open_id"), Some(&JsonValue::string("OPEN-001")));
+
+        let gate_run = parse_daemon_command(&[
+            "gate", "run", "--from-record", "gtr_1234567890abcdef", "--expected-digest", "deadbeef",
+        ]).unwrap().unwrap();
+        assert_eq!(gate_run.verb, "gate.run");
+        assert_eq!(gate_run.args.get("from_record"), Some(&JsonValue::string("gtr_1234567890abcdef")));
+        assert_eq!(gate_run.args.get("expected_digest"), Some(&JsonValue::string("deadbeef")));
     }
 }

@@ -308,6 +308,19 @@ mcp_cluster = "gate"
 tui_view = "gate"
 
 [[verbs]]
+id = "gate.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S"]
+input_schema = "urn:fpline:gate.run:input:1"
+output_schema = "urn:fpline:gate.run:output:1"
+refusals = [201, 305, 614]
+idempotency = "none"
+examples = [{ description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+mcp_cluster = "gate"
+tui_view = "gate"
+
+[[verbs]]
 id = "gate.register"
 class = "record"
 effect = "record"

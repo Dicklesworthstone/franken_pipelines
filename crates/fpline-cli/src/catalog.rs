@@ -312,6 +312,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "gate.run",
+        "gate_run",
+        "Offline deterministic rerun of a pinned CELL-GATE witness record (G/S only; L->305; mismatch->614).",
+        vec![
+            str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...).", true),
+            str_arg("expected_digest", "Optional expected 64-hex witness or CAS digest.", false),
+            str_arg("commit", "Optional pinned commit SHA assertion.", false),
+            str_arg("profile", "Optional pinned BuildProfile assertion.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "gate.register",
         "gate_register",
         "Register a CI gate witness (gtr_) in CAS and CELL-GATE (CI principal only).",
