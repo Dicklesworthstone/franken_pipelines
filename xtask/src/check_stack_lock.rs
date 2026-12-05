@@ -1020,6 +1020,85 @@ fn verify_crates_against_cargo_lock(rep: &mut StackCheckReport, sl: &StackLock, 
     }
 }
 
+fn is_required_opt_out_feature(feature: &str) -> bool {
+    feature == "pure" || feature.starts_with("no_") || feature.starts_with("force-soft-")
+}
+
+/// Computes the canonical transitive leaf-feature closure over a package's Cargo `[features]` DAG,
+/// together with the shortest deterministic witness path from an activated feature to each leaf.
+///
+/// Features with empty expansion lists, undeclared features, and dependency/external activations
+/// (`dep:*` or `*/*`) are leaves. Pure cycles with zero reachable leaves retain their entry root
+/// as an unresolved leaf so cyclic feature tables can never collapse to the empty set.
+pub fn expand_leaf_features(
+    declared: &BTreeMap<String, Vec<String>>,
+    active: &[String],
+) -> (BTreeSet<String>, BTreeMap<String, Vec<String>>) {
+    let mut leaves = BTreeSet::new();
+    let mut witnesses: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let roots: BTreeSet<&str> = active.iter().map(String::as_str).collect();
+    let record_leaf = |leaf: String,
+                       candidate: Vec<String>,
+                       leaves: &mut BTreeSet<String>,
+                       witnesses: &mut BTreeMap<String, Vec<String>>| {
+        leaves.insert(leaf.clone());
+        let replace = match witnesses.get(&leaf) {
+            Some(prev) => {
+                candidate.len() < prev.len()
+                    || (candidate.len() == prev.len() && candidate < *prev)
+            }
+            None => true,
+        };
+        if replace {
+            witnesses.insert(leaf, candidate);
+        }
+    };
+
+    for root in roots {
+        let mut visited = BTreeSet::new();
+        visited.insert(root.to_string());
+        let mut queue = VecDeque::new();
+        queue.push_back((root.to_string(), vec![root.to_string()]));
+        let mut reached_leaf = false;
+
+        while let Some((cur, path)) = queue.pop_front() {
+            match declared.get(&cur) {
+                Some(targets) if !targets.is_empty() => {
+                    let sorted_targets: BTreeSet<&str> =
+                        targets.iter().map(String::as_str).collect();
+                    for target in sorted_targets {
+                        if target.contains(':') || target.contains('/') {
+                            let mut leaf_path = path.clone();
+                            leaf_path.push(target.to_string());
+                            record_leaf(target.to_string(), leaf_path, &mut leaves, &mut witnesses);
+                            reached_leaf = true;
+                        } else if visited.insert(target.to_string()) {
+                            let mut next_path = path.clone();
+                            next_path.push(target.to_string());
+                            queue.push_back((target.to_string(), next_path));
+                        }
+                    }
+                }
+                _ => {
+                    record_leaf(cur, path, &mut leaves, &mut witnesses);
+                    reached_leaf = true;
+                }
+            }
+        }
+
+        if !reached_leaf {
+            record_leaf(
+                root.to_string(),
+                vec![root.to_string()],
+                &mut leaves,
+                &mut witnesses,
+            );
+        }
+    }
+
+    (leaves, witnesses)
+}
+
 fn verify_pkg_row(
     rep: &mut StackCheckReport, row: &FoundationRow, sub_crate: Option<&FoundationCrate>,
     pkg: &MetaPackage, meta: &CargoMetadata, prof: &BuildProfile, lcs: &BTreeMap<(String, String, String), String>,
@@ -1068,10 +1147,45 @@ fn verify_pkg_row(
         other => add_diag(rep, "pin_wrong_source", R500, Some(&row.id), Some(&pkg.name), format!("non-library posture '{other}' cannot link '{}'", pkg.name)),
     }
     if let Some(node) = meta.resolve_nodes.get(&pkg.id) {
-        let mut ok: BTreeSet<&str> = row_features.iter().map(String::as_str).collect();
-        if let Some(pf) = prof.features.get(&pkg.name) { ok.extend(pf.iter().map(String::as_str)); }
-        for f in node.features.iter().filter(|f| !ok.contains(f.as_str())) {
-            add_diag(rep, "unadmitted_feature_activation", None, Some(&row.id), Some(&pkg.name), format!("foundation '{}' activated unadmitted feature '{f}'", row.id));
+        let mut admitted: BTreeSet<String> = row_features.iter().cloned().collect();
+        if let Some(pf) = prof.features.get(&pkg.name) {
+            admitted.extend(pf.iter().cloned());
+        }
+        let admitted_vec: Vec<String> = admitted.iter().cloned().collect();
+        let (admitted_leaves, _) = expand_leaf_features(&pkg.declared_features, &admitted_vec);
+        let (resolved_leaves, resolved_witnesses) =
+            expand_leaf_features(&pkg.declared_features, &node.features);
+        for leaf in resolved_leaves.difference(&admitted_leaves) {
+            let chain = resolved_witnesses
+                .get(leaf)
+                .map_or_else(|| leaf.clone(), |p| p.join(" -> "));
+            add_diag(
+                rep,
+                "unadmitted_feature_activation",
+                None,
+                Some(&row.id),
+                Some(&pkg.name),
+                format!(
+                    "foundation '{}' crate '{}' activated unadmitted leaf feature '{}' via [{}]",
+                    row.id, pkg.name, leaf, chain
+                ),
+            );
+        }
+        let resolved_set: BTreeSet<&str> = node.features.iter().map(String::as_str).collect();
+        for req in admitted.iter().filter(|f| is_required_opt_out_feature(f)) {
+            if !resolved_set.contains(req.as_str()) {
+                add_diag(
+                    rep,
+                    "unadmitted_feature_activation",
+                    None,
+                    Some(&row.id),
+                    Some(&pkg.name),
+                    format!(
+                        "foundation '{}' crate '{}' dropped required portable opt-out feature '{}'",
+                        row.id, pkg.name, req
+                    ),
+                );
+            }
         }
     }
 }
@@ -2273,5 +2387,227 @@ mod tests {
         let summary = verify_bd_005_fixture_suite(repo_root(), &repo_root().join("data/fixtures/bd-005")).unwrap();
         assert!(summary.failures.is_empty() && summary.cases_failed == 0, "{:?}", summary.failures);
         assert!(summary.pinned_files_verified >= 57 && summary.cases_passed >= 40);
+    }
+
+    #[test]
+    fn expand_leaf_features_blake3_default_alias_cycle_and_permutation_invariance() {
+        let mut blake3_feats: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (k, vs) in [
+            ("default", vec!["std"]),
+            ("std", vec![]),
+            ("pure", vec![]),
+            ("no_sse2", vec![]),
+            ("no_sse41", vec![]),
+            ("no_avx2", vec![]),
+            ("no_avx512", vec![]),
+            ("no_neon", vec![]),
+            ("neon", vec![]),
+            ("rayon", vec!["dep:rayon-core"]),
+            ("mmap", vec!["std", "dep:memmap2"]),
+            ("zeroize", vec!["dep:zeroize", "arrayvec/zeroize"]),
+        ] {
+            blake3_feats.insert(k.to_string(), vs.into_iter().map(str::to_string).collect());
+        }
+
+        let admitted: Vec<String> = [
+            "std", "pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let (admitted_leaves, _) = expand_leaf_features(&blake3_feats, &admitted);
+
+        // Unified `default = ["std"]` adds zero unadmitted leaf features.
+        let mut resolved = admitted.clone();
+        resolved.push("default".to_string());
+        let (resolved_leaves, _) = expand_leaf_features(&blake3_feats, &resolved);
+        assert_eq!(resolved_leaves, admitted_leaves);
+
+        // Expanding `default` alone yields leaf `"std"` with exact witness `["default", "std"]`.
+        let (def_leaves, def_wit) = expand_leaf_features(&blake3_feats, &["default".to_string()]);
+        assert_eq!(def_leaves, BTreeSet::from(["std".to_string()]));
+        assert_eq!(def_wit["std"], vec!["default".to_string(), "std".to_string()]);
+
+        // Metamorphic: permuting active features & adding a redundant alias into `admitted` is invariant.
+        let mut permuted = resolved.clone();
+        permuted.reverse();
+        let (perm_leaves, perm_wit) = expand_leaf_features(&blake3_feats, &permuted);
+        assert_eq!(perm_leaves, resolved_leaves);
+        let (_, base_wit) = expand_leaf_features(&blake3_feats, &resolved);
+        assert_eq!(perm_wit, base_wit);
+
+        let mut with_alias = blake3_feats.clone();
+        with_alias.insert("portable_alias".to_string(), vec!["pure".to_string(), "std".to_string()]);
+        let mut resolved_alias = resolved.clone();
+        resolved_alias.push("portable_alias".to_string());
+        let (alias_leaves, _) = expand_leaf_features(&with_alias, &resolved_alias);
+        assert_eq!(alias_leaves, admitted_leaves);
+
+        // Pure cycle must terminate and retain its root as an unresolved leaf (never empty set).
+        let cycle_feats = BTreeMap::from([
+            ("evil_a".to_string(), vec!["evil_b".to_string()]),
+            ("evil_b".to_string(), vec!["evil_a".to_string()]),
+        ]);
+        let (cyc_leaves, cyc_wit) = expand_leaf_features(&cycle_feats, &["evil_a".to_string()]);
+        assert_eq!(cyc_leaves, BTreeSet::from(["evil_a".to_string()]));
+        assert_eq!(cyc_wit["evil_a"], vec!["evil_a".to_string()]);
+    }
+
+    #[test]
+    fn fd_core_00_blake3_and_libm_feature_closure_positive_and_negative_controls() {
+        let sl = read_fix("franken-stack.lock");
+        let tc = read_fix("rust-toolchain.toml");
+        let pr = read_fix("registries/build_profiles.toml");
+        let base_meta_str = read_fix("metadata/m0_clean.json");
+        let mut lock_str = read_fix("locks/m0.lock");
+        lock_str.push_str(
+            "\n[[package]]\nname = \"blake3\"\nversion = \"1.8.2\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"3888aaa89e4b2a40fca9848e400f6a658a5a3978de7be858e209cafa8be9a4a0\"\n\n[[package]]\nname = \"libm\"\nversion = \"0.2.15\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de\"\n",
+        );
+
+        let build_meta = |blake3_default: &[&str], blake3_active: &[&str], libm_active: &[&str]| -> String {
+            let JsonValue::Object(mut root) = parse_json(&base_meta_str).unwrap() else { panic!("metadata obj") };
+            let core_id = "path+file:///ws/crates/fpline-core#fpline-core@0.0.1";
+            let blake3_id = "registry+https://github.com/rust-lang/crates.io-index#blake3@1.8.2";
+            let libm_id = "registry+https://github.com/rust-lang/crates.io-index#libm@0.2.15";
+            let JsonValue::Array(pkgs) = root.get_mut("packages").unwrap() else { panic!("packages") };
+            pkgs.push(jobj(vec![
+                ("id", jstr(core_id)),
+                ("name", jstr("fpline-core")),
+                ("version", jstr("0.0.1")),
+                ("source", JsonValue::Null),
+                ("manifest_path", jstr("/ws/crates/fpline-core/Cargo.toml")),
+                ("targets", JsonValue::Array(vec![])),
+                ("dependencies", JsonValue::Array(vec![])),
+                ("features", jobj(vec![])),
+            ]));
+            pkgs.push(jobj(vec![
+                ("id", jstr(blake3_id)),
+                ("name", jstr("blake3")),
+                ("version", jstr("1.8.2")),
+                ("source", jstr("registry+https://github.com/rust-lang/crates.io-index")),
+                ("manifest_path", jstr("/cargo/blake3-1.8.2/Cargo.toml")),
+                ("targets", JsonValue::Array(vec![])),
+                ("dependencies", JsonValue::Array(vec![])),
+                ("features", jobj(vec![
+                    ("default", JsonValue::Array(blake3_default.iter().map(|s| jstr(*s)).collect())),
+                    ("std", JsonValue::Array(vec![])),
+                    ("pure", JsonValue::Array(vec![])),
+                    ("no_sse2", JsonValue::Array(vec![])),
+                    ("no_sse41", JsonValue::Array(vec![])),
+                    ("no_avx2", JsonValue::Array(vec![])),
+                    ("no_avx512", JsonValue::Array(vec![])),
+                    ("no_neon", JsonValue::Array(vec![])),
+                    ("neon", JsonValue::Array(vec![])),
+                    ("rayon", JsonValue::Array(vec![jstr("dep:rayon-core")])),
+                ])),
+            ]));
+            pkgs.push(jobj(vec![
+                ("id", jstr(libm_id)),
+                ("name", jstr("libm")),
+                ("version", jstr("0.2.15")),
+                ("source", jstr("registry+https://github.com/rust-lang/crates.io-index")),
+                ("manifest_path", jstr("/cargo/libm-0.2.15/Cargo.toml")),
+                ("targets", JsonValue::Array(vec![])),
+                ("dependencies", JsonValue::Array(vec![])),
+                ("features", jobj(vec![
+                    ("default", JsonValue::Array(vec![jstr("arch")])),
+                    ("arch", JsonValue::Array(vec![])),
+                    ("force-soft-floats", JsonValue::Array(vec![])),
+                ])),
+            ]));
+            let JsonValue::Array(members) = root.get_mut("workspace_members").unwrap() else { panic!("members") };
+            members.push(jstr(core_id));
+            let JsonValue::Object(resolve) = root.get_mut("resolve").unwrap() else { panic!("resolve") };
+            let JsonValue::Array(nodes) = resolve.get_mut("nodes").unwrap() else { panic!("nodes") };
+            nodes.push(jobj(vec![
+                ("id", jstr(core_id)),
+                ("features", JsonValue::Array(vec![])),
+                ("deps", JsonValue::Array(vec![
+                    jobj(vec![("pkg", jstr(blake3_id)), ("name", jstr("blake3")), ("dep_kinds", JsonValue::Array(vec![jobj(vec![("kind", JsonValue::Null)])]))]),
+                    jobj(vec![("pkg", jstr(libm_id)), ("name", jstr("libm")), ("dep_kinds", JsonValue::Array(vec![jobj(vec![("kind", JsonValue::Null)])]))]),
+                ])),
+            ]));
+            nodes.push(jobj(vec![
+                ("id", jstr(blake3_id)),
+                ("features", JsonValue::Array(blake3_active.iter().map(|s| jstr(*s)).collect())),
+                ("deps", JsonValue::Array(vec![])),
+            ]));
+            nodes.push(jobj(vec![
+                ("id", jstr(libm_id)),
+                ("features", JsonValue::Array(libm_active.iter().map(|s| jstr(*s)).collect())),
+                ("deps", JsonValue::Array(vec![])),
+            ]));
+            JsonValue::Object(root).to_canonical_json()
+        };
+
+        let portable_with_default = [
+            "default", "std", "pure", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon",
+        ];
+
+        // Positive: blake3 unified `default = ["std"]` + all 6 portable opt-outs passes cleanly.
+        let meta_ok = build_meta(&["std"], &portable_with_default, &["force-soft-floats"]);
+        let r_ok = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta_ok),
+            lock_bytes: Some(lock_str.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        assert_eq!(r_ok.exit_code(), 0, "expected clean blake3 default=[\"std\"] closure, got {:?}", r_ok.diagnostics);
+
+        // Negative 1: `default = ["std", "rayon"]` fails with exact witness chain.
+        let meta_rayon = build_meta(&["std", "rayon"], &portable_with_default, &["force-soft-floats"]);
+        let r_rayon = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta_rayon),
+            lock_bytes: Some(lock_str.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        assert_eq!(r_rayon.exit_code(), 1);
+        assert!(r_rayon.diagnostics.iter().any(|d| d.code == "unadmitted_feature_activation" && d.detail.contains("default -> rayon -> dep:rayon-core")), "{:?}", r_rayon.diagnostics);
+
+        // Negative 2: `default = ["std", "neon"]` fails with exact witness chain.
+        let meta_neon = build_meta(&["std", "neon"], &portable_with_default, &["force-soft-floats"]);
+        let r_neon = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta_neon),
+            lock_bytes: Some(lock_str.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        assert_eq!(r_neon.exit_code(), 1);
+        assert!(r_neon.diagnostics.iter().any(|d| d.code == "unadmitted_feature_activation" && d.detail.contains("default -> neon")), "{:?}", r_neon.diagnostics);
+
+        // Negative 3: dropping required opt-out `"pure"` fails closed.
+        let dropped_pure = ["default", "std", "no_sse2", "no_sse41", "no_avx2", "no_avx512", "no_neon"];
+        let meta_no_pure = build_meta(&["std"], &dropped_pure, &["force-soft-floats"]);
+        let r_no_pure = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta_no_pure),
+            lock_bytes: Some(lock_str.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        assert_eq!(r_no_pure.exit_code(), 1);
+        assert!(r_no_pure.diagnostics.iter().any(|d| d.code == "unadmitted_feature_activation" && d.detail.contains("dropped required portable opt-out feature 'pure'")), "{:?}", r_no_pure.diagnostics);
+
+        // Negative 4: libm activating `default = ["arch"]` fails closed with `default -> arch`.
+        let meta_libm_def = build_meta(&["std"], &portable_with_default, &["default", "force-soft-floats"]);
+        let r_libm_def = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta_libm_def),
+            lock_bytes: Some(lock_str.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        assert_eq!(r_libm_def.exit_code(), 1);
+        assert!(r_libm_def.diagnostics.iter().any(|d| d.code == "unadmitted_feature_activation" && d.detail.contains("default -> arch")), "{:?}", r_libm_def.diagnostics);
+
+        // Negative 5: libm dropping `force-soft-floats` fails closed.
+        let meta_libm_drop = build_meta(&["std"], &portable_with_default, &[]);
+        let r_libm_drop = eval_fix(StackCheckInput {
+            profile_id: Some("m0"),
+            metadata_src: Some(&meta_libm_drop),
+            lock_bytes: Some(lock_str.as_bytes()),
+            ..fixture_input(&sl, &tc, &pr)
+        });
+        assert_eq!(r_libm_drop.exit_code(), 1);
+        assert!(r_libm_drop.diagnostics.iter().any(|d| d.code == "unadmitted_feature_activation" && d.detail.contains("force-soft-floats")), "{:?}", r_libm_drop.diagnostics);
     }
 }

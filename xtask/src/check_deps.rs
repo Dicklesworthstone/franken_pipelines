@@ -8243,4 +8243,71 @@ pub const ALSO_BAD: usize = unsafe { 2 };
             summary.failures
         );
     }
+
+    #[test]
+    fn repo_deny_toml_admits_all_15_fsqlite_sibling_crates_and_rejects_corrupted_hash() {
+        const FSQLITE_SIBLINGS: [&str; 15] = [
+            "fsqlite",
+            "fsqlite-ast",
+            "fsqlite-btree",
+            "fsqlite-core",
+            "fsqlite-error",
+            "fsqlite-func",
+            "fsqlite-mvcc",
+            "fsqlite-observability",
+            "fsqlite-pager",
+            "fsqlite-parser",
+            "fsqlite-planner",
+            "fsqlite-types",
+            "fsqlite-vdbe",
+            "fsqlite-vfs",
+            "fsqlite-wal",
+        ];
+        let deny_src = fs::read_to_string(repo_root().join("deny.toml")).expect("read deny.toml");
+        let policy = parse_deny_toml(&deny_src).expect("parse deny.toml");
+        for krate in FSQLITE_SIBLINGS {
+            assert!(
+                policy.clarified_rider_crates.contains(krate),
+                "repo deny.toml missing [[licenses.clarify]] for '{krate}'"
+            );
+            assert!(
+                policy.rider_exception_crates.contains(krate),
+                "repo deny.toml missing [[licenses.exceptions]] for '{krate}'"
+            );
+        }
+
+        // Negative control: corrupting fsqlite-wal's full-file rider hash drops it from clarified admission.
+        let marker = "crate = \"fsqlite-wal\"\nexpression = \"LicenseRef-MIT-With-OpenAI-Anthropic-Rider\"\nlicense-files = [\n    { path = \"../../LICENSE\", hash = 0x3e2e0c66 },";
+        let corrupted = deny_src.replacen(
+            marker,
+            &marker.replace("0x3e2e0c66", "0xdeadbeef"),
+            1,
+        );
+        assert_ne!(corrupted, deny_src, "fsqlite-wal clarify block must exist in deny.toml");
+        let bad_policy = parse_deny_toml(&corrupted).expect("corrupted deny.toml still parses");
+        assert!(
+            !bad_policy.clarified_rider_crates.contains("fsqlite-wal"),
+            "corrupted hash must remove fsqlite-wal from clarified_rider_crates"
+        );
+        let lic_path = repo_root().join("LICENSE");
+        let wal_pkg = mk_pkg(
+            "git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f7a7525f4676f46830df2226406b5f74c#fsqlite-wal@0.5.1",
+            "fsqlite-wal",
+            "0.5.1",
+            Some("git+https://github.com/Dicklesworthstone/frankensqlite?rev=2fd94f0f7a7525f4676f46830df2226406b5f74c#2fd94f0f7a7525f4676f46830df2226406b5f74c"),
+            None,
+            (None, Some(lic_path.to_str().expect("utf8"))),
+            repo_root().join("Cargo.toml").to_str().expect("utf8"),
+        );
+        let mut ok_diags = Vec::new();
+        assert!(check_package_license(&wal_pkg, &policy, "m0", "fplined", &mut ok_diags));
+        assert!(ok_diags.is_empty(), "{ok_diags:?}");
+
+        let mut bad_diags = Vec::new();
+        assert!(!check_package_license(&wal_pkg, &bad_policy, "m0", "fplined", &mut bad_diags));
+        assert!(
+            bad_diags.iter().any(|d| d.code == "unapproved_licence"),
+            "corrupted fsqlite-wal hash must fail closed with unapproved_licence, got {bad_diags:?}"
+        );
+    }
 }

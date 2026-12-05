@@ -3,7 +3,7 @@
 - **Crate:** `xtask`
 - **Layer (§42.2):** `T` (dev-only workspace tooling; never shipped in production closures; `publish = false`)
 - **Subsystem (§42.3):** `Coupon (checks and scoped bootstrap capture)`
-- **kLOC TARGET (§42.3, §0.7 rule 3, A-11):** `8.0` *(TARGET at M6, counting non-test Rust; LOC never shows completion)*
+- **kLOC TARGET (§42.3, §0.7 rule 3, A-11, BUDGET-AMEND-001):** `32.0` *(amended from `8.0` via `BUDGET-AMEND-001` in `registries/budgets.toml`; counting non-test Rust; LOC never shows completion)*
 - **First-ship milestone (§42.3, §42.4):** `M0`
 - **Authoring bead:** `BD-001`
 - **Earliest consuming bead (§42.4 timing rule):** `BD-002`
@@ -81,8 +81,9 @@
 
 ## Known gaps
 
-- **Partial status (§0.2):** `xtask` is currently in M0 bootstrap bring-up.
-  - BD-001 (`check-roster` and workspace skeleton) and BD-004 (`check-deps`) are being implemented concurrently in the WP-00 wave.
-  - BD-003 (`check-layers`, `check-scope`), BD-005 (`check-stack-lock`, `check-cx`), BD-006 (`check-names`, `check-lifts`), BD-007 (`check-flags`, `check-claims`), BD-010 (`GATE-SCOPE-01` unified seeded-violation gate record), and BD-232 (`capture`) are not yet implemented.
-- **Pre-CAS / pre-harness log storage:** `tests/e2e/bd-002-contract-budgets.sh` validates its own `fpline.testlog/1` field completeness locally; CAS import by digest (BD-024) and full codec/harness qualification (BD-013, BD-042, BD-276, BD-097) occur when those downstream beads land.
-- **OPEN-001 (licence rider question (b)):** No owner decision is recorded yet; `xtask` remains strictly uncovered (`std`-only, zero `asupersync`/`fsqlite`/`frankensim` code).
+- **Current implementation status (§0.2):** `BD-001` through `BD-007` are implemented and closed (`check-roster`, `check-contract`, `check-budgets`, `check-layers`, `check-scope`, `check-deps`, `check-stack-lock`, `check-cx`, `check-names`, `check-lifts`, `check-flags`, `check-claims`, `check-security`, `profile-activation`, and `capture`).
+- **Remaining open WP-00 / M0 items:**
+  - `BD-010` (`GATE-SCOPE-01` unified seeded-violation gate record) remains open until live M0 BuildProfile verification closes.
+  - `BD-950` (`check-deps --live`): `deny.toml` admits `fsqlite` plus all 14 `fsqlite-*` sibling rider crates and `check-stack-lock` proves algebraic feature-DAG leaf closure for `FD-CORE-00` (`blake3 =1.8.2`), but live `m0` and `m0-kill-fsql` dependency checks remain blocked on an owner ruling for upstream `asupersync =0.7.0` (`nkeys -> rand`, plus missing `LICENSE` files and `-With-` license spelling in `franken-{decision,evidence,kernel} =0.7.0`) and `fsqlite-func` (`rand`) against unconditional `L-4` / `ADR-RNG-01`.
+  - `BD-232` (`capture`): harness and loopback E2E pass, while the 4 manual public-terms readings and live RM26-6 workbook URL capture remain open.
+- **OPEN-001 (licence rider question (b)):** Owner decision `odr_open_001_b_20261202_01` was recorded on `2026-12-02` in `docs/delivery/roster.toml` covering M0–M2 non-`frankensim` crates; `xtask` itself remains strictly uncovered (`std`-only, zero `asupersync`/`fsqlite`/`frankensim` code).

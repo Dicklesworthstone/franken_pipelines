@@ -61,6 +61,62 @@ crate = "fsqlite"
 allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 
 [[licenses.exceptions]]
+crate = "fsqlite-ast"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-btree"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-core"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-error"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-func"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-mvcc"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-observability"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-pager"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-parser"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-planner"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-types"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-vdbe"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-vfs"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
+crate = "fsqlite-wal"
+allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
+
+[[licenses.exceptions]]
 crate = "fpline-core"
 allow = ["LicenseRef-MIT-With-OpenAI-Anthropic-Rider"]
 
@@ -216,7 +272,105 @@ license-files = [
 crate = "fsqlite"
 expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
 license-files = [
-    { path = "LICENSE", hash = 0x3e2e0c66 },
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-ast"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-btree"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-core"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-error"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-func"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-mvcc"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-observability"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-pager"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-parser"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-planner"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-types"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-vdbe"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-vfs"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
+]
+
+[[licenses.clarify]]
+crate = "fsqlite-wal"
+expression = "LicenseRef-MIT-With-OpenAI-Anthropic-Rider"
+license-files = [
+    { path = "../../LICENSE", hash = 0x3e2e0c66 },
 ]
 
 [[licenses.clarify]]
