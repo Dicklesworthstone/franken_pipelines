@@ -574,6 +574,14 @@ impl ServiceNode {
             "reg.diff" => self.handle_reg_diff(&session, &req.args),
             #[cfg(feature = "m0")]
             "reg.list" => self.handle_reg_list(&session, &req.args),
+            "replay.bundle.prepare" => {
+                self.handle_replay_bundle_prepare(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "replay.bundle.show" => self.handle_replay_bundle_show(&session, &req.args),
+            "replay.bundle.verify" => self.handle_replay_bundle_verify(&session, &req.args),
+            "replay.restore.run" => {
+                self.handle_replay_restore_run(&session, &req.args, req.idempotency_key.as_deref())
+            }
             _ => self.reply_refusal_for(
                 Some(&session),
                 None,
@@ -2496,6 +2504,228 @@ impl ServiceNode {
         )
     }
 
+    fn erb_registry_epochs(&self) -> BTreeMap<String, u64> {
+        let ep = self.sessions.policy_epoch().max(1);
+        BTreeMap::from([
+            ("gates.toml".into(), ep),
+            ("refusals.toml".into(), ep),
+            ("replay_classes.toml".into(), ep),
+            ("verbs.toml".into(), ep),
+        ])
+    }
+
+    fn handle_replay_bundle_prepare(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        let verb = "replay.bundle.prepare";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(verb, &e);
+        }
+        let (_ck, scoped_key, req_digest) =
+            match self.begin_keyed_write(session, None, verb, "erb", "erb_id", args, idem_key) {
+                Ok(v) => v,
+                Err(reply) => return reply,
+            };
+        let Some(anchor_id) = args.get("anchor").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal(verb, 201, "MissingAnchor", "replay bundle prepare requires --anchor <anc_>.", ExitCode::Usage, vec![]);
+        };
+        if !self.anchors.contains_key(anchor_id) {
+            return self.reply_refusal(verb, 201, "UnsealedAnchor", "Anchor is not a published sealed cut.", ExitCode::DomainLaw, vec![]);
+        }
+        let Some(anchor) = self.anchor_at(anchor_id).cloned() else {
+            return self.reply_refusal(verb, 561, "StaleAnchor", "Anchor was retired by repair or superseded.", ExitCode::Conflict, vec![]);
+        };
+        if self.latest_anchor_id.as_deref().is_some_and(|latest| latest != anchor_id) {
+            return self.reply_refusal(verb, 561, "StaleAnchor", "Anchor is behind the current sealed cut.", ExitCode::Conflict, vec![]);
+        }
+        let requested_class = match args.get("class").and_then(JsonValue::as_str).unwrap_or("decode") {
+            "integrity" => fpline_formats::erb::ReplayClass::Integrity,
+            "decode" => fpline_formats::erb::ReplayClass::Decode,
+            "reproduce" => fpline_formats::erb::ReplayClass::Reproduce,
+            "reexecute" => fpline_formats::erb::ReplayClass::Reexecute,
+            _ => return self.reply_refusal(verb, 201, "InvalidReplayClass", "class must be integrity|decode|reproduce|reexecute.", ExitCode::Usage, vec![]),
+        };
+        let dest_domain = args.get("destination_domain").and_then(JsonValue::as_str).unwrap_or("backup-domain").to_owned();
+        let include_vault = matches!(args.get("include_blinding_vault"), Some(JsonValue::Bool(true)));
+        let epochs = self.erb_registry_epochs();
+        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle(
+            &self.data_dir,
+            fpline_ledger::recovery::PrepareBundleInput {
+                anchor_id: anchor.anchor_id.clone(),
+                anchor_digest: *anchor.digest().as_bytes(),
+                world_id: self.sessions.active_world().to_string(),
+                requested_class,
+                stack_lock_digest: *self.stack_lock_digest.as_bytes(),
+                registry_epochs: epochs.clone(),
+                failure_domain_id: dest_domain.clone(),
+                include_blinding_vault: include_vault,
+                absence_list: Vec::new(),
+                extra_lanes: BTreeSet::new(),
+            },
+        ) {
+            Ok(p) => p,
+            Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let mut data = erb_manifest_json(&prepared.erb_id, &prepared.bundle_digest_hex, &prepared.bundle);
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        if let Some(dest_dir) = args.get("destination").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let live_vers = BTreeSet::from([1u16, 2u16]);
+            match fpline_ledger::recovery::backup_bundle_to_domain(
+                &self.data_dir,
+                &prepared,
+                Path::new(dest_dir),
+                "primary-host",
+                &dest_domain,
+                &live_vers,
+                &epochs,
+            ) {
+                Ok(rep) => {
+                    let verified = rep.separate_failure_domain
+                        && !matches!(
+                            rep.class_statuses.get(&fpline_formats::erb::ReplayClass::Integrity),
+                            Some(fpline_formats::erb::ReplayClassStatus::NotMet { .. })
+                        );
+                    data.insert("backup_verified".into(), JsonValue::Bool(verified));
+                    data.insert("backup_report".into(), erb_report_json(&rep));
+                }
+                Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+            }
+        }
+        let outcome_bytes = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+            key: scoped_key,
+            request_digest: req_digest,
+            origin_principal: session.principal_id.clone(),
+            status_ref: prepared.erb_id.clone(),
+            outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
+        });
+        let _ = self.idempotency.persist();
+        self.reply_ok(verb, Some(anchor.anchor_id), data, format!("prepared {} ({})", prepared.erb_id, requested_class.as_str()))
+    }
+
+    fn handle_replay_bundle_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        let verb = "replay.bundle.show";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(verb, &e);
+        }
+        let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle show requires <erb_id|digest>.", ExitCode::Usage, vec![]);
+        };
+        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle) {
+            Ok(v) => v,
+            Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let data = erb_manifest_json(&loaded.erb_id, &loaded.bundle_digest_hex, &loaded.bundle);
+        self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("erb {}", loaded.erb_id))
+    }
+
+    fn handle_replay_bundle_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        let verb = "replay.bundle.verify";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(verb, &e);
+        }
+        let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle verify requires <erb_id|digest>.", ExitCode::Usage, vec![]);
+        };
+        let dest_dir = args.get("destination").and_then(JsonValue::as_str).map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
+        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&dest_dir, needle)
+            .or_else(|_| fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle))
+        {
+            Ok(v) => v,
+            Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let same_dir = fs::canonicalize(&dest_dir).ok() == fs::canonicalize(&self.data_dir).ok();
+        let dest_domain = if same_dir {
+            "primary-host"
+        } else {
+            args.get("destination_domain")
+                .and_then(JsonValue::as_str)
+                .unwrap_or(&loaded.bundle.failure_domain_id)
+        };
+        let live_vers = BTreeSet::from([1u16, 2u16]);
+        let epochs = self.erb_registry_epochs();
+        match fpline_ledger::recovery::verify_bundle_at_destination(
+            &dest_dir,
+            &loaded.frame_bytes,
+            "primary-host",
+            dest_domain,
+            &live_vers,
+            &epochs,
+            true,
+            0,
+        ) {
+            Ok(rep) => {
+                let mut data = BTreeMap::new();
+                data.insert("report".into(), erb_report_json(&rep));
+                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("verified {}", loaded.erb_id))
+            }
+            Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        }
+    }
+
+    fn handle_replay_restore_run(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        let verb = "replay.restore.run";
+        // Authorize FIRST (§44.4): admin + interactive human only (refuses 309 MintSurface for MCP/agent/non-interactive).
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) {
+            return self.reply_auth_err(verb, &e);
+        }
+        if let Err(e) = self.sessions.require_interactive_human(session) {
+            return self.reply_auth_err(verb, &e);
+        }
+        if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(refusal) = self.check_optional_idem_key_world(session, verb, raw_k)
+        {
+            return refusal;
+        }
+        let Some(digest) = args.get("digest").or_else(|| args.get("erb_id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal(verb, 201, "MissingDigest", "replay restore run requires --digest <erb-digest|erb_>.", ExitCode::Usage, vec![]);
+        };
+        let Some(target) = args.get("target").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]);
+        };
+        let source_dir = args.get("source_dir").and_then(JsonValue::as_str).map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
+        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&source_dir, digest) {
+            Ok(v) => v,
+            Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let expected_hex = if digest.starts_with("erb_") { None } else { Some(digest) };
+        let dest_domain = args.get("destination_domain").and_then(JsonValue::as_str).unwrap_or("recovery-host");
+        let live_vers = BTreeSet::from([1u16, 2u16]);
+        let epochs = self.erb_registry_epochs();
+        let world = self.sessions.active_world().clone();
+        let secret = self.lane_secret;
+        match fpline_ledger::recovery::restore_bundle_to_empty_host(
+            &source_dir,
+            &loaded.frame_bytes,
+            expected_hex,
+            Path::new(target),
+            "primary-host",
+            dest_domain,
+            &live_vers,
+            &epochs,
+            |restored_dir| {
+                let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
+                let _ = rebuilt.projection.cut();
+                Ok(true)
+            },
+        ) {
+            Ok(rep) => {
+                let mut data = BTreeMap::new();
+                data.insert("report".into(), erb_report_json(&rep));
+                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("restored {} to {target}", loaded.erb_id))
+            }
+            Err(e) => self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        }
+    }
+
     /// Export F1 Public-lane snapshot so `fpline` can serve stale public metadata when `fplined` is down (§39.11 F1).
     fn handle_export_public_snapshot(&self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
@@ -3332,4 +3562,57 @@ pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
         let _ = write!(&mut s, "{b:02x}");
     }
     s
+}
+
+fn erb_manifest_json(
+    erb_id: &str,
+    digest_hex: &str,
+    b: &fpline_formats::erb::EvidenceRecoveryBundle,
+) -> BTreeMap<String, JsonValue> {
+    let rc = fpline_registry::canonical::CanonicalReplayClasses::embedded();
+    BTreeMap::from([
+        ("erb_id".into(), JsonValue::string(erb_id)),
+        ("bundle_digest".into(), JsonValue::string(digest_hex)),
+        ("anchor_id".into(), JsonValue::string(&b.anchor_id)),
+        ("world_id".into(), JsonValue::string(&b.world_id)),
+        ("requested_class".into(), JsonValue::string(b.requested_class.as_str())),
+        ("segment_count".into(), JsonValue::unsigned(b.segments.len() as u64)),
+        ("cas_count".into(), JsonValue::unsigned(b.cas_objects.len() as u64)),
+        ("receipt_count".into(), JsonValue::unsigned(b.external_receipts.len() as u64)),
+        ("blinding_vault_included".into(), JsonValue::Bool(b.blinding_vault_included)),
+        ("failure_domain_id".into(), JsonValue::string(&b.failure_domain_id)),
+        ("lane_tags".into(), JsonValue::Array(b.lane_tags.iter().map(JsonValue::string).collect())),
+        ("absence_list".into(), JsonValue::Array(b.absence_list.iter().map(|a| JsonValue::Object(BTreeMap::from([
+            ("object_ref".into(), JsonValue::string(&a.object_ref)),
+            ("reason".into(), JsonValue::string(&a.reason)),
+        ]))).collect())),
+        ("m0_qualified_classes".into(), JsonValue::Array(rc.m0_qualified_classes().into_iter().map(|c| JsonValue::string(&c.id)).collect())),
+    ])
+}
+
+fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> JsonValue {
+    let mut classes = BTreeMap::new();
+    for (cls, st) in &rep.class_statuses {
+        let mut obj = BTreeMap::from([("status".into(), JsonValue::string(st.tag()))]);
+        match st {
+            fpline_formats::erb::ReplayClassStatus::Met => {}
+            fpline_formats::erb::ReplayClassStatus::Partial { missing } => {
+                obj.insert("missing".into(), JsonValue::Array(missing.iter().map(JsonValue::string).collect()));
+            }
+            fpline_formats::erb::ReplayClassStatus::NotMet { reason } => {
+                obj.insert("reason".into(), JsonValue::string(reason));
+            }
+        }
+        classes.insert(cls.as_str().to_owned(), JsonValue::Object(obj));
+    }
+    JsonValue::Object(BTreeMap::from([
+        ("erb_id".into(), JsonValue::string(&rep.erb_id)),
+        ("anchor_id".into(), JsonValue::string(&rep.anchor_id)),
+        ("separate_failure_domain".into(), JsonValue::Bool(rep.separate_failure_domain)),
+        ("projections_rebuilt_from_genesis".into(), JsonValue::Bool(rep.projections_rebuilt_from_genesis)),
+        ("copied_projections_ignored".into(), JsonValue::unsigned(rep.copied_projections_ignored as u64)),
+        ("effective_lane_tags".into(), JsonValue::Array(rep.effective_lane_tags.iter().map(JsonValue::string).collect())),
+        ("report_digest".into(), JsonValue::string(hex_bytes(&rep.report_digest))),
+        ("classes".into(), JsonValue::Object(classes)),
+    ]))
 }

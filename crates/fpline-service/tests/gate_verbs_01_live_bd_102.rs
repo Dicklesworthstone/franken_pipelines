@@ -309,3 +309,262 @@ fn gate_verbs_01_live_m0_handlers_cert_views_and_admin_309_refusal() {
         );
     }
 }
+
+#[test]
+fn bd_308_live_replay_bundle_and_restore_lifecycle() {
+    let dir = temp_dir("bd308-live");
+    let secret = [0x6Bu8; 32];
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), secret, None)
+        .expect("open daemon");
+
+    let operator = node.sessions_mut().issue(
+        "operator-bd308",
+        BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::CertRead,
+            ServiceRoleCap::FilingWrite,
+            ServiceRoleCap::RepairAdmin,
+        ]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let mcp_admin = node.sessions_mut().issue(
+        "mcp-admin-bd308",
+        BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin]),
+        CallerSurface::Mcp,
+        "fplined",
+        1000,
+    );
+    let agent_admin = node.sessions_mut().issue(
+        "agent-admin-bd308",
+        BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin]),
+        CallerSurface::Agent,
+        "fplined",
+        1000,
+    );
+    let noninteractive_admin = node.sessions_mut().issue(
+        "noninteractive-admin-bd308",
+        BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin]),
+        CallerSurface::NoninteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    // 1. Ingest a real M0 filing fact so CELL-FIL has a committed durable segment & published anchor.
+    let (ing_ex, ing_env) = invoke(
+        &mut node,
+        &operator,
+        "filing.ingest",
+        BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_bd308_live_01")),
+            ("company_id".into(), JsonValue::string("C001060")),
+            ("form_kind".into(), JsonValue::string("Form6")),
+            ("report_year".into(), JsonValue::unsigned(2025)),
+            ("schedule".into(), JsonValue::string("p700")),
+            ("line_code".into(), JsonValue::string("11")),
+            ("amount_unit".into(), JsonValue::string("bbl")),
+            ("amount_mantissa".into(), JsonValue::string("207500000")),
+            ("amount_scale".into(), JsonValue::unsigned(0)),
+        ]),
+        Some("fpline1:sho.deplocal.1:fil:C001060:ff_bd308_live_01:FY2025:g0"),
+    );
+    assert_eq!(ing_ex, ExitCode::Ok, "filing.ingest failed: {ing_env:?}");
+    let anchor1 = ing_env.anchor().expect("published anchor after filing.ingest").to_owned();
+
+    let backup_dir = temp_dir("bd308-backup");
+    let restore_dir = temp_dir("bd308-restore");
+    let erb_key = "fpline1:sho.deplocal.1:erb:m0:cut1:FY2025:g0";
+
+    // Unsealed/unknown anchor refused.
+    let (unsealed_ex, unsealed_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.prepare",
+        BTreeMap::from([
+            ("anchor".into(), JsonValue::string("anc_9999999999999999")),
+            ("class".into(), JsonValue::string("decode")),
+        ]),
+        Some("fpline1:sho.deplocal.1:erb:m0:bad:FY2025:g0"),
+    );
+    assert_eq!(unsealed_ex, ExitCode::DomainLaw);
+    assert_eq!(unsealed_env.refusal().unwrap().code(), 201);
+
+    // Prepare + copy + verify on separate failure domain.
+    let prep_args = BTreeMap::from([
+        ("anchor".into(), JsonValue::string(&anchor1)),
+        ("class".into(), JsonValue::string("decode")),
+        ("destination".into(), JsonValue::string(backup_dir.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host-b")),
+    ]);
+    let (prep_ex, prep_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.prepare",
+        prep_args.clone(),
+        Some(erb_key),
+    );
+    assert_eq!(prep_ex, ExitCode::Ok, "replay.bundle.prepare failed: {prep_env:?}");
+    assert_eq!(prep_env.data().get("already_prepared"), Some(&JsonValue::Bool(false)));
+    assert_eq!(prep_env.data().get("backup_verified"), Some(&JsonValue::Bool(true)));
+    let erb_id = prep_env.data()["erb_id"].as_str().expect("erb_id").to_owned();
+    let bundle_digest = prep_env.data()["bundle_digest"].as_str().expect("bundle_digest").to_owned();
+    assert!(erb_id.starts_with("erb_"));
+    assert_eq!(bundle_digest.len(), 64);
+
+    // Identical key replay returns already_prepared = true.
+    let (replay_ex, replay_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.prepare",
+        prep_args,
+        Some(erb_key),
+    );
+    assert_eq!(replay_ex, ExitCode::Ok);
+    assert_eq!(replay_env.data().get("already_prepared"), Some(&JsonValue::Bool(true)));
+
+    // Same key with changed body refuses 560 KeyConflict.
+    let (conf_ex, conf_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.prepare",
+        BTreeMap::from([
+            ("anchor".into(), JsonValue::string(&anchor1)),
+            ("class".into(), JsonValue::string("integrity")),
+        ]),
+        Some(erb_key),
+    );
+    assert_eq!(conf_ex, ExitCode::Conflict);
+    assert_eq!(conf_env.refusal().unwrap().code(), 560);
+
+    // Show & verify succeed with honest per-class statuses.
+    let (show_ex, show_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.show",
+        BTreeMap::from([("erb_id".into(), JsonValue::string(&erb_id))]),
+        None,
+    );
+    assert_eq!(show_ex, ExitCode::Ok);
+    assert_eq!(show_env.data().get("bundle_digest"), Some(&JsonValue::string(&bundle_digest)));
+
+    let (ver_ex, ver_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.verify",
+        BTreeMap::from([
+            ("erb_id".into(), JsonValue::string(&erb_id)),
+            ("destination".into(), JsonValue::string(backup_dir.to_string_lossy())),
+            ("destination_domain".into(), JsonValue::string("backup-host-b")),
+        ]),
+        None,
+    );
+    assert_eq!(ver_ex, ExitCode::Ok);
+    let rep = ver_env.data().get("report").expect("verify report");
+    assert_eq!(rep.get("separate_failure_domain"), Some(&JsonValue::Bool(true)));
+    let classes = rep.get("classes").expect("classes");
+    // Blinding vault was not included on this node -> honest Partial naming forecast_blinding_vault(OPEN-SUB-14),
+    // while reproduce & reexecute remain honest NotMet in M0!
+    assert_eq!(classes.get("integrity").and_then(|c| c.get("status")).and_then(JsonValue::as_str), Some("partial"));
+    assert_eq!(classes.get("reproduce").and_then(|c| c.get("status")).and_then(JsonValue::as_str), Some("not_met"));
+    assert_eq!(classes.get("reexecute").and_then(|c| c.get("status")).and_then(JsonValue::as_str), Some("not_met"));
+
+    // Verify without --destination (same primary directory) MUST honestly report separate_failure_domain = false!
+    let (same_ex, same_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.verify",
+        BTreeMap::from([("erb_id".into(), JsonValue::string(&erb_id))]),
+        None,
+    );
+    assert_eq!(same_ex, ExitCode::Ok);
+    assert_eq!(
+        same_env.data().get("report").and_then(|r| r.get("separate_failure_domain")),
+        Some(&JsonValue::Bool(false))
+    );
+
+    // Admin restore refused 309 MintSurface for MCP, Agent, and NoninteractiveHuman callers!
+    for bad_caller in [&mcp_admin, &agent_admin, &noninteractive_admin] {
+        let (rx, renv) = invoke(
+            &mut node,
+            bad_caller,
+            "replay.restore.run",
+            BTreeMap::from([
+                ("digest".into(), JsonValue::string(&bundle_digest)),
+                ("source_dir".into(), JsonValue::string(backup_dir.to_string_lossy())),
+                ("target".into(), JsonValue::string(restore_dir.to_string_lossy())),
+            ]),
+            None,
+        );
+        assert_eq!(rx, ExitCode::Authorization);
+        assert_eq!(renv.refusal().unwrap().code(), 309);
+    }
+
+    // Plant untrusted copied projection in backup_dir -> interactive admin restore ignores it & rebuilds from genesis!
+    fs::create_dir_all(backup_dir.join("projection")).unwrap();
+    fs::write(backup_dir.join("projection").join("stale.db"), b"untrusted-copy").unwrap();
+    let (rest_ex, rest_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.restore.run",
+        BTreeMap::from([
+            ("digest".into(), JsonValue::string(&bundle_digest)),
+            ("source_dir".into(), JsonValue::string(backup_dir.to_string_lossy())),
+            ("target".into(), JsonValue::string(restore_dir.to_string_lossy())),
+            ("destination_domain".into(), JsonValue::string("recovery-host-c")),
+        ]),
+        None,
+    );
+    assert_eq!(rest_ex, ExitCode::Ok, "replay.restore.run failed: {rest_env:?}");
+    let rrep = rest_env.data().get("report").expect("restore report");
+    assert_eq!(rrep.get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
+    assert_eq!(rrep.get("copied_projections_ignored"), Some(&JsonValue::unsigned(1)));
+
+    // Restoring onto the now non-empty target directory MUST be refused!
+    let (ne_ex, ne_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.restore.run",
+        BTreeMap::from([
+            ("digest".into(), JsonValue::string(&bundle_digest)),
+            ("source_dir".into(), JsonValue::string(backup_dir.to_string_lossy())),
+            ("target".into(), JsonValue::string(restore_dir.to_string_lossy())),
+        ]),
+        None,
+    );
+    assert_eq!(ne_ex, ExitCode::DomainLaw);
+    assert_eq!(ne_env.refusal().unwrap().code(), 201);
+
+    // Advance anchor via a second ingest -> preparing against old anchor1 refuses 561 StaleAnchor!
+    let (ing2_ex, ing2_env) = invoke(
+        &mut node,
+        &operator,
+        "filing.ingest",
+        BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_bd308_live_02")),
+            ("company_id".into(), JsonValue::string("C001060")),
+            ("form_kind".into(), JsonValue::string("Form6")),
+            ("report_year".into(), JsonValue::unsigned(2024)),
+            ("schedule".into(), JsonValue::string("p700")),
+            ("line_code".into(), JsonValue::string("11")),
+            ("amount_unit".into(), JsonValue::string("bbl")),
+            ("amount_mantissa".into(), JsonValue::string("199000000")),
+            ("amount_scale".into(), JsonValue::unsigned(0)),
+        ]),
+        Some("fpline1:sho.deplocal.1:fil:C001060:ff_bd308_live_02:FY2024:g0"),
+    );
+    assert_eq!(ing2_ex, ExitCode::Ok, "second filing.ingest failed: {ing2_env:?}");
+    let (stale_ex, stale_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.bundle.prepare",
+        BTreeMap::from([
+            ("anchor".into(), JsonValue::string(&anchor1)),
+            ("class".into(), JsonValue::string("decode")),
+        ]),
+        Some("fpline1:sho.deplocal.1:erb:m0:stale:FY2025:g0"),
+    );
+    assert_eq!(stale_ex, ExitCode::Conflict);
+    assert_eq!(stale_env.refusal().unwrap().code(), 561);
+}

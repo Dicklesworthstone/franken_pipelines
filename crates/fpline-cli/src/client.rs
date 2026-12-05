@@ -91,6 +91,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["reg", "show", rest @ ..] => ("reg.show", rest),
         ["reg", "diff", rest @ ..] => ("reg.diff", rest),
         ["reg", "list", rest @ ..] => ("reg.list", rest),
+        ["replay", "bundle", "prepare", rest @ ..] => ("replay.bundle.prepare", rest),
+        ["replay", "bundle", "show", rest @ ..] => ("replay.bundle.show", rest),
+        ["replay", "bundle", "verify", rest @ ..] => ("replay.bundle.verify", rest),
+        ["replay", "restore", "run", rest @ ..] => ("replay.restore.run", rest),
         _ => return Ok(None),
     };
 
@@ -846,6 +850,34 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("release".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--class" if i + 1 < rest.len() => {
+                args.insert("class".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--destination" if i + 1 < rest.len() => {
+                args.insert("destination".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--destination-domain" if i + 1 < rest.len() => {
+                args.insert("destination_domain".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--source-dir" if i + 1 < rest.len() => {
+                args.insert("source_dir".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--target" if i + 1 < rest.len() => {
+                args.insert("target".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--erb-id" if i + 1 < rest.len() => {
+                args.insert("erb_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--include-blinding-vault" => {
+                args.insert("include_blinding_vault".into(), JsonValue::Bool(true));
+                i += 1;
+            }
             tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
                 i += 1;
@@ -894,6 +926,20 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 && !args.contains_key("source_key") =>
             {
                 args.insert("source_key".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if matches!(verb, "replay.bundle.show" | "replay.bundle.verify")
+                && !tok.starts_with('-')
+                && !args.contains_key("erb_id") =>
+            {
+                args.insert("erb_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if verb == "replay.restore.run"
+                && !tok.starts_with('-')
+                && !args.contains_key("digest") =>
+            {
+                args.insert("digest".into(), JsonValue::string(tok));
                 i += 1;
             }
             _ => return Err("unknown or incomplete daemon option"),

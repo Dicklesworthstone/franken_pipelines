@@ -547,3 +547,58 @@ idempotency = "none"
 examples = [{ description = "List all registered CFR citation rows from registries/reg_citations.toml", argv = ["fpline", "reg", "list"] }, { description = "List only pending-rule rows carrying regime_pending (e.g. PHMSA-2025-0019)", argv = ["fpline", "reg", "list", "--pending"] }]
 mcp_cluster = "reg"
 tui_view = "reg"
+
+[[verbs]]
+id = "replay.bundle.prepare"
+class = "prepare"
+effect = "record"
+key_family = "erb"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.bundle.prepare:input:1"
+output_schema = "urn:fpline:replay.bundle.prepare:output:1"
+refusals = [201, 305, 560, 561]
+idempotency = "required"
+examples = [{ description = "Prepare a sealed FMT-ERB-1 recovery bundle at a published anchor for M0 decode class", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "decode"] }, { description = "Prepare and copy a recovery bundle to a separate failure-domain backup directory", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "integrity", "--destination-domain", "backup-host-b"] }]
+mcp_cluster = "replay"
+tui_view = "replay"
+
+[[verbs]]
+id = "replay.bundle.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.bundle.show:input:1"
+output_schema = "urn:fpline:replay.bundle.show:output:1"
+refusals = [201, 305]
+idempotency = "none"
+examples = [{ description = "Inspect a prepared FMT-ERB-1 bundle manifest, lane join, absence list, and supported classes", argv = ["fpline", "replay", "bundle", "show", "erb_0123456789abcdef"] }, { description = "Inspect a prepared recovery bundle in JSON mode", argv = ["fpline", "replay", "bundle", "show", "erb_0123456789abcdef", "--json"] }]
+mcp_cluster = "replay"
+tui_view = "replay"
+
+[[verbs]]
+id = "replay.bundle.verify"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.bundle.verify:input:1"
+output_schema = "urn:fpline:replay.bundle.verify:output:1"
+refusals = [201, 305]
+idempotency = "none"
+examples = [{ description = "Verify a sealed recovery bundle on a separate failure-domain destination", argv = ["fpline", "replay", "bundle", "verify", "erb_0123456789abcdef", "--destination-domain", "backup-host-b"] }, { description = "Verify a sealed recovery bundle at an explicit backup path", argv = ["fpline", "replay", "bundle", "verify", "erb_0123456789abcdef", "--destination", "/var/backups/fpline-b", "--destination-domain", "backup-host-b"] }]
+mcp_cluster = "replay"
+tui_view = "replay"
+
+[[verbs]]
+id = "replay.restore.run"
+class = "admin"
+effect = "admin"
+key_family = "erb"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.restore.run:input:1"
+output_schema = "urn:fpline:replay.restore.run:output:1"
+refusals = [201, 305, 309, 560, 561]
+idempotency = "required"
+examples = [{ description = "Restore a sealed recovery bundle onto an empty host and rebuild projections from genesis (interactive admin only)", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--target", "/var/lib/fpline-restored"] }, { description = "Restore from a named separate-failure-domain backup directory onto an empty host", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--source-dir", "/var/backups/fpline-b", "--target", "/var/lib/fpline-restored", "--destination-domain", "recovery-host-c"] }]
+mcp_cluster = "none"
+tui_view = "none"
+required_principal = "admin"

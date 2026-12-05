@@ -54,8 +54,8 @@ fn load_full_robot_docs() -> Vec<JsonValue> {
         panic!("catalog.verbs must be an array");
     };
     assert!(
-        verbs.len() >= 40,
-        "expected >= 40 installed M0 CLI verbs, found {}",
+        verbs.len() >= 44,
+        "expected >= 44 installed M0 CLI verbs (including BD-308 replay verbs), found {}",
         verbs.len()
     );
     verbs.clone()
@@ -196,6 +196,10 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
     }
 
     assert!(admin_verbs.contains("repair.run"), "expected admin verb repair.run");
+    assert!(
+        admin_verbs.contains("replay.restore.run"),
+        "expected admin verb replay.restore.run (BD-308)"
+    );
 
     // Verify every cluster view via `fpline robot-docs --cluster <name>` excludes every admin / excluded verb!
     for cluster in &clusters {
@@ -251,13 +255,22 @@ fn gate_verbs_01_all_80_examples_execute_through_real_fpline_binary_without_pars
                 offline_ran += 1;
             } else {
                 // Must parse cleanly via real `fpline` CLI (never exit 2!) and hit §39.11 F1 exit 4
-                // with a valid FMT-ENV-1 envelope when the daemon socket is absent.
+                // with a valid FMT-ENV-1 envelope and canonical non-tombstoned refusal when daemon is absent.
                 let env = run_fpline(&args, &[("FPLINE_SOCKET", missing_sock)], 4);
                 assert!(
                     env.verb() != "faceplate.diagnostic",
                     "example for `{id}` (`fpline {}`) hit parser diagnostic instead of daemon transport!",
                     args.join(" ")
                 );
+                if let Some(refusal) = env.refusal() {
+                    let canon = CanonicalRefusals::embedded();
+                    assert!(
+                        canon.tombstone(refusal.code()).is_none()
+                            && canon.by_code(refusal.code()).is_some(),
+                        "F1 stopped-daemon refusal {} for `{id}` must be live canonical",
+                        refusal.code()
+                    );
+                }
                 daemon_routed += 1;
             }
         }
@@ -265,8 +278,8 @@ fn gate_verbs_01_all_80_examples_execute_through_real_fpline_binary_without_pars
 
     assert_eq!(offline_ran, 2, "both stack.show offline examples must pass");
     assert!(
-        daemon_routed >= 78,
-        "expected >= 78 daemon examples routed cleanly through real fpline binary, got {daemon_routed}"
+        daemon_routed >= 86,
+        "expected >= 86 daemon examples routed cleanly through real fpline binary, got {daemon_routed}"
     );
 }
 
@@ -360,6 +373,10 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
                 "surface-only verb `{vid}` in MCP cluster `{cluster_name}`"
             );
             assert_ne!(vid, "repair.run", "admin verb repair.run leaked into MCP tools");
+            assert_ne!(
+                vid, "replay.restore.run",
+                "admin verb replay.restore.run leaked into MCP tools (BD-308 AC #5)"
+            );
             assert!(
                 !matches!(
                     vid,
@@ -398,6 +415,10 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
             .expect("palette.verb_id");
         assert!(all_ids.contains(vid), "surface-only verb `{vid}` in TUI palette");
         assert_ne!(vid, "repair.run", "admin verb repair.run leaked into TUI palette");
+        assert_ne!(
+            vid, "replay.restore.run",
+            "admin verb replay.restore.run leaked into TUI palette"
+        );
         assert_eq!(
             entry.get("input_schema"),
             Some(&catalog.input_schema(vid).unwrap()),
