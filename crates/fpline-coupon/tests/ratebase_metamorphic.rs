@@ -39,7 +39,8 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
         MetamorphicRunner::new("deadbeef01", "anc_0000000000000001", registered_tolerances())
             .expect("runner builds");
 
-    // 1. Registered tolerance enforcement (FPLINE-REF-187 refuses unregistered/literal rows).
+    // 1. Registered tolerance enforcement (FPLINE-REF-187 refuses unregistered/literal rows)
+    //    and exact cross-scale normalization (1e-6 > 1e-9 fails cleanly instead of false passing!).
     assert!(runner.require_registered_tolerance("KA-RB-01").is_ok());
     let err_tol = runner
         .record_with_tolerance(
@@ -49,6 +50,7 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
             "LITERAL-0.05",
             MrDecision::Invariant,
             0,
+            9,
             "literal tolerance must refuse 187",
         )
         .unwrap_err();
@@ -61,6 +63,35 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
         Some(err_tol.refusal_code()),
         "unregistered tolerance refused with FPLINE-REF-187",
     ));
+    // Verify 1e-10 (1 at scale 10) passes KA-RB-01 (1e-9 at scale 9), while negative errors are rejected.
+    assert!(
+        runner
+            .record_with_tolerance(
+                MrFamily::Mr1Permutation,
+                "mr1.cross_scale_pass",
+                43,
+                "KA-RB-01",
+                MrDecision::Invariant,
+                1,
+                10,
+                "1e-10 <= 1e-9",
+            )
+            .unwrap()
+    );
+    assert!(
+        runner
+            .record_with_tolerance(
+                MrFamily::Mr1Permutation,
+                "mr1.negative_err_rejected",
+                44,
+                "KA-RB-01",
+                MrDecision::Invariant,
+                -1,
+                9,
+                "negative abs error must error",
+            )
+            .is_err()
+    );
 
     // 2. MR-1 planted order-dependent fault control (BD-043 / BD-104):
     // Two vintages for the same key at identical cut: first-match join depends on input order!
@@ -121,6 +152,24 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
         Some(err_pol.refusal_code()),
         "omitted vintage policy refuses 221",
     ));
+    // Pass 8A: conflicting duplicate (key, filing_id) refuses regardless of arrival order!
+    let mut conflicting = base_vintages.clone();
+    conflicting.push(VintageCandidate {
+        key: "C000118:2024:north".into(),
+        filing_id: "f_001".into(),
+        published_unix: 100,
+        payload_value: 9999,
+    });
+    assert!(matches!(
+        predict_vintage_winners(&conflicting, 100, Some(VintagePolicy::LatestByPublishedThenFilingId)),
+        Err(MetamorphicError::InvalidHarness(_))
+    ));
+    conflicting.reverse();
+    assert!(matches!(
+        predict_vintage_winners(&conflicting, 100, Some(VintagePolicy::LatestByPublishedThenFilingId)),
+        Err(MetamorphicError::InvalidHarness(_))
+    ));
+
     let mut reversed_ids = base_vintages.clone();
     reversed_ids[0].filing_id = "f_999".into(); // now outranks f_002 on tied timestamp 100!
     let flipped = predict_vintage_winners(
@@ -212,6 +261,13 @@ fn mr1_to_mr4_harness_predictors_refusals_and_planted_fault_control() {
     dup_q.push(direct_obs[1].clone());
     assert!(matches!(
         predict_quarterly_recomposition(FlowGrainKind::AdditiveFlow, &dup_q),
+        Err(MetamorphicError::InvalidHarness(_))
+    ));
+    // Pass 8A: mixing direct and YTD across Q2..Q4 is rejected cleanly.
+    let mut mixed_grain = direct_obs.clone();
+    mixed_grain[1].is_ytd = true;
+    assert!(matches!(
+        predict_quarterly_recomposition(FlowGrainKind::AdditiveFlow, &mixed_grain),
         Err(MetamorphicError::InvalidHarness(_))
     ));
     assert!(runner.record_refusal(

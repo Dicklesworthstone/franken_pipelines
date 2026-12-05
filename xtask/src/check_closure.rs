@@ -212,32 +212,41 @@ pub fn audit_issues_jsonl(issues_path: &str, raw: &str, root_bead: &str) -> Clos
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(id);
-        let labels = val
-            .get("labels")
-            .and_then(Json::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Json::as_str)
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let labels = match val.get("labels") {
+            None | Some(Json::Null) => Vec::new(),
+            Some(Json::Array(arr)) => arr
+                .iter()
+                .filter_map(Json::as_str)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            Some(_) => {
+                failures.push(format!("line {}: `labels` must be an array", line_idx + 1));
+                continue;
+            }
+        };
         let mut depends_on_ids = Vec::new();
-        if let Some(deps) = val.get("dependencies").and_then(Json::as_array) {
-            for dep in deps {
-                let dep_type = dep.get("type").and_then(Json::as_str).unwrap_or("blocks");
-                if !matches!(dep_type, "blocks" | "parent-child") {
-                    continue;
+        match val.get("dependencies") {
+            None | Some(Json::Null) => {}
+            Some(Json::Array(deps)) => {
+                for dep in deps {
+                    let dep_type = dep.get("type").and_then(Json::as_str).unwrap_or("blocks");
+                    if !matches!(dep_type, "blocks" | "parent-child") {
+                        continue;
+                    }
+                    if let Some(target) = dep
+                        .get("depends_on_id")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        depends_on_ids.push(target.to_owned());
+                    }
                 }
-                if let Some(target) = dep
-                    .get("depends_on_id")
-                    .and_then(Json::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    depends_on_ids.push(target.to_owned());
-                }
+            }
+            Some(_) => {
+                failures.push(format!("line {}: `dependencies` must be an array", line_idx + 1));
+                continue;
             }
         }
         if by_id.contains_key(id) {
@@ -373,9 +382,13 @@ fn detect_cycles(
 }
 
 fn is_forbidden_ref(r: &str) -> bool {
-    let t = r.trim();
-    matches!(t, "BD-090" | "BD-091" | "BD-142" | "BD-056")
-        || t.to_ascii_lowercase().contains("frankensim")
+    let u = r.trim().to_ascii_uppercase();
+    matches!(u.as_str(), "BD-090" | "BD-091" | "BD-142" | "BD-056")
+        || u.starts_with("FPL-BD-090-")
+        || u.starts_with("FPL-BD-091-")
+        || u.starts_with("FPL-BD-142-")
+        || u.starts_with("FPL-BD-056-")
+        || u.contains("FRANKENSIM")
 }
 
 fn is_forbidden_row(row: &BeadRow) -> bool {
@@ -480,6 +493,21 @@ mod tests {
         let rmal = audit_issues_jsonl("synthetic", &malformed, "BD-240");
         assert!(!rmal.ok());
         assert!(!rmal.failures.is_empty());
+
+        // Pass 8A: corrupted non-array dependencies/labels fail closed, and lowercase/internal forbidden refs caught.
+        let bad_deps = "{\"id\":\"fpl-240\",\"external_ref\":\"BD-240\",\"labels\":[],\"dependencies\":\"corrupt\"}";
+        let rbd = audit_issues_jsonl("synthetic", bad_deps, "BD-240");
+        assert!(!rbd.ok());
+        assert!(!rbd.failures.is_empty());
+
+        let internal_forbidden = [
+            row_json("fpl-240", "BD-240", &["m0"], &["fpl-bd-090-abc"]),
+            row_json("fpl-bd-090-abc", "bd-090", &[], &[]),
+        ]
+        .join("\n");
+        let rif = audit_issues_jsonl("synthetic", &internal_forbidden, "BD-240");
+        assert!(!rif.ok());
+        assert_eq!(rif.forbidden_nodes, vec!["bd-090"]);
     }
 
     #[test]

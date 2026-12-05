@@ -282,9 +282,13 @@ pub fn check_product_closure(
 }
 
 fn is_forbidden_ref(r: &str) -> bool {
-    let t = r.trim();
-    matches!(t, "BD-090" | "BD-091" | "BD-142" | "BD-056")
-        || t.to_ascii_lowercase().contains("frankensim")
+    let u = r.trim().to_ascii_uppercase();
+    matches!(u.as_str(), "BD-090" | "BD-091" | "BD-142" | "BD-056")
+        || u.starts_with("FPL-BD-090-")
+        || u.starts_with("FPL-BD-091-")
+        || u.starts_with("FPL-BD-142-")
+        || u.starts_with("FPL-BD-056-")
+        || u.contains("FRANKENSIM")
 }
 
 fn is_forbidden_closure_node(node: &ClosureNode) -> bool {

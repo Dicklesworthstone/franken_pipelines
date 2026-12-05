@@ -201,9 +201,19 @@ pub fn predict_vintage_winners(
     let Some(VintagePolicy::LatestByPublishedThenFilingId) = policy else {
         return Err(MetamorphicError::VintagePolicyMissing);
     };
+    let mut seen: BTreeMap<(&str, &str), &VintageCandidate> = BTreeMap::new();
     let mut best: BTreeMap<String, VintageCandidate> = BTreeMap::new();
     for cand in candidates {
         if cand.published_unix > cut_unix {
+            continue;
+        }
+        // Detect conflicting duplicate (key, filing_id) regardless of arrival order (Pass 8A fix).
+        if let Some(prev_same) = seen.insert((cand.key.as_str(), cand.filing_id.as_str()), cand) {
+            if prev_same != cand {
+                return Err(MetamorphicError::InvalidHarness(
+                    "conflicting duplicate (key, filing_id) vintage candidate",
+                ));
+            }
             continue;
         }
         match best.get(&cand.key) {
@@ -297,8 +307,22 @@ pub fn predict_quarterly_recomposition(
     }
     let mut increments = [0i128; 4];
     let mut prev_ytd = 0i128;
+    let mut saw_ytd_after_q1 = false;
+    let mut saw_direct_after_q1 = false;
     for q in 1u8..=4 {
         let obs = by_q[&q];
+        if q > 1 {
+            if obs.is_ytd {
+                saw_ytd_after_q1 = true;
+            } else {
+                saw_direct_after_q1 = true;
+            }
+            if saw_ytd_after_q1 && saw_direct_after_q1 {
+                return Err(MetamorphicError::InvalidHarness(
+                    "mixed direct and YTD grain across Q2..Q4",
+                ));
+            }
+        }
         if obs.is_ytd {
             increments[(q - 1) as usize] = obs
                 .value
@@ -525,7 +549,10 @@ impl MetamorphicRunner {
     }
 
     /// Record a tolerance-bounded comparison; refuses `FPLINE-REF-187` if `tolerance_id` is not
-    /// registered in `ToleranceTable` (test code holds zero literal tolerances!).
+    /// registered in `ToleranceTable` (test code holds zero literal tolerances!), normalizes
+    /// `observed_scale` against `row.scale` with exact checked decimal scaling, and rejects
+    /// negative absolute errors.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_with_tolerance(
         &mut self,
         family: MrFamily,
@@ -534,15 +561,25 @@ impl MetamorphicRunner {
         tolerance_id: &str,
         decision: MrDecision,
         observed_abs_error_scaled: i128,
+        observed_scale: u8,
         detail: impl Into<String>,
     ) -> Result<bool, MetamorphicError> {
+        if observed_abs_error_scaled < 0 {
+            return Err(MetamorphicError::InvalidHarness(
+                "observed_abs_error_scaled must be non-negative",
+            ));
+        }
         let row = self.tolerances.lookup(tolerance_id).map_err(|_| {
             MetamorphicError::LiteralToleranceRefused {
                 tolerance_id: tolerance_id.to_owned(),
             }
         })?;
-        let passed = observed_abs_error_scaled >= 0
-            && observed_abs_error_scaled <= row.max_abs_error_mantissa;
+        let passed = compare_scaled_le(
+            observed_abs_error_scaled,
+            observed_scale,
+            row.max_abs_error_mantissa,
+            row.scale,
+        )?;
         self.cases.entry(family).or_default().push(MetamorphicCaseRecord {
             family,
             step_id: step_id.into(),
@@ -689,5 +726,33 @@ impl MetamorphicRunner {
             cases,
             receipt_digest: final_digest,
         })
+    }
+}
+
+fn compare_scaled_le(
+    obs_mantissa: i128,
+    obs_scale: u8,
+    tol_mantissa: i128,
+    tol_scale: u8,
+) -> Result<bool, MetamorphicError> {
+    if obs_scale == tol_scale {
+        return Ok(obs_mantissa <= tol_mantissa);
+    }
+    if obs_scale < tol_scale {
+        let pow = 10i128
+            .checked_pow(u32::from(tol_scale - obs_scale))
+            .ok_or(MetamorphicError::InvalidHarness("tolerance scale diff overflow"))?;
+        let lhs = obs_mantissa
+            .checked_mul(pow)
+            .ok_or(MetamorphicError::InvalidHarness("observed error scaling overflow"))?;
+        Ok(lhs <= tol_mantissa)
+    } else {
+        let pow = 10i128
+            .checked_pow(u32::from(obs_scale - tol_scale))
+            .ok_or(MetamorphicError::InvalidHarness("tolerance scale diff overflow"))?;
+        let rhs = tol_mantissa
+            .checked_mul(pow)
+            .ok_or(MetamorphicError::InvalidHarness("tolerance bound scaling overflow"))?;
+        Ok(obs_mantissa <= rhs)
     }
 }
