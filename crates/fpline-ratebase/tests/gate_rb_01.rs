@@ -442,4 +442,11 @@ fn permutation_invariance_supersession_unrelated_subject_and_monotonicity() {
             slot.stage_key()
         );
     }
+
+    // 5. Changing threshold_row_digest changes verdict_digest (verdict binds every child threshold row).
+    let mut ws_thr = ws.clone();
+    ws_thr[0].threshold_row_digest = d("changed-threshold-row-v2");
+    let v_thr = evaluate_gate_rb01(&cut, &ws_thr, 0).unwrap();
+    assert_eq!(v_thr.disposition, CompositeDisposition::Pass);
+    assert_ne!(v_thr.verdict_digest, v_fwd.verdict_digest);
 }

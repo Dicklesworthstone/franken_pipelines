@@ -445,6 +445,13 @@ pub fn verify_sources_str(
                     owner_gated_keys.push(key.to_owned());
                 }
                 if let Some(today) = as_of_days {
+                    let lv_future = last_ver_days.is_some_and(|d| d > today);
+                    let rob_future = t.robots_fetched_days.is_some_and(|d| d > today);
+                    if t.valid && (lv_future || rob_future) {
+                        failures.push(format!(
+                            "source `{key}` has valid=true with future-dated last_verified or robots.fetched_at"
+                        ));
+                    }
                     let lv_stale = last_ver_days.is_some_and(|d| today - d > 90);
                     let rob_stale = t.robots_fetched_days.is_some_and(|d| today - d > 90);
                     if t.valid && (lv_stale || rob_stale) {
@@ -645,5 +652,9 @@ mod tests {
         let r4_fc = verify_sources_str("mem", &base("public_keyless", "http_get", "none", false, ""), Some("2026-06-01")).unwrap();
         assert!(r4_fc.ok(), "valid=false fail-closed reading stays ok while reporting stale_keys");
         assert_eq!(r4_fc.stale_keys, vec!["test.src".to_owned()]);
+
+        // 5. Future-dated reading with valid=true FAILS closed.
+        let r5_fut = verify_sources_str("mem", &base("public_keyless", "http_get", "none", true, ""), Some("2025-12-01")).unwrap();
+        assert!(!r5_fut.ok(), "valid=true reading dated in the future must fail closed");
     }
 }

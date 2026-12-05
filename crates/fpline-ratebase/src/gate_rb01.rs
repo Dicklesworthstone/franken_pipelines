@@ -330,6 +330,8 @@ pub struct ReportStageStatus {
     pub attendance_met: bool,
     pub downstream_claim_allowed: bool,
     pub selected_record_id: Option<String>,
+    pub selected_record_digest: Option<Digest>,
+    pub threshold_row_digest: Option<Digest>,
     pub outcome: Option<ChildOutcome>,
     pub missing_reason: Option<IneligibilityReason>,
 }
@@ -393,6 +395,13 @@ impl GateRb01Verdict {
                     }
                     None => out.push(0),
                 }
+                match ev.threshold_row_digest {
+                    Some(d) => {
+                        out.push(1);
+                        out.extend_from_slice(d.as_bytes());
+                    }
+                    None => out.push(0),
+                }
                 push_opt_str(&mut out, ev.outcome.map(ChildOutcome::as_str));
                 push_opt_str(&mut out, ev.domain_failure_reason.as_deref());
                 push_opt_str(&mut out, ev.missing_reason.map(IneligibilityReason::as_str));
@@ -404,6 +413,20 @@ impl GateRb01Verdict {
                 out.push(u8::from(rep.attendance_met));
                 out.push(u8::from(rep.downstream_claim_allowed));
                 push_opt_str(&mut out, rep.selected_record_id.as_deref());
+                match rep.selected_record_digest {
+                    Some(d) => {
+                        out.push(1);
+                        out.extend_from_slice(d.as_bytes());
+                    }
+                    None => out.push(0),
+                }
+                match rep.threshold_row_digest {
+                    Some(d) => {
+                        out.push(1);
+                        out.extend_from_slice(d.as_bytes());
+                    }
+                    None => out.push(0),
+                }
                 push_opt_str(&mut out, rep.outcome.map(ChildOutcome::as_str));
                 push_opt_str(&mut out, rep.missing_reason.map(IneligibilityReason::as_str));
             }
@@ -527,6 +550,8 @@ pub fn evaluate_gate_rb01(
                     attendance_met,
                     downstream_claim_allowed,
                     selected_record_id: ev.selected_record_id.clone(),
+                    selected_record_digest: ev.selected_record_digest,
+                    threshold_row_digest: ev.threshold_row_digest,
                     outcome: ev.outcome,
                     missing_reason: ev.missing_reason,
                 },
