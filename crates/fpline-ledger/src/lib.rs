@@ -6,6 +6,7 @@
 pub mod anchor;
 pub mod batch;
 pub mod law;
+pub mod recovery;
 pub mod store;
 
 pub use anchor::{

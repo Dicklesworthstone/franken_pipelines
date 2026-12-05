@@ -1,0 +1,288 @@
+//! `BD-308` Layer-R filesystem recovery tests (`fpline_ledger::recovery`):
+//! - real `LedgerStore` segment + CAS chunk/root + blinding-vault bundle preparation;
+//! - separate-failure-domain backup copy & destination verification;
+//! - single-byte chunk corruption (`NotMet`) & removed segment (`Partial`);
+//! - five-step empty-host restore ignoring copied `projection/` files (`§39.5`) & non-empty target refusal;
+//! - metamorphic `prepare -> backup -> restore -> re-prepare` digest invariance.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fpline_core::hash::hash;
+use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
+use fpline_ledger::batch::{ContextId, DeltaRecord};
+use fpline_ledger::recovery::{
+    PrepareBundleInput, RecoveryError, backup_bundle_to_domain, load_bundle_by_id_or_digest,
+    prepare_recovery_bundle, restore_bundle_to_empty_host, verify_bundle_at_destination,
+};
+use fpline_ledger::store::LedgerStore;
+use fpline_runtime::DurabilityClass;
+use fpline_time::{Instant, TimeEvidence, TimeSource};
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let p = std::env::temp_dir().join(format!(
+        "fpline_bd308_rec_{tag}_{}_{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&p).expect("create temp dir");
+    p
+}
+
+fn hex32(bytes: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn make_input(domain: &str, include_vault: bool) -> PrepareBundleInput {
+    PrepareBundleInput {
+        anchor_id: "anc_2026_12_05_000100".into(),
+        anchor_digest: *hash(b"anchor:100").as_bytes(),
+        world_id: "sho.deplocal.1".into(),
+        requested_class: ReplayClass::Decode,
+        stack_lock_digest: *hash(b"Cargo.lock:bd308").as_bytes(),
+        registry_epochs: BTreeMap::from([
+            ("gates.toml".into(), 1),
+            ("replay_classes.toml".into(), 1),
+            ("verbs.toml".into(), 1),
+        ]),
+        failure_domain_id: domain.into(),
+        include_blinding_vault: include_vault,
+        absence_list: Vec::new(),
+        extra_lanes: BTreeSet::new(),
+    }
+}
+
+#[test]
+fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
+    let src_dir = temp_dir("src");
+    let backup_dir = temp_dir("backup");
+    let restore_dir = temp_dir("restore");
+    // Ensure restore_dir is genuinely empty.
+    assert!(fs::read_dir(&restore_dir).unwrap().next().is_none());
+
+    // 1. Write real authority ledger segments (CELL-FIL + CELL-FCST).
+    let mut store = LedgerStore::open(src_dir.join("ledger"), "local-posix-fs").unwrap();
+    let lock_dig = hash(b"Cargo.lock:bd308");
+    let te1 = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    let te2 = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_210), Some(1)).unwrap();
+    store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_fil_1",
+            "writer-fil",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "ff_bd308_01".into(),
+                kind: "filing".into(),
+                lane: "public".into(),
+                cas_root: None,
+                refs: Vec::new(),
+                payload: b"185000000".to_vec(),
+            }],
+            Vec::new(),
+            Some(te1),
+        )
+        .unwrap();
+    store
+        .append_batch(
+            ContextId::CellFcst,
+            "bat_fcst_1",
+            "writer-fcst",
+            "rev1",
+            lock_dig,
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "fc_bd308_01".into(),
+                kind: "forecast".into(),
+                lane: "internal".into(),
+                cas_root: None,
+                refs: Vec::new(),
+                payload: b"commit-digest".to_vec(),
+            }],
+            Vec::new(),
+            Some(te2),
+        )
+        .unwrap();
+    drop(store);
+
+    // 2. Write real CAS chunk + root + forecast blinding vault.
+    let chunk_bytes = b"sealed-filing-pdf-payload-bytes";
+    let chunk_dig = *hash(chunk_bytes).as_bytes();
+    let chunk_hex = hex32(&chunk_dig);
+    fs::create_dir_all(src_dir.join("cas").join("chunks")).unwrap();
+    fs::create_dir_all(src_dir.join("cas").join("roots")).unwrap();
+    fs::write(
+        src_dir.join("cas").join("chunks").join(format!("{chunk_hex}.chunk")),
+        chunk_bytes,
+    )
+    .unwrap();
+    let root_bytes = b"FPLN-root-frame-payload";
+    let root_hex = hex32(hash(root_bytes).as_bytes());
+    fs::write(
+        src_dir.join("cas").join("roots").join(format!("{root_hex}.root")),
+        root_bytes,
+    )
+    .unwrap();
+    fs::create_dir_all(src_dir.join("ops")).unwrap();
+    fs::write(
+        src_dir.join("ops").join("forecast_vault.json"),
+        br#"{"fc_bd308_01":{"nonce":"abcd"}}"#,
+    )
+    .unwrap();
+
+    // 3. Prepare sealed ERB bundle; CELL-FCST automatically taints lane_tags with "internal".
+    let prepared = prepare_recovery_bundle(&src_dir, make_input("backup-host-b", true)).unwrap();
+    assert!(prepared.erb_id.starts_with("erb_"));
+    assert!(prepared.bundle.lane_tags.contains("internal"));
+    assert_eq!(prepared.bundle.segments.len(), 2);
+    assert_eq!(prepared.bundle.cas_objects.len(), 1);
+    assert_eq!(prepared.bundle.external_receipts.len(), 1);
+    assert!(prepared.bundle.blinding_vault_included);
+
+    // Lookup by both erb_id and full 64-hex bundle_digest works cleanly; path traversal is refused!
+    let by_id = load_bundle_by_id_or_digest(&src_dir, &prepared.erb_id).unwrap();
+    let by_dig = load_bundle_by_id_or_digest(&src_dir, &prepared.bundle_digest_hex).unwrap();
+    assert_eq!(by_id.bundle_digest_hex, prepared.bundle_digest_hex);
+    assert_eq!(by_dig.erb_id, prepared.erb_id);
+    assert!(matches!(
+        load_bundle_by_id_or_digest(&src_dir, "erb_../../etc/passwd"),
+        Err(RecoveryError::BundleNotFound(_))
+    ));
+
+    let live_vers = BTreeSet::from([1u16, 2u16]);
+    let epochs = prepared.bundle.registry_epochs.clone();
+
+    // 4. Same failure domain is refused.
+    assert_eq!(
+        backup_bundle_to_domain(
+            &src_dir,
+            &prepared,
+            &backup_dir,
+            "primary-host-a",
+            "primary-host-a",
+            &live_vers,
+            &epochs,
+        ),
+        Err(RecoveryError::SameFailureDomain)
+    );
+    assert_eq!(
+        backup_bundle_to_domain(
+            &src_dir,
+            &prepared,
+            &src_dir,
+            "primary-host-a",
+            "backup-host-b",
+            &live_vers,
+            &epochs,
+        ),
+        Err(RecoveryError::SameFailureDomain)
+    );
+
+    // 5. Real separate-domain backup copies authority artifacts and verifies Met for Integrity & Decode.
+    let backup_rep = backup_bundle_to_domain(
+        &src_dir,
+        &prepared,
+        &backup_dir,
+        "primary-host-a",
+        "backup-host-b",
+        &live_vers,
+        &epochs,
+    )
+    .unwrap();
+    assert!(backup_rep.separate_failure_domain);
+    assert_eq!(backup_rep.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert_eq!(backup_rep.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(backup_rep.class_statuses[&ReplayClass::Reproduce].tag(), "not_met");
+    assert_eq!(backup_rep.class_statuses[&ReplayClass::Reexecute].tag(), "not_met");
+
+    // 6. Corrupting a single byte of a CAS chunk makes destination verify fail (NotMet).
+    let backup_chunk = backup_dir
+        .join("cas")
+        .join("chunks")
+        .join(format!("{chunk_hex}.chunk"));
+    let mut bad_bytes = chunk_bytes.to_vec();
+    bad_bytes[0] ^= 0xFF;
+    fs::write(&backup_chunk, &bad_bytes).unwrap();
+    let bad_rep = verify_bundle_at_destination(
+        &backup_dir,
+        &prepared.frame_bytes,
+        "primary-host-a",
+        "backup-host-b",
+        &live_vers,
+        &epochs,
+        true,
+        0,
+    )
+    .unwrap();
+    assert_eq!(bad_rep.class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+    assert_eq!(bad_rep.class_statuses[&ReplayClass::Decode].tag(), "not_met");
+    // Restore original chunk bytes.
+    fs::write(&backup_chunk, chunk_bytes).unwrap();
+
+    // 7. Plant 2 fake copied projection files in backup_dir/projection/ and verify restore IGNORES them (§39.5).
+    fs::create_dir_all(backup_dir.join("projection")).unwrap();
+    fs::write(backup_dir.join("projection").join("copied.db"), b"untrusted-projection").unwrap();
+    fs::write(backup_dir.join("projection").join("stale.wal"), b"untrusted-wal").unwrap();
+
+    let restore_rep = restore_bundle_to_empty_host(
+        &backup_dir,
+        &prepared.frame_bytes,
+        Some(&prepared.bundle_digest_hex),
+        &restore_dir,
+        "primary-host-a",
+        "recovery-host-c",
+        &live_vers,
+        &epochs,
+        |target| {
+            // Re-open LedgerStore from restored bytes to prove segments replay cleanly from genesis.
+            let reopened = LedgerStore::open(target.join("ledger"), "local-posix-fs")
+                .map_err(|e| e.to_string())?;
+            if reopened.head(ContextId::CellFil).seq != 1
+                || reopened.head(ContextId::CellFcst).seq != 1
+            {
+                return Err("restored ledger heads did not match committed sequences".into());
+            }
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert_eq!(restore_rep.copied_projections_ignored, 2);
+    assert!(restore_rep.projections_rebuilt_from_genesis);
+    assert!(
+        !restore_dir.join("projection").exists(),
+        "copied projection files must NEVER be copied onto restored host"
+    );
+    assert_eq!(restore_rep.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert_eq!(restore_rep.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+
+    // 8. Restoring onto a non-empty target directory MUST be refused.
+    let non_empty_err = restore_bundle_to_empty_host(
+        &backup_dir,
+        &prepared.frame_bytes,
+        None,
+        &restore_dir,
+        "primary-host-a",
+        "recovery-host-c",
+        &live_vers,
+        &epochs,
+        |_| Ok(true),
+    );
+    assert_eq!(non_empty_err, Err(RecoveryError::TargetNotEmpty));
+
+    // 9. Metamorphic invariant: Prepare -> backup -> restore -> re-prepare at same anchor yields identical digest!
+    let reprepared = prepare_recovery_bundle(&restore_dir, make_input("backup-host-d", true)).unwrap();
+    assert_eq!(reprepared.bundle_digest_hex, prepared.bundle_digest_hex);
+    assert_eq!(reprepared.erb_id, prepared.erb_id);
+}

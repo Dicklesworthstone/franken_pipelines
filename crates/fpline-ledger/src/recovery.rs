@@ -1,0 +1,634 @@
+//! Layer-R Evidence Recovery Bundle (`FMT-ERB-1`, `erb_`) filesystem bundler, separate-failure-domain
+//! backup copier, destination verifier, and five-step empty-host restore engine (`BD-308`, `§39.13`).
+//!
+//! Never trusts copied projections (`§39.5`), never adds a second writer (`D-29`), enforces monotone
+//! confidentiality lane join (`INV-OT-04`), and reports honest per-class status (`met`, `partial`
+//! naming every missing item, `not_met`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fpline_core::hash::hash;
+use fpline_formats::CodecError;
+use fpline_formats::erb::{
+    BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
+    DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
+    ReplayClass, evaluate_replay_classes,
+};
+
+use crate::batch::ContextId;
+
+/// Typed errors for ERB prepare, backup, destination verify, and empty-host restore (`BD-308`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecoveryError {
+    Io(String),
+    Codec(CodecError),
+    SameFailureDomain,
+    TargetNotEmpty,
+    BundleNotFound(String),
+    BundleDigestMismatch { expected: String, observed: String },
+    ProjectionRebuildFailed(String),
+}
+
+impl fmt::Display for RecoveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "recovery I/O error: {e}"),
+            Self::Codec(e) => write!(f, "ERB codec error: {e}"),
+            Self::SameFailureDomain => {
+                f.write_str("backup/restore destination must be a separate failure domain")
+            }
+            Self::TargetNotEmpty => {
+                f.write_str("restore target directory must be empty (§39.13 empty-host restore)")
+            }
+            Self::BundleNotFound(id) => write!(f, "evidence recovery bundle `{id}` not found"),
+            Self::BundleDigestMismatch { expected, observed } => {
+                write!(f, "ERB digest mismatch: expected {expected}, observed {observed}")
+            }
+            Self::ProjectionRebuildFailed(e) => {
+                write!(f, "genesis projection rebuild failed: {e}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RecoveryError {}
+
+impl From<CodecError> for RecoveryError {
+    fn from(e: CodecError) -> Self {
+        Self::Codec(e)
+    }
+}
+
+/// Inputs required to prepare a sealed `FMT-ERB-1` recovery bundle at a published anchor cut.
+#[derive(Clone, Debug)]
+pub struct PrepareBundleInput {
+    pub anchor_id: String,
+    pub anchor_digest: [u8; 32],
+    pub world_id: String,
+    pub requested_class: ReplayClass,
+    pub stack_lock_digest: [u8; 32],
+    pub registry_epochs: BTreeMap<String, u64>,
+    pub failure_domain_id: String,
+    pub include_blinding_vault: bool,
+    pub absence_list: Vec<BundleAbsenceEntry>,
+    pub extra_lanes: BTreeSet<String>,
+}
+
+/// Prepared sealed ERB artifact persisted under `<data_dir>/erb/<erb_id>.erb`.
+#[derive(Clone, Debug)]
+pub struct PreparedErbArtifact {
+    pub erb_id: String,
+    pub bundle_digest_hex: String,
+    pub bundle: EvidenceRecoveryBundle,
+    pub frame_bytes: Vec<u8>,
+    pub bundle_path: PathBuf,
+}
+
+/// Scan `<data_dir>` authority files (`ledger/`, `cas/`, `ops/forecast_vault.json`), seal a
+/// canonical `FMT-ERB-1` `v2` frame, and persist it under `<data_dir>/erb/<erb_id>.erb`.
+pub fn prepare_recovery_bundle(
+    data_dir: &Path,
+    input: PrepareBundleInput,
+) -> Result<PreparedErbArtifact, RecoveryError> {
+    let mut segments = Vec::new();
+    let ledger_root = data_dir.join("ledger");
+    for ctx in ContextId::M0_CONTEXTS {
+        let ctx_dir = ledger_root.join(ctx.as_str());
+        if !ctx_dir.is_dir() {
+            continue;
+        }
+        let entries = fs::read_dir(&ctx_dir)
+            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", ctx_dir.display())))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(seq) = parse_segment_gen(name) else {
+                continue;
+            };
+            let bytes = fs::read(&path)
+                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            let digest = *hash(&bytes).as_bytes();
+            let mut lanes = BTreeSet::new();
+            if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud) {
+                lanes.insert("internal".into());
+            }
+            segments.push(BundleSegmentEntry {
+                context: ctx.as_str().to_owned(),
+                seq,
+                format_version: 1,
+                digest,
+                byte_len: bytes.len() as u64,
+                lanes,
+            });
+        }
+    }
+
+    let mut cas_objects = Vec::new();
+    let mut external_receipts = Vec::new();
+    let chunks_dir = data_dir.join("cas").join("chunks");
+    if chunks_dir.is_dir() {
+        for entry in fs::read_dir(&chunks_dir)
+            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", chunks_dir.display())))?
+        {
+            let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".chunk"))
+            else {
+                continue;
+            };
+            let Some(expected_digest) = parse_hex32(stem) else {
+                continue;
+            };
+            let bytes = fs::read(&path)
+                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            let actual = *hash(&bytes).as_bytes();
+            if actual != expected_digest {
+                return Err(RecoveryError::BundleDigestMismatch {
+                    expected: stem.to_owned(),
+                    observed: hex32(&actual),
+                });
+            }
+            cas_objects.push(BundleCasEntry {
+                root_digest: expected_digest,
+                byte_len: bytes.len() as u64,
+                lanes: BTreeSet::new(),
+            });
+        }
+    }
+
+    let roots_dir = data_dir.join("cas").join("roots");
+    if roots_dir.is_dir() {
+        for entry in fs::read_dir(&roots_dir)
+            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", roots_dir.display())))?
+        {
+            let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".root"))
+            else {
+                continue;
+            };
+            let bytes = fs::read(&path)
+                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            external_receipts.push(BundleExternalReceipt {
+                receipt_id: format!("cas_root:{stem}"),
+                digest: *hash(&bytes).as_bytes(),
+            });
+        }
+    }
+
+    let vault_path = data_dir.join("ops").join("forecast_vault.json");
+    let blinding_vault_included = input.include_blinding_vault && vault_path.is_file();
+
+    let mut absence_list = input.absence_list;
+    if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
+        absence_list.push(BundleAbsenceEntry {
+            object_ref: "ledger:genesis-empty".into(),
+            reason: "no durable segments or CAS objects committed yet at anchor cut".into(),
+        });
+    }
+
+    let bundle = EvidenceRecoveryBundle {
+        anchor_id: input.anchor_id,
+        anchor_digest: input.anchor_digest,
+        world_id: input.world_id,
+        requested_class: input.requested_class,
+        stack_lock_digest: input.stack_lock_digest,
+        registry_epochs: input.registry_epochs,
+        segments,
+        cas_objects,
+        external_receipts,
+        absence_list,
+        lane_tags: input.extra_lanes,
+        blinding_vault_included,
+        failure_domain_id: input.failure_domain_id,
+    }
+    .with_computed_lane_join()
+    .canonicalized()?;
+
+    let dig = bundle.bundle_digest()?;
+    let bundle_digest_hex = hex32(&dig);
+    let erb_id = bundle.erb_id()?;
+    let frame_bytes = bundle.encode_frame(ERB_CURRENT_VERSION)?;
+
+    let erb_dir = data_dir.join("erb");
+    fs::create_dir_all(&erb_dir)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", erb_dir.display())))?;
+    let bundle_path = erb_dir.join(format!("{erb_id}.erb"));
+    write_atomic(&bundle_path, &frame_bytes)?;
+
+    Ok(PreparedErbArtifact {
+        erb_id,
+        bundle_digest_hex,
+        bundle,
+        frame_bytes,
+        bundle_path,
+    })
+}
+
+/// Load a sealed `FMT-ERB-1` bundle from `<root_dir>/erb/` by `erb_` ID or full 64-hex `bundle_digest`.
+pub fn load_bundle_by_id_or_digest(
+    root_dir: &Path,
+    id_or_digest: &str,
+) -> Result<PreparedErbArtifact, RecoveryError> {
+    let needle = id_or_digest.trim();
+    let erb_dir = root_dir.join("erb");
+    if !erb_dir.is_dir() {
+        return Err(RecoveryError::BundleNotFound(needle.to_owned()));
+    }
+    if needle.starts_with("erb_") {
+        if needle.len() != 20
+            || !needle[4..]
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(RecoveryError::BundleNotFound(needle.to_owned()));
+        }
+        let p = erb_dir.join(format!("{needle}.erb"));
+        if !p.is_file() {
+            return Err(RecoveryError::BundleNotFound(needle.to_owned()));
+        }
+        let frame_bytes = fs::read(&p)
+            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+        let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
+        let erb_id = bundle.erb_id()?;
+        if erb_id != needle {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: needle.to_owned(),
+                observed: erb_id,
+            });
+        }
+        let bundle_digest_hex = hex32(&bundle.bundle_digest()?);
+        return Ok(PreparedErbArtifact {
+            erb_id,
+            bundle_digest_hex,
+            bundle,
+            frame_bytes,
+            bundle_path: p,
+        });
+    }
+
+    if parse_hex32(needle).is_none() {
+        return Err(RecoveryError::BundleNotFound(needle.to_owned()));
+    }
+    for entry in fs::read_dir(&erb_dir)
+        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", erb_dir.display())))?
+    {
+        let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
+        let p = entry.path();
+        if !p.is_file() || p.extension().and_then(|e| e.to_str()) != Some("erb") {
+            continue;
+        }
+        let frame_bytes = fs::read(&p)
+            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+        let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
+        let dig_hex = hex32(&bundle.bundle_digest()?);
+        if dig_hex.eq_ignore_ascii_case(needle) {
+            let erb_id = bundle.erb_id()?;
+            return Ok(PreparedErbArtifact {
+                erb_id,
+                bundle_digest_hex: dig_hex,
+                bundle,
+                frame_bytes,
+                bundle_path: p,
+            });
+        }
+    }
+    Err(RecoveryError::BundleNotFound(needle.to_owned()))
+}
+
+/// Copy immutable sealed authority artifacts (`ledger/`, `cas/`, `erb/`, and optional
+/// `ops/forecast_vault.json` when included) to a separate failure-domain backup directory,
+/// NEVER copying `projection/` or `idempotency/`, and verify at the destination (`BD-308`).
+#[allow(clippy::too_many_arguments)]
+pub fn backup_bundle_to_domain(
+    source_data_dir: &Path,
+    prepared: &PreparedErbArtifact,
+    backup_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+) -> Result<RecoveryVerificationReport, RecoveryError> {
+    if dest_domain_id.trim().is_empty()
+        || source_domain_id.trim().is_empty()
+        || dest_domain_id.trim() == source_domain_id.trim()
+    {
+        return Err(RecoveryError::SameFailureDomain);
+    }
+    fs::create_dir_all(backup_dir)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", backup_dir.display())))?;
+    let src_canon = fs::canonicalize(source_data_dir)
+        .map_err(|e| RecoveryError::Io(format!("canonicalize source: {e}")))?;
+    let dst_canon = fs::canonicalize(backup_dir)
+        .map_err(|e| RecoveryError::Io(format!("canonicalize backup: {e}")))?;
+    if src_canon == dst_canon {
+        return Err(RecoveryError::SameFailureDomain);
+    }
+
+    if source_data_dir.join("ledger").is_dir() {
+        copy_tree_files(&source_data_dir.join("ledger"), &backup_dir.join("ledger"))?;
+    }
+    if source_data_dir.join("cas").is_dir() {
+        copy_tree_files(&source_data_dir.join("cas"), &backup_dir.join("cas"))?;
+    }
+    let dst_erb_dir = backup_dir.join("erb");
+    fs::create_dir_all(&dst_erb_dir)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_erb_dir.display())))?;
+    write_atomic(
+        &dst_erb_dir.join(format!("{}.erb", prepared.erb_id)),
+        &prepared.frame_bytes,
+    )?;
+
+    if prepared.bundle.blinding_vault_included {
+        let src_vault = source_data_dir.join("ops").join("forecast_vault.json");
+        if src_vault.is_file() {
+            let dst_ops = backup_dir.join("ops");
+            fs::create_dir_all(&dst_ops)
+                .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_ops.display())))?;
+            let bytes = fs::read(&src_vault)
+                .map_err(|e| RecoveryError::Io(format!("read vault: {e}")))?;
+            write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
+        }
+    }
+
+    verify_bundle_at_destination(
+        backup_dir,
+        &prepared.frame_bytes,
+        source_domain_id,
+        dest_domain_id,
+        live_segment_versions,
+        available_registry_epochs,
+        true,
+        0,
+    )
+}
+
+/// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_bundle_at_destination(
+    dest_dir: &Path,
+    frame_bytes: &[u8],
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    projections_rebuilt_from_genesis: bool,
+    copied_projections_ignored: usize,
+) -> Result<RecoveryVerificationReport, RecoveryError> {
+    let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
+
+    let mut inv = DestinationInventory {
+        destination_domain_id: dest_domain_id.to_owned(),
+        source_domain_id: source_domain_id.to_owned(),
+        live_segment_versions: live_segment_versions.clone(),
+        available_registry_epochs: available_registry_epochs.clone(),
+        blinding_vault_present: dest_dir.join("ops").join("forecast_vault.json").is_file(),
+        projections_rebuilt_from_genesis,
+        copied_projections_ignored,
+        ..DestinationInventory::default()
+    };
+
+    for s in &bundle.segments {
+        let p = dest_dir
+            .join("ledger")
+            .join(&s.context)
+            .join(format!("gen-{:06}.seg", s.seq));
+        if p.is_file() {
+            let bytes = fs::read(&p)
+                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+            inv.segment_digests
+                .insert((s.context.clone(), s.seq), *hash(&bytes).as_bytes());
+        }
+    }
+
+    for c in &bundle.cas_objects {
+        let p = dest_dir
+            .join("cas")
+            .join("chunks")
+            .join(format!("{}.chunk", hex32(&c.root_digest)));
+        if p.is_file() {
+            let bytes = fs::read(&p)
+                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+            inv.cas_digests
+                .insert(c.root_digest, *hash(&bytes).as_bytes());
+        }
+    }
+
+    for r in &bundle.external_receipts {
+        if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
+            let p = dest_dir
+                .join("cas")
+                .join("roots")
+                .join(format!("{stem}.root"));
+            if p.is_file() {
+                let bytes = fs::read(&p)
+                    .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+                inv.receipt_digests
+                    .insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
+            }
+        }
+    }
+
+    Ok(evaluate_replay_classes(&bundle, &inv)?)
+}
+
+/// Execute the five `§39.13` restore steps onto an EMPTY target host directory (`BD-308`):
+/// 1. Check bundle frame, CRC32C, digest, and anchor metadata.
+/// 2. Install sealed `ledger/`, `cas/`, `erb/`, and optional `ops/forecast_vault.json`,
+///    explicitly ignoring any copied `projection/` files in `backup_dir` (`§39.5`).
+/// 3. Rebuild projections from genesis via `rebuild_projections` (never trusting copies).
+/// 4. Re-hash every retained segment, CAS object, and receipt on `target_dir`.
+/// 5. Emit honest per-class `RecoveryVerificationReport`.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_bundle_to_empty_host<F>(
+    backup_dir: &Path,
+    bundle_frame_bytes: &[u8],
+    expected_digest_hex: Option<&str>,
+    target_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    rebuild_projections: F,
+) -> Result<RecoveryVerificationReport, RecoveryError>
+where
+    F: FnOnce(&Path) -> Result<bool, String>,
+{
+    if target_dir.exists() {
+        let mut iter = fs::read_dir(target_dir)
+            .map_err(|e| RecoveryError::Io(format!("read target {}: {e}", target_dir.display())))?;
+        if iter.next().is_some() {
+            return Err(RecoveryError::TargetNotEmpty);
+        }
+    }
+
+    // Step 1: Decode and verify bundle frame & optional pinned digest.
+    let (bundle, _) = EvidenceRecoveryBundle::decode_frame(bundle_frame_bytes)?;
+    let observed_hex = hex32(&bundle.bundle_digest()?);
+    if let Some(exp) = expected_digest_hex
+        && !exp.trim().is_empty()
+        && !observed_hex.eq_ignore_ascii_case(exp.trim())
+    {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: exp.trim().to_owned(),
+            observed: observed_hex,
+        });
+    }
+
+    // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
+    // count and IGNORE any copied projection files present in backup_dir (§39.5).
+    fs::create_dir_all(target_dir)
+        .map_err(|e| RecoveryError::Io(format!("create target {}: {e}", target_dir.display())))?;
+    let copied_projections_ignored = count_files_recursive(&backup_dir.join("projection"))?;
+    if backup_dir.join("ledger").is_dir() {
+        copy_tree_files(&backup_dir.join("ledger"), &target_dir.join("ledger"))?;
+    }
+    if backup_dir.join("cas").is_dir() {
+        copy_tree_files(&backup_dir.join("cas"), &target_dir.join("cas"))?;
+    }
+    let tgt_erb = target_dir.join("erb");
+    fs::create_dir_all(&tgt_erb)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", tgt_erb.display())))?;
+    write_atomic(
+        &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
+        bundle_frame_bytes,
+    )?;
+    if bundle.blinding_vault_included {
+        let src_vault = backup_dir.join("ops").join("forecast_vault.json");
+        if src_vault.is_file() {
+            let dst_ops = target_dir.join("ops");
+            fs::create_dir_all(&dst_ops)
+                .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_ops.display())))?;
+            let bytes = fs::read(&src_vault)
+                .map_err(|e| RecoveryError::Io(format!("read vault: {e}")))?;
+            write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
+        }
+    }
+
+    // Step 3: Rebuild projections from genesis (never copy projections).
+    let projections_rebuilt = rebuild_projections(target_dir)
+        .map_err(RecoveryError::ProjectionRebuildFailed)?;
+
+    // Steps 4 & 5: Verify every retained object on target_dir and produce per-class report.
+    verify_bundle_at_destination(
+        target_dir,
+        bundle_frame_bytes,
+        source_domain_id,
+        dest_domain_id,
+        live_segment_versions,
+        available_registry_epochs,
+        projections_rebuilt,
+        copied_projections_ignored,
+    )
+}
+
+fn parse_segment_gen(filename: &str) -> Option<u64> {
+    let body = filename.strip_prefix("gen-")?.strip_suffix(".seg")?;
+    let v = body.parse::<u64>().ok()?;
+    (v > 0).then_some(v)
+}
+
+fn hex32(dig: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in dig {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn parse_hex32(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out[i] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
+    use std::io::Write as _;
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| RecoveryError::Io("invalid target filename".into()))?;
+    let tmp = path.with_file_name(format!("{fname}.tmp.{}", std::process::id()));
+    let mut f = fs::File::create(&tmp)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", tmp.display())))?;
+    f.write_all(bytes)
+        .map_err(|e| RecoveryError::Io(format!("write {}: {e}", tmp.display())))?;
+    f.sync_all()
+        .map_err(|e| RecoveryError::Io(format!("fsync {}: {e}", tmp.display())))?;
+    drop(f);
+    fs::rename(&tmp, path)
+        .map_err(|e| RecoveryError::Io(format!("rename {} -> {}: {e}", tmp.display(), path.display())))?;
+    Ok(())
+}
+
+fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
+    fs::create_dir_all(dst)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst.display())))?;
+    for entry in fs::read_dir(src)
+        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", src.display())))?
+    {
+        let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
+        let ty = entry
+            .file_type()
+            .map_err(|e| RecoveryError::Io(e.to_string()))?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_tree_files(&from, &to)?;
+        } else if ty.is_file() {
+            let bytes = fs::read(&from)
+                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", from.display())))?;
+            write_atomic(&to, &bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let mut count = 0usize;
+    for entry in fs::read_dir(dir)
+        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", dir.display())))?
+    {
+        let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
+        let ty = entry
+            .file_type()
+            .map_err(|e| RecoveryError::Io(e.to_string()))?;
+        if ty.is_dir() {
+            count += count_files_recursive(&entry.path())?;
+        } else if ty.is_file() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
