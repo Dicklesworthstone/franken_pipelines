@@ -5,6 +5,7 @@
 
 pub mod daemon;
 mod domain_verbs;
+mod filing_read;
 pub mod idempotency;
 pub mod session;
 pub mod socket;

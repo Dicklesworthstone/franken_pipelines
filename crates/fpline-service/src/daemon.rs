@@ -132,7 +132,6 @@ pub struct ServiceNode {
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
-    pub(crate) batches_projected: Vec<ProjectionBatch>,
     pub(crate) anchor_counter: u64,
     pub(crate) cursor_counter: u64,
     pub(crate) lane_secret: [u8; 32],
@@ -260,7 +259,6 @@ impl ServiceNode {
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
-            batches_projected: Vec::new(),
             anchor_counter: persisted_anchor_counter,
             cursor_counter: 0,
             lane_secret,
@@ -324,32 +322,16 @@ impl ServiceNode {
     /// Fails closed if any committed `filing.fact` delta cannot be decoded.
     fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let mut batches = Vec::new();
-        let mut hwm: BTreeMap<String, u64> = BTreeMap::new();
-        for b in self.ledger.batches_for(ContextId::CellFil) {
-            let mut events = Vec::new();
-            for d in &b.deltas {
-                if d.kind == "filing.fact" {
-                    let Some(row) = decode_filing_delta(b.seq, d) else {
-                        self.projection.begin_rebuild(format!(
-                            "undecodable filing.fact delta at CELL-FIL seq {}",
-                            b.seq
-                        ));
-                        return Err(format!(
-                            "cannot rebuild projection: undecodable filing.fact delta at CELL-FIL seq {} subject '{}'",
-                            b.seq, d.subject
-                        ));
-                    };
-                    events.push(ProjectionEvent::UpsertFilingFact(row));
+        for batch in self.ledger.batches_for(ContextId::CellFil) {
+            match crate::filing_read::project_filing_batch(batch) {
+                Ok(batch) => batches.push(batch),
+                Err(error) => {
+                    self.projection.begin_rebuild(error.to_string());
+                    return Err(error.to_string());
                 }
             }
-            hwm.insert("CELL-FIL".to_owned(), b.seq);
-            batches.push(ProjectionBatch {
-                context: "CELL-FIL".to_owned(),
-                seq: b.seq,
-                batch_digest: *b.digest().as_bytes(),
-                events,
-            });
         }
+        let hwm = batches.last().map(|b| (b.context.clone(), b.seq)).into_iter().collect();
         let anchor_id = self
             .latest_anchor_id
             .clone()
@@ -358,7 +340,6 @@ impl ServiceNode {
         self.projection
             .rebuild_from_log(&batches, cut)
             .map_err(|e| format!("rebuild projection from ledger: {e}"))?;
-        self.batches_projected = batches;
         if self.ledger.is_degraded(ContextId::CellFil).is_none() {
             self.supervisor
                 .set_projection_ready(self.ledger.head(ContextId::CellFil).seq);
@@ -1753,7 +1734,6 @@ impl ServiceNode {
                 vec![],
             );
         }
-        self.batches_projected.push(proj_batch);
 
         let anchor_id = match self.publish_current_anchor() {
             Ok(id) => id,
@@ -1891,6 +1871,20 @@ impl ServiceNode {
                 return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
             }
         };
+        let cut = match self.filing_read_cut(session, "filing.query", args, allow_older_cut) {
+            Ok(cut) => cut,
+            Err(reply) => return *reply,
+        };
+        let replay;
+        let projection = if &cut == self.projection.cut() {
+            &self.projection
+        } else {
+            replay = match self.replay_filing_cut(cut) {
+                Ok(store) => store,
+                Err(error) => return self.filing_projection_error(session, "filing.query", &error),
+            };
+            &replay
+        };
         let query = FilingQuery {
             form_kind,
             company_id,
@@ -1902,24 +1896,9 @@ impl ServiceNode {
             required_cut: None,
         };
 
-        let ans = match self.projection.query_filing_facts(&query) {
+        let ans = match projection.query_filing_facts(&query) {
             Ok(a) => a,
-            Err(e) => {
-                let (code, exit) = match e.refusal_code() {
-                    Some("FPLINE-REF-540") => (540, ExitCode::Degraded),
-                    Some("FPLINE-REF-541") => (541, ExitCode::Degraded),
-                    Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
-                    _ => (542, ExitCode::Degraded),
-                };
-                return self.reply_refusal(
-                    "filing.query",
-                    code,
-                    "ProjectionUnavailable",
-                    &e.to_string(),
-                    exit,
-                    vec![],
-                );
-            }
+            Err(error) => return self.filing_projection_error(session, "filing.query", &error),
         };
 
         let rows: Vec<JsonValue> = ans
@@ -1943,7 +1922,7 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("rows".into(), JsonValue::Array(rows));
         if want_aggregate {
-            match self.projection.aggregate_filing_amounts(&query) {
+            match projection.aggregate_filing_amounts(&query) {
                 Ok(agg_ans) => {
                     let a = agg_ans.value;
                     data.insert(

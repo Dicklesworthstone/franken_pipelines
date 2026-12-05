@@ -196,7 +196,7 @@ impl ProjectionStore {
     }
 
     /// Enforce freshness, whole-cut sealing, and rebuild gates before serving any read.
-    fn check_read_gates(
+    pub fn check_read_gates(
         &self,
         required_cut: Option<&ProjectionCut>,
         allow_older_cut: bool,
