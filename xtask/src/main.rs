@@ -22,6 +22,7 @@ mod check_security;
 mod check_sources;
 mod check_stack_lock;
 mod hash;
+mod int_as;
 mod json;
 mod profile_activation;
 mod rust_scan;
@@ -58,6 +59,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-ci", summary: "Verify PO-NUM-3 L1-L4 CI matrix, ADRs, golden rulings, roster-first gate, and BDF-010 receipts (BD-008)", run: check_ci::run },
     Command { name: "check-security", summary: "Verify GATE-SEC-01 v0 scaffold: per-profile SBOM, secret/OT/text scan, threat model, and fuzz_targets.toml (BD-011)", run: check_security::run },
     Command { name: "spec-bundle", summary: "Build, offline-verify, and explain the release specification bundle (GATE-SPEC-02, BD-243, BD-421)", run: spec_bundle::run },
+    Command { name: "int-as", summary: "Run per-BuildProfile isolated INT-AS-001 admission matrix and native/parser inventory (BD-238)", run: int_as::run },
 ];
 
 fn print_usage() {
