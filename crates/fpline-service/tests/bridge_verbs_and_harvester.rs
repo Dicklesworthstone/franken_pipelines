@@ -3,11 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+#[cfg(feature = "m0")]
 use std::io::{Read, Write};
+#[cfg(feature = "m0")]
 use std::net::TcpListener;
 use std::path::PathBuf;
+#[cfg(feature = "m0")]
 use std::sync::Arc;
+#[cfg(feature = "m0")]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "m0")]
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1714,6 +1719,21 @@ fn bd066_reg_show_diff_and_list_verbs_enforce_vintages_and_pending_floor() {
     assert_eq!(
         env_diff.get("data").and_then(|d| d.get("changed_count")),
         Some(&JsonValue::unsigned(1))
+    );
+    let Some(JsonValue::Array(diff_entries)) = env_diff.get("data").and_then(|d| d.get("entries")) else {
+        panic!("expected entries array in reg.diff reply");
+    };
+    assert!(
+        diff_entries[1]
+            .get("from_raw_sha256")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| s.starts_with("sha256:"))
+    );
+    assert!(
+        diff_entries[1]
+            .get("to_text")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|s| s.contains("operative 2026–2031"))
     );
 
     // 5. reg.list --pending returns exactly the 5 PHMSA-2025-0019 pending rows.

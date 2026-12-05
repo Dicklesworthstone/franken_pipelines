@@ -372,3 +372,69 @@ fn vintage_unspecified_221_and_phmsa_pending_406_and_in_force_floor() {
     let empty = RegCitationCatalog::from_parts(Vec::new(), Vec::new(), BTreeMap::new());
     assert!(empty.verify_all().expect("empty ok").is_empty());
 }
+
+#[test]
+fn pass4a_raw_exact_preference_asof_status_missing_section_and_toml_invariants() {
+    let catalog = live_catalog();
+
+    // 1. Historical show at 2025-07-01 sees InForce on 2025-07-01 (before 2026-07-01 supersession),
+    //    while still surfacing superseded_on = Some(2026-07-01) metadata.
+    let hist = catalog.show("18 CFR 342.3", Some(d("2025-07-01"))).expect("hist show");
+    assert_eq!(hist.superseded_on, Some(d("2026-07-01")));
+    assert_eq!(hist.paragraphs[0].status.as_str(), "in_force");
+
+    // 2. check_decision_edition MUST reject a fabricated missing section (270 MissingSection).
+    let ghost_basis = RegulatoryBasis {
+        rule: "18 CFR 342.999".into(),
+        title: 18,
+        part: "342".into(),
+        section: "342.999".into(),
+        edition: d("2026-11-25"),
+        regime_pending_bannered: false,
+        invoking_pending_rule: false,
+    };
+    let err = catalog
+        .check_decision_edition(&ghost_basis, d("2026-12-01"), d("2026-12-01"))
+        .expect_err("non-existent section must refuse 270");
+    assert_eq!(err.refusal_code(), 270);
+
+    // 3. verify_quote_against_ecfr prefers a later raw_exact paragraph over an earlier ws-only paragraph.
+    let xml = "<DIV5 N=\"284\" TYPE=\"PART\"><DIV8 N=\"284.13\" TYPE=\"SECTION\"><P>Exact&#xA0;phrase here.</P><P>Exact phrase here.</P></DIV8></DIV5>";
+    let src = EcfrSource { title: 18, part: "284".into(), edition: d("2026-11-27") };
+    let doc = decode_ecfr(xml.as_bytes(), sha256_bytes(xml.as_bytes()), &src).expect("decode");
+    let cmp = verify_quote_against_ecfr(&doc, "c_pref", "18 CFR 284.13", "284.13", "Exact phrase here.").expect("verify");
+    assert!(cmp.governing_match && cmp.raw_exact_match);
+    assert_eq!(cmp.matched_paragraph_ordinal, Some(2));
+
+    // 4. Parse rejects pending_nprm without regime_pending=true and section/part mismatch.
+    let bad_pending = r#"
+[[citation]]
+id = "c_bad_pending"
+cite = "49 CFR 192.933"
+title = 49
+part = "192"
+section = "192.933"
+edition = "2026-11-27"
+owning_row = "§6.8"
+status = "pending_nprm"
+regime_pending = false
+pending_docket = "PHMSA-2025-0019"
+pending_fr_cite = "91 FR 42272"
+pending_comments_close = "2026-09-08"
+quoted_span = "repair"
+"#;
+    assert!(RegCitationCatalog::from_toml_str_with_loader(bad_pending, |_| Ok(Vec::new())).is_err());
+
+    let bad_sec = r#"
+[[citation]]
+id = "c_bad_sec"
+cite = "18 CFR 342.3"
+title = 18
+part = "284"
+section = "342.3"
+edition = "2026-11-27"
+owning_row = "§19.6"
+quoted_span = "refund"
+"#;
+    assert!(RegCitationCatalog::from_toml_str_with_loader(bad_sec, |_| Ok(Vec::new())).is_err());
+}

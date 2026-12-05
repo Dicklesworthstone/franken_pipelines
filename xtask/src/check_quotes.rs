@@ -156,6 +156,15 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut registry_rel = PathBuf::from("registries/reg_citations.toml");
     let mut json_mode = false;
+    let mut show_cite: Option<String> = None;
+    let mut as_of: Option<String> = None;
+    let mut diff_cite: Option<String> = None;
+    let mut from_ed: Option<String> = None;
+    let mut to_ed: Option<String> = None;
+    let mut decision_cite: Option<String> = None;
+    let mut edition_arg: Option<String> = None;
+    let mut effective_arg: Option<String> = None;
+    let mut compliance_arg: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -168,13 +177,52 @@ pub fn run(args: &[String]) -> ExitCode {
                 registry_rel = PathBuf::from(&args[i + 1]);
                 i += 2;
             }
+            "--show" if i + 1 < args.len() => {
+                show_cite = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--as-of" if i + 1 < args.len() => {
+                as_of = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--diff" if i + 1 < args.len() => {
+                diff_cite = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--from" if i + 1 < args.len() => {
+                from_ed = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--to" if i + 1 < args.len() => {
+                to_ed = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--check-decision" if i + 1 < args.len() => {
+                decision_cite = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--edition" if i + 1 < args.len() => {
+                edition_arg = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--effective" if i + 1 < args.len() => {
+                effective_arg = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--compliance" if i + 1 < args.len() => {
+                compliance_arg = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--json" => {
                 json_mode = true;
                 i += 1;
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: xtask check-quotes [--root <dir>] [--registry <path>] [--json]"
+                    "Usage: xtask check-quotes [--root <dir>] [--registry <path>] [--json]\n\
+                     \x20      xtask check-quotes --show <cite> --as-of <YYYY-MM-DD> [--json]\n\
+                     \x20      xtask check-quotes --diff <cite> --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--json]\n\
+                     \x20      xtask check-quotes --check-decision <cite> --edition <YYYY-MM-DD> --effective <YYYY-MM-DD> [--compliance <YYYY-MM-DD>] [--json]"
                 );
                 return ExitCode::SUCCESS;
             }
@@ -190,6 +238,25 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         root.join(&registry_rel)
     };
+
+    if let Some(ref cite) = show_cite {
+        return run_show_mode(&root, &reg_path, cite, as_of.as_deref(), json_mode);
+    }
+    if let Some(ref cite) = diff_cite {
+        return run_diff_mode(&root, &reg_path, cite, from_ed.as_deref(), to_ed.as_deref(), json_mode);
+    }
+    if let Some(ref cite) = decision_cite {
+        return run_decision_mode(
+            &root,
+            &reg_path,
+            cite,
+            edition_arg.as_deref(),
+            effective_arg.as_deref(),
+            compliance_arg.as_deref(),
+            json_mode,
+        );
+    }
+
     let report = match verify_registry(&root, &reg_path) {
         Ok(r) => r,
         Err(e) => {
@@ -226,6 +293,421 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         ExitCode::from(1)
     }
+}
+
+#[derive(Debug, Clone)]
+struct LoadedPin {
+    title: i64,
+    part: String,
+    edition: String,
+    effective_from: String,
+    superseded_on: Option<String>,
+    source_fixture: String,
+    source_sha256: String,
+}
+
+fn load_part_pins(reg_path: &Path) -> Result<Vec<LoadedPin>, String> {
+    let text = fs::read_to_string(reg_path)
+        .map_err(|e| format!("failed to read {}: {e}", reg_path.display()))?;
+    let doc = toml_lite::parse(&text)?;
+    let raw_pins = doc
+        .root
+        .get("part_pin")
+        .and_then(Value::as_array)
+        .unwrap_or(&[]);
+    let mut out = Vec::with_capacity(raw_pins.len());
+    for (idx, item) in raw_pins.iter().enumerate() {
+        let tbl = item
+            .as_table()
+            .ok_or_else(|| format!("part_pin[{idx}] is not a table"))?;
+        let title = tbl
+            .get("title")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| format!("part_pin[{idx}] missing title"))?;
+        let part = tbl
+            .get("part")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("part_pin[{idx}] missing part"))?
+            .to_owned();
+        let edition = tbl
+            .get("edition")
+            .and_then(Value::as_str)
+            .filter(|s| is_iso_date(s))
+            .ok_or_else(|| format!("part_pin[{idx}] missing/invalid edition"))?
+            .to_owned();
+        let effective_from = tbl
+            .get("effective_from")
+            .and_then(Value::as_str)
+            .filter(|s| is_iso_date(s))
+            .unwrap_or(edition.as_str())
+            .to_owned();
+        let superseded_on = tbl
+            .get("superseded_on")
+            .and_then(Value::as_str)
+            .filter(|s| is_iso_date(s))
+            .map(ToOwned::to_owned);
+        let source_fixture = tbl
+            .get("source_fixture")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("part_pin[{idx}] missing source_fixture"))?
+            .to_owned();
+        let source_sha256 = tbl
+            .get("source_sha256")
+            .and_then(Value::as_str)
+            .filter(|s| crate::hash::is_valid_sha256_digest(s))
+            .ok_or_else(|| format!("part_pin[{idx}] missing/invalid source_sha256"))?
+            .to_owned();
+        out.push(LoadedPin {
+            title,
+            part,
+            edition,
+            effective_from,
+            superseded_on,
+            source_fixture,
+            source_sha256,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_cite_coords(cite: &str) -> Result<(i64, String, String), String> {
+    let mut parts = cite.trim().split_whitespace();
+    let title: i64 = parts
+        .next()
+        .ok_or_else(|| format!("empty cite `{cite}`"))?
+        .parse()
+        .map_err(|_| format!("invalid CFR title in `{cite}`"))?;
+    let kw = parts
+        .next()
+        .ok_or_else(|| format!("missing CFR keyword in `{cite}`"))?;
+    if !kw.eq_ignore_ascii_case("CFR") {
+        return Err(format!("expected `CFR` in `{cite}`"));
+    }
+    let rest: String = parts.collect();
+    let clean = rest.trim_start_matches('§').trim();
+    let sec = match clean.find('(') {
+        Some(idx) => &clean[..idx],
+        None => clean,
+    };
+    let (part, tail) = sec
+        .split_once('.')
+        .ok_or_else(|| format!("expected `<part>.<section>` in `{cite}`"))?;
+    if part.is_empty() || tail.is_empty() {
+        return Err(format!("invalid section `{sec}` in `{cite}`"));
+    }
+    Ok((title, part.to_owned(), sec.to_owned()))
+}
+
+fn load_verified_section_blocks(
+    root: &Path,
+    pin: &LoadedPin,
+    section: &str,
+) -> Result<Vec<String>, String> {
+    let bytes = fs::read(root.join(&pin.source_fixture))
+        .map_err(|e| format!("failed reading {}: {e}", pin.source_fixture))?;
+    let actual_sha = sha256::prefixed_digest(&bytes);
+    if actual_sha != pin.source_sha256 {
+        return Err(format!(
+            "SHA-256 mismatch for {}: expected {}, actual {actual_sha}",
+            pin.source_fixture, pin.source_sha256
+        ));
+    }
+    let xml = String::from_utf8(bytes).map_err(|e| format!("non-UTF-8 XML: {e}"))?;
+    let map = extract_ecfr_sections(&xml, &pin.part)?;
+    map.get(section)
+        .cloned()
+        .ok_or_else(|| format!("section `{section}` absent in {}", pin.source_fixture))
+}
+
+fn emit_refusal_json(code: u16, name: &str, detail: &str, json_mode: bool) -> ExitCode {
+    if json_mode {
+        let mut m = BTreeMap::new();
+        m.insert("ok".into(), Json::Bool(false));
+        m.insert("refusal_code".into(), Json::Str(format!("FPLINE-REF-{code:03}")));
+        m.insert("refusal_name".into(), Json::Str(name.into()));
+        m.insert("detail".into(), Json::Str(detail.into()));
+        println!("{}", Json::Object(m).to_canonical_json());
+    } else {
+        eprintln!("FPLINE-REF-{code:03} {name}: {detail}");
+    }
+    ExitCode::from(3)
+}
+
+fn run_show_mode(
+    root: &Path,
+    reg_path: &Path,
+    cite: &str,
+    as_of: Option<&str>,
+    json_mode: bool,
+) -> ExitCode {
+    let Some(as_of) = as_of.filter(|s| is_iso_date(s)) else {
+        return emit_refusal_json(221, "VintageUnspecified", "show requires --as-of YYYY-MM-DD", json_mode);
+    };
+    let (title, part, section) = match parse_cite_coords(cite) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let pins = match load_part_pins(reg_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut eligible: Vec<&LoadedPin> = pins
+        .iter()
+        .filter(|p| {
+            p.title == title
+                && p.part == part
+                && p.effective_from.as_str() <= as_of
+                && p.superseded_on.as_deref().is_none_or(|sup| as_of < sup)
+        })
+        .collect();
+    if eligible.is_empty() {
+        eligible = pins
+            .iter()
+            .filter(|p| {
+                p.title == title
+                    && p.part == part
+                    && p.edition == as_of
+                    && p.effective_from.as_str() <= as_of
+            })
+            .collect();
+    }
+    eligible.sort_by(|a, b| (&a.effective_from, &a.edition).cmp(&(&b.effective_from, &b.edition)));
+    let Some(pin) = eligible.last().copied() else {
+        return emit_refusal_json(
+            270,
+            "MissingSection",
+            &format!("no pinned edition for {title} CFR {section} as of {as_of}"),
+            json_mode,
+        );
+    };
+    let blocks = match load_verified_section_blocks(root, pin, &section) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if json_mode {
+        let mut m = BTreeMap::new();
+        m.insert("ok".into(), Json::Bool(true));
+        m.insert("cite".into(), Json::Str(cite.into()));
+        m.insert("as_of".into(), Json::Str(as_of.into()));
+        m.insert("edition".into(), Json::Str(pin.edition.clone()));
+        m.insert("source_sha256".into(), Json::Str(pin.source_sha256.clone()));
+        m.insert(
+            "blocks".into(),
+            Json::Array(
+                blocks
+                    .iter()
+                    .map(|b| {
+                        let mut bm = BTreeMap::new();
+                        bm.insert("text".into(), Json::Str(b.clone()));
+                        bm.insert("text_sha256".into(), Json::Str(sha256::prefixed_digest(b.as_bytes())));
+                        Json::Object(bm)
+                    })
+                    .collect(),
+            ),
+        );
+        println!("{}", Json::Object(m).to_canonical_json());
+    } else {
+        println!("{} @ {} ({} blocks, {})", cite, pin.edition, blocks.len(), pin.source_sha256);
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_diff_mode(
+    root: &Path,
+    reg_path: &Path,
+    cite: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    json_mode: bool,
+) -> ExitCode {
+    let (Some(from_ed), Some(to_ed)) = (
+        from.filter(|s| is_iso_date(s)),
+        to.filter(|s| is_iso_date(s)),
+    ) else {
+        return emit_refusal_json(
+            221,
+            "VintageUnspecified",
+            "diff requires --from YYYY-MM-DD and --to YYYY-MM-DD",
+            json_mode,
+        );
+    };
+    let (title, part, section) = match parse_cite_coords(cite) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let pins = match load_part_pins(reg_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(from_pin) = pins.iter().find(|p| p.title == title && p.part == part && p.edition == from_ed) else {
+        return emit_refusal_json(270, "MissingSection", &format!("no pin for {title} CFR Part {part} @ {from_ed}"), json_mode);
+    };
+    let Some(to_pin) = pins.iter().find(|p| p.title == title && p.part == part && p.edition == to_ed) else {
+        return emit_refusal_json(270, "MissingSection", &format!("no pin for {title} CFR Part {part} @ {to_ed}"), json_mode);
+    };
+    let (Ok(lhs), Ok(rhs)) = (
+        load_verified_section_blocks(root, from_pin, &section),
+        load_verified_section_blocks(root, to_pin, &section),
+    ) else {
+        eprintln!("check-quotes: failed loading diff sections");
+        return ExitCode::from(1);
+    };
+    let max_len = lhs.len().max(rhs.len());
+    let mut changed = 0usize;
+    let mut entries = Vec::with_capacity(max_len);
+    for idx in 0..max_len {
+        let a = lhs.get(idx);
+        let b = rhs.get(idx);
+        let status = match (a, b) {
+            (Some(x), Some(y)) if x == y => "unchanged",
+            (Some(_), Some(_)) => {
+                changed += 1;
+                "changed"
+            }
+            (Some(_), None) => {
+                changed += 1;
+                "removed"
+            }
+            (None, Some(_)) => {
+                changed += 1;
+                "added"
+            }
+            (None, None) => unreachable!(),
+        };
+        let mut em = BTreeMap::new();
+        em.insert("index".into(), Json::Number(idx.to_string()));
+        em.insert("change".into(), Json::Str(status.into()));
+        em.insert(
+            "from_sha256".into(),
+            a.map(|s| Json::Str(sha256::prefixed_digest(s.as_bytes()))).unwrap_or(Json::Null),
+        );
+        em.insert(
+            "to_sha256".into(),
+            b.map(|s| Json::Str(sha256::prefixed_digest(s.as_bytes()))).unwrap_or(Json::Null),
+        );
+        entries.push(Json::Object(em));
+    }
+    if json_mode {
+        let mut m = BTreeMap::new();
+        m.insert("ok".into(), Json::Bool(true));
+        m.insert("cite".into(), Json::Str(cite.into()));
+        m.insert("from_edition".into(), Json::Str(from_ed.into()));
+        m.insert("to_edition".into(), Json::Str(to_ed.into()));
+        m.insert("from_source_sha256".into(), Json::Str(from_pin.source_sha256.clone()));
+        m.insert("to_source_sha256".into(), Json::Str(to_pin.source_sha256.clone()));
+        m.insert("changed_count".into(), Json::Number(changed.to_string()));
+        m.insert("entries".into(), Json::Array(entries));
+        println!("{}", Json::Object(m).to_canonical_json());
+    } else {
+        println!("{} diff {} -> {} ({changed} changed)", cite, from_ed, to_ed);
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_decision_mode(
+    root: &Path,
+    reg_path: &Path,
+    cite: &str,
+    edition: Option<&str>,
+    effective: Option<&str>,
+    compliance: Option<&str>,
+    json_mode: bool,
+) -> ExitCode {
+    let Some(ed) = edition.filter(|s| is_iso_date(s)) else {
+        return emit_refusal_json(221, "VintageUnspecified", "check-decision requires --edition YYYY-MM-DD", json_mode);
+    };
+    let Some(eff) = effective.filter(|s| is_iso_date(s)) else {
+        return emit_refusal_json(221, "VintageUnspecified", "check-decision requires --effective YYYY-MM-DD", json_mode);
+    };
+    let comp = match compliance {
+        Some(s) if is_iso_date(s) => s,
+        Some(_) => {
+            return emit_refusal_json(221, "VintageUnspecified", "invalid --compliance YYYY-MM-DD", json_mode);
+        }
+        None => eff,
+    };
+    let (title, part, section) = match parse_cite_coords(cite) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let pins = match load_part_pins(reg_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("check-quotes: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(pin) = pins.iter().find(|p| p.title == title && p.part == part && p.edition == ed) else {
+        return emit_refusal_json(270, "MissingSection", &format!("no pin for {title} CFR Part {part} @ {ed}"), json_mode);
+    };
+    if let Err(e) = load_verified_section_blocks(root, pin, &section) {
+        return emit_refusal_json(270, "MissingSection", &e, json_mode);
+    }
+    let earliest = eff.min(comp);
+    let latest = eff.max(comp);
+    if pin.effective_from.as_str() > earliest {
+        return emit_refusal_json(
+            206,
+            "Stale",
+            &format!("edition {ed} not effective until {} (operative {earliest})", pin.effective_from),
+            json_mode,
+        );
+    }
+    if let Some(ref sup) = pin.superseded_on
+        && latest >= sup.as_str()
+    {
+        return emit_refusal_json(
+            206,
+            "Stale",
+            &format!("edition {ed} superseded on {sup} (operative {latest})"),
+            json_mode,
+        );
+    }
+    if let Some(newer) = pins.iter().find(|p| {
+        p.title == title
+            && p.part == part
+            && p.effective_from > pin.effective_from
+            && p.effective_from.as_str() <= latest
+    }) {
+        return emit_refusal_json(
+            206,
+            "Stale",
+            &format!("edition {ed} superseded by {} effective {}", newer.edition, newer.effective_from),
+            json_mode,
+        );
+    }
+    if json_mode {
+        let mut m = BTreeMap::new();
+        m.insert("ok".into(), Json::Bool(true));
+        m.insert("cite".into(), Json::Str(cite.into()));
+        m.insert("edition".into(), Json::Str(ed.into()));
+        m.insert("effective".into(), Json::Str(eff.into()));
+        m.insert("compliance".into(), Json::Str(comp.into()));
+        println!("{}", Json::Object(m).to_canonical_json());
+    } else {
+        println!("decision edition OK: {cite} @ {ed} for {eff}..{comp}");
+    }
+    ExitCode::SUCCESS
 }
 
 #[derive(Debug, Clone)]
@@ -638,6 +1120,17 @@ pub fn extract_ecfr_sections(
                 pos = pos + 4 + end + 3;
                 continue;
             }
+            // CDATA <![CDATA[ ... ]]>
+            if xml[pos..].starts_with("<![CDATA[") {
+                let Some(end) = xml[pos + 9..].find("]]>") else {
+                    return Err("unterminated XML CDATA section".into());
+                };
+                if cur_block_tag.is_some() && appendix_depth == 0 {
+                    cur_block_text.push_str(&xml[pos + 9..pos + 9 + end]);
+                }
+                pos = pos + 9 + end + 3;
+                continue;
+            }
             // Processing instruction <? ... ?>
             if xml[pos..].starts_with("<?") {
                 let Some(end) = xml[pos + 2..].find("?>") else {
@@ -646,11 +1139,11 @@ pub fn extract_ecfr_sections(
                 pos = pos + 2 + end + 2;
                 continue;
             }
-            let Some(gt_rel) = xml[pos + 1..].find('>') else {
+            let Some(gt_abs) = find_xml_tag_end(xml, pos + 1) else {
                 return Err("unterminated XML tag".into());
             };
-            let tag_inner = &xml[pos + 1..pos + 1 + gt_rel];
-            pos = pos + 1 + gt_rel + 1;
+            let tag_inner = &xml[pos + 1..gt_abs];
+            pos = gt_abs + 1;
 
             let trimmed = tag_inner.trim();
             if let Some(close_name) = trimmed.strip_prefix('/') {
@@ -697,6 +1190,9 @@ pub fn extract_ecfr_sections(
             } else if tag_name == "DIV9" && !self_closing {
                 appendix_depth += 1;
             } else if tag_name == "DIV8" && !self_closing && appendix_depth == 0 {
+                if cur_section.is_some() {
+                    return Err("nested DIV8 sections are unsupported".into());
+                }
                 let n_raw = extract_xml_attr(attrs, "N")
                     .ok_or_else(|| "DIV8 section missing N attribute".to_owned())?;
                 let sec_num = n_raw.trim().trim_start_matches('§').trim().to_owned();
@@ -715,10 +1211,12 @@ pub fn extract_ecfr_sections(
                 cur_section = Some(sec_num);
             } else if cur_section.is_some()
                 && appendix_depth == 0
-                && cur_block_tag.is_none()
                 && !self_closing
                 && is_text_block_tag(tag_name)
             {
+                if cur_block_tag.is_some() {
+                    return Err(format!("nested text block `<{tag_name}>` is unsupported"));
+                }
                 cur_block_tag = Some(tag_name.to_owned());
                 cur_block_text.clear();
             }
@@ -732,7 +1230,30 @@ pub fn extract_ecfr_sections(
         }
     }
 
+    if let Some(tag) = cur_block_tag {
+        return Err(format!("unclosed `<{tag}>` element at EOF"));
+    }
+    if let Some(sec) = cur_section {
+        return Err(format!("unclosed DIV8 section `{sec}` at EOF"));
+    }
+
     Ok(sections)
+}
+
+fn find_xml_tag_end(xml: &str, start: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in xml.as_bytes()[start..].iter().copied().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(start + idx);
+        }
+    }
+    None
 }
 
 fn is_text_block_tag(name: &str) -> bool {

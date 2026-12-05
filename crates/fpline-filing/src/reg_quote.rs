@@ -434,12 +434,14 @@ pub fn verify_quote_against_ecfr(
     }
     let span_sha256 = sha256_bytes(quoted_span.as_bytes());
 
-    // Search paragraphs in source order; also check section heading if no paragraph matches.
+    // Search paragraphs in source order (then heading), preferring raw_exact_match == true over
+    // a ws-collapse-v1-only match so an earlier non-exact paragraph never shadows an exact match.
+    let mut best: Option<QuoteComparison> = None;
     for (idx, para) in section.paragraphs().iter().enumerate() {
         let norm_para = ws_collapse_v1(para.text());
         if norm_para.contains(&norm_quote) {
             let raw_exact_match = para.text().contains(quoted_span);
-            return Ok(QuoteComparison {
+            let candidate = QuoteComparison {
                 citation_id: citation_id.to_owned(),
                 cite: cite.to_owned(),
                 edition: doc.identity().edition,
@@ -452,14 +454,20 @@ pub fn verify_quote_against_ecfr(
                 matched_raw_sha256: Some(para.raw_sha256()),
                 matched_text_sha256: Some(para.text_sha256()),
                 source_sha256: doc.source_sha256(),
-            });
+            };
+            if raw_exact_match {
+                return Ok(candidate);
+            }
+            if best.is_none() {
+                best = Some(candidate);
+            }
         }
     }
     if let Some(heading) = section.heading()
         && ws_collapse_v1(heading.text()).contains(&norm_quote)
     {
         let raw_exact_match = heading.text().contains(quoted_span);
-        return Ok(QuoteComparison {
+        let candidate = QuoteComparison {
             citation_id: citation_id.to_owned(),
             cite: cite.to_owned(),
             edition: doc.identity().edition,
@@ -472,7 +480,13 @@ pub fn verify_quote_against_ecfr(
             matched_raw_sha256: Some(heading.raw_sha256()),
             matched_text_sha256: Some(heading.text_sha256()),
             source_sha256: doc.source_sha256(),
-        });
+        };
+        if raw_exact_match || best.is_none() {
+            return Ok(candidate);
+        }
+    }
+    if let Some(found) = best {
+        return Ok(found);
     }
 
     Ok(QuoteComparison {
@@ -774,8 +788,8 @@ impl RegCitationCatalog {
             .collect();
         let regime_pending = !pending_notices.is_empty();
         let base_status = match pin.superseded_on {
-            Some(sup) => RegulationStatus::Amended { superseded_on: sup },
-            None => RegulationStatus::InForce,
+            Some(sup) if sup <= as_of => RegulationStatus::Amended { superseded_on: sup },
+            _ => RegulationStatus::InForce,
         };
 
         let paragraphs = sec
@@ -965,6 +979,25 @@ impl RegCitationCatalog {
                 part: basis.part.clone(),
                 edition: basis.edition,
             })?;
+        // Verify pinned XML digest and confirm `basis.section` actually exists in the pinned edition.
+        let bytes = self
+            .xml_by_pin
+            .get(&(pin.title, pin.part.clone(), pin.edition))
+            .ok_or_else(|| RegQuoteError::MissingPartPin {
+                title: pin.title,
+                part: pin.part.clone(),
+                edition: pin.edition,
+            })?;
+        let doc = decode_ecfr(
+            bytes,
+            pin.source_sha256,
+            &EcfrSource {
+                title: pin.title,
+                part: pin.part.clone(),
+                edition: pin.edition,
+            },
+        )?;
+        let _ = doc.section(&basis.section)?;
 
         let operative_latest = effective_date.max(compliance_date);
         let operative_earliest = effective_date.min(compliance_date);
@@ -1137,6 +1170,13 @@ fn parse_reg_citations_toml(
             })?),
             _ => None,
         };
+        if let Some(sup) = superseded_on
+            && sup < effective_from
+        {
+            return Err(RegQuoteError::ParseError(format!(
+                "part_pin[{idx}] superseded_on ({sup}) precedes effective_from ({effective_from})"
+            )));
+        }
         let source_fixture = req_field(m, "source_fixture", "part_pin", idx)?;
         let sha_str = req_field(m, "source_sha256", "part_pin", idx)?;
         let source_sha256 = parse_sha256_prefixed(&sha_str)?;
@@ -1178,6 +1218,14 @@ fn parse_reg_citations_toml(
             .map_err(|_| RegQuoteError::ParseError(format!("citation `{id}` invalid title")))?;
         let part = req_field(m, "part", "citation", idx)?;
         let section = req_field(m, "section", "citation", idx)?;
+        if !section
+            .strip_prefix(part.as_str())
+            .is_some_and(|rest| rest.starts_with('.') && rest.len() > 1)
+        {
+            return Err(RegQuoteError::ParseError(format!(
+                "citation `{id}` section `{section}` does not belong to part `{part}`"
+            )));
+        }
         let paragraph = m.get("paragraph").cloned().unwrap_or_default();
         let owning_row = req_field(m, "owning_row", "citation", idx)?;
         let quoted_span = req_field(m, "quoted_span", "citation", idx)?;
@@ -1207,6 +1255,11 @@ fn parse_reg_citations_toml(
                 RegulationStatus::Amended { superseded_on: sup }
             }
             "pending_nprm" => {
+                if !regime_pending {
+                    return Err(RegQuoteError::ParseError(format!(
+                        "citation `{id}` has status = pending_nprm but regime_pending != true"
+                    )));
+                }
                 let docket = req_field(m, "pending_docket", "citation", idx)?;
                 let fr_cite = req_field(m, "pending_fr_cite", "citation", idx)?;
                 let cc_str = req_field(m, "pending_comments_close", "citation", idx)?;
