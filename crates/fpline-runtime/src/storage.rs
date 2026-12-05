@@ -413,6 +413,12 @@ pub fn publish_durable_with_fs<F: DurableFs>(
                 ),
             });
         }
+        // A matching name can survive a failed publication (in particular, a
+        // rename followed by a failed directory flush). Byte equality alone is
+        // not a persistence receipt. Establish this attempt's file/name ordering
+        // without replacing the existing inode or changing the earlier outcome.
+        fs.flush_file(&final_path, flush_mode)?;
+        fs.flush_dir(dir, flush_mode)?;
         return Ok(DurableName {
             path: final_path,
             bytes_written: existing.len(),

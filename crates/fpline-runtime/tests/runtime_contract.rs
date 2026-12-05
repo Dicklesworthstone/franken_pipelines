@@ -525,7 +525,7 @@ fn publish_durable_order_and_darwin_full_fsync() {
         ]
     );
 
-    // Re-publishing identical bytes with preserve_existing preserves existing without rewriting.
+    // Preserve identical bytes without rewriting, but obtain a fresh persistence receipt.
     fs.calls.clear();
     let again = publish_durable_with_fs(
         &mut fs,
@@ -538,15 +538,98 @@ fn publish_durable_order_and_darwin_full_fsync() {
     )
     .expect("idempotent preserve succeeds");
     assert!(again.preserved_existing);
-    assert!(fs.calls.is_empty());
+    assert_eq!(
+        fs.calls,
+        vec![
+            "flush_file:darwin_f_fullfsync_and_dir_sync",
+            "flush_dir:darwin_f_fullfsync_and_dir_sync",
+        ]
+    );
 
     // Durable unlink removes file and flushes containing directory.
+    fs.calls.clear();
     unlink_durable_with_fs(&mut fs, Path::new("/virtual/trench"), "seg-0001.fpln")
         .expect("unlink durable");
     assert_eq!(
         fs.calls,
         vec!["remove_file", "flush_dir:darwin_f_fullfsync_and_dir_sync"]
     );
+}
+
+#[test]
+fn preserved_publication_never_bypasses_an_unacknowledged_flush() {
+    let payload = b"verified bytes are not a durability receipt";
+    let check = IntegrityCheck::Blake3(hash::hash(payload));
+    let dir = Path::new("/virtual/recovery");
+    let target = dir.join("payload.bin");
+
+    for mode in [FlushMode::PosixFsyncDir, FlushMode::DarwinFullFsync] {
+        for class in [DurabilityClass::Durable, DurabilityClass::Checkpoint] {
+            let mut fs = RecordingFs {
+                mode: Some(mode),
+                inject_dir_flush_fail: true,
+                ..Default::default()
+            };
+            // The initial rename is visible, but its directory flush fails.
+            let original = publish_durable_with_fs(
+                &mut fs, dir, "payload.bin", payload, check, class, true,
+            );
+            assert!(matches!(&original, Err(PersistFault::DirFlushFailed { .. })));
+            assert_eq!(fs.files.get(&target).unwrap(), payload);
+
+            fs.calls.clear();
+            let retry = publish_durable_with_fs(
+                &mut fs, dir, "payload.bin", payload, check, class, true,
+            );
+            assert!(matches!(retry, Err(PersistFault::DirFlushFailed { .. })));
+            assert_eq!(
+                fs.calls,
+                vec![
+                    format!("flush_file:{}", mode.as_str()),
+                    format!("flush_dir:{}", mode.as_str()),
+                ]
+            );
+
+            // The existing-file path must propagate a file flush error too,
+            // leaving the original object untouched and issuing no rename.
+            fs.inject_dir_flush_fail = false;
+            fs.inject_file_flush_fail = true;
+            fs.calls.clear();
+            let retry = publish_durable_with_fs(
+                &mut fs, dir, "payload.bin", payload, check, class, true,
+            );
+            assert!(matches!(retry, Err(PersistFault::FileFlushFailed { .. })));
+            assert_eq!(fs.calls, vec![format!("flush_file:{}", mode.as_str())]);
+            assert_eq!(fs.files.get(&target).unwrap(), payload);
+
+            fs.inject_file_flush_fail = false;
+            fs.calls.clear();
+            let current = publish_durable_with_fs(
+                &mut fs, dir, "payload.bin", payload, check, class, true,
+            ).expect("a new acknowledged attempt follows both successful flushes");
+            assert!(current.preserved_existing);
+            assert_eq!(current.class, class);
+            assert_eq!(current.blake3, hash::hash(payload));
+            assert_eq!(
+                fs.calls,
+                vec![
+                    format!("flush_file:{}", mode.as_str()),
+                    format!("flush_dir:{}", mode.as_str()),
+                ]
+            );
+            assert!(original.is_err(), "a later attempt cannot acknowledge the original");
+
+            fs.calls.clear();
+            assert!(matches!(
+                publish_durable_with_fs(
+                    &mut fs, dir, "payload.bin", b"different bytes", check, class, true,
+                ),
+                Err(PersistFault::VerificationFailed { .. })
+            ));
+            assert!(fs.calls.is_empty(), "mismatched bytes must refuse before flush");
+            assert_eq!(fs.files.get(&target).unwrap(), payload);
+        }
+    }
 }
 
 #[test]
@@ -624,6 +707,28 @@ fn publish_durable_real_os_round_trip_and_backend_manifest() {
     .expect("real OS publish_durable");
     assert_eq!(published.blake3, digest);
     assert_eq!(std::fs::read(&published.path).expect("read back"), payload);
+
+    let before = std::fs::metadata(&published.path).expect("published metadata");
+    let preserved = publish_durable(
+        &base,
+        "chunk.bin",
+        payload,
+        IntegrityCheck::Blake3(digest),
+        DurabilityClass::Checkpoint,
+        true,
+    )
+    .expect("real OS preserved-file checkpoint");
+    let after = std::fs::metadata(&published.path).expect("preserved metadata");
+    assert!(preserved.preserved_existing);
+    assert_eq!(preserved.class, DurabilityClass::Checkpoint);
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(before.ino(), after.ino(), "preservation must not replace the inode");
+    }
+    assert_eq!(std::fs::read(&preserved.path).expect("preserved bytes"), payload);
 
     let manifest = BackendManifest::current("local_tempfs");
     assert_eq!(manifest.support_status, BackendSupportStatus::CandidateOnly);
