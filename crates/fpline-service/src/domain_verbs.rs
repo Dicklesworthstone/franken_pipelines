@@ -4659,6 +4659,134 @@ impl ServiceNode {
         }
         Ok(())
     }
+
+    #[cfg(feature = "m0")]
+    fn reply_reg_err(&self, verb: &str, err: fpline_filing::reg_quote::RegQuoteError) -> ServiceReply {
+        let exit = match err.refusal_code() {
+            201 => ExitCode::Usage,
+            406 => ExitCode::Authorization,
+            _ => ExitCode::DomainLaw,
+        };
+        let why = err.to_string();
+        self.reply_refusal(verb, err.refusal_code(), err.refusal_name(), &why, exit, vec![])
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_reg_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_filing::reg_quote::{RegCitationCatalog, format_sha256};
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("reg.show", &e);
+        }
+        let Some(cite) = args.get("cite").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("reg.show", 201, "MissingCite", "reg show requires <cite>.", ExitCode::Usage, vec![]);
+        };
+        let as_of = match optional_opt_str_arg(args, "as_of") {
+            Ok(Some(s)) => match s.parse::<fpline_time::CivilDate>() {
+                Ok(d) => Some(d),
+                Err(_) => return self.reply_refusal("reg.show", 201, "InvalidDate", "reg show --as-of must be YYYY-MM-DD.", ExitCode::Usage, vec![]),
+            },
+            Ok(None) => None,
+            Err(m) => return self.reply_refusal("reg.show", 201, "InvalidDate", m, ExitCode::Usage, vec![]),
+        };
+        let cat = match RegCitationCatalog::embedded() { Ok(c) => c, Err(e) => return self.reply_reg_err("reg.show", e) };
+        let res = match cat.show(cite, as_of) { Ok(r) => r, Err(e) => return self.reply_reg_err("reg.show", e) };
+        let paras: Vec<JsonValue> = res.paragraphs.iter().map(|p| JsonValue::Object(BTreeMap::from([
+            ("paragraph".into(), JsonValue::string(&p.paragraph)),
+            ("text".into(), JsonValue::string(&p.text)),
+            ("text_sha256".into(), JsonValue::string(format_sha256(p.text_sha256))),
+            ("raw_sha256".into(), JsonValue::string(format_sha256(p.raw_sha256))),
+            ("locator_path".into(), JsonValue::string(&p.locator.element_path)),
+            ("status".into(), JsonValue::string(p.status.as_str())),
+        ]))).collect();
+        let notices: Vec<JsonValue> = res.pending_notices.iter().map(|n| JsonValue::Object(BTreeMap::from([
+            ("citation_id".into(), JsonValue::string(&n.citation_id)),
+            ("docket".into(), JsonValue::string(&n.docket)),
+            ("fr_cite".into(), JsonValue::string(&n.fr_cite)),
+            ("comments_close".into(), JsonValue::string(n.comments_close.to_string())),
+        ]))).collect();
+        let data = BTreeMap::from([
+            ("cite".into(), JsonValue::string(&res.cite)),
+            ("edition".into(), JsonValue::string(res.edition.to_string())),
+            ("as_of".into(), JsonValue::string(res.as_of.to_string())),
+            ("effective_from".into(), JsonValue::string(res.effective_from.to_string())),
+            ("source_sha256".into(), JsonValue::string(format_sha256(res.source_sha256))),
+            ("provenance".into(), JsonValue::string(&res.provenance)),
+            ("regime_pending".into(), JsonValue::Bool(res.regime_pending)),
+            ("pending_notices".into(), JsonValue::Array(notices)),
+            ("paragraphs".into(), JsonValue::Array(paras)),
+        ]);
+        let anchor = Some(self.projection.cut().anchor_id.clone());
+        self.reply_ok("reg.show", anchor, data, format!("{} @ {} ({} paragraphs, regime_pending={})", res.cite, res.edition, res.paragraphs.len(), res.regime_pending))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_reg_diff(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_filing::reg_quote::{RegCitationCatalog, format_sha256};
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("reg.diff", &e);
+        }
+        let Some(cite) = args.get("cite").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("reg.diff", 201, "MissingCite", "reg diff requires <cite>.", ExitCode::Usage, vec![]);
+        };
+        let parse_opt_date = |k: &str| -> Result<Option<fpline_time::CivilDate>, String> {
+            match optional_opt_str_arg(args, k)? {
+                Some(s) => s.parse().map(Some).map_err(|_| format!("--{k} must be YYYY-MM-DD")),
+                None => Ok(None),
+            }
+        };
+        let from_d = match parse_opt_date("from") { Ok(v) => v, Err(m) => return self.reply_refusal("reg.diff", 201, "InvalidDate", &m, ExitCode::Usage, vec![]) };
+        let to_d = match parse_opt_date("to") { Ok(v) => v, Err(m) => return self.reply_refusal("reg.diff", 201, "InvalidDate", &m, ExitCode::Usage, vec![]) };
+        let cat = match RegCitationCatalog::embedded() { Ok(c) => c, Err(e) => return self.reply_reg_err("reg.diff", e) };
+        let res = match cat.diff(cite, from_d, to_d) { Ok(r) => r, Err(e) => return self.reply_reg_err("reg.diff", e) };
+        let entries: Vec<JsonValue> = res.entries.iter().map(|e| JsonValue::Object(BTreeMap::from([
+            ("ordinal".into(), JsonValue::unsigned(e.ordinal as u64)),
+            ("change".into(), JsonValue::string(e.change)),
+            ("from_text_sha256".into(), e.from_text_sha256.map(|h| JsonValue::string(format_sha256(h))).unwrap_or(JsonValue::Null)),
+            ("to_text_sha256".into(), e.to_text_sha256.map(|h| JsonValue::string(format_sha256(h))).unwrap_or(JsonValue::Null)),
+            ("from_locator".into(), e.from_locator.as_ref().map(|l| JsonValue::string(&l.element_path)).unwrap_or(JsonValue::Null)),
+            ("to_locator".into(), e.to_locator.as_ref().map(|l| JsonValue::string(&l.element_path)).unwrap_or(JsonValue::Null)),
+        ]))).collect();
+        let data = BTreeMap::from([
+            ("cite".into(), JsonValue::string(&res.cite)),
+            ("from_edition".into(), JsonValue::string(res.from_edition.to_string())),
+            ("to_edition".into(), JsonValue::string(res.to_edition.to_string())),
+            ("from_source_sha256".into(), JsonValue::string(format_sha256(res.from_source_sha256))),
+            ("to_source_sha256".into(), JsonValue::string(format_sha256(res.to_source_sha256))),
+            ("changed_count".into(), JsonValue::unsigned(res.changed_count as u64)),
+            ("entries".into(), JsonValue::Array(entries)),
+        ]);
+        let anchor = Some(self.projection.cut().anchor_id.clone());
+        self.reply_ok("reg.diff", anchor, data, format!("{} diff {} -> {} ({} changed)", res.cite, res.from_edition, res.to_edition, res.changed_count))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_reg_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_filing::reg_quote::RegCitationCatalog;
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("reg.list", &e);
+        }
+        let pending_only = match optional_bool_arg(args, "pending", false) {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("reg.list", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+        };
+        let cat = match RegCitationCatalog::embedded() { Ok(c) => c, Err(e) => return self.reply_reg_err("reg.list", e) };
+        let rows: Vec<JsonValue> = cat.list(pending_only).into_iter().map(|r| JsonValue::Object(BTreeMap::from([
+            ("id".into(), JsonValue::string(&r.id)),
+            ("cite".into(), JsonValue::string(&r.cite)),
+            ("edition".into(), JsonValue::string(r.edition.to_string())),
+            ("owning_row".into(), JsonValue::string(&r.owning_row)),
+            ("status".into(), JsonValue::string(r.status.as_str())),
+            ("regime_pending".into(), JsonValue::Bool(r.regime_pending)),
+        ]))).collect();
+        let n = rows.len();
+        let data = BTreeMap::from([
+            ("pending_only".into(), JsonValue::Bool(pending_only)),
+            ("count".into(), JsonValue::unsigned(n as u64)),
+            ("citations".into(), JsonValue::Array(rows)),
+        ]);
+        let anchor = Some(self.projection.cut().anchor_id.clone());
+        self.reply_ok("reg.list", anchor, data, format!("{n} regulatory citation row(s)"))
+    }
 }
 
 fn parse_string_list_arg(

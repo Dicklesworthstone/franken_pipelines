@@ -1636,3 +1636,97 @@ fn pass_a_hardening_anchor_lookup_obligation_family_ineligible_lift_and_harveste
         assert!(matches!(r2.items[0], HarvestItemOutcome::Refused { code: 560, .. }));
     }
 }
+
+#[cfg(feature = "m0")]
+#[test]
+fn bd066_reg_show_diff_and_list_verbs_enforce_vintages_and_pending_floor() {
+    let dir = temp_dir("bd066_reg");
+    let mut node = open_node(&dir);
+    let reader = node.sessions_mut().issue(
+        "pub-reg",
+        BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    // 1. reg.show without --as-of refuses 221 VintageUnspecified.
+    let (ex_no_vint, env_no_vint) = call(
+        &mut node,
+        &reader,
+        "reg.show",
+        BTreeMap::from([("cite".into(), JsonValue::string("18 CFR 342.3"))]),
+        None,
+    );
+    assert_eq!(ex_no_vint, ExitCode::DomainLaw);
+    assert_eq!(
+        env_no_vint.get("refusal").and_then(|r| r.get("code")).and_then(JsonValue::as_str),
+        Some("FPLINE-REF-221")
+    );
+
+    // 2. Historical reg.show at 2025-07-01 replays the historical 2025-07-01 edition with sha256 + locators.
+    let (ex_hist, env_hist) = call(
+        &mut node,
+        &reader,
+        "reg.show",
+        BTreeMap::from([
+            ("cite".into(), JsonValue::string("18 CFR 342.3")),
+            ("as_of".into(), JsonValue::string("2025-07-01")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_hist, ExitCode::Ok, "{env_hist:?}");
+    assert_eq!(
+        env_hist.get("data").and_then(|d| d.get("edition")).and_then(JsonValue::as_str),
+        Some("2025-07-01")
+    );
+
+    // 3. reg.show on 49 CFR 192.933 reports regime_pending == true (PHMSA-2025-0019) while serving in-force edition.
+    let (ex_192, env_192) = call(
+        &mut node,
+        &reader,
+        "reg.show",
+        BTreeMap::from([
+            ("cite".into(), JsonValue::string("49 CFR 192.933")),
+            ("as_of".into(), JsonValue::string("2026-11-27")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_192, ExitCode::Ok, "{env_192:?}");
+    assert_eq!(
+        env_192.get("data").and_then(|d| d.get("regime_pending")),
+        Some(&JsonValue::Bool(true))
+    );
+
+    // 4. reg.diff compares 2025-07-01 vs 2026-11-25 preserving hashes and locators.
+    let (ex_diff, env_diff) = call(
+        &mut node,
+        &reader,
+        "reg.diff",
+        BTreeMap::from([
+            ("cite".into(), JsonValue::string("18 CFR 342.3")),
+            ("from".into(), JsonValue::string("2025-07-01")),
+            ("to".into(), JsonValue::string("2026-11-25")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_diff, ExitCode::Ok, "{env_diff:?}");
+    assert_eq!(
+        env_diff.get("data").and_then(|d| d.get("changed_count")),
+        Some(&JsonValue::unsigned(1))
+    );
+
+    // 5. reg.list --pending returns exactly the 5 PHMSA-2025-0019 pending rows.
+    let (ex_list, env_list) = call(
+        &mut node,
+        &reader,
+        "reg.list",
+        BTreeMap::from([("pending".into(), JsonValue::Bool(true))]),
+        None,
+    );
+    assert_eq!(ex_list, ExitCode::Ok, "{env_list:?}");
+    assert_eq!(
+        env_list.get("data").and_then(|d| d.get("count")),
+        Some(&JsonValue::unsigned(5))
+    );
+}

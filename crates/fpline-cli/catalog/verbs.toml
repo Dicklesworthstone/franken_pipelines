@@ -456,3 +456,42 @@ examples = [{ description = "Inspect committed CELL-SRC HarvestRun receipts with
 mcp_cluster = "none"
 tui_view = "survey"
 required_principal = "harvester"
+
+[[verbs]]
+id = "reg.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:reg.show:input:1"
+output_schema = "urn:fpline:reg.show:output:1"
+refusals = [201, 206, 221, 247, 270]
+idempotency = "none"
+examples = [{ description = "Show pinned CFR section text at a historical as-of date", argv = ["fpline", "reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01"] }, { description = "Show 49 CFR 192.933 in-force floor with PHMSA-2025-0019 regime_pending status", argv = ["fpline", "reg", "show", "49 CFR 192.933", "--as-of", "2026-11-27"] }]
+mcp_cluster = "reg"
+tui_view = "reg"
+
+[[verbs]]
+id = "reg.diff"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:reg.diff:input:1"
+output_schema = "urn:fpline:reg.diff:output:1"
+refusals = [201, 221, 247, 270]
+idempotency = "none"
+examples = [{ description = "Diff two pinned editions of 18 CFR 342.3 preserving raw hashes and locators", argv = ["fpline", "reg", "diff", "18 CFR 342.3", "--from", "2025-07-01", "--to", "2026-11-25"] }, { description = "Diff pinned editions in JSON mode", argv = ["fpline", "reg", "diff", "18 CFR 342.3", "--from", "2025-07-01", "--to", "2026-11-25", "--json"] }]
+mcp_cluster = "reg"
+tui_view = "reg"
+
+[[verbs]]
+id = "reg.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:reg.list:input:1"
+output_schema = "urn:fpline:reg.list:output:1"
+refusals = [201]
+idempotency = "none"
+examples = [{ description = "List all registered CFR citation rows from registries/reg_citations.toml", argv = ["fpline", "reg", "list"] }, { description = "List only pending-rule rows carrying regime_pending (e.g. PHMSA-2025-0019)", argv = ["fpline", "reg", "list", "--pending"] }]
+mcp_cluster = "reg"
+tui_view = "reg"

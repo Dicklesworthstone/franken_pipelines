@@ -560,6 +560,12 @@ impl ServiceNode {
             "question.run" => self.handle_question_run(&session, &req.args),
             "world.show" | "orient.show" => self.handle_orient(&session),
             "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "reg.show" => self.handle_reg_show(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "reg.diff" => self.handle_reg_diff(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "reg.list" => self.handle_reg_list(&session, &req.args),
             _ => self.reply_refusal_for(
                 Some(&session),
                 None,

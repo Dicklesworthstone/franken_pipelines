@@ -84,6 +84,9 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["world", "show", rest @ ..] | ["orient", "show", rest @ ..] => ("world.show", rest),
         ["world", "explain", rest @ ..] => ("explain.id", rest),
         ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
+        ["reg", "show", rest @ ..] => ("reg.show", rest),
+        ["reg", "diff", rest @ ..] => ("reg.diff", rest),
+        ["reg", "list", rest @ ..] => ("reg.list", rest),
         _ => return Ok(None),
     };
 
@@ -785,6 +788,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("requires_api_key".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            "--pending" => {
+                args.insert("pending".into(), JsonValue::Bool(true));
+                i += 1;
+            }
             "--ka-id" if i + 1 < rest.len() => {
                 args.insert("ka_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -836,6 +843,13 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 && !args.contains_key("ka_id") =>
             {
                 args.insert("ka_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if matches!(verb, "reg.show" | "reg.diff")
+                && !tok.starts_with('-')
+                && !args.contains_key("cite") =>
+            {
+                args.insert("cite".into(), JsonValue::string(tok));
                 i += 1;
             }
             _ => return Err("unknown or incomplete daemon option"),
@@ -1122,6 +1136,22 @@ mod tests {
         ]).unwrap().unwrap();
         assert_eq!(greg.args.get("measured_denominators"), Some(&JsonValue::unsigned(0)));
         assert_eq!(greg.args.get("trace_digest"), Some(&JsonValue::string("abcd")));
+
+        let rshow = parse_daemon_command(&["reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01"]).unwrap().unwrap();
+        assert_eq!(rshow.verb, "reg.show");
+        assert_eq!(rshow.args.get("cite"), Some(&JsonValue::string("18 CFR 342.3")));
+        assert_eq!(rshow.args.get("as_of"), Some(&JsonValue::string("2025-07-01")));
+
+        let rdiff = parse_daemon_command(&[
+            "reg", "diff", "18 CFR 342.3", "--from", "2025-07-01", "--to", "2026-11-25",
+        ]).unwrap().unwrap();
+        assert_eq!(rdiff.verb, "reg.diff");
+        assert_eq!(rdiff.args.get("from"), Some(&JsonValue::string("2025-07-01")));
+        assert_eq!(rdiff.args.get("to"), Some(&JsonValue::string("2026-11-25")));
+
+        let rlist = parse_daemon_command(&["reg", "list", "--pending"]).unwrap().unwrap();
+        assert_eq!(rlist.verb, "reg.list");
+        assert_eq!(rlist.args.get("pending"), Some(&JsonValue::Bool(true)));
     }
 
     #[test]
@@ -1171,6 +1201,6 @@ mod tests {
                 assert_eq!(inv.verb, expected, "verb routing mismatch for example {argv:?}");
             }
         }
-        assert!(total_examples >= 66, "expected >= 66 verified examples, got {total_examples}");
+        assert!(total_examples >= 72, "expected >= 72 verified examples, got {total_examples}");
     }
 }

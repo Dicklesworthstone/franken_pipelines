@@ -424,6 +424,34 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         ],
         None,
     );
+    add_daemon(
+        "reg.show",
+        "reg_show",
+        "Show exact pinned eCFR regulation text at an as-of edition preserving raw text hashes and locators (BD-066).",
+        vec![
+            str_arg("cite", "CFR citation (e.g. '18 CFR 342.3' or '49 CFR 192.933').", true),
+            str_arg("as_of", "Required YYYY-MM-DD as-of date (omission refuses 221 VintageUnspecified).", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "reg.diff",
+        "reg_diff",
+        "Diff two pinned eCFR editions of a CFR section preserving raw/text SHA-256 digests and locators (BD-066).",
+        vec![
+            str_arg("cite", "CFR citation (e.g. '18 CFR 342.3').", true),
+            str_arg("from", "Baseline pinned edition date (YYYY-MM-DD).", true),
+            str_arg("to", "Target pinned edition date (YYYY-MM-DD).", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "reg.list",
+        "reg_list",
+        "List pinned CFR citations from registries/reg_citations.toml (filter with --pending).",
+        vec![bool_arg("pending", "Only return rows carrying regime_pending (pending NPRMs).")],
+        None,
+    );
 
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }
