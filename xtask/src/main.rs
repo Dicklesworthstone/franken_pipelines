@@ -8,6 +8,7 @@ mod check_ci;
 mod check_claims;
 mod check_cx;
 mod check_deps;
+mod check_facts;
 mod check_flags;
 mod check_layers;
 mod check_lifts;
@@ -39,6 +40,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-layers", summary: "Verify GATE-SCOPE-01 L-1/L-5/L-7 layers, §42.3 boundary edges, and GATE-CORE-14 closure exclusion (BD-003)", run: check_layers::run },
     Command { name: "check-scope", summary: "Verify GATE-SCOPE-01 non-test Rust LOC thresholds (80%/100%/1.15x), §42.4 variances, and §45.7 closure inspection (BD-003)", run: check_scope::run },
     Command { name: "check-deps", summary: "Verify deny.toml, L-3/L-4 bans, BuildProfiles, and INT-AS-001 one-package-id (BD-004)", run: check_deps::run },
+    Command { name: "check-facts", summary: "Verify every [FACT] in docs/delivery/ cites an eligible passing gtr_ record (§0.7 rule 2, BD-097)", run: check_facts::run },
     Command { name: "profile-activation", summary: "Report BuildProfile activation from locked Cargo workspace metadata", run: profile_activation::run },
     Command { name: "check-stack-lock", summary: "Verify franken-stack.lock (FMT-LOCK-1), BuildProfiles schema, per-profile inventory, and OB-PIN staleness (BD-005)", run: check_stack_lock::run },
     Command { name: "check-cx", summary: "Enforce D-27 / L-2 Cx confinement across crates and runtime process graphs (BD-005)", run: check_cx::run },
