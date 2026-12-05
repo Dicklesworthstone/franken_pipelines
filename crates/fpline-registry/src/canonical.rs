@@ -20,6 +20,7 @@ const EMBED_IDS: &str = include_str!("../../../registries/ids.toml");
 const EMBED_FLAGS: &str = include_str!("../../../registries/flags.toml");
 const EMBED_GATES: &str = include_str!("../../../registries/gates.toml");
 const EMBED_QUESTIONS: &str = include_str!("../../../registries/questions.toml");
+const EMBED_REPLAY_CLASSES: &str = include_str!("../../../registries/replay_classes.toml");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CanonicalRefusalRow {
@@ -707,6 +708,144 @@ impl CanonicalQuestions {
                     c.id.to_ascii_lowercase().contains(q) || c.question.to_ascii_lowercase().contains(q)
                 })
         }).collect()
+    }
+}
+
+/// One replay-class declaration in `registries/replay_classes.toml` (`§39.13`, `BD-308`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplayClassRow {
+    pub id: String,
+    pub rank: u16,
+    pub qualified_milestone: String,
+    pub default_horizon: String,
+    pub summary: String,
+    pub requires_beyond_previous: String,
+}
+
+/// One claim-class replay promise in `registries/replay_classes.toml` (`INV-SUB-38`, `BD-308`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimReplayCommitmentRow {
+    pub claim_class: String,
+    pub promised_class: String,
+    pub horizon: String,
+    pub horizon_months: Option<u16>,
+    pub milestone: String,
+    pub owner: String,
+}
+
+/// Embedded and validated loader for `registries/replay_classes.toml` (`BD-308`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalReplayClasses {
+    digest: Digest,
+    classes: Vec<ReplayClassRow>,
+    class_by_id: BTreeMap<String, usize>,
+    commitments: Vec<ClaimReplayCommitmentRow>,
+    commitment_by_claim: BTreeMap<String, usize>,
+}
+
+impl CanonicalReplayClasses {
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("replay_classes", text)?;
+        let mut classes = Vec::new();
+        let mut class_by_id = BTreeMap::new();
+        for t in table_rows("replay_classes", &doc, "replay_class", true)? {
+            let id = req_str("replay_classes", "<replay_class>", t, "id")?;
+            let rank = req_u16("replay_classes", &id, t, "rank")?;
+            let expected_rank = match id.as_str() {
+                "integrity" => 1,
+                "decode" => 2,
+                "reproduce" => 3,
+                "reexecute" => 4,
+                _ => return Err(cerr("replay_classes", &id, "id", ErrorKind::InvalidValue, "unknown replay class")),
+            };
+            if rank != expected_rank {
+                return Err(cerr("replay_classes", &id, "rank", ErrorKind::InvalidValue, "rank does not match §39.13 ladder"));
+            }
+            let qualified_milestone = req_str("replay_classes", &id, t, "qualified_milestone")?;
+            if !matches!(qualified_milestone.as_str(), "M0" | "M1" | "M2" | "M3" | "M4" | "M5" | "M6") {
+                return Err(cerr("replay_classes", &id, "qualified_milestone", ErrorKind::InvalidValue, "milestone must be M0..=M6"));
+            }
+            if matches!(id.as_str(), "reproduce" | "reexecute") && qualified_milestone == "M0" {
+                return Err(cerr("replay_classes", &id, "qualified_milestone", ErrorKind::InvalidValue, "reproduce and reexecute are M1-qualified (BD-241), never M0"));
+            }
+            let default_horizon = req_str("replay_classes", &id, t, "default_horizon")?;
+            if id == "reexecute" && default_horizon.to_ascii_lowercase().contains("indefinite") {
+                return Err(cerr("replay_classes", &id, "default_horizon", ErrorKind::InvalidValue, "reexecute never promises indefinite executable reproducibility (§39.13)"));
+            }
+            let row = ReplayClassRow {
+                id: id.clone(),
+                rank,
+                qualified_milestone,
+                default_horizon,
+                summary: req_str("replay_classes", &id, t, "summary")?,
+                requires_beyond_previous: req_str("replay_classes", &id, t, "requires_beyond_previous")?,
+            };
+            if class_by_id.insert(id, classes.len()).is_some() {
+                return Err(cerr("replay_classes", "<replay_class>", "id", ErrorKind::DuplicateIdentity, "duplicate replay class"));
+            }
+            classes.push(row);
+        }
+        for req in ["integrity", "decode", "reproduce", "reexecute"] {
+            if !class_by_id.contains_key(req) {
+                return Err(cerr("replay_classes", req, "id", ErrorKind::MissingField, "missing required §39.13 replay class"));
+            }
+        }
+        let mut commitments = Vec::new();
+        let mut commitment_by_claim = BTreeMap::new();
+        for t in table_rows("replay_classes", &doc, "claim_commitment", true)? {
+            let claim_class = req_str("replay_classes", "<claim_commitment>", t, "claim_class")?;
+            let promised_class = req_str("replay_classes", &claim_class, t, "promised_class")?;
+            let Some(&cls_idx) = class_by_id.get(&promised_class) else {
+                return Err(cerr("replay_classes", &claim_class, "promised_class", ErrorKind::InvalidValue, "unknown promised replay class"));
+            };
+            let horizon = req_str("replay_classes", &claim_class, t, "horizon")?;
+            if promised_class == "reexecute" && horizon.to_ascii_lowercase().contains("indefinite") {
+                return Err(cerr("replay_classes", &claim_class, "horizon", ErrorKind::InvalidValue, "reexecute commitment cannot claim indefinite horizon"));
+            }
+            let horizon_months = match t.get("horizon_months") {
+                None => None,
+                Some(Value::Int(n)) if *n > 0 && *n <= i64::from(u16::MAX) => Some(*n as u16),
+                Some(_) => return Err(cerr("replay_classes", &claim_class, "horizon_months", ErrorKind::InvalidValue, "horizon_months must be a positive u16")),
+            };
+            let milestone = req_str("replay_classes", &claim_class, t, "milestone")?;
+            if !matches!(milestone.as_str(), "M0" | "M1" | "M2" | "M3" | "M4" | "M5" | "M6") {
+                return Err(cerr("replay_classes", &claim_class, "milestone", ErrorKind::InvalidValue, "milestone must be M0..=M6"));
+            }
+            if milestone == "M0" && classes[cls_idx].qualified_milestone != "M0" {
+                return Err(cerr("replay_classes", &claim_class, "promised_class", ErrorKind::InvalidValue, "M0 claim commitment cannot promise an M1-only replay class"));
+            }
+            let row = ClaimReplayCommitmentRow {
+                claim_class: claim_class.clone(),
+                promised_class,
+                horizon,
+                horizon_months,
+                milestone,
+                owner: req_str("replay_classes", &claim_class, t, "owner")?,
+            };
+            if commitment_by_claim.insert(claim_class, commitments.len()).is_some() {
+                return Err(cerr("replay_classes", "<claim_commitment>", "claim_class", ErrorKind::DuplicateIdentity, "duplicate claim_class commitment"));
+            }
+            commitments.push(row);
+        }
+        Ok(Self { digest: hash(toml::canonical(&doc).as_bytes()), classes, class_by_id, commitments, commitment_by_claim })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalReplayClasses> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_REPLAY_CLASSES).expect("embedded registries/replay_classes.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn classes(&self) -> &[ReplayClassRow] { &self.classes }
+    #[must_use] pub fn commitments(&self) -> &[ClaimReplayCommitmentRow] { &self.commitments }
+    #[must_use] pub fn class_by_id(&self, id: &str) -> Option<&ReplayClassRow> {
+        self.class_by_id.get(id.trim()).and_then(|&i| self.classes.get(i))
+    }
+    #[must_use] pub fn commitment_for(&self, claim_class: &str) -> Option<&ClaimReplayCommitmentRow> {
+        self.commitment_by_claim.get(claim_class.trim()).and_then(|&i| self.commitments.get(i))
+    }
+    #[must_use] pub fn m0_qualified_classes(&self) -> Vec<&ReplayClassRow> {
+        self.classes.iter().filter(|c| c.qualified_milestone.eq_ignore_ascii_case("M0")).collect()
     }
 }
 

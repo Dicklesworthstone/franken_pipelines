@@ -2,7 +2,7 @@
 
 use fpline_registry::canonical::{
     CanonicalFlags, CanonicalGates, CanonicalIds, CanonicalQuestions, CanonicalRefusals,
-    CanonicalVerbs,
+    CanonicalReplayClasses, CanonicalVerbs,
 };
 use fpline_registry::{ErrorKind, Registry, Rows};
 
@@ -137,4 +137,50 @@ status = "active"
 "#;
     let err2 = CanonicalQuestions::load(unbounded_card).expect_err("page_limit=0 must fail compile");
     assert_eq!(err2.kind, ErrorKind::InvalidValue);
+}
+
+#[test]
+fn canonical_replay_classes_validates_embedded_and_rejects_m0_reexecute_and_indefinite_horizon() {
+    let rc = CanonicalReplayClasses::embedded();
+    assert_eq!(rc.classes().len(), 4);
+    assert_eq!(rc.m0_qualified_classes().len(), 2);
+    assert_eq!(rc.class_by_id("integrity").unwrap().qualified_milestone, "M0");
+    assert_eq!(rc.class_by_id("decode").unwrap().qualified_milestone, "M0");
+    assert_eq!(rc.class_by_id("reproduce").unwrap().qualified_milestone, "M1");
+    assert_eq!(rc.class_by_id("reexecute").unwrap().qualified_milestone, "M1");
+    assert_eq!(rc.class_by_id("reexecute").unwrap().default_horizon, "24-months");
+    assert_eq!(
+        rc.commitment_for("forecast.commitment").unwrap().promised_class,
+        "decode"
+    );
+    assert_eq!(
+        rc.commitment_for("kernel.reexecute").unwrap().horizon_months,
+        Some(24)
+    );
+
+    // Claiming M0 qualification on reexecute must fail validation.
+    let raw = include_str!("../../../registries/replay_classes.toml");
+    let bad_m0_reexec = raw.replace(
+        "id = \"reexecute\"\nrank = 4\nqualified_milestone = \"M1\"",
+        "id = \"reexecute\"\nrank = 4\nqualified_milestone = \"M0\"",
+    );
+    assert_ne!(raw, bad_m0_reexec);
+    let err = CanonicalReplayClasses::load(&bad_m0_reexec)
+        .expect_err("M0 qualification for reexecute must fail");
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+
+    // Indefinite reexecute horizon violates §39.13 and must fail validation.
+    let bad_indef = raw.replace("default_horizon = \"24-months\"", "default_horizon = \"indefinite\"");
+    let err2 = CanonicalReplayClasses::load(&bad_indef)
+        .expect_err("indefinite reexecute horizon must fail");
+    assert_eq!(err2.kind, ErrorKind::InvalidValue);
+
+    // M0 claim commitment promising an M1-only class must fail validation.
+    let bad_claim = raw.replace(
+        "claim_class = \"ratebase.page700\"\npromised_class = \"decode\"",
+        "claim_class = \"ratebase.page700\"\npromised_class = \"reproduce\"",
+    );
+    let err3 = CanonicalReplayClasses::load(&bad_claim)
+        .expect_err("M0 claim promising M1-only reproduce must fail");
+    assert_eq!(err3.kind, ErrorKind::InvalidValue);
 }

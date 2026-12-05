@@ -1,0 +1,112 @@
+# Canonical replay-class & claim-horizon registry (§39.13, INV-SUB-38, BD-308).
+# M0 qualifies `integrity` and `decode`; `reproduce` and `reexecute` are declared
+# here and qualified at M1 by BD-241. Archival source retention is never presented
+# as indefinite executable reproducibility (§39.13, §40.4).
+
+schema = 1
+registry = "replay_classes"
+version = "0.1.0"
+
+[[replay_class]]
+id = "integrity"
+rank = 1
+qualified_milestone = "M0"
+default_horizon = "anchor-lifetime"
+summary = "Every retained object matches its digest, anchors, MMR peaks, and external receipts."
+requires_beyond_previous = "Sealed segment bytes, CAS object roots, anchors, MMR peaks, and external receipts on a separate failure domain."
+
+[[replay_class]]
+id = "decode"
+rank = 2
+qualified_milestone = "M0"
+default_horizon = "anchor-lifetime"
+summary = "Every retained record decodes to its typed meaning and projections rebuild from genesis."
+requires_beyond_previous = "Live N and N-1 format decoders (archived decoders for older versions), pinned registries at their epochs, and genesis projection rebuild (§39.5)."
+
+[[replay_class]]
+id = "reproduce"
+rank = 3
+qualified_milestone = "M1"
+default_horizon = "claim-class-horizon"
+summary = "Recorded outputs re-derive bit-for-bit (Exact) or within pinned tolerance from preserved inputs."
+requires_beyond_previous = "K and E code at recorded rev, det version, tolerance row, NEWTON-* and EQSET-* rows (qualified at M1 by BD-241)."
+
+[[replay_class]]
+id = "reexecute"
+rank = 4
+qualified_milestone = "M1"
+default_horizon = "24-months"
+summary = "The original numerical process reruns on the pinned binary, stack lock, and determinism lane."
+requires_beyond_previous = "Pinned binary, stack lock, toolchain, determinism lane, and licensed artifacts under OPEN-FSIM-LICENSE (24-month horizon per §40.4; qualified at M1 by BD-241)."
+
+[[claim_commitment]]
+claim_class = "audit.anchor"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§39.13"
+
+[[claim_commitment]]
+claim_class = "forecast.commitment"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§39.13"
+
+[[claim_commitment]]
+claim_class = "gate.record"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§52.3"
+
+[[claim_commitment]]
+claim_class = "ratebase.page700"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§17"
+
+[[claim_commitment]]
+claim_class = "ratebase.movement_ceiling"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§17"
+
+[[claim_commitment]]
+claim_class = "ratebase.cos_shadow"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§18"
+
+[[claim_commitment]]
+claim_class = "ratebase.gas_screen"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§17"
+
+[[claim_commitment]]
+claim_class = "manifold.decision_header"
+promised_class = "decode"
+horizon = "anchor-lifetime"
+milestone = "M0"
+owner = "§26.2"
+
+[[claim_commitment]]
+claim_class = "manifold.packet"
+promised_class = "reproduce"
+horizon = "60-months"
+horizon_months = 60
+milestone = "M1"
+owner = "§26.8"
+
+[[claim_commitment]]
+claim_class = "kernel.reexecute"
+promised_class = "reexecute"
+horizon = "24-months"
+horizon_months = 24
+milestone = "M1"
+owner = "§40.4"
