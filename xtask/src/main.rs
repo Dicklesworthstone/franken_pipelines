@@ -25,6 +25,7 @@ mod hash;
 mod json;
 mod profile_activation;
 mod rust_scan;
+mod spec_bundle;
 mod toml_lite;
 
 struct Command {
@@ -56,6 +57,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "check-claims", summary: "Verify INV-CORE-13 / GATE-UNITS-01 zero bare f64/f32 at public K/E crate boundaries (BD-007)", run: check_claims::run },
     Command { name: "check-ci", summary: "Verify PO-NUM-3 L1-L4 CI matrix, ADRs, golden rulings, roster-first gate, and BDF-010 receipts (BD-008)", run: check_ci::run },
     Command { name: "check-security", summary: "Verify GATE-SEC-01 v0 scaffold: per-profile SBOM, secret/OT/text scan, threat model, and fuzz_targets.toml (BD-011)", run: check_security::run },
+    Command { name: "spec-bundle", summary: "Build, offline-verify, and explain the release specification bundle (GATE-SPEC-02, BD-243, BD-421)", run: spec_bundle::run },
 ];
 
 fn print_usage() {
