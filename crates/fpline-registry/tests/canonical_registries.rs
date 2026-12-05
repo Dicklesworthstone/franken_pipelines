@@ -183,4 +183,15 @@ fn canonical_replay_classes_validates_embedded_and_rejects_m0_reexecute_and_inde
     let err3 = CanonicalReplayClasses::load(&bad_claim)
         .expect_err("M0 claim promising M1-only reproduce must fail");
     assert_eq!(err3.kind, ErrorKind::InvalidValue);
+
+    // Pass 11A: reexecute commitment omitting finite horizon_months, or unknown field, must fail.
+    let missing_months = raw.replace("horizon_months = 24\n", "");
+    let err4 = CanonicalReplayClasses::load(&missing_months)
+        .expect_err("reexecute commitment without finite horizon_months must fail");
+    assert_eq!(err4.kind, ErrorKind::InvalidValue);
+
+    let unknown_field = format!("{raw}\nbogus_typo = true\n");
+    let err5 = CanonicalReplayClasses::load(&unknown_field)
+        .expect_err("unknown claim_commitment field must fail");
+    assert_eq!(err5.kind, ErrorKind::UnknownField);
 }

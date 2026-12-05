@@ -749,6 +749,14 @@ impl CanonicalReplayClasses {
         let mut classes = Vec::new();
         let mut class_by_id = BTreeMap::new();
         for t in table_rows("replay_classes", &doc, "replay_class", true)? {
+            for key in t.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "id" | "rank" | "qualified_milestone" | "default_horizon" | "summary" | "requires_beyond_previous"
+                ) {
+                    return Err(cerr("replay_classes", "<replay_class>", key, ErrorKind::UnknownField, "unknown replay_class field"));
+                }
+            }
             let id = req_str("replay_classes", "<replay_class>", t, "id")?;
             let rank = req_u16("replay_classes", &id, t, "rank")?;
             let expected_rank = match id.as_str() {
@@ -762,15 +770,21 @@ impl CanonicalReplayClasses {
                 return Err(cerr("replay_classes", &id, "rank", ErrorKind::InvalidValue, "rank does not match §39.13 ladder"));
             }
             let qualified_milestone = req_str("replay_classes", &id, t, "qualified_milestone")?;
-            if !matches!(qualified_milestone.as_str(), "M0" | "M1" | "M2" | "M3" | "M4" | "M5" | "M6") {
+            if milestone_rank(&qualified_milestone).is_none() {
                 return Err(cerr("replay_classes", &id, "qualified_milestone", ErrorKind::InvalidValue, "milestone must be M0..=M6"));
             }
             if matches!(id.as_str(), "reproduce" | "reexecute") && qualified_milestone == "M0" {
                 return Err(cerr("replay_classes", &id, "qualified_milestone", ErrorKind::InvalidValue, "reproduce and reexecute are M1-qualified (BD-241), never M0"));
             }
             let default_horizon = req_str("replay_classes", &id, t, "default_horizon")?;
-            if id == "reexecute" && default_horizon.to_ascii_lowercase().contains("indefinite") {
-                return Err(cerr("replay_classes", &id, "default_horizon", ErrorKind::InvalidValue, "reexecute never promises indefinite executable reproducibility (§39.13)"));
+            let dh_low = default_horizon.to_ascii_lowercase();
+            if id == "reexecute"
+                && (dh_low.contains("indefinite")
+                    || dh_low.contains("forever")
+                    || dh_low.contains("unlimited")
+                    || dh_low.contains("anchor-lifetime"))
+            {
+                return Err(cerr("replay_classes", &id, "default_horizon", ErrorKind::InvalidValue, "reexecute never promises unbounded executable reproducibility (§39.13)"));
             }
             let row = ReplayClassRow {
                 id: id.clone(),
@@ -793,26 +807,42 @@ impl CanonicalReplayClasses {
         let mut commitments = Vec::new();
         let mut commitment_by_claim = BTreeMap::new();
         for t in table_rows("replay_classes", &doc, "claim_commitment", true)? {
+            for key in t.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "claim_class" | "promised_class" | "horizon" | "horizon_months" | "milestone" | "owner"
+                ) {
+                    return Err(cerr("replay_classes", "<claim_commitment>", key, ErrorKind::UnknownField, "unknown claim_commitment field"));
+                }
+            }
             let claim_class = req_str("replay_classes", "<claim_commitment>", t, "claim_class")?;
             let promised_class = req_str("replay_classes", &claim_class, t, "promised_class")?;
             let Some(&cls_idx) = class_by_id.get(&promised_class) else {
                 return Err(cerr("replay_classes", &claim_class, "promised_class", ErrorKind::InvalidValue, "unknown promised replay class"));
             };
             let horizon = req_str("replay_classes", &claim_class, t, "horizon")?;
-            if promised_class == "reexecute" && horizon.to_ascii_lowercase().contains("indefinite") {
-                return Err(cerr("replay_classes", &claim_class, "horizon", ErrorKind::InvalidValue, "reexecute commitment cannot claim indefinite horizon"));
-            }
+            let h_low = horizon.to_ascii_lowercase();
             let horizon_months = match t.get("horizon_months") {
                 None => None,
                 Some(Value::Int(n)) if *n > 0 && *n <= i64::from(u16::MAX) => Some(*n as u16),
                 Some(_) => return Err(cerr("replay_classes", &claim_class, "horizon_months", ErrorKind::InvalidValue, "horizon_months must be a positive u16")),
             };
-            let milestone = req_str("replay_classes", &claim_class, t, "milestone")?;
-            if !matches!(milestone.as_str(), "M0" | "M1" | "M2" | "M3" | "M4" | "M5" | "M6") {
-                return Err(cerr("replay_classes", &claim_class, "milestone", ErrorKind::InvalidValue, "milestone must be M0..=M6"));
+            if promised_class == "reexecute"
+                && (horizon_months.is_none()
+                    || h_low.contains("indefinite")
+                    || h_low.contains("forever")
+                    || h_low.contains("unlimited")
+                    || h_low.contains("anchor-lifetime"))
+            {
+                return Err(cerr("replay_classes", &claim_class, "horizon", ErrorKind::InvalidValue, "reexecute commitment requires finite horizon_months (§39.13, §40.4)"));
             }
-            if milestone == "M0" && classes[cls_idx].qualified_milestone != "M0" {
-                return Err(cerr("replay_classes", &claim_class, "promised_class", ErrorKind::InvalidValue, "M0 claim commitment cannot promise an M1-only replay class"));
+            let milestone = req_str("replay_classes", &claim_class, t, "milestone")?;
+            let Some(m_rank) = milestone_rank(&milestone) else {
+                return Err(cerr("replay_classes", &claim_class, "milestone", ErrorKind::InvalidValue, "milestone must be M0..=M6"));
+            };
+            let cls_rank = milestone_rank(&classes[cls_idx].qualified_milestone).unwrap_or(u8::MAX);
+            if m_rank < cls_rank {
+                return Err(cerr("replay_classes", &claim_class, "promised_class", ErrorKind::InvalidValue, "claim commitment cannot promise a replay class qualified at a later milestone"));
             }
             let row = ClaimReplayCommitmentRow {
                 claim_class: claim_class.clone(),
@@ -846,6 +876,19 @@ impl CanonicalReplayClasses {
     }
     #[must_use] pub fn m0_qualified_classes(&self) -> Vec<&ReplayClassRow> {
         self.classes.iter().filter(|c| c.qualified_milestone.eq_ignore_ascii_case("M0")).collect()
+    }
+}
+
+fn milestone_rank(m: &str) -> Option<u8> {
+    match m {
+        "M0" => Some(0),
+        "M1" => Some(1),
+        "M2" => Some(2),
+        "M3" => Some(3),
+        "M4" => Some(4),
+        "M5" => Some(5),
+        "M6" => Some(6),
+        _ => None,
     }
 }
 
