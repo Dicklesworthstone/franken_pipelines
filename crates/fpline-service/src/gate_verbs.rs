@@ -541,8 +541,15 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("gate.run", &e);
         }
+        #[cfg(feature = "m0")]
+        if args.get("from_record").and_then(JsonValue::as_str).is_none_or(|s| s.trim().is_empty())
+            && let Some(gid) = args.get("gate_id").and_then(JsonValue::as_str).map(str::trim)
+            && matches!(gid, "GATE-RB-01" | "GATE-RB-KA")
+        {
+            return self.handle_gate_run_rb01(args);
+        }
         let Some(from_record) = args.get("from_record").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>.", ExitCode::Usage, vec![]);
+            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id> or GATE-RB-01.", ExitCode::Usage, vec![]);
         };
         let head_before = self.ledger.head(ContextId::CellGate);
         let Some(rec) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == from_record) else {
@@ -600,6 +607,123 @@ impl ServiceNode {
             ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
         ]);
         self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run --from-record {} reproduced ({}/{})", rec.record_id, rec.gate_id, rec.stage))
+    }
+
+    #[cfg(feature = "m0")]
+    fn handle_gate_run_rb01(&self, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_ratebase::gate_rb01::{
+            ChildEvidenceDetail, ChildOutcome, ChildWitness, GateRb01Cut, GateRb01Stage,
+            compute_ka_rb_01_fix_cycle, evaluate_gate_rb01,
+        };
+        let head_before = self.ledger.head(ContextId::CellGate);
+        let commit = args.get("commit").and_then(JsonValue::as_str).unwrap_or("HEAD").trim().to_owned();
+        let profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
+        let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or("M0").trim().to_owned();
+        let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
+        let (anchor_id, anchor_digest) = if let Some(explicit) = args
+            .get("anchor")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some(anc) = self.anchor_at(explicit) else {
+                return self.reply_refusal("gate.run", 201, "UnknownAnchor", &format!("Unknown cut anchor '{explicit}'."), ExitCode::DomainLaw, vec![]);
+            };
+            (explicit.to_owned(), anc.digest())
+        } else {
+            let aid = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
+            let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
+            (aid, dig)
+        };
+        let reg_digest = hash(b"fpline.gates.toml.m0.v1");
+        let cohort_digest = hash(b"fpline.cohort.m0.v1");
+        let cut = GateRb01Cut {
+            commit: commit.clone(), build_profile: profile.clone(), anchor_id: anchor_id.clone(),
+            anchor_digest, registry_digest: reg_digest, filing_cohort_digest: cohort_digest,
+            subject, scope, enforce_m0_ingested_inputs: false, admitted_m0_inputs: BTreeSet::new(),
+        };
+        let records = self.replay_gate_records(None);
+        let prior_ka_outcomes: Vec<ChildOutcome> = records
+            .iter()
+            .filter(|r| {
+                r.gate_id == "KA-RB-01"
+                    && (r.commit != commit || r.anchor_id != anchor_id)
+                    && r.log_valid
+                    && r.measured_denominators > 0
+            })
+            .filter_map(|r| match r.outcome_str.as_str() {
+                "PASS" => Some(ChildOutcome::Pass),
+                "FAIL" => Some(ChildOutcome::Fail),
+                _ => None,
+            })
+            .collect();
+        let prior_streak = compute_ka_rb_01_fix_cycle(&prior_ka_outcomes);
+        let witnesses: Vec<ChildWitness> = records.into_iter().map(|r| {
+            let outcome = match r.outcome_str.as_str() {
+                "PASS" => ChildOutcome::Pass,
+                "FAIL" => ChildOutcome::Fail,
+                _ => ChildOutcome::NotRun,
+            };
+            ChildWitness {
+                record_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
+                record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
+                offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
+                build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
+                registry_digest: reg_digest, filing_cohort_digest: cohort_digest, outcome,
+                measured_denominators: r.measured_denominators, log_valid: r.log_valid,
+                threshold_row_digest: reg_digest, input_digests: Vec::new(),
+                cited_prerequisites: Vec::new(), earlier_commit_equivalence_digest: None,
+                detail: ChildEvidenceDetail::Standard,
+            }
+        }).collect();
+        let verdict = match evaluate_gate_rb01(&cut, &witnesses, prior_streak) {
+            Ok(v) => v,
+            Err(e) => return self.reply_refusal("gate.run", 201, "GateRb01Error", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let blocking_rows: Vec<JsonValue> = GateRb01Stage::BLOCKING.iter().map(|s| {
+            let ev = &verdict.blocking_stages[s];
+            JsonValue::Object(BTreeMap::from([
+                ("stage_key".into(), JsonValue::string(ev.stage_key)),
+                ("producer".into(), JsonValue::string(ev.producer)),
+                ("eligible".into(), JsonValue::Bool(ev.eligible)),
+                ("selected_record_id".into(), ev.selected_record_id.as_deref().map_or(JsonValue::Null, JsonValue::string)),
+                ("outcome".into(), ev.outcome.map_or(JsonValue::Null, |o| JsonValue::string(o.as_str()))),
+                ("missing_reason".into(), ev.missing_reason.map_or(JsonValue::Null, |r| JsonValue::string(r.as_str()))),
+            ]))
+        }).collect();
+        let report_rows: Vec<JsonValue> = GateRb01Stage::REPORTED.iter().map(|s| {
+            let rep = &verdict.report_stages[s];
+            JsonValue::Object(BTreeMap::from([
+                ("stage_key".into(), JsonValue::string(rep.stage_key)),
+                ("producer".into(), JsonValue::string(rep.producer)),
+                ("attendance_met".into(), JsonValue::Bool(rep.attendance_met)),
+                ("downstream_claim_allowed".into(), JsonValue::Bool(rep.downstream_claim_allowed)),
+                ("outcome".into(), rep.outcome.map_or(JsonValue::Null, |o| JsonValue::string(o.as_str()))),
+            ]))
+        }).collect();
+        let stop_json = verdict.stop_request.as_ref().map_or(JsonValue::Null, |sr| JsonValue::Object(BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(sr.gate_id)),
+            ("failing_stages".into(), JsonValue::Array(sr.failing_stages.iter().map(|s| JsonValue::string(*s)).collect())),
+            ("ka_rb_01_fix_cycle".into(), JsonValue::unsigned(sr.ka_rb_01_fix_cycle)),
+            ("b5_t0_spine_diagnosis".into(), sr.b5_t0_spine_diagnosis.map_or(JsonValue::Null, JsonValue::string)),
+        ])));
+        let head_after = self.ledger.head(ContextId::CellGate);
+        let data = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(verdict.gate_id)),
+            ("disposition".into(), JsonValue::string(verdict.disposition.as_str())),
+            ("acceptance_permitted".into(), JsonValue::Bool(verdict.acceptance_permitted)),
+            ("verdict_digest".into(), JsonValue::string(verdict.verdict_digest.to_hex())),
+            ("commit".into(), JsonValue::string(&commit)),
+            ("build_profile".into(), JsonValue::string(&profile)),
+            ("anchor_id".into(), JsonValue::string(&anchor_id)),
+            ("m0_ingested_input_check".into(), JsonValue::string("deferred_to_cell_src_witnesses")),
+            ("bd_107_report_attendance_met".into(), JsonValue::Bool(verdict.bd_107_report_attendance_met)),
+            ("blocking_stages".into(), JsonValue::Array(blocking_rows)),
+            ("report_stages".into(), JsonValue::Array(report_rows)),
+            ("stop_request".into(), stop_json),
+            ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
+        ]);
+        self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run GATE-RB-01 -> {} (missing={}, failing={})", verdict.disposition.as_str(), verdict.missing_blocking.len(), verdict.failing_blocking.len()))
     }
 
     fn replay_owner_decisions_and_reruns_for_gate_eval(
@@ -724,11 +848,21 @@ impl ServiceNode {
             }
         };
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
-        let anchor_digest = self
-            .anchor_at(&anchor_id)
-            .map(|a| a.digest())
-            .unwrap_or_else(|| hash(anchor_id.as_bytes()));
+        let (anchor_id, anchor_digest) = if let Some(explicit) = args
+            .get("anchor")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some(anc) = self.anchor_at(explicit) else {
+                return self.reply_refusal("gate.register", 201, "UnknownAnchor", &format!("Unknown anchor '{explicit}'."), ExitCode::DomainLaw, vec![]);
+            };
+            (explicit.to_owned(), anc.digest())
+        } else {
+            let aid = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
+            let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
+            (aid, dig)
+        };
 
         let mut idh = Hasher::new();
         idh.update(b"fpline.gtr.v1\0");

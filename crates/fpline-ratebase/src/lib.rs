@@ -8,6 +8,7 @@
 pub mod capture;
 pub mod census;
 pub mod comparison;
+pub mod gate_rb01;
 pub mod kahn;
 pub mod lineage;
 pub mod oracle;

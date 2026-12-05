@@ -1750,3 +1750,264 @@ fn bd066_reg_show_diff_and_list_verbs_enforce_vintages_and_pending_floor() {
         Some(&JsonValue::unsigned(5))
     );
 }
+
+#[cfg(feature = "m0")]
+#[test]
+fn survey_source_and_terms_verbs_serve_live_catalog_and_refuse_240() {
+    let dir = temp_dir("survey-sources");
+    let mut node = open_node(&dir);
+    let reader = node.sessions_mut().issue(
+        "reader-1",
+        BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    // 1. survey.source.list returns all 18 registered §46 M0 source cards.
+    let (ex_list, env_list) = call(&mut node, &reader, "survey.source.list", BTreeMap::new(), None);
+    assert_eq!(ex_list, ExitCode::Ok, "{env_list:?}");
+    assert_eq!(
+        env_list.get("data").and_then(|d| d.get("count")),
+        Some(&JsonValue::unsigned(18))
+    );
+
+    // 2. survey.source.show returns exact FERC eCollection SourceCard metadata with fail-closed terms_valid=false.
+    let (ex_show, env_show) = call(
+        &mut node,
+        &reader,
+        "survey.source.show",
+        BTreeMap::from([("source_key".into(), JsonValue::string("ferc.ecollection"))]),
+        None,
+    );
+    assert_eq!(ex_show, ExitCode::Ok, "{env_show:?}");
+    let d_show = env_show.get("data").expect("source data");
+    assert_eq!(d_show.get("publisher").and_then(JsonValue::as_str), Some("FERC"));
+    assert_eq!(d_show.get("access").and_then(JsonValue::as_str), Some("public_keyless"));
+    assert_eq!(d_show.get("terms_valid"), Some(&JsonValue::Bool(false)));
+
+    // 3. survey.terms.show returns bound AccessTerms with OPEN-010 ruling ref and valid=false for ebb.alliance.
+    let (ex_terms, env_terms) = call(
+        &mut node,
+        &reader,
+        "survey.terms.show",
+        BTreeMap::from([("source_key".into(), JsonValue::string("ebb.alliance"))]),
+        None,
+    );
+    assert_eq!(ex_terms, ExitCode::Ok, "{env_terms:?}");
+    let d_terms = env_terms.get("data").expect("terms data");
+    assert_eq!(d_terms.get("terms_id").and_then(JsonValue::as_str), Some("TERMS-ebb-alliance"));
+    assert_eq!(d_terms.get("valid"), Some(&JsonValue::Bool(false)));
+    assert_eq!(d_terms.get("grants_count"), Some(&JsonValue::unsigned(0)));
+    assert!(matches!(
+        d_terms.get("owner_ruling_refs"),
+        Some(JsonValue::Array(arr)) if arr.iter().any(|v| v.as_str() == Some("OPEN-010"))
+    ));
+
+    // 4. Unknown source key refuses 240 NoSourceCard on both source.show and terms.show.
+    for verb in ["survey.source.show", "survey.terms.show"] {
+        let (ex_miss, env_miss) = call(
+            &mut node,
+            &reader,
+            verb,
+            BTreeMap::from([("source_key".into(), JsonValue::string("unknown.source"))]),
+            None,
+        );
+        assert_eq!(ex_miss, ExitCode::DomainLaw, "{verb}: {env_miss:?}");
+        assert_eq!(
+            env_miss.get("refusal").and_then(|r| r.get("code")).and_then(JsonValue::as_str),
+            Some("FPLINE-REF-240")
+        );
+    }
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
+    // 1. Live-advisory mode refuses gate.run GATE-RB-01 with 305 WorldMismatch while gate.check succeeds!
+    let live_dir = temp_dir("rb01-live");
+    let mut live_node = ServiceNode::open(
+        ProcessRole::Daemon,
+        &live_dir,
+        WorldId::parse("live.deplocal.1").expect("live world"),
+        [0x77; 32],
+        None,
+    )
+    .expect("open live node");
+    let live_reader = live_node.sessions_mut().issue(
+        "reader-live",
+        BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let (ex_live_run, env_live_run) = call(
+        &mut live_node,
+        &live_reader,
+        "gate.run",
+        BTreeMap::from([("gate_id".into(), JsonValue::string("GATE-RB-01"))]),
+        None,
+    );
+    assert_eq!(ex_live_run, ExitCode::Authorization);
+    assert_eq!(
+        env_live_run.get("refusal").and_then(|r| r.get("code")).and_then(JsonValue::as_str),
+        Some("FPLINE-REF-305")
+    );
+    let (ex_live_chk, _) = call(
+        &mut live_node,
+        &live_reader,
+        "gate.check",
+        BTreeMap::from([("milestone".into(), JsonValue::string("M0"))]),
+        None,
+    );
+    assert_eq!(ex_live_chk, ExitCode::Ok);
+
+    // 2. Shadow mode: mint a real cut anchor first, then evaluate incomplete -> FAIL + stop_request -> PASS.
+    let dir = temp_dir("rb01-shadow");
+    let mut node = open_node(&dir);
+    let ci = node.sessions_mut().issue(
+        "ci-runner",
+        BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::FilingWrite,
+            ServiceRoleCap::CiGateRunner,
+        ]),
+        CallerSurface::Agent,
+        "fplined",
+        1000,
+    );
+    // Mint a real candidate cut anchor via filing.ingest (unknown --anchor must refuse 201).
+    let (ex_bad_anc, _) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("anchor".into(), JsonValue::string("anc_nonexistent")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_bad_anc, ExitCode::DomainLaw);
+
+    let (ex_ing, env_ing) = call(
+        &mut node,
+        &ci,
+        "filing.ingest",
+        BTreeMap::from([
+            ("fact_id".into(), JsonValue::string("ff_rb01_seed")),
+            ("company_id".into(), JsonValue::string("C001060")),
+            ("form_kind".into(), JsonValue::string("Form6")),
+            ("report_year".into(), JsonValue::unsigned(2025)),
+            ("schedule".into(), JsonValue::string("p700")),
+            ("line_code".into(), JsonValue::string("11")),
+            ("amount_unit".into(), JsonValue::string("bbl")),
+            ("amount_mantissa".into(), JsonValue::string("1000")),
+            ("amount_scale".into(), JsonValue::unsigned(0)),
+        ]),
+        Some("fpline1:sho.deplocal.1:fil:C001060:ff_rb01_seed:FY2025:g0"),
+    );
+    assert_eq!(ex_ing, ExitCode::Ok, "{env_ing:?}");
+    let cut_anc = env_ing
+        .get("anchor")
+        .and_then(JsonValue::as_str)
+        .expect("real anchor minted by filing.ingest")
+        .to_owned();
+    let cut_anc = cut_anc.as_str();
+    let (ex_inc, env_inc) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+            ("commit".into(), JsonValue::string("deadbeef")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_inc, ExitCode::Ok, "{env_inc:?}");
+    let d_inc = env_inc.get("data").expect("data");
+    assert_eq!(d_inc.get("disposition").and_then(JsonValue::as_str), Some("NOT-RUN"));
+    assert_eq!(d_inc.get("acceptance_permitted"), Some(&JsonValue::Bool(false)));
+    assert_eq!(d_inc.get("stop_request"), Some(&JsonValue::Null));
+
+    // Seed an eligible blocking FAIL on GATE-RB-04 -> immediate FAIL + stop_request!
+    let (ex_f, _) = call(
+        &mut node,
+        &ci,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-04")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("FAIL")),
+            ("subject".into(), JsonValue::string("M0")),
+            ("commit".into(), JsonValue::string("deadbeef")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:GATE-RB-04:M0:NT:g1"),
+    );
+    assert_eq!(ex_f, ExitCode::Ok);
+    let (ex_adv, env_adv) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+            ("commit".into(), JsonValue::string("deadbeef")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_adv, ExitCode::Ok, "{env_adv:?}");
+    let d_adv = env_adv.get("data").expect("data");
+    assert_eq!(d_adv.get("disposition").and_then(JsonValue::as_str), Some("FAIL"));
+    assert!(d_adv.get("stop_request").and_then(|s| s.get("failing_stages")).is_some());
+
+    // Register all 9 blocking PASS witnesses at the same cut (including newer PASS for GATE-RB-04).
+    let stages = [
+        ("GATE-DATA-02", "M0", "g1"),
+        ("GATE-STORE-01", "k", "g1"),
+        ("KA-RB-01", "nopr", "g1"),
+        ("KA-RB-01", "final", "g2"),
+        ("KA-RB-02", "M0/multiplier", "g1"),
+        ("KA-RB-02", "M0/movement", "g2"),
+        ("KA-RB-03", "M0", "g1"),
+        ("KA-RB-04", "M0", "g1"),
+        ("GATE-RB-04", "M0", "g2"),
+    ];
+    for (gid, stg, gen_s) in stages {
+        let key = format!("fpline1:sho.deplocal.1:gate:{gid}:M0:NT:{gen_s}");
+        let (ex_r, env_r) = call(
+            &mut node,
+            &ci,
+            "gate.register",
+            BTreeMap::from([
+                ("gate_id".into(), JsonValue::string(gid)),
+                ("stage".into(), JsonValue::string(stg)),
+                ("outcome".into(), JsonValue::string("PASS")),
+                ("subject".into(), JsonValue::string("M0")),
+                ("commit".into(), JsonValue::string("deadbeef")),
+                ("anchor".into(), JsonValue::string(cut_anc)),
+            ]),
+            Some(&key),
+        );
+        assert_eq!(ex_r, ExitCode::Ok, "{gid}/{stg}: {env_r:?}");
+    }
+    let (ex_ok, env_ok) = call(
+        &mut node,
+        &ci,
+        "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("anchor".into(), JsonValue::string(cut_anc)),
+            ("commit".into(), JsonValue::string("deadbeef")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_ok, ExitCode::Ok, "{env_ok:?}");
+    let d_ok = env_ok.get("data").expect("data");
+    assert_eq!(d_ok.get("disposition").and_then(JsonValue::as_str), Some("PASS"));
+    assert_eq!(d_ok.get("acceptance_permitted"), Some(&JsonValue::Bool(true)));
+    assert_eq!(d_ok.get("bd_107_report_attendance_met"), Some(&JsonValue::Bool(false)));
+    assert_eq!(d_ok.get("stop_request"), Some(&JsonValue::Null));
+}
