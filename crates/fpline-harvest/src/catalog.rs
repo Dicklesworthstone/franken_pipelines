@@ -1,9 +1,36 @@
-use crate::{CatalogPin, EndpointTarget, HarvestError, SourceRefusal, url::Url};
-use fpline_claim::{ScopeId, SourceRights};
-use fpline_core::{Digest, hash::hash};
+use crate::{
+    AccessBarrier, AccessObservation, AcquisitionAction, CatalogPin, EndpointTarget, HarvestError,
+    SourceOperation, SourcePolicy, SourcePolicySpec, SourceRefusal, SourceRequest,
+    SourceRequestSpec, SourceRoute, SourceState, url::Url,
+};
+use fpline_claim::{
+    ClaimError, DisclosureForm, DisclosurePolicy, DisclosureUse, DisclosureVenue, Label, Projected,
+    Recipient, RightsManifest, ScopeId, SourceRights, SourceUse, ViewContext, ViewerContext,
+};
+use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_registry::{AccessTerms, Registry, RegistryKind, Rows, SourceCard};
 use fpline_time::{CivilDate, Instant};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Structured result of a §47.3 dry-run source admission check (`survey.source.check`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DryRunCheckResult {
+    Admitted {
+        source_key: String,
+        endpoint: String,
+        catalog_digest: Digest,
+        terms_digest: Digest,
+        admission_fingerprint: Digest,
+    },
+    Refused {
+        code: u16,
+        title: String,
+        exit_code: u8,
+        detail: String,
+        owner_ruling_refs: Vec<String>,
+        catalog_digest: Digest,
+    },
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoundSource {
@@ -105,6 +132,167 @@ impl SourceCatalog {
     pub fn source(&self, key: &str) -> Option<&SourceCard> { self.sources.get(key).map(|entry| &entry.card) }
     pub fn terms(&self, key: &str) -> Option<&AccessTerms> { self.sources.get(key).map(|entry| &entry.terms) }
     pub fn terms_digest(&self, key: &str) -> Option<Digest> { self.sources.get(key).map(|entry| entry.terms_digest) }
+
+    /// Execute a zero-network §47.3 dry-run admission check for `source_key` against this
+    /// pinned catalogue under an honest fail-closed `SourcePolicy` (zero forged grants or rulings).
+    pub fn dry_run_check(
+        &self,
+        world: &WorldId,
+        source_key: &str,
+        parameters: &BTreeMap<String, String>,
+        at: Instant,
+    ) -> Result<DryRunCheckResult, HarvestError> {
+        let Some(entry) = self.sources.get(source_key) else {
+            return Ok(DryRunCheckResult::Refused {
+                code: SourceRefusal::NoSourceCard.number(),
+                title: SourceRefusal::NoSourceCard.title().to_owned(),
+                exit_code: SourceRefusal::NoSourceCard.exit_code(),
+                detail: format!("no SourceCard for `{source_key}` in registries/sources.toml"),
+                owner_ruling_refs: Vec::new(),
+                catalog_digest: self.pin.digest,
+            });
+        };
+        let owner_refs = entry.terms.owner_ruling_refs.clone();
+        // Validate URL template expansion first so missing placeholders report a crisp usage error.
+        if let Err(err) = crate::url::expand(&entry.card.url_template, parameters) {
+            return Ok(DryRunCheckResult::Refused {
+                code: 201,
+                title: "InvalidTemplateParameter".to_owned(),
+                exit_code: 2,
+                detail: err.to_string(),
+                owner_ruling_refs: owner_refs,
+                catalog_digest: self.pin.digest,
+            });
+        }
+        let sid = |s: &str| ScopeId::parse(s).map_err(HarvestError::from);
+        let mut states = Vec::with_capacity(self.sources.len());
+        for card in self.cards() {
+            let route = if card.source_key.starts_with("ebb.") {
+                SourceRoute::EbbArchive {
+                    operator: sid("operator")?,
+                    dataset: sid("archive")?,
+                }
+            } else if card.source_key == "sec.edgar" {
+                SourceRoute::SecEdgar
+            } else {
+                SourceRoute::Standard
+            };
+            states.push(SourceState {
+                source_key: card.source_key.clone(),
+                route,
+                label: Label::public(),
+                reading: None,
+                current: None,
+                access: AccessObservation {
+                    state: AccessBarrier::NoneObserved,
+                    observed_at: at,
+                    receipt: hash(card.source_key.as_bytes()),
+                },
+                cease: None,
+                key: None,
+                contact: None,
+            });
+        }
+        let policy = SourcePolicy::from_admitted(
+            self,
+            SourcePolicySpec {
+                epoch: self.pin.epoch,
+                catalog: self.pin,
+                states,
+                permissions: Vec::new(),
+                owner_decisions: Vec::new(),
+            },
+        )?;
+        let disclosure = DisclosurePolicy::new(1, vec![(world.clone(), Label::public())], vec![], vec![])?;
+        let viewer = ViewerContext::from_resolved(
+            world.clone(),
+            Recipient::Principal(sid("harvester")?),
+            sid("analysis")?,
+            at,
+        );
+        let bound = self.bind_source(source_key, &entry.terms.artifact_scope, hash(source_key.as_bytes()))?;
+        let rights = RightsManifest::new([bound.rights()])?;
+        let usage = DisclosureUse {
+            venue: DisclosureVenue::Internal(sid("research")?),
+            form: DisclosureForm::Artifact,
+            sources: BTreeMap::from([(
+                bound.rights(),
+                SourceUse {
+                    fields: BTreeSet::from([sid("raw")?]),
+                    byte_objects: BTreeSet::from([bound.rights().source]),
+                    reconstruction_inputs: BTreeSet::from([hash(b"dry_run_check")]),
+                    conditions: BTreeMap::new(),
+                },
+            )]),
+        };
+        let req = SourceRequest::new(SourceRequestSpec {
+            world: world.clone(),
+            primary: bound,
+            inputs: Vec::new(),
+            material_rights: rights,
+            sender: Label::public(),
+            operation: SourceOperation::Acquire,
+            action: Some(AcquisitionAction::Fetch),
+            target: EndpointTarget::Data,
+            parameters: parameters.clone(),
+            credential: None,
+            output_licence: None,
+        })?;
+        let ctx = ViewContext { policy: &disclosure, viewer: &viewer, usage: &usage };
+        match self.admit(&req, &policy, &ctx) {
+            Ok(Projected::Visible(Ok(admitted))) => Ok(DryRunCheckResult::Admitted {
+                source_key: source_key.to_owned(),
+                endpoint: admitted.view_ref().data.endpoint.clone(),
+                catalog_digest: self.pin.digest,
+                terms_digest: entry.terms_digest,
+                admission_fingerprint: admitted.view_ref().fingerprint,
+            }),
+            Ok(Projected::Visible(Err(HarvestError::Refused(r)))) => Ok(DryRunCheckResult::Refused {
+                code: r.number(),
+                title: r.title().to_owned(),
+                exit_code: r.exit_code(),
+                detail: format!(
+                    "dry-run admission refused for `{source_key}` (valid={}, grants={}): {}",
+                    entry.terms.valid,
+                    entry.terms.grants.len(),
+                    r.title()
+                ),
+                owner_ruling_refs: owner_refs,
+                catalog_digest: self.pin.digest,
+            }),
+            Ok(Projected::Visible(Err(other))) => Ok(DryRunCheckResult::Refused {
+                code: other.refusal_code().unwrap_or(201),
+                title: "AdmissionInvalid".to_owned(),
+                exit_code: 2,
+                detail: other.to_string(),
+                owner_ruling_refs: owner_refs,
+                catalog_digest: self.pin.digest,
+            }),
+            Err(ClaimError::Refused(r)) => Ok(DryRunCheckResult::Refused {
+                code: r.code.number(),
+                title: r.code.title().to_owned(),
+                exit_code: 7,
+                detail: format!(
+                    "dry-run admission refused by {} for `{source_key}` (valid={}, grants={}): {}",
+                    r.rule,
+                    entry.terms.valid,
+                    entry.terms.grants.len(),
+                    r.reason
+                ),
+                owner_ruling_refs: owner_refs,
+                catalog_digest: self.pin.digest,
+            }),
+            Err(other) => Err(HarvestError::Claim(other)),
+            Ok(Projected::NotFound | Projected::Redacted { .. }) => Ok(DryRunCheckResult::Refused {
+                code: SourceRefusal::TermsUnresolved.number(),
+                title: SourceRefusal::TermsUnresolved.title().to_owned(),
+                exit_code: SourceRefusal::TermsUnresolved.exit_code(),
+                detail: format!("source `{source_key}` unresolvable or redacted under fail-closed policy"),
+                owner_ruling_refs: owner_refs,
+                catalog_digest: self.pin.digest,
+            }),
+        }
+    }
 
     /// Bind an already admitted material-source identity (or a declared
     /// acquisition artifact identity) to this exact source and terms version.

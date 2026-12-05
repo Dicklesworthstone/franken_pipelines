@@ -15,9 +15,9 @@ use fpline_claim::{
 use fpline_core::hash::{hash, sha256_bytes};
 use fpline_core::{Digest, WorldId};
 use fpline_harvest::{
-    AccessBarrier, AccessObservation, AcquisitionAction, EndpointTarget, HarvestError,
-    SourceCatalog, SourceOperation, SourcePolicy, SourcePolicySpec, SourceRefusal, SourceRequest,
-    SourceRequestSpec, SourceRoute, SourceState,
+    AccessBarrier, AccessObservation, AcquisitionAction, DryRunCheckResult, EndpointTarget,
+    HarvestError, SourceCatalog, SourceOperation, SourcePolicy, SourcePolicySpec, SourceRefusal,
+    SourceRequest, SourceRequestSpec, SourceRoute, SourceState,
 };
 use fpline_registry::{Registry, RegistryKind};
 use fpline_time::{CivilDate, Instant};
@@ -239,4 +239,32 @@ fn live_sources_toml_refuses_automated_acquisition_while_uncaptured_and_unapprov
             other => panic!("uncaptured source `{key}` MUST be refused, got {other:?}"),
         }
     }
+
+    // Also prove SourceCatalog::dry_run_check enforces 240, 201 (missing template param), and fail-closed refusal.
+    let miss = catalog
+        .dry_run_check(&world, "unknown.source", &BTreeMap::new(), at(0))
+        .expect("dry_run_check unknown");
+    assert!(matches!(miss, DryRunCheckResult::Refused { code: 240, .. }), "{miss:?}");
+
+    let bad_param = catalog
+        .dry_run_check(&world, "ferc.ecollection", &BTreeMap::new(), at(0))
+        .expect("dry_run_check missing param");
+    assert!(matches!(bad_param, DryRunCheckResult::Refused { code: 201, .. }), "{bad_param:?}");
+
+    let ebb_chk = catalog
+        .dry_run_check(
+            &world,
+            "ebb.alliance",
+            &BTreeMap::from([("dataset".into(), "oac".into())]),
+            at(0),
+        )
+        .expect("dry_run_check ebb");
+    assert!(
+        matches!(
+            ebb_chk,
+            DryRunCheckResult::Refused { code: 340 | 341 | 343 | 344, ref owner_ruling_refs, .. }
+            if owner_ruling_refs.iter().any(|r| r == "OPEN-010")
+        ),
+        "expected fail-closed refusal carrying OPEN-010, got {ebb_chk:?}"
+    );
 }

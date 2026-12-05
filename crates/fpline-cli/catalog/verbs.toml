@@ -443,6 +443,19 @@ mcp_cluster = "world"
 tui_view = "world"
 
 [[verbs]]
+id = "survey.source.check"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.source.check:input:1"
+output_schema = "urn:fpline:survey.source.check:output:1"
+refusals = [201, 240, 305, 340, 341, 342, 343, 344, 347]
+idempotency = "none"
+examples = [{ description = "Dry-run §47.3 source admission check for FERC eCollection with zero network I/O", argv = ["fpline", "survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026"] }, { description = "Dry-run §47.3 source admission check for owner-gated ebb.alliance", argv = ["fpline", "survey", "source", "check", "ebb.alliance", "--param", "dataset=oac"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
 id = "survey.source.harvest"
 class = "record"
 effect = "record"

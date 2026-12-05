@@ -1515,6 +1515,17 @@ impl ServiceNode {
         self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, code, title, &error.to_string(), exit, vec![])
     }
 
+    fn check_wording_text(&self, verb: &str, text: &str) -> Option<ServiceReply> {
+        let lint = self.wording.as_ref()?;
+        let verdict = lint.check_text(RenderContext::Ratebase, text);
+        if verdict.passed {
+            return None;
+        }
+        let first = &verdict.findings[0];
+        let title = if first.refusal_code == 307 { "FlagAssertion" } else { "BannedWording" };
+        Some(self.reply_refusal(verb, first.refusal_code, title, &first.replacement, ExitCode::Authorization, vec![first.rule_id.clone()]))
+    }
+
     /// Assemble a wording-checked internal draft from a committed screen and its filing cut.
     pub(crate) fn handle_packet_prepare(
         &mut self,
@@ -1522,79 +1533,39 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
         idem_key: Option<&str>,
     ) -> ServiceReply {
+        let verb = "packet.prepare";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
-            return self.reply_auth_err("packet.prepare", &e);
+            return self.reply_auth_err(verb, &e);
         }
         let kind = match optional_str_arg(args, "kind", "ratebase") {
             Ok(s) => s,
-            Err(msg) => {
-                return self.reply_refusal("packet.prepare", 201, "InvalidKind", msg, ExitCode::Usage, vec![]);
-            }
+            Err(msg) => return self.reply_refusal(verb, 201, "InvalidKind", msg, ExitCode::Usage, vec![]),
         };
         if kind != "ratebase" {
-            return self.reply_refusal(
-                "packet.prepare",
-                201,
-                "UnsupportedPacketKind",
-                "M0 packet prepare supports --kind ratebase.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal(verb, 201, "UnsupportedPacketKind", "M0 packet prepare supports --kind ratebase.", ExitCode::Usage, vec![]);
         }
         let company_id = match optional_opt_str_arg(args, "company_id") {
             Ok(v) => v,
-            Err(msg) => {
-                return self.reply_refusal("packet.prepare", 201, "InvalidCompanyId", msg, ExitCode::Usage, vec![]);
-            }
+            Err(msg) => return self.reply_refusal(verb, 201, "InvalidCompanyId", msg, ExitCode::Usage, vec![]),
         };
-        let summary_note = match optional_str_arg(
-            args,
-            "summary_note",
-            "Preliminary ratebase screen assembled from admitted filing facts; screen-only evidence.",
-        ) {
+        let summary_note = match optional_str_arg(args, "summary_note", "Preliminary ratebase screen assembled from admitted filing facts; screen-only evidence.") {
             Ok(s) => s,
-            Err(msg) => {
-                return self.reply_refusal("packet.prepare", 201, "InvalidSummaryNote", msg, ExitCode::Usage, vec![]);
-            }
+            Err(msg) => return self.reply_refusal(verb, 201, "InvalidSummaryNote", msg, ExitCode::Usage, vec![]),
         };
         let title_opt = match optional_opt_str_arg(args, "title") {
             Ok(v) => v,
-            Err(msg) => {
-                return self.reply_refusal("packet.prepare", 201, "InvalidTitle", msg, ExitCode::Usage, vec![]);
-            }
+            Err(msg) => return self.reply_refusal(verb, 201, "InvalidTitle", msg, ExitCode::Usage, vec![]),
         };
         let screen_ref = match optional_opt_str_arg(args, "screen_ref") {
             Ok(v) => v,
-            Err(msg) => {
-                return self.reply_refusal("packet.prepare", 201, "InvalidScreenRef", msg, ExitCode::Usage, vec![]);
-            }
+            Err(msg) => return self.reply_refusal(verb, 201, "InvalidScreenRef", msg, ExitCode::Usage, vec![]),
         };
         // Enforce unified wording lint (`BD-019` / `INV-RB-02`) before admitting packet prose!
-        if let Some(ref lint) = self.wording {
-            for authored in [Some(summary_note), title_opt.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                let verdict = lint.check_text(RenderContext::Ratebase, authored);
-                if !verdict.passed {
-                    let first = &verdict.findings[0];
-                    return self.reply_refusal(
-                        "packet.prepare",
-                        first.refusal_code,
-                        if first.refusal_code == 307 {
-                            "FlagAssertion"
-                        } else {
-                            "BannedWording"
-                        },
-                        &first.replacement,
-                        ExitCode::Authorization,
-                        vec![first.rule_id.clone()],
-                    );
-                }
+        for authored in [Some(summary_note), title_opt.as_deref()].into_iter().flatten() {
+            if let Some(reply) = self.check_wording_text(verb, authored) {
+                return reply;
             }
         }
-
-        let verb = "packet.prepare";
         let Some(cid) = company_id.as_deref().filter(|id| is_cid(id)) else {
             return self.reply_refusal(verb, 201, "InvalidCompanyId", "Packet requires --cid C followed by six digits.", ExitCode::Usage, vec![]);
         };
@@ -1903,29 +1874,12 @@ impl ServiceNode {
         }
         let draft_note = match optional_opt_str_arg(args, "draft_note") {
             Ok(v) => v,
-            Err(m) => {
-                return self.reply_refusal(verb, 201, "InvalidDraftNote", m, ExitCode::Usage, vec![]);
-            }
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidDraftNote", m, ExitCode::Usage, vec![]),
         };
-        if let Some(ref lint) = self.wording
-            && let Some(ref note) = draft_note
+        if let Some(ref note) = draft_note
+            && let Some(reply) = self.check_wording_text(verb, note)
         {
-            let verdict = lint.check_text(RenderContext::Ratebase, note);
-            if !verdict.passed {
-                let first = &verdict.findings[0];
-                return self.reply_refusal(
-                    verb,
-                    first.refusal_code,
-                    if first.refusal_code == 307 {
-                        "FlagAssertion"
-                    } else {
-                        "BannedWording"
-                    },
-                    &first.replacement,
-                    ExitCode::Authorization,
-                    vec![first.rule_id.clone()],
-                );
-            }
+            return reply;
         }
 
         let parse_opt_i128 = |key: &str| -> Result<Option<i128>, String> {
@@ -1992,30 +1946,11 @@ impl ServiceNode {
 
         let report = match fpline_regscreen::pct::evaluate(inputs) {
             Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal(
-                    verb,
-                    180,
-                    "PctEvalFailed",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            }
+            Err(e) => return self.reply_refusal(verb, 180, "PctEvalFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
-
-        if require_complete
-            && report.disposition() == fpline_regscreen::pct::PctDisposition::Undecidable
-        {
+        if require_complete && report.disposition() == fpline_regscreen::pct::PctDisposition::Undecidable {
             let reason_list: Vec<String> = report.reasons().iter().map(|r| format!("{r:?}")).collect();
-            return self.reply_refusal(
-                verb,
-                270,
-                "FilingIncomplete",
-                "PCT screen requires complete rate and cost-of-service operands when require_complete is set.",
-                ExitCode::DomainLaw,
-                reason_list,
-            );
+            return self.reply_refusal(verb, 270, "FilingIncomplete", "PCT screen requires complete rate and cost-of-service operands when require_complete is set.", ExitCode::DomainLaw, reason_list);
         }
 
         let disp_str = match report.disposition() {
@@ -3613,65 +3548,26 @@ impl ServiceNode {
             Ok(s) => s,
             Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
+        let late = |why: &str| {
+            self.reply_refusal("forecast.resolve", 608, "LateRegistration", why, ExitCode::Authorization, vec![])
+        };
         let Some(trust_hex) = args.get("trust_anchor_digest").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: forecast resolve requires 64-hex pinned trust_anchor_digest.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: forecast resolve requires 64-hex pinned trust_anchor_digest.");
         };
         let Ok(trust_anchor_digest) = fpline_core::Digest::parse_hex(trust_hex.trim()) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: trust_anchor_digest must be a 64-character hex digest.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: trust_anchor_digest must be a 64-character hex digest.");
         };
         let Some(proof_hex) = args.get("proof_hex").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: forecast resolve requires hex-encoded pinned proof_hex bytes.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: forecast resolve requires hex-encoded pinned proof_hex bytes.");
         };
         let Ok(proof_bytes) = decode_hex_bytes(proof_hex.trim()) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: proof_hex is not valid hex.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: proof_hex is not valid hex.");
         };
         let Some(token_hex) = args.get("receipt_token_digest").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: forecast resolve requires 64-hex receipt_token_digest matching BLAKE3(proof_bytes).",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: forecast resolve requires 64-hex receipt_token_digest matching BLAKE3(proof_bytes).");
         };
         let Ok(token_digest) = fpline_core::Digest::parse_hex(token_hex.trim()) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: receipt_token_digest must be a 64-character hex digest.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: receipt_token_digest must be a 64-character hex digest.");
         };
         let receipt_kind = match receipt_kind_str {
             "rfc3161_tsa" => {
@@ -3679,10 +3575,7 @@ impl ServiceNode {
                     Ok(s) => s,
                     Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
                 };
-                fpline_forecast::TimeReceiptKind::Rfc3161Tsa {
-                    authority_id: tsa_id.to_owned(),
-                    token_digest,
-                }
+                fpline_forecast::TimeReceiptKind::Rfc3161Tsa { authority_id: tsa_id.to_owned(), token_digest }
             }
             "transparency_log" => {
                 let log_id = match optional_str_arg(args, "log_id", "tlog.public.v1") {
@@ -3690,31 +3583,11 @@ impl ServiceNode {
                     Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
                 };
                 let Some(checkpoint_index) = args.get("checkpoint_index").and_then(json_u64) else {
-                    return self.reply_refusal(
-                        "forecast.resolve",
-                        608,
-                        "LateRegistration",
-                        "FPLINE-REF-608: transparency_log receipt requires checkpoint_index.",
-                        ExitCode::Authorization,
-                        vec![],
-                    );
+                    return late("FPLINE-REF-608: transparency_log receipt requires checkpoint_index.");
                 };
-                fpline_forecast::TimeReceiptKind::TransparencyLog {
-                    log_id: log_id.to_owned(),
-                    checkpoint_index,
-                    inclusion_proof_digest: token_digest,
-                }
+                fpline_forecast::TimeReceiptKind::TransparencyLog { log_id: log_id.to_owned(), checkpoint_index, inclusion_proof_digest: token_digest }
             }
-            _ => {
-                return self.reply_refusal(
-                    "forecast.resolve",
-                    201,
-                    "InvalidReceiptKind",
-                    "receipt_kind must be rfc3161_tsa|transparency_log.",
-                    ExitCode::Usage,
-                    vec![],
-                );
-            }
+            _ => return self.reply_refusal("forecast.resolve", 201, "InvalidReceiptKind", "receipt_kind must be rfc3161_tsa|transparency_log.", ExitCode::Usage, vec![]),
         };
         let locator = match optional_str_arg(args, "disclosure_locator", "ferc:elibrary:realized") {
             Ok(s) => s,
@@ -3729,24 +3602,10 @@ impl ServiceNode {
             Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
         let Some(obs_hex) = args.get("observation_source_digest").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: forecast resolve requires 64-hex observation_source_digest.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: forecast resolve requires 64-hex observation_source_digest.");
         };
         let Ok(observation_source_digest) = fpline_core::Digest::parse_hex(obs_hex.trim()) else {
-            return self.reply_refusal(
-                "forecast.resolve",
-                608,
-                "LateRegistration",
-                "FPLINE-REF-608: observation_source_digest must be a 64-character hex digest.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return late("FPLINE-REF-608: observation_source_digest must be a 64-character hex digest.");
         };
         let void_reason = match optional_opt_str_arg(args, "void_reason") {
             Ok(v) => v,
@@ -4706,6 +4565,48 @@ impl ServiceNode {
         ]);
         let anchor = Some(self.projection.cut().anchor_id.clone());
         self.reply_ok("survey.terms.show", anchor, data, format!("terms {} for {key} (valid={}, grants={})", t.id, t.valid, t.grants.len()))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_source_check(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("survey.source.check", &e);
+        }
+        let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("survey.source.check", 201, "MissingSourceKey", "survey source check requires <source_key>.", ExitCode::Usage, vec![]);
+        };
+        let mut params = BTreeMap::new();
+        if let Some(JsonValue::Object(map)) = args.get("params") {
+            for (k, v) in map {
+                let Some(s) = v.as_str() else {
+                    return self.reply_refusal("survey.source.check", 201, "InvalidParam", "survey source check params values must be strings.", ExitCode::Usage, vec![]);
+                };
+                params.insert(k.clone(), s.to_owned());
+            }
+        }
+        let cat = match fpline_harvest::SourceCatalog::embedded() {
+            Ok(c) => c,
+            Err(e) => return self.reply_refusal("survey.source.check", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let now = Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_796_083_200));
+        match cat.dry_run_check(&session.world, key, &params, now) {
+            Ok(fpline_harvest::DryRunCheckResult::Admitted { source_key, endpoint, catalog_digest, terms_digest, admission_fingerprint }) => {
+                let data = BTreeMap::from([
+                    ("source_key".into(), JsonValue::string(&source_key)),
+                    ("endpoint".into(), JsonValue::string(&endpoint)),
+                    ("admitted".into(), JsonValue::Bool(true)),
+                    ("catalog_digest".into(), JsonValue::string(catalog_digest.to_hex())),
+                    ("terms_digest".into(), JsonValue::string(terms_digest.to_hex())),
+                    ("admission_fingerprint".into(), JsonValue::string(admission_fingerprint.to_hex())),
+                ]);
+                self.reply_ok("survey.source.check", Some(self.projection.cut().anchor_id.clone()), data, format!("source check {source_key}: admitted ({endpoint})"))
+            }
+            Ok(fpline_harvest::DryRunCheckResult::Refused { code, title, exit_code, detail, owner_ruling_refs, .. }) => {
+                let exit = ExitCode::try_from(exit_code).unwrap_or(ExitCode::Authorization);
+                self.reply_refusal("survey.source.check", code, &title, &detail, exit, owner_ruling_refs)
+            }
+            Err(e) => self.reply_refusal("survey.source.check", 542, "AdmissionCheckError", &e.to_string(), ExitCode::Degraded, vec![]),
+        }
     }
 }
 

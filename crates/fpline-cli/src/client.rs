@@ -83,6 +83,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["question", "run", rest @ ..] => ("question.run", rest),
         ["world", "show", rest @ ..] | ["orient", "show", rest @ ..] => ("world.show", rest),
         ["world", "explain", rest @ ..] => ("explain.id", rest),
+        ["survey", "source", "check", rest @ ..] => ("survey.source.check", rest),
         ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
         ["survey", "source", "list", rest @ ..] => ("survey.source.list", rest),
         ["survey", "source", "show", rest @ ..] => ("survey.source.show", rest),
@@ -771,6 +772,20 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("tag".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--param" if i + 1 < rest.len() => {
+                let Some((k, v)) = rest[i + 1].split_once('=') else {
+                    return Err("--param must have form key=value");
+                };
+                if k.trim().is_empty() {
+                    return Err("--param key must not be empty");
+                }
+                let map = match args.entry("params".into()).or_insert_with(|| JsonValue::Object(BTreeMap::new())) {
+                    JsonValue::Object(m) => m,
+                    _ => return Err("conflicting --param argument"),
+                };
+                map.insert(k.trim().to_owned(), JsonValue::string(v));
+                i += 2;
+            }
             "--endpoint" if i + 1 < rest.len() => {
                 args.insert("endpoint".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -819,6 +834,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("request_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--release" if i + 1 < rest.len() => {
+                args.insert("release".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
                 i += 1;
@@ -862,7 +881,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("cite".into(), JsonValue::string(tok));
                 i += 1;
             }
-            tok if matches!(verb, "survey.source.show" | "survey.terms.show")
+            tok if matches!(verb, "survey.source.check" | "survey.source.show" | "survey.terms.show")
                 && !tok.starts_with('-')
                 && !args.contains_key("source_key") =>
             {
@@ -1182,6 +1201,12 @@ mod tests {
         assert_eq!(tshow.verb, "survey.terms.show");
         assert_eq!(tshow.args.get("source_key"), Some(&JsonValue::string("ebb.alliance")));
 
+        let schk = parse_daemon_command(&[
+            "survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026",
+        ]).unwrap().unwrap();
+        assert_eq!(schk.verb, "survey.source.check");
+        assert_eq!(schk.args.get("source_key"), Some(&JsonValue::string("ferc.ecollection")));
+
         let grb = parse_daemon_command(&[
             "gate", "run", "GATE-RB-01", "--cut", "anc_0000000000000001", "--commit", "abc123",
         ]).unwrap().unwrap();
@@ -1189,6 +1214,13 @@ mod tests {
         assert_eq!(grb.args.get("gate_id"), Some(&JsonValue::string("GATE-RB-01")));
         assert_eq!(grb.args.get("anchor"), Some(&JsonValue::string("anc_0000000000000001")));
         assert_eq!(grb.args.get("commit"), Some(&JsonValue::string("abc123")));
+
+        let grb5 = parse_daemon_command(&[
+            "gate", "run", "GATE-RB-05", "--release", "rel-m0-01", "--cut", "anc_0000000000000001",
+        ]).unwrap().unwrap();
+        assert_eq!(grb5.verb, "gate.run");
+        assert_eq!(grb5.args.get("gate_id"), Some(&JsonValue::string("GATE-RB-05")));
+        assert_eq!(grb5.args.get("release"), Some(&JsonValue::string("rel-m0-01")));
     }
 
     #[test]
@@ -1238,6 +1270,6 @@ mod tests {
                 assert_eq!(inv.verb, expected, "verb routing mismatch for example {argv:?}");
             }
         }
-        assert!(total_examples >= 78, "expected >= 78 verified examples, got {total_examples}");
+        assert!(total_examples >= 80, "expected >= 80 verified examples, got {total_examples}");
     }
 }

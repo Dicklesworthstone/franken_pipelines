@@ -23,7 +23,7 @@ mod robots;
 mod url;
 
 pub use admission::{AdmissionData, AdmissionView, CheckedPermission, HistoricalAdmissionView, SourceAdmission};
-pub use catalog::{BoundSource, SourceCatalog};
+pub use catalog::{BoundSource, DryRunCheckResult, SourceCatalog};
 pub use error::{HarvestError, SourceRefusal};
 pub use link_plan::{
     LinkAlert, LinkAlertReason, LinkCheckEntry, LinkCheckObservation, LinkCheckOutcome, LinkCheckPlan,

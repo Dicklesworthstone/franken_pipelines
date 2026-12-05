@@ -150,6 +150,10 @@ impl SourceCatalog {
     }
 }
 impl SourceAdmission {
+    pub(crate) const fn view_ref(&self) -> &AdmissionView {
+        &self.view
+    }
+
     /// Recheck age, expiry, current rights, policy and catalogue pins. Even an
     /// equally permissive changed policy requires preparing a new request.
     pub fn project(

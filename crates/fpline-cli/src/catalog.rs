@@ -414,6 +414,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "survey.source.check",
+        "survey_source_check",
+        "Dry-run §47.3 source admission via fpline-harvest::SourceCatalog::admit returning scoped plan or typed §47.12 refusal (zero network I/O).",
+        vec![
+            str_arg("source_key", "Source key identifier (e.g. ferc.ecollection).", true),
+            str_arg("params", "Template parameters passed as repeatable --param key=value pairs.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "survey.source.harvest",
         "survey_source_harvest",
         "Inspect CELL-SRC harvest receipts or stage a validated plan for fplined --role harvester.",
