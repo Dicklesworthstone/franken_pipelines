@@ -2082,6 +2082,25 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
     assert_eq!(d5i.get("attends"), Some(&JsonValue::Bool(true)));
     assert_eq!(d5i.get("publishable"), Some(&JsonValue::Bool(false)));
 
+    // Pass 7A: Malformed or all-zero catalogue_plan_digest in gate.register refuses 201 Usage!
+    let (ex_bad_plan, env_bad_plan) = call(
+        &mut node,
+        &ci,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-DATA-01")),
+            ("stage".into(), JsonValue::string("M0/catalogue")),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("catalogue_plan_digest".into(), JsonValue::string("not-a-64-hex-digest")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:GATE-DATA-01:M0:NT:g99"),
+    );
+    assert_eq!(ex_bad_plan, ExitCode::Usage, "{env_bad_plan:?}");
+    assert_eq!(
+        env_bad_plan.get("refusal").and_then(|r| r.get("title")).and_then(JsonValue::as_str),
+        Some("InvalidCataloguePlanDigest")
+    );
+
     // Register common-set + GATE-QST-01 PASS (with matched BDF-033 plan digest) AND a failed KA-FA-01!
     let plan_hex = fpline_core::hash::hash(b"data01-plan-live").to_hex();
     let extra_stages = [

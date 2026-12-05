@@ -934,14 +934,10 @@ impl ServiceNode {
         let subject = args.get("subject").and_then(JsonValue::as_str).map(ToOwned::to_owned).unwrap_or_else(|| format!("subject:{canon_gate}/{stage}"));
         let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0");
         let reason = args.get("reason").and_then(JsonValue::as_str).unwrap_or("");
-        let log_digest_hex = args.get("log_digest").and_then(JsonValue::as_str).unwrap_or("");
-        let log_digest = if log_digest_hex.is_empty() {
-            hash(format!("fpline.testlog.v1:{canon_gate}:{stage}:{commit}:{outcome}").as_bytes())
-        } else {
-            match Digest::parse_hex(log_digest_hex) {
-                Ok(d) if d.as_bytes() != &[0u8; 32] => d,
-                _ => return self.reply_refusal("gate.register", 201, "InvalidLogDigest", "log_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
-            }
+        let log_digest = match parse_opt_nonzero_digest_arg(args, "log_digest") {
+            Ok(Some(d)) => d,
+            Ok(None) => hash(format!("fpline.testlog.v1:{canon_gate}:{stage}:{commit}:{outcome}").as_bytes()),
+            Err(_) => return self.reply_refusal("gate.register", 201, "InvalidLogDigest", "log_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
         };
         let measured_denominators = match args.get("measured_denominators") {
             None | Some(JsonValue::Null) => 1u64,
@@ -951,14 +947,10 @@ impl ServiceNode {
             },
             Some(_) => return self.reply_refusal("gate.register", 201, "InvalidMeasuredDenominators", "measured_denominators must be a non-negative integer.", ExitCode::Usage, vec![]),
         };
-        let trace_digest_hex = args.get("trace_digest").and_then(JsonValue::as_str).unwrap_or("");
-        let trace_digest = if trace_digest_hex.is_empty() {
-            hash(format!("fpline.trace.v1:{canon_gate}:{stage}:{log_digest}").as_bytes())
-        } else {
-            match Digest::parse_hex(trace_digest_hex) {
-                Ok(d) if d.as_bytes() != &[0u8; 32] => d,
-                _ => return self.reply_refusal("gate.register", 201, "InvalidTraceDigest", "trace_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
-            }
+        let trace_digest = match parse_opt_nonzero_digest_arg(args, "trace_digest") {
+            Ok(Some(d)) => d,
+            Ok(None) => hash(format!("fpline.trace.v1:{canon_gate}:{stage}:{log_digest}").as_bytes()),
+            Err(_) => return self.reply_refusal("gate.register", 201, "InvalidTraceDigest", "trace_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
         };
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let (anchor_id, anchor_digest) = if let Some(explicit) = args
@@ -991,7 +983,11 @@ impl ServiceNode {
             Some(JsonValue::String(s)) => s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(JsonValue::string).collect(),
             _ => Vec::new(),
         };
-        let plan_dig_val = args.get("catalogue_plan_digest").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map_or(JsonValue::Null, JsonValue::string);
+        let plan_dig_val = match parse_opt_nonzero_digest_arg(args, "catalogue_plan_digest") {
+            Ok(Some(d)) => JsonValue::string(d.to_hex()),
+            Ok(None) => JsonValue::Null,
+            Err(_) => return self.reply_refusal("gate.register", 201, "InvalidCataloguePlanDigest", "catalogue_plan_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
+        };
         let mut payload_map = BTreeMap::from([
             ("record_id".into(), JsonValue::string(&record_id)),
             ("gate_id".into(), JsonValue::string(canon_gate)),
@@ -1266,6 +1262,16 @@ struct GateRerunInvalidation {
     gate_or_stage: String,
     cell_gate_seq_at_decision: Option<u64>,
     decided_at_unix: i64,
+}
+
+fn parse_opt_nonzero_digest_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<Digest>, ()> {
+    let raw = match args.get(key) {
+        None | Some(JsonValue::Null) => return Ok(None),
+        Some(JsonValue::String(s)) if s.trim().is_empty() => return Ok(None),
+        Some(JsonValue::String(s)) => s.trim(),
+        _ => return Err(()),
+    };
+    Digest::parse_hex(raw).ok().filter(|d| d.as_bytes() != &[0u8; 32]).map(Some).ok_or(())
 }
 
 fn gate_record_to_json(r: CommittedGateRecord) -> JsonValue {

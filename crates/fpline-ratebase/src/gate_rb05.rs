@@ -234,25 +234,34 @@ pub fn check_product_closure(
     root: &str,
     graph: &BTreeMap<String, ClosureNode>,
 ) -> ClosureCheckResult {
+    let Some(root_node) = graph.get(root) else {
+        return ClosureCheckResult {
+            root: root.to_owned(),
+            closure_count_excluding_root: 0,
+            passed: false,
+            forbidden_nodes: vec![format!("missing_root:{root}")],
+        };
+    };
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
-    if let Some(node) = graph.get(root) {
-        for dep in &node.depends_on {
-            if visited.insert(dep.clone()) {
-                queue.push_back(dep.clone());
-            }
+    for dep in &root_node.depends_on {
+        if dep != root && visited.insert(dep.clone()) {
+            queue.push_back(dep.clone());
         }
     }
     while let Some(cur) = queue.pop_front() {
         if let Some(node) = graph.get(&cur) {
             for dep in &node.depends_on {
-                if visited.insert(dep.clone()) {
+                if dep != root && visited.insert(dep.clone()) {
                     queue.push_back(dep.clone());
                 }
             }
         }
     }
     let mut forbidden_nodes = Vec::new();
+    if is_forbidden_closure_node(root_node) {
+        forbidden_nodes.push(root_node.external_ref.clone());
+    }
     for id in &visited {
         if let Some(node) = graph.get(id) {
             if is_forbidden_closure_node(node) {
@@ -359,6 +368,8 @@ impl GateRb05Receipt {
         push_str(&mut out, &self.release_id);
         push_str(&mut out, &self.cut.commit);
         push_str(&mut out, &self.cut.build_profile);
+        push_str(&mut out, &self.cut.subject);
+        push_str(&mut out, &self.cut.scope);
         push_str(&mut out, &self.cut.anchor_id);
         out.extend_from_slice(self.cut.anchor_digest.as_bytes());
         out.extend_from_slice(self.cut.registry_digest.as_bytes());
@@ -370,9 +381,22 @@ impl GateRb05Receipt {
         push_str(&mut out, self.gate_rb_01_disposition.as_str());
         out.extend_from_slice(self.gate_rb_01_verdict_digest.as_bytes());
         out.push(u8::from(self.common_set_satisfied));
+        out.extend_from_slice(&(self.common_set_missing.len() as u64).to_le_bytes());
+        for m in &self.common_set_missing {
+            push_str(&mut out, m);
+        }
+        out.extend_from_slice(&(self.common_set_failed.len() as u64).to_le_bytes());
+        for f in &self.common_set_failed {
+            push_str(&mut out, f);
+        }
         out.push(u8::from(self.data_01_plan_digest_matched));
+        push_str(&mut out, &self.closure_check.root);
         out.push(u8::from(self.closure_check.passed));
         out.extend_from_slice(&(self.closure_check.closure_count_excluding_root as u64).to_le_bytes());
+        out.extend_from_slice(&(self.closure_check.forbidden_nodes.len() as u64).to_le_bytes());
+        for bad in &self.closure_check.forbidden_nodes {
+            push_str(&mut out, bad);
+        }
         for w in &self.common_witnesses {
             push_str(&mut out, w.stage_key);
             push_str(&mut out, &w.record_id);
@@ -591,9 +615,14 @@ pub fn evaluate_gate_rb05(
     let any_claimed_failed = claimed.iter().any(|c| {
         matches!(
             capabilities.get(c).map(|s| s.disposition),
-            Some(CapabilityDisposition::Withheld(
-                WithholdReason::FailedRequiredWitness | WithholdReason::ClosureFirewallViolation
-            ))
+            Some(
+                CapabilityDisposition::NotReleased
+                    | CapabilityDisposition::Withheld(
+                        WithholdReason::FailedRequiredWitness
+                            | WithholdReason::ClosureFirewallViolation
+                            | WithholdReason::M1RebuildRequiredAtM0
+                    )
+            )
         )
     });
     let any_claimed_not_qualified = claimed.iter().any(|c| {
@@ -802,8 +831,10 @@ fn select_extra_stage<'a>(
             || w.anchor_id != cut.anchor_id
             || w.anchor_digest != cut.anchor_digest
             || w.registry_digest != cut.registry_digest
+            || w.filing_cohort_digest != cut.filing_cohort_digest
             || !w.log_valid
             || w.record_digest.as_bytes() == &[0u8; 32]
+            || w.threshold_row_digest.as_bytes() == &[0u8; 32]
             || (matches!(w.outcome, ChildOutcome::Pass | ChildOutcome::Fail)
                 && w.measured_denominators == 0)
         {
@@ -877,10 +908,17 @@ pub fn render_public_summary(req: &PublicRenditionRequest<'_>) -> Result<String,
             });
         }
     }
-    if !req.owner_naming_approved
-        && let Some(tok) = detect_real_pipeline_identifier(req.summary_text)
-    {
-        return Err(PublicRenditionError::RealPipelineNamed { token: tok });
+    if !req.owner_naming_approved {
+        for field in [
+            req.summary_text,
+            req.unnamed_system_id,
+            req.unnamed_operator_id,
+            req.receipt.release_id.as_str(),
+        ] {
+            if let Some(tok) = detect_real_pipeline_identifier(field) {
+                return Err(PublicRenditionError::RealPipelineNamed { token: tok });
+            }
+        }
     }
     let qualified: Vec<&str> = req
         .receipt
@@ -911,22 +949,32 @@ fn detect_real_pipeline_identifier(text: &str) -> Option<String> {
         }
     }
     for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
-        if tok.len() == 7
-            && tok.starts_with('C')
-            && tok.as_bytes()[1..].iter().all(u8::is_ascii_digit)
-        {
-            return Some(tok.to_owned());
-        }
-        let b = tok.as_bytes();
-        if b.len() >= 6
-            && b[0].is_ascii_uppercase()
-            && b[1].is_ascii_uppercase()
-            && b[2].is_ascii_digit()
-            && b[3].is_ascii_digit()
-            && b[4] == b'-'
-            && b[5..].iter().all(u8::is_ascii_digit)
-        {
-            return Some(tok.to_owned());
+        let segs: Vec<&str> = tok.split('-').collect();
+        for i in 0..segs.len() {
+            let s = segs[i].as_bytes();
+            if s.len() == 7
+                && matches!(s[0], b'C' | b'c')
+                && s[1..].iter().all(u8::is_ascii_digit)
+            {
+                return Some(segs[i].to_owned());
+            }
+            if i + 1 < segs.len()
+                && s.len() == 4
+                && s[0].is_ascii_alphabetic()
+                && s[1].is_ascii_alphabetic()
+                && s[2].is_ascii_digit()
+                && s[3].is_ascii_digit()
+                && !segs[i + 1].is_empty()
+                && segs[i + 1].bytes().all(|b| b.is_ascii_digit())
+            {
+                if i + 2 < segs.len()
+                    && !segs[i + 2].is_empty()
+                    && segs[i + 2].bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Some(format!("{}-{}-{}", segs[i], segs[i + 1], segs[i + 2]));
+                }
+                return Some(format!("{}-{}", segs[i], segs[i + 1]));
+            }
         }
     }
     None
@@ -945,6 +993,20 @@ fn push_report(buf: &mut Vec<u8>, rep: &ReportStageStatus) {
         Some(id) => {
             buf.push(1);
             push_str(buf, id);
+        }
+        None => buf.push(0),
+    }
+    match rep.selected_record_digest {
+        Some(d) => {
+            buf.push(1);
+            buf.extend_from_slice(d.as_bytes());
+        }
+        None => buf.push(0),
+    }
+    match rep.threshold_row_digest {
+        Some(d) => {
+            buf.push(1);
+            buf.extend_from_slice(d.as_bytes());
         }
         None => buf.push(0),
     }

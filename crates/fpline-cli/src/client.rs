@@ -735,6 +735,14 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("trace_digest".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--catalogue-plan-digest" if i + 1 < rest.len() => {
+                args.insert("catalogue_plan_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--cited-prerequisites" if i + 1 < rest.len() => {
+                args.insert("cited_prerequisites".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--measured-denominators" if i + 1 < rest.len() => {
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid --measured-denominators")?;
                 args.insert("measured_denominators".into(), JsonValue::unsigned(n));
@@ -1221,6 +1229,18 @@ mod tests {
         assert_eq!(grb5.verb, "gate.run");
         assert_eq!(grb5.args.get("gate_id"), Some(&JsonValue::string("GATE-RB-05")));
         assert_eq!(grb5.args.get("release"), Some(&JsonValue::string("rel-m0-01")));
+
+        let greg = parse_daemon_command(&[
+            "gate", "register", "--gate-id", "GATE-DATA-01", "--stage", "M0/catalogue",
+            "--catalogue-plan-digest", "1111111111111111111111111111111111111111111111111111111111111111",
+            "--cited-prerequisites", "GATE-DATA-02,KA-RB-01/nopr",
+        ]).unwrap().unwrap();
+        assert_eq!(greg.verb, "gate.register");
+        assert_eq!(
+            greg.args.get("catalogue_plan_digest"),
+            Some(&JsonValue::string("1111111111111111111111111111111111111111111111111111111111111111"))
+        );
+        assert_eq!(greg.args.get("cited_prerequisites"), Some(&JsonValue::string("GATE-DATA-02,KA-RB-01/nopr")));
     }
 
     #[test]

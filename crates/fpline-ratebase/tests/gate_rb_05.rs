@@ -484,6 +484,80 @@ fn public_rendition_and_permutation_invariance() {
     assert_eq!(err_name.refusal_code(), 346);
     assert!(matches!(err_name, PublicRenditionError::RealPipelineNamed { .. }));
 
+    // Pass 7A: 346 also catches sub-docket FERC tokens (IS20-100-000, rp20-1234-001) and real names in
+    // unnamed_system_id, unnamed_operator_id, or release_id!
+    let err_subdocket = render_public_summary(&PublicRenditionRequest {
+        receipt: &rec1,
+        unnamed_system_id: "SYS-LIQ-2",
+        unnamed_operator_id: "OPID-A",
+        summary_text: "Derived from docket IS20-100-000 filing.",
+        owner_naming_approved: false,
+        asserted_flags: BTreeMap::new(),
+    })
+    .unwrap_err();
+    assert_eq!(err_subdocket.refusal_code(), 346);
+
+    let err_sys_field = render_public_summary(&PublicRenditionRequest {
+        receipt: &rec1,
+        unnamed_system_id: "Keystone-Main",
+        unnamed_operator_id: "OPID-A",
+        summary_text: "Clean text",
+        owner_naming_approved: false,
+        asserted_flags: BTreeMap::new(),
+    })
+    .unwrap_err();
+    assert_eq!(err_sys_field.refusal_code(), 346);
+
+    let err_op_field = render_public_summary(&PublicRenditionRequest {
+        receipt: &rec1,
+        unnamed_system_id: "SYS-LIQ-2",
+        unnamed_operator_id: "Kinder Morgan",
+        summary_text: "Clean text",
+        owner_naming_approved: false,
+        asserted_flags: BTreeMap::new(),
+    })
+    .unwrap_err();
+    assert_eq!(err_op_field.refusal_code(), 346);
+
+    let mut rec_named_rel = rec1.clone();
+    rec_named_rel.release_id = "rel-rp20-1234-001".into();
+    let err_rel_field = render_public_summary(&PublicRenditionRequest {
+        receipt: &rec_named_rel,
+        unnamed_system_id: "SYS-LIQ-2",
+        unnamed_operator_id: "OPID-A",
+        summary_text: "Clean text",
+        owner_naming_approved: false,
+        asserted_flags: BTreeMap::new(),
+    })
+    .unwrap_err();
+    assert_eq!(err_rel_field.refusal_code(), 346);
+
+    // Pass 7A: Missing root fails closed in check_product_closure.
+    let missing_root = check_product_closure("BD-240", &BTreeMap::new());
+    assert!(!missing_root.passed);
+    assert_eq!(missing_root.forbidden_nodes, vec!["missing_root:BD-240".to_owned()]);
+
+    // Pass 7A: Claiming an internal M0 draft or M1-only capability fails the release cut cleanly.
+    let mut bad_claim = core_claimed();
+    bad_claim.insert(RatebaseCapability::InternalRevCosScreen);
+    let rec_bad_claim =
+        evaluate_gate_rb05("rel-draft", &cut, &full_qualified_m0_witnesses(&cut), &bad_claim, clean_closure(), true)
+            .unwrap();
+    assert_eq!(rec_bad_claim.outcome, ReleaseOutcome::Fail);
+    assert!(!publishable(&rec_bad_claim, &bad_claim));
+
+    // Pass 7A: Mismatched filing_cohort_digest on extra common witness is rejected.
+    let mut ws_bad_cohort = full_qualified_m0_witnesses(&cut);
+    for rw in &mut ws_bad_cohort {
+        if rw.witness.gate_id == "GATE-SEC-01" {
+            rw.witness.filing_cohort_digest = hash(b"wrong-cohort");
+        }
+    }
+    let rec_bad_cohort =
+        evaluate_gate_rb05("rel-cohort", &cut, &ws_bad_cohort, &core_claimed(), clean_closure(), true).unwrap();
+    assert!(!rec_bad_cohort.common_set_satisfied);
+    assert!(rec_bad_cohort.common_set_missing.contains(&"GATE-SEC-01"));
+
     // Asserting any D-02 hard-false flag refuses 307 FlagAssertion.
     let err_flag = render_public_summary(&PublicRenditionRequest {
         receipt: &rec1,
