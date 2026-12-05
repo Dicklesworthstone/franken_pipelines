@@ -42,6 +42,18 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
 - **F2 damage discipline (§39.11):** proven uncommitted F2(a) torn tails can be
   quarantined with bytes preserved; F2(b) and F2(c) never auto-repair.
 - **No listener (`OPEN-SUB-12`):** Unix domain socket only; no TCP socket.
+- **Filing evidence and cuts (BD-026):** startup replay, `filing.get`,
+  `filing.query`, and `packet.prepare` require an explicit verified CAS root,
+  byte equality with the committed payload, and matching fact identity.
+  A batch cannot supply two revisions of the same fact. An allowed older-cut
+  fallback pins values, vintages, refusals, and retry actions to the actually
+  served cut; damage outside an earlier selected cut does not contaminate it.
+- **Forecast recovery (BD-038):** every committed forecast requires exactly one
+  matching private opening. Resolution state comes from verified CELL-FCST
+  records, with exact outcome bits, receipt variant and proof bytes, disclosure
+  evidence, and void reason replayed against the committed digest and scores.
+  Cached vault resolution flags are not authority. An indeterminate append
+  retains its opening, returns `505`, and blocks fresh writes pending recovery.
 
 ## Refusals
 
@@ -78,8 +90,21 @@ forecast-vault replay, monotonic anchor numbering across restarts, `explain.id`
 M0 engines (`ratebase.pct`, `ratebase.kahn`, `forecast.register`/`resolve`,
 `crosswalk.normalize`), and real Unix-socket client/server round-trips.
 
+`tests/filing_get_cut.rs` covers missing/corrupt sources, payload and subject
+binding, duplicate revisions, and earlier-cut isolation. The unit regression
+in `filing_read.rs` installs a replayed older projection to exercise an actual
+readiness fallback. `tests/forecast_recovery.rs` covers all supported forecast
+laws, both receipt variants, voids, missing/altered/duplicate openings, cached
+flag tampering, incomplete resolution evidence, and indeterminate-write reveal
+retention. These regressions are not power-loss or external-proof qualification.
+
 ## Known gaps
 
 Reference-host SLO-SUB-08 (`<= 5 s`) qualification belongs to `BD-282`; full
 multi-process key matrix belongs to `BD-281`; power-loss durability
 qualification (`OPEN-SUB-13`) belongs to `BD-109`.
+
+Older filing records without retained CAS evidence and older forecast resolution
+records without complete replay operands fail closed; recovery requires the
+original evidence. Forecast replay verifies internal consistency, not the
+signature or trust chain of an external TSA or transparency-log receipt.

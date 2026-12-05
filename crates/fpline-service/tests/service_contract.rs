@@ -1634,6 +1634,8 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
         let mut raw_ledger = LedgerStore::open(legacy_dir.join("ledger"), "local_testfs").expect("open raw ledger");
         let legacy_ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).unwrap();
         let valid_payload = br#"{"fact_id":"ff_legacy","company_id":"C000118","form_kind":"FORM-6","report_year":2024,"schedule":"P700","line_code":"L09","account":"300","amount_mantissa":"100000000","amount_scale":6,"amount_unit":"USD","effective_utc_ns":"1704067200000000000","decision_utc_ns":"1711929600000000000"}"#;
+        let mut legacy_cas = fpline_object::CasStore::open(legacy_dir.join("cas")).unwrap();
+        let (source, _) = legacy_cas.put_bytes(valid_payload).unwrap();
         raw_ledger
             .append_batch(
                 ContextId::CellFil,
@@ -1646,7 +1648,7 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
                     subject: "ff_legacy".into(),
                     kind: "filing.fact".into(),
                     lane: "public".into(),
-                    cas_root: None,
+                    cas_root: Some(source.root),
                     refs: vec![],
                     payload: valid_payload.to_vec(),
                 }],

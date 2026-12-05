@@ -18,7 +18,7 @@ use fpline_envelope::{
     JsonValue, McpRoute, Refusal, json,
 };
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
-use fpline_projection::{FilingQuery, ProjectionCut};
+use fpline_projection::FilingQuery;
 use fpline_registry::open_queue::{
     OpenStatus, OwnerDecisionInput, OwnerDecisionRecord, parse_iso_timestamp_unix_secs,
 };
@@ -32,11 +32,15 @@ use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
-    ServiceNode, ServiceReply, decode_filing_delta, hex_bytes, json_u64, optional_bool_arg,
+    ServiceNode, ServiceReply, hex_bytes, json_u64, optional_bool_arg,
     optional_opt_str_arg, optional_str_arg, request_fingerprint, scoped_idem_key, wall_clock_seconds,
 };
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
+
+#[cfg(feature = "m0")]
+#[path = "forecast_record.rs"]
+mod forecast_record;
 
 fn is_cid(id: &str) -> bool {
     id.len() == 7 && id.starts_with('C') && id.as_bytes()[1..].iter().all(u8::is_ascii_digit)
@@ -47,6 +51,8 @@ pub(crate) struct StoredForecast {
     pub registration: fpline_forecast::ForecastRegistration,
     pub nonce: fpline_forecast::BlindingNonce,
     pub commitment: fpline_forecast::BlindedCommitment,
+    /// An indeterminate append retains its private reveal without publishing the draft.
+    pub committed: bool,
     pub resolved: bool,
     pub resolution_digest: Option<fpline_core::Digest>,
 }
@@ -371,6 +377,7 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             if session.roles.contains(&ServiceRoleCap::OperatorRead)
                 && let Some(fc) = self.forecasts.get(id)
+                && fc.committed
                 && (fc.registration.author_principal == session.principal_id
                     || session.roles.contains(&ServiceRoleCap::RepairAdmin))
             {
@@ -1198,10 +1205,7 @@ impl ServiceNode {
                 vec![],
             );
         }
-        let as_of = match optional_opt_str_arg(args, "as_of") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.get", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]),
-        };
+        let explicit_cut = args.get("as_of").is_some_and(|value| value != &JsonValue::Null);
         let latest_at_cut = args.get("vintage").and_then(JsonValue::as_str) == Some("latest-at-cut");
         let vintage_seq = match args.get("vintage") {
             None | Some(JsonValue::Null) => None,
@@ -1227,110 +1231,101 @@ impl ServiceNode {
             Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.get", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
         };
 
-        let (required_cut, max_fil_seq, cut_anchor_digest) = if let Some(ref anc_id) = as_of {
-            let Some(anc) = self.anchor_at(anc_id) else {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.get",
-                    201,
-                    "UnknownAnchor",
-                    "Requested --as-of anchor does not exist in this service node.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            };
-            let seq = anc
-                .contexts
-                .get(&ContextId::CellFil)
-                .map_or(0, |h| h.seq);
-            let cut = ProjectionCut::from_heads(
-                anc_id.clone(),
-                BTreeMap::from([("CELL-FIL".into(), seq)]),
-            );
-            (Some(cut), Some(seq), Some(anc.digest().to_hex()))
-        } else {
-            (None, None, None)
+        // Resolve readiness once. An explicitly allowed fallback is the ready
+        // cut, never the requested newer cut with old projection data attached.
+        let cut = match self.filing_read_cut(session, "filing.get", args, allow_older_cut) {
+            Ok(cut) => cut,
+            Err(reply) => return *reply,
         };
-
-        // Always check projection cut/rebuild readiness first (preserving 540/541 guards).
-        let query = FilingQuery {
-            allow_older_cut,
-            required_cut,
-            ..FilingQuery::default()
+        let at_cut = |reply| self.filing_reply_at_cut(reply, &cut);
+        let ans = match self.projection.query_filing_facts(&FilingQuery::default()) {
+            Ok(answer) => answer,
+            Err(error) => return at_cut(self.filing_projection_error(session, "filing.get", &error)),
         };
-        let ans = match self.projection.query_filing_facts(&query) {
-            Ok(a) => a,
-            Err(e) => {
-                let (code, exit) = match e.refusal_code() {
-                    Some("FPLINE-REF-540") => (540, ExitCode::Degraded),
-                    Some("FPLINE-REF-541") => (541, ExitCode::Degraded),
-                    Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
-                    _ => (542, ExitCode::Degraded),
-                };
-                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.get", code, "ProjectionUnavailable", &e.to_string(), exit, vec![]);
+        let cap = cut.context_heads.get(ContextId::CellFil.as_str()).copied().unwrap_or(0);
+        let mut revisions = BTreeMap::new();
+        let mut verified_seq = 0_u64;
+        for batch in self.ledger.batches_for(ContextId::CellFil).iter()
+            .take_while(|batch| batch.seq <= cap)
+        {
+            if verified_seq.checked_add(1) != Some(batch.seq) {
+                return at_cut(self.filing_projection_error(session, "filing.get",
+                    &fpline_projection::ProjectionError::CutIntegrityViolation {
+                        detail: "filing authority prefix is not contiguous".into(),
+                    },
+                ));
             }
-        };
-
-        let effective_cap = max_fil_seq.unwrap_or_else(|| {
-            ans.anchor.context_heads.get("CELL-FIL").copied().unwrap_or(0)
-        });
-        let revisions: BTreeMap<_, _> = self.ledger.batches_for(ContextId::CellFil).iter()
-            .take_while(|batch| batch.seq <= effective_cap)
-            .flat_map(|batch| batch.deltas.iter()
-                .filter(|delta| delta.kind == "filing.fact" && delta.subject == fact_id)
-                .filter_map(|delta| decode_filing_delta(batch.seq, delta).map(|row| (batch.seq, row))))
-            .collect();
+            let checked = match self.project_filing_batch(batch) {
+                Ok(batch) => batch,
+                Err(error) => return at_cut(self.filing_projection_error(session, "filing.get", &error)),
+            };
+            verified_seq = batch.seq;
+            for event in checked.events {
+                if let fpline_projection::ProjectionEvent::UpsertFilingFact(row) = event
+                    && row.fact_id == fact_id
+                {
+                    revisions.insert(batch.seq, row);
+                }
+            }
+        }
+        if verified_seq != cap {
+            return at_cut(self.filing_projection_error(session, "filing.get",
+                &fpline_projection::ProjectionError::CutIntegrityViolation {
+                    detail: "filing authority prefix does not reach the served cut".into(),
+                },
+            ));
+        }
         if vintage_seq.is_none() && !latest_at_cut && revisions.len() > 1 {
             let vintages: Vec<_> = revisions.keys().take(12).copied().collect();
             let choices = vintages.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
             let suffix = if revisions.len() > 12 { ", …" } else { "" };
-            let cut = as_of.or(Some(ans.anchor.anchor_id));
-            return self.reply_vintage_required(
-                session, fact_id, cut, vintages,
+            return at_cut(self.reply_vintage_required(
+                session, fact_id, Some(cut.anchor_id.clone()), vintages,
                 format!("vintage_required: use --vintage latest-at-cut or an explicit CELL-FIL sequence: {choices}{suffix}."),
-            );
+            ));
         }
-        if vintage_seq.is_some_and(|wanted| wanted > effective_cap) {
-            return self.reply_refusal_for(
+        if vintage_seq.is_some_and(|wanted| wanted > cap) {
+            return at_cut(self.reply_refusal_for(
                 Some(session), Some("CELL-FIL"), "filing.get", 208, "AvailabilityLookahead",
-                "The requested CELL-FIL sequence is later than the selected cut.", ExitCode::DomainLaw, vec![],
-            );
+                "The requested CELL-FIL sequence is later than the served cut.", ExitCode::DomainLaw, vec![],
+            ));
         }
 
-        // Historical reads use the retained authority revisions rather than the latest projected row.
-        let (row, served_from) = if max_fil_seq.is_some() || vintage_seq.is_some() {
-            let mut revisions = revisions;
+        let (row, served_from) = if explicit_cut || vintage_seq.is_some() {
             let matched = match vintage_seq {
                 Some(wanted) => revisions.remove(&wanted),
                 None => revisions.pop_last().map(|(_, row)| row),
             };
             let Some(historical) = matched else {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.get",
-                    201,
-                    "FactNotFound",
-                    "Requested filing fact_id was not found at the selected --as-of cut / --vintage.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+                return at_cut(self.reply_refusal_for(
+                    Some(session), Some("CELL-FIL"), "filing.get", 201, "FactNotFound",
+                    "Requested filing fact_id was not found at the served cut / vintage.",
+                    ExitCode::DomainLaw, vec![],
+                ));
             };
             (historical, "ledger_cut")
         } else {
-            let Some(live) = ans.value.into_iter().find(|r| r.fact_id == fact_id) else {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.get",
-                    201,
-                    "FactNotFound",
-                    "Requested filing fact_id was not found at the current cut.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+            let Some(live) = ans.value.into_iter().find(|row| row.fact_id == fact_id) else {
+                if !revisions.is_empty() {
+                    return at_cut(self.filing_projection_error(session, "filing.get",
+                        &fpline_projection::ProjectionError::CutIntegrityViolation {
+                            detail: "projected filing is missing its verified authority revision".into(),
+                        },
+                    ));
+                }
+                return at_cut(self.reply_refusal_for(
+                    Some(session), Some("CELL-FIL"), "filing.get", 201, "FactNotFound",
+                    "Requested filing fact_id was not found at the served cut.",
+                    ExitCode::DomainLaw, vec![],
+                ));
             };
+            if revisions.last_key_value().map(|(_, row)| row) != Some(&live) {
+                return at_cut(self.filing_projection_error(session, "filing.get",
+                    &fpline_projection::ProjectionError::CutIntegrityViolation {
+                        detail: "projected filing differs from its verified authority revision".into(),
+                    },
+                ));
+            }
             (live, "projection")
         };
 
@@ -1356,15 +1351,16 @@ impl ServiceNode {
             "projection_backend".into(),
             JsonValue::string(ans.backend.as_str()),
         );
-        if let Some(anc_dig) = cut_anchor_digest {
-            data.insert("cut_anchor_digest".into(), JsonValue::string(anc_dig));
+        if explicit_cut {
+            let anchor = self.anchor_at(&cut.anchor_id).expect("validated served filing anchor");
+            data.insert("cut_anchor_digest".into(), JsonValue::string(anchor.digest().to_hex()));
         } else {
             data.insert(
                 "projection_digest".into(),
                 JsonValue::string(hex_bytes(&ans.projection_digest)),
             );
         }
-        let served_anchor = as_of.unwrap_or(ans.anchor.anchor_id);
+        let served_anchor = cut.anchor_id;
         self.reply_ok(
             "filing.get",
             Some(served_anchor),
@@ -1766,11 +1762,14 @@ impl ServiceNode {
         }
         let mut facts = BTreeMap::new();
         for batch in batches.iter().take_while(|batch| batch.seq <= cut_seq) {
-            for delta in batch.deltas.iter().filter(|delta| delta.kind == "filing.fact") {
-                let Some(row) = decode_filing_delta(batch.seq, delta) else {
-                    return cut_error();
-                };
-                facts.insert(row.fact_id.clone(), row);
+            let checked = match self.project_filing_batch(batch) {
+                Ok(batch) => batch,
+                Err(error) => return self.filing_projection_error(session, verb, &error),
+            };
+            for event in checked.events {
+                if let fpline_projection::ProjectionEvent::UpsertFilingFact(row) = event {
+                    facts.insert(row.fact_id.clone(), row);
+                }
             }
         }
         let facts: Vec<_> = facts.into_values()
@@ -3299,6 +3298,14 @@ impl ServiceNode {
             }
         }
 
+        if self.ledger.is_degraded(ContextId::CellFcst).is_some() {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-FCST"), "forecast.register", 542, "WriterDegraded",
+                "CELL-FCST has an unresolved persistence fault; reconcile the retained ledger and reveal vault before retrying.",
+                ExitCode::Degraded, vec![],
+            );
+        }
+
         let Some(question_id) = args.get("question_id").and_then(JsonValue::as_str) else {
             return self.reply_refusal("forecast.register", 201, "MissingQuestionId", "forecast register requires question_id.", ExitCode::Usage, vec![]);
         };
@@ -3474,6 +3481,7 @@ impl ServiceNode {
                 registration: reg,
                 nonce,
                 commitment: commitment.clone(),
+                committed: false,
                 resolved: false,
                 resolution_digest: None,
             },
@@ -3560,11 +3568,23 @@ impl ServiceNode {
         ) {
             Ok(r) => r,
             Err(e) => {
+                if matches!(&e, LedgerError::PersistenceFault { .. }) {
+                    // Rename may already have published the commitment. Keep its only
+                    // opening until authoritative recovery settles whether it committed.
+                    return self.reply_refusal_for(
+                        Some(session), Some("CELL-FCST"), "forecast.register", 505, "Indeterminate",
+                        &format!("Forecast commitment publication is indeterminate; its private reveal is retained for recovery: {e}"),
+                        ExitCode::Indeterminate, vec![],
+                    );
+                }
                 self.forecasts.remove(&reg_id);
                 let _ = self.persist_forecast_vault();
                 return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
+        if let Some(stored) = self.forecasts.get_mut(&reg_id) {
+            stored.committed = true;
+        }
         let _ = self
             .supervisor
             .record_verified_commit(ContextId::CellFcst.as_str(), receipt.seq);
@@ -3678,10 +3698,17 @@ impl ServiceNode {
                 IdempotencyDecision::Fresh => {}
             }
         }
+        if self.ledger.is_degraded(ContextId::CellFcst).is_some() {
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "WriterDegraded",
+                "CELL-FCST has an unresolved persistence fault; reconcile the retained ledger and reveal vault before retrying.",
+                ExitCode::Degraded, vec![],
+            );
+        }
         let Some(reg_id) = args.get("registration_id").and_then(JsonValue::as_str) else {
             return self.reply_refusal("forecast.resolve", 201, "MissingRegistrationId", "forecast resolve requires registration_id.", ExitCode::Usage, vec![]);
         };
-        let Some(stored) = self.forecasts.get(reg_id) else {
+        let Some(stored) = self.forecasts.get(reg_id).filter(|stored| stored.committed) else {
             return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
         };
         // Record-level ownership wall (INV-SUB-32): another non-admin principal cannot resolve this forecast!
@@ -3924,56 +3951,11 @@ impl ServiceNode {
             }
         };
 
-        let mut data = BTreeMap::new();
-        data.insert("registration_id".into(), JsonValue::string(&resolved.registration_id));
-        data.insert("disposition".into(), JsonValue::string(resolved.disposition.as_str()));
-        data.insert(
-            "resolution_digest".into(),
-            JsonValue::string(resolved.resolution_digest.to_hex()),
-        );
-        if let Some(ref s) = resolved.primary_score {
-            data.insert("rule".into(), JsonValue::string(format!("{:?}", s.contract().rule())));
-            data.insert(
-                "primary_loss".into(),
-                match s.loss().finite() {
-                    Some(v) => JsonValue::string(format!("{:.12}", v.get())),
-                    None => JsonValue::string("+inf"),
-                },
-            );
-        }
-        if let Some(ref s) = resolved.secondary_log_score {
-            data.insert(
-                "log_loss".into(),
-                match s.loss().finite() {
-                    Some(v) => JsonValue::string(format!("{:.12}", v.get())),
-                    None => JsonValue::string("+inf"),
-                },
-            );
-        }
-
-        if let Some(cov) = resolved.coverage_diagnostic {
-            data.insert("interval_covered".into(), JsonValue::Bool(cov.covered()));
-        }
-
-        // Persist all inputs needed to independently replay `resolution_digest` in CAS + CELL-FCST.
-        let mut cas_map = data.clone();
-        cas_map.insert("question_id".into(), JsonValue::string(&disc_question));
-        cas_map.insert("respondent_id".into(), JsonValue::string(&disc_respondent));
-        cas_map.insert(
-            "receipt_unix_secs".into(),
-            JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0)),
-        );
-        cas_map.insert(
-            "disclosure_unix_secs".into(),
-            JsonValue::unsigned(u64::try_from(disclosure_ts).unwrap_or(0)),
-        );
-        cas_map.insert("trust_anchor_digest".into(), JsonValue::string(trust_anchor_digest.to_hex()));
-        cas_map.insert("receipt_token_digest".into(), JsonValue::string(token_digest.to_hex()));
-        cas_map.insert("proof_hex".into(), JsonValue::string(proof_hex.trim()));
-        cas_map.insert("disclosure_locator".into(), JsonValue::string(locator));
-        cas_map.insert(
-            "observation_source_digest".into(),
-            JsonValue::string(observation_source_digest.to_hex()),
+        let mut data = forecast_record::resolution_data(&resolved);
+        // Record every digest-bearing operand, including exact outcome bits and the
+        // receipt variant. A rounded score cannot reconstruct its observation.
+        let mut cas_map = forecast_record::resolution_record(
+            &resolved, &receipt, &disclosure, outcome.as_ref(), void_reason.as_deref(),
         );
         if let Some(ref key) = scoped_key {
             cas_map.insert("_idem_key".into(), JsonValue::string(key));
@@ -4031,6 +4013,13 @@ impl ServiceNode {
         ) {
             Ok(r) => r,
             Err(e) => {
+                if matches!(&e, LedgerError::PersistenceFault { .. }) {
+                    return self.reply_refusal_for(
+                        Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate",
+                        &format!("Forecast resolution publication is indeterminate; recover CELL-FCST before retrying: {e}"),
+                        ExitCode::Indeterminate, vec![],
+                    );
+                }
                 return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
@@ -4341,37 +4330,56 @@ impl ServiceNode {
         Ok(())
     }
 
-    /// Reload private forecast reveal vault on daemon startup and reconcile resolved IDs
-    /// against committed `CELL-FCST` `forecast.resolve` deltas.
+    /// Recover forecast state from verified CELL-FCST records and their private openings.
+    /// The vault's cached resolution flags never define authority.
     #[cfg(feature = "m0")]
     pub(crate) fn reload_forecast_vault(&mut self) -> Result<(), String> {
-        let path = self.data_dir.join("ops/forecast_vault.json");
-        if !path.is_file() {
-            return Ok(());
-        }
-        let raw = std::fs::read(&path).map_err(|e| format!("read forecast vault: {e}"))?;
-        let val = json::parse(&raw).map_err(|e| format!("parse forecast vault: {e}"))?;
-        let Some(JsonValue::Array(entries)) = val.get("entries") else {
-            return Err("forecast vault missing entries array".into());
-        };
-        let mut committed_in_ledger = std::collections::BTreeSet::new();
-        let mut resolved_in_ledger: BTreeMap<String, Option<fpline_core::Digest>> = BTreeMap::new();
+        let mut committed_in_ledger = BTreeMap::new();
+        let mut resolved_in_ledger = BTreeMap::new();
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
+                if d.kind != "forecast.commit" && d.kind != "forecast.resolve" {
+                    continue;
+                }
+                let root = d.cas_root.ok_or("committed forecast record missing CAS root")?;
+                let (_, bytes) = self.cas.get_verified(root)
+                    .map_err(|error| format!("forecast record CAS verification: {error}"))?;
+                if bytes != d.payload {
+                    return Err("forecast record CAS bytes disagree with the authority log".into());
+                }
+                let record = json::parse(&d.payload)
+                    .map_err(|error| format!("committed forecast record: {error}"))?;
+                if record.get("registration_id").and_then(JsonValue::as_str) != Some(d.subject.as_str()) {
+                    return Err("forecast record subject disagrees with registration_id".into());
+                }
                 if d.kind == "forecast.commit" {
-                    committed_in_ledger.insert(d.subject.clone());
-                } else if d.kind == "forecast.resolve" {
-                    let rd = json::parse(&d.payload)
-                        .ok()
-                        .and_then(|v| {
-                            v.get("resolution_digest")
-                                .and_then(JsonValue::as_str)
-                                .and_then(|s| fpline_core::Digest::parse_hex(s).ok())
-                        });
-                    resolved_in_ledger.insert(d.subject.clone(), rd);
+                    if committed_in_ledger.insert(d.subject.clone(), record).is_some() {
+                        return Err("duplicate forecast commitment in CELL-FCST".into());
+                    }
+                } else {
+                    if !committed_in_ledger.contains_key(&d.subject) {
+                        return Err("forecast resolution precedes its commitment".into());
+                    }
+                    if resolved_in_ledger.insert(d.subject.clone(), record).is_some() {
+                        return Err("duplicate forecast resolution in CELL-FCST".into());
+                    }
                 }
             }
         }
+        let path = self.data_dir.join("ops/forecast_vault.json");
+        let raw = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && committed_in_ledger.is_empty() => return Ok(()),
+            Err(error) => return Err(format!("committed forecast reveal vault unavailable: {error}")),
+        };
+        let val = json::parse(&raw).map_err(|error| format!("parse forecast vault: {error}"))?;
+        if val.get("schema").and_then(JsonValue::as_str) != Some("fpline.forecast_vault/1") {
+            return Err("unsupported forecast vault schema".into());
+        }
+        let Some(JsonValue::Array(entries)) = val.get("entries") else {
+            return Err("forecast vault missing entries array".into());
+        };
+        let mut recovered = BTreeMap::new();
         let parse_bits = |obj: &JsonValue, key: &str| -> Result<fpline_core::CanonicalF64, String> {
             let s = obj
                 .get(key)
@@ -4383,6 +4391,13 @@ impl ServiceNode {
         };
 
         for item in entries {
+            let expected_id = item.get("registration_id").and_then(JsonValue::as_str)
+                .ok_or("forecast vault entry missing registration_id")?;
+            // A crash before publication can leave a private draft. It cannot create
+            // a forecast without a matching authoritative commitment.
+            let Some(committed) = committed_in_ledger.get(expected_id) else {
+                continue;
+            };
             let question_id = item
                 .get("question_id")
                 .and_then(JsonValue::as_str)
@@ -4414,7 +4429,10 @@ impl ServiceNode {
                 .get("disclosure_search_rule")
                 .and_then(JsonValue::as_str)
                 .ok_or("vault entry missing disclosure_search_rule")?;
-            let is_nowcast = matches!(item.get("is_nowcast_at_issue"), Some(JsonValue::Bool(true)));
+            let Some(JsonValue::Bool(is_nowcast)) = item.get("is_nowcast_at_issue") else {
+                return Err("vault entry missing is_nowcast_at_issue".into());
+            };
+            let is_nowcast = *is_nowcast;
             let law_val = item.get("law").ok_or("vault entry missing law")?;
             let law_kind = law_val
                 .get("kind")
@@ -4472,14 +4490,15 @@ impl ServiceNode {
                 }
                 _ => return Err("vault entry unknown law kind".into()),
             };
-            let mut source_digests = Vec::new();
-            if let Some(JsonValue::Array(arr)) = item.get("source_digests") {
-                for s in arr {
-                    let hex_s = s.as_str().ok_or("vault source_digest must be string")?;
-                    let d = fpline_core::Digest::parse_hex(hex_s)
-                        .map_err(|e| format!("vault source_digest: {e}"))?;
-                    source_digests.push(d);
-                }
+            let Some(JsonValue::Array(arr)) = item.get("source_digests") else {
+                return Err("vault entry missing source_digests".into());
+            };
+            let mut source_digests = Vec::with_capacity(arr.len());
+            for s in arr {
+                let hex_s = s.as_str().ok_or("vault source_digest must be string")?;
+                let d = fpline_core::Digest::parse_hex(hex_s)
+                    .map_err(|e| format!("vault source_digest: {e}"))?;
+                source_digests.push(d);
             }
             let reg = fpline_forecast::ForecastRegistration::freeze(
                 self.sessions.active_world().clone(),
@@ -4505,47 +4524,46 @@ impl ServiceNode {
                 .map_err(|e| format!("vault nonce: {e}"))?;
             let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
             let reg_id = commitment.registration_id.clone();
-            if let Some(expected_id) = item.get("registration_id").and_then(JsonValue::as_str)
-                && expected_id != reg_id
-            {
+            if expected_id != reg_id {
                 return Err(format!(
                     "forecast vault integrity failure: stored registration_id '{expected_id}' disagrees with blinded ID '{reg_id}'"
                 ));
             }
-            if let Some(expected_commit) = item.get("commitment_digest").and_then(JsonValue::as_str)
-                && commitment.commitment_digest.to_hex() != expected_commit
-            {
+            let expected_commit = item.get("commitment_digest").and_then(JsonValue::as_str)
+                .ok_or("forecast vault entry missing commitment_digest")?;
+            if commitment.commitment_digest.to_hex() != expected_commit {
                 return Err(format!(
                     "forecast vault integrity failure for {reg_id}: recomputed commitment does not match stored commitment"
                 ));
             }
-            // Ignore uncommitted vault drafts from a crash before CELL-FCST append;
-            // committed forecasts are always present in both vault and CELL-FCST.
-            if !committed_in_ledger.contains(&reg_id) {
-                continue;
+            if committed.get("commitment_digest").and_then(JsonValue::as_str) != Some(expected_commit)
+                || committed.get("anchor_id").and_then(JsonValue::as_str) != Some(reg.anchor_id.as_str())
+                || committed.get("is_nowcast_at_issue") != Some(&JsonValue::Bool(reg.is_nowcast_at_issue))
+            {
+                return Err(format!("forecast opening disagrees with committed evidence for {reg_id}"));
             }
-            let mut resolved = matches!(item.get("resolved"), Some(JsonValue::Bool(true)));
-            let mut resolution_digest = item
-                .get("resolution_digest")
-                .and_then(JsonValue::as_str)
-                .and_then(|s| fpline_core::Digest::parse_hex(s).ok());
-            if let Some(ledger_rd) = resolved_in_ledger.get(&reg_id) {
-                resolved = true;
-                if resolution_digest.is_none() {
-                    resolution_digest = *ledger_rd;
-                }
-            }
-            self.forecasts.insert(
+            let resolution_digest = resolved_in_ledger.get(&reg_id)
+                .map(|record| forecast_record::replay_resolution(record, &reg, &commitment, nonce))
+                .transpose()?
+                .map(|resolution| resolution.resolution_digest);
+            if recovered.insert(
                 reg_id,
                 StoredForecast {
                     registration: reg,
                     nonce,
                     commitment,
-                    resolved,
+                    committed: true,
+                    resolved: resolution_digest.is_some(),
                     resolution_digest,
                 },
-            );
+            ).is_some() {
+                return Err("duplicate committed forecast opening in private vault".into());
+            }
         }
+        if recovered.len() != committed_in_ledger.len() {
+            return Err("one or more committed forecasts have no private reveal".into());
+        }
+        self.forecasts = recovered;
         Ok(())
     }
 }

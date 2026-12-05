@@ -319,11 +319,11 @@ impl ServiceNode {
 
     /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
     /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
-    /// Fails closed if any committed `filing.fact` delta cannot be decoded.
+    /// Fails closed if any committed filing cannot be decoded or verified against CAS.
     fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let mut batches = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellFil) {
-            match crate::filing_read::project_filing_batch(batch) {
+            match self.project_filing_batch(batch) {
                 Ok(batch) => batches.push(batch),
                 Err(error) => {
                     self.projection.begin_rebuild(error.to_string());
@@ -1877,11 +1877,18 @@ impl ServiceNode {
         };
         let replay;
         let projection = if &cut == self.projection.cut() {
+            if let Err(error) = self.verify_filing_cut(&cut) {
+                return self.filing_reply_at_cut(
+                    self.filing_projection_error(session, "filing.query", &error), &cut,
+                );
+            }
             &self.projection
         } else {
-            replay = match self.replay_filing_cut(cut) {
+            replay = match self.replay_filing_cut(cut.clone()) {
                 Ok(store) => store,
-                Err(error) => return self.filing_projection_error(session, "filing.query", &error),
+                Err(error) => return self.filing_reply_at_cut(
+                    self.filing_projection_error(session, "filing.query", &error), &cut,
+                ),
             };
             &replay
         };
@@ -1898,7 +1905,9 @@ impl ServiceNode {
 
         let ans = match projection.query_filing_facts(&query) {
             Ok(a) => a,
-            Err(error) => return self.filing_projection_error(session, "filing.query", &error),
+            Err(error) => return self.filing_reply_at_cut(
+                self.filing_projection_error(session, "filing.query", &error), &cut,
+            ),
         };
 
         let rows: Vec<JsonValue> = ans
@@ -1948,14 +1957,14 @@ impl ServiceNode {
                     data.insert("aggregate".into(), JsonValue::Null);
                 }
                 Err(e) => {
-                    return self.reply_refusal(
+                    return self.filing_reply_at_cut(self.reply_refusal(
                         "filing.query",
                         101,
                         "AggregateFailed",
                         &e.to_string(),
                         ExitCode::DomainLaw,
                         vec![],
-                    );
+                    ), &cut);
                 }
             }
         }
@@ -2831,10 +2840,7 @@ fn parse_optional_decimal_bound(
 }
 
 pub(crate) fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {
-    let source_cas_digest = delta
-        .cas_root
-        .map(|d| *d.as_bytes())
-        .unwrap_or_else(|| *hash(&delta.payload).as_bytes());
+    let source_cas_digest = *delta.cas_root?.as_bytes();
     if let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) {
         let fact_id = map.get("fact_id").and_then(JsonValue::as_str)?.to_owned();
         let company_id = map.get("company_id").and_then(JsonValue::as_str)?.to_owned();
