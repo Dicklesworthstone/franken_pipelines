@@ -392,6 +392,11 @@ impl ProjectionStore {
         expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
         target_cut: ProjectionCut,
     ) -> Result<Result<[u8; 32], SnapshotRejectReason>, ProjectionError> {
+        if target_cut.anchor_id.is_empty() || target_cut.anchor_digest == [0u8; 32] {
+            return Ok(Err(SnapshotRejectReason::CutMismatch(
+                "target cut must carry a non-empty anchor_id and non-zero anchor_digest".into(),
+            )));
+        }
         let decoded = match decode_verified_snapshot(bytes, self.amount_scale(), expected_hwms) {
             Ok(d) => d,
             Err(reason) => return Ok(Err(reason)),

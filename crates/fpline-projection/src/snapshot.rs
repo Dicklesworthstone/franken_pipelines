@@ -260,7 +260,17 @@ pub fn decode_verified_snapshot(
         .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
 
     let anchor_id = cur.read_str()?;
+    if anchor_id.is_empty() {
+        return Err(SnapshotRejectReason::CorruptFrame(
+            "cut.anchor_id must not be empty".into(),
+        ));
+    }
     let anchor_digest = cur.read_array32()?;
+    if anchor_digest == [0u8; 32] {
+        return Err(SnapshotRejectReason::CorruptFrame(
+            "cut.anchor_digest must not be all-zero".into(),
+        ));
+    }
     let head_count = cur.read_count("cut.context_heads")?;
     let mut context_heads = BTreeMap::new();
     for _ in 0..head_count {
@@ -317,8 +327,9 @@ pub fn decode_verified_snapshot(
     }
 
     let fact_count = cur.read_count("facts")?;
-    let mut facts = Vec::with_capacity(fact_count);
+    let mut facts = Vec::with_capacity(fact_count.min(cur.remaining() / 64).min(65_536));
     let mut seen_facts = BTreeSet::new();
+    let mut prev_fact_ord: Option<(OrderedDecimalKey, String)> = None;
     for _ in 0..fact_count {
         let stored_key_bytes = cur.read_array16()?;
         let stored_key = OrderedDecimalKey::from_slice(&stored_key_bytes)
@@ -369,12 +380,22 @@ pub fn decode_verified_snapshot(
                 row.fact_id
             )));
         }
+        if let Some((ref prev_key, ref prev_id)) = prev_fact_ord
+            && (computed_key, row.fact_id.as_str()) <= (*prev_key, prev_id.as_str())
+        {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "facts not in canonical wire order at '{}'",
+                row.fact_id
+            )));
+        }
+        prev_fact_ord = Some((computed_key, row.fact_id.clone()));
         facts.push((computed_key, row));
     }
 
     let tariff_count = cur.read_count("tariffs")?;
-    let mut tariffs = Vec::with_capacity(tariff_count);
+    let mut tariffs = Vec::with_capacity(tariff_count.min(cur.remaining() / 48).min(65_536));
     let mut seen_tariffs = BTreeSet::new();
+    let mut prev_tariff_id: Option<String> = None;
     for _ in 0..tariff_count {
         let tariff_id = cur.read_str()?;
         let context = cur.read_str()?;
@@ -390,6 +411,14 @@ pub fn decode_verified_snapshot(
                 "duplicate tariff_id '{tariff_id}'"
             )));
         }
+        if let Some(ref prev_id) = prev_tariff_id
+            && tariff_id.as_str() <= prev_id.as_str()
+        {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "tariffs not in canonical wire order at '{tariff_id}'"
+            )));
+        }
+        prev_tariff_id = Some(tariff_id.clone());
         tariffs.push(TariffTextRow {
             tariff_id,
             context,
@@ -410,9 +439,7 @@ pub fn decode_verified_snapshot(
         )));
     }
 
-    // Enforce canonical ordering before computing digest.
-    facts.sort_by(|(ka, ra), (kb, rb)| ka.cmp(kb).then_with(|| ra.fact_id.cmp(&rb.fact_id)));
-    tariffs.sort_by(|a, b| a.tariff_id.cmp(&b.tariff_id));
+    // Canonical wire order has already been strictly verified above; recompute digest directly.
 
     let fact_refs: Vec<(OrderedDecimalKey, &FilingFactRow)> =
         facts.iter().map(|(k, r)| (*k, r)).collect();

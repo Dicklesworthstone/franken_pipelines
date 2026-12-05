@@ -215,6 +215,115 @@ fn warm_checkpoint_rejects_corruption_truncation_scale_hwm_and_cut_drift() {
     ));
 }
 
+fn rechecksum_frame(body: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(16 + body.len() + 36);
+    frame.extend_from_slice(MAGIC);
+    frame.extend_from_slice(&KIND_PROJ_SEG.to_le_bytes());
+    frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    frame.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    frame.extend_from_slice(body);
+    // Portable CRC32C (Castagnoli) matching snapshot.rs
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in &frame {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0x82F6_3B78
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc = !crc;
+    frame.extend_from_slice(&crc.to_le_bytes());
+    let trailer = hash(&frame);
+    frame.extend_from_slice(trailer.as_bytes());
+    frame
+}
+
+#[test]
+fn warm_checkpoint_rejects_oversized_counts_without_oom_empty_anchor_and_out_of_order_rows() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let (batches, cut, hwms) = fixture_batches();
+    let mut producer = ProjectionStore::open_segments(scale.clone());
+    producer.rebuild_from_log(&batches, cut.clone()).expect("rebuild");
+    let valid = producer.export_verified_snapshot().expect("export");
+
+    // 1. Crafted frame with empty anchor_id (re-checksummed) must fail with CorruptFrame.
+    let mut empty_anchor_body = Vec::new();
+    empty_anchor_body.extend_from_slice(&[0x11u8; 32]); // stored_digest
+    empty_anchor_body.extend_from_slice(&(6u32).to_le_bytes());
+    empty_anchor_body.extend_from_slice(b"amount");
+    empty_anchor_body.push(DEFAULT_AMOUNT_SCALE);
+    empty_anchor_body.extend_from_slice(&(0u32).to_le_bytes()); // empty anchor_id
+    empty_anchor_body.extend_from_slice(&[0x22u8; 32]);
+    let empty_anchor_frame = rechecksum_frame(&empty_anchor_body);
+    assert!(matches!(
+        decode_verified_snapshot(&empty_anchor_frame, &scale, &hwms),
+        Err(SnapshotRejectReason::CorruptFrame(ref msg)) if msg.contains("anchor_id")
+    ));
+
+    // 2. Crafted tiny frame declaring fact_count = 5_000_000 (re-checksummed) must fail with
+    //    CorruptFrame (EOF) without attempting a 1.5 GB upfront Vec allocation!
+    let mut oom_body = Vec::new();
+    oom_body.extend_from_slice(&[0x11u8; 32]); // stored_digest
+    oom_body.extend_from_slice(&(6u32).to_le_bytes());
+    oom_body.extend_from_slice(b"amount");
+    oom_body.push(DEFAULT_AMOUNT_SCALE);
+    oom_body.extend_from_slice(&(cut.anchor_id.len() as u32).to_le_bytes());
+    oom_body.extend_from_slice(cut.anchor_id.as_bytes());
+    oom_body.extend_from_slice(&cut.anchor_digest);
+    oom_body.extend_from_slice(&(cut.context_heads.len() as u32).to_le_bytes());
+    for (ctx, seq) in &cut.context_heads {
+        oom_body.extend_from_slice(&(ctx.len() as u32).to_le_bytes());
+        oom_body.extend_from_slice(ctx.as_bytes());
+        oom_body.extend_from_slice(&seq.to_le_bytes());
+    }
+    oom_body.extend_from_slice(&(hwms.len() as u32).to_le_bytes());
+    for (ctx, (seq, dig)) in &hwms {
+        oom_body.extend_from_slice(&(ctx.len() as u32).to_le_bytes());
+        oom_body.extend_from_slice(ctx.as_bytes());
+        oom_body.extend_from_slice(&seq.to_le_bytes());
+        oom_body.extend_from_slice(dig);
+    }
+    oom_body.extend_from_slice(&5_000_000u32.to_le_bytes()); // malicious fact_count
+    let oom_frame = rechecksum_frame(&oom_body);
+    assert!(matches!(
+        decode_verified_snapshot(&oom_frame, &scale, &hwms),
+        Err(SnapshotRejectReason::CorruptFrame(_))
+    ));
+
+    // 3. Out-of-order facts in a re-checksummed frame must be rejected (never silently re-sorted).
+    //    In fixture_batches, ff_2025_002 (-42.5M) precedes ff_2025_001 (+12.3T) in canonical order.
+    let valid_body = &valid[16..valid.len() - 36];
+    let f2_pos = valid_body
+        .windows(b"ff_2025_002".len())
+        .position(|w| w == b"ff_2025_002")
+        .expect("ff_2025_002 offset")
+        - 20; // 16-byte OrderedDecimalKey + 4-byte str len
+    let f1_pos = valid_body
+        .windows(b"ff_2025_001".len())
+        .position(|w| w == b"ff_2025_001")
+        .expect("ff_2025_001 offset")
+        - 20;
+    let tariffs_pos = valid_body
+        .windows(b"trf_oil_342_3".len())
+        .position(|w| w == b"trf_oil_342_3")
+        .expect("tariff offset")
+        - 8; // 4-byte tariff_count + 4-byte str len
+    assert!(f2_pos < f1_pos && f1_pos < tariffs_pos);
+    let mut swapped_body = Vec::with_capacity(valid_body.len());
+    swapped_body.extend_from_slice(&valid_body[..f2_pos]);
+    swapped_body.extend_from_slice(&valid_body[f1_pos..tariffs_pos]);
+    swapped_body.extend_from_slice(&valid_body[f2_pos..f1_pos]);
+    swapped_body.extend_from_slice(&valid_body[tariffs_pos..]);
+    let swapped_frame = rechecksum_frame(&swapped_body);
+    assert!(matches!(
+        decode_verified_snapshot(&swapped_frame, &scale, &hwms),
+        Err(SnapshotRejectReason::CorruptFrame(ref msg)) if msg.contains("canonical wire order")
+    ));
+}
+
 #[cfg(feature = "fsqlite")]
 #[test]
 fn fsqlite_and_segments_warm_checkpoint_cross_backend_bit_parity() {
