@@ -20,6 +20,7 @@ pub struct GateRecordFactRow {
     pub record_id: String,
     pub gate_id: String,
     pub outcome: String,
+    pub claim_kind: String,
     pub measured_denominators: u64,
     pub log_digest: String,
     pub trace_digest: String,
@@ -180,9 +181,15 @@ fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_markdown_files(&p, out);
-        } else if p.extension().and_then(|s| s.to_str()) == Some("md") {
+        } else if meta.is_file() && p.extension().and_then(|s| s.to_str()) == Some("md") {
             out.push(p);
         }
     }
@@ -227,6 +234,12 @@ pub fn load_records_json(path: &Path) -> Result<BTreeMap<String, GateRecordFactR
             .and_then(Json::as_str)
             .unwrap_or("")
             .to_ascii_uppercase();
+        let claim_kind = obj
+            .get("claim_kind")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
         let measured_denominators = match obj.get("measured_denominators") {
             Some(Json::Number(s)) | Some(Json::Str(s)) => s.parse::<u64>().unwrap_or(0),
             _ => 0,
@@ -244,21 +257,34 @@ pub fn load_records_json(path: &Path) -> Result<BTreeMap<String, GateRecordFactR
         let invalidated = obj.get("invalidated").and_then(Json::as_bool).unwrap_or(false)
             || obj.get("withdrawn").and_then(Json::as_bool).unwrap_or(false);
         let composite = obj.get("composite").and_then(Json::as_bool).unwrap_or(false);
-        let children = obj
-            .get("children")
-            .and_then(Json::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let children = match obj.get("children") {
+            None | Some(Json::Null) => Vec::new(),
+            Some(Json::Array(a)) => {
+                let mut kids = Vec::with_capacity(a.len());
+                for v in a {
+                    let Some(s) = v.as_str() else {
+                        return Err(format!(
+                            "gate record `{record_id}` has non-string entry in children[]"
+                        ));
+                    };
+                    kids.push(s.to_owned());
+                }
+                kids
+            }
+            Some(_) => {
+                return Err(format!("gate record `{record_id}` children must be a JSON array"));
+            }
+        };
+        if out.contains_key(&record_id) {
+            return Err(format!("duplicate gate record_id `{record_id}`"));
+        }
         out.insert(
             record_id.clone(),
             GateRecordFactRow {
                 record_id,
                 gate_id,
                 outcome,
+                claim_kind,
                 measured_denominators,
                 log_digest,
                 trace_digest,
@@ -281,14 +307,29 @@ pub fn check_docs(
         let content = fs::read_to_string(path)
             .map_err(|e| format!("read {}: {e}", path.display()))?;
         let display_path = path.display().to_string();
-        let mut in_fence = false;
+        let mut fence: Option<(u8, usize)> = None;
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim_start();
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
+            if let Some((fch, flen)) = fence {
+                let run = trimmed.bytes().take_while(|&b| b == fch).count();
+                if run >= flen && trimmed[run..].trim().is_empty() {
+                    fence = None;
+                }
                 continue;
             }
-            if in_fence || !line.contains("[FACT]") {
+            if let Some(first) = trimmed.as_bytes().first().copied()
+                && (first == b'`' || first == b'~')
+            {
+                let run = trimmed.bytes().take_while(|&b| b == first).count();
+                if run >= 3 {
+                    // CommonMark: backtick info strings cannot contain backticks.
+                    if first == b'~' || !trimmed[run..].contains('`') {
+                        fence = Some((first, run));
+                        continue;
+                    }
+                }
+            }
+            if !line_has_fact_tag(line) {
                 continue;
             }
             fact_lines_checked += 1;
@@ -359,6 +400,17 @@ fn validate_record(
             detail: format!("cited gate record `{gtr_id}` ({}) is invalidated or withdrawn", rec.gate_id),
         });
     }
+    if rec.claim_kind == "D" {
+        violations.push(FactViolation {
+            path: path.to_owned(),
+            line,
+            code: "descriptive_only_gtr",
+            detail: format!(
+                "cited gate record `{gtr_id}` ({}) has claim_kind `D` (descriptive census only; cannot qualify a K/P/R [FACT])",
+                rec.gate_id
+            ),
+        });
+    }
     if rec.outcome != "PASS" {
         violations.push(FactViolation {
             path: path.to_owned(),
@@ -398,6 +450,22 @@ fn validate_record(
         }
     }
     visiting.remove(gtr_id);
+}
+
+fn line_has_fact_tag(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let needle = b"[FACT";
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let next = bytes[i + needle.len()];
+            if matches!(next, b']' | b',' | b';' | b' ' | b'\t') {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 fn is_valid_nonzero_hex64(s: &str) -> bool {
@@ -440,6 +508,7 @@ mod tests {
             record_id: id.into(),
             gate_id: gate.into(),
             outcome: "PASS".into(),
+            claim_kind: "K".into(),
             measured_denominators: 10,
             log_digest: "a".repeat(64),
             trace_digest: "b".repeat(64),
@@ -537,5 +606,61 @@ mod tests {
         let codes: BTreeSet<&str> = rep.violations.iter().map(|v| v.code).collect();
         assert!(codes.contains("composite_missing_child"));
         assert!(codes.contains("non_passing_gtr"));
+    }
+
+    #[test]
+    fn check_facts_catches_qualified_fact_tags_fence_delimiters_descriptive_kind_and_duplicate_ids() {
+        let doc = write_temp_doc(
+            "qualified_and_fence",
+            "```md\n\
+             ~~~\n\
+             [FACT] Still inside backtick fence after mismatched tilde.\n\
+             ```\n\
+             [FACT, D-38] Qualified comma fact without gtr.\n\
+             [FACT; MOR C023] Qualified semicolon fact gtr_dddd000000000001.\n\
+             [FACT V-S] Qualified space fact gtr_dddd000000000002.\n",
+        );
+        let mut r_desc = good_record("gtr_dddd000000000001", "GATE-RB-01");
+        r_desc.claim_kind = "D".into();
+        let r_ok = good_record("gtr_dddd000000000002", "GATE-RB-01");
+        let recs = BTreeMap::from([
+            (r_desc.record_id.clone(), r_desc),
+            (r_ok.record_id.clone(), r_ok),
+        ]);
+        let rep = check_docs(&[doc], &recs).expect("check docs");
+        assert_eq!(rep.fact_lines_checked, 3, "mismatched ~~~ must not close ``` fence");
+        assert!(!rep.ok());
+        let codes: BTreeSet<&str> = rep.violations.iter().map(|v| v.code).collect();
+        assert!(codes.contains("missing_gtr_citation"));
+        assert!(codes.contains("descriptive_only_gtr"));
+
+        // Duplicate record_id in records JSON must fail closed instead of silently overwriting.
+        let dup_json = std::env::temp_dir().join(format!(
+            "xtask_check_facts_dup_{}.json",
+            std::process::id()
+        ));
+        fs::write(
+            &dup_json,
+            r#"{"records":[
+                {"record_id":"gtr_eeee000000000001","gate_id":"G1","outcome":"FAIL","measured_denominators":1,"log_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","trace_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+                {"record_id":"gtr_eeee000000000001","gate_id":"G1","outcome":"PASS","measured_denominators":1,"log_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","trace_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+            ]}"#,
+        )
+        .expect("write dup json");
+        let err = load_records_json(&dup_json).expect_err("duplicate record_id must fail");
+        assert!(err.contains("duplicate gate record_id"), "unexpected err: {err}");
+
+        // Non-string children entry must fail closed instead of silently dropping.
+        let bad_kids = std::env::temp_dir().join(format!(
+            "xtask_check_facts_badkids_{}.json",
+            std::process::id()
+        ));
+        fs::write(
+            &bad_kids,
+            r#"{"records":[{"record_id":"gtr_ffff000000000001","gate_id":"G1","outcome":"PASS","composite":true,"children":[123]}]}"#,
+        )
+        .expect("write bad kids");
+        let err_kids = load_records_json(&bad_kids).expect_err("non-string children must fail");
+        assert!(err_kids.contains("non-string"), "unexpected err: {err_kids}");
     }
 }
