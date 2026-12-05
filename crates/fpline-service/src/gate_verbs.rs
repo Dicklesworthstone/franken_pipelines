@@ -13,8 +13,8 @@ use fpline_envelope::{ExitCode, IdempotencyKey, JsonValue, json};
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
 use fpline_registry::canonical::CanonicalGates;
 use fpline_registry::gate_eval::{
-    CandidateCut, ClaimKind, LogValidationState, OwnerDecisionEvidence, StageKey, WitnessCandidate,
-    WitnessOutcome, evaluate_gates,
+    CandidateCut, ClaimKind, LogValidationState, OwnerDecisionEvidence, StageKey,
+    WitnessCandidate, WitnessOutcome, evaluate_gates,
 };
 use fpline_registry::open_queue::parse_iso_timestamp_unix_secs;
 use fpline_runtime::storage::DurabilityClass;
@@ -44,6 +44,7 @@ pub(crate) struct CommittedGateRecord {
     pub measured_denominators: u64,
     pub log_digest: Digest,
     pub trace_digest: Digest,
+    pub log_valid: bool,
     pub recorded_at_unix: i64,
     pub anchor_id: String,
     pub anchor_digest: Digest,
@@ -99,12 +100,16 @@ impl ServiceNode {
                     Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse::<i64>().unwrap_or(0),
                     _ => 0,
                 };
-                let dig_of = |k: &str| {
+                let parse_opt_dig = |k: &str| {
                     map.get(k)
                         .and_then(JsonValue::as_str)
                         .and_then(|s| Digest::parse_hex(s).ok())
-                        .unwrap_or_else(|| hash(b"fallback"))
+                        .filter(|d| d.as_bytes() != &[0u8; 32])
                 };
+                let log_opt = parse_opt_dig("log_digest");
+                let trace_opt = parse_opt_dig("trace_digest");
+                let log_valid = log_opt.is_some() && trace_opt.is_some();
+                let anchor_digest = parse_opt_dig("anchor_digest").unwrap_or(Digest::from_bytes([0u8; 32]));
                 out.push(CommittedGateRecord {
                     record_id: str_of("record_id"),
                     seq: batch.seq,
@@ -118,11 +123,12 @@ impl ServiceNode {
                     outcome_str: str_of("outcome"),
                     reason: str_of("reason"),
                     measured_denominators: u64_of("measured_denominators"),
-                    log_digest: dig_of("log_digest"),
-                    trace_digest: dig_of("trace_digest"),
+                    log_digest: log_opt.unwrap_or(Digest::from_bytes([0u8; 32])),
+                    trace_digest: trace_opt.unwrap_or(Digest::from_bytes([0u8; 32])),
+                    log_valid,
                     recorded_at_unix: i64_of("recorded_at_unix"),
                     anchor_id: str_of("anchor_id"),
-                    anchor_digest: dig_of("anchor_digest"),
+                    anchor_digest,
                     cas_root: delta.cas_root.map(|d| d.to_hex()).unwrap_or_default(),
                 });
             }
@@ -170,13 +176,19 @@ impl ServiceNode {
     }
 
     /// Derive deterministic `OB-M0-STOP` state from `CELL-GATE` + `CELL-DEC` (`BD-310`).
+    ///
+    /// - Only eligible adverse `FAIL` witnesses (`log_valid && measured_denominators > 0 && claim_kind == K`)
+    ///   open `OB-M0-STOP` or increment `ka_rb_01_fix_cycle` (`NOT-RUN` and ineligible `FAIL` never do).
+    /// - Stop discharge and delivery-stop lifting are tracked per adverse `record_id`, so a later adverse
+    ///   hard stop is never cleared by an earlier `resume` or `continue` from a previous failure.
     pub(crate) fn compute_stop_obligation(&self) -> StopObligationState {
         let gtrs = self.replay_gate_records(None);
         let decs = self.replay_gate_decisions(None);
         let mut state = StopObligationState::default();
         for r in &gtrs {
             let is_hard_stop_gate = matches!(r.gate_id.as_str(), "GATE-RB-01" | "GATE-RB-04" | "KA-RB-01");
-            if is_hard_stop_gate && r.outcome_str == "FAIL" {
+            let eligible = r.log_valid && r.measured_denominators > 0 && r.claim_kind == ClaimKind::K;
+            if is_hard_stop_gate && r.outcome_str == "FAIL" && eligible {
                 if matches!(r.gate_id.as_str(), "GATE-RB-01" | "KA-RB-01") {
                     state.ka_rb_01_fix_cycle += 1;
                 }
@@ -187,14 +199,27 @@ impl ServiceNode {
                     state.triggering_gate = Some(r.gate_id.clone());
                     state.triggering_seq = r.seq;
                 }
-                state.delivery_stopped = true;
+                let lifted_for_record = decs.iter().any(|d| {
+                    d.cited_record_id == r.record_id
+                        && (d.decision == "continue"
+                            || (d.decision == "resume"
+                                && d.lifts_stop
+                                && gtrs.iter().any(|p| {
+                                    p.gate_id == r.gate_id
+                                        && p.seq > r.seq
+                                        && p.outcome_str == "PASS"
+                                        && p.log_valid
+                                        && p.measured_denominators > 0
+                                        && p.claim_kind == ClaimKind::K
+                                })))
+                });
+                if !lifted_for_record {
+                    state.delivery_stopped = true;
+                }
             }
         }
         if let Some(last) = decs.last() {
             state.latest_decision = Some(last.clone());
-            if last.decision == "continue" || (last.decision == "resume" && last.lifts_stop) {
-                state.delivery_stopped = false;
-            }
         }
         state
     }
@@ -354,14 +379,23 @@ impl ServiceNode {
         }
 
         let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
-        let anchor_digest = hash(anchor_id.as_bytes());
+        let anchor_digest = self
+            .anchor_at(&anchor_id)
+            .map(|a| a.digest())
+            .unwrap_or_else(|| hash(anchor_id.as_bytes()));
         let cut_seq = self.ledger.head(ContextId::CellGate).seq;
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
+        let subject = args
+            .get("subject")
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("*")
+            .to_owned();
 
         let cut = CandidateCut {
             commit: commit.to_owned(),
             build_profile: profile.to_owned(),
-            subject: format!("milestone:{milestone}"),
+            subject,
             anchor_id: anchor_id.clone(),
             anchor_digest,
             registry_digest: catalogue.registry_digest(),
@@ -372,6 +406,7 @@ impl ServiceNode {
             target_record_id: None,
         };
 
+        let (owner_decisions, rerun_invalidations) = self.replay_owner_decisions_and_reruns_for_gate_eval(gates);
         let candidates: Vec<WitnessCandidate> = self
             .replay_gate_records(Some(cut_seq))
             .into_iter()
@@ -382,6 +417,32 @@ impl ServiceNode {
                     "NOT-RUN" => WitnessOutcome::NotRun { reason: r.reason.clone() },
                     "KILL-TRIGGERED" => WitnessOutcome::KillTriggered { trigger_id: r.gate_id.clone() },
                     _ => WitnessOutcome::Fail { reason: "unknown outcome".into() },
+                };
+                let pre_exclusion = if matches!(outcome, WitnessOutcome::Pass) {
+                    rerun_invalidations
+                        .iter()
+                        .find(|inv| {
+                            (inv.gate_or_stage == r.gate_id
+                                || inv.gate_or_stage == format!("{}/{}", r.gate_id, r.stage))
+                                && match inv.cell_gate_seq_at_decision {
+                                    Some(dec_gate_seq) => r.seq <= dec_gate_seq,
+                                    None => inv.decided_at_unix >= r.recorded_at_unix,
+                                }
+                        })
+                        .map(|inv| format!("superseded_by_open_decision_rerun:{}", inv.odr_id))
+                } else {
+                    None
+                };
+                let log_state = if r.log_valid {
+                    LogValidationState::Valid {
+                        log_digest: r.log_digest,
+                        trace_digest: r.trace_digest,
+                    }
+                } else {
+                    LogValidationState::Invalid {
+                        violation_id: "corrupt_or_zero_log_digest".into(),
+                        detail: "committed gate witness missing non-zero log_digest/trace_digest".into(),
+                    }
                 };
                 WitnessCandidate {
                     record_id: r.record_id.clone(),
@@ -394,27 +455,23 @@ impl ServiceNode {
                     subject: r.subject,
                     scope: r.scope,
                     registry_digest: catalogue.registry_digest(),
-                    anchor_id: anchor_id.clone(),
-                    anchor_digest,
+                    anchor_id: r.anchor_id,
+                    anchor_digest: r.anchor_digest,
                     witness_anchor_seq: r.seq,
                     claim_kind: r.claim_kind,
                     outcome,
                     measured_denominators: r.measured_denominators,
-                    log_state: LogValidationState::Valid {
-                        log_digest: r.log_digest,
-                        trace_digest: r.trace_digest,
-                    },
+                    log_state,
                     witness_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
                     prerequisite_witnesses: BTreeMap::new(),
                     prerequisite_equivalences: BTreeMap::new(),
                     equivalence_proof: None,
                     owner_decision_id: None,
-                    pre_exclusion: None,
+                    pre_exclusion,
                 }
             })
             .collect();
 
-        let owner_decisions = self.replay_owner_decisions_for_gate_eval();
         let report = match evaluate_gates(&catalogue, &cut, &candidates, &[], &owner_decisions) {
             Ok(r) => r,
             Err(e) => {
@@ -471,8 +528,12 @@ impl ServiceNode {
         )
     }
 
-    fn replay_owner_decisions_for_gate_eval(&self) -> Vec<OwnerDecisionEvidence> {
+    fn replay_owner_decisions_and_reruns_for_gate_eval(
+        &self,
+        gates: &CanonicalGates,
+    ) -> (Vec<OwnerDecisionEvidence>, Vec<GateRerunInvalidation>) {
         let mut out = Vec::new();
+        let mut reruns = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellDec) {
             for delta in &batch.deltas {
                 if delta.kind != "open.decision" {
@@ -490,6 +551,23 @@ impl ServiceNode {
                     .and_then(JsonValue::as_str)
                     .and_then(|s| parse_iso_timestamp_unix_secs(s).ok());
                 let scope = map.get("scope").and_then(JsonValue::as_str).unwrap_or("m0");
+                let cell_gate_seq_at_decision = match map.get("cell_gate_seq_at_decision") {
+                    Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse::<u64>().ok(),
+                    _ => None,
+                };
+                if let Some(JsonValue::Array(arr)) = map.get("gates_rerun") {
+                    for g in arr {
+                        if let Some(raw_g) = g.as_str() {
+                            let canonical = gates.canonical_gate_id(raw_g).unwrap_or(raw_g);
+                            reruns.push(GateRerunInvalidation {
+                                odr_id: odr_id.to_owned(),
+                                gate_or_stage: canonical.to_owned(),
+                                cell_gate_seq_at_decision,
+                                decided_at_unix: decided_unix,
+                            });
+                        }
+                    }
+                }
                 out.push(OwnerDecisionEvidence {
                     open_id: open_id.to_owned(),
                     odr_id: odr_id.to_owned(),
@@ -501,7 +579,7 @@ impl ServiceNode {
                 });
             }
         }
-        out
+        (out, reruns)
     }
 
     /// `fpline gate register` (CI principal only -> CAS + `CELL-GATE` `gtr_`, `BD-097`).
@@ -584,7 +662,10 @@ impl ServiceNode {
         let trace_digest = hash(format!("fpline.trace.v1:{canon_gate}:{stage}:{log_digest}").as_bytes());
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
-        let anchor_digest = hash(anchor_id.as_bytes());
+        let anchor_digest = self
+            .anchor_at(&anchor_id)
+            .map(|a| a.digest())
+            .unwrap_or_else(|| hash(anchor_id.as_bytes()));
 
         let mut idh = Hasher::new();
         idh.update(b"fpline.gtr.v1\0");
@@ -625,7 +706,7 @@ impl ServiceNode {
         ])))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-        payload_map.insert("_idem_outcome_json".into(), JsonValue::string(&outcome_summary));
+        payload_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_summary));
         let payload = match json::encode(&JsonValue::Object(payload_map)) {
             Ok(b) => b,
             Err(e) => return self.reply_refusal("gate.register", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
@@ -683,6 +764,7 @@ impl ServiceNode {
         data.insert("cell_gate_seq".into(), JsonValue::unsigned(receipt.seq));
         data.insert("cas_root".into(), JsonValue::string(cas_manifest.root.to_hex()));
         data.insert("ob_m0_stop_open".into(), JsonValue::Bool(stop_state.open));
+        data.insert("delivery_stopped".into(), JsonValue::Bool(stop_state.delivery_stopped));
         data.insert("ka_rb_01_fix_cycle".into(), JsonValue::unsigned(stop_state.ka_rb_01_fix_cycle));
         self.reply_ok(
             "gate.register",
@@ -808,7 +890,7 @@ impl ServiceNode {
             ("_idem_req_digest".into(), JsonValue::string(&req_digest)),
             ("_idem_principal".into(), JsonValue::string(&session.principal_id)),
             ("_idem_status_ref".into(), JsonValue::string(&decision_id)),
-            ("_idem_outcome_json".into(), JsonValue::string(&outcome_summary)),
+            ("_idem_outcome".into(), JsonValue::string(&outcome_summary)),
         ]));
         let payload = match json::encode(&payload_obj) {
             Ok(b) => b,
@@ -875,6 +957,13 @@ impl ServiceNode {
             format!("recorded {decision_id} ({decision} citing {cite_gtr}, ob_m0_stop_open={})", stop_after.open),
         )
     }
+}
+
+struct GateRerunInvalidation {
+    odr_id: String,
+    gate_or_stage: String,
+    cell_gate_seq_at_decision: Option<u64>,
+    decided_at_unix: i64,
 }
 
 fn gate_record_to_json(r: CommittedGateRecord) -> JsonValue {

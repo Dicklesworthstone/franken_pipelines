@@ -35,6 +35,7 @@ fpline-units = { path = "../fpline-units" }
 fpline-money = { path = "../fpline-money" }
 fpline-time = { path = "../fpline-time" }
 fpline-registry = { path = "../fpline-registry" }
+fpline-automata = { path = "../fpline-automata" }
 fpline-envelope = { path = "../fpline-envelope" }
 fpline-runtime = { path = "../fpline-runtime" }
 fpline-object = { path = "../fpline-object" }

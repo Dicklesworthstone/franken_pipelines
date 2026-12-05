@@ -3,19 +3,133 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::OnceLock;
 
+use fpline_automata::{
+    AutomatonTable, ObligationCatalog, ObligationKind, ObligationLedger, ObligationTransition,
+};
 use fpline_core::hash::hash;
-use fpline_envelope::{ExitCode, JsonValue, Mode, json};
-use fpline_ledger::ContextId;
+use fpline_core::{Digest, WorldId};
+use fpline_envelope::{ExitCode, IdempotencyKey, JsonValue, Mode, json};
+use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
 use fpline_registry::canonical::{CanonicalQuestions, QuestionCard};
 use fpline_runtime::storage::{
     DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
+use fpline_time::{Instant, TimeEvidence, TimeSource};
 
-use crate::daemon::{ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg, wall_clock_seconds};
+use crate::daemon::{
+    ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg, request_fingerprint,
+    scoped_idem_key, wall_clock_seconds,
+};
+use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
+const EMBED_OBLIGATIONS_TOML: &str = include_str!("../../../registries/obligations.toml");
+const EMBED_AUTOMATA_TOMLS: [(&str, &str); 6] = [
+    ("posting", include_str!("../../../registries/automata/posting.toml")),
+    ("effect", include_str!("../../../registries/automata/effect.toml")),
+    ("harvest", include_str!("../../../registries/automata/harvest.toml")),
+    ("episode", include_str!("../../../registries/automata/episode.toml")),
+    ("close", include_str!("../../../registries/automata/close.toml")),
+    ("nomination", include_str!("../../../registries/automata/nomination.toml")),
+];
+
+pub(crate) struct VerifiedAutomataBundle {
+    pub catalog: ObligationCatalog,
+    pub tables: BTreeMap<String, AutomatonTable>,
+}
+
+/// Load and Tarjan-SCC-verify all 6 embedded `registries/automata/*.toml` tables and
+/// `registries/obligations.toml` once at daemon boot (`BD-028`).
+pub(crate) fn verify_embedded_automata() -> Result<&'static VerifiedAutomataBundle, String> {
+    static CELL: OnceLock<Result<VerifiedAutomataBundle, String>> = OnceLock::new();
+    match CELL.get_or_init(|| {
+        let catalog = ObligationCatalog::load(EMBED_OBLIGATIONS_TOML)?;
+        let mut tables = BTreeMap::new();
+        for (name, src) in EMBED_AUTOMATA_TOMLS {
+            let table = AutomatonTable::load(src).map_err(|e| format!("automaton {name}: {e}"))?;
+            tables.insert(name.to_owned(), table);
+        }
+        Ok(VerifiedAutomataBundle { catalog, tables })
+    }) {
+        Ok(b) => Ok(b),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+fn json_slot_value(v: &JsonValue) -> Option<String> {
+    match v {
+        JsonValue::String(s) => Some(s.clone()),
+        JsonValue::Number(n) => Some(n.clone()),
+        JsonValue::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn is_safe_request_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 impl ServiceNode {
+    pub(crate) fn replay_cell_post_obligations(&self) -> (ObligationLedger, Vec<JsonValue>, bool) {
+        let mut ledger = ObligationLedger::new();
+        let mut legacy_rows = Vec::new();
+        let bundle = verify_embedded_automata().ok();
+        for batch in self.ledger.batches_for(ContextId::CellPost) {
+            for delta in &batch.deltas {
+                let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {
+                    continue;
+                };
+                if delta.kind == "obligation.transition"
+                    && let Some(b) = bundle
+                    && let Some(kind_s) = map.get("kind").and_then(JsonValue::as_str)
+                    && let Some(kind) = ObligationKind::parse(kind_s)
+                    && let Some(ob_id) = map.get("obligation_id").and_then(JsonValue::as_str)
+                    && let Some(tx_id) = map.get("transition_id").and_then(JsonValue::as_str)
+                    && let Some(event) = map.get("event").and_then(JsonValue::as_str)
+                {
+                    let auto_name = map
+                        .get("automaton")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("posting");
+                    if let Some(table) = b.tables.get(auto_name) {
+                        let ev_dig = map
+                            .get("evidence_digest")
+                            .and_then(JsonValue::as_str)
+                            .and_then(|s| Digest::parse_hex(s).ok())
+                            .unwrap_or_else(|| hash(&delta.payload));
+                        let tx = ObligationTransition {
+                            transition_id: tx_id.to_owned(),
+                            batch_id: batch.seq,
+                            obligation_id: ob_id.to_owned(),
+                            kind,
+                            event: event.to_owned(),
+                            subject: map
+                                .get("subject")
+                                .and_then(JsonValue::as_str)
+                                .unwrap_or(&delta.subject)
+                                .to_owned(),
+                            due_label: map.get("due_label").and_then(JsonValue::as_str).map(ToOwned::to_owned),
+                            evidence_digest: ev_dig,
+                        };
+                        let _ = ledger.apply_transition(table, &tx);
+                        continue;
+                    }
+                }
+                let mut row = map.clone();
+                row.insert("cell_post_seq".into(), JsonValue::unsigned(batch.seq));
+                legacy_rows.push(JsonValue::Object(row));
+            }
+        }
+        let conserved = ledger.verify_conservation().is_ok();
+        (ledger, legacy_rows, conserved)
+    }
+
     /// `fpline obligation list [--live]` (`BD-028`, `BD-310`).
     pub(crate) fn handle_obligation_list(
         &self,
@@ -25,7 +139,10 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("obligation.list", &e);
         }
-        let live_only = optional_bool_arg(args, "live", false).unwrap_or(false);
+        let live_only = match optional_bool_arg(args, "live", false) {
+            Ok(b) => b,
+            Err(msg) => return self.reply_refusal("obligation.list", 201, "InvalidLiveFlag", msg, ExitCode::Usage, vec![]),
+        };
         let mut items = Vec::new();
 
         // 1. OB-M0-STOP derived from CELL-GATE adverse hard stops & CELL-DEC stop records.
@@ -55,36 +172,249 @@ impl ServiceNode {
             ])));
         }
 
-        // 2. CELL-POST posting / clock obligations (OB-OAC, OB-NONOTICE, OB-PIN) if recorded.
-        for batch in self.ledger.batches_for(ContextId::CellPost) {
-            for delta in &batch.deltas {
-                if let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) {
-                    let st = map.get("state").and_then(JsonValue::as_str).unwrap_or("open");
-                    if live_only && st != "open" {
-                        continue;
-                    }
-                    let mut row = map.clone();
-                    row.insert("cell_post_seq".into(), JsonValue::unsigned(batch.seq));
-                    items.push(JsonValue::Object(row));
-                }
+        // 2. CELL-POST automaton-verified obligations (BD-028) + legacy CELL-POST rows.
+        let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations();
+        for rec in ob_ledger.list(live_only) {
+            items.push(JsonValue::Object(BTreeMap::from([
+                ("id".into(), JsonValue::string(&rec.obligation_id)),
+                ("kind".into(), JsonValue::string(rec.kind.as_str())),
+                ("automaton".into(), JsonValue::string(&rec.automaton)),
+                ("automaton_state".into(), JsonValue::string(&rec.state)),
+                ("state".into(), JsonValue::string(if rec.status.is_open() { "open" } else { rec.status.as_str() })),
+                ("status".into(), JsonValue::string(rec.status.as_str())),
+                ("subject".into(), JsonValue::string(&rec.subject)),
+                ("due_label".into(), rec.due_label.as_ref().map_or(JsonValue::Null, JsonValue::string)),
+                ("cell_post_seq".into(), JsonValue::unsigned(rec.batch_id)),
+                ("last_transition_id".into(), JsonValue::string(&rec.last_transition_id)),
+            ])));
+        }
+        for row in legacy_rows {
+            let st = row.get("state").and_then(JsonValue::as_str).unwrap_or("open");
+            if live_only && st != "open" {
+                continue;
+            }
+            items.push(row);
+        }
+
+        let mut conservation = BTreeMap::new();
+        if let Ok(summary) = ob_ledger.verify_conservation() {
+            for (kind, ctr) in summary.by_kind {
+                conservation.insert(
+                    kind.as_str().to_owned(),
+                    JsonValue::Object(BTreeMap::from([
+                        ("reserved".into(), JsonValue::unsigned(ctr.reserved)),
+                        ("committed".into(), JsonValue::unsigned(ctr.committed)),
+                        ("aborted".into(), JsonValue::unsigned(ctr.aborted)),
+                        ("live".into(), JsonValue::unsigned(ctr.live)),
+                    ])),
+                );
             }
         }
 
         let open_count = items
             .iter()
-            .filter(|v| v.get("state").and_then(JsonValue::as_str) == Some("open"))
+            .filter(|v| matches!(v.get("state").and_then(JsonValue::as_str), Some("open" | "live" | "overdue")))
             .count();
         let mut data = BTreeMap::new();
         data.insert("live_only".into(), JsonValue::Bool(live_only));
         data.insert("open_count".into(), JsonValue::unsigned(open_count as u64));
         data.insert("count".into(), JsonValue::unsigned(items.len() as u64));
+        data.insert("conservation_verified".into(), JsonValue::Bool(conservation_verified));
+        data.insert("conservation".into(), JsonValue::Object(conservation));
         data.insert("obligations".into(), JsonValue::Array(items));
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok(
             "obligation.list",
             anchor,
             data,
-            format!("obligations: open={open_count} (live_only={live_only})"),
+            format!("obligations: open={open_count} conserved={conservation_verified} (live_only={live_only})"),
+        )
+    }
+
+    /// `fpline obligation register` (`BD-028`): keyed automaton-validated transition into `CELL-POST`.
+    pub(crate) fn handle_obligation_register(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        if matches!(session.world, WorldId::Sim { .. }) {
+            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 305, "WorldMismatch", "obligation register is refused in gym/sim worlds.", ExitCode::Authorization, vec![]);
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
+            return self.reply_auth_err("obligation.register", &e);
+        }
+        let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 201, "MissingIdempotencyKey", "obligation register requires --key fpline1:<world>:post:...", ExitCode::Usage, vec![]);
+        };
+        let parsed_key = match IdempotencyKey::parse(raw_key) {
+            Ok(k) => k,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![]),
+        };
+        if parsed_key.world() != self.sessions.active_world() {
+            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 305, "WorldMismatch", "Idempotency key world mismatches active service world.", ExitCode::Authorization, vec![]);
+        }
+        let canonical_key = parsed_key.to_string();
+        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
+        let req_digest = match request_fingerprint(&session.principal_id, "obligation.register", args) {
+            Ok(d) => d,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 201, "InvalidRequest", &e, ExitCode::Usage, vec![]),
+        };
+        match self.idempotency.check(&scoped_key, &req_digest) {
+            IdempotencyDecision::Replay(rec) => {
+                let mut data = BTreeMap::new();
+                data.insert("already_prepared".into(), JsonValue::Bool(true));
+                data.insert("obligation_id".into(), JsonValue::string(&rec.status_ref));
+                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok("obligation.register", anchor, data, format!("obligation register replay {}", rec.status_ref));
+            }
+            IdempotencyDecision::Conflict { .. } => {
+                return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 560, "KeyConflict", "Idempotency key already committed with a different obligation.register payload.", ExitCode::Conflict, vec![]);
+            }
+            IdempotencyDecision::Fresh => {}
+        }
+
+        let Some(ob_id) = args.get("id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
+            return self.reply_refusal("obligation.register", 201, "MissingObligationId", "obligation register requires --id <obligation-id>.", ExitCode::Usage, vec![]);
+        };
+        let Some(kind_s) = args.get("kind").and_then(JsonValue::as_str) else {
+            return self.reply_refusal("obligation.register", 201, "MissingKind", "obligation register requires --kind OB-PIN|OB-OAC|OB-NONOTICE|OB-SEAL.", ExitCode::Usage, vec![]);
+        };
+        let Some(kind) = ObligationKind::parse(kind_s) else {
+            return self.reply_refusal("obligation.register", 201, "InvalidKind", "Unknown obligation kind.", ExitCode::Usage, vec![]);
+        };
+        if kind == ObligationKind::ObM0Stop {
+            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 306, "RoleNotHeld", "OB-M0-STOP is managed exclusively by CELL-GATE and gate.decision.register (BD-310), not obligation.register.", ExitCode::Authorization, vec![]);
+        }
+        let Some(event) = args.get("event").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
+            return self.reply_refusal("obligation.register", 201, "MissingEvent", "obligation register requires --event <automaton-event>.", ExitCode::Usage, vec![]);
+        };
+        let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or(ob_id);
+        let due_label = args.get("due_label").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+        if kind == ObligationKind::ObOac
+            && due_label.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains("d+3"))
+        {
+            return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", "§9.3 / MOR C079: OB-OAC posts per NAESB cycle and cannot attach a D+3 clock.", ExitCode::DomainLaw, vec![]);
+        }
+
+        let bundle = match verify_embedded_automata() {
+            Ok(b) => b,
+            Err(e) => return self.reply_refusal("obligation.register", 500, "AutomataLoadFailed", &e, ExitCode::FoundationIo, vec![]),
+        };
+        let auto_name = bundle
+            .catalog
+            .get(kind)
+            .map(|r| r.automaton.as_str())
+            .unwrap_or("posting");
+        let Some(table) = bundle.tables.get(auto_name) else {
+            return self.reply_refusal("obligation.register", 500, "AutomatonMissing", "Automaton table missing.", ExitCode::FoundationIo, vec![]);
+        };
+        let (mut ob_ledger, _, _) = self.replay_cell_post_obligations();
+        let tx = ObligationTransition {
+            transition_id: canonical_key.clone(),
+            batch_id: self.ledger.head(ContextId::CellPost).seq + 1,
+            obligation_id: ob_id.to_owned(),
+            kind,
+            event: event.to_owned(),
+            subject: subject.to_owned(),
+            due_label: due_label.clone(),
+            evidence_digest: hash(format!("{ob_id}:{kind_s}:{event}:{canonical_key}").as_bytes()),
+        };
+        if let Err(e) = ob_ledger.apply_transition(table, &tx) {
+            let code = e.refusal_code().unwrap_or(201);
+            let exit = if code == 560 { ExitCode::Conflict } else { ExitCode::DomainLaw };
+            return self.reply_refusal("obligation.register", code, "IllegalObligationTransition", &e.to_string(), exit, vec![]);
+        }
+        if let Err(e) = ob_ledger.verify_conservation() {
+            return self.reply_refusal("obligation.register", 500, "ConservationViolation", &e.to_string(), ExitCode::FoundationIo, vec![]);
+        }
+        let rec = ob_ledger.get(ob_id).expect("applied obligation record");
+        let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([
+            ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
+            ("kind".into(), JsonValue::string(rec.kind.as_str())),
+            ("state".into(), JsonValue::string(&rec.state)),
+            ("status".into(), JsonValue::string(rec.status.as_str())),
+        ])))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+
+        let payload_obj = JsonValue::Object(BTreeMap::from([
+            ("transition_id".into(), JsonValue::string(&tx.transition_id)),
+            ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
+            ("kind".into(), JsonValue::string(rec.kind.as_str())),
+            ("automaton".into(), JsonValue::string(auto_name)),
+            ("event".into(), JsonValue::string(event)),
+            ("state".into(), JsonValue::string(&rec.state)),
+            ("status".into(), JsonValue::string(rec.status.as_str())),
+            ("subject".into(), JsonValue::string(subject)),
+            ("due_label".into(), due_label.as_ref().map_or(JsonValue::Null, JsonValue::string)),
+            ("evidence_digest".into(), JsonValue::string(tx.evidence_digest.to_hex())),
+            ("_idem_key".into(), JsonValue::string(&scoped_key)),
+            ("_idem_req_digest".into(), JsonValue::string(&req_digest)),
+            ("_idem_principal".into(), JsonValue::string(&session.principal_id)),
+            ("_idem_status_ref".into(), JsonValue::string(&rec.obligation_id)),
+            ("_idem_outcome".into(), JsonValue::string(&outcome_summary)),
+        ]));
+        let payload = match json::encode(&payload_obj) {
+            Ok(b) => b,
+            Err(e) => return self.reply_refusal("obligation.register", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
+        };
+        let (cas_manifest, _) = match self.cas.put_bytes(&payload) {
+            Ok(m) => m,
+            Err(e) => return self.reply_refusal("obligation.register", 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
+        };
+        let head = self.ledger.head(ContextId::CellPost);
+        let delta = DeltaRecord {
+            kind: "obligation.transition".into(),
+            lane: "operator".into(),
+            subject: ob_id.to_owned(),
+            cas_root: Some(cas_manifest.root),
+            refs: Vec::new(),
+            payload,
+        };
+        let witness = HeadWitness { context: ContextId::CellPost, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let writer = self.ledger.writer_owner(ContextId::CellPost).unwrap_or("fplined-CELL-POST").to_owned();
+        let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
+        let evidence = match TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(now_unix), Some(1)) {
+            Ok(ev) => ev,
+            Err(e) => return self.reply_refusal("obligation.register", 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
+        };
+        let receipt = match self.ledger.append_batch(
+            ContextId::CellPost,
+            format!("batch-post-{}", head.seq + 1),
+            &writer,
+            "m0-dev",
+            self.stack_lock_digest,
+            DurabilityClass::Durable,
+            vec![delta],
+            vec![witness],
+            Some(evidence),
+        ) {
+            Ok(r) => r,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+            key: scoped_key,
+            request_digest: req_digest,
+            origin_principal: session.principal_id.clone(),
+            status_ref: rec.obligation_id.clone(),
+            outcome_json: outcome_summary,
+        });
+        let new_anchor = self.publish_current_anchor().ok();
+        let mut data = BTreeMap::new();
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("obligation_id".into(), JsonValue::string(&rec.obligation_id));
+        data.insert("kind".into(), JsonValue::string(rec.kind.as_str()));
+        data.insert("automaton_state".into(), JsonValue::string(&rec.state));
+        data.insert("status".into(), JsonValue::string(rec.status.as_str()));
+        data.insert("cell_post_seq".into(), JsonValue::unsigned(receipt.seq));
+        data.insert("conservation_verified".into(), JsonValue::Bool(true));
+        self.reply_ok(
+            "obligation.register",
+            new_anchor,
+            data,
+            format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, receipt.seq),
         )
     }
 
@@ -97,9 +427,18 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("question.list", &e);
         }
-        let reader = optional_opt_str_arg(args, "reader").ok().flatten();
-        let milestone = optional_opt_str_arg(args, "milestone").ok().flatten();
-        let match_text = optional_opt_str_arg(args, "match").ok().flatten();
+        let reader = match optional_opt_str_arg(args, "reader") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("question.list", 201, "InvalidReader", m, ExitCode::Usage, vec![]),
+        };
+        let milestone = match optional_opt_str_arg(args, "milestone") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("question.list", 201, "InvalidMilestone", m, ExitCode::Usage, vec![]),
+        };
+        let match_text = match optional_opt_str_arg(args, "match") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("question.list", 201, "InvalidMatch", m, ExitCode::Usage, vec![]),
+        };
         let qs = CanonicalQuestions::embedded();
         let cards = qs.list(reader.as_deref(), milestone.as_deref(), match_text.as_deref());
         let rows: Vec<JsonValue> = cards.iter().map(|c| question_card_summary(c)).collect();
@@ -170,11 +509,11 @@ impl ServiceNode {
             );
         }
 
-        // Resolve typed slots against explicit caller overrides + declared defaults.
+        // Resolve typed slots against explicit caller overrides (strings, numbers, or bools) + defaults.
         let mut slot_values: BTreeMap<String, String> = BTreeMap::new();
         for slot in &card.slots {
-            if let Some(v) = args.get(&slot.name).and_then(JsonValue::as_str) {
-                slot_values.insert(slot.name.clone(), v.to_owned());
+            if let Some(v) = args.get(&slot.name).and_then(json_slot_value) {
+                slot_values.insert(slot.name.clone(), v);
             } else if let Some(def) = &slot.default {
                 slot_values.insert(slot.name.clone(), def.clone());
             } else if slot.required {
@@ -323,11 +662,22 @@ impl ServiceNode {
     /// NS-10 bare `fpline` orientation (`BD-048`): compact status + open obligations + top 3 eligible `question run` actions.
     pub(crate) fn handle_orient(&self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
-            return self.reply_auth_err("orient.show", &e);
+            return self.reply_auth_err("world.show", &e);
         }
         let stop = self.compute_stop_obligation();
+        let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations();
+        let post_open = ob_ledger.list(true).len()
+            + legacy_rows
+                .iter()
+                .filter(|v| matches!(v.get("state").and_then(JsonValue::as_str), Some("open" | "live" | "overdue")))
+                .count();
+        let total_open_obligations = u64::from(stop.open) + (post_open as u64);
         let probe = self.supervisor.doctor_probe();
-        let health = if probe.degraded_contexts.is_empty() && !stop.open { "healthy" } else { "degraded" };
+        let health = if probe.degraded_contexts.is_empty() && !stop.open && conservation_verified {
+            "healthy"
+        } else {
+            "degraded"
+        };
         let mode_str = match self.mode {
             Mode::Gym => "G",
             Mode::Shadow => "S",
@@ -366,17 +716,18 @@ impl ServiceNode {
             self.latest_anchor_id.as_ref().map_or(JsonValue::Null, JsonValue::string),
         );
         data.insert("health".into(), JsonValue::string(health));
-        data.insert("open_obligations".into(), JsonValue::unsigned(u64::from(stop.open)));
+        data.insert("open_obligations".into(), JsonValue::unsigned(total_open_obligations));
+        data.insert("conservation_verified".into(), JsonValue::Bool(conservation_verified));
         data.insert("context_heads".into(), JsonValue::Object(heads));
         data.insert("next_actions".into(), JsonValue::Array(top3));
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok(
-            "orient.show",
+            "world.show",
             anchor,
             data,
             format!(
-                "franken_pipelines ({mode_str}) principal={} world={} health={health} open_obligations={}",
-                session.principal_id, session.world, u64::from(stop.open)
+                "franken_pipelines ({mode_str}) principal={} world={} health={health} open_obligations={total_open_obligations}",
+                session.principal_id, session.world
             ),
         )
     }
@@ -389,7 +740,16 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
-        let stage_mode = optional_bool_arg(args, "stage", false).unwrap_or(false)
+        let stage_flag = match optional_bool_arg(args, "stage_plan", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]),
+        };
+        let legacy_stage_flag = match optional_bool_arg(args, "stage", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]),
+        };
+        let stage_mode = stage_flag
+            || legacy_stage_flag
             || args.get("endpoint").and_then(JsonValue::as_str).is_some();
 
         if stage_mode {
@@ -406,15 +766,34 @@ impl ServiceNode {
             if host_class == "ebb" {
                 return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]);
             }
-            if optional_bool_arg(args, "requires_api_key", false).unwrap_or(false) {
+            let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) {
+                Ok(b) => b,
+                Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidApiKeyFlag", m, ExitCode::Usage, vec![]),
+            };
+            if requires_api_key {
                 return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-DATA-KEY default forbids staging keyed sources.", ExitCode::Authorization, vec![]);
             }
+            let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) {
+                Ok(b) => b,
+                Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidTermsFlag", m, ExitCode::Usage, vec![]),
+            };
             let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-            let req_id = args
-                .get("request_id")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("hrq_{}", &hash(format!("{source_key}:{endpoint}:{now_unix}").as_bytes()).to_hex()[..16]));
+            let req_id = match args.get("request_id") {
+                None | Some(JsonValue::Null) => {
+                    format!("hrq_{}", &hash(format!("{source_key}:{endpoint}:{now_unix}").as_bytes()).to_hex()[..16])
+                }
+                Some(JsonValue::String(s)) if is_safe_request_id(s) => s.clone(),
+                _ => {
+                    return self.reply_refusal(
+                        "survey.source.harvest",
+                        201,
+                        "InvalidRequestId",
+                        "request_id must match [A-Za-z0-9_.-]{1,128} with no path separators or '..'.",
+                        ExitCode::Usage,
+                        vec![],
+                    );
+                }
+            };
             let plan = JsonValue::Object(BTreeMap::from([
                 (
                     "items".into(),
@@ -425,7 +804,7 @@ impl ServiceNode {
                         ("endpoint".into(), JsonValue::string(endpoint)),
                         ("host_class".into(), JsonValue::string(host_class)),
                         ("requires_api_key".into(), JsonValue::Bool(false)),
-                        ("terms_resolved".into(), JsonValue::Bool(optional_bool_arg(args, "terms_resolved", false).unwrap_or(false))),
+                        ("terms_resolved".into(), JsonValue::Bool(terms_resolved)),
                         ("terms_reviewed_at_unix".into(), JsonValue::Number(now_unix.to_string())),
                         ("robots_disallowed".into(), JsonValue::Bool(false)),
                     ]))]),
@@ -467,7 +846,10 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("survey.source.harvest", &e);
         }
-        let filter_source = optional_opt_str_arg(args, "source_key").ok().flatten();
+        let filter_source = match optional_opt_str_arg(args, "source_key") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidSourceKey", m, ExitCode::Usage, vec![]),
+        };
         let mut receipts = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellSrc) {
             for delta in &batch.deltas {

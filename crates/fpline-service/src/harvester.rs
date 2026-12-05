@@ -280,6 +280,9 @@ impl HarvestTransport for LoopbackHttpTransport {
         user_agent: &str,
         max_bytes: usize,
     ) -> Result<TransportResponse, String> {
+        if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) {
+            return Err("invalid control character in user_agent".into());
+        }
         let (scheme, host, port, path_query) = parse_endpoint_parts(endpoint)?;
         if scheme != "http" || (host != "127.0.0.1" && host != "localhost") {
             return Err(format!(
@@ -333,6 +336,9 @@ impl HarvestTransport for PinnedCurlTransport {
         user_agent: &str,
         max_bytes: usize,
     ) -> Result<TransportResponse, String> {
+        if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) {
+            return Err("invalid control character in user_agent".into());
+        }
         let (scheme, _, _, _) = parse_endpoint_parts(endpoint)?;
         if scheme != "https" {
             return Err(format!(
@@ -718,7 +724,8 @@ impl HarvesterEngine {
             });
         }
 
-        // 10. Persist RawObject into CAS with exact SHA-256 + BLAKE3 provenance.
+        // 10. Persist RawObject into CAS with exact SHA-256 + BLAKE3 provenance, then commit CELL-SRC
+        //     BEFORE marking governor completion so a ledger-append crash can never falsely report AlreadyCompleted.
         let provenance = RawProvenance {
             source_key: item.source_key.clone(),
             parser_id: "fplined-harvester".into(),
@@ -732,13 +739,7 @@ impl HarvesterEngine {
             .map_err(|e| format!("cas put_raw_object: {e}"))?;
         let sha256_hex = hex_bytes(&sha256_bytes(&resp.body));
 
-        let _ = self
-            .governor
-            .complete(&reservation, TransportOutcome::Http(200), retry_after, now)
-            .map_err(|e| format!("governor complete 200: {e}"))?;
-        self.persist_governor_checkpoint()?;
-
-        // 11. Append immutable HarvestRun receipt delta into CELL-SRC.
+        // 11. Append immutable HarvestRun receipt delta into CELL-SRC first.
         let payload_obj = JsonValue::Object(BTreeMap::from([
             ("request_id".into(), JsonValue::string(&item.request_id)),
             ("source_key".into(), JsonValue::string(&item.source_key)),
@@ -774,20 +775,32 @@ impl HarvesterEngine {
             .to_owned();
         let evidence = TimeEvidence::new(TimeSource::Filing, now, Some(1))
             .map_err(|e| format!("time evidence: {e}"))?;
-        let batch_receipt = self
-            .ledger
-            .append_batch(
-                ContextId::CellSrc,
-                format!("batch-src-{}", head.seq + 1),
-                &writer,
-                "m0-dev",
-                self.stack_lock_digest,
-                DurabilityClass::Durable,
-                vec![delta],
-                vec![witness],
-                Some(evidence),
-            )
-            .map_err(|e| format!("append CELL-SRC harvest receipt: {e}"))?;
+        let batch_receipt = match self.ledger.append_batch(
+            ContextId::CellSrc,
+            format!("batch-src-{}", head.seq + 1),
+            &writer,
+            "m0-dev",
+            self.stack_lock_digest,
+            DurabilityClass::Durable,
+            vec![delta],
+            vec![witness],
+            Some(evidence),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = self
+                    .governor
+                    .complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                let _ = self.persist_governor_checkpoint();
+                return Err(format!("append CELL-SRC harvest receipt: {e}"));
+            }
+        };
+
+        let _ = self
+            .governor
+            .complete(&reservation, TransportOutcome::Http(200), retry_after, now)
+            .map_err(|e| format!("governor complete 200: {e}"))?;
+        self.persist_governor_checkpoint()?;
 
         Ok(HarvestItemOutcome::Stored {
             request_id: item.request_id.clone(),
@@ -834,6 +847,7 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
     let Some(JsonValue::Array(raw_items)) = root.get("items") else {
         return Err("harvest plan must contain an 'items' array".into());
     };
+    let infer_hosts = hosts.is_empty();
     let mut items = Vec::with_capacity(raw_items.len());
     for raw in raw_items {
         let JsonValue::Object(im) = raw else {
@@ -865,7 +879,7 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
                 .unwrap_or("application/octet-stream")
                 .to_owned(),
         };
-        if hosts.is_empty()
+        if infer_hosts
             && let Ok((_, host, _, _)) = parse_endpoint_parts(&endpoint)
             && !hosts.iter().any(|h| h.host == host)
         {
@@ -925,20 +939,27 @@ fn json_i64(v: Option<&JsonValue>) -> Option<i64> {
 }
 
 fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
+    if endpoint.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("endpoint contains forbidden whitespace or control characters".into());
+    }
     let (scheme, rest) = endpoint
         .split_once("://")
         .ok_or_else(|| format!("missing scheme in '{endpoint}'"))?;
     if !matches!(scheme, "http" | "https") {
         return Err(format!("unsupported scheme '{scheme}'"));
     }
-    let split = rest.find(['/', '?']).unwrap_or(rest.len());
-    let authority = &rest[..split];
-    let suffix = &rest[split..];
+    let no_frag = rest.split_once('#').map_or(rest, |(before, _)| before);
+    let split = no_frag.find(['/', '?']).unwrap_or(no_frag.len());
+    let authority = &no_frag[..split];
+    let suffix = &no_frag[split..];
     if authority.is_empty() || authority.contains('@') {
         return Err(format!("invalid authority in '{endpoint}'"));
     }
     let (host, port) = match authority.split_once(':') {
         Some((h, p)) => {
+            if h.is_empty() {
+                return Err(format!("empty host in '{endpoint}'"));
+            }
             let parsed = p
                 .parse::<u16>()
                 .map_err(|_| format!("invalid port '{p}'"))?;
@@ -957,47 +978,112 @@ fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, 
 }
 
 fn parse_http_response(raw: &[u8], max_bytes: usize) -> Result<TransportResponse, String> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response: missing header terminator".to_owned())?;
-    let head_str = std::str::from_utf8(&raw[..split])
-        .map_err(|e| format!("non-UTF-8 HTTP headers: {e}"))?;
-    let body = raw[split + 4..].to_vec();
-    if body.len() > max_bytes {
-        return Err(format!(
-            "HTTP body length {} exceeds max_bytes {max_bytes}",
-            body.len()
-        ));
-    }
-    let mut lines = head_str.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| "empty HTTP status line".to_owned())?;
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| format!("unparseable HTTP status line '{status_line}'"))?;
-    let mut headers = Vec::new();
-    let mut expected_len: Option<usize> = None;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_owned();
-            let val = v.trim().to_owned();
-            if key.eq_ignore_ascii_case("content-length") {
-                expected_len = val.parse::<usize>().ok();
-            }
-            headers.push((key, val));
+    let mut slice = raw;
+    let mut interim_skips = 0usize;
+    let (status, headers, expected_len, is_chunked, body_raw) = loop {
+        let split = slice
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(|| "malformed HTTP response: missing header terminator".to_owned())?;
+        let head_str = std::str::from_utf8(&slice[..split])
+            .map_err(|e| format!("non-UTF-8 HTTP headers: {e}"))?;
+        let rest = &slice[split + 4..];
+        let mut lines = head_str.split("\r\n");
+        let status_line = lines
+            .next()
+            .ok_or_else(|| "empty HTTP status line".to_owned())?;
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("unparseable HTTP status line '{status_line}'"))?;
+        if (100..200).contains(&status) && interim_skips < 4 {
+            interim_skips += 1;
+            slice = rest;
+            continue;
         }
+        let mut headers = Vec::new();
+        let mut expected_len: Option<usize> = None;
+        let mut is_chunked = false;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_owned();
+                let val = v.trim().to_owned();
+                if key.eq_ignore_ascii_case("content-length") {
+                    let parsed = val
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid Content-Length '{val}'"))?;
+                    if let Some(prev) = expected_len
+                        && prev != parsed
+                    {
+                        return Err("conflicting duplicate Content-Length headers".into());
+                    }
+                    expected_len = Some(parsed);
+                } else if key.eq_ignore_ascii_case("transfer-encoding")
+                    && val.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
+                }
+                headers.push((key, val));
+            }
+        }
+        break (status, headers, expected_len, is_chunked, rest);
+    };
+    if is_chunked && expected_len.is_some() {
+        return Err("ambiguous HTTP response: both Content-Length and Transfer-Encoding: chunked present".into());
     }
-    let transfer_complete = expected_len.is_none_or(|n| n == body.len());
+    let (body, transfer_complete) = if is_chunked {
+        decode_chunked_body(body_raw, max_bytes)?
+    } else {
+        if body_raw.len() > max_bytes {
+            return Err(format!(
+                "HTTP body length {} exceeds max_bytes {max_bytes}",
+                body_raw.len()
+            ));
+        }
+        let complete = expected_len.is_none_or(|n| n == body_raw.len());
+        (body_raw.to_vec(), complete)
+    };
     Ok(TransportResponse {
         status,
         headers,
         body,
         transfer_complete,
     })
+}
+
+fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), String> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok((out, false));
+        };
+        let size_line = std::str::from_utf8(&raw[pos..pos + rel])
+            .map_err(|_| "non-UTF-8 chunk size".to_owned())?;
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
+            return Ok((out, false));
+        };
+        pos += rel + 2;
+        if chunk_len == 0 {
+            let trailer = &raw[pos..];
+            return Ok((out, trailer == b"\r\n" || trailer.ends_with(b"\r\n\r\n")));
+        }
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            return Err(format!("chunked HTTP body exceeds max_bytes {max_bytes}"));
+        }
+        if pos.saturating_add(chunk_len).saturating_add(2) > raw.len() {
+            return Ok((out, false));
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+        if &raw[pos..pos + 2] != b"\r\n" {
+            return Ok((out, false));
+        }
+        pos += 2;
+    }
+    Ok((out, false))
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {

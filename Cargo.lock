@@ -851,6 +851,7 @@ name = "fpline-service"
 version = "0.0.1"
 dependencies = [
  "fpline-authz",
+ "fpline-automata",
  "fpline-claim",
  "fpline-core",
  "fpline-cos",

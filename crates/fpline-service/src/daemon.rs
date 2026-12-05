@@ -207,6 +207,7 @@ impl ServiceNode {
         };
         let open_registry = OpenRegistry::load(DEFAULT_OPEN_TOML)
             .map_err(|e| format!("open registry: {e}"))?;
+        let _ = crate::question_verbs::verify_embedded_automata()?;
 
         let mut h = Hasher::new();
         h.update(b"fpline.service.lane_secret.v1");
@@ -287,6 +288,7 @@ impl ServiceNode {
             (ContextId::CellFcst, "fcst"),
             (ContextId::CellDec, "odr"),
             (ContextId::CellGate, "gtr"),
+            (ContextId::CellPost, "post"),
         ] {
             for b in self.ledger.batches_for(ctx) {
                 for d in &b.deltas {
@@ -306,7 +308,9 @@ impl ServiceNode {
                             .and_then(JsonValue::as_str)
                             .map(ToOwned::to_owned)
                             .unwrap_or_else(|| format!("{prefix}_{:08}", b.seq));
-                        let outcome_json = map.get("_idem_outcome")
+                        let outcome_json = map
+                            .get("_idem_outcome")
+                            .or_else(|| map.get("_idem_outcome_json"))
                             .and_then(JsonValue::as_str)
                             .map_or_else(|| String::from_utf8_lossy(&d.payload).into_owned(), str::to_owned);
                         self.idempotency.insert_recovered(StoredIdempotencyRecord {
@@ -528,7 +532,7 @@ impl ServiceNode {
             "open.resolve" => {
                 self.handle_open_resolve(&session, &req.args, req.idempotency_key.as_deref())
             }
-            "explain.id" => self.handle_explain_id(&session, &req.args),
+            "explain.id" | "world.explain" => self.handle_explain_id(&session, &req.args),
             "cert.show" => self.handle_cert_show(&session, &req.args),
             "snapshot.export_public" => self.handle_export_public_snapshot(&session),
             "gate.list" => self.handle_gate_list(&session, &req.args),
@@ -543,10 +547,15 @@ impl ServiceNode {
                 req.idempotency_key.as_deref(),
             ),
             "obligation.list" => self.handle_obligation_list(&session, &req.args),
+            "obligation.register" => self.handle_obligation_register(
+                &session,
+                &req.args,
+                req.idempotency_key.as_deref(),
+            ),
             "question.list" => self.handle_question_list(&session, &req.args),
             "question.show" => self.handle_question_show(&session, &req.args),
             "question.run" => self.handle_question_run(&session, &req.args),
-            "orient.show" => self.handle_orient(&session),
+            "world.show" | "orient.show" => self.handle_orient(&session),
             "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args),
             _ => self.reply_refusal_for(
                 Some(&session),

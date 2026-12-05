@@ -137,6 +137,19 @@ fn main() -> process::ExitCode {
         }
     }
 
+    // ProcessRole::Harvester runs completely isolated from daemon anchors, projections, and sockets.
+    if role == ProcessRole::Harvester {
+        return run_harvester_role(
+            &data_dir,
+            plan_path.as_deref(),
+            once,
+            allow_loopback,
+            max_bytes,
+            curl_bin,
+            now_unix,
+        );
+    }
+
     let Ok(deployment) = DeploymentId::new("deplocal") else {
         return process::ExitCode::from(5);
     };
@@ -164,19 +177,6 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(5);
         }
     };
-
-    if role == ProcessRole::Harvester {
-        drop(node);
-        return run_harvester_role(
-            &data_dir,
-            plan_path.as_deref(),
-            once,
-            allow_loopback,
-            max_bytes,
-            curl_bin,
-            now_unix,
-        );
-    }
 
     let all_roles: BTreeSet<ServiceRoleCap> = [
         ServiceRoleCap::PublicRead,
@@ -438,6 +438,15 @@ fn run_harvester_role(
         total_refused += report.refused_count;
         total_errors += report.error_count;
         reports.push(report.to_json());
+        // Archive processed pending_plans files via rename (never delete) so --once advances across queued plans.
+        if plan_path.is_none()
+            && let Some(fname) = pf.file_name()
+        {
+            let archived_dir = data_dir.join("harvester").join("processed_plans");
+            if std::fs::create_dir_all(&archived_dir).is_ok() {
+                let _ = std::fs::rename(pf, archived_dir.join(fname));
+            }
+        }
         if once {
             break;
         }

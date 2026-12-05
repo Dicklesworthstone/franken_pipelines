@@ -19,6 +19,8 @@ use fpline_envelope::{
 };
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_projection::{FilingQuery, ProjectionCut};
+use fpline_automata::ObligationKind;
+use fpline_registry::canonical::{CanonicalGates, CanonicalIds, CanonicalQuestions, CanonicalRefusals};
 use fpline_registry::open_queue::{
     OpenStatus, OwnerDecisionInput, OwnerDecisionRecord, parse_iso_timestamp_unix_secs,
 };
@@ -87,11 +89,12 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("id".into(), JsonValue::string(id));
 
-        // 1. Refusal codes (`FPLINE-REF-nnn` or 3-digit code)
+        // 1. Refusal codes (`FPLINE-REF-nnn`) enriched with canonical 272-code registry + tombstones.
         if let Some(num_str) = id.strip_prefix("FPLINE-REF-")
             && num_str.len() == 3
             && let Ok(code) = num_str.parse::<u16>()
         {
+            let canon_refs = CanonicalRefusals::embedded();
             data.insert("kind".into(), JsonValue::string("refusal_code"));
             data.insert("code".into(), JsonValue::unsigned(u64::from(code)));
             if let Some(tomb) = resolve_tombstone(code) {
@@ -101,8 +104,19 @@ impl ServiceNode {
                     JsonValue::string(format!("FPLINE-REF-{:03}", tomb.replacement_code)),
                 );
                 data.insert("tombstone_reason".into(), JsonValue::string(tomb.reason));
+            } else if let Some(ct) = canon_refs.tombstone(code) {
+                data.insert("tombstoned".into(), JsonValue::Bool(true));
+                data.insert("replacement_code".into(), JsonValue::string(&ct.use_instead));
+                data.insert("tombstone_reason".into(), JsonValue::string(&ct.retired_meanings));
             } else {
                 data.insert("tombstoned".into(), JsonValue::Bool(false));
+            }
+            if let Some(row) = canon_refs.by_code(code) {
+                data.insert("name".into(), JsonValue::string(&row.name));
+                data.insert("meaning".into(), JsonValue::string(&row.meaning));
+                data.insert("exit".into(), JsonValue::unsigned(u64::from(row.exit)));
+                data.insert("exit_display".into(), JsonValue::string(&row.exit_display));
+                data.insert("owner".into(), JsonValue::string(&row.owner));
             }
             if let Some(block) = owner_block_for(code) {
                 data.insert("family".into(), JsonValue::string(block.family));
@@ -405,11 +419,104 @@ impl ServiceNode {
             );
         }
 
+        // 2b. Live `gtr_` gate witness records (`CELL-GATE`) and `dec_` decisions (`CELL-DEC`).
+        if id.starts_with("gtr_") {
+            if let Some(r) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == id) {
+                data.insert("kind".into(), JsonValue::string("gate_record"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-GATE (BD-097)"));
+                data.insert("gate_id".into(), JsonValue::string(&r.gate_id));
+                data.insert("stage".into(), JsonValue::string(&r.stage));
+                data.insert("outcome".into(), JsonValue::string(&r.outcome_str));
+                data.insert("cell_gate_seq".into(), JsonValue::unsigned(r.seq));
+                data.insert("found_live".into(), JsonValue::Bool(true));
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate_record)"));
+            }
+            return self.reply_refusal("explain.id", 201, "RecordNotFound", "Requested record was not found or is not visible at the caller's authority level.", ExitCode::DomainLaw, vec![]);
+        }
+        if id.starts_with("dec_") {
+            if let Some(d) = self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id) {
+                data.insert("kind".into(), JsonValue::string("gate_decision"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-DEC (BD-310)"));
+                data.insert("decision".into(), JsonValue::string(&d.decision));
+                data.insert("gate_id".into(), JsonValue::string(&d.gate_id));
+                data.insert("cited_record_id".into(), JsonValue::string(&d.cited_record_id));
+                data.insert("cell_dec_seq".into(), JsonValue::unsigned(d.seq));
+                data.insert("found_live".into(), JsonValue::Bool(true));
+                let anchor = self.latest_anchor_id.clone();
+                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate_decision)"));
+            }
+            return self.reply_refusal("explain.id", 201, "RecordNotFound", "Requested record was not found or is not visible at the caller's authority level.", ExitCode::DomainLaw, vec![]);
+        }
+
+        // 3. Canonical registries (`gates.toml`, `questions.toml`, `obligations.toml`, `ids.toml`, BD-047 AC #3).
+        if let Some(gate) = CanonicalGates::embedded().show(id) {
+            data.insert("kind".into(), JsonValue::string("gate"));
+            data.insert("canonical_id".into(), JsonValue::string(&gate.id));
+            data.insert("owner".into(), JsonValue::string(&gate.owner));
+            data.insert("milestone".into(), JsonValue::string(&gate.milestone));
+            data.insert("pass_rule".into(), JsonValue::string(&gate.pass_rule));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate {})", gate.id));
+        }
+        if let Some(q) = CanonicalQuestions::embedded().get(id) {
+            data.insert("kind".into(), JsonValue::string("question_card"));
+            data.insert("reader".into(), JsonValue::string(&q.reader));
+            data.insert("milestone".into(), JsonValue::string(&q.milestone));
+            data.insert("status".into(), JsonValue::string(&q.status));
+            data.insert("question".into(), JsonValue::string(&q.question));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (question_card)"));
+        }
+        if let Some(ob_kind) = ObligationKind::parse(id)
+            && let Ok(bundle) = crate::question_verbs::verify_embedded_automata()
+            && let Some(row) = bundle.catalog.get(ob_kind)
+        {
+            data.insert("kind".into(), JsonValue::string("obligation"));
+            data.insert("name".into(), JsonValue::string(&row.name));
+            data.insert("automaton".into(), JsonValue::string(&row.automaton));
+            data.insert("clock".into(), JsonValue::string(&row.clock));
+            data.insert("refusal_code".into(), JsonValue::unsigned(u64::from(row.refusal_code)));
+            data.insert("d_plus_3_applicable".into(), JsonValue::Bool(row.d_plus_3_applicable));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (obligation)"));
+        }
+        let canon_ids = CanonicalIds::embedded();
+        if let Some(c) = canon_ids.crates().iter().find(|c| c.name == id) {
+            data.insert("kind".into(), JsonValue::string("crate"));
+            data.insert("layer".into(), JsonValue::string(&c.layer));
+            data.insert("subsystem".into(), JsonValue::string(&c.subsystem));
+            data.insert("milestone".into(), JsonValue::string(&c.milestone));
+            data.insert("status".into(), JsonValue::string(&c.status));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (crate)"));
+        }
+        if let Some(syn) = canon_ids.retired_synonyms().iter().find(|s| s.retired == id) {
+            data.insert("kind".into(), JsonValue::string("retired_crate_synonym"));
+            data.insert("retired".into(), JsonValue::string(&syn.retired));
+            data.insert("canonical".into(), JsonValue::string(&syn.canonical));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} -> {}", syn.canonical));
+        }
+        if let Some(pref) = canon_ids.prefixes().iter().find(|p| p.prefix == id) {
+            data.insert("kind".into(), JsonValue::string("id_prefix"));
+            data.insert("prefix".into(), JsonValue::string(&pref.prefix));
+            data.insert("owner".into(), JsonValue::string(&pref.owner));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+            let anchor = self.latest_anchor_id.clone();
+            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (prefix)"));
+        }
+
         self.reply_refusal(
             "explain.id",
             201,
             "UnknownIdPrefix",
-            "Unrecognized identifier prefix; expected FPLINE-REF-nnn, OPEN-*, or registered runtime prefix (odr_, anc_, pkt_, fc_, cert_, ff_).",
+            "Unrecognized identifier; expected FPLINE-REF-nnn, OPEN-*, GATE-*/INT-*/KA-*, Q-*, OB-*, crate/prefix in ids.toml, or runtime ID.",
             ExitCode::DomainLaw,
             vec![],
         )
@@ -1015,6 +1122,10 @@ impl ServiceNode {
             (
                 "gates_rerun".into(),
                 JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "cell_gate_seq_at_decision".into(),
+                JsonValue::unsigned(self.ledger.head(ContextId::CellGate).seq),
             ),
             (
                 "adr".into(),
