@@ -267,3 +267,152 @@ idempotency = "none"
 examples = [{ description = "Inspect an admitted M0 verification certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_001"] }, { description = "Inspect a second M0 certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_002"] }]
 mcp_cluster = "ops"
 tui_view = "cert"
+
+[[verbs]]
+id = "gate.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:gate.list:input:1"
+output_schema = "urn:fpline:gate.list:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "List M0 gates and their latest CELL-GATE outcomes", argv = ["fpline", "gate", "list", "--milestone", "M0"] }, { description = "List all registered gates across milestones", argv = ["fpline", "gate", "list"] }]
+mcp_cluster = "gate"
+tui_view = "gate"
+
+[[verbs]]
+id = "gate.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:gate.show:input:1"
+output_schema = "urn:fpline:gate.show:output:1"
+refusals = [201]
+idempotency = "none"
+examples = [{ description = "Inspect GATE-CORE-02 specification and committed records", argv = ["fpline", "gate", "show", "GATE-CORE-02"] }, { description = "Inspect GATE-RB-01 composite gate and records", argv = ["fpline", "gate", "show", "GATE-RB-01"] }]
+mcp_cluster = "gate"
+tui_view = "gate"
+
+[[verbs]]
+id = "gate.check"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:gate.check:input:1"
+output_schema = "urn:fpline:gate.check:output:1"
+refusals = [201, 500]
+idempotency = "none"
+examples = [{ description = "Evaluate M0 gate readiness via the BD-397 evaluator", argv = ["fpline", "gate", "check", "--milestone", "M0"] }, { description = "Evaluate a single gate stage for commit HEAD", argv = ["fpline", "gate", "check", "--milestone", "M0", "--gate-id", "GATE-RB-01"] }]
+mcp_cluster = "gate"
+tui_view = "gate"
+
+[[verbs]]
+id = "gate.register"
+class = "record"
+effect = "record"
+key_family = "gate"
+modes = ["S", "L"]
+input_schema = "urn:fpline:gate.register:input:1"
+output_schema = "urn:fpline:gate.register:output:1"
+refusals = [201, 305, 306, 542, 560]
+idempotency = "required"
+examples = [{ description = "Register a CI PASS witness for GATE-CORE-02 in CELL-GATE", argv = ["fpline", "gate", "register", "--gate-id", "GATE-CORE-02", "--outcome", "PASS"] }, { description = "Register an adverse GATE-RB-01 witness opening OB-M0-STOP", argv = ["fpline", "gate", "register", "--gate-id", "GATE-RB-01", "--outcome", "FAIL"] }]
+mcp_cluster = "none"
+tui_view = "gate"
+required_principal = "ci"
+
+[[verbs]]
+id = "gate.decision.register"
+class = "record"
+effect = "record"
+key_family = "dec"
+modes = ["S", "L"]
+input_schema = "urn:fpline:gate.decision.register:input:1"
+output_schema = "urn:fpline:gate.decision.register:output:1"
+refusals = [201, 206, 305, 306, 309, 542, 560]
+idempotency = "required"
+examples = [{ description = "Record a lead stop decision discharging OB-M0-STOP", argv = ["fpline", "gate", "decision", "register", "--decision", "stop", "--cite", "gtr_0123456789abcdef"] }, { description = "Record a diagnosis resume decision citing an adverse gtr_", argv = ["fpline", "gate", "decision", "register", "--decision", "resume", "--cite", "gtr_0123456789abcdef"] }]
+mcp_cluster = "none"
+tui_view = "gate"
+required_principal = "lead"
+
+[[verbs]]
+id = "obligation.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:obligation.list:input:1"
+output_schema = "urn:fpline:obligation.list:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "List live open durable obligations", argv = ["fpline", "obligation", "list", "--live"] }, { description = "List all obligations including discharged records", argv = ["fpline", "obligation", "list"] }]
+mcp_cluster = "ops"
+tui_view = "obligation"
+
+[[verbs]]
+id = "question.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:question.list:input:1"
+output_schema = "urn:fpline:question.list:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "List all M0 reader question cards", argv = ["fpline", "question", "list", "--milestone", "M0"] }, { description = "List Ratebase reader question cards", argv = ["fpline", "question", "list", "--reader", "RATES"] }]
+mcp_cluster = "question"
+tui_view = "question"
+
+[[verbs]]
+id = "question.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:question.show:input:1"
+output_schema = "urn:fpline:question.show:output:1"
+refusals = [201]
+idempotency = "none"
+examples = [{ description = "Show slots and recipe for Q-RATES-02", argv = ["fpline", "question", "show", "Q-RATES-02"] }, { description = "Show slots and recipe for Q-AGENT-06", argv = ["fpline", "question", "show", "Q-AGENT-06"] }]
+mcp_cluster = "question"
+tui_view = "question"
+
+[[verbs]]
+id = "question.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:question.run:input:1"
+output_schema = "urn:fpline:question.run:output:1"
+refusals = [201, 305]
+idempotency = "none"
+examples = [{ description = "Run Q-RATES-02 stopping at packet.prepare with zero writes", argv = ["fpline", "question", "run", "Q-RATES-02"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }]
+mcp_cluster = "question"
+tui_view = "question"
+
+[[verbs]]
+id = "world.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:world.show:input:1"
+output_schema = "urn:fpline:world.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Display compact NS-10 world orientation and top 3 eligible questions", argv = ["fpline", "world", "show"] }, { description = "Display compact NS-10 world orientation in JSON mode", argv = ["fpline", "world", "show", "--json"] }]
+mcp_cluster = "world"
+tui_view = "world"
+
+[[verbs]]
+id = "survey.source.harvest"
+class = "record"
+effect = "record"
+key_family = "harvest"
+modes = ["S", "L"]
+input_schema = "urn:fpline:survey.source.harvest:input:1"
+output_schema = "urn:fpline:survey.source.harvest:output:1"
+refusals = [201, 306, 340]
+idempotency = "required"
+examples = [{ description = "Inspect committed CELL-SRC HarvestRun receipts without daemon network I/O", argv = ["fpline", "survey", "source", "harvest"] }, { description = "Stage a validated harvest plan for fplined --role harvester", argv = ["fpline", "survey", "source", "harvest", "--source-key", "cer.throughput"] }]
+mcp_cluster = "none"
+tui_view = "survey"
+required_principal = "harvester"

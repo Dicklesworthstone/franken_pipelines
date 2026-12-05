@@ -72,3 +72,28 @@ fn malformed_or_uninstalled_invocations_never_echo_user_arguments() {
         assert!(output.stderr.is_empty());
     }
 }
+
+#[test]
+fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
+    let (orient, _) = call(&[], 0);
+    assert_eq!(orient.verb(), "orient.show");
+    assert_eq!(orient.data()["canonical_refusal_count"], JsonValue::unsigned(272));
+    let JsonValue::Array(next_actions) = &orient.data()["next_actions"] else {
+        panic!("missing next_actions in bare fpline orientation");
+    };
+    assert_eq!(next_actions.len(), 3);
+
+    let (gate_schema, _) = call(&["gate", "list", "--schema"], 0);
+    assert_eq!(gate_schema.verb(), "faceplate.schema");
+    let (q_help, _) = call(&["question", "run", "--help"], 0);
+    assert_eq!(q_help.verb(), "faceplate.help");
+
+    let (docs, _) = call(&["robot-docs", "--verb", "gate.decision.register"], 0);
+    let catalog = &docs.data()["catalog"];
+    let JsonValue::Array(verbs) = catalog.get("verbs").unwrap() else { panic!("missing verbs") };
+    assert_eq!(verbs.len(), 1);
+    assert_eq!(verbs[0].get("mcp_cluster"), Some(&JsonValue::Null));
+    let JsonValue::Array(refusals) = verbs[0].get("refusals").unwrap() else { panic!("missing refusals") };
+    assert!(refusals.len() >= 7, "gate.decision.register must expose its canonical refusals");
+    assert!(refusals.iter().any(|r| r.get("code") == Some(&JsonValue::unsigned(560))));
+}

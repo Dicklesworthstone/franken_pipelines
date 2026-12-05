@@ -10,7 +10,7 @@ mod client;
 use catalog::{Handler, VERB};
 use fpline_verbs::StackSnapshot as Snapshot;
 use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json};
-use fpline_verbs::{DocsFilter, SurfaceCatalog, SurfaceError};
+use fpline_verbs::{CanonicalQuestions, CanonicalRefusals, DocsFilter, SurfaceCatalog, SurfaceError};
 use std::time::Instant;
 use std::{
     collections::BTreeMap,
@@ -51,6 +51,87 @@ fn invoke(
 ) -> Result<Reply, SurfaceError> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
 
+    // Bare `fpline` (NS-10 orientation, BD-048): dispatch to daemon when configured, else offline orientation.
+    if words.is_empty() {
+        let daemon_configured = std::env::var("FPLINE_SOCKET").is_ok()
+            || std::env::var("FPLINE_CREDENTIAL_FILE").is_ok();
+        if daemon_configured
+            && let Ok(Some(daemon_inv)) = client::parse_daemon_command(&["orient", "show"])
+        {
+            let outcome = client::execute_daemon_invocation(&daemon_inv);
+            return Ok(Reply {
+                verb: daemon_inv.verb,
+                data: Fields::new(),
+                exit: outcome.exit,
+                human: outcome.human,
+                pre_encoded: Some(outcome.envelope_line),
+            });
+        }
+        let qs = CanonicalQuestions::embedded();
+        let top3: Vec<JsonValue> = qs
+            .cards()
+            .iter()
+            .filter(|c| c.status == "active" && c.milestone == "M0")
+            .take(3)
+            .map(|c| {
+                JsonValue::Object(BTreeMap::from([
+                    ("verb".into(), JsonValue::string("question.run")),
+                    ("question_id".into(), JsonValue::string(&c.id)),
+                    ("question".into(), JsonValue::string(&c.question)),
+                    ("cli".into(), JsonValue::string(format!("fpline question run {}", c.id))),
+                ]))
+            })
+            .collect();
+        let mut data = Fields::new();
+        data.insert("mode".into(), JsonValue::string("S"));
+        data.insert("principal".into(), JsonValue::string("offline"));
+        data.insert("health".into(), JsonValue::string("offline"));
+        data.insert("latest_anchor".into(), JsonValue::Null);
+        data.insert("open_obligations".into(), JsonValue::unsigned(0));
+        data.insert(
+            "canonical_refusal_count".into(),
+            JsonValue::unsigned(CanonicalRefusals::embedded().rows().len() as u64),
+        );
+        data.insert("next_actions".into(), JsonValue::Array(top3));
+        return Ok(Reply {
+            verb: "orient.show",
+            data,
+            exit: ExitCode::Ok,
+            human: "franken_pipelines (offline) — run `fpline robot-docs`, `fpline stack show`, or start fplined for `fpline question run Q-AGENT-01`.".into(),
+            pre_encoded: None,
+        });
+    }
+
+    // Registry-driven `--schema` and `--help` for ANY installed verb BEFORE daemon routing (BD-952).
+    if words.len() >= 2 && words.last() == Some(&"--schema") {
+        let verb_id = words[..words.len() - 1].join(".");
+        let schema = catalog.output_schema(&verb_id)?;
+        let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
+        let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
+        let mut data = Fields::new();
+        data.insert("schema".into(), schema.clone());
+        return Ok(Reply {
+            verb: "faceplate.schema",
+            data,
+            exit: ExitCode::Ok,
+            human,
+            pre_encoded: None,
+        });
+    }
+    if words.len() >= 2 && words.last() == Some(&"--help") {
+        let verb_id = words[..words.len() - 1].join(".");
+        let help = catalog.help(&verb_id)?;
+        let mut data = Fields::new();
+        data.insert("help".into(), JsonValue::string(&help));
+        return Ok(Reply {
+            verb: "faceplate.help",
+            data,
+            exit: ExitCode::Ok,
+            human: help,
+            pre_encoded: None,
+        });
+    }
+
     // Check daemon-backed M0 verbs first (never touches ambient files unless a daemon verb was named).
     match client::parse_daemon_command(&words) {
         Ok(Some(daemon_inv)) => {
@@ -69,10 +150,10 @@ fn invoke(
 
     let mut data = Fields::new();
     let (verb, human) = match words.as_slice() {
-        ["--help"] | ["stack", "show", "--help"] => {
+        ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, gate list|show|check|register|decision register, obligation list, question list|show|run, orient show, survey source harvest, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)

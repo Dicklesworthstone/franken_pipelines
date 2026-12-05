@@ -1,4 +1,4 @@
-use fpline_verbs::Registry;
+use fpline_verbs::{CanonicalRefusals, Registry};
 use fpline_verbs::StackSnapshot as Snapshot;
 use fpline_verbs::wire::{JsonValue, json};
 use fpline_verbs::{
@@ -7,33 +7,6 @@ use fpline_verbs::{
 use std::collections::BTreeMap;
 
 const VERBS: &str = include_str!("../catalog/verbs.toml");
-const REFUSALS: &str = r#"
-registry = "refusals"
-schema_version = 1
-epoch = 1
-
-[[refusals]]
-code = 271
-family = "evidence"
-exit = 3
-title = "RankRefused"
-why = "The interval spans a comparison median or the admitted return population is unavailable. The computed interval remains available."
-disposition = "read_or_compute"
-fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-271" }] }]
-retryable = false
-docs = "spec:19.8.8"
-
-[[refusals]]
-code = 561
-family = "integration"
-exit = 6
-title = "StaleAnchor"
-why = "The expected CELL-SCR head no longer matches the current head. Refresh the write witness before retrying."
-disposition = "read_or_compute"
-fix = [{ verb = "log.show", arguments = [{ name = "context", kind = "literal", value = "CELL-SCR" }] }]
-retryable = true
-docs = "spec:44.4"
-"#;
 const SCHEMA: &[u8] = include_bytes!("../catalog/stack-show.schema.json");
 pub const VERB: &str = "stack.show";
 
@@ -83,7 +56,8 @@ fn daemon_output_schema(id: &str, title: &str) -> OutputSchema {
 
 pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std::error::Error>> {
     let verbs = Registry::load("offline-verbs.toml", VERBS)?;
-    let refusals = Registry::load("offline-refusals.toml", REFUSALS)?;
+    let refusals_toml = CanonicalRefusals::embedded().to_runtime_refusal_toml();
+    let refusals = Registry::load("registries/refusals.toml", &refusals_toml)?;
 
     let mut bindings = vec![CommandBinding {
         verb_id: VERB.into(),
@@ -309,6 +283,111 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "cert_show",
         "Inspect an admitted M0 verification certificate.",
         vec![str_arg("cert_id", "Certificate ID (cert_...).", true)],
+        None,
+    );
+    add_daemon(
+        "gate.list",
+        "gate_list",
+        "List registered gates from registries/gates.toml with latest CELL-GATE outcomes.",
+        vec![str_arg("milestone", "Optional milestone filter (e.g. M0).", false)],
+        None,
+    );
+    add_daemon(
+        "gate.show",
+        "gate_show",
+        "Show a gate specification, stages, and committed CELL-GATE witness records.",
+        vec![str_arg("gate_id", "Canonical gate ID or alias.", true)],
+        None,
+    );
+    add_daemon(
+        "gate.check",
+        "gate_check",
+        "Evaluate milestone gate readiness using the BD-397 gate evaluator over CELL-GATE and CELL-DEC.",
+        vec![
+            str_arg("milestone", "Target milestone (default M0).", false),
+            str_arg("commit", "Candidate commit SHA.", false),
+            str_arg("profile", "BuildProfile (default m0).", false),
+            str_arg("gate_id", "Optional single gate filter.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "gate.register",
+        "gate_register",
+        "Register a CI gate witness (gtr_) in CAS and CELL-GATE (CI principal only).",
+        vec![
+            str_arg("gate_id", "Canonical gate ID or alias.", true),
+            str_arg("stage", "Gate stage identifier.", false),
+            str_arg("outcome", "Witness outcome (PASS|FAIL|NOT-RUN|KILL-TRIGGERED).", false),
+            str_arg("claim_kind", "Claim kind (K|R|D|P|F).", false),
+            str_arg("commit", "Commit SHA.", false),
+            str_arg("log_digest", "Optional 64-hex testlog BLAKE3 digest.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "gate.decision.register",
+        "gate_decision_register",
+        "Record a lead-only stop/resume/continue decision (dec_) in CELL-DEC discharging OB-M0-STOP.",
+        vec![
+            str_arg("decision", "Decision kind (stop|resume|continue).", true),
+            str_arg("cite", "Cited gtr_ gate record ID.", true),
+            str_arg("reason", "Diagnosis and decision rationale.", true),
+            bool_arg("lift_stop", "Request lifting feature-work stop (requires newer PASS)."),
+        ],
+        None,
+    );
+    add_daemon(
+        "obligation.list",
+        "obligation_list",
+        "List durable obligations (including OB-M0-STOP and CELL-POST postings).",
+        vec![bool_arg("live", "Show only currently open obligations.")],
+        None,
+    );
+    add_daemon(
+        "question.list",
+        "question_list",
+        "List executable reader question cards from registries/questions.toml.",
+        vec![
+            str_arg("reader", "Filter by reader code (AGENT|RATES|REGR|OWNER|CTRL).", false),
+            str_arg("milestone", "Filter by milestone (e.g. M0).", false),
+            str_arg("match", "Substring filter on question ID or prose.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "question.show",
+        "question_show",
+        "Show typed slots, modes, recipe, and expected refusals for one question card.",
+        vec![str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true)],
+        None,
+    );
+    add_daemon(
+        "question.run",
+        "question_run",
+        "Run read/compute steps of a question card at one pinned anchor, stopping at the first write.",
+        vec![
+            str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true),
+            str_arg("as_of", "Optional pinned anchor ID.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "world.show",
+        "world_show",
+        "Emit compact NS-10 world orientation with open obligations and top 3 eligible question runs.",
+        vec![],
+        None,
+    );
+    add_daemon(
+        "survey.source.harvest",
+        "survey_source_harvest",
+        "Inspect CELL-SRC harvest receipts or stage a validated plan for fplined --role harvester.",
+        vec![
+            str_arg("source_key", "Source key identifier.", false),
+            str_arg("endpoint", "Target URL when staging a plan.", false),
+            bool_arg("stage", "Stage a plan file (requires Harvester role; daemon never opens outbound sockets)."),
+        ],
         None,
     );
 

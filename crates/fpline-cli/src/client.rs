@@ -70,6 +70,17 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["explain", rest @ ..] => ("explain.id", rest),
         ["cert", "show", rest @ ..] => ("cert.show", rest),
         ["snapshot", "export-public", rest @ ..] => ("snapshot.export_public", rest),
+        ["gate", "list", rest @ ..] => ("gate.list", rest),
+        ["gate", "show", rest @ ..] => ("gate.show", rest),
+        ["gate", "check", rest @ ..] => ("gate.check", rest),
+        ["gate", "register", rest @ ..] => ("gate.register", rest),
+        ["gate", "decision", "register", rest @ ..] => ("gate.decision.register", rest),
+        ["obligation", "list", rest @ ..] => ("obligation.list", rest),
+        ["question", "list", rest @ ..] => ("question.list", rest),
+        ["question", "show", rest @ ..] => ("question.show", rest),
+        ["question", "run", rest @ ..] => ("question.run", rest),
+        ["orient", "show", rest @ ..] | ["world", "show", rest @ ..] => ("orient.show", rest),
+        ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
         _ => return Ok(None),
     };
 
@@ -655,8 +666,103 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("filings".into(), parsed);
                 i += 2;
             }
+            "--milestone" if i + 1 < rest.len() => {
+                args.insert("milestone".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--gate-id" if i + 1 < rest.len() => {
+                args.insert("gate_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--stage" if i + 1 < rest.len() => {
+                args.insert("stage".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--outcome" if i + 1 < rest.len() => {
+                args.insert("outcome".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--claim-kind" if i + 1 < rest.len() => {
+                args.insert("claim_kind".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--commit" if i + 1 < rest.len() => {
+                args.insert("commit".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--profile" if i + 1 < rest.len() => {
+                args.insert("profile".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--reason" if i + 1 < rest.len() => {
+                args.insert("reason".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--cite" if i + 1 < rest.len() => {
+                args.insert("cite".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--lift-stop" => {
+                args.insert("lift_stop".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--log-digest" if i + 1 < rest.len() => {
+                args.insert("log_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--live" => {
+                args.insert("live".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--reader" if i + 1 < rest.len() => {
+                args.insert("reader".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--match" if i + 1 < rest.len() => {
+                args.insert("match".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--source-key" if i + 1 < rest.len() => {
+                args.insert("source_key".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--endpoint" if i + 1 < rest.len() => {
+                args.insert("endpoint".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--feed" if i + 1 < rest.len() => {
+                args.insert("feed".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--host-class" if i + 1 < rest.len() => {
+                args.insert("host_class".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--terms-resolved" => {
+                args.insert("terms_resolved".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--stage-plan" => {
+                args.insert("stage".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--request-id" if i + 1 < rest.len() => {
+                args.insert("request_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if verb == "gate.show" && !tok.starts_with('-') && !args.contains_key("gate_id") => {
+                args.insert("gate_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if matches!(verb, "question.show" | "question.run")
+                && !tok.starts_with('-')
+                && !args.contains_key("question_id") =>
+            {
+                args.insert("question_id".into(), JsonValue::string(tok));
                 i += 1;
             }
             tok if matches!(verb, "open.show" | "open.resolve")

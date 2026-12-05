@@ -10,6 +10,9 @@ mod surface;
 mod stack_snapshot;
 pub use stack_snapshot::StackSnapshot;
 pub use fpline_registry::Registry;
+pub use fpline_registry::canonical::{
+    CanonicalFlags, CanonicalGates, CanonicalQuestions, CanonicalRefusals,
+};
 
 /// Wire vocabulary used by generated command clients.
 pub mod wire {
