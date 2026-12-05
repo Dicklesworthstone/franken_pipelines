@@ -239,6 +239,27 @@ pub fn run(args: &[String]) -> ExitCode {
         root.join(&registry_rel)
     };
 
+    let mode_count = usize::from(show_cite.is_some())
+        + usize::from(diff_cite.is_some())
+        + usize::from(decision_cite.is_some());
+    if mode_count > 1 {
+        eprintln!("check-quotes: --show, --diff, and --check-decision are mutually exclusive");
+        return ExitCode::from(2);
+    }
+    if mode_count == 0
+        && (as_of.is_some()
+            || from_ed.is_some()
+            || to_ed.is_some()
+            || edition_arg.is_some()
+            || effective_arg.is_some()
+            || compliance_arg.is_some())
+    {
+        eprintln!(
+            "check-quotes: --as-of/--from/--to/--edition/--effective/--compliance require --show, --diff, or --check-decision"
+        );
+        return ExitCode::from(2);
+    }
+
     if let Some(ref cite) = show_cite {
         return run_show_mode(&root, &reg_path, cite, as_of.as_deref(), json_mode);
     }
@@ -316,6 +337,7 @@ fn load_part_pins(reg_path: &Path) -> Result<Vec<LoadedPin>, String> {
         .and_then(Value::as_array)
         .unwrap_or(&[]);
     let mut out = Vec::with_capacity(raw_pins.len());
+    let mut seen_keys: BTreeSet<(i64, String, String)> = BTreeSet::new();
     for (idx, item) in raw_pins.iter().enumerate() {
         let tbl = item
             .as_table()
@@ -336,17 +358,35 @@ fn load_part_pins(reg_path: &Path) -> Result<Vec<LoadedPin>, String> {
             .filter(|s| is_iso_date(s))
             .ok_or_else(|| format!("part_pin[{idx}] missing/invalid edition"))?
             .to_owned();
-        let effective_from = tbl
-            .get("effective_from")
-            .and_then(Value::as_str)
-            .filter(|s| is_iso_date(s))
-            .unwrap_or(edition.as_str())
-            .to_owned();
-        let superseded_on = tbl
-            .get("superseded_on")
-            .and_then(Value::as_str)
-            .filter(|s| is_iso_date(s))
-            .map(ToOwned::to_owned);
+        let effective_from = match tbl.get("effective_from") {
+            Some(v) => v
+                .as_str()
+                .filter(|s| is_iso_date(s))
+                .ok_or_else(|| format!("part_pin[{idx}] invalid effective_from YYYY-MM-DD"))?
+                .to_owned(),
+            None => edition.clone(),
+        };
+        let superseded_on = match tbl.get("superseded_on") {
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| is_iso_date(s))
+                    .ok_or_else(|| format!("part_pin[{idx}] invalid superseded_on YYYY-MM-DD"))?
+                    .to_owned(),
+            ),
+            None => None,
+        };
+        if let Some(ref sup) = superseded_on
+            && sup.as_str() < effective_from.as_str()
+        {
+            return Err(format!(
+                "part_pin[{idx}] superseded_on `{sup}` precedes effective_from `{effective_from}`"
+            ));
+        }
+        if !seen_keys.insert((title, part.clone(), edition.clone())) {
+            return Err(format!(
+                "duplicate part_pin for {title} CFR Part {part} @ {edition}"
+            ));
+        }
         let source_fixture = tbl
             .get("source_fixture")
             .and_then(Value::as_str)
@@ -562,12 +602,19 @@ fn run_diff_mode(
     let Some(to_pin) = pins.iter().find(|p| p.title == title && p.part == part && p.edition == to_ed) else {
         return emit_refusal_json(270, "MissingSection", &format!("no pin for {title} CFR Part {part} @ {to_ed}"), json_mode);
     };
-    let (Ok(lhs), Ok(rhs)) = (
-        load_verified_section_blocks(root, from_pin, &section),
-        load_verified_section_blocks(root, to_pin, &section),
-    ) else {
-        eprintln!("check-quotes: failed loading diff sections");
-        return ExitCode::from(1);
+    let lhs = match load_verified_section_blocks(root, from_pin, &section) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("check-quotes: failed loading diff from-edition {from_ed}: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let rhs = match load_verified_section_blocks(root, to_pin, &section) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("check-quotes: failed loading diff to-edition {to_ed}: {e}");
+            return ExitCode::from(1);
+        }
     };
     let max_len = lhs.len().max(rhs.len());
     let mut changed = 0usize;
@@ -760,6 +807,36 @@ pub fn verify_registry_str(
             failures.push(format!("part_pin[{idx}] missing or invalid YYYY-MM-DD edition"));
             continue;
         };
+        let effective_from = match tbl.get("effective_from") {
+            Some(v) => match v.as_str().filter(|s| is_iso_date(s)) {
+                Some(s) => s,
+                None => {
+                    failures.push(format!(
+                        "part_pin[{idx}] invalid effective_from YYYY-MM-DD"
+                    ));
+                    continue;
+                }
+            },
+            None => edition,
+        };
+        if let Some(v) = tbl.get("superseded_on") {
+            match v.as_str().filter(|s| is_iso_date(s)) {
+                Some(sup) => {
+                    if sup < effective_from {
+                        failures.push(format!(
+                            "part_pin[{idx}] superseded_on `{sup}` precedes effective_from `{effective_from}`"
+                        ));
+                        continue;
+                    }
+                }
+                None => {
+                    failures.push(format!(
+                        "part_pin[{idx}] invalid superseded_on YYYY-MM-DD"
+                    ));
+                    continue;
+                }
+            }
+        }
         let Some(source_fixture) = tbl
             .get("source_fixture")
             .and_then(Value::as_str)
@@ -887,6 +964,47 @@ pub fn verify_registry_str(
             .unwrap_or("in_force")
             .to_owned();
         let span_sha256 = sha256::prefixed_digest(quoted_span.as_bytes());
+        if !matches!(
+            status.as_str(),
+            "in_force" | "amended" | "pending_nprm" | "superseded"
+        ) {
+            let msg = format!("citation `{id}` ({cite}) has unsupported status `{status}`");
+            failures.push(msg.clone());
+            records.push(QuoteCheckRecord {
+                id,
+                cite,
+                edition,
+                canonicalization_id: CANONICALIZATION_ID,
+                span_sha256,
+                source_sha256: String::new(),
+                governing_match: false,
+                raw_exact_match: false,
+                regime_pending,
+                status,
+                error: Some(msg),
+            });
+            continue;
+        }
+        if status == "pending_nprm" && !regime_pending {
+            let msg = format!(
+                "citation `{id}` ({cite}) has status `pending_nprm` without `regime_pending = true` (406 RegimePendingUnbannered)"
+            );
+            failures.push(msg.clone());
+            records.push(QuoteCheckRecord {
+                id,
+                cite,
+                edition,
+                canonicalization_id: CANONICALIZATION_ID,
+                span_sha256,
+                source_sha256: String::new(),
+                governing_match: false,
+                raw_exact_match: false,
+                regime_pending,
+                status,
+                error: Some(msg),
+            });
+            continue;
+        }
 
         if title > 0 && !part.is_empty() {
             derived_parts.insert(format!("{title} CFR Part {part}"));
@@ -1415,5 +1533,121 @@ mod tests {
         )
         .expect("parse");
         assert!(!bad_sha.ok(), "tampered SHA-256 must fail");
+
+        // 4. pending_nprm without regime_pending = true and invalid superseded_on MUST fail closed.
+        let unbannered = format!(
+            "[[part_pin]]\ntitle = 49\npart = \"192\"\nedition = \"2026-11-27\"\nsource_fixture = \"p192.xml\"\nsource_sha256 = \"{sha}\"\n\n\
+             [[citation]]\nid = \"c1\"\ncite = \"49 CFR 192.933\"\ntitle = 49\npart = \"192\"\nsection = \"192.933\"\nedition = \"2026-11-27\"\nstatus = \"pending_nprm\"\nregime_pending = false\nquoted_span = \"Under § 192.933 (2026–2031), “Immediate” repair applies.\"\n"
+        );
+        let unb_rep = verify_registry_str(&dir, "mem", &unbannered).expect("parse");
+        assert!(!unb_rep.ok(), "pending_nprm without regime_pending=true must fail");
+
+        let bad_sup_path = dir.join("bad_sup.toml");
+        fs::write(
+            &bad_sup_path,
+            format!(
+                "[[part_pin]]\ntitle = 49\npart = \"192\"\nedition = \"2026-11-27\"\neffective_from = \"2026-11-27\"\nsuperseded_on = \"2026-02-31\"\nsource_fixture = \"p192.xml\"\nsource_sha256 = \"{sha}\"\n"
+            ),
+        )
+        .expect("write bad_sup");
+        assert!(
+            load_part_pins(&bad_sup_path).is_err(),
+            "load_part_pins must reject invalid superseded_on date"
+        );
+
+        let inv_sup_path = dir.join("inv_sup.toml");
+        fs::write(
+            &inv_sup_path,
+            format!(
+                "[[part_pin]]\ntitle = 49\npart = \"192\"\nedition = \"2026-11-27\"\neffective_from = \"2026-11-27\"\nsuperseded_on = \"2026-01-01\"\nsource_fixture = \"p192.xml\"\nsource_sha256 = \"{sha}\"\n"
+            ),
+        )
+        .expect("write inv_sup");
+        assert!(
+            load_part_pins(&inv_sup_path).is_err(),
+            "load_part_pins must reject superseded_on < effective_from"
+        );
+
+        let dup_pin_path = dir.join("dup_pin.toml");
+        fs::write(
+            &dup_pin_path,
+            format!(
+                "[[part_pin]]\ntitle = 49\npart = \"192\"\nedition = \"2026-11-27\"\nsource_fixture = \"p192.xml\"\nsource_sha256 = \"{sha}\"\n\n\
+                 [[part_pin]]\ntitle = 49\npart = \"192\"\nedition = \"2026-11-27\"\nsource_fixture = \"p192.xml\"\nsource_sha256 = \"{sha}\"\n"
+            ),
+        )
+        .expect("write dup_pin");
+        assert!(
+            load_part_pins(&dup_pin_path).is_err(),
+            "load_part_pins must reject duplicate (title, part, edition) pin"
+        );
+    }
+
+    #[test]
+    fn check_quotes_cli_mode_exclusivity_and_decision_modes() {
+        let root = repo_root();
+        let reg_path = root.join("registries/reg_citations.toml");
+
+        // Mutually exclusive mode flags rejected with non-zero exit code.
+        let mut_excl = run(&[
+            "--root".into(),
+            root.display().to_string(),
+            "--show".into(),
+            "18 CFR 342.3".into(),
+            "--diff".into(),
+            "18 CFR 342.3".into(),
+        ]);
+        assert_ne!(mut_excl, ExitCode::SUCCESS);
+
+        // Dangling mode flag without mode rejected.
+        let dangling = run(&[
+            "--root".into(),
+            root.display().to_string(),
+            "--as-of".into(),
+            "2026-11-25".into(),
+        ]);
+        assert_ne!(dangling, ExitCode::SUCCESS);
+
+        // Decision edition valid vs 206 Stale vs 221 VintageUnspecified vs 270 MissingSection.
+        assert_eq!(
+            run_decision_mode(
+                &root,
+                &reg_path,
+                "18 CFR 342.3",
+                Some("2026-11-25"),
+                Some("2026-07-01"),
+                Some("2026-08-01"),
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            run_decision_mode(
+                &root,
+                &reg_path,
+                "18 CFR 342.3",
+                Some("2025-07-01"),
+                Some("2026-08-01"),
+                None,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            run_decision_mode(&root, &reg_path, "18 CFR 342.3", None, Some("2026-08-01"), None, true),
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            run_decision_mode(
+                &root,
+                &reg_path,
+                "18 CFR 342.999",
+                Some("2026-11-25"),
+                Some("2026-08-01"),
+                None,
+                true,
+            ),
+            ExitCode::SUCCESS
+        );
     }
 }
