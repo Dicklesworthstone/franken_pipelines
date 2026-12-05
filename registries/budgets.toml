@@ -175,7 +175,8 @@ main_deps = ["registry"]
 kloc_target = 5.0
 first_ship = "M0"
 first_ship_slices = ["M0"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-automata/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-forecast"

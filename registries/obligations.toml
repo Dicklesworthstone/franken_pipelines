@@ -1,0 +1,69 @@
+# Canonical durable obligation registry (BD-028, §39.7, §17.4, §9.3, §40.5, §55.3).
+schema = 1
+registry = "obligations"
+version = "0.1.0"
+
+[[obligation]]
+id = "OB-PIN"
+name = "FoundationPinVerification"
+owner = "§40"
+automaton = "posting"
+reserve_trigger = "A franken-stack.lock row passes its drift cadence (e.g. >30 days monthly or >7 days weekly)"
+resolution = "Re-verified with fresh receipt, or explicitly marked stale (507 FoundationStale)"
+clock = "cadence_days"
+refusal_code = 507
+refusal_name = "FoundationStale"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-automata"
+
+[[obligation]]
+id = "OB-OAC"
+name = "OperationallyAvailableCapacityPosting"
+owner = "§17.4, §9.3"
+automaton = "posting"
+reserve_trigger = "Capacity is scheduled for a NAESB scheduling cycle (TIM, EVE, ID1, ID2, ID3)"
+resolution = "Point capacity, operationally available, scheduled quantities, and outages posted per (gas_day, cycle) under 18 CFR 284.13(d)(1)"
+clock = "per_cycle"
+refusal_code = 748
+refusal_name = "PostingMissed"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-automata"
+
+[[obligation]]
+id = "OB-NONOTICE"
+name = "NoNoticeVolumePosting"
+owner = "§17.4, §9.3"
+automaton = "posting"
+reserve_trigger = "A gas day with no-notice service ends"
+resolution = "Best estimate posted strictly before 11:30 a.m. CCT on D+3, and monthly revision within 10 business days after month end (18 CFR 284.13(d)(1), Order No. 720)"
+clock = "d_plus_3_1130_cct_and_10_bday_month_end"
+refusal_code = 748
+refusal_name = "PostingMissed"
+d_plus_3_applicable = true
+runtime_managed_by = "fpline-automata"
+
+[[obligation]]
+id = "OB-SEAL"
+name = "CasStagingSeal"
+owner = "§39.4"
+automaton = "effect"
+reserve_trigger = "CAS chunks are staged in fpline-object"
+resolution = "Root published durably, or staged set explicitly aborted"
+clock = "none"
+refusal_code = 540
+refusal_name = "ProjectionUnavailable"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-object"
+
+[[obligation]]
+id = "OB-M0-STOP"
+name = "M0HardStopDispatch"
+owner = "§55.3"
+automaton = "effect"
+reserve_trigger = "Adverse GATE-RB-01 or GATE-RB-04 GateRecord (gtr_) written to CELL-GATE while M0 acceptance is open"
+resolution = "Lead writes CELL-DEC dec_ stop record citing the adverse gtr_"
+clock = "immediate"
+refusal_code = 306
+refusal_name = "RoleNotHeld"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-automata"

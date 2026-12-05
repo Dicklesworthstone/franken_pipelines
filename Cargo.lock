@@ -646,6 +646,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-automata"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-registry",
+ "fpline-time",
+]
+
+[[package]]
 name = "fpline-claim"
 version = "0.0.1"
 dependencies = [

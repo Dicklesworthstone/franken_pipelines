@@ -1,0 +1,55 @@
+# Automaton table: nomination (BD-028, §39.7, §17.4).
+schema = 1
+registry = "automaton"
+name = "nomination"
+initial = "submitted"
+states = ["submitted", "confirmed", "scheduled", "allocated", "rejected", "bumped"]
+terminals = ["allocated", "rejected", "bumped"]
+
+[[transition]]
+from = "submitted"
+event = "confirm"
+to = "confirmed"
+guard = "counterparty_matched"
+obligation_op = "reserve"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "submitted"
+event = "reject"
+to = "rejected"
+guard = "invalid_contract_or_point"
+obligation_op = "none"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "confirmed"
+event = "schedule"
+to = "scheduled"
+guard = "capacity_allocated_for_cycle"
+obligation_op = "none"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "confirmed"
+event = "bump"
+to = "bumped"
+guard = "higher_priority_cycle_bump"
+obligation_op = "abort"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "scheduled"
+event = "allocate"
+to = "allocated"
+guard = "identity_i_allocation_closed"
+obligation_op = "commit"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "scheduled"
+event = "bump"
+to = "bumped"
+guard = "intraday_bump_with_epsq"
+obligation_op = "abort"
+obligation_kind = "OB-OAC"

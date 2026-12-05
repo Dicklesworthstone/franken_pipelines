@@ -15,6 +15,7 @@ members = [
     "crates/fpline-projection",
     "crates/fpline-claim",
     "crates/fpline-authz",
+    "crates/fpline-automata",
     "crates/fpline-forecast",
     "crates/fpline-verbs",
     "crates/fpline-service",

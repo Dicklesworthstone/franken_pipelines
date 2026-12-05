@@ -1,0 +1,55 @@
+# Automaton table: effect (BD-028, §39.7, §6.3, §55.3).
+schema = 1
+registry = "automaton"
+name = "effect"
+initial = "proposed"
+states = ["proposed", "prepared", "staged", "released", "rejected", "aborted"]
+terminals = ["released", "rejected", "aborted"]
+
+[[transition]]
+from = "proposed"
+event = "prepare"
+to = "prepared"
+guard = "preconditions_and_key_valid"
+obligation_op = "reserve"
+obligation_kind = "OB-M0-STOP"
+
+[[transition]]
+from = "proposed"
+event = "reject"
+to = "rejected"
+guard = "precondition_refused"
+obligation_op = "none"
+obligation_kind = "OB-M0-STOP"
+
+[[transition]]
+from = "prepared"
+event = "stage"
+to = "staged"
+guard = "token_and_world_verified"
+obligation_op = "none"
+obligation_kind = "OB-M0-STOP"
+
+[[transition]]
+from = "prepared"
+event = "withdraw"
+to = "aborted"
+guard = "caller_withdrawn_or_expired"
+obligation_op = "abort"
+obligation_kind = "OB-M0-STOP"
+
+[[transition]]
+from = "staged"
+event = "release"
+to = "released"
+guard = "durable_commit_and_receipt"
+obligation_op = "commit"
+obligation_kind = "OB-M0-STOP"
+
+[[transition]]
+from = "staged"
+event = "abort"
+to = "aborted"
+guard = "rollback_before_commit"
+obligation_op = "abort"
+obligation_kind = "OB-M0-STOP"

@@ -1,0 +1,55 @@
+# Automaton table: posting (BD-028, §39.7, §17.4, §40.5).
+schema = 1
+registry = "automaton"
+name = "posting"
+initial = "idle"
+states = ["idle", "reserved", "overdue", "committed", "aborted"]
+terminals = ["committed", "aborted"]
+
+[[transition]]
+from = "idle"
+event = "reserve"
+to = "reserved"
+guard = "trigger_evidenced"
+obligation_op = "reserve"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "reserved"
+event = "post_timely"
+to = "committed"
+guard = "evidenced_posting_before_cutoff"
+obligation_op = "commit"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "reserved"
+event = "deadline_passed"
+to = "overdue"
+guard = "clock_past_cutoff_without_posting"
+obligation_op = "none"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "reserved"
+event = "abort"
+to = "aborted"
+guard = "explicit_cancellation_or_stale_mark"
+obligation_op = "abort"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "overdue"
+event = "post_late"
+to = "committed"
+guard = "evidenced_late_posting_retained"
+obligation_op = "commit"
+obligation_kind = "OB-OAC"
+
+[[transition]]
+from = "overdue"
+event = "reconcile_abort"
+to = "aborted"
+guard = "audited_missed_posting_disposition"
+obligation_op = "abort"
+obligation_kind = "OB-OAC"

@@ -1,0 +1,376 @@
+//! Comprehensive unit, metamorphic, calendar, conservation, and negative tests
+//! for `fpline-automata` (`BD-028`, `§39.7`, `§17.4`, `§9.3`, `§40.5`).
+
+use std::collections::BTreeSet;
+
+use fpline_automata::*;
+use fpline_core::hash::hash;
+use fpline_core::{CalendarId, Digest};
+use fpline_time::business::{
+    BusinessCalendarRegistry, BusinessCalendarSpec, BusinessDayCalendar, CalendarRequest,
+    CalendarScope, CalendarSource, CalendarUnavailableCause, DateRange, HolidayObservance,
+    RollConvention,
+};
+use fpline_time::{
+    CalendarEvidence, CivilDate, Cycle, GasDayCalendar, Instant, LocalTime, ZoneDatabase,
+};
+
+const ZONE: &str = "America/Chicago";
+const TZ_BYTES: &[u8] = include_bytes!("../../fpline-time/fixtures/iana-2026c/America_Chicago.tzif");
+const TZ_DIGEST_HEX: &str = "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05";
+
+const OBLIGATIONS_TOML: &str = include_str!("../../../registries/obligations.toml");
+const AUTOMATA_TOMLS: [(&str, &str); 6] = [
+    ("posting", include_str!("../../../registries/automata/posting.toml")),
+    ("effect", include_str!("../../../registries/automata/effect.toml")),
+    ("harvest", include_str!("../../../registries/automata/harvest.toml")),
+    ("episode", include_str!("../../../registries/automata/episode.toml")),
+    ("close", include_str!("../../../registries/automata/close.toml")),
+    ("nomination", include_str!("../../../registries/automata/nomination.toml")),
+];
+
+fn zones() -> ZoneDatabase {
+    ZoneDatabase::from_tzif(
+        "2026c",
+        ZONE,
+        TZ_BYTES,
+        Digest::parse_hex(TZ_DIGEST_HEX).unwrap(),
+    )
+    .unwrap()
+}
+
+fn gas_cal(zones: &ZoneDatabase) -> GasDayCalendar {
+    let ev = CalendarEvidence::synthetic("spec:BD-028", hash(b"spec:BD-028")).unwrap();
+    GasDayCalendar::new(
+        CalendarId::parse("CAL-NAESB-BD028").unwrap(),
+        ZONE,
+        LocalTime::new(9, 0, 0).unwrap(),
+        zones.snapshot(),
+        ev,
+    )
+    .unwrap()
+}
+
+fn d(s: &str) -> CivilDate {
+    s.parse().unwrap()
+}
+
+fn ferc_bday_registry(holidays: Vec<CivilDate>, effective_to: CivilDate) -> (BusinessCalendarRegistry, CalendarRequest) {
+    let scope = CalendarScope::new("US-FED", "FERC", "18-CFR-284.13(d)(1)").unwrap();
+    let req = CalendarRequest::new(CalendarId::parse("CAL-US-FERC-BDAY").unwrap(), scope, ZONE).unwrap();
+    let cal = BusinessDayCalendar::new(BusinessCalendarSpec {
+        request: req.clone(),
+        epoch: 1,
+        effective: DateRange::new(d("2026-01-01"), effective_to).unwrap(),
+        weekend: vec![6, 7],
+        holidays,
+        observance: HolidayObservance::NearestWeekday,
+        roll: RollConvention::Following,
+        sources: vec![CalendarSource::new("5-USC-6103", hash(b"5-USC-6103")).unwrap()],
+    })
+    .unwrap();
+    (BusinessCalendarRegistry::new(vec![cal]).unwrap(), req)
+}
+
+#[test]
+fn all_six_registries_automata_and_obligations_verify_clean() {
+    let catalog = ObligationCatalog::load(OBLIGATIONS_TOML).expect("load obligations.toml");
+    assert!(catalog.get(ObligationKind::ObPin).is_some());
+    assert!(catalog.get(ObligationKind::ObOac).is_some());
+    assert!(catalog.get(ObligationKind::ObNoNotice).is_some());
+    assert!(catalog.get(ObligationKind::ObSeal).is_some());
+    assert!(!catalog.get(ObligationKind::ObOac).unwrap().d_plus_3_applicable);
+    assert!(catalog.get(ObligationKind::ObNoNotice).unwrap().d_plus_3_applicable);
+
+    for (name, src) in AUTOMATA_TOMLS {
+        let table = AutomatonTable::load(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let report = table.verify().unwrap();
+        assert_eq!(report.name, name);
+        assert!(report.state_count >= 5);
+        assert!(report.terminal_count >= 2);
+        assert!(report.transition_count >= 6);
+    }
+}
+
+#[test]
+fn pin_expiry_reserves_ob_pin_and_sets_507_exit_by_freshness() {
+    let warn = evaluate_pin_cadence("FD-AS-00", d("2026-11-27"), 30, d("2026-12-28"), false);
+    assert!(warn.reserve_ob_pin && warn.stale);
+    assert_eq!(warn.age_days, 31);
+    let r_warn = warn.refusal.unwrap();
+    assert_eq!(r_warn.refusal_code(), 507);
+    assert_eq!(r_warn.exit_code(), 0);
+    assert_eq!(r_warn.certificate_tag(), "stale_foundation");
+
+    let gate = evaluate_pin_cadence("FD-AS-00", d("2026-11-27"), 30, d("2026-12-28"), true);
+    assert_eq!(gate.refusal.unwrap().exit_code(), 8);
+
+    let fresh = evaluate_pin_cadence("FD-AS-00", d("2026-11-27"), 30, d("2026-12-27"), true);
+    assert!(!fresh.stale && fresh.refusal.is_none());
+}
+
+#[test]
+fn capacity_cycle_not_d_plus_3() {
+    let z = zones();
+    let cal = gas_cal(&z);
+    // Gas day 2027-03-13 (09:00 CST to 2027-03-14 09:00 CDT) crosses spring-forward -> 23 hours.
+    let gd = cal.day(d("2027-03-13"), &z).unwrap();
+    let sched = schedule_oac_obligation(&gd, Cycle::Intraday2);
+    assert_eq!(sched.vintage_key, "oac:2027-03-13:ID2");
+    assert_eq!(sched.gas_day_duration_seconds, 23 * 3600);
+    let err = sched.attach_d_plus_3_deadline(Instant::from_unix_seconds(0)).unwrap_err();
+    assert!(matches!(err, OacClockError::DPlus3ForbiddenForOac { cycle: Cycle::Intraday2, .. }));
+
+    // Negative catalog check: OB-OAC with d_plus_3_applicable = true must fail load.
+    let bad = OBLIGATIONS_TOML.replacen(
+        "id = \"OB-OAC\"\nname = \"OperationallyAvailableCapacityPosting\"\nowner = \"§17.4, §9.3\"\nautomaton = \"posting\"\nreserve_trigger = \"Capacity is scheduled for a NAESB scheduling cycle (TIM, EVE, ID1, ID2, ID3)\"\nresolution = \"Point capacity, operationally available, scheduled quantities, and outages posted per (gas_day, cycle) under 18 CFR 284.13(d)(1)\"\nclock = \"per_cycle\"\nrefusal_code = 748\nrefusal_name = \"PostingMissed\"\nd_plus_3_applicable = false",
+        "id = \"OB-OAC\"\nname = \"OperationallyAvailableCapacityPosting\"\nowner = \"§17.4, §9.3\"\nautomaton = \"posting\"\nreserve_trigger = \"Capacity is scheduled for a NAESB scheduling cycle (TIM, EVE, ID1, ID2, ID3)\"\nresolution = \"Point capacity, operationally available, scheduled quantities, and outages posted per (gas_day, cycle) under 18 CFR 284.13(d)(1)\"\nclock = \"per_cycle\"\nrefusal_code = 748\nrefusal_name = \"PostingMissed\"\nd_plus_3_applicable = true",
+        1,
+    );
+    assert!(ObligationCatalog::load(&bad).is_err());
+}
+
+#[test]
+fn no_notice_estimate_revision_dst_cutoff_exclusive_and_calendar_controls() {
+    let z = zones();
+    let cal = gas_cal(&z);
+
+    // NAESB gas days run 09:00 CCT to 09:00 CCT next day:
+    // 2027-03-13 crosses Sunday 2027-03-14 02:00 spring-forward (23 h);
+    // 2027-11-06 crosses Sunday 2027-11-07 02:00 fall-back (25 h).
+    let gd_23h = cal.day(d("2027-03-13"), &z).unwrap();
+    assert_eq!(gd_23h.duration_seconds(), 23 * 3600);
+    let gd_25h = cal.day(d("2027-11-06"), &z).unwrap();
+    assert_eq!(gd_25h.duration_seconds(), 25 * 3600);
+
+    // Month-end Friday before Monday holiday: 2027-04-30 is Friday; plant holiday on Monday 2027-05-03.
+    let (breg, breq) = ferc_bday_registry(vec![d("2027-05-03")], d("2028-01-01"));
+    let gd_apr = cal.day(d("2027-04-30"), &z).unwrap();
+    let dl = compute_nonotice_deadlines(&gd_apr, &z, Some(&breg), Some(&breq)).unwrap();
+    // D+3 = 2027-05-03 11:30 CDT (UTC-5 -> 16:30 UTC).
+    let expected_cutoff = Instant::from_utc(d("2027-05-03"), 16, 30, 0).unwrap();
+    assert_eq!(dl.estimate_cutoff_exclusive, expected_cutoff);
+    assert_ne!(dl.estimate_vintage_key, dl.revision_vintage_key);
+
+    // 10 business days after 2027-04-30 skipping Sat 5/1, Sun 5/2, Holiday Mon 5/3:
+    // Tue 5/4 (1) .. Fri 5/7 (4), Mon 5/10 (5) .. Fri 5/14 (9), Mon 5/17 (10).
+    let MonthlyRevisionDeadline::Resolved(rev) = dl.monthly_revision else {
+        panic!("expected resolved monthly revision deadline");
+    };
+    assert_eq!(rev.date(), d("2027-05-17"));
+
+    // Exclusive cutoff test: 1s before (timely), exactly at (late), 1s after (late).
+    let before = expected_cutoff.checked_add_seconds(-1).unwrap();
+    let after = expected_cutoff.checked_add_seconds(1).unwrap();
+    let t_before = evaluate_nonotice_timeliness(before, before, expected_cutoff, hash(b"r1"));
+    let t_exact = evaluate_nonotice_timeliness(expected_cutoff, expected_cutoff, expected_cutoff, hash(b"r2"));
+    let t_after = evaluate_nonotice_timeliness(after, after, expected_cutoff, hash(b"r3"));
+    assert!(t_before.timely);
+    assert!(!t_exact.timely);
+    assert!(!t_after.timely);
+    assert_eq!(t_exact.published_at, expected_cutoff);
+    assert_eq!(t_after.availability_time, after);
+
+    // Calendar controls (BDF-018): wrong-jurisdiction / outside-effective-interval / missing
+    // suppress ONLY monthly revision deadline while preserving D+3 estimate & obligation.
+    let wrong_scope = CalendarScope::new("CA-CER", "CER", "wrong-rule").unwrap();
+    let wrong_req = CalendarRequest::new(breq.id().clone(), wrong_scope, ZONE).unwrap();
+    let dl_wrong = compute_nonotice_deadlines(&gd_apr, &z, Some(&breg), Some(&wrong_req)).unwrap();
+    assert_eq!(dl_wrong.estimate_cutoff_exclusive, expected_cutoff);
+    match dl_wrong.monthly_revision {
+        MonthlyRevisionDeadline::Unavailable { reason, cause, preserved_obligation, .. } => {
+            assert_eq!(reason, "missing_business_day_calendar");
+            assert_eq!(cause, Some(CalendarUnavailableCause::WrongScope));
+            assert!(preserved_obligation);
+        }
+        other => panic!("expected unavailable, got {other:?}"),
+    }
+
+    let dl_missing = compute_nonotice_deadlines(&gd_apr, &z, None, None).unwrap();
+    assert_eq!(dl_missing.estimate_cutoff_exclusive, expected_cutoff);
+    assert!(matches!(
+        dl_missing.monthly_revision,
+        MonthlyRevisionDeadline::Unavailable {
+            reason: "missing_business_day_calendar",
+            preserved_obligation: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn scheduled_as_measured_and_posting_missed_refusals() {
+    let sched_fact = PostingFact {
+        fact_id: "pf-1".into(),
+        gas_day: d("2027-03-14"),
+        vintage_key: "oac:2027-03-14:TIM".into(),
+        quantity_class: QuantityClass::Scheduled,
+        availability_time: Instant::from_unix_seconds(1_800_000_000),
+        source_digest: hash(b"oac"),
+    };
+    let err = sched_fact.require_measured().unwrap_err();
+    assert_eq!(err.refusal_code(), 245);
+    assert_eq!(err.refusal_title(), "ScheduledAsMeasured");
+    assert_eq!(err.exit_code(), 3);
+
+    let missed = PostingMissedRefusal {
+        obligation_id: "ob-nn-1".into(),
+        cutoff: Instant::from_unix_seconds(1_800_000_000),
+        observed_at: Instant::from_unix_seconds(1_800_000_001),
+    };
+    assert_eq!(missed.refusal_code(), 748);
+    assert_eq!(missed.exit_code(), 3);
+}
+
+#[test]
+fn ledger_conservation_idempotent_replay_overdue_and_quiescence() {
+    let posting = AutomatonTable::load(AUTOMATA_TOMLS[0].1).unwrap();
+    let mut ledger = ObligationLedger::new();
+
+    let tx_res = ObligationTransition {
+        transition_id: "tx-1".into(),
+        batch_id: 1,
+        obligation_id: "ob-nonotice-2027-03-14".into(),
+        kind: ObligationKind::ObNoNotice,
+        event: "reserve".into(),
+        subject: "2027-03-14".into(),
+        due_label: Some("2027-03-17T11:30:00-05:00".into()),
+        evidence_digest: hash(b"ev1"),
+    };
+    assert_eq!(ledger.apply_transition(&posting, &tx_res).unwrap(), TransitionDisposition::Applied);
+    // Exact duplicate replay returns AlreadyApplied without double-counting!
+    assert_eq!(ledger.apply_transition(&posting, &tx_res).unwrap(), TransitionDisposition::AlreadyApplied);
+    assert_eq!(ledger.counter(ObligationKind::ObNoNotice).reserved, 1);
+    assert_eq!(ledger.counter(ObligationKind::ObNoNotice).live, 1);
+
+    // Changed body under same transition_id -> 560 KeyConflict!
+    let mut conflict = tx_res.clone();
+    conflict.subject = "tampered".into();
+    let err = ledger.apply_transition(&posting, &conflict).unwrap_err();
+    assert_eq!(err.refusal_code(), Some(560));
+
+    // Illegal event from `reserved` -> Err(IllegalStep) with zero mutation!
+    let bad_ev = ObligationTransition {
+        transition_id: "tx-bad".into(),
+        batch_id: 2,
+        obligation_id: "ob-nonotice-2027-03-14".into(),
+        kind: ObligationKind::ObNoNotice,
+        event: "post_late".into(),
+        subject: "2027-03-14".into(),
+        due_label: None,
+        evidence_digest: hash(b"ev-bad"),
+    };
+    assert!(matches!(
+        ledger.apply_transition(&posting, &bad_ev),
+        Err(ObligationTransitionError::IllegalStep(_))
+    ));
+
+    // Quiescence refused when live reservation is not in persisted set (INV-SUB-14)!
+    assert!(ledger.check_quiescence(&BTreeSet::new()).is_err());
+    let persisted = BTreeSet::from(["ob-nonotice-2027-03-14".to_owned()]);
+    assert!(ledger.check_quiescence(&persisted).is_ok());
+
+    // Deadline passes -> Overdue (still live, NEVER resolved by deadline alone!).
+    let tx_overdue = ObligationTransition {
+        transition_id: "tx-2".into(),
+        batch_id: 3,
+        obligation_id: "ob-nonotice-2027-03-14".into(),
+        kind: ObligationKind::ObNoNotice,
+        event: "deadline_passed".into(),
+        subject: "2027-03-14".into(),
+        due_label: None,
+        evidence_digest: hash(b"ev2"),
+    };
+    ledger.apply_transition(&posting, &tx_overdue).unwrap();
+    assert_eq!(ledger.get("ob-nonotice-2027-03-14").unwrap().status, ObligationStatus::Overdue);
+    assert_eq!(ledger.list(true).len(), 1);
+    ledger.verify_conservation().unwrap();
+
+    // Late posting resolves -> Committed, live drops to 0, conservation exact!
+    let tx_commit = ObligationTransition {
+        transition_id: "tx-3".into(),
+        batch_id: 4,
+        obligation_id: "ob-nonotice-2027-03-14".into(),
+        kind: ObligationKind::ObNoNotice,
+        event: "post_late".into(),
+        subject: "2027-03-14".into(),
+        due_label: None,
+        evidence_digest: hash(b"ev3"),
+    };
+    ledger.apply_transition(&posting, &tx_commit).unwrap();
+    assert_eq!(ledger.get("ob-nonotice-2027-03-14").unwrap().status, ObligationStatus::Committed);
+    assert_eq!(ledger.list(true).len(), 0);
+    assert_eq!(ledger.list(false).len(), 1);
+    let summary = ledger.verify_conservation().unwrap();
+    let ctr = summary.by_kind[&ObligationKind::ObNoNotice];
+    assert_eq!((ctr.reserved, ctr.committed, ctr.aborted, ctr.live), (1, 1, 0, 0));
+}
+
+#[test]
+fn negative_unreachable_state_and_livelock_trap_rejected() {
+    let unreachable_toml = r#"
+schema = 1
+registry = "automaton"
+name = "bad_unreachable"
+initial = "a"
+states = ["a", "b", "orphan"]
+terminals = ["b"]
+
+[[transition]]
+from = "a"
+event = "go"
+to = "b"
+guard = "ok"
+obligation_op = "none"
+obligation_kind = "none"
+"#;
+    assert!(matches!(
+        AutomatonTable::load(unreachable_toml),
+        Err(AutomatonError::UnreachableStates(ref s)) if s == &vec!["orphan".to_owned()]
+    ));
+
+    let livelock_toml = r#"
+schema = 1
+registry = "automaton"
+name = "bad_livelock"
+initial = "a"
+states = ["a", "trap1", "trap2", "done"]
+terminals = ["done"]
+
+[[transition]]
+from = "a"
+event = "finish"
+to = "done"
+guard = "ok"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "a"
+event = "enter_trap"
+to = "trap1"
+guard = "ok"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "trap1"
+event = "ping"
+to = "trap2"
+guard = "ok"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "trap2"
+event = "pong"
+to = "trap1"
+guard = "ok"
+obligation_op = "none"
+obligation_kind = "none"
+"#;
+    assert!(matches!(
+        AutomatonTable::load(livelock_toml),
+        Err(AutomatonError::DeadEndOrLivelockStates(ref s)) if s == &vec!["trap1".to_owned(), "trap2".to_owned()]
+    ));
+}

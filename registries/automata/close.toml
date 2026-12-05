@@ -1,0 +1,55 @@
+# Automaton table: close (BD-028, §39.7, §14.7, §39.6).
+schema = 1
+registry = "automaton"
+name = "close"
+initial = "open"
+states = ["open", "provisional", "reopened", "finalized", "withheld"]
+terminals = ["finalized", "withheld"]
+
+[[transition]]
+from = "open"
+event = "close_provisional"
+to = "provisional"
+guard = "evidence_complete_and_title_closed"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "open"
+event = "withhold"
+to = "withheld"
+guard = "required_close_policy_component_failed"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "provisional"
+event = "apply_ppa"
+to = "reopened"
+guard = "in_window_correction_vintage"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "provisional"
+event = "finalize"
+to = "finalized"
+guard = "governing_tariff_and_dispute_final"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "reopened"
+event = "reclose"
+to = "provisional"
+guard = "new_vintage_appended_v1_immutable"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "reopened"
+event = "withhold"
+to = "withheld"
+guard = "reclose_policy_failed"
+obligation_op = "none"
+obligation_kind = "none"

@@ -29,7 +29,7 @@ name = "fpline-automata"
 layer = "K"
 subsystem = "Trench, Plumb"
 milestone = "M0"
-status = "planned"
+status = "active"
 
 [[crate]]
 name = "fpline-batch"

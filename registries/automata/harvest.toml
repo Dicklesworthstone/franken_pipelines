@@ -1,0 +1,71 @@
+# Automaton table: harvest (BD-028, §39.7, §47.3).
+schema = 1
+registry = "automaton"
+name = "harvest"
+initial = "planned"
+states = ["planned", "admitted", "fetching", "staged_cas", "recorded", "refused", "aborted"]
+terminals = ["recorded", "refused", "aborted"]
+
+[[transition]]
+from = "planned"
+event = "admit"
+to = "admitted"
+guard = "source_card_and_policy_admitted"
+obligation_op = "reserve"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "planned"
+event = "deny"
+to = "refused"
+guard = "policy_or_terms_denied"
+obligation_op = "none"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "admitted"
+event = "fetch"
+to = "fetching"
+guard = "politeness_budget_debited"
+obligation_op = "none"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "admitted"
+event = "cancel"
+to = "aborted"
+guard = "revocation_fence_or_budget_exhausted"
+obligation_op = "abort"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "fetching"
+event = "stage_bytes"
+to = "staged_cas"
+guard = "raw_bytes_hashed_in_cas"
+obligation_op = "none"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "fetching"
+event = "fetch_failed"
+to = "aborted"
+guard = "http_error_or_timeout"
+obligation_op = "abort"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "staged_cas"
+event = "record_receipt"
+to = "recorded"
+guard = "cell_src_harvest_run_committed"
+obligation_op = "commit"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "staged_cas"
+event = "abort_stage"
+to = "aborted"
+guard = "staging_aborted_cleanly"
+obligation_op = "abort"
+obligation_kind = "OB-SEAL"

@@ -1,0 +1,529 @@
+//! Durable obligation catalog, idempotent transition ledger, Petri P-invariant
+//! conservation verification, and `INV-SUB-14` quiescence checks (`BD-028`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use fpline_core::Digest;
+use fpline_core::hash::{Hasher, hash};
+use fpline_registry::profile::{self, Table, Value};
+
+use crate::automaton::{AutomatonTable, ObligationOp, StepRefusal};
+
+/// Canonical M0 obligation kinds (`registries/obligations.toml`, `§39.7`, `§55.3`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum ObligationKind {
+    ObPin,
+    ObOac,
+    ObNoNotice,
+    ObSeal,
+    ObM0Stop,
+}
+
+impl ObligationKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "OB-PIN" => Some(Self::ObPin),
+            "OB-OAC" => Some(Self::ObOac),
+            "OB-NONOTICE" => Some(Self::ObNoNotice),
+            "OB-SEAL" => Some(Self::ObSeal),
+            "OB-M0-STOP" => Some(Self::ObM0Stop),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ObPin => "OB-PIN",
+            Self::ObOac => "OB-OAC",
+            Self::ObNoNotice => "OB-NONOTICE",
+            Self::ObSeal => "OB-SEAL",
+            Self::ObM0Stop => "OB-M0-STOP",
+        }
+    }
+}
+
+/// Validated metadata row from `registries/obligations.toml`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObligationCatalogRow {
+    pub id: ObligationKind,
+    pub name: String,
+    pub owner: String,
+    pub automaton: String,
+    pub reserve_trigger: String,
+    pub resolution: String,
+    pub clock: String,
+    pub refusal_code: u16,
+    pub refusal_name: String,
+    pub d_plus_3_applicable: bool,
+    pub runtime_managed_by: String,
+}
+
+/// Validated `registries/obligations.toml` catalog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObligationCatalog {
+    rows: BTreeMap<ObligationKind, ObligationCatalogRow>,
+    digest: Digest,
+}
+
+impl ObligationCatalog {
+    pub fn load(toml_text: &str) -> Result<Self, String> {
+        let doc = profile::parse(toml_text)?;
+        match doc.get("schema") {
+            Some(Value::Int(1)) => {}
+            _ => return Err("obligations.toml must declare schema = 1".into()),
+        }
+        match doc.get("registry") {
+            Some(Value::Str(s)) if s == "obligations" => {}
+            _ => return Err("obligations.toml must declare registry = \"obligations\"".into()),
+        }
+        let Some(Value::Array(arr)) = doc.get("obligation") else {
+            return Err("obligations.toml missing [[obligation]] array".into());
+        };
+        let mut rows = BTreeMap::new();
+        for (idx, item) in arr.iter().enumerate() {
+            let Value::Table(tbl) = item else {
+                return Err(format!("obligation[{idx}] must be a table"));
+            };
+            let id_str = cat_str(tbl, "id")?;
+            let id = ObligationKind::parse(&id_str)
+                .ok_or_else(|| format!("unknown obligation id '{id_str}'"))?;
+            let d_plus_3 = match tbl.get("d_plus_3_applicable") {
+                Some(Value::Bool(b)) => *b,
+                _ => return Err(format!("{id_str}: missing bool d_plus_3_applicable")),
+            };
+            // §9.3 / MOR C079/C080: D+3 clock MUST NEVER apply to OB-OAC.
+            if id == ObligationKind::ObOac && d_plus_3 {
+                return Err("OB-OAC cannot declare d_plus_3_applicable = true (§9.3 / MOR C079)".into());
+            }
+            let refusal_code = match tbl.get("refusal_code") {
+                Some(Value::Int(n)) if (100..=799).contains(n) => *n as u16,
+                _ => return Err(format!("{id_str}: invalid refusal_code")),
+            };
+            let row = ObligationCatalogRow {
+                id,
+                name: cat_str(tbl, "name")?,
+                owner: cat_str(tbl, "owner")?,
+                automaton: cat_str(tbl, "automaton")?,
+                reserve_trigger: cat_str(tbl, "reserve_trigger")?,
+                resolution: cat_str(tbl, "resolution")?,
+                clock: cat_str(tbl, "clock")?,
+                refusal_code,
+                refusal_name: cat_str(tbl, "refusal_name")?,
+                d_plus_3_applicable: d_plus_3,
+                runtime_managed_by: cat_str(tbl, "runtime_managed_by")?,
+            };
+            if rows.insert(id, row).is_some() {
+                return Err(format!("duplicate obligation row '{id_str}'"));
+            }
+        }
+        for required in [
+            ObligationKind::ObPin,
+            ObligationKind::ObOac,
+            ObligationKind::ObNoNotice,
+            ObligationKind::ObSeal,
+        ] {
+            if !rows.contains_key(&required) {
+                return Err(format!("obligations.toml missing required row '{}'", required.as_str()));
+            }
+        }
+        let digest = hash(profile::canonical(&doc).as_bytes());
+        Ok(Self { rows, digest })
+    }
+
+    #[must_use]
+    pub fn get(&self, kind: ObligationKind) -> Option<&ObligationCatalogRow> {
+        self.rows.get(&kind)
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &BTreeMap<ObligationKind, ObligationCatalogRow> {
+        &self.rows
+    }
+
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+}
+
+/// Lifecycle state of an individual obligation instance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ObligationStatus {
+    Live,
+    Overdue,
+    Committed,
+    Aborted,
+}
+
+impl ObligationStatus {
+    #[must_use]
+    pub const fn is_open(self) -> bool {
+        matches!(self, Self::Live | Self::Overdue)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Overdue => "overdue",
+            Self::Committed => "committed",
+            Self::Aborted => "aborted",
+        }
+    }
+}
+
+/// One durable obligation instance recovered from authority transitions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObligationRecord {
+    pub obligation_id: String,
+    pub kind: ObligationKind,
+    pub automaton: String,
+    pub state: String,
+    pub status: ObligationStatus,
+    pub subject: String,
+    pub due_label: Option<String>,
+    pub evidence_digest: Digest,
+    pub batch_id: u64,
+    pub last_transition_id: String,
+}
+
+/// One keyed atomic transition written to / replayed from the authority log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObligationTransition {
+    pub transition_id: String,
+    pub batch_id: u64,
+    pub obligation_id: String,
+    pub kind: ObligationKind,
+    pub event: String,
+    pub subject: String,
+    pub due_label: Option<String>,
+    pub evidence_digest: Digest,
+}
+
+impl ObligationTransition {
+    #[must_use]
+    pub fn canonical_body_digest(&self) -> Digest {
+        let mut h = Hasher::new();
+        h.update(b"fpline.obligation.transition.v1\0");
+        h.update(self.obligation_id.as_bytes());
+        h.update(b"\0");
+        h.update(self.kind.as_str().as_bytes());
+        h.update(b"\0");
+        h.update(self.event.as_bytes());
+        h.update(b"\0");
+        h.update(self.subject.as_bytes());
+        h.update(b"\0");
+        if let Some(due) = &self.due_label {
+            h.update(due.as_bytes());
+        }
+        h.update(b"\0");
+        h.update(self.evidence_digest.as_bytes());
+        h.finalize()
+    }
+}
+
+/// Result of applying a keyed transition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransitionDisposition {
+    Applied,
+    AlreadyApplied,
+}
+
+/// Errors / refusals when applying a transition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ObligationTransitionError {
+    KeyConflict { transition_id: String },
+    IllegalStep(StepRefusal),
+    UnknownObligation { obligation_id: String },
+    KindMismatch { obligation_id: String, expected: ObligationKind, observed: ObligationKind },
+}
+
+impl ObligationTransitionError {
+    #[must_use]
+    pub const fn refusal_code(&self) -> Option<u16> {
+        match self {
+            Self::KeyConflict { .. } => Some(560),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ObligationTransitionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyConflict { transition_id } => {
+                write!(f, "FPLINE-REF-560 KeyConflict on transition '{transition_id}'")
+            }
+            Self::IllegalStep(s) => s.fmt(f),
+            Self::UnknownObligation { obligation_id } => {
+                write!(f, "unknown obligation '{obligation_id}'")
+            }
+            Self::KindMismatch { obligation_id, expected, observed } => write!(
+                f,
+                "obligation '{obligation_id}' kind mismatch: expected {}, got {}",
+                expected.as_str(),
+                observed.as_str()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ObligationTransitionError {}
+
+/// Per-kind Petri P-invariant counters (`reserved == committed + aborted + live`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConservationCounter {
+    pub reserved: u64,
+    pub committed: u64,
+    pub aborted: u64,
+    pub live: u64,
+}
+
+impl ConservationCounter {
+    #[must_use]
+    pub const fn is_conserved(self) -> bool {
+        self.reserved == self.committed.saturating_add(self.aborted).saturating_add(self.live)
+    }
+}
+
+/// Verified per-kind conservation report across all obligation kinds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConservationSummary {
+    pub by_kind: BTreeMap<ObligationKind, ConservationCounter>,
+}
+
+/// Error emitted when exact Petri token conservation fails.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConservationViolation {
+    pub kind: ObligationKind,
+    pub counter: ConservationCounter,
+}
+
+impl fmt::Display for ConservationViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Petri conservation violation for {}: reserved={} != committed({}) + aborted({}) + live({})",
+            self.kind.as_str(),
+            self.counter.reserved,
+            self.counter.committed,
+            self.counter.aborted,
+            self.counter.live
+        )
+    }
+}
+
+impl std::error::Error for ConservationViolation {}
+
+/// `INV-SUB-14`: region quiescence refusal when any live obligation is unpersisted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuiescenceRefusal {
+    pub unpersisted_live_ids: Vec<String>,
+}
+
+impl fmt::Display for QuiescenceRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "INV-SUB-14: cannot quiesce region with unpersisted live obligations: {}",
+            self.unpersisted_live_ids.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for QuiescenceRefusal {}
+
+/// Deterministic in-memory replay projection of durable obligations with exact
+/// Petri conservation counters and idempotent transition replay.
+#[derive(Clone, Debug, Default)]
+pub struct ObligationLedger {
+    records: BTreeMap<String, ObligationRecord>,
+    counters: BTreeMap<ObligationKind, ConservationCounter>,
+    applied_transitions: BTreeMap<String, Digest>,
+}
+
+impl ObligationLedger {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Apply one keyed transition under `automaton`. Guarantees idempotent replay,
+    /// `560 KeyConflict` on changed body, zero mutation on illegal step, and exact
+    /// per-kind Petri token conservation.
+    pub fn apply_transition(
+        &mut self,
+        automaton: &AutomatonTable,
+        tx: &ObligationTransition,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        let body_digest = tx.canonical_body_digest();
+        if let Some(prev_digest) = self.applied_transitions.get(&tx.transition_id) {
+            return if *prev_digest == body_digest {
+                Ok(TransitionDisposition::AlreadyApplied)
+            } else {
+                Err(ObligationTransitionError::KeyConflict {
+                    transition_id: tx.transition_id.clone(),
+                })
+            };
+        }
+
+        let current_state = match self.records.get(&tx.obligation_id) {
+            Some(rec) => {
+                if rec.kind != tx.kind {
+                    return Err(ObligationTransitionError::KindMismatch {
+                        obligation_id: tx.obligation_id.clone(),
+                        expected: rec.kind,
+                        observed: tx.kind,
+                    });
+                }
+                rec.state.clone()
+            }
+            None => automaton.initial().to_owned(),
+        };
+
+        let outcome = automaton
+            .step(&current_state, &tx.event)
+            .map_err(ObligationTransitionError::IllegalStep)?;
+
+        if !self.records.contains_key(&tx.obligation_id)
+            && outcome.obligation_op != ObligationOp::Reserve
+        {
+            return Err(ObligationTransitionError::UnknownObligation {
+                obligation_id: tx.obligation_id.clone(),
+            });
+        }
+
+        let counter = self.counters.entry(tx.kind).or_default();
+        let next_status = match outcome.obligation_op {
+            ObligationOp::Reserve => {
+                counter.reserved = counter.reserved.saturating_add(1);
+                counter.live = counter.live.saturating_add(1);
+                ObligationStatus::Live
+            }
+            ObligationOp::Commit => {
+                counter.live = counter.live.saturating_sub(1);
+                counter.committed = counter.committed.saturating_add(1);
+                ObligationStatus::Committed
+            }
+            ObligationOp::Abort => {
+                counter.live = counter.live.saturating_sub(1);
+                counter.aborted = counter.aborted.saturating_add(1);
+                ObligationStatus::Aborted
+            }
+            ObligationOp::None => {
+                if outcome.next_state == "overdue" {
+                    ObligationStatus::Overdue
+                } else {
+                    self.records
+                        .get(&tx.obligation_id)
+                        .map_or(ObligationStatus::Live, |r| r.status)
+                }
+            }
+        };
+
+        let due_label = tx.due_label.clone().or_else(|| {
+            self.records
+                .get(&tx.obligation_id)
+                .and_then(|r| r.due_label.clone())
+        });
+        self.records.insert(
+            tx.obligation_id.clone(),
+            ObligationRecord {
+                obligation_id: tx.obligation_id.clone(),
+                kind: tx.kind,
+                automaton: automaton.name().to_owned(),
+                state: outcome.next_state,
+                status: next_status,
+                subject: tx.subject.clone(),
+                due_label,
+                evidence_digest: tx.evidence_digest,
+                batch_id: tx.batch_id,
+                last_transition_id: tx.transition_id.clone(),
+            },
+        );
+        self.applied_transitions.insert(tx.transition_id.clone(), body_digest);
+        Ok(TransitionDisposition::Applied)
+    }
+
+    /// Verify exact Petri P-invariant conservation across both counters and materialized records.
+    pub fn verify_conservation(&self) -> Result<ConservationSummary, ConservationViolation> {
+        let mut live_by_kind: BTreeMap<ObligationKind, u64> = BTreeMap::new();
+        let mut committed_by_kind: BTreeMap<ObligationKind, u64> = BTreeMap::new();
+        let mut aborted_by_kind: BTreeMap<ObligationKind, u64> = BTreeMap::new();
+        for rec in self.records.values() {
+            match rec.status {
+                ObligationStatus::Live | ObligationStatus::Overdue => {
+                    *live_by_kind.entry(rec.kind).or_default() += 1;
+                }
+                ObligationStatus::Committed => {
+                    *committed_by_kind.entry(rec.kind).or_default() += 1;
+                }
+                ObligationStatus::Aborted => {
+                    *aborted_by_kind.entry(rec.kind).or_default() += 1;
+                }
+            }
+        }
+
+        let mut summary = BTreeMap::new();
+        for (&kind, &ctr) in &self.counters {
+            let live_actual = live_by_kind.get(&kind).copied().unwrap_or(0);
+            let committed_actual = committed_by_kind.get(&kind).copied().unwrap_or(0);
+            let aborted_actual = aborted_by_kind.get(&kind).copied().unwrap_or(0);
+            if !ctr.is_conserved()
+                || ctr.live != live_actual
+                || ctr.committed != committed_actual
+                || ctr.aborted != aborted_actual
+            {
+                return Err(ConservationViolation { kind, counter: ctr });
+            }
+            summary.insert(kind, ctr);
+        }
+        Ok(ConservationSummary { by_kind: summary })
+    }
+
+    /// `INV-SUB-14`: refuse region quiescence if any open obligation lacks a durable persistence ID.
+    pub fn check_quiescence(
+        &self,
+        persisted_obligation_ids: &BTreeSet<String>,
+    ) -> Result<(), QuiescenceRefusal> {
+        let unpersisted_live_ids: Vec<String> = self
+            .records
+            .values()
+            .filter(|r| r.status.is_open() && !persisted_obligation_ids.contains(&r.obligation_id))
+            .map(|r| r.obligation_id.clone())
+            .collect();
+        if unpersisted_live_ids.is_empty() {
+            Ok(())
+        } else {
+            Err(QuiescenceRefusal { unpersisted_live_ids })
+        }
+    }
+
+    /// Deterministic view for `fpline obligation list [--live]`.
+    #[must_use]
+    pub fn list(&self, live_only: bool) -> Vec<&ObligationRecord> {
+        self.records
+            .values()
+            .filter(|r| !live_only || r.status.is_open())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn get(&self, obligation_id: &str) -> Option<&ObligationRecord> {
+        self.records.get(obligation_id)
+    }
+
+    #[must_use]
+    pub fn counter(&self, kind: ObligationKind) -> ConservationCounter {
+        self.counters.get(&kind).copied().unwrap_or_default()
+    }
+}
+
+fn cat_str(table: &Table, key: &str) -> Result<String, String> {
+    match table.get(key) {
+        Some(Value::Str(s)) if !s.trim().is_empty() => Ok(s.clone()),
+        _ => Err(format!("obligations.toml missing non-empty string '{key}'")),
+    }
+}

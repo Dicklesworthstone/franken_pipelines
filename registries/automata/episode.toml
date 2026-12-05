@@ -1,0 +1,63 @@
+# Automaton table: episode (BD-028, §39.7, §30).
+schema = 1
+registry = "automaton"
+name = "episode"
+initial = "initialized"
+states = ["initialized", "running", "checkpointed", "closed", "aborted"]
+terminals = ["closed", "aborted"]
+
+[[transition]]
+from = "initialized"
+event = "start"
+to = "running"
+guard = "seed_and_world_sealed"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "initialized"
+event = "abort"
+to = "aborted"
+guard = "invalid_setup"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "running"
+event = "checkpoint"
+to = "checkpointed"
+guard = "durable_cut_persisted"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "running"
+event = "close"
+to = "closed"
+guard = "horizon_complete"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "running"
+event = "abort"
+to = "aborted"
+guard = "fault_or_cancel"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "checkpointed"
+event = "resume"
+to = "running"
+guard = "replay_cursor_verified"
+obligation_op = "none"
+obligation_kind = "none"
+
+[[transition]]
+from = "checkpointed"
+event = "abort"
+to = "aborted"
+guard = "campaign_cancelled"
+obligation_op = "none"
+obligation_kind = "none"

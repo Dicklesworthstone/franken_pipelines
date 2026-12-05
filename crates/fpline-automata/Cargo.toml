@@ -1,0 +1,16 @@
+[package]
+name = "fpline-automata"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+description = "Table-driven transition automata, durable obligation conservation, and regulatory posting clocks (BD-028)"
+
+[dependencies]
+fpline-core = { path = "../fpline-core" }
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+
+[lints]
+workspace = true
