@@ -124,7 +124,8 @@ fn erb_v2_and_v1_roundtrip_and_version_policy() {
     assert_eq!(dec_v2, b.clone().canonicalized().unwrap());
     assert_eq!(dec_v2.erb_id().unwrap(), erb_id);
 
-    // N-1 version (= 1) also decodes live (legacy v1 omits failure_domain_id).
+    // N-1 version (= 1) also decodes live (legacy v1 omits failure_domain_id),
+    // and preserves the EXACT SAME anchor-cut bundle_digest and erb_id as v2!
     let frame_v1 = b.encode_frame(1).expect("encode v1");
     let (dec_v1, ver_v1) = EvidenceRecoveryBundle::decode_frame(&frame_v1).expect("decode v1");
     assert_eq!(ver_v1, 1);
@@ -132,6 +133,8 @@ fn erb_v2_and_v1_roundtrip_and_version_policy() {
     assert_eq!(dec_v1.segments.len(), b.segments.len());
     assert_eq!(dec_v1.lane_tags, b.lane_tags);
     assert_eq!(dec_v1.failure_domain_id, "legacy-v1-domain");
+    assert_eq!(dec_v1.bundle_digest().unwrap(), b.bundle_digest().unwrap());
+    assert_eq!(dec_v1.erb_id().unwrap(), erb_id);
 
     // Version 0 and version 3 are unsupported by the live N/N-1 policy.
     assert!(matches!(
@@ -474,10 +477,61 @@ fn metamorphic_prepare_restore_reprepare_same_digest() {
     assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
     assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
 
-    // Re-prepare at the same anchor with reversed segment/CAS iteration order yields identical digest.
+    // Re-prepare at the same anchor for a DIFFERENT backup failure domain with reversed order
+    // must still yield the exact same bundle_digest and erb_id!
     let mut reprepared = decoded;
+    reprepared.failure_domain_id = "backup-host-d".into();
     reprepared.segments.reverse();
     reprepared.cas_objects.reverse();
     assert_eq!(reprepared.bundle_digest().unwrap(), original_digest);
     assert_eq!(reprepared.erb_id().unwrap(), original_id);
+}
+
+#[test]
+fn pass10a_noncanonical_wire_whitespace_domain_and_zero_epoch_rejected() {
+    // 1. Whitespace-padded domain name matching source domain is NOT a separate failure domain.
+    let b = sample_bundle();
+    let mut spoof = matching_destination(&b);
+    spoof.destination_domain_id = format!("  {}  ", spoof.source_domain_id);
+    let rep = evaluate_replay_classes(&b, &spoof).unwrap();
+    assert!(!rep.separate_failure_domain);
+    assert_eq!(rep.class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+
+    // 2. Zero registry epoch, zero segment format_version, and whitespace anchor_id fail canonicalized().
+    let mut z_epoch = sample_bundle();
+    z_epoch.registry_epochs.insert("verbs.toml".into(), 0);
+    assert_eq!(z_epoch.canonicalized(), Err(CodecError::InvalidField("registry_epoch")));
+
+    let mut z_ver = sample_bundle();
+    z_ver.segments[0].format_version = 0;
+    assert_eq!(z_ver.canonicalized(), Err(CodecError::InvalidField("segment_entry")));
+
+    let mut bad_anc = sample_bundle();
+    bad_anc.anchor_id = "anc_   ".into();
+    assert_eq!(bad_anc.canonicalized(), Err(CodecError::InvalidField("anchor_id")));
+
+    // 3. Hand-crafted non-canonical wire order (reversed registry_epochs with valid CRC32C) is rejected!
+    let mut body = Vec::new();
+    let put_s = |out: &mut Vec<u8>, s: &str| {
+        out.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    };
+    put_s(&mut body, &b.anchor_id);
+    body.extend_from_slice(&b.anchor_digest);
+    put_s(&mut body, &b.world_id);
+    body.push(b.requested_class.wire_tag());
+    body.extend_from_slice(&b.stack_lock_digest);
+    // Deliberately write 2 registry_epochs in descending (non-canonical) order: "verbs.toml" before "gates.toml".
+    body.extend_from_slice(&2u32.to_le_bytes());
+    put_s(&mut body, "verbs.toml");
+    body.extend_from_slice(&12u64.to_le_bytes());
+    put_s(&mut body, "gates.toml");
+    body.extend_from_slice(&14u64.to_le_bytes());
+    // Trailing zeros for remaining collections (decode fails before reaching them).
+    body.extend_from_slice(&[0u8; 32]);
+    let noncanon_frame = frame::encode(FMT_ERB_KIND, 2, &body, 8 * 1024 * 1024).unwrap();
+    assert_eq!(
+        EvidenceRecoveryBundle::decode_frame(&noncanon_frame),
+        Err(CodecError::NonCanonical("registry_epochs"))
+    );
 }

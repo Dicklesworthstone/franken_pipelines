@@ -461,13 +461,13 @@ impl ManifoldDecisionHeader {
         if self.schema_version != 1 {
             return Err(bad("schema_version", "only schema_version 1 is supported in M0"));
         }
-        if let Some(ref rid) = self.record_id {
-            if !rid.starts_with(self.family.prefix()) || rid.len() <= self.family.prefix().len() {
-                return Err(bad(
-                    "record_id",
-                    &format!("record_id `{rid}` does not match family prefix `{}`", self.family.prefix()),
-                ));
-            }
+        if let Some(ref rid) = self.record_id
+            && !has_prefixed_id(rid, self.family.prefix())
+        {
+            return Err(bad(
+                "record_id",
+                &format!("record_id `{rid}` does not match family prefix `{}`", self.family.prefix()),
+            ));
         }
         if self.question.trim().is_empty() {
             return Err(bad("question", "question must be a non-empty sentence naming asset and event"));
@@ -475,10 +475,10 @@ impl ManifoldDecisionHeader {
         if self.owner_role.trim().is_empty() {
             return Err(bad("owner_role", "accountable human owner_role must be non-empty"));
         }
-        if !self.position_event.starts_with("pev_") || self.position_event.len() <= 4 {
+        if !has_prefixed_id(&self.position_event, "pev_") {
             return Err(bad("position_event", "position_event must carry a non-empty `pev_` id"));
         }
-        if !self.as_known_at.starts_with("anc_") || self.as_known_at.len() <= 4 {
+        if !has_prefixed_id(&self.as_known_at, "anc_") {
             return Err(bad("as_known_at", "as_known_at must carry a non-empty `anc_` id"));
         }
         if self.anchor_unix_secs > self.as_of_cut_unix_secs {
@@ -492,24 +492,20 @@ impl ManifoldDecisionHeader {
         if self.scenario_set_id.trim().is_empty() {
             return Err(bad("scenario_set_id", "shared scenario_set_id must be non-empty"));
         }
-        if !self.legality.lgl_id.starts_with("lgl_") || self.legality.lgl_id.len() <= 4 {
+        if !has_prefixed_id(&self.legality.lgl_id, "lgl_") {
             return Err(bad("legality.lgl_id", "legality must carry a non-empty `lgl_` id"));
         }
 
-        let removed_ids: BTreeSet<&str> = self
-            .legality
-            .removed_alternatives
-            .iter()
-            .map(|r| r.alternative_id.as_str())
-            .collect();
+        let mut removed_ids = BTreeSet::new();
         for rem in &self.legality.removed_alternatives {
             if rem.alternative_id.trim().is_empty()
+                || !removed_ids.insert(rem.alternative_id.as_str())
                 || rem.refusal_code == 0
                 || rem.reason.trim().is_empty()
             {
                 return Err(bad(
                     "legality.removed_alternatives",
-                    "removed alternatives must carry non-empty id, non-zero refusal_code, and reason",
+                    "removed alternatives must carry unique non-empty id, non-zero refusal_code, and reason",
                 ));
             }
         }
@@ -537,6 +533,12 @@ impl ManifoldDecisionHeader {
                 return Err(bad(
                     "alternatives.stats.cvar_alpha_bps",
                     "cvar_alpha_bps must be in 1..=10000",
+                ));
+            }
+            if alt.stats.bootstrap_resamples_target < 200 {
+                return Err(bad(
+                    "alternatives.stats.bootstrap_resamples_target",
+                    "bootstrap_resamples_target must be at least 200 per §26.2",
                 ));
             }
             if alt.stats.scenario_set_id != self.scenario_set_id {
@@ -578,7 +580,7 @@ impl ManifoldDecisionHeader {
                     return Err(bad("voi", "measured VOI requires non-empty amount and currency"));
                 }
                 if let Some(d) = dsc_ref
-                    && (!d.starts_with("dsc_") || d.len() <= 4)
+                    && !has_prefixed_id(d, "dsc_")
                 {
                     return Err(bad("voi.dsc_ref", "dsc_ref must use a non-empty `dsc_` id"));
                 }
@@ -606,8 +608,7 @@ impl ManifoldDecisionHeader {
                 });
             }
             if let Some(ref cat) = term.capture_attribution
-                && (!cat.cat_id.starts_with("cat_")
-                    || cat.cat_id.len() <= 4
+                && (!has_prefixed_id(&cat.cat_id, "cat_")
                     || cat.authority_citation.trim().is_empty())
             {
                 return Err(DecisionHeaderError::ValueWithoutCapture {
@@ -651,7 +652,7 @@ impl ManifoldDecisionHeader {
                 });
             }
             if let Some(ref d) = fl.dsc_ref
-                && (!d.starts_with("dsc_") || d.len() <= 4)
+                && !has_prefixed_id(d, "dsc_")
             {
                 return Err(bad("flips.dsc_ref", "flip dsc_ref must use a non-empty `dsc_` id"));
             }
@@ -663,7 +664,7 @@ impl ManifoldDecisionHeader {
         // Registered forecasts must use unique `fc_` ids and strictly precede `anchor_unix_secs` (282).
         let mut fc_ids = BTreeSet::new();
         for fc in &self.registered_forecasts {
-            if !fc.fc_id.starts_with("fc_") || fc.fc_id.len() <= 3 || !fc_ids.insert(fc.fc_id.as_str()) {
+            if !has_prefixed_id(&fc.fc_id, "fc_") || !fc_ids.insert(fc.fc_id.as_str()) {
                 return Err(bad(
                     "registered_forecasts",
                     "forecast reference must carry a unique non-empty `fc_` id",
@@ -686,9 +687,12 @@ impl ManifoldDecisionHeader {
         if uu.margin_decimal.trim().is_empty() || uu.unit.trim().is_empty() {
             return Err(bad("uu", "uu requires non-empty margin_decimal and unit"));
         }
-        if uu.epsilon_decimal.is_some() {
+        if let Some(ref eps) = uu.epsilon_decimal {
+            if eps.trim().is_empty() {
+                return Err(bad("uu.epsilon_decimal", "epsilon_decimal must not be blank when present"));
+            }
             match &uu.ambiguity_contract {
-                Some(amb) if amb.starts_with("amb_") && amb.len() > 4 => {}
+                Some(amb) if has_prefixed_id(amb, "amb_") => {}
                 _ => {
                     return Err(bad(
                         "uu.ambiguity_contract",
@@ -697,14 +701,23 @@ impl ManifoldDecisionHeader {
                 }
             }
         } else if let Some(ref amb) = uu.ambiguity_contract
-            && (!amb.starts_with("amb_") || amb.len() <= 4)
+            && !has_prefixed_id(amb, "amb_")
         {
             return Err(bad("uu.ambiguity_contract", "ambiguity_contract must use a non-empty `amb_` id"));
         }
         if let Some(ref d) = uu.dsc_ref
-            && (!d.starts_with("dsc_") || d.len() <= 4)
+            && !has_prefixed_id(d, "dsc_")
         {
             return Err(bad("uu.dsc_ref", "uu dsc_ref must use a non-empty `dsc_` id"));
+        }
+        if self.monitors.iter().any(|m| m.trim().is_empty()) {
+            return Err(bad("monitors", "monitor entries must be non-empty"));
+        }
+        if self.kill_gates.iter().any(|k| k.trim().is_empty()) {
+            return Err(bad("kill_gates", "kill_gate entries must be non-empty"));
+        }
+        if self.signoffs_required.iter().any(|s| s.trim().is_empty()) {
+            return Err(bad("signoffs_required", "signoff entries must be non-empty"));
         }
         if self.null_policy.trim().is_empty() {
             return Err(bad("null_policy", "position-matched null_policy must be non-empty"));
@@ -1315,6 +1328,12 @@ impl ManifoldDecisionHeader {
         }
         Ok(header)
     }
+}
+
+fn has_prefixed_id(s: &str, prefix: &str) -> bool {
+    s.starts_with(prefix)
+        && !s[prefix.len()..].trim().is_empty()
+        && !s.chars().any(char::is_whitespace)
 }
 
 fn push_json_str(out: &mut String, s: &str) {

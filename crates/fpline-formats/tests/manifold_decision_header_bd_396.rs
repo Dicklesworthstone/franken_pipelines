@@ -537,3 +537,36 @@ fn malformed_wire_fields_fail_closed() {
     );
     assert!(ManifoldDecisionHeader::from_json_bytes(bad_cat.as_bytes()).is_err());
 }
+
+#[test]
+fn pass10a_whitespace_prefixes_bootstrap_floor_and_duplicate_removed_rejected() {
+    // 1. Whitespace-only suffix after a valid prefix must fail.
+    let mut blank_pev = base_header(DecisionFamily::RecontractDecision);
+    blank_pev.record_id = None;
+    blank_pev.position_event = "pev_   ".into();
+    assert!(blank_pev.validate().is_err());
+
+    // 2. bootstrap_resamples_target below §26.2 floor (200) must fail.
+    let mut low_boot = base_header(DecisionFamily::RecontractDecision);
+    low_boot.record_id = None;
+    low_boot.alternatives[0].stats.bootstrap_resamples_target = 100;
+    assert!(low_boot.validate().is_err());
+
+    // 3. Duplicate removed_alternatives id must fail.
+    let mut dup_rem = base_header(DecisionFamily::RecontractDecision);
+    dup_rem.record_id = None;
+    let first_rem = dup_rem.legality.removed_alternatives[0].clone();
+    dup_rem.legality.removed_alternatives.push(first_rem);
+    assert!(dup_rem.validate().is_err());
+
+    // 4. Blank monitor/kill_gate/signoff or blank epsilon_decimal must fail.
+    let mut blank_mon = base_header(DecisionFamily::RecontractDecision);
+    blank_mon.record_id = None;
+    blank_mon.monitors.push("   ".into());
+    assert!(blank_mon.validate().is_err());
+
+    let mut blank_eps = base_header(DecisionFamily::RecontractDecision);
+    blank_eps.record_id = None;
+    blank_eps.uu.as_mut().unwrap().epsilon_decimal = Some("   ".into());
+    assert!(blank_eps.validate().is_err());
+}

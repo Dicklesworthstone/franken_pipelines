@@ -181,7 +181,10 @@ impl EvidenceRecoveryBundle {
     /// Normalize all unordered entry lists into canonical byte order, refusing duplicates,
     /// zero digests, empty identifiers, or downgraded confidentiality lanes (`INV-OT-04`).
     pub fn canonicalized(mut self) -> Result<Self, CodecError> {
-        if !self.anchor_id.starts_with("anc_") || self.anchor_id.len() <= 4 {
+        if !self.anchor_id.starts_with("anc_")
+            || self.anchor_id[4..].trim().is_empty()
+            || self.anchor_id.chars().any(char::is_whitespace)
+        {
             return Err(CodecError::InvalidField("anchor_id"));
         }
         if self.anchor_digest == [0u8; 32] || self.stack_lock_digest == [0u8; 32] {
@@ -193,9 +196,9 @@ impl EvidenceRecoveryBundle {
         if self.segments.is_empty() && self.cas_objects.is_empty() && self.absence_list.is_empty() {
             return Err(CodecError::InvalidField("empty_bundle_closure"));
         }
-        for reg in self.registry_epochs.keys() {
-            if reg.trim().is_empty() {
-                return Err(CodecError::InvalidField("registry_name"));
+        for (reg, &epoch) in &self.registry_epochs {
+            if reg.trim().is_empty() || epoch == 0 {
+                return Err(CodecError::InvalidField("registry_epoch"));
             }
         }
         for tag in &self.lane_tags {
@@ -204,7 +207,7 @@ impl EvidenceRecoveryBundle {
             }
         }
         for s in &self.segments {
-            if s.context.trim().is_empty() || s.digest == [0u8; 32] {
+            if s.context.trim().is_empty() || s.format_version == 0 || s.digest == [0u8; 32] {
                 return Err(CodecError::InvalidField("segment_entry"));
             }
             for tag in &s.lanes {
@@ -240,12 +243,7 @@ impl EvidenceRecoveryBundle {
             }
         }
 
-        self.segments = canonical_set(self.segments, |s| {
-            let mut k = s.context.as_bytes().to_vec();
-            k.push(0);
-            k.extend_from_slice(&s.seq.to_le_bytes());
-            k
-        })?;
+        self.segments = canonical_set(self.segments, |s| segment_sort_key(&s.context, s.seq))?;
         self.cas_objects = canonical_set(self.cas_objects, |c| c.root_digest.to_vec())?;
         self.external_receipts =
             canonical_set(self.external_receipts, |r| r.receipt_id.as_bytes().to_vec())?;
@@ -254,10 +252,11 @@ impl EvidenceRecoveryBundle {
         Ok(self)
     }
 
-    /// Canonical BLAKE3 digest over the `v2` body payload (invariant to entry input order).
+    /// Canonical BLAKE3 digest over the anchor-cut closure payload (invariant to entry input order,
+    /// wire version `v1`/`v2`, and target backup `failure_domain_id`).
     pub fn bundle_digest(&self) -> Result<[u8; 32], CodecError> {
         let canon = self.clone().canonicalized()?;
-        let body = canon.encode_body(ERB_CURRENT_VERSION)?;
+        let body = canon.encode_body(1)?;
         let mut h = Hasher::new();
         h.update(b"fpline.erb.v1\0");
         h.update(&body);
@@ -354,9 +353,18 @@ impl EvidenceRecoveryBundle {
 
         let reg_n = cur.count()?;
         let mut registry_epochs = BTreeMap::new();
+        let mut prev_reg: Option<String> = None;
         for _ in 0..reg_n {
             let k = cur.str()?;
             let v = cur.u64()?;
+            if let Some(ref p) = prev_reg {
+                match k.cmp(p) {
+                    std::cmp::Ordering::Equal => return Err(CodecError::DuplicateKey),
+                    std::cmp::Ordering::Less => return Err(CodecError::NonCanonical("registry_epochs")),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            prev_reg = Some(k.clone());
             if registry_epochs.insert(k, v).is_some() {
                 return Err(CodecError::DuplicateKey);
             }
@@ -364,10 +372,22 @@ impl EvidenceRecoveryBundle {
 
         let seg_n = cur.count()?;
         let mut segments = Vec::with_capacity(seg_n.min(4096));
+        let mut prev_seg_key: Option<Vec<u8>> = None;
         for _ in 0..seg_n {
+            let context = cur.str()?;
+            let seq = cur.u64()?;
+            let sk = segment_sort_key(&context, seq);
+            if let Some(ref p) = prev_seg_key {
+                match sk.cmp(p) {
+                    std::cmp::Ordering::Equal => return Err(CodecError::DuplicateKey),
+                    std::cmp::Ordering::Less => return Err(CodecError::NonCanonical("segments")),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            prev_seg_key = Some(sk);
             segments.push(BundleSegmentEntry {
-                context: cur.str()?,
-                seq: cur.u64()?,
+                context,
+                seq,
                 format_version: cur.u16()?,
                 digest: cur.arr32()?,
                 byte_len: cur.u64()?,
@@ -377,9 +397,19 @@ impl EvidenceRecoveryBundle {
 
         let cas_n = cur.count()?;
         let mut cas_objects = Vec::with_capacity(cas_n.min(4096));
+        let mut prev_cas: Option<[u8; 32]> = None;
         for _ in 0..cas_n {
+            let root_digest = cur.arr32()?;
+            if let Some(p) = prev_cas {
+                match root_digest.cmp(&p) {
+                    std::cmp::Ordering::Equal => return Err(CodecError::DuplicateKey),
+                    std::cmp::Ordering::Less => return Err(CodecError::NonCanonical("cas_objects")),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            prev_cas = Some(root_digest);
             cas_objects.push(BundleCasEntry {
-                root_digest: cur.arr32()?,
+                root_digest,
                 byte_len: cur.u64()?,
                 lanes: cur.str_set()?,
             });
@@ -387,18 +417,38 @@ impl EvidenceRecoveryBundle {
 
         let rcpt_n = cur.count()?;
         let mut external_receipts = Vec::with_capacity(rcpt_n.min(4096));
+        let mut prev_rcpt: Option<String> = None;
         for _ in 0..rcpt_n {
+            let receipt_id = cur.str()?;
+            if let Some(ref p) = prev_rcpt {
+                match receipt_id.as_bytes().cmp(p.as_bytes()) {
+                    std::cmp::Ordering::Equal => return Err(CodecError::DuplicateKey),
+                    std::cmp::Ordering::Less => return Err(CodecError::NonCanonical("external_receipts")),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            prev_rcpt = Some(receipt_id.clone());
             external_receipts.push(BundleExternalReceipt {
-                receipt_id: cur.str()?,
+                receipt_id,
                 digest: cur.arr32()?,
             });
         }
 
         let abs_n = cur.count()?;
         let mut absence_list = Vec::with_capacity(abs_n.min(4096));
+        let mut prev_abs: Option<String> = None;
         for _ in 0..abs_n {
+            let object_ref = cur.str()?;
+            if let Some(ref p) = prev_abs {
+                match object_ref.as_bytes().cmp(p.as_bytes()) {
+                    std::cmp::Ordering::Equal => return Err(CodecError::DuplicateKey),
+                    std::cmp::Ordering::Less => return Err(CodecError::NonCanonical("absence_list")),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            prev_abs = Some(object_ref.clone());
             absence_list.push(BundleAbsenceEntry {
-                object_ref: cur.str()?,
+                object_ref,
                 reason: cur.str()?,
             });
         }
@@ -499,7 +549,7 @@ pub fn evaluate_replay_classes(
     let erb_id = canon.erb_id()?;
     let separate_failure_domain = !dest.destination_domain_id.trim().is_empty()
         && !dest.source_domain_id.trim().is_empty()
-        && dest.destination_domain_id != dest.source_domain_id;
+        && dest.destination_domain_id.trim() != dest.source_domain_id.trim();
 
     let mut integrity_errors = Vec::new();
     let mut partial_missing = Vec::new();
@@ -652,6 +702,13 @@ pub fn evaluate_replay_classes(
     })
 }
 
+fn segment_sort_key(context: &str, seq: u64) -> Vec<u8> {
+    let mut k = context.as_bytes().to_vec();
+    k.push(0);
+    k.extend_from_slice(&seq.to_be_bytes());
+    k
+}
+
 fn hex16(dig: &[u8; 32]) -> String {
     let mut hex = String::with_capacity(16);
     for b in &dig[..8] {
@@ -764,8 +821,17 @@ impl<'a> Cursor<'a> {
     fn str_set(&mut self) -> Result<BTreeSet<String>, CodecError> {
         let n = self.count()?;
         let mut set = BTreeSet::new();
+        let mut prev: Option<String> = None;
         for _ in 0..n {
             let s = self.str()?;
+            if let Some(ref p) = prev {
+                match s.cmp(p) {
+                    std::cmp::Ordering::Equal => return Err(CodecError::DuplicateKey),
+                    std::cmp::Ordering::Less => return Err(CodecError::NonCanonical("lane_set")),
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            prev = Some(s.clone());
             if !set.insert(s) {
                 return Err(CodecError::DuplicateKey);
             }
