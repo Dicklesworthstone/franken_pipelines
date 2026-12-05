@@ -271,8 +271,20 @@ impl LiveDependencyEvaluator {
 
     /// Pre-register an artifact's full dependency edge manifest BEFORE executing any trial.
     pub fn register_manifest(&mut self, manifest: ArtifactDependencyManifest) -> Result<(), LiveDepError> {
-        if manifest.artifact_id.trim().is_empty() || manifest.edges.is_empty() {
-            return Err(LiveDepError::InvalidManifest("artifact_id and edges must be non-empty"));
+        if !self.trials.is_empty() {
+            return Err(LiveDepError::InvalidManifest(
+                "manifests must be pre-registered before evaluating any trial",
+            ));
+        }
+        if manifest.artifact_id.trim().is_empty()
+            || manifest.recipe_id_version.trim().is_empty()
+            || manifest.selection_rule_id_version.trim().is_empty()
+            || manifest.tolerance_id.trim().is_empty()
+            || manifest.edges.is_empty()
+        {
+            return Err(LiveDepError::InvalidManifest(
+                "artifact_id, recipe, selection_rule, tolerance_id, and edges must be non-empty",
+            ));
         }
         if self.manifests.contains_key(&manifest.artifact_id) {
             return Err(LiveDepError::DuplicateArtifact(manifest.artifact_id));
@@ -361,7 +373,11 @@ impl LiveDependencyEvaluator {
                     }
                 }
                 ExpectedPerturbationEffect::RefusesCode(expected) => {
-                    if perturbed.refusal_code == Some(expected) {
+                    if !raw_changed {
+                        EdgeVerdict::MissedDependency(
+                            "withheld/corrupted fixture raw digest did not change",
+                        )
+                    } else if perturbed.refusal_code == Some(expected) {
                         EdgeVerdict::Covered
                     } else {
                         EdgeVerdict::WrongRefusal {
@@ -443,6 +459,9 @@ impl LiveDependencyEvaluator {
         lp(&mut h, &self.cut_anchor);
 
         for (aid, manifest) in &self.manifests {
+            lp(&mut h, &manifest.recipe_id_version);
+            lp(&mut h, &manifest.selection_rule_id_version);
+            lp(&mut h, &manifest.tolerance_id);
             let mut art_trials = Vec::with_capacity(manifest.edges.len());
             let mut art_cov = 0u64;
             let mut art_missed = 0u64;
@@ -473,6 +492,33 @@ impl LiveDependencyEvaluator {
                 lp(&mut h, &trial.edge_id);
                 lp(&mut h, trial.role.as_str());
                 lp(&mut h, trial.verdict.tag());
+                match &trial.verdict {
+                    EdgeVerdict::MissedDependency(msg) | EdgeVerdict::UnexpectedLeak(msg) => {
+                        h.update(&[1]);
+                        lp(&mut h, msg);
+                    }
+                    EdgeVerdict::WrongRefusal { expected, observed } => {
+                        h.update(&[2]);
+                        h.update(&expected.to_le_bytes());
+                        match observed {
+                            Some(obs) => {
+                                h.update(&[1]);
+                                h.update(&obs.to_le_bytes());
+                            }
+                            None => {
+                                h.update(&[0]);
+                            }
+                        }
+                    }
+                    _ => {
+                        h.update(&[0]);
+                    }
+                }
+                h.update(&[
+                    u8::from(trial.raw_changed),
+                    u8::from(trial.value_changed),
+                    u8::from(trial.croot_changed),
+                ]);
                 h.update(&trial.base_croot);
                 h.update(&trial.perturbed_croot);
                 art_trials.push(trial);

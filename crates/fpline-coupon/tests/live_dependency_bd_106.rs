@@ -149,7 +149,7 @@ fn planted_hardcoded_literal_overbroad_leak_and_sibling_substitution_are_caught(
 
     // 4. Sibling artifact / wrong-cut receipt substitution is explicitly rejected!
     let mut bad_sib = LiveDependencyEvaluator::new("commit-1", "anc_0001").unwrap();
-    bad_sib.register_manifest(manifest).unwrap();
+    bad_sib.register_manifest(manifest.clone()).unwrap();
     let sibling = CandidateSnapshot {
         artifact_id: "KA-RB-01/final".into(),
         ..pert_val
@@ -157,6 +157,23 @@ fn planted_hardcoded_literal_overbroad_leak_and_sibling_substitution_are_caught(
     let r_sib = bad_sib.evaluate_edge("KA-RB-01/nopr", "e.cos_end", &base, &sibling).unwrap();
     assert_eq!(r_sib.verdict, EdgeVerdict::SiblingOrWrongCutRejected);
     assert!(!bad_sib.finalize().unwrap().passed);
+
+    // Pass 9A: post-trial manifest registration is refused mechanically (BD-106 pre-registration law),
+    // and a no-op RefusesCode perturbation (unchanged raw_fixture_digest) is caught as MissedDependency!
+    let mut second_m = manifest.clone();
+    second_m.artifact_id = "KA-RB-02/movement".into();
+    assert!(bad_sib.register_manifest(second_m).is_err());
+
+    let mut noop_ref = LiveDependencyEvaluator::new("commit-1", "anc_0001").unwrap();
+    noop_ref.register_manifest(manifest).unwrap();
+    let same_raw_ref = CandidateSnapshot {
+        refusal_code: Some(270),
+        ..base.clone()
+    };
+    let r_noop = noop_ref
+        .evaluate_edge("KA-RB-01/nopr", "e.missing_row_refusal", &base, &same_raw_ref)
+        .unwrap();
+    assert!(matches!(r_noop.verdict, EdgeVerdict::MissedDependency(_)));
 }
 
 #[cfg(feature = "m0-ratebase")]
