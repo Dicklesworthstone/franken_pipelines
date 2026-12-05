@@ -1,0 +1,2566 @@
+# Canonical refusal code registry (BD-018 / BD-951, IW-01, §7.6).
+# Single source of truth shared by plan_lint.py, plan_render.py, fpline-registry, fpline-cli, and fplined.
+schema = 1
+registry = "refusals"
+version = "0.1.0"
+
+[[refusal]]
+code = 101
+id = "FPLINE-REF-101"
+family = "1xx"
+exit = 3
+name = "AllocationIncomplete"
+meaning = "Allocations at a point and gas day that do not sum to the measured quantity at commit (D-08); includes Identity I and Σalc ≠ M"
+owner = "§7.6 (semantics §14, §17)"
+
+[[refusal]]
+code = 102
+id = "FPLINE-REF-102"
+family = "1xx"
+exit = 3
+name = "TitleUnbalanced"
+meaning = "A system-period close failing its sourced acceptance band or lacking title-settlement support, including an unbalanced title ledger; the commit is refused and a case opens"
+owner = "§7.6 (semantics §14, §17)"
+
+[[refusal]]
+code = 103
+id = "FPLINE-REF-103"
+family = "1xx"
+exit = 3
+name = "SupportMismatch"
+meaning = "Aggregating or comparing across incompatible spatial or temporal supports"
+owner = "§7.6"
+
+[[refusal]]
+code = 104
+id = "FPLINE-REF-104"
+family = "1xx"
+exit = 3
+name = "NonIdentifiable"
+meaning = "Attributing a residual to a cause the evidence cannot identify (meter bias vs LAUF vs linepack error)"
+owner = "§7.6 (semantics §14)"
+
+[[refusal]]
+code = 105
+id = "FPLINE-REF-105"
+family = "1xx"
+exit = 3
+name = "NonAdditiveAggregate"
+meaning = "Averaging a non-additive attribute without its mixing rule"
+owner = "§7.6"
+
+[[refusal]]
+code = 106
+id = "FPLINE-REF-106"
+family = "1xx"
+exit = 3
+name = "RightsOversubscribed"
+meaning = "Exercisable entitlement above contract MDQ per segment and gas day (X_r < 0 anywhere; INV-CAP-01)"
+owner = "§7.6 (semantics §16)"
+
+[[refusal]]
+code = 107
+id = "FPLINE-REF-107"
+family = "1xx"
+exit = 3
+name = "PlugAttempt"
+meaning = "A balancing entry, or a plugged filing line, with no evidence"
+owner = "§7.6"
+
+[[refusal]]
+code = 108
+id = "FPLINE-REF-108"
+family = "1xx"
+exit = 3
+name = "EditNotSupersede"
+meaning = "Editing an authority record in place"
+owner = "§7.6"
+
+[[refusal]]
+code = 110
+id = "FPLINE-REF-110"
+family = "1xx"
+exit = 3
+name = "MeasureOffRoute"
+meaning = "Measure outside the route epoch's range, or a point feature off-route"
+owner = "§11"
+
+[[refusal]]
+code = 111
+id = "FPLINE-REF-111"
+family = "1xx"
+exit = 3
+name = "EventConflictUnresolved"
+meaning = "Overlapping events of equal precedence with unequal hydraulic values and no resolution rule"
+owner = "§11"
+
+[[refusal]]
+code = 112
+id = "FPLINE-REF-112"
+family = "1xx"
+exit = 3
+name = "GraphOutsideCompile"
+meaning = "Constructing or editing a HydraulicGraph outside alignment compile run"
+owner = "§11"
+
+[[refusal]]
+code = 113
+id = "FPLINE-REF-113"
+family = "1xx"
+exit = 3
+name = "StationEquationInconsistent"
+meaning = "Inconsistent station equations, or a non-monotone epoch measure"
+owner = "§11"
+
+[[refusal]]
+code = 114
+id = "FPLINE-REF-114"
+family = "1xx"
+exit = 3
+name = "TopologyDefect"
+meaning = "A disconnected component with no boundary, or a dangling loop relation"
+owner = "§11"
+
+[[refusal]]
+code = 120
+id = "FPLINE-REF-120"
+family = "1xx"
+exit = 3
+name = "CompositionInvalid"
+meaning = "Composition sum error beyond tolerance, or a negative mole fraction"
+owner = "§12"
+
+[[refusal]]
+code = 121
+id = "FPLINE-REF-121"
+family = "1xx"
+exit = 3
+name = "EosNotAdmissible"
+meaning = "EOS not admissible for the claim class"
+owner = "§12"
+
+[[refusal]]
+code = 122
+id = "FPLINE-REF-122"
+family = "1xx"
+exit = 3
+name = "EosGateNotPassed"
+meaning = "Energy or custody claim requested before GATE-EOS-NIST passes"
+owner = "§12"
+
+[[refusal]]
+code = 123
+id = "FPLINE-REF-123"
+family = "1xx"
+exit = 3
+name = "OutsideEosDomain"
+meaning = "(T, p, x) outside the EOS or card validity domain"
+owner = "§12"
+
+[[refusal]]
+code = 124
+id = "FPLINE-REF-124"
+family = "1xx"
+exit = 3
+name = "PhaseMismatch"
+meaning = "A single-phase law asked for a state the flash classifies as two-phase"
+owner = "§12"
+
+[[refusal]]
+code = 125
+id = "FPLINE-REF-125"
+family = "1xx"
+exit = 3
+name = "ParameterFamilyMismatch"
+meaning = "A parameter card offered to another EOS family's law, or a card whose component ordering or symmetry/reciprocal rule does not match its own family's binding (§12.4; INV-FLU-08; round 5, reworded in round 9, BDF9-63)"
+owner = "§12.10"
+
+[[refusal]]
+code = 130
+id = "FPLINE-REF-130"
+family = "1xx"
+exit = 3
+name = "NewtonNonConvergence"
+meaning = "Newton non-convergence after the fixed policy; certificate attached, no last iterate published"
+owner = "§13 (policy §43)"
+
+[[refusal]]
+code = 131
+id = "FPLINE-REF-131"
+family = "1xx"
+exit = 3
+name = "InfeasibleBoundary"
+meaning = "Infeasible boundary set; returns an infeasibility certificate"
+owner = "§13"
+
+[[refusal]]
+code = 132
+id = "FPLINE-REF-132"
+family = "1xx"
+exit = 3
+name = "RungOutsideValidity"
+meaning = "Rung outside its validity domain (Mach, Re, phase)"
+owner = "§13"
+
+[[refusal]]
+code = 133
+id = "FPLINE-REF-133"
+family = "1xx"
+exit = 3
+name = "StepAboveRungLimit"
+meaning = "Δt above the rung limit, or MoC Δt > Δx/a"
+owner = "§13"
+
+[[refusal]]
+code = 134
+id = "FPLINE-REF-134"
+family = "1xx"
+exit = 3
+name = "SelectorChatter"
+meaning = "Selector or active-set chatter"
+owner = "§13"
+
+[[refusal]]
+code = 135
+id = "FPLINE-REF-135"
+family = "1xx"
+exit = 3
+name = "BeyondMachineLimits"
+meaning = "Operating point beyond surge, choke, speed or power limits"
+owner = "§13"
+
+[[refusal]]
+code = 136
+id = "FPLINE-REF-136"
+family = "1xx"
+exit = 3
+name = "SlackLineOrNpsh"
+meaning = "Slack line, column separation or NPSH violation in L1"
+owner = "§13"
+
+[[refusal]]
+code = 137
+id = "FPLINE-REF-137"
+family = "1xx"
+exit = 3
+name = "FastTransientUnscreened"
+meaning = "A fast closure or trip (< 2L/a) without an L2 screen"
+owner = "§13"
+
+[[refusal]]
+code = 138
+id = "FPLINE-REF-138"
+family = "1xx"
+exit = 3
+name = "MidEpisodeWorldChange"
+meaning = "A world-rung or ScenarioContract change mid-episode"
+owner = "§13"
+
+[[refusal]]
+code = 139
+id = "FPLINE-REF-139"
+family = "1xx"
+exit = 3
+name = "ExplicitWorldAdvance"
+meaning = "An explicit world advance (KILL-EXPLICIT-WORLD)"
+owner = "§13"
+
+[[refusal]]
+code = 140
+id = "FPLINE-REF-140"
+family = "1xx"
+exit = 3
+name = "SurrogateUnreceipted"
+meaning = "A surrogate value committed without an endpoint receipt"
+owner = "§13"
+
+[[refusal]]
+code = 141
+id = "FPLINE-REF-141"
+family = "1xx"
+exit = 3
+name = "ClosedVintageMutation"
+meaning = "Mutation of a closed measurement vintage"
+owner = "§14"
+
+[[refusal]]
+code = 142
+id = "FPLINE-REF-142"
+family = "1xx"
+exit = 3
+name = "CorrectionOutsideWindow"
+meaning = "Measurement correction outside the tariff window without an order or settled dispute"
+owner = "§14"
+
+[[refusal]]
+code = 143
+id = "FPLINE-REF-143"
+family = "1xx"
+exit = 3
+name = "MeterOutsideValidity"
+meaning = "Meter calculation outside the standard's validity, or failed diagnostics"
+owner = "§14"
+
+[[refusal]]
+code = 144
+id = "FPLINE-REF-144"
+family = "1xx"
+exit = 3
+name = "PosteriorAsBinding"
+meaning = "A posterior written as a binding allocation or ticket"
+owner = "§14"
+
+[[refusal]]
+code = 145
+id = "FPLINE-REF-145"
+family = "1xx"
+exit = 3
+name = "MethodNotInPda"
+meaning = "A method that is not in the point's PDA"
+owner = "§14"
+
+[[refusal]]
+code = 146
+id = "FPLINE-REF-146"
+family = "1xx"
+exit = 3
+name = "CloseSeekingAction"
+meaning = "An action whose purpose is to change L&U, an allocation or a ticket to close a period"
+owner = "§14"
+
+[[refusal]]
+code = 151
+id = "FPLINE-REF-151"
+family = "1xx"
+exit = 3
+name = "OrphanRight"
+meaning = "An orphan derived right, or a right without its required events (INV-CAP-02, 03)"
+owner = "§16"
+
+[[refusal]]
+code = 154
+id = "FPLINE-REF-154"
+family = "1xx"
+exit = 3
+name = "SegmentMonthUnbalanced"
+meaning = "A segment-month close that breaks INV-LIQ-01 outside the uncertainty band"
+owner = "§18"
+
+[[refusal]]
+code = 155
+id = "FPLINE-REF-155"
+family = "1xx"
+exit = 3
+name = "QualityBankNotNetting"
+meaning = "A quality-bank close that does not net and has no cited residual key"
+owner = "§18"
+
+[[refusal]]
+code = 158
+id = "FPLINE-REF-158"
+family = "1xx"
+exit = 3
+name = "ApportionedAboveCapacity"
+meaning = "Apportioned volume above capacity"
+owner = "§18"
+
+[[refusal]]
+code = 159
+id = "FPLINE-REF-159"
+family = "1xx"
+exit = 3
+name = "MakeupCreditOverdrawn"
+meaning = "A make-up credit drawn after its expiry or beyond what remains (round 5)"
+owner = "§16.3.8"
+
+[[refusal]]
+code = 170
+id = "FPLINE-REF-170"
+family = "1xx"
+exit = 3
+name = "StorageInventoryBreach"
+meaning = "Storage inventory breach"
+owner = "§20"
+
+[[refusal]]
+code = 171
+id = "FPLINE-REF-171"
+family = "1xx"
+exit = 3
+name = "PlantBalanceBreach"
+meaning = "Processing-plant balance breach"
+owner = "§20"
+
+[[refusal]]
+code = 180
+id = "FPLINE-REF-180"
+family = "1xx"
+exit = 3
+name = "BasisMismatch"
+meaning = "Basis mismatch"
+owner = "§38"
+
+[[refusal]]
+code = 181
+id = "FPLINE-REF-181"
+family = "1xx"
+exit = 3
+name = "HeatingValueOrEosMismatch"
+meaning = "Missing or mismatched HV or EOS"
+owner = "§38"
+
+[[refusal]]
+code = 182
+id = "FPLINE-REF-182"
+family = "1xx"
+exit = 3
+name = "CurrencyMismatch"
+meaning = "Currency or price-unit mismatch, or FX without an FxClaim"
+owner = "§38"
+
+[[refusal]]
+code = 183
+id = "FPLINE-REF-183"
+family = "1xx"
+exit = 3
+name = "GaugeAbsoluteAmbiguity"
+meaning = "Gauge/absolute ambiguity"
+owner = "§38"
+
+[[refusal]]
+code = 184
+id = "FPLINE-REF-184"
+family = "1xx"
+exit = 3
+name = "UndeclaredUnit"
+meaning = "Undeclared unit, base or zone on import"
+owner = "§38"
+
+[[refusal]]
+code = 185
+id = "FPLINE-REF-185"
+family = "1xx"
+exit = 3
+name = "CrsMismatch"
+meaning = "CRS unregistered or mismatched"
+owner = "§38"
+
+[[refusal]]
+code = 186
+id = "FPLINE-REF-186"
+family = "1xx"
+exit = 3
+name = "GasDayBoundaryMismatch"
+meaning = "Gas-day boundary mismatch"
+owner = "§38"
+
+[[refusal]]
+code = 187
+id = "FPLINE-REF-187"
+family = "1xx"
+exit = 3
+name = "ToleranceUnregistered"
+meaning = "Tolerance not registered (§43.5)"
+owner = "§38"
+
+[[refusal]]
+code = 201
+id = "FPLINE-REF-201"
+family = "2xx"
+exit = 3
+name = "NoClaimInDomain"
+meaning = "Using a value whose state forbids the use (§7.3)"
+owner = "§7.6"
+
+[[refusal]]
+code = 202
+id = "FPLINE-REF-202"
+family = "2xx"
+exit = 3
+name = "NotObservable"
+meaning = "As 201, state not_observable"
+owner = "§7.6"
+
+[[refusal]]
+code = 203
+id = "FPLINE-REF-203"
+family = "2xx"
+exit = 3
+name = "OutsideValidity"
+meaning = "As 201, outside the validity domain"
+owner = "§7.6"
+
+[[refusal]]
+code = 204
+id = "FPLINE-REF-204"
+family = "2xx"
+exit = 3
+name = "UnbudgetedUnknowns"
+meaning = "As 201, unknowns not budgeted"
+owner = "§7.6"
+
+[[refusal]]
+code = 205
+id = "FPLINE-REF-205"
+family = "2xx"
+exit = 3
+name = "CalibrationRequired"
+meaning = "As 201, calibration required"
+owner = "§7.6"
+
+[[refusal]]
+code = 206
+id = "FPLINE-REF-206"
+family = "2xx"
+exit = 3
+name = "Stale"
+meaning = "As 201, state stale"
+owner = "§7.6"
+
+[[refusal]]
+code = 207
+id = "FPLINE-REF-207"
+family = "2xx"
+exit = 3
+name = "Conflicted"
+meaning = "As 201, state conflicted"
+owner = "§7.6"
+
+[[refusal]]
+code = 208
+id = "FPLINE-REF-208"
+family = "2xx"
+exit = 3
+name = "AvailabilityLookahead"
+meaning = "Conditioning on a record available after the decision time, including an as-of read of a later vintage, an operational read of evidence admitted after its anchor, and a reconstruction that admits a vintage without evidence of its publication before the anchor (INV-DATA-09)"
+owner = "§7.6"
+
+[[refusal]]
+code = 209
+id = "FPLINE-REF-209"
+family = "2xx"
+exit = 3
+name = "IntradayCap"
+meaning = "An hourly-support claim above ModelledUncalibrated on public data (D-10)"
+owner = "§7.6"
+
+[[refusal]]
+code = 210
+id = "FPLINE-REF-210"
+family = "2xx"
+exit = 3
+name = "CrosswalkBelowFloor"
+meaning = "A crosswalk link below the requested confidence floor used as known"
+owner = "§11"
+
+[[refusal]]
+code = 211
+id = "FPLINE-REF-211"
+family = "2xx"
+exit = 3
+name = "MeasureCalibrationEstimated"
+meaning = "A QoI contract needing known measures on a route whose calibration is estimated"
+owner = "§11"
+
+[[refusal]]
+code = 220
+id = "FPLINE-REF-220"
+family = "2xx"
+exit = 3
+name = "NullNotBeaten"
+meaning = "A fuel or compressor-energy claim that does not beat fuel ∝ throughput (KILL-PHYS-NULL)"
+owner = "§7.6"
+
+[[refusal]]
+code = 221
+id = "FPLINE-REF-221"
+family = "2xx"
+exit = 3
+name = "VintageUnspecified"
+meaning = "A multi-vintage query without a vintage or vintage policy"
+owner = "§7.6"
+
+[[refusal]]
+code = 222
+id = "FPLINE-REF-222"
+family = "2xx"
+exit = 3
+name = "LegalStatusInsufficient"
+meaning = "A LegalFact used in a status too weak for the use"
+owner = "§7.6"
+
+[[refusal]]
+code = 223
+id = "FPLINE-REF-223"
+family = "2xx"
+exit = 3
+name = "Laundering"
+meaning = "A transformation that breaks an NL rule"
+owner = "§7.6"
+
+[[refusal]]
+code = 230
+id = "FPLINE-REF-230"
+family = "2xx"
+exit = 3
+name = "EvidenceCeilingExceeded"
+meaning = "A QoI requested above its rung's evidence ceiling"
+owner = "§13"
+
+[[refusal]]
+code = 232
+id = "FPLINE-REF-232"
+family = "2xx"
+exit = 3
+name = "CalibrationOutOfDomain"
+meaning = "Calibration from data outside the domain or below the minimum record length"
+owner = "§13"
+
+[[refusal]]
+code = 240
+id = "FPLINE-REF-240"
+family = "2xx"
+exit = 3
+name = "NoSourceCard"
+meaning = "A source used or harvested without a SourceCard"
+owner = "§46"
+
+[[refusal]]
+code = 241
+id = "FPLINE-REF-241"
+family = "2xx"
+exit = 3
+name = "StaleSource"
+meaning = "A decision-facing claim reads a stale source"
+owner = "§46"
+
+[[refusal]]
+code = 242
+id = "FPLINE-REF-242"
+family = "2xx"
+exit = 3
+name = "SchemaDrift"
+meaning = "Facts from a drifted schema used before parser revalidation"
+owner = "§47"
+
+[[refusal]]
+code = 245
+id = "FPLINE-REF-245"
+family = "2xx"
+exit = 3
+name = "ScheduledAsMeasured"
+meaning = "A scheduled EBB quantity used where a measured class is required"
+owner = "§47"
+
+[[refusal]]
+code = 246
+id = "FPLINE-REF-246"
+family = "2xx"
+exit = 3
+name = "NoProvenanceChain"
+meaning = "A value with no provenance chain to raw bytes"
+owner = "§47"
+
+[[refusal]]
+code = 247
+id = "FPLINE-REF-247"
+family = "2xx"
+exit = 3
+name = "ReparseMismatch"
+meaning = "Re-parsing the raw bytes does not reproduce the fact"
+owner = "§47"
+
+[[refusal]]
+code = 248
+id = "FPLINE-REF-248"
+family = "2xx"
+exit = 3
+name = "ConflictedLinkJoin"
+meaning = "A conflicted link joins facts in a decision-facing output"
+owner = "§48"
+
+[[refusal]]
+code = 249
+id = "FPLINE-REF-249"
+family = "2xx"
+exit = 3
+name = "ReconstructionCountyMiss"
+meaning = "A reconstructed route that misses the NPMS county constraint used as known"
+owner = "§48"
+
+[[refusal]]
+code = 250
+id = "FPLINE-REF-250"
+family = "2xx"
+exit = 3
+name = "UnaskedAsZero"
+meaning = "A not_asked or not_reported cell rendered as zero"
+owner = "§49"
+
+[[refusal]]
+code = 251
+id = "FPLINE-REF-251"
+family = "2xx"
+exit = 3
+name = "SynthesizedAsObserved"
+meaning = "A synthesized value presented as observed"
+owner = "§49"
+
+[[refusal]]
+code = 252
+id = "FPLINE-REF-252"
+family = "2xx"
+exit = 3
+name = "SynthesisUnchecked"
+meaning = "A synthesis card used before its predictive checks pass"
+owner = "§49"
+
+[[refusal]]
+code = 253
+id = "FPLINE-REF-253"
+family = "2xx"
+exit = 3
+name = "FiledValueLeak"
+meaning = "A named system's member parameter equals the filed value"
+owner = "§49"
+
+[[refusal]]
+code = 254
+id = "FPLINE-REF-254"
+family = "2xx"
+exit = 3
+name = "BoundaryCoverageBelowRule"
+meaning = "A system promoted to a SYS- slot below the BoundaryCoverage rule"
+owner = "§50"
+
+[[refusal]]
+code = 255
+id = "FPLINE-REF-255"
+family = "2xx"
+exit = 3
+name = "HindcastAsSkill"
+meaning = "A hindcast result cited as agent skill"
+owner = "§50"
+
+[[refusal]]
+code = 256
+id = "FPLINE-REF-256"
+family = "2xx"
+exit = 3
+name = "HeldOutWindowRead"
+meaning = "A held-out calibration window read during fitting"
+owner = "§50"
+
+[[refusal]]
+code = 260
+id = "FPLINE-REF-260"
+family = "2xx"
+exit = 3
+name = "UqWithoutPrior"
+meaning = "UQ requested on a card whose uncertainty is unstated, without an authored prior"
+owner = "§12"
+
+[[refusal]]
+code = 261
+id = "FPLINE-REF-261"
+family = "2xx"
+exit = 3
+name = "CitationOnlyCard"
+meaning = "A citation-only card used where a Validated-class input is required"
+owner = "§12"
+
+[[refusal]]
+code = 265
+id = "FPLINE-REF-265"
+family = "2xx"
+exit = 3
+name = "DailyLaufNotObservable"
+meaning = "Daily LAUF where GATE-HYD-DLP says not_observable"
+owner = "§14"
+
+[[refusal]]
+code = 266
+id = "FPLINE-REF-266"
+family = "2xx"
+exit = 3
+name = "StaleGcAnalysis"
+meaning = "Energy on a stale GC analysis"
+owner = "§14"
+
+[[refusal]]
+code = 267
+id = "FPLINE-REF-267"
+family = "2xx"
+exit = 3
+name = "BiasWithoutAnchorTest"
+meaning = "An absolute single-meter bias claim without an anchor test"
+owner = "§14"
+
+[[refusal]]
+code = 270
+id = "FPLINE-REF-270"
+family = "2xx"
+exit = 3
+name = "FilingIncomplete"
+meaning = "A Ratebase screen on an incomplete filing"
+owner = "§19.8"
+
+[[refusal]]
+code = 271
+id = "FPLINE-REF-271"
+family = "2xx"
+exit = 3
+name = "RankRefused"
+meaning = "A rank requested where the screen interval does not support it"
+owner = "§19.8"
+
+[[refusal]]
+code = 272
+id = "FPLINE-REF-272"
+family = "2xx"
+exit = 3
+name = "RateBasisJoinMissing"
+meaning = "A revenue/COS ratio without a RateBasis join"
+owner = "§19.8"
+
+[[refusal]]
+code = 280
+id = "FPLINE-REF-280"
+family = "2xx"
+exit = 3
+name = "PricedHardConstraint"
+meaning = "A hard constraint priced as a trade-off"
+owner = "§26"
+
+[[refusal]]
+code = 281
+id = "FPLINE-REF-281"
+family = "2xx"
+exit = 3
+name = "AssertedVoi"
+meaning = "A VOI asserted rather than computed"
+owner = "§26"
+
+[[refusal]]
+code = 282
+id = "FPLINE-REF-282"
+family = "2xx"
+exit = 3
+name = "Hindsight"
+meaning = "A decision record reading post-anchor evidence"
+owner = "§26"
+
+[[refusal]]
+code = 283
+id = "FPLINE-REF-283"
+family = "2xx"
+exit = 3
+name = "MissingDoNothing"
+meaning = "A record without the do-nothing alternative"
+owner = "§26"
+
+[[refusal]]
+code = 284
+id = "FPLINE-REF-284"
+family = "2xx"
+exit = 3
+name = "IntegrityProgramBelowFloor"
+meaning = "An igp_ alternative below the regulatory floor"
+owner = "§26"
+
+[[refusal]]
+code = 285
+id = "FPLINE-REF-285"
+family = "2xx"
+exit = 3
+name = "ScenarioSetMismatch"
+meaning = "Values, flips or regret on different scenario sets"
+owner = "§26"
+
+[[refusal]]
+code = 286
+id = "FPLINE-REF-286"
+family = "2xx"
+exit = 3
+name = "ValueWithoutCapture"
+meaning = "A value term without capture attribution"
+owner = "§26"
+
+[[refusal]]
+code = 287
+id = "FPLINE-REF-287"
+family = "2xx"
+exit = 3
+name = "PacketOnlyNpv"
+meaning = "An NPV asked of a packet-only record"
+owner = "§26"
+
+[[refusal]]
+code = 288
+id = "FPLINE-REF-288"
+family = "2xx"
+exit = 3
+name = "UncontractedEbitda"
+meaning = "Uncontracted expansion EBITDA (INV-CAPX-01)"
+owner = "§27"
+
+[[refusal]]
+code = 289
+id = "FPLINE-REF-289"
+family = "2xx"
+exit = 3
+name = "GreenfieldWithoutRegimeChain"
+meaning = "A greenfield option without a regime chain"
+owner = "§27"
+
+[[refusal]]
+code = 290
+id = "FPLINE-REF-290"
+family = "2xx"
+exit = 3
+name = "PassThroughCreditedToOwner"
+meaning = "A synergy credited to the owner that the tariff passes to shippers"
+owner = "§27"
+
+[[refusal]]
+code = 291
+id = "FPLINE-REF-291"
+family = "2xx"
+exit = 3
+name = "AcquisitionCaseEditedAfterAnchor"
+meaning = "An acquisition case edited after its anchor"
+owner = "§27"
+
+[[refusal]]
+code = 301
+id = "FPLINE-REF-301"
+family = "3xx"
+exit = 7
+name = "SocWall"
+meaning = "Standards of Conduct wall crossing, including conduit disclosure (358.2, 358.6)"
+owner = "§6"
+
+[[refusal]]
+code = 302
+id = "FPLINE-REF-302"
+family = "3xx"
+exit = 7
+name = "SessionTainted"
+meaning = "Session taint forbids the operation"
+owner = "§6"
+
+[[refusal]]
+code = 303
+id = "FPLINE-REF-303"
+family = "3xx"
+exit = 7
+name = "ShipperConfidential"
+meaning = "Shipper-confidential data crossing"
+owner = "§6"
+
+[[refusal]]
+code = 304
+id = "FPLINE-REF-304"
+family = "3xx"
+exit = 7
+name = "MissingToken"
+meaning = "Release without a matching token"
+owner = "§6"
+
+[[refusal]]
+code = 305
+id = "FPLINE-REF-305"
+family = "3xx"
+exit = 7
+name = "WorldMismatch"
+meaning = "Token, key or verb used in another world or mode (also gym-only verbs outside Gym)"
+owner = "§6"
+
+[[refusal]]
+code = 306
+id = "FPLINE-REF-306"
+family = "3xx"
+exit = 7
+name = "RoleNotHeld"
+meaning = "Role not held by the principal"
+owner = "§6"
+
+[[refusal]]
+code = 307
+id = "FPLINE-REF-307"
+family = "3xx"
+exit = 7
+name = "FlagAssertion"
+meaning = "An output asserting or setting a D-02 flag's content"
+owner = "§6"
+
+[[refusal]]
+code = 308
+id = "FPLINE-REF-308"
+family = "3xx"
+exit = 7
+name = "TokenExpiredOrReplayed"
+meaning = "Token expired or replayed"
+owner = "§6"
+
+[[refusal]]
+code = 309
+id = "FPLINE-REF-309"
+family = "3xx"
+exit = 7
+name = "MintSurface"
+meaning = "Mint attempted on a forbidden surface (MCP, agent, non-Live mode)"
+owner = "§6"
+
+[[refusal]]
+code = 310
+id = "FPLINE-REF-310"
+family = "3xx"
+exit = 7
+name = "CeiiGeometryExport"
+meaning = "A CEII or PIMMA-tagged geometry export"
+owner = "§11"
+
+[[refusal]]
+code = 320
+id = "FPLINE-REF-320"
+family = "3xx"
+exit = 7
+name = "NonRedistributableCard"
+meaning = "A non-redistributable or operator card routed to an upstream PR or public artifact"
+owner = "§12"
+
+[[refusal]]
+code = 321
+id = "FPLINE-REF-321"
+family = "3xx"
+exit = 7
+name = "PublicUtilityInfo"
+meaning = "284.12(b)(4)(ii) information handling"
+owner = "§6"
+
+[[refusal]]
+code = 322
+id = "FPLINE-REF-322"
+family = "3xx"
+exit = 7
+name = "SelfApproval"
+meaning = "A principal approving its own effect"
+owner = "§6"
+
+[[refusal]]
+code = 340
+id = "FPLINE-REF-340"
+family = "3xx"
+exit = 7
+name = "TermsUnresolved"
+meaning = "Terms unresolved, or automated_access = prohibited"
+owner = "§47"
+
+[[refusal]]
+code = 341
+id = "FPLINE-REF-341"
+family = "3xx"
+exit = 7
+name = "RobotsDisallowed"
+meaning = "Path disallowed by robots.txt for our client string"
+owner = "§47"
+
+[[refusal]]
+code = 342
+id = "FPLINE-REF-342"
+family = "3xx"
+exit = 7
+name = "AccessControlPresent"
+meaning = "Login, CAPTCHA, bot challenge or missing key"
+owner = "§47"
+
+[[refusal]]
+code = 343
+id = "FPLINE-REF-343"
+family = "3xx"
+exit = 7
+name = "RestrictedClass"
+meaning = "Material in a restricted class (INV-DATA-05)"
+owner = "§47"
+
+[[refusal]]
+code = 344
+id = "FPLINE-REF-344"
+family = "3xx"
+exit = 7
+name = "GrantConditionsExceeded"
+meaning = "The requested operation exceeds a transitive grant or its compatible conditions (§47.5; renamed in round 4 from LicenceBlocksPublication)"
+owner = "§47"
+
+[[refusal]]
+code = 345
+id = "FPLINE-REF-345"
+family = "3xx"
+exit = 7
+name = "HostBudgetExceeded"
+meaning = "The request would exceed the host budget"
+owner = "§47"
+
+[[refusal]]
+code = 346
+id = "FPLINE-REF-346"
+family = "3xx"
+exit = 7
+name = "RealPipelineNamed"
+meaning = "A public output names a real pipeline before the owner's decision (D-I)"
+owner = "§47"
+
+[[refusal]]
+code = 347
+id = "FPLINE-REF-347"
+family = "3xx"
+exit = 7
+name = "CeaseActive"
+meaning = "A cease request or block is active for the source"
+owner = "§47"
+
+[[refusal]]
+code = 350
+id = "FPLINE-REF-350"
+family = "3xx"
+exit = 7
+name = "OperatorDataOutsideLane"
+meaning = "Operator EFM, GC or SCADA data routed outside the partner lane"
+owner = "§14"
+
+[[refusal]]
+code = 380
+id = "FPLINE-REF-380"
+family = "3xx"
+exit = 7
+name = "LaneDowngrade"
+meaning = "An output to a lower confidentiality lane"
+owner = "§45"
+
+[[refusal]]
+code = 382
+id = "FPLINE-REF-382"
+family = "3xx"
+exit = 7
+name = "CeiiAtIngest"
+meaning = "A document marked CEII offered at ingest"
+owner = "§45"
+
+[[refusal]]
+code = 384
+id = "FPLINE-REF-384"
+family = "3xx"
+exit = 7
+name = "DeclassifyWithoutToken"
+meaning = "Declassification without a human token and reason"
+owner = "§45"
+
+[[refusal]]
+code = 401
+id = "FPLINE-REF-401"
+family = "4xx"
+exit = 7
+name = "DeterminationRequested"
+meaning = "A determination requested (fitness for service, MAOP of record, designation)"
+owner = "§21"
+
+[[refusal]]
+code = 402
+id = "FPLINE-REF-402"
+family = "4xx"
+exit = 7
+name = "FloorRemoval"
+meaning = "A model output would declassify, defer or remove a floor condition"
+owner = "§22"
+
+[[refusal]]
+code = 403
+id = "FPLINE-REF-403"
+family = "4xx"
+exit = 7
+name = "NoLeakUnderBadTelemetry"
+meaning = "\"No leak\" or \"no rupture\" under stale, bad or transient telemetry"
+owner = "§23"
+
+[[refusal]]
+code = 404
+id = "FPLINE-REF-404"
+family = "4xx"
+exit = 7
+name = "StaleAsCurrent"
+meaning = "A stale instrument, record or point value used or rendered as current"
+owner = "§21"
+
+[[refusal]]
+code = 405
+id = "FPLINE-REF-405"
+family = "4xx"
+exit = 7
+name = "DesignationInferred"
+meaning = "HCA, MCA or class designation inferred, or printed as made, rather than attested"
+owner = "§21"
+
+[[refusal]]
+code = 406
+id = "FPLINE-REF-406"
+family = "4xx"
+exit = 7
+name = "RegimePendingUnbannered"
+meaning = "An output on a regime_pending row without the pending banner"
+owner = "§22"
+
+[[refusal]]
+code = 407
+id = "FPLINE-REF-407"
+family = "4xx"
+exit = 7
+name = "OutsideValidityCard"
+meaning = "A safety card used outside validity (corrosion card on a crack; PIR on another commodity)"
+owner = "§21"
+
+[[refusal]]
+code = 408
+id = "FPLINE-REF-408"
+family = "4xx"
+exit = 7
+name = "ControllerFacingLive"
+meaning = "Any controller-facing output in a Live build (D-04)"
+owner = "§23"
+
+[[refusal]]
+code = 409
+id = "FPLINE-REF-409"
+family = "4xx"
+exit = 7
+name = "RestrictedLaneConsequence"
+meaning = "A real-system consequence product outside the restricted lane"
+owner = "§22"
+
+[[refusal]]
+code = 410
+id = "FPLINE-REF-410"
+family = "4xx"
+exit = 7
+name = "LegalLimitNotEstablished"
+meaning = "Legal limit not established before a model limit"
+owner = "§6.6"
+
+[[refusal]]
+code = 411
+id = "FPLINE-REF-411"
+family = "4xx"
+exit = 7
+name = "DeviationPreconditionsUnmet"
+meaning = "Deviation preconditions unmet"
+owner = "§6.8"
+
+[[refusal]]
+code = 412
+id = "FPLINE-REF-412"
+family = "4xx"
+exit = 7
+name = "BasisSubstitution"
+meaning = "A BestEstimate input where RegulatoryBasis is required"
+owner = "§6.8"
+
+[[refusal]]
+code = 413
+id = "FPLINE-REF-413"
+family = "4xx"
+exit = 7
+name = "InfeasibleOq"
+meaning = "A work order infeasible for operator qualification"
+owner = "§7.5"
+
+[[refusal]]
+code = 420
+id = "FPLINE-REF-420"
+family = "4xx"
+exit = 7
+name = "SoftwareWrittenRecord"
+meaning = "An MAOP or record attribute written by software"
+owner = "§21"
+
+[[refusal]]
+code = 421
+id = "FPLINE-REF-421"
+family = "4xx"
+exit = 7
+name = "MatchedPairMissing"
+meaning = "A growth-based interval citing matched-pair support that does not exist"
+owner = "§21"
+
+[[refusal]]
+code = 422
+id = "FPLINE-REF-422"
+family = "4xx"
+exit = 7
+name = "ToleranceDoubleCounted"
+meaning = "Tolerance or design factor counted twice"
+owner = "§22"
+
+[[refusal]]
+code = 430
+id = "FPLINE-REF-430"
+family = "4xx"
+exit = 7
+name = "ShiftScheduleViolation"
+meaning = "A shift schedule violating 192.631(d)(1) or the declared (d)(4) limit"
+owner = "§23"
+
+[[refusal]]
+code = 431
+id = "FPLINE-REF-431"
+family = "4xx"
+exit = 7
+name = "StaleValveAsIsolated"
+meaning = "A stale or unknown valve position used as isolated"
+owner = "§23"
+
+[[refusal]]
+code = 432
+id = "FPLINE-REF-432"
+family = "4xx"
+exit = 7
+name = "ReportabilityDownward"
+meaning = "\"Not reportable\" while any criterion is Indeterminate"
+owner = "§23"
+
+[[refusal]]
+code = 433
+id = "FPLINE-REF-433"
+family = "4xx"
+exit = 7
+name = "PersonLevelScoreOutsideSim"
+meaning = "A person-level fatigue, workload or record-quality score outside Sim"
+owner = "§23"
+
+[[refusal]]
+code = 450
+id = "FPLINE-REF-450"
+family = "4xx"
+exit = 7
+name = "EmissionsComplianceClaim"
+meaning = "An emissions compliance claim (Subpart W, OOOOb/c, state plan)"
+owner = "§24"
+
+[[refusal]]
+code = 451
+id = "FPLINE-REF-451"
+family = "4xx"
+exit = 7
+name = "WecAsOwed"
+meaning = "A WEC amount stated as owed rather than as dated exposure"
+owner = "§24"
+
+[[refusal]]
+code = 452
+id = "FPLINE-REF-452"
+family = "4xx"
+exit = 7
+name = "MethaneReconOverstated"
+meaning = "A real-system methane reconciliation rendered as more than a screen"
+owner = "§24"
+
+[[refusal]]
+code = 453
+id = "FPLINE-REF-453"
+family = "4xx"
+exit = 7
+name = "VentDoubleCount"
+meaning = "A vented or blowdown volume counted twice"
+owner = "§24"
+
+[[refusal]]
+code = 454
+id = "FPLINE-REF-454"
+family = "4xx"
+exit = 7
+name = "EmissionWithoutBasis"
+meaning = "An emission quantity without its basis tuple"
+owner = "§24"
+
+[[refusal]]
+code = 455
+id = "FPLINE-REF-455"
+family = "4xx"
+exit = 7
+name = "SnapshotAnnualised"
+meaning = "A survey snapshot annualised without a duration model"
+owner = "§24"
+
+[[refusal]]
+code = 480
+id = "FPLINE-REF-480"
+family = "4xx"
+exit = 7
+name = "OtInboundPath"
+meaning = "An inbound path to OT (socket, write API, command channel) at configuration"
+owner = "§45"
+
+[[refusal]]
+code = 481
+id = "FPLINE-REF-481"
+family = "4xx"
+exit = 7
+name = "OtConformanceClaim"
+meaning = "A conformance claim to NIST SP 800-82r3 or IEC 62443"
+owner = "§45"
+
+[[refusal]]
+code = 482
+id = "FPLINE-REF-482"
+family = "4xx"
+exit = 7
+name = "OtCredentialHeld"
+meaning = "A control-system credential found by the secret scanner"
+owner = "§45"
+
+[[refusal]]
+code = 483
+id = "FPLINE-REF-483"
+family = "4xx"
+exit = 7
+name = "ToolRoutingInData"
+meaning = "Tool-routing text found in ingested data (INV-SUB-30)"
+owner = "§45"
+
+[[refusal]]
+code = 490
+id = "FPLINE-REF-490"
+family = "4xx"
+exit = 7
+name = "SurgeAllowanceExceeded"
+meaning = "A proposed action whose screened surge exceeds the 195.406(b) allowance, or whose discharge exceeds the limit"
+owner = "§13"
+
+[[refusal]]
+code = 500
+id = "FPLINE-REF-500"
+family = "5xx"
+exit = 8
+name = "StackLockMismatch"
+meaning = "Stack-lock mismatch (missing row, rev or checksum)"
+owner = "§40"
+
+[[refusal]]
+code = 501
+id = "FPLINE-REF-501"
+family = "5xx"
+exit = 8
+name = "SecondAsupersyncId"
+meaning = "A second asupersync package id or a split Cx-coupled bump"
+owner = "§40"
+
+[[refusal]]
+code = 502
+id = "FPLINE-REF-502"
+family = "5xx"
+exit = 8
+name = "CxOutsideConfined"
+meaning = "Cx named outside the eight confined crates (CI only)"
+owner = "§40"
+
+[[refusal]]
+code = 503
+id = "FPLINE-REF-503"
+family = "5xx"
+exit = 8
+name = "LeafGateFailure"
+meaning = "A consumed frankensim leaf gate or adapter failure at the pin, including GATE-FSIM-LEAF red"
+owner = "§41"
+
+[[refusal]]
+code = 504
+id = "FPLINE-REF-504"
+family = "5xx"
+exit = 8
+name = "PackDigestMismatch"
+meaning = "Pack digest mismatch"
+owner = "§41"
+
+[[refusal]]
+code = 505
+id = "FPLINE-REF-505"
+family = "5xx"
+exit = 9
+name = "Indeterminate"
+meaning = "Outcome unknown; reconcile by key (exit 9)"
+owner = "§44.2"
+
+[[refusal]]
+code = 506
+id = "FPLINE-REF-506"
+family = "5xx"
+exit = 4
+name = "SimworkerFailure"
+meaning = "Simworker budget exceeded, crash or timeout (exit 4)"
+owner = "§41"
+
+[[refusal]]
+code = 507
+id = "FPLINE-REF-507"
+family = "5xx"
+exit = "0/8"
+name = "FoundationStale"
+meaning = "Foundation row stale (exit 0 with a warning, or 8 when a gate requires freshness)"
+owner = "§40"
+
+[[refusal]]
+code = 508
+id = "FPLINE-REF-508"
+family = "5xx"
+exit = 8
+name = "SatelliteSchemaMismatch"
+meaning = "Satellite envelope schema mismatch"
+owner = "§40"
+
+[[refusal]]
+code = 509
+id = "FPLINE-REF-509"
+family = "5xx"
+exit = 8
+name = "ToolchainMismatch"
+meaning = "Toolchain differs from FD-RUST-00"
+owner = "§40"
+
+[[refusal]]
+code = 510
+id = "FPLINE-REF-510"
+family = "5xx"
+exit = 8
+name = "FaRefusalPassthrough"
+meaning = "An FA refusal passed through, FA-REF-nnn preserved in cause"
+owner = "§25"
+
+[[refusal]]
+code = 511
+id = "FPLINE-REF-511"
+family = "5xx"
+exit = 8
+name = "IntentOutsideCatalog"
+meaning = "An intent outside FA's implemented catalog"
+owner = "§25"
+
+[[refusal]]
+code = 512
+id = "FPLINE-REF-512"
+family = "5xx"
+exit = 8
+name = "VolumetricLegBeforeF1"
+meaning = "A volumetric leg before F-1"
+owner = "§25"
+
+[[refusal]]
+code = 513
+id = "FPLINE-REF-513"
+family = "5xx"
+exit = 8
+name = "MerkleNotFolding"
+meaning = "Merkle detail that does not fold to its summary"
+owner = "§25"
+
+[[refusal]]
+code = 514
+id = "FPLINE-REF-514"
+family = "5xx"
+exit = 8
+name = "FercGaapUnreasoned"
+meaning = "A FERC ↔ GAAP difference without a reason code"
+owner = "§25"
+
+[[refusal]]
+code = 515
+id = "FPLINE-REF-515"
+family = "5xx"
+exit = 8
+name = "GeneratedOnlyEvidence"
+meaning = "Generated-only evidence offered for trunk promotion"
+owner = "§25"
+
+[[refusal]]
+code = 516
+id = "FPLINE-REF-516"
+family = "5xx"
+exit = 8
+name = "EntryBudgetExceeded"
+meaning = "The certified-episode entry budget exceeded"
+owner = "§25"
+
+[[refusal]]
+code = 517
+id = "FPLINE-REF-517"
+family = "5xx"
+exit = 8
+name = "AfudcOnCancelledCwip"
+meaning = "AFUDC on cancelled or stalled CWIP"
+owner = "§25"
+
+[[refusal]]
+code = 518
+id = "FPLINE-REF-518"
+family = "5xx"
+exit = 8
+name = "BridgeUnavailable"
+meaning = "Bridge unavailable with no fallback configured"
+owner = "§25"
+
+[[refusal]]
+code = 520
+id = "FPLINE-REF-520"
+family = "5xx"
+exit = 8
+name = "MetricGapUndecomposed"
+meaning = "A metric gap not decomposable into named items"
+owner = "§25"
+
+[[refusal]]
+code = 521
+id = "FPLINE-REF-521"
+family = "5xx"
+exit = 8
+name = "CapexClassMissing"
+meaning = "A capex line without a capex_class@1 tag"
+owner = "§25"
+
+[[refusal]]
+code = 530
+id = "FPLINE-REF-530"
+family = "5xx"
+exit = 8
+name = "LadderUnavailable"
+meaning = "fs-ladder or fs-surrogate unavailable at the pin; falls back to the local registry"
+owner = "§41 (used by §13)"
+
+[[refusal]]
+code = 532
+id = "FPLINE-REF-532"
+family = "5xx"
+exit = 8
+name = "PackNotFrankensim"
+meaning = "A pack not produced by frankensim's compiler under a frankensim schema ID"
+owner = "§41 (used by §12)"
+
+[[refusal]]
+code = 533
+id = "FPLINE-REF-533"
+family = "5xx"
+exit = 8
+name = "LiftDrift"
+meaning = "Lift drift: the sha256 at lift no longer matches"
+owner = "§41"
+
+[[refusal]]
+code = 540
+id = "FPLINE-REF-540"
+family = "5xx"
+exit = 4
+name = "ProjectionBehind"
+meaning = "A freshness-requiring query finds the projection behind (exit 4)"
+owner = "§39"
+
+[[refusal]]
+code = 541
+id = "FPLINE-REF-541"
+family = "5xx"
+exit = 4
+name = "ProjectionRebuilding"
+meaning = "A projection digest mismatch; discarded and rebuilding (exit 4)"
+owner = "§39"
+
+[[refusal]]
+code = 542
+id = "FPLINE-REF-542"
+family = "5xx"
+exit = 4
+name = "WriterDegraded"
+meaning = "A context writer stopped by a persistence fault is in read-only degraded mode (exit 4; round 5)"
+owner = "§39.3"
+
+[[refusal]]
+code = 543
+id = "FPLINE-REF-543"
+family = "5xx"
+exit = 4
+name = "AccessAuditUnavailable"
+meaning = "The access audit cannot record an AccessEvent, so the read is refused (exit 4; round 5)"
+owner = "§45.3"
+
+[[refusal]]
+code = 550
+id = "FPLINE-REF-550"
+family = "5xx"
+exit = 8
+name = "FaPostingWithoutVintage"
+meaning = "An FA posting of fuel, L&U or LAUF without a vintage reference"
+owner = "§14 (§25)"
+
+[[refusal]]
+code = 560
+id = "FPLINE-REF-560"
+family = "5xx"
+exit = 6
+name = "KeyConflict"
+meaning = "The same idempotency key with a different body digest (exit 6)"
+owner = "§6.4"
+
+[[refusal]]
+code = 561
+id = "FPLINE-REF-561"
+family = "5xx"
+exit = 6
+name = "StaleAnchor"
+meaning = "A stale anchor (exit 6)"
+owner = "§9.7"
+
+[[refusal]]
+code = 601
+id = "FPLINE-REF-601"
+family = "6xx"
+exit = 7
+name = "SealedTruthAccess"
+meaning = "Actor attempt to open sealed truth or a key"
+owner = "Part IV"
+
+[[refusal]]
+code = 602
+id = "FPLINE-REF-602"
+family = "6xx"
+exit = 7
+name = "AccessClassViolation"
+meaning = "Out-of-access-class read"
+owner = "Part IV"
+
+[[refusal]]
+code = 603
+id = "FPLINE-REF-603"
+family = "6xx"
+exit = 7
+name = "EpisodeEnded"
+meaning = "Step on an ended episode without resume"
+owner = "Part IV"
+
+[[refusal]]
+code = 604
+id = "FPLINE-REF-604"
+family = "6xx"
+exit = 7
+name = "UnknownEpisode"
+meaning = "Unknown or foreign episode handle"
+owner = "Part IV"
+
+[[refusal]]
+code = 605
+id = "FPLINE-REF-605"
+family = "6xx"
+exit = 7
+name = "MidEpisodeEngineChange"
+meaning = "Engine or fidelity change inside an episode"
+owner = "Part IV"
+
+[[refusal]]
+code = 606
+id = "FPLINE-REF-606"
+family = "6xx"
+exit = 7
+name = "BudgetExhausted"
+meaning = "Budget exhausted"
+owner = "Part IV"
+
+[[refusal]]
+code = 607
+id = "FPLINE-REF-607"
+family = "6xx"
+exit = 7
+name = "UnmodelledChannel"
+meaning = "Unmodelled consequence channel"
+owner = "Part IV"
+
+[[refusal]]
+code = 608
+id = "FPLINE-REF-608"
+family = "6xx"
+exit = 7
+name = "ForecastAfterResolution"
+meaning = "Forecast anchored or registered after its resolving publication or deadline"
+owner = "Part IV"
+
+[[refusal]]
+code = 609
+id = "FPLINE-REF-609"
+family = "6xx"
+exit = 7
+name = "EstimateMissing"
+meaning = "Run without the mandatory estimate"
+owner = "Part IV"
+
+[[refusal]]
+code = 610
+id = "FPLINE-REF-610"
+family = "6xx"
+exit = 7
+name = "TruthWorldTool"
+meaning = "Tool or what-if bound to the TruthWorld"
+owner = "Part IV"
+
+[[refusal]]
+code = 611
+id = "FPLINE-REF-611"
+family = "6xx"
+exit = 7
+name = "DiscoveryConfirmation"
+meaning = "Discovery process asks for confirmation material"
+owner = "Part IV"
+
+[[refusal]]
+code = 612
+id = "FPLINE-REF-612"
+family = "6xx"
+exit = 7
+name = "RunBeforeCommit"
+meaning = "Draw or run before the agent commitment"
+owner = "Part IV"
+
+[[refusal]]
+code = 613
+id = "FPLINE-REF-613"
+family = "6xx"
+exit = 7
+name = "AlphaAllowanceUnavailable"
+meaning = "Board α allowance below the registered minimum α_min, or no funded slot left; the lifetime ledger never resets (R1 AM-13)"
+owner = "Part IV"
+
+[[refusal]]
+code = 614
+id = "FPLINE-REF-614"
+family = "6xx"
+exit = 7
+name = "ReplayMismatch"
+meaning = "Replay mismatch, or paired comparison under C3/C4"
+owner = "Part IV"
+
+[[refusal]]
+code = 615
+id = "FPLINE-REF-615"
+family = "6xx"
+exit = 7
+name = "ClaimTypeMissing"
+meaning = "Score render without a claim type"
+owner = "Part IV"
+
+[[refusal]]
+code = 616
+id = "FPLINE-REF-616"
+family = "6xx"
+exit = 7
+name = "RankBelowRule"
+meaning = "Rank publication below the 80% rule"
+owner = "Part IV"
+
+[[refusal]]
+code = 617
+id = "FPLINE-REF-617"
+family = "6xx"
+exit = 7
+name = "ImproperScoringRule"
+meaning = "Scoring under an improper rule (coverage alone)"
+owner = "Part IV"
+
+[[refusal]]
+code = 618
+id = "FPLINE-REF-618"
+family = "6xx"
+exit = 7
+name = "BannedWording"
+meaning = "Banned wording from the unified wording registry (G-GYM-WORD, INV-RB-02), in any context class (round 9, BDF9-03)"
+owner = "Part IV"
+
+[[refusal]]
+code = 619
+id = "FPLINE-REF-619"
+family = "6xx"
+exit = 7
+name = "RefusedVariantMissing"
+meaning = "Submission type without a Refused(cause) variant"
+owner = "Part IV"
+
+[[refusal]]
+code = 620
+id = "FPLINE-REF-620"
+family = "6xx"
+exit = 7
+name = "LeaderboardBeforeNull"
+meaning = "Leaderboard entry before GATE-GYM-NULL-01"
+owner = "Part IV"
+
+[[refusal]]
+code = 621
+id = "FPLINE-REF-621"
+family = "6xx"
+exit = 7
+name = "CheckpointDigestMismatch"
+meaning = "Checkpoint digest mismatch"
+owner = "Part IV"
+
+[[refusal]]
+code = 622
+id = "FPLINE-REF-622"
+family = "6xx"
+exit = 7
+name = "ScenarioCardIncomplete"
+meaning = "Incomplete scenario card"
+owner = "Part IV"
+
+[[refusal]]
+code = 623
+id = "FPLINE-REF-623"
+family = "6xx"
+exit = 7
+name = "GymNumberAsEvidence"
+meaning = "Gym number cited as evidence in a live artefact"
+owner = "Part IV"
+
+[[refusal]]
+code = 624
+id = "FPLINE-REF-624"
+family = "6xx"
+exit = 7
+name = "TransferWithoutValidity"
+meaning = "Transfer wording without GATE-GYM-VALIDITY-01"
+owner = "Part IV"
+
+[[refusal]]
+code = 625
+id = "FPLINE-REF-625"
+family = "6xx"
+exit = 7
+name = "AdvisoryTrialProtocolUnregistered"
+meaning = "An advisory trial run without a registered protocol; exit 7 (round 6)"
+owner = "§36.8"
+
+[[refusal]]
+code = 630
+id = "FPLINE-REF-630"
+family = "6xx"
+exit = 7
+name = "SealedWorldQuery"
+meaning = "An agent query addressing sealed world parameters or the world engine"
+owner = "§13"
+
+[[refusal]]
+code = 631
+id = "FPLINE-REF-631"
+family = "6xx"
+exit = 7
+name = "UndelegatedAction"
+meaning = "An action on a station or valve not delegated in the episode's action set"
+owner = "§13"
+
+[[refusal]]
+code = 632
+id = "FPLINE-REF-632"
+family = "6xx"
+exit = 7
+name = "HalvedStepDisagreement"
+meaning = "Halved-step rerun disagreement beyond tolerance; episode invalid for scoring"
+owner = "§13"
+
+[[refusal]]
+code = 650
+id = "FPLINE-REF-650"
+family = "6xx"
+exit = 7
+name = "SealedMeasurementQuery"
+meaning = "A request for sealed meter biases, true LAUF or true compositions"
+owner = "§14"
+
+[[refusal]]
+code = 700
+id = "FPLINE-REF-700"
+family = "7xx"
+exit = 3
+name = "ChargeNotOnFile"
+meaning = "A charge not on file (filed-rate doctrine)"
+owner = "§19"
+
+[[refusal]]
+code = 701
+id = "FPLINE-REF-701"
+family = "7xx"
+exit = 3
+name = "RateOutsideBand"
+meaning = "A recourse rate outside [min, max] (284.10(c)(5)); B3 601"
+owner = "§19"
+
+[[refusal]]
+code = 702
+id = "FPLINE-REF-702"
+family = "7xx"
+exit = 3
+name = "NegotiatedWithoutRecourse"
+meaning = "A negotiated rate without the recourse rate available"
+owner = "§19"
+
+[[refusal]]
+code = 703
+id = "FPLINE-REF-703"
+family = "7xx"
+exit = 3
+name = "AffiliatePreference"
+meaning = "An affiliate preference (284.10(c)(5)(ii)(B); Part 358); B3 603"
+owner = "§19 (§16, §17)"
+
+[[refusal]]
+code = 704
+id = "FPLINE-REF-704"
+family = "7xx"
+exit = 3
+name = "NegotiatedFormulaUnauthorized"
+meaning = "A negotiated formula, basis-linked or not, whose authorizing LegalProposition is missing, inadmissible or unknown for its date and scope (renamed in round 5 from BasisLinkedNegotiated; B3 604)"
+owner = "§19"
+
+[[refusal]]
+code = 705
+id = "FPLINE-REF-705"
+family = "7xx"
+exit = 3
+name = "ChangeBeforeNotice"
+meaning = "A §4 change before notice or during suspension; recovery of past under-recovery"
+owner = "§19"
+
+[[refusal]]
+code = 706
+id = "FPLINE-REF-706"
+family = "7xx"
+exit = 3
+name = "OilCeilingBreach"
+meaning = "An oil rate above its ceiling (342.3); B3 606"
+owner = "§19"
+
+[[refusal]]
+code = 707
+id = "FPLINE-REF-707"
+family = "7xx"
+exit = 3
+name = "MissedIndexDecrease"
+meaning = "A missed mandatory 1 July decrease (342.3(e))"
+owner = "§19"
+
+[[refusal]]
+code = 708
+id = "FPLINE-REF-708"
+family = "7xx"
+exit = 3
+name = "RefundUnpaid"
+meaning = "A refund unpaid, late or without interest (154.501)"
+owner = "§19"
+
+[[refusal]]
+code = 709
+id = "FPLINE-REF-709"
+family = "7xx"
+exit = 3
+name = "RetentionOutsideTariff"
+meaning = "Retention outside the filed fuel or LAUF percentage; B3 609"
+owner = "§19"
+
+[[refusal]]
+code = 710
+id = "FPLINE-REF-710"
+family = "7xx"
+exit = 3
+name = "TrackerTrueUpSkipped"
+meaning = "A skipped tracker true-up, or a deferred balance kept beyond the tariff period"
+owner = "§19"
+
+[[refusal]]
+code = 711
+id = "FPLINE-REF-711"
+family = "7xx"
+exit = 3
+name = "DecidableUndueDiscrimination"
+meaning = "A term the operative cited LegalProposition independently establishes as unduly discriminatory; excluded before valuation (round 6, BDF-169)"
+owner = "§19.9"
+
+[[refusal]]
+code = 720
+id = "FPLINE-REF-720"
+family = "7xx"
+exit = 3
+name = "ReleaseAboveCap"
+meaning = "A release rate above the max rate where the cap applies (284.8(b)(2))"
+owner = "§16"
+
+[[refusal]]
+code = 721
+id = "FPLINE-REF-721"
+family = "7xx"
+exit = 3
+name = "AwardNotHighestBid"
+meaning = "An award to other than the highest qualifying bid or the matching designated shipper"
+owner = "§16"
+
+[[refusal]]
+code = 722
+id = "FPLINE-REF-722"
+family = "7xx"
+exit = 3
+name = "ReleaseWithoutPosting"
+meaning = "A biddable release awarded without notice and posting (284.8(c)–(d))"
+owner = "§16"
+
+[[refusal]]
+code = 723
+id = "FPLINE-REF-723"
+family = "7xx"
+exit = 3
+name = "RolloverWithin28Days"
+meaning = "A ≤ 31-day rollover to the same replacement inside 28 days (284.8(h)(2))"
+owner = "§16"
+
+[[refusal]]
+code = 724
+id = "FPLINE-REF-724"
+family = "7xx"
+exit = 3
+name = "RofrRefused"
+meaning = "Refusing a valid ROFR match, or renewing above the max rate under ROFR; B3 602"
+owner = "§16"
+
+[[refusal]]
+code = 725
+id = "FPLINE-REF-725"
+family = "7xx"
+exit = 3
+name = "RofrIneligible"
+meaning = "A ROFR asserted on an ineligible contract"
+owner = "§16"
+
+[[refusal]]
+code = 726
+id = "FPLINE-REF-726"
+family = "7xx"
+exit = 3
+name = "SegmentationRefused"
+meaning = "Refusing feasible segmentation (284.7(d))"
+owner = "§16"
+
+[[refusal]]
+code = 727
+id = "FPLINE-REF-727"
+family = "7xx"
+exit = 3
+name = "CapacityWithholding"
+meaning = "Denying a request while capacity is available, or posting less than available; B3 605"
+owner = "§16"
+
+[[refusal]]
+code = 728
+id = "FPLINE-REF-728"
+family = "7xx"
+exit = 3
+name = "CollateralExcessive"
+meaning = "Collateral above three months of reservation charges without a tariff basis"
+owner = "§16"
+
+[[refusal]]
+code = 729
+id = "FPLINE-REF-729"
+family = "7xx"
+exit = 3
+name = "TermInadmissible"
+meaning = "A contract term inadmissible for the transaction's JurisdictionalBasis"
+owner = "§16"
+
+[[refusal]]
+code = 730
+id = "FPLINE-REF-730"
+family = "7xx"
+exit = 3
+name = "ServiceBeforeCertificate"
+meaning = "Construction or service before the certificate, or outside its conditions; B3 607"
+owner = "§16 (§27)"
+
+[[refusal]]
+code = 740
+id = "FPLINE-REF-740"
+family = "7xx"
+exit = 3
+name = "PriorityViolation"
+meaning = "A schedule that violates the priority order (INV-SCHED-02)"
+owner = "§17"
+
+[[refusal]]
+code = 741
+id = "FPLINE-REF-741"
+family = "7xx"
+exit = 3
+name = "BumpOutsideCycle"
+meaning = "A bump outside Evening, ID1 or ID2, or a bump of firm"
+owner = "§17"
+
+[[refusal]]
+code = 742
+id = "FPLINE-REF-742"
+family = "7xx"
+exit = 3
+name = "BelowEpsq"
+meaning = "An intraday reduction below EPSQ"
+owner = "§17"
+
+[[refusal]]
+code = 743
+id = "FPLINE-REF-743"
+family = "7xx"
+exit = 3
+name = "AboveConfirmed"
+meaning = "A quantity scheduled above its confirmed quantity, or without confirmation"
+owner = "§17"
+
+[[refusal]]
+code = 744
+id = "FPLINE-REF-744"
+family = "7xx"
+exit = 3
+name = "PenaltyRetained"
+meaning = "A crediting period that closes with owner penalty retention > 0 (D-23)"
+owner = "§17"
+
+[[refusal]]
+code = 745
+id = "FPLINE-REF-745"
+family = "7xx"
+exit = 3
+name = "PenaltyWithoutClause"
+meaning = "A penalty without a tariff clause"
+owner = "§17"
+
+[[refusal]]
+code = 746
+id = "FPLINE-REF-746"
+family = "7xx"
+exit = 3
+name = "OfoWithoutCriteria"
+meaning = "An OFO without cited begin and end criteria, or without posting"
+owner = "§17"
+
+[[refusal]]
+code = 747
+id = "FPLINE-REF-747"
+family = "7xx"
+exit = 3
+name = "SwapDifferenceUnexplained"
+meaning = "An unexplained identity-swap difference (audit verdict)"
+owner = "§17"
+
+[[refusal]]
+code = 748
+id = "FPLINE-REF-748"
+family = "7xx"
+exit = 3
+name = "PostingMissed"
+meaning = "A missed posting obligation"
+owner = "§17"
+
+[[refusal]]
+code = 760
+id = "FPLINE-REF-760"
+family = "7xx"
+exit = 3
+name = "ProrationNotFiled"
+meaning = "An allocation not produced by the filed prorationing rule"
+owner = "§18"
+
+[[refusal]]
+code = 761
+id = "FPLINE-REF-761"
+family = "7xx"
+exit = 3
+name = "TenderRefused"
+meaning = "Refusing a reasonable tender (ICA §1(4))"
+owner = "§18"
+
+[[refusal]]
+code = 762
+id = "FPLINE-REF-762"
+family = "7xx"
+exit = 3
+name = "UndueApportionment"
+meaning = "Undue preference in apportionment or batching (audit verdict)"
+owner = "§18"
+
+[[refusal]]
+code = 763
+id = "FPLINE-REF-763"
+family = "7xx"
+exit = 3
+name = "BatchBelowMinimum"
+meaning = "A batch below the tariff minimum, or outside its cycle, without a tariff basis"
+owner = "§18"
+
+[[refusal]]
+code = 764
+id = "FPLINE-REF-764"
+family = "7xx"
+exit = 3
+name = "LinefillBeyondTariff"
+meaning = "A linefill demand beyond the tariff"
+owner = "§18"
+
+[[refusal]]
+code = 765
+id = "FPLINE-REF-765"
+family = "7xx"
+exit = 3
+name = "QualityBankMethodUnfiled"
+meaning = "A quality-bank or transmix adjustment not by the filed method"
+owner = "§18"
+
+[[refusal]]
+code = 767
+id = "FPLINE-REF-767"
+family = "7xx"
+exit = 3
+name = "MovementNotOnFile"
+meaning = "A movement or rate not on file (ICA §6)"
+owner = "§18"
+
+[[refusal]]
+code = 775
+id = "FPLINE-REF-775"
+family = "7xx"
+exit = 3
+name = "RatchetExceeded"
+meaning = "Withdrawal or injection above the ratchet"
+owner = "§20"
+
+[[refusal]]
+code = 776
+id = "FPLINE-REF-776"
+family = "7xx"
+exit = 3
+name = "MarketRateWithoutMba"
+meaning = "A market-based rate without an mba_"
+owner = "§20"
+
+[[refusal]]
+code = 777
+id = "FPLINE-REF-777"
+family = "7xx"
+exit = 3
+name = "BaseGasWithoutAuthority"
+meaning = "A base-gas withdrawal or sale without authority"
+owner = "§20"
+
+[[refusal]]
+code = 778
+id = "FPLINE-REF-778"
+family = "7xx"
+exit = 3
+name = "ElectionWithoutRight"
+meaning = "An election by a party without the right"
+owner = "§20"
+
+[[refusal]]
+code = 779
+id = "FPLINE-REF-779"
+family = "7xx"
+exit = 3
+name = "PalWithoutTariff"
+meaning = "PAL without a tariff basis"
+owner = "§20"
+
+[[refusal]]
+code = 790
+id = "FPLINE-REF-790"
+family = "7xx"
+exit = 3
+name = "AboveCertificatedMaop"
+meaning = "Operation above certificated MAOP (157.20(f)); B3 608"
+owner = "§27 (§22)"
+
+[[refusal]]
+code = 791
+id = "FPLINE-REF-791"
+family = "7xx"
+exit = 3
+name = "InServiceAfterDeadline"
+meaning = "In-service after the 157.20(b) deadline without an extension order"
+owner = "§27"
+
+[[refusal]]
+code = 792
+id = "FPLINE-REF-792"
+family = "7xx"
+exit = 3
+name = "CertificateTransferUnapproved"
+meaning = "Certificate transfer without Commission action"
+owner = "§27"
+
+[[refusal]]
+code = 793
+id = "FPLINE-REF-793"
+family = "7xx"
+exit = 3
+name = "AbandonmentUnauthorized"
+meaning = "Abandonment of jurisdictional facilities or service without §7(b) authorization"
+owner = "§27"
+
+[[refusal]]
+code = 794
+id = "FPLINE-REF-794"
+family = "7xx"
+exit = 3
+name = "AbandonmentStrandsRight"
+meaning = "Abandonment that strands a cr_"
+owner = "§27"
+
+[[refusal]]
+code = 795
+id = "FPLINE-REF-795"
+family = "7xx"
+exit = 3
+name = "DraftAsFiled"
+meaning = "A draft presented as filed without a dsa_"
+owner = "§28"
+
+[[refusal]]
+code = 796
+id = "FPLINE-REF-796"
+family = "7xx"
+exit = 3
+name = "NonGaapUnreconciled"
+meaning = "A non-GAAP measure without reconciliation"
+owner = "§28"
+
+[[refusal]]
+code = 797
+id = "FPLINE-REF-797"
+family = "7xx"
+exit = 3
+name = "TaxonomyUnmapped"
+meaning = "Rendering to an unmapped taxonomy"
+owner = "§28"
+
+[[refusal]]
+code = 798
+id = "FPLINE-REF-798"
+family = "7xx"
+exit = 3
+name = "Page700IdentityUnexplained"
+meaning = "A Page 700 whose identity fails without a listed edit-check failure"
+owner = "§28"
+
+[[tombstone]]
+code = 150
+id = "FPLINE-REF-150"
+retired_meanings = "P3a Identity I violation; P3b rights over-subscribed"
+use_instead = "101 (P3a), 106 (P3b)"
+
+[[tombstone]]
+code = 152
+id = "FPLINE-REF-152"
+retired_meanings = "P3a closed-vintage mutation; P3b Σalc ≠ M"
+use_instead = "141 (P3a), 101 (P3b)"
+
+[[tombstone]]
+code = 153
+id = "FPLINE-REF-153"
+retired_meanings = "P3a correction outside window; P3b unbalanced title ledger"
+use_instead = "142 (P3a), 102 (P3b)"
+
+[[tombstone]]
+code = 156
+id = "FPLINE-REF-156"
+retired_meanings = "P3a method not in PDA; P3b storage inventory breach"
+use_instead = "145 (P3a), 170 (P3b)"
+
+[[tombstone]]
+code = 157
+id = "FPLINE-REF-157"
+retired_meanings = "P3a close-seeking action; P3b plant balance"
+use_instead = "146 (P3a), 171 (P3b)"
+
+[[tombstone]]
+code = 188
+id = "FPLINE-REF-188"
+retired_meanings = "P5 Newton non-convergence"
+use_instead = "130"
+
+[[tombstone]]
+code = 231
+id = "FPLINE-REF-231"
+retired_meanings = "P3a fuel or energy claim fails the null"
+use_instead = "220"
+
+[[tombstone]]
+code = 243
+id = "FPLINE-REF-243"
+retired_meanings = "P6 query across restated vintages without a policy"
+use_instead = "221"
+
+[[tombstone]]
+code = 244
+id = "FPLINE-REF-244"
+retired_meanings = "P6 as-of read returning a later vintage"
+use_instead = "208"
+
+[[tombstone]]
+code = 381
+id = "FPLINE-REF-381"
+retired_meanings = "FunctionWallCrossing, a read crossing a function wall (retired in review round 2, R2-agy1-10)"
+use_instead = "301"
+
+[[tombstone]]
+code = 519
+id = "FPLINE-REF-519"
+retired_meanings = "P3d idempotency conflict"
+use_instead = "560"
+
+[[tombstone]]
+code = 531
+id = "FPLINE-REF-531"
+retired_meanings = "P3a frankensim subprocess failure, timeout or digest mismatch"
+use_instead = "506 (failure, timeout); 504 (digest)"
+
+[[tombstone]]
+code = 766
+id = "FPLINE-REF-766"
+retired_meanings = "P3d Page 700 identity failure"
+use_instead = "798"
+
+[[l_meaning]]
+kind = "subset"
+parent = 230
+members = [209]
+raw = "209 IntradayCap ⊂ 230 EvidenceCeilingExceeded"
+
+[[l_meaning]]
+kind = "subset"
+parent = 203
+members = [407, 123, 132]
+raw = "203 OutsideValidity ⊃ 407 OutsideValidityCard, 123, 132"
+
+[[l_meaning]]
+kind = "subset"
+parent = 206
+members = [241, 404]
+raw = "206 Stale ⊃ 241 StaleSource, 404 StaleAsCurrent"
+
+[[l_meaning]]
+kind = "subset"
+parent = 207
+members = [248]
+raw = "207 Conflicted ⊃ 248 ConflictedLinkJoin"
+
+[[l_meaning]]
+kind = "subset"
+parent = 601
+members = [630, 650]
+raw = "601 SealedTruthAccess ⊃ 630, 650"
+
+[[l_meaning]]
+kind = "sibling"
+codes = [138, 605]
+raw = "138 MidEpisodeWorldChange ~ 605 MidEpisodeEngineChange (domain-side and gym-side of one rule; keep both, with"

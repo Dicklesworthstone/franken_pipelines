@@ -1,0 +1,116 @@
+//! Canonical BD-018 / BD-951 / BD-048 / BD-096 registry bridge tests.
+
+use fpline_registry::canonical::{
+    CanonicalFlags, CanonicalGates, CanonicalIds, CanonicalQuestions, CanonicalRefusals,
+    CanonicalVerbs,
+};
+use fpline_registry::{ErrorKind, Registry, Rows};
+
+#[test]
+fn embedded_canonical_refusals_has_272_codes_tombstone_381_and_runtime_bridge() {
+    let refs = CanonicalRefusals::embedded();
+    assert_eq!(refs.rows().len(), 272);
+    assert_eq!(refs.by_code(101).expect("101").name, "AllocationIncomplete");
+    assert_eq!(refs.by_code(507).expect("507").exit, 8);
+    assert_eq!(refs.by_code(507).expect("507").exit_display, "0/8");
+    assert!(refs.by_code(381).is_none(), "381 is tombstoned, never live");
+    assert_eq!(refs.tombstone(381).expect("tombstone 381").use_instead, "301");
+
+    let runtime_toml = refs.to_runtime_refusal_toml();
+    let loaded = Registry::load("canonical-refusals.toml", &runtime_toml)
+        .expect("runtime bridge TOML must pass Registry::load and refusal_rules");
+    let Rows::Refusals(rows) = loaded.rows() else {
+        panic!("expected Refusals rows");
+    };
+    assert_eq!(rows.len(), 272);
+}
+
+#[test]
+fn embedded_verbs_ids_flags_gates_and_stage_catalogue_validate() {
+    let verbs = CanonicalVerbs::embedded();
+    assert!(verbs.rows().len() >= 100);
+    assert!(verbs.lookup("fpline").is_some());
+    assert!(verbs.lookup("fpline stack show").is_some());
+
+    let ids = CanonicalIds::embedded();
+    assert_eq!(ids.crates().len(), 75);
+    assert!(ids.retired_synonyms().len() >= 21);
+    assert!(!ids.prefixes().is_empty());
+
+    let flags = CanonicalFlags::embedded();
+    assert_eq!(flags.flags().len(), 10);
+    assert_eq!(flags.flags()[0].name, "execution_authorized");
+    assert_eq!(flags.flags()[9].name, "no_leak_claim");
+
+    let gates = CanonicalGates::embedded();
+    assert!(gates.gates().len() >= 340);
+    assert_eq!(gates.admissions().len(), 9);
+    assert!(gates.stages().len() >= 100);
+    assert!(gates.is_registered_gate_or_stage("GATE-CORE-02/M0/golden"));
+    assert!(gates.is_registered_gate_or_stage("INT-AS-001/M0/profile:m0"));
+    assert!(!gates.is_registered_gate_or_stage("KILL-DONATE/M6/cards/<tranche-id>"));
+    assert!(!gates.is_registered_gate_or_stage("GATE-NONEXISTENT-999"));
+
+    let m0_cat = gates
+        .build_stage_catalogue(Some("M0"))
+        .expect("M0 GateCatalogue must build cleanly from gates.toml");
+    assert!(m0_cat.list_stages(None).len() >= 40);
+}
+
+#[test]
+fn canonical_questions_validates_embedded_and_rejects_admin_and_unbounded_cards() {
+    let qs = CanonicalQuestions::embedded();
+    assert!(qs.get("Q-AGENT-01").is_some());
+    assert!(qs.get("Q-RATES-01").is_some());
+    assert!(qs.get("Q-RATES-02").is_some());
+    assert!(qs.get("Q-RATES-05").is_some());
+    assert!(qs.get("Q-RATES-06").is_some());
+    assert!(qs.get("Q-RATES-07").is_some());
+    assert!(qs.get("Q-DEC-01").is_some());
+    assert!(qs.get("Q-DEC-05").is_some());
+
+    let admin_card = r#"
+schema = 1
+registry = "questions"
+version = "0.1.0"
+
+[[question]]
+id = "Q-AGENT-99"
+reader = "AGENT"
+question = "May a question run an admin step?"
+slots = []
+modes = ["S"]
+recipe = [{ verb = "repair.run", class = "admin", args = {}, page_limit = 1 }]
+answer_fields = []
+expected_refusals = []
+owner = "§44"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+"#;
+    let err = CanonicalQuestions::load(admin_card).expect_err("admin step must fail compile");
+    assert_eq!(err.kind, ErrorKind::InvalidValue);
+    assert!(err.message.contains("admin"));
+
+    let unbounded_card = r#"
+schema = 1
+registry = "questions"
+version = "0.1.0"
+
+[[question]]
+id = "Q-AGENT-98"
+reader = "AGENT"
+question = "Unbounded read?"
+slots = []
+modes = ["S"]
+recipe = [{ verb = "log.show", class = "read", args = {}, page_limit = 0 }]
+answer_fields = []
+expected_refusals = []
+owner = "§44"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+"#;
+    let err2 = CanonicalQuestions::load(unbounded_card).expect_err("page_limit=0 must fail compile");
+    assert_eq!(err2.kind, ErrorKind::InvalidValue);
+}

@@ -1,0 +1,2674 @@
+# Canonical CLI verb registry (BD-018 / BD-951, IW-01, D-31, §44.3).
+# Shared by plan_lint.py, fpline-registry, fpline-verbs, fpline-cli, and fplined.
+schema = 1
+registry = "verbs"
+version = "0.1.0"
+
+[[verb]]
+canonical = "fpline"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44 (IW-01)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline alignment classloc check"
+class = "Alignment §11"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "net.classloc.check P3a:331"
+
+[[verb]]
+canonical = "fpline alignment compile run"
+class = "Alignment §11"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "net.compile P3a:328"
+
+[[verb]]
+canonical = "fpline alignment event list"
+class = "Alignment §11"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "net.events.at P3a:326"
+
+[[verb]]
+canonical = "fpline alignment event prepare"
+class = "Alignment §11"
+effect = "prepare"
+modes = "effect → netedit"
+owner = "GSL"
+milestone = "net.event.prepare P3a:333"
+
+[[verb]]
+canonical = "fpline alignment graph diff"
+class = "Alignment §11"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "net.graph.diff P3a:329"
+
+[[verb]]
+canonical = "fpline alignment overlay get"
+class = "Alignment §11"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "net.overlay.get P3a:330"
+
+[[verb]]
+canonical = "fpline alignment point get"
+class = "Alignment §11"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "net.point.resolve P3a:327"
+
+[[verb]]
+canonical = "fpline alignment route get"
+class = "Alignment §11"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "net.route.get P3a:325"
+
+[[verb]]
+canonical = "fpline alignment xwalk explain"
+class = "Alignment §11"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "survey xwalk explain P6:675"
+
+[[verb]]
+canonical = "fpline alignment xwalk get"
+class = "Alignment §11 (built by §48)"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "net.xwalk.resolve P3a:332; survey xwalk resolve P6:674 → this"
+
+[[verb]]
+canonical = "fpline anchor diff"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8 (IW-05)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline anchor show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8 (IW-05)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline assay barlow check"
+class = "Assay §12"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "assay.barlow.check P3a:691"
+
+[[verb]]
+canonical = "fpline assay card get"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§12, §41.5"
+milestone = "M3"
+
+[[verb]]
+canonical = "fpline assay card list"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§12, §41.5"
+milestone = "M3"
+
+[[verb]]
+canonical = "fpline assay card prepare"
+class = "Assay §12"
+effect = "prepare"
+modes = "effect → card"
+owner = "GSL"
+milestone = "assay.card.prepare P3a:692"
+
+[[verb]]
+canonical = "fpline assay gas-props run"
+class = "Assay §12"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "assay.gas.props P3a:687"
+
+[[verb]]
+canonical = "fpline assay gas-quality check"
+class = "Assay §12"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "assay.gas.quality P3a:688"
+
+[[verb]]
+canonical = "fpline assay liquid-props run"
+class = "Assay §12"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "assay.liquid.props P3a:689"
+
+[[verb]]
+canonical = "fpline auth mint"
+class = "admin"
+effect = "admin → release, approval and release of the reviewed digest, returns status"
+modes = "L, interactive qualified human only. G or S → 309"
+owner = "§6.3–§6.4, §45.6"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline batch apportionment prepare"
+class = "Batch §18"
+effect = "prepare / read"
+modes = "effect → apr / none"
+owner = "GSL"
+milestone = "batch apportion P3b:1047 (split)"
+
+[[verb]]
+canonical = "fpline batch apportionment show"
+class = "Batch §18"
+effect = "prepare / read"
+modes = "effect → apr / none"
+owner = "GSL"
+milestone = "batch apportion P3b:1047 (split)"
+
+[[verb]]
+canonical = "fpline batch cycle prepare"
+class = "Batch §18"
+effect = "prepare"
+modes = "effect → cyc"
+owner = "GSL"
+milestone = "batch cycle plan P3b:1048"
+
+[[verb]]
+canonical = "fpline batch linefill show"
+class = "Batch §18"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "batch linefill P3b:1051"
+
+[[verb]]
+canonical = "fpline batch position show"
+class = "Batch §18 (tracker in §13)"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "batch track P3b:1049; hyd.batch.track P3a:1187 → this"
+
+[[verb]]
+canonical = "fpline batch qbank show"
+class = "Batch §18"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "batch qbank P3b:1050"
+
+[[verb]]
+canonical = "fpline blowdown estimate run"
+class = "Blowdown §24"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "blowdown estimate P3c:1365"
+
+[[verb]]
+canonical = "fpline blowdown ldar-campaign prepare"
+class = "Blowdown §24"
+effect = "prepare"
+modes = "effect → ldar"
+owner = "GSL"
+milestone = "prepare_ldar_campaign P3c:1368"
+
+[[verb]]
+canonical = "fpline blowdown plan prepare"
+class = "Blowdown §24"
+effect = "prepare"
+modes = "effect → bdplan"
+owner = "GSL"
+milestone = "prepare_blowdown_plan P3c:1368"
+
+[[verb]]
+canonical = "fpline blowdown pulldown run"
+class = "Blowdown §24"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "blowdown pulldown-plan P3c:1366"
+
+[[verb]]
+canonical = "fpline blowdown screen run"
+class = "Blowdown §24"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "blowdown screen P3c:1367"
+
+[[verb]]
+canonical = "fpline blowdown subpart-w run"
+class = "Blowdown §24"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "blowdown subpart-w P3c:1367"
+
+[[verb]]
+canonical = "fpline books book list"
+class = "Ledger §25"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "ledger books P3d:521"
+
+[[verb]]
+canonical = "fpline books close status"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§25.8"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline books metric run"
+class = "Ledger §25"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "metrics compute, metrics bridge P3d:525"
+
+[[verb]]
+canonical = "fpline books metric-bridge run"
+class = "Ledger §25"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "metrics compute, metrics bridge P3d:525"
+
+[[verb]]
+canonical = "fpline books slot check"
+class = "Ledger §25"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "ledger plan P3d:522"
+
+[[verb]]
+canonical = "fpline books slot prepare"
+class = "prepare"
+effect = "effect → fa.<slot_kind>"
+modes = "GSL, by slot and authority scope"
+owner = "§25.11, §44.4"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline books slot show"
+class = "Ledger §25"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "ledger slot P3d:521"
+
+[[verb]]
+canonical = "fpline books trial-balance explain"
+class = "Ledger §25"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "ledger tb, ledger explain P3d:524"
+
+[[verb]]
+canonical = "fpline books trial-balance show"
+class = "Ledger §25"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "ledger tb, ledger explain P3d:524"
+
+[[verb]]
+canonical = "fpline calibration show"
+class = "Plumb §10"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "calib show P2:1054"
+
+[[verb]]
+canonical = "fpline case show"
+class = "Plumb §10"
+effect = "prepare / read"
+modes = "record → case / none"
+owner = "GSL"
+milestone = "case open\\|show P2:1055"
+
+[[verb]]
+canonical = "fpline case start"
+class = "Plumb §10"
+effect = "prepare / read"
+modes = "record → case / none"
+owner = "GSL"
+milestone = "case open\\|show P2:1055"
+
+[[verb]]
+canonical = "fpline cert show"
+class = "read"
+effect = "none"
+modes = "GSL, caller-visible certificates only"
+owner = "§43.5. BD-046 owns the M0 service lookup and BD-045 exposes the registered CLI binding. Resolve certificates by their typed version and visible anchor"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline claim explain"
+class = "Plumb §8"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "claim why P2:778"
+
+[[verb]]
+canonical = "fpline claim show"
+class = "Plumb §8"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "claim show\\|trace P2:778 (trace → --lineage)"
+
+[[verb]]
+canonical = "fpline company agenda show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44.3"
+milestone = "M2"
+
+[[verb]]
+canonical = "fpline company diff"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44.3 (IW-02)"
+milestone = "M1 (G), M2 (S, L)"
+
+[[verb]]
+canonical = "fpline company list"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44.3 (IW-02)"
+milestone = "M1 (G), M2 (S, L)"
+
+[[verb]]
+canonical = "fpline company show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44.3 (IW-02)"
+milestone = "M1 (G), M2 (S, L)"
+
+[[verb]]
+canonical = "fpline console crm-calendar show"
+class = "Console §23"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "console crm-calendar P3c:1181"
+
+[[verb]]
+canonical = "fpline console lds run"
+class = "Console §23"
+effect = "compute"
+modes = "none"
+owner = "G, S (retrospective); L→408"
+milestone = "console lds-eval P3c:1182"
+
+[[verb]]
+canonical = "fpline console line-shutdown prepare"
+class = "Console §23"
+effect = "prepare"
+modes = "effect → shutdown"
+owner = "GSL (G as SimAct)"
+milestone = "prepare_line_shutdown P3c:1186"
+
+[[verb]]
+canonical = "fpline console rupture check"
+class = "Console §23"
+effect = "compute"
+modes = "none"
+owner = "GSL (retrospective outside G)"
+milestone = "console rupture-check P3c:1183"
+
+[[verb]]
+canonical = "fpline console view show"
+class = "Console §23"
+effect = "read"
+modes = "none"
+owner = "G, S; L→408"
+milestone = "console view P3c:1180"
+
+[[verb]]
+canonical = "fpline cryo election prepare"
+class = "Cryo §20"
+effect = "prepare"
+modes = "effect → elect"
+owner = "GSL"
+milestone = "cryo elect prepare P3b:1768"
+
+[[verb]]
+canonical = "fpline cryo margin run"
+class = "Cryo §20"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "cryo margin P3b:1768"
+
+[[verb]]
+canonical = "fpline cushion ratchet check"
+class = "Cushion §20"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "cushion ratchet P3b:1767"
+
+[[verb]]
+canonical = "fpline cushion value run"
+class = "Cushion §20"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "cushion value P3b:1767"
+
+[[verb]]
+canonical = "fpline dealroom case register"
+class = "Dealroom §27"
+effect = "prepare"
+modes = "record → aqc"
+owner = "GSL"
+milestone = "deal case freeze P3d:1136"
+
+[[verb]]
+canonical = "fpline dealroom diligence run"
+class = "Dealroom §27"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "deal diligence, deal value P3d:1136"
+
+[[verb]]
+canonical = "fpline dealroom value run"
+class = "Dealroom §27"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "deal diligence, deal value P3d:1136"
+
+[[verb]]
+canonical = "fpline doctor"
+class = "compute"
+effect = "none"
+modes = "GSL"
+owner = "§44.6"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline effect list"
+class = "read"
+effect = "none"
+modes = "G, L (visible docket), S → 305 with an entitled status or agenda continuation (below)"
+owner = "§6, §45.6"
+milestone = "M1 (G), M2 (L)"
+
+[[verb]]
+canonical = "fpline effect prepare"
+class = "prepare"
+effect = "effect → registered family or stage without a domain prepare"
+modes = "GSL"
+owner = "§6.4 and §6.12. §5.3 binds workflow families to their owning domain and authorized continuation"
+milestone = "By family"
+
+[[verb]]
+canonical = "fpline effect reconcile"
+class = "prepare"
+effect = "record → reconcile, preserving the target's original operation key"
+modes = "GSL, eligible indeterminate delivery only"
+owner = "§6.4 and §6.12. §44.4 binds a fresh eligible probe to the prior repair key"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline effect review register"
+class = "admin"
+effect = "admin → review, records typed questions or rejection reason for the reviewed digest"
+modes = "L, interactive human holding the review role. G or S → 309. In G the environment records dispositions"
+owner = "§6.4, §45.6"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline effect status"
+class = "Plumb §6.4"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:397"
+
+[[verb]]
+canonical = "fpline effect withdraw"
+class = "prepare"
+effect = "record → withdraw (KEY-WITHDRAW)"
+modes = "GSL, preparer or authorized delegate"
+owner = "§6.4 and §6.12. Atomically withdraw an eligible preparation; 305 for foreign world, 560 for a changed replay request, 561 for a stale digest or ineligible state"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline explain"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44 (IW-01)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline filing get"
+class = "Plumb §8.6"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "filing fact P2:779 → this; P5:1286"
+
+[[verb]]
+canonical = "fpline firm event list"
+class = "Firm §16"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "firm events P3b:489"
+
+[[verb]]
+canonical = "fpline firm ladder show"
+class = "Firm §16"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "firm ladder P3b:482"
+
+[[verb]]
+canonical = "fpline firm recall prepare"
+class = "Firm §16"
+effect = "prepare"
+modes = "effect → recall"
+owner = "GSL"
+milestone = "firm recall P3b:486"
+
+[[verb]]
+canonical = "fpline firm release prepare"
+class = "Firm §16"
+effect = "prepare"
+modes = "effect → caprel"
+owner = "GSL"
+milestone = "P3b:485"
+
+[[verb]]
+canonical = "fpline firm renewal-value run"
+class = "compute"
+effect = "none"
+modes = "G on policy-visible fixtures; S on authorized pinned evidence; L→305"
+owner = "§16.6 owns the output contract and M1 WP-15 producer. Q-CAP-01 uses the bounded handler. Q-MKT-02 composes the same handler with matched Hub evidence at M2"
+milestone = "M1 bounded; M2 composition"
+
+[[verb]]
+canonical = "fpline firm right show"
+class = "Firm §16"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P3b:483"
+
+[[verb]]
+canonical = "fpline firm rofr check"
+class = "Firm §16"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "P3b:487"
+
+[[verb]]
+canonical = "fpline firm segment prepare"
+class = "Firm §16"
+effect = "prepare"
+modes = "effect → seg"
+owner = "GSL"
+milestone = "firm segment P3b:484"
+
+[[verb]]
+canonical = "fpline forecast register"
+class = "Plumb §10"
+effect = "prepare"
+modes = "record → fc"
+owner = "GSL"
+milestone = "P2:1054; ratebase forecast register P3b:1528 → this; filer key scopes follow P5 §44.4"
+
+[[verb]]
+canonical = "fpline forecast resolve"
+class = "Plumb §10"
+effect = "prepare"
+modes = "record → score"
+owner = "GSL"
+milestone = "forecast score P2:1054; ratebase resolve P3b:1529 → this"
+
+[[verb]]
+canonical = "fpline forecast show"
+class = "Plumb §10"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:1054"
+
+[[verb]]
+canonical = "fpline gasday allocation prepare"
+class = "Gasday §17"
+effect = "prepare / read"
+modes = "effect → alloc / none"
+owner = "GSL"
+milestone = "gasday allocate P3b:802 (split)"
+
+[[verb]]
+canonical = "fpline gasday allocation show"
+class = "Gasday §17"
+effect = "prepare / read"
+modes = "effect → alloc / none"
+owner = "GSL"
+milestone = "gasday allocate P3b:802 (split)"
+
+[[verb]]
+canonical = "fpline gasday imbalance show"
+class = "Gasday §17"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "gasday imbalance P3b:803"
+
+[[verb]]
+canonical = "fpline gasday nomination prepare"
+class = "Gasday §17"
+effect = "prepare"
+modes = "effect → nom"
+owner = "GSL"
+milestone = "gasday nominate P3b:800"
+
+[[verb]]
+canonical = "fpline gasday ofo prepare"
+class = "Gasday §17"
+effect = "prepare"
+modes = "effect → ofo"
+owner = "GSL"
+milestone = "P3b:804"
+
+[[verb]]
+canonical = "fpline gasday penalty-pool show"
+class = "Gasday §17"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "gasday penalties pool P3b:805"
+
+[[verb]]
+canonical = "fpline gasday schedule prepare"
+class = "Gasday §17"
+effect = "prepare / read"
+modes = "effect → sched / none"
+owner = "GSL"
+milestone = "gasday schedule P3b:801 (three classes by mode; split)"
+
+[[verb]]
+canonical = "fpline gasday schedule show"
+class = "Gasday §17"
+effect = "prepare / read"
+modes = "effect → sched / none"
+owner = "GSL"
+milestone = "gasday schedule P3b:801 (three classes by mode; split)"
+
+[[verb]]
+canonical = "fpline gasday swap-audit run"
+class = "Gasday §17"
+effect = "compute"
+modes = "none"
+owner = "G, S; L→305"
+milestone = "gasday audit swap P3b:806"
+
+[[verb]]
+canonical = "fpline gate check"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8 (IW-07); rows §52"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline gate decision register"
+class = "record"
+effect = "record → dec"
+modes = "S, L; G→305"
+owner = "§39.2, §55.3 (BD-310, BD-108). Binds the candidate, applicable gate receipts and current decision head. A hard stop uses its adverse receipt while BD-107 is open. Continue requires the accepted BD-107 receipt"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline gate list"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8 (IW-07); rows §52"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline gate register"
+class = "record"
+effect = "record → gate"
+modes = "S, L; G→305"
+owner = "§39.8"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline gate run"
+class = "compute"
+effect = "none"
+modes = "G, S; L→305"
+owner = "§39.8 (IW-07); rows §52"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline gate show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8 (IW-07); rows §52"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline girth alignment run"
+class = "Girth §21"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "girth align P3c:353"
+
+[[verb]]
+canonical = "fpline girth alternative prepare"
+class = "Girth §21"
+effect = "prepare"
+modes = "effect → interp"
+owner = "GSL"
+milestone = "girth propose-alternative P3c:358"
+
+[[verb]]
+canonical = "fpline girth material-test prepare"
+class = "Girth §21"
+effect = "prepare"
+modes = "effect → mtp"
+owner = "GSL"
+milestone = "prepare_material_test_plan P3c:359"
+
+[[verb]]
+canonical = "fpline girth profile show"
+class = "Girth §21"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "girth profile P3c:357"
+
+[[verb]]
+canonical = "fpline girth reconfirmation show"
+class = "Girth §21"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "girth reconfirm-view P3c:356"
+
+[[verb]]
+canonical = "fpline girth threat-matrix show"
+class = "Girth §21"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "girth threat-matrix P3c:355"
+
+[[verb]]
+canonical = "fpline girth unity run"
+class = "Girth §21"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "girth unity P3c:354"
+
+[[verb]]
+canonical = "fpline gym advisory register"
+class = "record"
+effect = "record → avt"
+modes = "G synthetic by default; authorized Shadow human trials wait for OPEN-GYM-10 and OPEN-GYM-15; L→305"
+owner = "§36.8. A pre-outcome registration writes avt_ with the frozen design digest and receipt. Refuse a design that would randomise a mandatory or prohibited act. Operator outcomes follow the separate frontier approvals"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline gym advisory run"
+class = "compute"
+effect = "none"
+modes = "G synthetic by default; authorized Shadow human trial scope as above; L→305"
+owner = "§36.8. Read the frozen design and eligible assignment and outcome evidence, following the registered estimand and withholding rule. [DESIGN]"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline gym advisory show"
+class = "read"
+effect = "none"
+modes = "G synthetic by default; authorized Shadow human trial scope as above; L→305"
+owner = "§36.8. Return the entitled design scope and disposition. [DESIGN]"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline gym agent register"
+class = "Hydrotest §35"
+effect = "prepare"
+modes = "record → gym"
+owner = "G; S, L→305"
+milestone = "gym commit P4:382"
+
+[[verb]]
+canonical = "fpline gym budget check"
+class = "Hydrotest §32"
+effect = "compute"
+modes = "none"
+owner = "G; S, L→305"
+milestone = "gym estimate P4:242, 381"
+
+[[verb]]
+canonical = "fpline gym checkpoint register"
+class = "Hydrotest §30"
+effect = "prepare"
+modes = "record → ep"
+owner = "G; S, L→305"
+milestone = "gym checkpoint P4:386"
+
+[[verb]]
+canonical = "fpline gym close"
+class = "Hydrotest §30"
+effect = "prepare"
+modes = "record → ep"
+owner = "G; S, L→305"
+milestone = "P4:386"
+
+[[verb]]
+canonical = "fpline gym debrief show"
+class = "read"
+effect = "none"
+modes = "G; S, L→305"
+owner = "Part IV §33, §35 (IW-09)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline gym delegation prepare"
+class = "Hydrotest §30"
+effect = "prepare"
+modes = "effect → ctl"
+owner = "G; S, L→305"
+milestone = "gym delegate, takeover P4:385"
+
+[[verb]]
+canonical = "fpline gym receipt show"
+class = "Hydrotest §35"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "gym receipt P4:386"
+
+[[verb]]
+canonical = "fpline gym response show"
+class = "read"
+effect = "none"
+modes = "G; S, L→305"
+owner = "§34.9. Use the existing evidence lookup to resolve an entitled qualification at the visible anchor, with its action domain, evidence and qualification status. Sealed inputs stay behind their existing guards"
+milestone = "M3"
+
+[[verb]]
+canonical = "fpline gym start"
+class = "Hydrotest §30"
+effect = "prepare"
+modes = "record → ep"
+owner = "G; S, L→305"
+milestone = "P4:383; gym resume P4:386 → --resume"
+
+[[verb]]
+canonical = "fpline gym step"
+class = "prepare"
+effect = "record → gym, episode scope, opaque <slot> or <slot>.<principal> for multi-principal OrgSpec, NT, g0"
+modes = "G; S, L→305"
+owner = "§30.7 and §30.9. The caller submits its own ordered refs, possibly empty. One durable cut per decision point. Authorized replay returns the caller's result or opaque awaiting_step_commit. Use 560 for a conflicting body and 561 for a fresh request on a stale slot"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline gym takeover prepare"
+class = "Hydrotest §30"
+effect = "prepare"
+modes = "effect → ctl"
+owner = "G; S, L→305"
+milestone = "gym delegate, takeover P4:385"
+
+[[verb]]
+canonical = "fpline gym task list"
+class = "Hydrotest §32"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "gym tasks P4:380"
+
+[[verb]]
+canonical = "fpline gym verify"
+class = "Hydrotest §35"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "P4:151, 1042, 1106"
+
+[[verb]]
+canonical = "fpline hoop assessment-plan run"
+class = "Hoop §22"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hoop plan P3c:839"
+
+[[verb]]
+canonical = "fpline hoop check-calc run"
+class = "Hoop §22"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hoop check-calc P3c:835"
+
+[[verb]]
+canonical = "fpline hoop classification run"
+class = "Hoop §22"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hoop classify P3c:836"
+
+[[verb]]
+canonical = "fpline hoop crack-life run"
+class = "Hoop §22"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hoop crack-life P3c:838"
+
+[[verb]]
+canonical = "fpline hoop deviation prepare"
+class = "Hoop §22"
+effect = "prepare"
+modes = "effect → dev"
+owner = "GSL"
+milestone = "prepare_deviation P3c:841"
+
+[[verb]]
+canonical = "fpline hoop dig-order prepare"
+class = "Hoop §22"
+effect = "prepare"
+modes = "effect → dig"
+owner = "GSL"
+milestone = "prepare_dig_order P3c:841"
+
+[[verb]]
+canonical = "fpline hoop phmsa-notice prepare"
+class = "Hoop §22"
+effect = "prepare"
+modes = "effect → notice"
+owner = "GSL"
+milestone = "prepare_phmsa_notice_draft P3c:842"
+
+[[verb]]
+canonical = "fpline hoop pir run"
+class = "Hoop §22"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hoop pir P3c:837"
+
+[[verb]]
+canonical = "fpline hoop pressure-restriction prepare"
+class = "Hoop §22"
+effect = "prepare"
+modes = "effect → prr"
+owner = "GSL"
+milestone = "prepare_pressure_restriction P3c:841"
+
+[[verb]]
+canonical = "fpline hoop reassessment prepare"
+class = "Hoop §22"
+effect = "prepare"
+modes = "effect → reassess"
+owner = "GSL"
+milestone = "prepare_reassessment P3c:841"
+
+[[verb]]
+canonical = "fpline hoop risk list"
+class = "Hoop §22"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hoop rank P3c:840"
+
+[[verb]]
+canonical = "fpline hub basis show"
+class = "Hub §15"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "hub basis P3b:134"
+
+[[verb]]
+canonical = "fpline hub demand run"
+class = "Hub §15"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hub demand P3b:136 (registering it: forecast register)"
+
+[[verb]]
+canonical = "fpline hub population show"
+class = "Hub §15"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "hub population P3b:137"
+
+[[verb]]
+canonical = "fpline hub series list"
+class = "Hub §15"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "hub series P3b:133"
+
+[[verb]]
+canonical = "fpline hub spread-value run"
+class = "Hub §15"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hub spread-value P3b:135"
+
+[[verb]]
+canonical = "fpline lane show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§40, §45.2, §38"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline legal exposure show"
+class = "Plumb §8"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "legal exposure P2:779"
+
+[[verb]]
+canonical = "fpline legal show"
+class = "Plumb §8"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:778; legal history P2:779 → --history"
+
+[[verb]]
+canonical = "fpline linepack capacity run"
+class = "Linepack §13"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hyd.capacity.max P3a:1186"
+
+[[verb]]
+canonical = "fpline linepack contract explain"
+class = "Linepack §13"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "hyd.contract.explain P3a:1183"
+
+[[verb]]
+canonical = "fpline linepack inventory get"
+class = "Linepack §13"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "hyd.linepack.get P3a:1185"
+
+[[verb]]
+canonical = "fpline linepack setpoint prepare"
+class = "Linepack §13"
+effect = "prepare"
+modes = "effect → ctl"
+owner = "G; S, L→408"
+milestone = "hyd.setpoint.prepare, hyd.unit.commit.prepare, hyd.valve.prepare P3a:1189"
+
+[[verb]]
+canonical = "fpline linepack solve run"
+class = "Linepack §13"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hyd.solve P3a:1182"
+
+[[verb]]
+canonical = "fpline linepack surge check"
+class = "Linepack §13"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "hyd.surge.screen P3a:1188"
+
+[[verb]]
+canonical = "fpline linepack unit-commit prepare"
+class = "Linepack §13"
+effect = "prepare"
+modes = "effect → ctl"
+owner = "G; S, L→408"
+milestone = "hyd.setpoint.prepare, hyd.unit.commit.prepare, hyd.valve.prepare P3a:1189"
+
+[[verb]]
+canonical = "fpline linepack valve prepare"
+class = "Linepack §13"
+effect = "prepare"
+modes = "effect → ctl"
+owner = "G; S, L→408"
+milestone = "hyd.setpoint.prepare, hyd.unit.commit.prepare, hyd.valve.prepare P3a:1189"
+
+[[verb]]
+canonical = "fpline linepack whatif run"
+class = "Linepack §13"
+effect = "compute"
+modes = "none"
+owner = "GSL (G: BeliefWorld only)"
+milestone = "hyd.whatif P3a:1184; linepack simulate P4:671 → this"
+
+[[verb]]
+canonical = "fpline log show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§39"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline log verify"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§39"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline manifold flip show"
+class = "Manifold §26"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "flips, wcm P3d:834"
+
+[[verb]]
+canonical = "fpline manifold null diff"
+class = "Manifold §26"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "compare-null P3d:835"
+
+[[verb]]
+canonical = "fpline manifold record run"
+class = "Manifold §26"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "decide new <family> P3d:833"
+
+[[verb]]
+canonical = "fpline manifold record show"
+class = "Manifold §26"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "decide evaluate P3d:834"
+
+[[verb]]
+canonical = "fpline manifold retro run"
+class = "Manifold §26"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "retro P3d:835"
+
+[[verb]]
+canonical = "fpline manifold trial register"
+class = "record"
+effect = "record → rdt"
+modes = "Authorized private Shadow lane only; G, L→305"
+owner = "§26.13 and §54.1. Bind the trial, assigned reader and class, and the typed artifact shown: pkt_, cbr_ or the pinned fid_ or red_ retrospective, with a workload trial's task class (§54.1). Write a private rdt_ and receipt under OPEN-RB-ADOPTION. Report only the eligible trial outcome"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline manifold voi run"
+class = "Manifold §26"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "voi P3d:834"
+
+[[verb]]
+canonical = "fpline manifold wcm show"
+class = "Manifold §26"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "flips, wcm P3d:834"
+
+[[verb]]
+canonical = "fpline memo list"
+class = "record; read"
+effect = "record → memo; none"
+modes = "GSL"
+owner = "§45.3 (IW-04)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline memo register"
+class = "record; read"
+effect = "record → memo; none"
+modes = "GSL"
+owner = "§45.3 (IW-04)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline monitor list"
+class = "Plumb §10"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:1054"
+
+[[verb]]
+canonical = "fpline obligation list"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§39"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline open list"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§54 (IW-11)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline open odr_"
+class = "record"
+effect = "record → odr"
+modes = "S, L; G→305"
+owner = "§54"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline open resolve"
+class = "record"
+effect = "record → odr"
+modes = "S, L; G→305"
+owner = "§54"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline open show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§54 (IW-11)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline openseason option run"
+class = "Openseason §27"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "capital option new, stage P3d:1134"
+
+[[verb]]
+canonical = "fpline openseason program run"
+class = "Openseason §27"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "capital program solve P3d:1135"
+
+[[verb]]
+canonical = "fpline openseason regime show"
+class = "Openseason §27"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "capital regime P3d:1135"
+
+[[verb]]
+canonical = "fpline openseason stage run"
+class = "Openseason §27"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "capital option new, stage P3d:1134"
+
+[[verb]]
+canonical = "fpline oracle verify"
+class = "Coupon §51"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "P7:25, 284; P8:132 (in progress)"
+
+[[verb]]
+canonical = "fpline org check"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§45.3 (IW-04)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline org show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§45.3 (IW-04)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline packet prepare"
+class = "prepare"
+effect = "record → pkt"
+modes = "GSL"
+owner = "Packet plane, §19.8, §26"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline pigtrap cp register"
+class = "Pigtrap §21"
+effect = "prepare"
+modes = "record → ingest"
+owner = "GSL"
+milestone = "pigtrap ingest-dig\\|-cp\\|-hydrotest\\|-mtr P3c:352"
+
+[[verb]]
+canonical = "fpline pigtrap dig register"
+class = "Pigtrap §21"
+effect = "prepare"
+modes = "record → ingest"
+owner = "GSL"
+milestone = "pigtrap ingest-dig\\|-cp\\|-hydrotest\\|-mtr P3c:352"
+
+[[verb]]
+canonical = "fpline pigtrap hydrotest register"
+class = "Pigtrap §21"
+effect = "prepare"
+modes = "record → ingest"
+owner = "GSL"
+milestone = "pigtrap ingest-dig\\|-cp\\|-hydrotest\\|-mtr P3c:352"
+
+[[verb]]
+canonical = "fpline pigtrap ili register"
+class = "Pigtrap §21"
+effect = "prepare"
+modes = "record → ingest"
+owner = "GSL"
+milestone = "pigtrap ingest-ili P3c:351"
+
+[[verb]]
+canonical = "fpline pigtrap mtr register"
+class = "Pigtrap §21"
+effect = "prepare"
+modes = "record → ingest"
+owner = "GSL"
+milestone = "pigtrap ingest-dig\\|-cp\\|-hydrotest\\|-mtr P3c:352"
+
+[[verb]]
+canonical = "fpline principal show"
+class = "Plumb §6"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:399"
+
+[[verb]]
+canonical = "fpline prover allocation check"
+class = "Prover §14"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "meas.alloc.check P3a:1529"
+
+[[verb]]
+canonical = "fpline prover balance-close prepare"
+class = "Prover §14"
+effect = "prepare"
+modes = "effect → close"
+owner = "GSL"
+milestone = "meas.balance.close P3a:1530"
+
+[[verb]]
+canonical = "fpline prover bias list"
+class = "Prover §14"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "meas.bias.rank P3a:1533"
+
+[[verb]]
+canonical = "fpline prover design run"
+class = "compute"
+effect = "none"
+modes = "GSL"
+owner = "§14.13, §14.19; proposed observations only"
+milestone = "M4, gym qualification"
+
+[[verb]]
+canonical = "fpline prover fuel show"
+class = "Prover §14"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "meas.fuel.ledger P3a:1534"
+
+[[verb]]
+canonical = "fpline prover lauf-posterior run"
+class = "Prover §14"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "meas.lauf.posterior P3a:1532"
+
+[[verb]]
+canonical = "fpline prover ppa prepare"
+class = "prepare"
+effect = "effect → ppa"
+modes = "GSL, eligible MeasurementAuthority prepare under §6.3"
+owner = "§9.5 and §17. BD-112 owns correction admission, immutable source identity and predecessor checks. The post-close billing adjustment uses its separate bill key and receipt under §19.3"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline prover test prepare"
+class = "Prover §14"
+effect = "prepare"
+modes = "effect → fieldtest"
+owner = "GSL"
+milestone = "meas.test.prepare P3a:1535"
+
+[[verb]]
+canonical = "fpline prover ticket get"
+class = "Prover §14"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "meas.ticket.get P3a:1528"
+
+[[verb]]
+canonical = "fpline prover vintage diff"
+class = "Prover §14"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "meas.vintage.diff P3a:1531"
+
+[[verb]]
+canonical = "fpline question list"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§44.3 (IW-03); rows §3"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline question run"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§44.3 (IW-03); rows §3"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline question show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§44.3 (IW-03); rows §3"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline ratebase known-answer run"
+class = "Tariff §19.8"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "ratebase reproduce kahn P3b:1523 (KA-RB-01, -06); ratebase reproduce multiplier P3b:1524 (KA-RB-02)"
+
+[[verb]]
+canonical = "fpline ratebase screen run"
+class = "Tariff §19.8"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "ratebase screen P3b:1525, 1526; id ratebase.screen.run P5 §44.3"
+
+[[verb]]
+canonical = "fpline refclass show"
+class = "Plumb §10"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:1055; capital refclass P3d:1135 → this"
+
+[[verb]]
+canonical = "fpline reg diff"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8, §22 (IW-08)"
+milestone = "M0; M1"
+
+[[verb]]
+canonical = "fpline reg list"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8, §22 (IW-08)"
+milestone = "M0; M1"
+
+[[verb]]
+canonical = "fpline reg show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§39.8, §22 (IW-08)"
+milestone = "M0; M1"
+
+[[verb]]
+canonical = "fpline repair prepare"
+class = "prepare"
+effect = "record → repair"
+modes = "GSL"
+owner = "§44.6"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline repair run"
+class = "admin"
+effect = "admin → repair"
+modes = "GSL"
+owner = "§44.6"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline replay bundle prepare"
+class = "prepare"
+effect = "record → erb"
+modes = "GSL"
+owner = "§39.13"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline replay bundle show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§39.13"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline replay bundle verify"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§39.13"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline replay restore run"
+class = "admin"
+effect = "admin → erb"
+modes = "GSL"
+owner = "§39.13"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline replay verify"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§39"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline robot-docs"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§44 (IW-01)"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline sim job run"
+class = "compute; read"
+effect = "none"
+modes = "GSL"
+owner = "§41.8"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline sim job show"
+class = "compute; read"
+effect = "none"
+modes = "GSL"
+owner = "§41.8"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline sim job status"
+class = "compute; read"
+effect = "none"
+modes = "GSL"
+owner = "§41.8"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline stack show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§40, §45.2, §38"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline stack verify"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§40, §45.2, §38"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline stamp act register"
+class = "admin"
+effect = "admin → filing_act (KEY-FILING-ACT)"
+modes = "Interactive FilingOfficer in Live or authorized ShadowOperator's own historical evidence; G, ShadowPublic, agent or MCP → 309"
+owner = "§28.1, §28.9. Match the external evidence to the draft. Only the Live branch supplies act-registration credit"
+milestone = "By filing leg (§28.10)"
+
+[[verb]]
+canonical = "fpline stamp calendar show"
+class = "Stamp §28"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "stamp register P3d:1328 (a register of filings due, not the register verb)"
+
+[[verb]]
+canonical = "fpline stamp draft diff"
+class = "Stamp §28"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "stamp diff P3d:1329"
+
+[[verb]]
+canonical = "fpline stamp draft prepare"
+class = "prepare"
+effect = "record → filing_draft (KEY-FILING-DRAFT)"
+modes = "GSL, subject to renderer and form scope"
+owner = "§28.9, OB-FILING-DRAFT. The eligible submission handoff is effect prepare filing_submit with the finalized draft and digest"
+milestone = "By renderer (§28.10)"
+
+[[verb]]
+canonical = "fpline stamp investor show"
+class = "Stamp §28"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "stamp investor P3d:1330"
+
+[[verb]]
+canonical = "fpline stamp xbrl run"
+class = "Stamp §28"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "stamp xbrl P3d:1329"
+
+[[verb]]
+canonical = "fpline sufficiency run"
+class = "compute"
+effect = "none"
+modes = "G, S; L→305 under OPEN-CORE-18"
+owner = "§10.7, GATE-CORE-20. Certificate production must bind the registered finite world set"
+milestone = "M3"
+
+[[verb]]
+canonical = "fpline sufficiency show"
+class = "read"
+effect = "none"
+modes = "G, S; L→305 under OPEN-CORE-18"
+owner = "§10.7. Return the entitled certificate and its exact scope. Any Live-advisory branch needs the recorded owner decision"
+milestone = "M3"
+
+[[verb]]
+canonical = "fpline survey coverage show"
+class = "Survey §50"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "survey coverage P6:968"
+
+[[verb]]
+canonical = "fpline survey hindcast show"
+class = "Survey §50"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:969"
+
+[[verb]]
+canonical = "fpline survey pack register"
+class = "prepare"
+effect = "record → pack"
+modes = "GSL; G is synthetic-only"
+owner = "§50.11; refusal 344"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline survey pack show"
+class = "read"
+effect = "none"
+modes = "GSL"
+owner = "§50.11"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline survey pack verify"
+class = "compute"
+effect = "none"
+modes = "GSL"
+owner = "§50.11; refusals 343 and 344"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline survey pack-state register"
+class = "record"
+effect = "record → pack_state"
+modes = "G for synthetic qualification; S, L only on the authorized scope"
+owner = "§50.11. Binds the reviewed evidence and affected versions, including the all-pack suspension required for release outside the allowlist. Reinstatement cites the committed suspension and applicable requalification proof. Verification refuses a suspended release under 344"
+milestone = "M4"
+
+[[verb]]
+canonical = "fpline survey provenance show"
+class = "Survey §47"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "survey prov trace P6:503"
+
+[[verb]]
+canonical = "fpline survey raw get"
+class = "Survey §47"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:502"
+
+[[verb]]
+canonical = "fpline survey raw register"
+class = "record"
+effect = "record → ingest"
+modes = "S, L (authorized manual intake); G→305 for an eligible principal"
+owner = "§47.3 admits before recording the RawObject; §47.11–§47.12"
+milestone = "M0 (internal)"
+
+[[verb]]
+canonical = "fpline survey recon run"
+class = "Survey §48"
+effect = "compute / read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:676; recon report → recon show"
+
+[[verb]]
+canonical = "fpline survey recon show"
+class = "Survey §48"
+effect = "compute / read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:676; recon report → recon show"
+
+[[verb]]
+canonical = "fpline survey resolution get"
+class = "Survey §50"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "survey resolve P6:970 (it returns a resolved value; it does not score)"
+
+[[verb]]
+canonical = "fpline survey roster register"
+class = "record"
+effect = "record → roster"
+modes = "S, L; G→305 for an eligible principal"
+owner = "Freezes a FallbackRoster under §50.10. A later promotion out of roster order refuses 254"
+milestone = "M1 (BD-123)"
+
+[[verb]]
+canonical = "fpline survey roster show"
+class = "read"
+effect = "none"
+modes = "S, L; G→305"
+owner = "§50.10, subject to roster visibility"
+milestone = "M1 (BD-123)"
+
+[[verb]]
+canonical = "fpline survey slot register"
+class = "record"
+effect = "record → sys_slot"
+modes = "S, L; G→305"
+owner = "D-14 and §50. BD-087 writes a versioned sys_ designation with identity/coverage evidence and a receipt, bound to the candidate cut. BD-059 produces the coverage evidence. BD-097 and BD-107 bind the same slot version and receipt. §50.10 owns M1 fallback promotion"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline survey source check"
+class = "compute"
+effect = "none"
+modes = "GSL"
+owner = "§47.3 dry-run admission returns a scoped HarvestPlan or a typed §47.12 refusal; §47.11 owns the verb"
+milestone = "M0 (internal)"
+
+[[verb]]
+canonical = "fpline survey source harvest"
+class = "record"
+effect = "record → harvest"
+modes = "S, L (authenticated harvester); G→305 for an eligible principal"
+owner = "§47.3 admission and dispatch, scoped HarvestRun receipt, §47.11–§47.12. The M2 workbench reads admitted records"
+milestone = "M0 (internal)"
+
+[[verb]]
+canonical = "fpline survey source list"
+class = "Survey §46"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:498"
+
+[[verb]]
+canonical = "fpline survey source show"
+class = "Survey §46"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:498"
+
+[[verb]]
+canonical = "fpline survey terms show"
+class = "Survey §47"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:499"
+
+[[verb]]
+canonical = "fpline survey vintage diff"
+class = "Survey §47"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:504; survey asof P6:504 → vintage get --as-of"
+
+[[verb]]
+canonical = "fpline survey vintage get"
+class = "Survey §47"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:504; survey asof P6:504 → vintage get --as-of"
+
+[[verb]]
+canonical = "fpline survey vintage list"
+class = "Survey §47"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P6:504; survey asof P6:504 → vintage get --as-of"
+
+[[verb]]
+canonical = "fpline tailboard feasibility check"
+class = "Tailboard §23"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "tailboard feasibility P3c:1184"
+
+[[verb]]
+canonical = "fpline tailboard nrc-notice prepare"
+class = "Tailboard §23"
+effect = "prepare"
+modes = "effect → notice"
+owner = "GSL"
+milestone = "prepare_nrc_notice_draft P3c:1186"
+
+[[verb]]
+canonical = "fpline tailboard reportability check"
+class = "Tailboard §23"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "tailboard reportability P3c:1185"
+
+[[verb]]
+canonical = "fpline tailboard schedule prepare"
+class = "Tailboard §23"
+effect = "prepare"
+modes = "effect → crew"
+owner = "GSL"
+milestone = "prepare_schedule P3c:1186"
+
+[[verb]]
+canonical = "fpline tailboard work-order prepare"
+class = "Tailboard §23"
+effect = "prepare"
+modes = "effect → wo"
+owner = "GSL"
+milestone = "prepare_work_order P3c:1186"
+
+[[verb]]
+canonical = "fpline tariff band show"
+class = "Tariff §19"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "tariff band P3b:1619"
+
+[[verb]]
+canonical = "fpline tariff bill prepare"
+class = "prepare"
+effect = "effect → bill (EFFECT-TRF-BILL); base and compensating PPA slots under §19.3"
+modes = "GSL"
+owner = "§19.3 validates agreement, shipper, scope, determinant vintages and the referenced correction receipt. KA-TRF-01 exercises distinct adjustments, replay and unchanged original receipts"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline tariff capture show"
+class = "Tariff §19"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "tariff capture P3b:1621"
+
+[[verb]]
+canonical = "fpline tariff ceiling run"
+class = "Tariff §19"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "tariff ceiling P3b:1622"
+
+[[verb]]
+canonical = "fpline tariff cos run"
+class = "Tariff §19"
+effect = "compute"
+modes = "none"
+owner = "GSL"
+milestone = "tariff cos P3b:1618"
+
+[[verb]]
+canonical = "fpline tariff hazard run"
+class = "compute"
+effect = "none"
+modes = "GSL, scoped to the caller's authorized evidence"
+owner = "§19.7.2 and §19.10. Pin the as-of anchor and return the sourced rhz_ interval, drivers and applicable caps/refusals, including FPLINE-REF-221 VintageUnspecified for a multi-vintage query without a vintage or policy (§3 Q-EXEC-01). It owns Q-EXEC-01's hazard analysis and issues no filing or rate decision"
+milestone = "M1 evidence slice; M2 fuller engine"
+refusals = [221]
+
+[[verb]]
+canonical = "fpline tariff proposition show"
+class = "read"
+effect = "none"
+modes = "G, project-internal, scoped to authorized synthetic evidence; S, L→305"
+owner = "§19.6.1 and §19.10; BD-258/373 qualify the first exposure under the rule below"
+milestone = "M4 internal qualification"
+
+[[verb]]
+canonical = "fpline tariff ratecase prepare"
+class = "prepare"
+effect = "effect → ratecase, subject <case_id>.sec4"
+modes = "GSL under §6.3"
+owner = "§19.10 and §5.3. The registered settle, sec5-resp and compliance stages use effect prepare ratecase with their own subjects"
+milestone = "M2 (gas workflow fixture), M4 (rendered packages where applicable)"
+
+[[verb]]
+canonical = "fpline tariff true-up prepare"
+class = "prepare"
+effect = "effect → trueup (EFFECT-TRF-TRUEUP)"
+modes = "GSL"
+owner = "§19.4"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline time gasday show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§40, §45.2, §38"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline units basis list"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§40, §45.2, §38"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline units conversion run"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§40, §45.2, §38"
+milestone = "M0"
+
+[[verb]]
+canonical = "fpline wall check"
+class = "Plumb §6"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:399"
+
+[[verb]]
+canonical = "fpline watch list"
+class = "record; read"
+effect = "record → watch; none"
+modes = "GSL"
+owner = "§39.8 (IW-05)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline watch register"
+class = "record; read"
+effect = "record → watch; none"
+modes = "GSL"
+owner = "§39.8 (IW-05)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline watch withdraw"
+class = "record; read"
+effect = "record → watch; none"
+modes = "GSL"
+owner = "§39.8 (IW-05)"
+milestone = "M1"
+
+[[verb]]
+canonical = "fpline workflow list"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§5.3, §44.3"
+milestone = "M2"
+
+[[verb]]
+canonical = "fpline workflow run"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§5.3, §44.3"
+milestone = "M2"
+
+[[verb]]
+canonical = "fpline workflow show"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§5.3, §44.3"
+milestone = "M2"
+
+[[verb]]
+canonical = "fpline workflow status"
+class = "read; compute"
+effect = "none"
+modes = "GSL"
+owner = "§5.3, §44.3"
+milestone = "M2"
+
+[[verb]]
+canonical = "fpline world show"
+class = "Plumb §6"
+effect = "read"
+modes = "none"
+owner = "GSL"
+milestone = "P2:395"
+
+[[retired_verb]]
+form = "fpline admin token mint"
+replacement = "fpline auth mint <eff_>"
+
+[[retired_verb]]
+form = "fpline batch apportion"
+replacement = "fpline batch apportionment prepare / apportionment show"
+
+[[retired_verb]]
+form = "fpline batch cycle plan"
+replacement = "fpline batch cycle prepare"
+
+[[retired_verb]]
+form = "fpline batch linefill"
+replacement = "fpline batch linefill show"
+
+[[retired_verb]]
+form = "fpline batch qbank"
+replacement = "fpline batch qbank show"
+
+[[retired_verb]]
+form = "fpline batch track"
+replacement = "fpline batch position show"
+
+[[retired_verb]]
+form = "fpline blowdown estimate"
+replacement = "fpline blowdown estimate run"
+
+[[retired_verb]]
+form = "fpline blowdown pulldown-plan"
+replacement = "fpline blowdown pulldown run"
+
+[[retired_verb]]
+form = "fpline blowdown screen"
+replacement = "fpline blowdown screen run"
+
+[[retired_verb]]
+form = "fpline blowdown subpart-w"
+replacement = "fpline blowdown subpart-w run"
+
+[[retired_verb]]
+form = "fpline calib show"
+replacement = "fpline calibration show <family>"
+
+[[retired_verb]]
+form = "fpline capital option new"
+replacement = "fpline openseason option run / stage run"
+
+[[retired_verb]]
+form = "fpline capital program solve"
+replacement = "fpline openseason program run"
+
+[[retired_verb]]
+form = "fpline capital refclass"
+replacement = "fpline refclass show <id>"
+
+[[retired_verb]]
+form = "fpline capital regime"
+replacement = "fpline openseason regime show"
+
+[[retired_verb]]
+form = "fpline claim why"
+replacement = "fpline claim explain <clm_>"
+
+[[retired_verb]]
+form = "fpline close status"
+replacement = "fpline books close status"
+
+[[retired_verb]]
+form = "fpline console crm-calendar"
+replacement = "fpline console crm-calendar show"
+
+[[retired_verb]]
+form = "fpline console lds-eval"
+replacement = "fpline console lds run"
+
+[[retired_verb]]
+form = "fpline console rupture-check"
+replacement = "fpline console rupture check"
+
+[[retired_verb]]
+form = "fpline console view"
+replacement = "fpline console view show"
+
+[[retired_verb]]
+form = "fpline cryo elect prepare"
+replacement = "fpline cryo election prepare"
+
+[[retired_verb]]
+form = "fpline cryo margin"
+replacement = "fpline cryo margin run"
+
+[[retired_verb]]
+form = "fpline cushion ratchet"
+replacement = "fpline cushion ratchet check"
+
+[[retired_verb]]
+form = "fpline cushion value"
+replacement = "fpline cushion value run"
+
+[[retired_verb]]
+form = "fpline deal case freeze"
+replacement = "fpline dealroom case register"
+
+[[retired_verb]]
+form = "fpline deal diligence"
+replacement = "fpline dealroom diligence run / value run"
+
+[[retired_verb]]
+form = "fpline deal value"
+replacement = "fpline dealroom diligence run / value run"
+
+[[retired_verb]]
+form = "fpline decide evaluate"
+replacement = "fpline manifold record show"
+
+[[retired_verb]]
+form = "fpline decide new"
+replacement = "fpline manifold record run --family"
+
+[[retired_verb]]
+form = "fpline filing fact"
+replacement = "fpline filing get <ff_>"
+
+[[retired_verb]]
+form = "fpline firm events"
+replacement = "fpline firm event list"
+
+[[retired_verb]]
+form = "fpline firm ladder"
+replacement = "fpline firm ladder show"
+
+[[retired_verb]]
+form = "fpline firm recall"
+replacement = "fpline firm recall prepare"
+
+[[retired_verb]]
+form = "fpline firm renew value"
+replacement = "fpline firm renewal-value run"
+
+[[retired_verb]]
+form = "fpline firm segment"
+replacement = "fpline firm segment prepare"
+
+[[retired_verb]]
+form = "fpline forecast score"
+replacement = "fpline forecast resolve <fc_>"
+
+[[retired_verb]]
+form = "fpline gasday allocate"
+replacement = "fpline gasday allocation prepare / allocation show"
+
+[[retired_verb]]
+form = "fpline gasday audit swap"
+replacement = "fpline gasday swap-audit run"
+
+[[retired_verb]]
+form = "fpline gasday imbalance"
+replacement = "fpline gasday imbalance show"
+
+[[retired_verb]]
+form = "fpline gasday nominate"
+replacement = "fpline gasday nomination prepare"
+
+[[retired_verb]]
+form = "fpline gasday penalties pool"
+replacement = "fpline gasday penalty-pool show"
+
+[[retired_verb]]
+form = "fpline gasday schedule"
+replacement = "fpline gasday schedule prepare / schedule show"
+
+[[retired_verb]]
+form = "fpline girth align"
+replacement = "fpline girth alignment run"
+
+[[retired_verb]]
+form = "fpline girth profile"
+replacement = "fpline girth profile show"
+
+[[retired_verb]]
+form = "fpline girth propose-alternative"
+replacement = "fpline girth alternative prepare"
+
+[[retired_verb]]
+form = "fpline girth reconfirm-view"
+replacement = "fpline girth reconfirmation show"
+
+[[retired_verb]]
+form = "fpline girth threat-matrix"
+replacement = "fpline girth threat-matrix show"
+
+[[retired_verb]]
+form = "fpline girth unity"
+replacement = "fpline girth unity run"
+
+[[retired_verb]]
+form = "fpline gym checkpoint"
+replacement = "fpline gym checkpoint register"
+
+[[retired_verb]]
+form = "fpline gym commit"
+replacement = "fpline gym agent register --agent <digest>"
+
+[[retired_verb]]
+form = "fpline gym delegate"
+replacement = "fpline gym delegation prepare / takeover prepare"
+
+[[retired_verb]]
+form = "fpline gym estimate"
+replacement = "fpline gym budget check <task>"
+
+[[retired_verb]]
+form = "fpline gym receipt"
+replacement = "fpline gym receipt show <ep_>"
+
+[[retired_verb]]
+form = "fpline gym resume"
+replacement = "fpline gym start <task> [--resume <ckpt>]"
+
+[[retired_verb]]
+form = "fpline gym tasks"
+replacement = "fpline gym task list"
+
+[[retired_verb]]
+form = "fpline hoop check-calc"
+replacement = "fpline hoop check-calc run"
+
+[[retired_verb]]
+form = "fpline hoop classify"
+replacement = "fpline hoop classification run"
+
+[[retired_verb]]
+form = "fpline hoop crack-life"
+replacement = "fpline hoop crack-life run"
+
+[[retired_verb]]
+form = "fpline hoop pir"
+replacement = "fpline hoop pir run"
+
+[[retired_verb]]
+form = "fpline hoop plan"
+replacement = "fpline hoop assessment-plan run"
+
+[[retired_verb]]
+form = "fpline hoop rank"
+replacement = "fpline hoop risk list --sort"
+
+[[retired_verb]]
+form = "fpline hub basis"
+replacement = "fpline hub basis show"
+
+[[retired_verb]]
+form = "fpline hub demand"
+replacement = "fpline hub demand run"
+
+[[retired_verb]]
+form = "fpline hub population"
+replacement = "fpline hub population show"
+
+[[retired_verb]]
+form = "fpline hub series"
+replacement = "fpline hub series list"
+
+[[retired_verb]]
+form = "fpline hub spread-value"
+replacement = "fpline hub spread-value run"
+
+[[retired_verb]]
+form = "fpline ledger"
+replacement = "noun `books` (ADR-LEAD-03)"
+
+[[retired_verb]]
+form = "fpline ledger books"
+replacement = "fpline books book list"
+
+[[retired_verb]]
+form = "fpline ledger explain"
+replacement = "fpline books trial-balance show / trial-balance explain"
+
+[[retired_verb]]
+form = "fpline ledger plan"
+replacement = "fpline books slot check"
+
+[[retired_verb]]
+form = "fpline ledger post"
+replacement = "`fpline books slot prepare` (noun is `books`, ADR-LEAD-03)"
+
+[[retired_verb]]
+form = "fpline ledger slot"
+replacement = "fpline books slot show"
+
+[[retired_verb]]
+form = "fpline ledger submit"
+replacement = "fpline books slot prepare"
+
+[[retired_verb]]
+form = "fpline ledger tb"
+replacement = "fpline books trial-balance show / trial-balance explain"
+
+[[retired_verb]]
+form = "fpline legal exposure"
+replacement = "fpline legal exposure show <lf_>"
+
+[[retired_verb]]
+form = "fpline legal history"
+replacement = "fpline legal show <lf_> [--history]"
+
+[[retired_verb]]
+form = "fpline linepack simulate"
+replacement = "fpline linepack whatif run"
+
+[[retired_verb]]
+form = "fpline matdb card show"
+replacement = "fpline assay card get / card list --query"
+
+[[retired_verb]]
+form = "fpline metrics bridge"
+replacement = "fpline books metric run / metric-bridge run"
+
+[[retired_verb]]
+form = "fpline metrics compute"
+replacement = "fpline books metric run / metric-bridge run"
+
+[[retired_verb]]
+form = "fpline obligations list"
+replacement = "fpline obligation list"
+
+[[retired_verb]]
+form = "fpline pigtrap ingest-ili"
+replacement = "fpline pigtrap ili register"
+
+[[retired_verb]]
+form = "fpline ratebase forecast register"
+replacement = "fpline forecast register"
+
+[[retired_verb]]
+form = "fpline ratebase ingest"
+replacement = "fpline survey source harvest <plan>"
+
+[[retired_verb]]
+form = "fpline ratebase packet"
+replacement = "fpline packet prepare --kind <ratebase\\|decision\\|integrity\\|…> [--screen <rsc_>] (lead decision 6)"
+
+[[retired_verb]]
+form = "fpline ratebase packet prepare"
+replacement = "fpline packet prepare --kind <ratebase\\|decision\\|integrity\\|…> [--screen <rsc_>] (lead decision 6)"
+
+[[retired_verb]]
+form = "fpline ratebase reproduce kahn"
+replacement = "fpline ratebase known-answer run <KA-RB-nn>"
+
+[[retired_verb]]
+form = "fpline ratebase reproduce multiplier"
+replacement = "fpline ratebase known-answer run <KA-RB-nn>"
+
+[[retired_verb]]
+form = "fpline ratebase resolve"
+replacement = "fpline forecast resolve <fc_>"
+
+[[retired_verb]]
+form = "fpline ratebase screen"
+replacement = "fpline ratebase screen run"
+
+[[retired_verb]]
+form = "fpline recon report"
+replacement = "fpline survey recon run / recon show"
+
+[[retired_verb]]
+form = "fpline recon show"
+replacement = "fpline survey recon run / recon show"
+
+[[retired_verb]]
+form = "fpline refusal explain"
+replacement = "fpline explain <id>"
+
+[[retired_verb]]
+form = "fpline repair apply"
+replacement = "fpline repair run <digest>"
+
+[[retired_verb]]
+form = "fpline repair plan"
+replacement = "fpline repair prepare"
+
+[[retired_verb]]
+form = "fpline robot-docs integrity"
+replacement = "fpline robot-docs [--verb\\|--noun\\|--cluster]"
+
+[[retired_verb]]
+form = "fpline robot-docs net"
+replacement = "fpline robot-docs [--verb\\|--noun\\|--cluster]"
+
+[[retired_verb]]
+form = "fpline sim job"
+replacement = "fpline sim job run / status / show"
+
+[[retired_verb]]
+form = "fpline stamp diff"
+replacement = "fpline stamp draft diff"
+
+[[retired_verb]]
+form = "fpline stamp draft"
+replacement = "fpline stamp draft prepare <form>"
+
+[[retired_verb]]
+form = "fpline stamp investor"
+replacement = "fpline stamp investor show"
+
+[[retired_verb]]
+form = "fpline stamp record-act"
+replacement = "fpline stamp act register"
+
+[[retired_verb]]
+form = "fpline stamp register"
+replacement = "fpline stamp calendar show"
+
+[[retired_verb]]
+form = "fpline stamp xbrl"
+replacement = "fpline stamp xbrl run"
+
+[[retired_verb]]
+form = "fpline survey asof"
+replacement = "fpline survey vintage list / vintage diff / vintage get --as-of <t>"
+
+[[retired_verb]]
+form = "fpline survey coverage"
+replacement = "fpline survey coverage show <system>"
+
+[[retired_verb]]
+form = "fpline survey harvest plan"
+replacement = "fpline survey source check <key> --window"
+
+[[retired_verb]]
+form = "fpline survey harvest run"
+replacement = "fpline survey source harvest <plan>"
+
+[[retired_verb]]
+form = "fpline survey prov trace"
+replacement = "fpline survey provenance show <fact>"
+
+[[retired_verb]]
+form = "fpline survey resolve"
+replacement = "fpline survey resolution get <question>"
+
+[[retired_verb]]
+form = "fpline survey xwalk explain"
+replacement = "fpline alignment xwalk explain <link>"
+
+[[retired_verb]]
+form = "fpline survey xwalk resolve"
+replacement = "fpline alignment xwalk get <scheme:value>"
+
+[[retired_verb]]
+form = "fpline tailboard feasibility"
+replacement = "fpline tailboard feasibility check"
+
+[[retired_verb]]
+form = "fpline tailboard reportability"
+replacement = "fpline tailboard reportability check (event or condition; per-action clocks)"
+
+[[retired_verb]]
+form = "fpline tariff band"
+replacement = "fpline tariff band show"
+
+[[retired_verb]]
+form = "fpline tariff capture"
+replacement = "fpline tariff capture show"
+
+[[retired_verb]]
+form = "fpline tariff ceiling"
+replacement = "fpline tariff ceiling run"
+
+[[retired_verb]]
+form = "fpline tariff cos"
+replacement = "fpline tariff cos run"
+
+[[retired_verb]]
+form = "fpline tariff hazard"
+replacement = "fpline tariff hazard run"
+
+[[retired_verb]]
+form = "fpline time gasday"
+replacement = "fpline time gasday show <date>"
+
+[[retired_verb]]
+form = "fpline units bases"
+replacement = "fpline units basis list --tariff"
+
+[[retired_verb]]
+form = "fpline units convert"
+replacement = "fpline units conversion run"
+
+[[retired_verb]]
+form = "fpline verify replay"
+replacement = "fpline replay verify --anchor <anc_>"
+
+[[retired_verb]]
+form = "fpline vintage get"
+replacement = "fpline survey vintage list / vintage diff / vintage get --as-of <t>"

@@ -1,0 +1,842 @@
+//! Canonical `schema = 1` singular-table registry loaders (`BD-018`, `BD-951`, `BD-048`, `BD-096`).
+//!
+//! Parses `registries/{refusals,verbs,ids,flags,gates,questions}.toml` via `crate::toml::parse`
+//! without weakening `Registry::load` (`BD-017`) and bridges directly into `gate_eval::GateCatalogue`,
+//! `open_queue::is_registered_gate_id`, `fpline-cli`, and `fpline-service`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+use fpline_core::Digest;
+use fpline_core::hash::hash;
+
+use crate::gate_eval::{AcceptanceClass, ClaimKind, GateCatalogue, GateStageSpec, OutcomeKind};
+use crate::toml::{self, Table, Value};
+use crate::{ErrorKind, RegistryError};
+
+const EMBED_REFUSALS: &str = include_str!("../../../registries/refusals.toml");
+const EMBED_VERBS: &str = include_str!("../../../registries/verbs.toml");
+const EMBED_IDS: &str = include_str!("../../../registries/ids.toml");
+const EMBED_FLAGS: &str = include_str!("../../../registries/flags.toml");
+const EMBED_GATES: &str = include_str!("../../../registries/gates.toml");
+const EMBED_QUESTIONS: &str = include_str!("../../../registries/questions.toml");
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalRefusalRow {
+    pub code: u16,
+    pub id: String,
+    pub family: String,
+    pub exit: u8,
+    pub exit_display: String,
+    pub name: String,
+    pub meaning: String,
+    pub owner: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalTombstoneRow {
+    pub code: u16,
+    pub id: String,
+    pub retired_meanings: String,
+    pub use_instead: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalRefusals {
+    digest: Digest,
+    rows: Vec<CanonicalRefusalRow>,
+    by_code: BTreeMap<u16, usize>,
+    tombstones: Vec<CanonicalTombstoneRow>,
+    tombstone_by_code: BTreeMap<u16, usize>,
+}
+
+impl CanonicalRefusals {
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("refusals", text)?;
+        let mut rows = Vec::new();
+        let mut by_code = BTreeMap::new();
+        for t in table_rows("refusals", &doc, "refusal", true)? {
+            let code = req_u16("refusals", "<refusal>", t, "code")?;
+            let id = req_str("refusals", &format!("{code}"), t, "id")?;
+            let family = req_str("refusals", &id, t, "family")?;
+            let (exit, exit_display) = match t.get("exit") {
+                Some(Value::Int(n)) if (1..=255).contains(n) => (*n as u8, n.to_string()),
+                Some(Value::Str(s)) if s == "0/8" => (8, s.clone()),
+                _ => return Err(cerr("refusals", &id, "exit", ErrorKind::InvalidValue, "invalid refusal exit")),
+            };
+            let row = CanonicalRefusalRow {
+                code,
+                id: id.clone(),
+                family,
+                exit,
+                exit_display,
+                name: req_str("refusals", &id, t, "name")?,
+                meaning: req_str("refusals", &id, t, "meaning")?,
+                owner: req_str("refusals", &id, t, "owner")?,
+            };
+            if by_code.insert(code, rows.len()).is_some() {
+                return Err(cerr("refusals", &id, "code", ErrorKind::DuplicateIdentity, "duplicate refusal code"));
+            }
+            rows.push(row);
+        }
+        let mut tombstones = Vec::new();
+        let mut tombstone_by_code = BTreeMap::new();
+        for t in table_rows("refusals", &doc, "tombstone", false)? {
+            let code = req_u16("refusals", "<tombstone>", t, "code")?;
+            let id = req_str("refusals", &format!("{code}"), t, "id")?;
+            if by_code.contains_key(&code) {
+                return Err(cerr("refusals", &id, "code", ErrorKind::DuplicateIdentity, "tombstone collides with live refusal"));
+            }
+            let row = CanonicalTombstoneRow {
+                code,
+                id: id.clone(),
+                retired_meanings: req_str("refusals", &id, t, "retired_meanings")?,
+                use_instead: req_str("refusals", &id, t, "use_instead")?,
+            };
+            if tombstone_by_code.insert(code, tombstones.len()).is_some() {
+                return Err(cerr("refusals", &id, "code", ErrorKind::DuplicateIdentity, "duplicate tombstone code"));
+            }
+            tombstones.push(row);
+        }
+        Ok(Self { digest: hash(toml::canonical(&doc).as_bytes()), rows, by_code, tombstones, tombstone_by_code })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalRefusals> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_REFUSALS).expect("embedded registries/refusals.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn rows(&self) -> &[CanonicalRefusalRow] { &self.rows }
+    #[must_use] pub fn tombstones(&self) -> &[CanonicalTombstoneRow] { &self.tombstones }
+    #[must_use] pub fn by_code(&self, code: u16) -> Option<&CanonicalRefusalRow> {
+        self.by_code.get(&code).and_then(|&i| self.rows.get(i))
+    }
+    #[must_use] pub fn tombstone(&self, code: u16) -> Option<&CanonicalTombstoneRow> {
+        self.tombstone_by_code.get(&code).and_then(|&i| self.tombstones.get(i))
+    }
+
+    /// Render a `Registry::load("refusals", ...)`-compatible TOML document covering every canonical refusal.
+    #[must_use]
+    pub fn to_runtime_refusal_toml(&self) -> String {
+        let mut out = String::from("registry = \"refusals\"\nschema_version = 1\nepoch = 1\n\n");
+        for r in &self.rows {
+            let retryable = matches!(r.code, 506 | 540..=543 | 561);
+            let why = escape_toml_str(&r.meaning);
+            let title = escape_toml_str(&r.name);
+            out.push_str(&format!(
+                "[[refusals]]\ncode = {}\nfamily = \"{}\"\nexit = {}\ntitle = \"{}\"\nwhy = \"{}\"\ndisposition = \"read_or_compute\"\nfix = [{{ verb = \"explain.id\", arguments = [{{ name = \"id\", kind = \"literal\", value = \"{}\" }}] }}]\nretryable = {}\ndocs = \"spec:7.6\"\n\n",
+                r.code, r.family, r.exit, title, why, r.id, retryable
+            ));
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalVerbRow {
+    pub canonical: String,
+    pub class: String,
+    pub effect: String,
+    pub modes: String,
+    pub owner: String,
+    pub milestone: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetiredVerbRow {
+    pub retired: String,
+    pub canonical: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalVerbs {
+    digest: Digest,
+    rows: Vec<CanonicalVerbRow>,
+    by_canonical: BTreeMap<String, usize>,
+    retired: Vec<RetiredVerbRow>,
+}
+
+impl CanonicalVerbs {
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("verbs", text)?;
+        let mut rows = Vec::new();
+        let mut by_canonical = BTreeMap::new();
+        for t in table_rows("verbs", &doc, "verb", true)? {
+            let canonical = req_str("verbs", "<verb>", t, "canonical")?;
+            if by_canonical.insert(canonical.clone(), rows.len()).is_some() {
+                return Err(cerr("verbs", &canonical, "canonical", ErrorKind::DuplicateIdentity, "duplicate canonical verb"));
+            }
+            rows.push(CanonicalVerbRow {
+                class: opt_str(t, "class").unwrap_or_default(),
+                effect: opt_str(t, "effect").unwrap_or_default(),
+                modes: opt_str(t, "modes").unwrap_or_default(),
+                owner: opt_str(t, "owner").unwrap_or_default(),
+                milestone: opt_str(t, "milestone").unwrap_or_default(),
+                canonical,
+            });
+        }
+        let mut retired = Vec::new();
+        for t in table_rows("verbs", &doc, "retired_verb", false)? {
+            retired.push(RetiredVerbRow {
+                retired: req_str("verbs", "<retired_verb>", t, "form")?,
+                canonical: req_str("verbs", "<retired_verb>", t, "replacement")?,
+            });
+        }
+        Ok(Self { digest: hash(toml::canonical(&doc).as_bytes()), rows, by_canonical, retired })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalVerbs> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_VERBS).expect("embedded registries/verbs.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn rows(&self) -> &[CanonicalVerbRow] { &self.rows }
+    #[must_use] pub fn retired(&self) -> &[RetiredVerbRow] { &self.retired }
+    #[must_use] pub fn lookup(&self, canonical: &str) -> Option<&CanonicalVerbRow> {
+        self.by_canonical.get(canonical).and_then(|&i| self.rows.get(i))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalCrateRow {
+    pub name: String,
+    pub layer: String,
+    pub subsystem: String,
+    pub milestone: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetiredSynonymRow {
+    pub retired: String,
+    pub canonical: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrefixRow {
+    pub prefix: String,
+    pub owner: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalIds {
+    digest: Digest,
+    crates: Vec<CanonicalCrateRow>,
+    retired_synonyms: Vec<RetiredSynonymRow>,
+    prefixes: Vec<PrefixRow>,
+}
+
+impl CanonicalIds {
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("ids", text)?;
+        let mut crates = Vec::new();
+        let mut seen = BTreeSet::new();
+        for t in table_rows("ids", &doc, "crate", true)? {
+            let name = req_str("ids", "<crate>", t, "name")?;
+            if !seen.insert(name.clone()) {
+                return Err(cerr("ids", &name, "name", ErrorKind::DuplicateIdentity, "duplicate crate"));
+            }
+            crates.push(CanonicalCrateRow {
+                layer: req_str("ids", &name, t, "layer")?,
+                subsystem: req_str("ids", &name, t, "subsystem")?,
+                milestone: req_str("ids", &name, t, "milestone")?,
+                status: req_str("ids", &name, t, "status")?,
+                name,
+            });
+        }
+        let mut retired_synonyms = Vec::new();
+        for t in table_rows("ids", &doc, "retired_crate", false)? {
+            retired_synonyms.push(RetiredSynonymRow {
+                retired: req_str("ids", "<retired_crate>", t, "name")?,
+                canonical: req_str("ids", "<retired_crate>", t, "replacement")?,
+            });
+        }
+        let mut prefixes = Vec::new();
+        for t in table_rows("ids", &doc, "prefix", false)? {
+            prefixes.push(PrefixRow {
+                prefix: req_str("ids", "<prefix>", t, "prefix")?,
+                owner: req_str("ids", "<prefix>", t, "owner")?,
+            });
+        }
+        Ok(Self { digest: hash(toml::canonical(&doc).as_bytes()), crates, retired_synonyms, prefixes })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalIds> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_IDS).expect("embedded registries/ids.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn crates(&self) -> &[CanonicalCrateRow] { &self.crates }
+    #[must_use] pub fn retired_synonyms(&self) -> &[RetiredSynonymRow] { &self.retired_synonyms }
+    #[must_use] pub fn prefixes(&self) -> &[PrefixRow] { &self.prefixes }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalFlagRow {
+    pub ordinal: u16,
+    pub name: String,
+    pub refuses_to_claim: String,
+    pub anchor: String,
+    pub accountable_human: String,
+    pub retired_aliases: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalFlags {
+    digest: Digest,
+    flags: Vec<CanonicalFlagRow>,
+    retired_flags: Vec<(String, String)>,
+}
+
+impl CanonicalFlags {
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("flags", text)?;
+        let mut flags = Vec::new();
+        let mut seen = BTreeSet::new();
+        for t in table_rows("flags", &doc, "flag", true)? {
+            let ordinal = req_u16("flags", "<flag>", t, "ordinal")?;
+            let flag = req_str("flags", "<flag>", t, "flag")?;
+            let name = req_str("flags", &flag, t, "name")?;
+            if flag != name {
+                return Err(cerr("flags", &flag, "name", ErrorKind::InvalidValue, "flag and name keys must match"));
+            }
+            if !seen.insert(name.clone()) {
+                return Err(cerr("flags", &name, "flag", ErrorKind::DuplicateIdentity, "duplicate hard-false flag"));
+            }
+            flags.push(CanonicalFlagRow {
+                ordinal,
+                refuses_to_claim: req_str("flags", &name, t, "refuses_to_claim")?,
+                anchor: req_str("flags", &name, t, "anchor")?,
+                accountable_human: req_str("flags", &name, t, "accountable_human")?,
+                retired_aliases: opt_str_vec(t, "retired_aliases")?,
+                name,
+            });
+        }
+        if flags.len() != 10 {
+            return Err(cerr("flags", "<document>", "flag", ErrorKind::InvalidValue, "D-02 requires exactly 10 hard-false flags"));
+        }
+        let mut retired_flags = Vec::new();
+        for t in table_rows("flags", &doc, "retired_flag", false)? {
+            retired_flags.push((
+                req_str("flags", "<retired_flag>", t, "alias")?,
+                req_str("flags", "<retired_flag>", t, "canonical")?,
+            ));
+        }
+        Ok(Self { digest: hash(toml::canonical(&doc).as_bytes()), flags, retired_flags })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalFlags> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_FLAGS).expect("embedded registries/flags.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn flags(&self) -> &[CanonicalFlagRow] { &self.flags }
+    #[must_use] pub fn retired_flags(&self) -> &[(String, String)] { &self.retired_flags }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalGateRow {
+    pub ordinal: u16,
+    pub id: String,
+    pub aliases: Vec<String>,
+    pub owner: String,
+    pub kind: String,
+    pub certifies: String,
+    pub oracle: String,
+    pub pass_rule: String,
+    pub milestone: String,
+    pub stages: Vec<String>,
+    pub fallback: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalAdmissionRow {
+    pub id: String,
+    pub foundation: String,
+    pub milestone: String,
+    pub pass_rule: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalStageRow {
+    pub stage: String,
+    pub gate_id: String,
+    pub producer: String,
+    pub acceptance_class: String,
+    pub membership: String,
+    pub subject_evidence: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalGates {
+    digest: Digest,
+    gates: Vec<CanonicalGateRow>,
+    admissions: Vec<CanonicalAdmissionRow>,
+    stages: Vec<CanonicalStageRow>,
+    gate_index: BTreeMap<String, usize>,
+    alias_to_gate: BTreeMap<String, String>,
+    registered_ids: BTreeSet<String>,
+}
+
+impl CanonicalGates {
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("gates", text)?;
+        let mut gates = Vec::new();
+        let mut gate_index = BTreeMap::new();
+        let mut alias_to_gate = BTreeMap::new();
+        let mut registered_ids = BTreeSet::new();
+        for t in table_rows("gates", &doc, "gate", true)? {
+            let id = req_str("gates", "<gate>", t, "id")?;
+            let aliases = opt_str_vec(t, "aliases")?;
+            let stages = opt_str_vec(t, "stages")?;
+            if gate_index.insert(id.clone(), gates.len()).is_some() {
+                return Err(cerr("gates", &id, "id", ErrorKind::DuplicateIdentity, "duplicate gate id"));
+            }
+            registered_ids.insert(id.clone());
+            for a in &aliases {
+                alias_to_gate.insert(a.clone(), id.clone());
+                registered_ids.insert(a.clone());
+            }
+            for s in &stages {
+                if !s.contains('<') && !s.contains('>') { registered_ids.insert(s.clone()); }
+            }
+            gates.push(CanonicalGateRow {
+                ordinal: req_u16("gates", &id, t, "ordinal")?,
+                owner: opt_str(t, "owner").unwrap_or_default(),
+                kind: opt_str(t, "kind").unwrap_or_else(|| "K".into()),
+                certifies: opt_str(t, "certifies").unwrap_or_default(),
+                oracle: opt_str(t, "oracle").unwrap_or_default(),
+                pass_rule: opt_str(t, "pass_rule").unwrap_or_default(),
+                milestone: opt_str(t, "milestone").unwrap_or_default(),
+                fallback: opt_str(t, "fallback").unwrap_or_default(),
+                id,
+                aliases,
+                stages,
+            });
+        }
+        let mut admissions = Vec::new();
+        for g in &gates {
+            if g.id.starts_with("INT-") {
+                admissions.push(CanonicalAdmissionRow {
+                    id: g.id.clone(),
+                    foundation: g.owner.clone(),
+                    milestone: g.milestone.clone(),
+                    pass_rule: g.pass_rule.clone(),
+                });
+            }
+        }
+        for t in table_rows("gates", &doc, "admission", false)? {
+            let id = req_str("gates", "<admission>", t, "id")?;
+            registered_ids.insert(id.clone());
+            admissions.push(CanonicalAdmissionRow {
+                foundation: opt_str(t, "foundation").unwrap_or_default(),
+                milestone: opt_str(t, "milestone").unwrap_or_default(),
+                pass_rule: opt_str(t, "pass_rule").unwrap_or_default(),
+                id,
+            });
+        }
+        let mut stages = Vec::new();
+        for t in table_rows("gates", &doc, "stage", false)? {
+            let stage = req_str("gates", "<stage>", t, "stage")?;
+            let gate_id = req_str("gates", &stage, t, "gate_id")?;
+            if !stage.contains('<') && !stage.contains('>') { registered_ids.insert(stage.clone()); }
+            stages.push(CanonicalStageRow {
+                stage,
+                gate_id,
+                producer: opt_str(t, "producer").unwrap_or_default(),
+                acceptance_class: opt_str(t, "acceptance_class").unwrap_or_else(|| "pass".into()),
+                membership: opt_str(t, "membership").unwrap_or_default(),
+                subject_evidence: opt_str(t, "subject_evidence").unwrap_or_default(),
+            });
+        }
+        Ok(Self {
+            digest: hash(toml::canonical(&doc).as_bytes()),
+            gates,
+            admissions,
+            stages,
+            gate_index,
+            alias_to_gate,
+            registered_ids,
+        })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalGates> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_GATES).expect("embedded registries/gates.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn gates(&self) -> &[CanonicalGateRow] { &self.gates }
+    #[must_use] pub fn admissions(&self) -> &[CanonicalAdmissionRow] { &self.admissions }
+    #[must_use] pub fn stages(&self) -> &[CanonicalStageRow] { &self.stages }
+
+    #[must_use]
+    pub fn canonical_gate_id<'a>(&'a self, id_or_alias: &'a str) -> Option<&'a str> {
+        let key = id_or_alias.trim();
+        if self.gate_index.contains_key(key) { return Some(key); }
+        self.alias_to_gate.get(key).map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn is_registered_gate_or_stage(&self, id: &str) -> bool {
+        let trimmed = id.trim();
+        !trimmed.starts_with('-') && !trimmed.contains('<') && !trimmed.contains('>')
+            && self.registered_ids.contains(trimmed)
+    }
+
+    #[must_use]
+    pub fn show(&self, id_or_alias: &str) -> Option<&CanonicalGateRow> {
+        let canon = self.canonical_gate_id(id_or_alias)?;
+        self.gate_index.get(canon).and_then(|&i| self.gates.get(i))
+    }
+
+    #[must_use]
+    pub fn list_for_milestone(&self, milestone: Option<&str>) -> Vec<&CanonicalGateRow> {
+        self.gates.iter().filter(|g| milestone.is_none_or(|m| matches_milestone(&g.milestone, m))).collect()
+    }
+
+    #[must_use]
+    pub fn stages_for_gate(&self, gate_id: &str) -> Vec<&CanonicalStageRow> {
+        let canon = self.canonical_gate_id(gate_id).unwrap_or(gate_id);
+        self.stages.iter().filter(|s| s.gate_id == canon).collect()
+    }
+
+    /// Build a production `GateCatalogue` (`BD-397`) for a target milestone (or all gates when `None`).
+    pub fn build_stage_catalogue(&self, milestone: Option<&str>) -> Result<GateCatalogue, RegistryError> {
+        let mut specs = Vec::new();
+        let mut seen = BTreeSet::new();
+        for g in self.list_for_milestone(milestone) {
+            let ck = parse_primary_claim_kind(&g.kind);
+            let matched_stages: Vec<&CanonicalStageRow> = self
+                .stages
+                .iter()
+                .filter(|s| s.gate_id == g.id && !s.stage.contains('<') && milestone.is_none_or(|m| matches_milestone(&s.membership, m) || matches_milestone(&s.stage, m)))
+                .collect();
+            if matched_stages.is_empty() {
+                let stage_name = milestone.map_or_else(|| "default".to_owned(), |m| m.to_ascii_uppercase());
+                if seen.insert((g.id.clone(), stage_name.clone())) {
+                    specs.push(default_stage_spec(&g.id, &stage_name, &g.aliases, milestone.unwrap_or(&g.milestone), ck, "pass"));
+                }
+            } else {
+                for st in matched_stages {
+                    let suffix = st.stage.strip_prefix(&format!("{}/", g.id)).unwrap_or(&st.stage);
+                    if seen.insert((g.id.clone(), suffix.to_owned())) {
+                        specs.push(default_stage_spec(&g.id, suffix, &g.aliases, milestone.unwrap_or(&g.milestone), ck, &st.acceptance_class));
+                    }
+                }
+            }
+        }
+        for a in &self.admissions {
+            if milestone.is_none_or(|m| matches_milestone(&a.milestone, m)) {
+                let st = milestone.map_or_else(|| "default".to_owned(), |m| m.to_ascii_uppercase());
+                if seen.insert((a.id.clone(), st.clone())) {
+                    specs.push(default_stage_spec(&a.id, &st, &[], milestone.unwrap_or(&a.milestone), ClaimKind::K, "pass"));
+                }
+            }
+        }
+        GateCatalogue::new("gates.toml@v1", self.digest, specs)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuestionSlot {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+    pub default: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuestionStep {
+    pub verb: String,
+    pub class: String,
+    pub args: BTreeMap<String, String>,
+    pub page_limit: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuestionCard {
+    pub id: String,
+    pub reader: String,
+    pub question: String,
+    pub slots: Vec<QuestionSlot>,
+    pub modes: Vec<String>,
+    pub recipe: Vec<QuestionStep>,
+    pub answer_fields: Vec<String>,
+    pub expected_refusals: Vec<u16>,
+    pub owner: String,
+    pub milestone: String,
+    pub fixture: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalQuestions {
+    digest: Digest,
+    cards: Vec<QuestionCard>,
+    by_id: BTreeMap<String, usize>,
+}
+
+const VALID_READERS: &[&str] = &[
+    "AGENT", "CTRL", "SCHR", "INTEG", "RATES", "MEASR", "FIN", "EXEC", "ACQ", "REGR", "OWNER",
+];
+
+impl CanonicalQuestions {
+    /// Load and compile-validate `registries/questions.toml` (`BD-048`, `BD-096`, `GATE-QST-01`).
+    /// Rejects any card containing an `admin` step, unbounded read (`page_limit == 0`), unknown reader,
+    /// duplicate ID, or duplicate slot.
+    pub fn load(text: &str) -> Result<Self, RegistryError> {
+        let doc = parse_canonical_header("questions", text)?;
+        let mut cards = Vec::new();
+        let mut by_id = BTreeMap::new();
+        for t in table_rows("questions", &doc, "question", true)? {
+            let id = req_str("questions", "<question>", t, "id")?;
+            if !id.starts_with("Q-") {
+                return Err(cerr("questions", &id, "id", ErrorKind::InvalidValue, "question id must start with Q-"));
+            }
+            if by_id.contains_key(&id) {
+                return Err(cerr("questions", &id, "id", ErrorKind::DuplicateIdentity, "duplicate question id"));
+            }
+            let reader = req_str("questions", &id, t, "reader")?;
+            if !VALID_READERS.contains(&reader.as_str()) {
+                return Err(cerr("questions", &id, "reader", ErrorKind::InvalidValue, format!("unregistered reader '{reader}'")));
+            }
+            let mut slots = Vec::new();
+            let mut slot_names = BTreeSet::new();
+            for st in inline_tables("questions", &id, t, "slots", false)? {
+                let sname = req_str("questions", &id, st, "name")?;
+                if !slot_names.insert(sname.clone()) {
+                    return Err(cerr("questions", &id, "slots", ErrorKind::DuplicateIdentity, format!("duplicate slot '{sname}'")));
+                }
+                slots.push(QuestionSlot {
+                    name: sname,
+                    kind: req_str("questions", &id, st, "kind")?,
+                    required: matches!(st.get("required"), Some(Value::Bool(true))),
+                    default: opt_str(st, "default"),
+                });
+            }
+            let mut recipe = Vec::new();
+            for step in inline_tables("questions", &id, t, "recipe", true)? {
+                let verb = req_str("questions", &id, step, "verb")?;
+                let class = req_str("questions", &id, step, "class")?;
+                if class == "admin" {
+                    return Err(cerr("questions", &id, "recipe", ErrorKind::InvalidValue, format!("BD-048 compile rejection: recipe step '{verb}' has forbidden class 'admin'")));
+                }
+                if !matches!(class.as_str(), "read" | "compute" | "prepare" | "record") {
+                    return Err(cerr("questions", &id, "recipe", ErrorKind::InvalidValue, format!("invalid recipe step class '{class}'")));
+                }
+                let page_limit = req_u16("questions", &id, step, "page_limit")? as u32;
+                if page_limit == 0 || page_limit > 10_000 {
+                    return Err(cerr("questions", &id, "recipe", ErrorKind::InvalidValue, "recipe step page_limit must be 1..=10000"));
+                }
+                let mut args = BTreeMap::new();
+                if let Some(Value::Table(am)) = step.get("args") {
+                    for (ak, av) in am {
+                        let Value::Str(s) = av else {
+                            return Err(cerr("questions", &id, "recipe.args", ErrorKind::WrongType, "recipe arg bindings must be strings"));
+                        };
+                        args.insert(ak.clone(), s.clone());
+                    }
+                }
+                recipe.push(QuestionStep { verb, class, args, page_limit });
+            }
+            let expected_refusals = match t.get("expected_refusals") {
+                Some(Value::Array(items)) => items.iter().map(|v| match v {
+                    Value::Int(n) if (1..=999).contains(n) => Ok(*n as u16),
+                    _ => Err(cerr("questions", &id, "expected_refusals", ErrorKind::InvalidValue, "expected refusal code 1..=999")),
+                }).collect::<Result<Vec<_>, _>>()?,
+                None => Vec::new(),
+                _ => return Err(cerr("questions", &id, "expected_refusals", ErrorKind::WrongType, "expected array")),
+            };
+            let card = QuestionCard {
+                id: id.clone(),
+                reader,
+                question: req_str("questions", &id, t, "question")?,
+                slots,
+                modes: opt_str_vec(t, "modes")?,
+                recipe,
+                answer_fields: opt_str_vec(t, "answer_fields")?,
+                expected_refusals,
+                owner: req_str("questions", &id, t, "owner")?,
+                milestone: req_str("questions", &id, t, "milestone")?,
+                fixture: req_str("questions", &id, t, "fixture")?,
+                status: opt_str(t, "status").unwrap_or_else(|| "active".into()),
+            };
+            by_id.insert(id, cards.len());
+            cards.push(card);
+        }
+        Ok(Self { digest: hash(toml::canonical(&doc).as_bytes()), cards, by_id })
+    }
+
+    pub fn embedded() -> &'static Self {
+        static CELL: OnceLock<CanonicalQuestions> = OnceLock::new();
+        CELL.get_or_init(|| Self::load(EMBED_QUESTIONS).expect("embedded registries/questions.toml must validate"))
+    }
+
+    #[must_use] pub const fn digest(&self) -> Digest { self.digest }
+    #[must_use] pub fn cards(&self) -> &[QuestionCard] { &self.cards }
+    #[must_use] pub fn get(&self, id: &str) -> Option<&QuestionCard> {
+        self.by_id.get(id.trim()).and_then(|&i| self.cards.get(i))
+    }
+    #[must_use]
+    pub fn list(&self, reader: Option<&str>, milestone: Option<&str>, match_text: Option<&str>) -> Vec<&QuestionCard> {
+        let needle = match_text.map(str::to_ascii_lowercase);
+        self.cards.iter().filter(|c| {
+            reader.is_none_or(|r| c.reader.eq_ignore_ascii_case(r))
+                && milestone.is_none_or(|m| c.milestone.eq_ignore_ascii_case(m))
+                && needle.as_ref().is_none_or(|q| {
+                    c.id.to_ascii_lowercase().contains(q) || c.question.to_ascii_lowercase().contains(q)
+                })
+        }).collect()
+    }
+}
+
+fn default_stage_spec(
+    gate_id: &str,
+    stage: &str,
+    aliases: &[String],
+    milestone: &str,
+    claim_kind: ClaimKind,
+    acc_str: &str,
+) -> GateStageSpec {
+    let acceptance = if acc_str.eq_ignore_ascii_case("record") {
+        AcceptanceClass::Record
+    } else if let Some(open_id) = acc_str.strip_prefix("cond:") {
+        AcceptanceClass::Cond { open_id: open_id.trim().to_owned(), default_fallback_id: format!("default:{gate_id}") }
+    } else if acc_str.eq_ignore_ascii_case("kill") || gate_id.starts_with("KILL-") {
+        AcceptanceClass::Kill { trigger_id: gate_id.to_owned(), required_fallback_id: format!("fallback:{gate_id}") }
+    } else {
+        AcceptanceClass::Pass
+    };
+    let mut permitted_outcomes = BTreeSet::from([OutcomeKind::Pass]);
+    let mut permitted_not_run_reasons = BTreeSet::new();
+    match &acceptance {
+        AcceptanceClass::Record => {
+            permitted_outcomes.insert(OutcomeKind::Fail);
+            permitted_outcomes.insert(OutcomeKind::NotRun);
+            permitted_not_run_reasons.insert("scheduled-window-closed".into());
+        }
+        AcceptanceClass::Kill { .. } => { permitted_outcomes.insert(OutcomeKind::KillTriggered); }
+        _ => {}
+    }
+    GateStageSpec {
+        gate_id: gate_id.to_owned(),
+        stage: stage.to_owned(),
+        aliases: aliases.iter().filter(|a| *a != gate_id).cloned().collect(),
+        milestone: milestone.to_owned(),
+        acceptance,
+        claim_kind,
+        permitted_outcomes,
+        permitted_not_run_reasons,
+        not_run_preserves_prior_pass: false,
+        required_subject: format!("subject:{gate_id}/{stage}"),
+        required_scope: "m0".into(),
+        forbidden_scopes: BTreeSet::new(),
+        prerequisites: Vec::new(),
+        allow_earlier_commit_equivalence: true,
+    }
+}
+
+fn parse_primary_claim_kind(raw: &str) -> ClaimKind {
+    for tok in raw.split(|c: char| !c.is_ascii_alphabetic()) {
+        if let Some(ck) = ClaimKind::parse(tok) { return ck; }
+    }
+    ClaimKind::K
+}
+
+fn matches_milestone(field: &str, wanted: &str) -> bool {
+    let w = wanted.trim().to_ascii_uppercase();
+    field.to_ascii_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| tok == w)
+}
+
+fn parse_canonical_header(expected_reg: &str, text: &str) -> Result<Table, RegistryError> {
+    let doc = toml::parse(text).map_err(|e| cerr(expected_reg, "<document>", "<syntax>", ErrorKind::Syntax, e))?;
+    match doc.get("schema") {
+        Some(Value::Int(1)) => {}
+        _ => return Err(cerr(expected_reg, "<document>", "schema", ErrorKind::UnsupportedSchema, "expected schema = 1")),
+    }
+    let reg = req_str(expected_reg, "<document>", &doc, "registry")?;
+    if reg != expected_reg {
+        return Err(cerr(expected_reg, "<document>", "registry", ErrorKind::InvalidValue, format!("expected registry = \"{expected_reg}\"")));
+    }
+    let _ = req_str(expected_reg, "<document>", &doc, "version")?;
+    Ok(doc)
+}
+
+fn table_rows<'a>(reg: &str, doc: &'a Table, key: &str, required: bool) -> Result<Vec<&'a Table>, RegistryError> {
+    match doc.get(key) {
+        Some(Value::Array(arr)) => {
+            if required && arr.is_empty() {
+                return Err(cerr(reg, "<document>", key, ErrorKind::MissingField, "required row array is empty"));
+            }
+            arr.iter().map(|v| match v {
+                Value::Table(t) => Ok(t),
+                _ => Err(cerr(reg, key, key, ErrorKind::WrongType, "expected table row")),
+            }).collect()
+        }
+        None if !required => Ok(Vec::new()),
+        None => Err(cerr(reg, "<document>", key, ErrorKind::MissingField, "required row array missing")),
+        Some(_) => Err(cerr(reg, "<document>", key, ErrorKind::WrongType, "expected array of tables")),
+    }
+}
+
+fn inline_tables<'a>(reg: &str, row: &str, t: &'a Table, key: &str, required: bool) -> Result<Vec<&'a Table>, RegistryError> {
+    match t.get(key) {
+        Some(Value::Array(arr)) => {
+            if required && arr.is_empty() {
+                return Err(cerr(reg, row, key, ErrorKind::MissingField, "required inline table array is empty"));
+            }
+            arr.iter().map(|v| match v {
+                Value::Table(sub) => Ok(sub),
+                _ => Err(cerr(reg, row, key, ErrorKind::WrongType, "expected inline table")),
+            }).collect()
+        }
+        None if !required => Ok(Vec::new()),
+        None => Err(cerr(reg, row, key, ErrorKind::MissingField, "required field missing")),
+        Some(_) => Err(cerr(reg, row, key, ErrorKind::WrongType, "expected array")),
+    }
+}
+
+fn req_str(reg: &str, row: &str, t: &Table, key: &str) -> Result<String, RegistryError> {
+    match t.get(key) {
+        Some(Value::Str(s)) if !s.trim().is_empty() => Ok(s.clone()),
+        Some(Value::Str(_)) => Err(cerr(reg, row, key, ErrorKind::InvalidValue, "string must not be blank")),
+        Some(_) => Err(cerr(reg, row, key, ErrorKind::WrongType, "expected string")),
+        None => Err(cerr(reg, row, key, ErrorKind::MissingField, "required string missing")),
+    }
+}
+
+fn opt_str(t: &Table, key: &str) -> Option<String> {
+    match t.get(key) { Some(Value::Str(s)) => Some(s.clone()), _ => None }
+}
+
+fn req_u16(reg: &str, row: &str, t: &Table, key: &str) -> Result<u16, RegistryError> {
+    match t.get(key) {
+        Some(Value::Int(n)) => u16::try_from(*n).map_err(|_| cerr(reg, row, key, ErrorKind::InvalidValue, "u16 out of range")),
+        Some(_) => Err(cerr(reg, row, key, ErrorKind::WrongType, "expected integer")),
+        None => Err(cerr(reg, row, key, ErrorKind::MissingField, "required integer missing")),
+    }
+}
+
+fn opt_str_vec(t: &Table, key: &str) -> Result<Vec<String>, RegistryError> {
+    let Some(v) = t.get(key) else { return Ok(Vec::new()); };
+    let Value::Array(items) = v else {
+        return Err(cerr("canonical", key, key, ErrorKind::WrongType, "expected string array"));
+    };
+    items.iter().map(|item| match item {
+        Value::Str(s) => Ok(s.clone()),
+        _ => Err(cerr("canonical", key, key, ErrorKind::WrongType, "expected string element")),
+    }).collect()
+}
+
+fn escape_toml_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+fn cerr(reg: &str, row: &str, field: &str, kind: ErrorKind, msg: impl Into<String>) -> RegistryError {
+    RegistryError { registry: reg.into(), row: row.into(), field: field.into(), kind, message: msg.into() }
+}

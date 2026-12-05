@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #[path = "bin/registry-check.rs"]
 mod cli;
+pub mod canonical;
 pub mod gate_eval;
 mod model;
 pub mod open_queue;

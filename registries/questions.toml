@@ -1,0 +1,231 @@
+# Canonical reader-question registry (BD-048, BD-096, IW-03, §3, §44.3).
+# Every active M0 recipe executes strictly read/compute steps at one pinned anchor cut
+# and stops at the first prepare or record step, returning it as a typed next_action.
+# Cards containing admin steps or unbounded reads are rejected at compile/load time.
+schema = 1
+registry = "questions"
+version = "0.1.0"
+
+[[question]]
+id = "Q-AGENT-01"
+reader = "AGENT"
+question = "Where am I, as which principal, and what may I do next?"
+slots = [{ name = "context", kind = "string", required = false, default = "CELL-FIL" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "anchor.show", class = "read", args = {}, page_limit = 1 }, { verb = "doctor.run", class = "read", args = {}, page_limit = 1 }]
+answer_fields = ["anchor_id", "world", "health", "mode"]
+expected_refusals = []
+owner = "§6, §44"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-AGENT-03"
+reader = "AGENT"
+question = "What changed since {from}?"
+slots = [{ name = "from", kind = "anchor_id", required = true }, { name = "to", kind = "anchor_id", required = false }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "anchor.diff", class = "read", args = { from = "{from}", to = "{to}" }, page_limit = 32 }, { verb = "obligation.list", class = "read", args = { live = "true" }, page_limit = 64 }]
+answer_fields = ["diffs", "obligations", "open_count"]
+expected_refusals = [561]
+owner = "§9, §39"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-AGENT-06"
+reader = "AGENT"
+question = "What is left for {milestone}, and which gate fails?"
+slots = [{ name = "milestone", kind = "milestone", required = false, default = "M0" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "gate.list", class = "read", args = { milestone = "{milestone}" }, page_limit = 128 }, { verb = "gate.check", class = "compute", args = { milestone = "{milestone}" }, page_limit = 128 }]
+answer_fields = ["milestone", "gate_count", "overall_pass", "stages"]
+expected_refusals = []
+owner = "§52, IW-07"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-CTRL-02"
+reader = "CTRL"
+question = "Can any output of this system reach my console?"
+slots = []
+modes = ["G", "S", "L"]
+recipe = [{ verb = "doctor.run", class = "read", args = {}, page_limit = 1 }]
+answer_fields = ["health", "execution_authorized", "role"]
+expected_refusals = [408]
+owner = "§23, §45"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-OWNER-01"
+reader = "OWNER"
+question = "Which of my decisions block {milestone}, and by when?"
+slots = [{ name = "milestone", kind = "milestone", required = false, default = "M0" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "open.list", class = "read", args = { owner = "true", blocking = "{milestone}" }, page_limit = 128 }]
+answer_fields = ["count", "items", "open_registry_digest"]
+expected_refusals = []
+owner = "§54, IW-11"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-RATES-01"
+reader = "RATES"
+question = "Does Ratebase reproduce the Commission's {oracle} workbook exactly?"
+slots = [{ name = "oracle", kind = "string", required = false, default = "rm26-6" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "ratebase.known_answer", class = "compute", args = { ka_id = "KA-RB-01", oracle = "{oracle}" }, page_limit = 64 }]
+answer_fields = ["ka_id", "passed", "oracle"]
+expected_refusals = []
+owner = "§19.8.6"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-RATES-02"
+reader = "RATES"
+question = "What is {company_id}'s 1 July ceiling for {prior_units} at {multiplier_millionths}, and does its filed increase pass the PCT screen?"
+slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "prior_units", kind = "integer_string", required = false, default = "13906" }, { name = "multiplier_millionths", kind = "integer_string", required = false, default = "1014290" }, { name = "prior_rate_units", kind = "integer_string", required = false, default = "10000" }, { name = "proposed_rate_units", kind = "integer_string", required = false, default = "11500" }, { name = "earlier_cos_cents", kind = "integer_string", required = false, default = "1000000" }, { name = "later_cos_cents", kind = "integer_string", required = false, default = "1020000" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "tariff.ceiling", class = "compute", args = { prior_units = "{prior_units}", multiplier_millionths = "{multiplier_millionths}" }, page_limit = 1 }, { verb = "ratebase.screen", class = "compute", args = { recipe = "pct", prior_rate_units = "{prior_rate_units}", proposed_rate_units = "{proposed_rate_units}", earlier_cos_cents = "{earlier_cos_cents}", later_cos_cents = "{later_cos_cents}" }, page_limit = 1 }, { verb = "packet.prepare", class = "prepare", args = { kind = "ratebase", company_id = "{company_id}" }, page_limit = 1 }]
+answer_fields = ["ceiling_units", "pct_gap", "next_action"]
+expected_refusals = [706, 707]
+owner = "§19.6, §19.8.5"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-RATES-05"
+reader = "RATES"
+question = "What is the census and filing status of {company_id} for {report_year}?"
+slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "report_year", kind = "year", required = false, default = "2025" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "filing.query", class = "read", args = { company_id = "{company_id}", report_year_min = "{report_year}", report_year_max = "{report_year}" }, page_limit = 64 }, { verb = "ratebase.known_answer", class = "compute", args = { ka_id = "KA-RB-04" }, page_limit = 16 }]
+answer_fields = ["rows", "ka_id", "passed"]
+expected_refusals = [221, 270]
+owner = "§19.8, BD-096"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-RATES-06"
+reader = "RATES"
+question = "What is the pinned-cut gate record and verification status for {ka_id}?"
+slots = [{ name = "ka_id", kind = "gate_id", required = false, default = "KA-RB-02" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "gate.show", class = "read", args = { gate_id = "{ka_id}" }, page_limit = 16 }, { verb = "ratebase.known_answer", class = "compute", args = { ka_id = "{ka_id}" }, page_limit = 16 }]
+answer_fields = ["gate_id", "records", "passed"]
+expected_refusals = []
+owner = "§19.8, §52.3, BD-096"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-RATES-07"
+reader = "RATES"
+question = "What is the committed screen registration receipt and next packet handoff for {company_id} in {year}?"
+slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "year", kind = "year", required = false, default = "2025" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "log.show", class = "read", args = { context = "CELL-SCR", limit = "32" }, page_limit = 32 }, { verb = "ratebase.screen.register", class = "record", args = { recipe = "ror_interval", company_id = "{company_id}", year = "{year}" }, page_limit = 1 }, { verb = "packet.prepare", class = "prepare", args = { kind = "ratebase", company_id = "{company_id}" }, page_limit = 1 }]
+answer_fields = ["context", "records", "next_action"]
+expected_refusals = [561]
+owner = "§19.8, BD-096"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-REGR-01"
+reader = "REGR"
+question = "Which filers' indexed increases fail the PCT screen, with the evidence chain to {fact_id}?"
+slots = [{ name = "fact_id", kind = "fact_id", required = false, default = "ff_rb_001" }, { name = "prior_rate_units", kind = "integer_string", required = false, default = "10000" }, { name = "proposed_rate_units", kind = "integer_string", required = false, default = "11500" }, { name = "earlier_cos_cents", kind = "integer_string", required = false, default = "1000000" }, { name = "later_cos_cents", kind = "integer_string", required = false, default = "1020000" }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "ratebase.screen", class = "compute", args = { recipe = "pct", prior_rate_units = "{prior_rate_units}", proposed_rate_units = "{proposed_rate_units}", earlier_cos_cents = "{earlier_cos_cents}", later_cos_cents = "{later_cos_cents}" }, page_limit = 1 }, { verb = "filing.get", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }]
+answer_fields = ["pct_gap", "fact_id", "amount_mantissa"]
+expected_refusals = [221, 706]
+owner = "§19.8, §47"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-DEC-01"
+reader = "AGENT"
+question = "For {pev_}, which alternatives are lawful, and how does each compare with the null manager?"
+slots = [{ name = "pev_", kind = "event_id", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "manifold.record.run", class = "compute", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.record.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.null.diff", class = "compute", args = { event = "{pev_}" }, page_limit = 32 }]
+answer_fields = ["alternatives", "null_diff"]
+expected_refusals = [283, 402]
+owner = "§26"
+milestone = "M2"
+fixture = "FIX-SIM-1"
+status = "declared"
+
+[[question]]
+id = "Q-DEC-02"
+reader = "AGENT"
+question = "Which assumption or threshold would flip the top-ranked alternative for {pev_}?"
+slots = [{ name = "pev_", kind = "event_id", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "manifold.flip.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }]
+answer_fields = ["flip_thresholds"]
+expected_refusals = [281]
+owner = "§26"
+milestone = "M2"
+fixture = "FIX-SIM-1"
+status = "declared"
+
+[[question]]
+id = "Q-DEC-03"
+reader = "AGENT"
+question = "What is the expected value of information for resolving {uncertainty} before acting on {pev_}?"
+slots = [{ name = "pev_", kind = "event_id", required = true }, { name = "uncertainty", kind = "string", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "manifold.voi.run", class = "compute", args = { event = "{pev_}", uncertainty = "{uncertainty}" }, page_limit = 16 }]
+answer_fields = ["voi", "evidence_class"]
+expected_refusals = [281]
+owner = "§26"
+milestone = "M2"
+fixture = "FIX-SIM-1"
+status = "declared"
+
+[[question]]
+id = "Q-DEC-04"
+reader = "AGENT"
+question = "Which mandatory floor obligations constrain {pev_} and cannot be traded off?"
+slots = [{ name = "pev_", kind = "event_id", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "obligation.list", class = "read", args = { live = "true" }, page_limit = 64 }]
+answer_fields = ["obligations"]
+expected_refusals = [402]
+owner = "§22, §26"
+milestone = "M2"
+fixture = "FIX-SIM-1"
+status = "declared"
+
+[[question]]
+id = "Q-DEC-05"
+reader = "AGENT"
+question = "Which alternatives remain robust under adverse calibration drift for {pev_}?"
+slots = [{ name = "pev_", kind = "event_id", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "manifold.record.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.flip.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }]
+answer_fields = ["robust_alternatives", "flip_thresholds"]
+expected_refusals = [281, 283]
+owner = "§26"
+milestone = "M2"
+fixture = "FIX-SIM-1"
+status = "declared"

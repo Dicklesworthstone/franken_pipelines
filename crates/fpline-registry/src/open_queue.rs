@@ -396,124 +396,28 @@ pub fn parse_iso_timestamp_unix_secs(raw: &str) -> Result<i64, &'static str> {
 }
 
 /// Canonical registered M0-M6 gate, KA, KILL, and INT identifiers (§52.3, §54.2).
-/// Both base gate IDs AND staged gate IDs must match the exact registered allowlists.
+/// Backed directly by canonical `registries/gates.toml` (`BD-018`/`BD-951`/`BD-954`).
 #[must_use]
 pub fn is_registered_gate_id(gate_id: &str) -> bool {
     let trimmed = gate_id.trim();
-    REGISTERED_GATE_IDS.contains(&trimmed) || REGISTERED_SCOPED_GATE_IDS.contains(&trimmed)
+    crate::canonical::CanonicalGates::embedded().is_registered_gate_or_stage(trimmed)
+        || LEGACY_SHORTHAND_GATE_IDS.contains(&trimmed)
+        || is_valid_donate_cards_tranche(trimmed)
 }
 
-const REGISTERED_SCOPED_GATE_IDS: &[&str] = &[
-    "GATE-AGENDA-01/M2/agenda", "GATE-BLOW-01/M4/balance-cell", "GATE-CAP-01/M4/archive",
-    "GATE-CAP-01/M4/posted-index", "GATE-CBR-01/M2/public-smoke", "GATE-CBR-02/M2/gym-transcript",
-    "GATE-CORE-02/M0/export_fuzz", "GATE-CORE-02/M0/golden", "GATE-CORE-02/M0/static",
-    "GATE-CORE-12/M0/internal", "GATE-CORE-12/M2/public", "GATE-COUP-02/M0/live-dependency",
-    "GATE-COUP-04/M0/mr-1", "GATE-COUP-04/M0/mr-2", "GATE-COUP-04/M0/mr-3", "GATE-COUP-04/M0/mr-4",
-    "GATE-DATA-01/M0/catalogue", "GATE-DATA-01/M0/linkcheck.weekly", "GATE-DATA-05/M3/source-graph",
-    "GATE-DATA-06/M3/station-match", "GATE-DATA-09/M3/hindcast-freeze", "GATE-DATA-10/M5/partner",
-    "GATE-DEC-02/M1/calibration-status", "GATE-DLV-05/M5/evidence-map", "GATE-DLV-06/M6/read-only-api",
-    "GATE-EOS-TABLE-01/M3/tabulated-scope", "GATE-FILE-03/M3/stamp", "GATE-FSIM-DRIFT/standing/report",
-    "GATE-FSIM-LEAF-01/M3/admission", "GATE-FSIM-LEAF-02/M3/behaviour", "GATE-FSIM-LEAF-03/M3/contract",
-    "GATE-FSIM-RECONV/standing/trigger", "GATE-GIRTH-KAT-01/M3/published-cards",
-    "GATE-GYM-HUMAN-01/M6/parity", "GATE-GYM-MEMO-01/M3/parity", "GATE-GYM-NULL-01/M2/pilot-status",
-    "GATE-GYM-NULL-01/release/rank-admission", "GATE-GYM-STATREV-01/M6/tail-severity",
-    "GATE-GYM-THRU-01/M3/tier", "GATE-HYD-CAL/M3/viking", "GATE-HYD-DLP/M3/viking",
-    "GATE-HYD-DLP/M4/alliance", "GATE-HYD-T6/M3/viking", "GATE-MEAS-05/M3/base-law",
-    "GATE-MEAS-05/M4/alliance-archive", "GATE-MEAS-05/M4/alliance-law", "GATE-MKT-02/M4/nbpl",
-    "GATE-NET-RECON-01/M3/named", "GATE-PACK-01/M3/two-host-pack", "GATE-PHYS-ADEQ/M3/synthetic",
-    "GATE-PHYS-LONGSTEP/M3/event-free", "GATE-PHYS-THRU/M3/synthetic", "GATE-PHYS-VER/M3/synthetic",
-    "GATE-PHYS-VER/M4/branched-feasibility", "GATE-RB-02/M1/internal", "GATE-RB-06/M1/t3",
-    "GATE-RB-07/M1/t4", "GATE-ROBOT-01/M2/workbench", "GATE-SCHED-03/M3/archive",
-    "GATE-SCHED-03/M3/synthetic", "GATE-SCOPE-01/M0/profiles", "GATE-SPEC-01/M4-M6/generated-views",
-    "GATE-STOR-01/M4/192.12-floor", "GATE-SYS-01/M0/coverage", "GATE-TRF-06/M1/synthetic",
-    "GATE-TRF-06/M2/regco", "GATE-TRF-06/M4/full-lineage", "GATE-UPSTREAM-01/M3/contribution-probe",
-    "GATE-VERBS-01/M0/cli", "GATE-VERBS-01/M1/transport", "KA-BLOW-01/M3/inventory",
-    "KA-BLOW-03/M3/component-inventory", "KA-CAPX-01/M3/synthetic-looping", "KA-CON-01/M3/npw-fixture",
-    "KA-DATA-05/M3/gtn-capacity", "KA-DATA-06/M3/offset-fit", "KA-DATA-08/M3/aer-tail",
-    "KA-DATA-09/M3/gtn-final-cycle", "KA-DATA-13/M3/aer-fit", "KA-FLU-04/M3/pr-thermo",
-    "KA-FLU-05/M3/component-hv", "KA-FLU-06/M3/card-schema", "KA-FLU-08/M3/gas",
-    "KA-FLU-08/M3/liquid", "KA-MEAS-05/M1/retained-used", "KA-MEAS-06/M2/e2-close",
-    "KA-NET-03/M3/restation", "KA-PIG-01/M4/deming", "KA-PIG-03/M4/weld-alignment",
-    "KA-RB-02/M0/ceiling-nowcast", "KA-RB-02/M0/movement", "KA-RB-02/M0/multiplier",
-    "KA-RB-02/M2/ceiling-audit", "KA-RB-05/official", "KA-SUB-07/M3/crs",
-    "KILL-DONATE/M3/probe-disposition", "KILL-DONATE/M6/cards", "KILL-DONATE/M6/fs-gasnet",
-    "KILL-DONATE/M6/fs-gerg", "KILL-DONATE/M6/fs-pipe-corrosion", "KILL-EXPLICIT-WORLD/M3/build",
-    "KILL-LIVE-CR/M1/console-tailboard", "KILL-LIVE-CR/M1/first-build", "KILL-LIVE-CR/M6/api-routes",
-    "KILL-SURR-AUTH/M3/surrogate",
-];
+/// §52.3 (`KILL-DONATE/M6/cards/<tranche-id>`): requires one concrete registered tranche key
+/// (e.g., `T1`, `T2`, `tranche-01`) with no aggregate or placeholder substitution.
+fn is_valid_donate_cards_tranche(trimmed: &str) -> bool {
+    let Some(tranche) = trimmed.strip_prefix("KILL-DONATE/M6/cards/") else { return false; };
+    let b = tranche.as_bytes();
+    if b.is_empty() || b.len() > 64 || !b[0].is_ascii_alphanumeric() { return false; }
+    if !b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) { return false; }
+    !matches!(tranche.to_ascii_lowercase().as_str(), "all" | "aggregate" | "any" | "cards" | "tranche-id")
+}
 
-const REGISTERED_GATE_IDS: &[&str] = &[
-    "GATE-AGENDA-01", "GATE-BLOW-01", "GATE-BLOW-02", "GATE-BLOW-03", "GATE-CAL-NULL",
-    "GATE-CAP-01", "GATE-CAP-02", "GATE-CAP-03", "GATE-CAPX-01", "GATE-CAPX-02", "GATE-CAPX-03",
-    "GATE-CAPX-04", "GATE-CBR-01", "GATE-CBR-02", "GATE-CBR-03", "GATE-CEO-E2E-01",
-    "GATE-CEO-PLAY-01", "GATE-CHECK-01", "GATE-CLOSE-01", "GATE-CMP-RESP-01", "GATE-CONSOLE-01",
-    "GATE-CORE-01", "GATE-CORE-02", "GATE-CORE-03", "GATE-CORE-04", "GATE-CORE-05", "GATE-CORE-06",
-    "GATE-CORE-07", "GATE-CORE-08", "GATE-CORE-09", "GATE-CORE-10", "GATE-CORE-11", "GATE-CORE-12",
-    "GATE-CORE-13", "GATE-CORE-14", "GATE-CORE-15", "GATE-CORE-16", "GATE-CORE-17", "GATE-CORE-18",
-    "GATE-CORE-19", "GATE-CORE-20", "GATE-CORE-21", "GATE-COUP-01", "GATE-COUP-02", "GATE-COUP-03",
-    "GATE-COUP-04", "GATE-CRYO-01", "GATE-DATA-01", "GATE-DATA-02", "GATE-DATA-03", "GATE-DATA-04",
-    "GATE-DATA-05", "GATE-DATA-06", "GATE-DATA-07", "GATE-DATA-08", "GATE-DATA-09", "GATE-DATA-10",
-    "GATE-DEBRIEF-01", "GATE-DEBRIEF-02", "GATE-DEC-01", "GATE-DEC-02", "GATE-DEC-03", "GATE-DEC-04",
-    "GATE-DET-01", "GATE-DIFF-01", "GATE-DIFF-02", "GATE-DLV-00", "GATE-DLV-01", "GATE-DLV-02",
-    "GATE-DLV-03", "GATE-DLV-04", "GATE-DLV-05", "GATE-DLV-06", "GATE-EOS-NIST",
-    "GATE-EOS-TABLE-01", "GATE-FA-01", "GATE-FA-02", "GATE-FA-03", "GATE-FILE-01", "GATE-FILE-02",
-    "GATE-FILE-03", "GATE-FILE-04", "GATE-FILE-05", "GATE-FLU-CARDS-01", "GATE-FREE-02",
-    "GATE-FSIM-DRIFT", "GATE-FSIM-LEAF", "GATE-FSIM-LEAF-01", "GATE-FSIM-LEAF-02",
-    "GATE-FSIM-LEAF-03", "GATE-FSIM-RECONV", "GATE-GATE-01", "GATE-GEN-01", "GATE-GIRTH-KAT",
-    "GATE-GIRTH-KAT-01", "GATE-GIRTH-PUB-01", "GATE-GIRTH-REPRO-01", "GATE-GYM-ADVISE-01",
-    "GATE-GYM-AUDIT-01", "GATE-GYM-BOUND-01", "GATE-GYM-CHALLENGE-01", "GATE-GYM-ENS-01",
-    "GATE-GYM-EPOCH-01", "GATE-GYM-HAZ-01", "GATE-GYM-HUMAN-01", "GATE-GYM-MEMO-01",
-    "GATE-GYM-NULL-01", "GATE-GYM-OBS-01", "GATE-GYM-PARITY-01", "GATE-GYM-PROBE-01",
-    "GATE-GYM-REPLAY-01", "GATE-GYM-RESPONSE-01", "GATE-GYM-RESUME-01", "GATE-GYM-SCORE-01",
-    "GATE-GYM-SEAL-01", "GATE-GYM-SHARE-01", "GATE-GYM-STATREV-01", "GATE-GYM-STEP-01",
-    "GATE-GYM-TEXT-01", "GATE-GYM-THRU-01", "GATE-GYM-TV-01", "GATE-GYM-VALIDITY-01",
-    "GATE-GYM-VERB-01", "GATE-GYM-WALL-01", "GATE-HOOP-GEN-01", "GATE-HOOP-GEN-02",
-    "GATE-HOOP-HAZ-01", "GATE-HOOP-LDS-01", "GATE-HOOP-SEV-01", "GATE-HOOP-TARP-01",
-    "GATE-HYD-CAL", "GATE-HYD-DLP", "GATE-HYD-T6", "GATE-LIQ-01", "GATE-LIQ-02",
-    "GATE-LIQ-EVENT-01", "GATE-LRS-META", "GATE-MEAS-01", "GATE-MEAS-02", "GATE-MEAS-03",
-    "GATE-MEAS-04", "GATE-MEAS-05", "GATE-MEAS-DESIGN-01", "GATE-MEDIUM-CO2-01",
-    "GATE-MEDIUM-H2-01", "GATE-MEDIUM-LIQ-01", "GATE-MKT-01", "GATE-MKT-02", "GATE-MKT-03",
-    "GATE-MULTINODE-01", "GATE-NAME-01", "GATE-NET-RECON-01", "GATE-NET-REG-01",
-    "GATE-NET-XWALK-01", "GATE-OPEN-01", "GATE-ORG-01", "GATE-OSN-REGIME", "GATE-OT-01",
-    "GATE-PACK-01", "GATE-PHYS-ADEQ", "GATE-PHYS-LONGSTEP", "GATE-PHYS-THRU", "GATE-PHYS-VER",
-    "GATE-PIG-01", "GATE-PIN-BUMP", "GATE-PLAN-LINT-01", "GATE-PLUMB-E5", "GATE-PROG-01",
-    "GATE-QST-01", "GATE-QST-02", "GATE-RB-01", "GATE-RB-02", "GATE-RB-03", "GATE-RB-04",
-    "GATE-RB-05", "GATE-RB-06", "GATE-RB-07", "GATE-RB-FC", "GATE-RB-KA", "GATE-RB-REV",
-    "GATE-REF-01", "GATE-REG-01", "GATE-REG-02", "GATE-RESTORE-01", "GATE-ROBOT-01",
-    "GATE-ROBOT-02", "GATE-RQ-01", "GATE-SCHED-01", "GATE-SCHED-02", "GATE-SCHED-03",
-    "GATE-SCOPE-01", "GATE-SEC-01", "GATE-SEC-TEXT-01", "GATE-SPEC-01", "GATE-SPEC-02",
-    "GATE-STOR-01", "GATE-STOR-02", "GATE-STOR-03", "GATE-STORE-01", "GATE-SYS-01", "GATE-TEL-01",
-    "GATE-TRENCH-LAB-01", "GATE-TRF-01", "GATE-TRF-02", "GATE-TRF-03", "GATE-TRF-04", "GATE-TRF-05",
-    "GATE-TRF-06", "GATE-TRF-CAPTURE", "GATE-TRF-COS", "GATE-TRF-HAZARD", "GATE-TRF-LADDER",
-    "GATE-TRF-LEGAL", "GATE-TUTOR-01", "GATE-UNITS-01", "GATE-UPSTREAM-01", "GATE-VERBS-01",
-    "GATE-WALL-01", "GATE-WF-01", "GATE-WORD-01", "GATE-WORK-01",
-    "INT-AS-001", "INT-FA-PL-001", "INT-FMCP-001", "INT-FSEARCH-01", "INT-FSIM-PACK-00",
-    "INT-FSIM-PACK-01", "INT-FSQL-01", "INT-FTUI-01", "INT-TOOLCHAIN-01",
-    "KA-BLOW-01", "KA-BLOW-02", "KA-BLOW-03", "KA-BLOW-04", "KA-CAP-01", "KA-CAP-02", "KA-CAP-03",
-    "KA-CAP-04", "KA-CAP-05", "KA-CAP-06", "KA-CAP-07", "KA-CAPX-01", "KA-CAPX-02", "KA-CAPX-03",
-    "KA-CAPX-04", "KA-CAPX-05", "KA-CAPX-06", "KA-CAPX-07", "KA-CON-01", "KA-CON-02", "KA-CON-03",
-    "KA-CORE-01", "KA-CORE-02", "KA-CORE-03", "KA-CORE-04", "KA-CORE-05", "KA-CRYO-01",
-    "KA-DATA-01", "KA-DATA-02", "KA-DATA-03", "KA-DATA-04", "KA-DATA-05", "KA-DATA-06",
-    "KA-DATA-07", "KA-DATA-08", "KA-DATA-09", "KA-DATA-10", "KA-DATA-11", "KA-DATA-12",
-    "KA-DATA-13", "KA-DEC-01", "KA-DEC-02", "KA-FA-01", "KA-FA-02", "KA-FA-03", "KA-FA-04",
-    "KA-FA-05", "KA-FA-06", "KA-FA-07", "KA-FA-08", "KA-FILE-01", "KA-FLU-01", "KA-FLU-02",
-    "KA-FLU-03", "KA-FLU-04", "KA-FLU-05", "KA-FLU-06", "KA-FLU-08", "KA-HOOP-01", "KA-HOOP-02",
-    "KA-HOOP-03", "KA-HOOP-04", "KA-HOOP-05", "KA-HOOP-06", "KA-HOOP-07", "KA-HOOP-08",
-    "KA-HYD-01", "KA-HYD-02", "KA-HYD-03", "KA-HYD-04", "KA-HYD-05", "KA-HYD-06", "KA-HYD-07",
-    "KA-HYD-08", "KA-HYD-09", "KA-LIQ-01", "KA-LIQ-02", "KA-LIQ-03", "KA-LIQ-04", "KA-LIQ-05",
-    "KA-MEAS-01", "KA-MEAS-02", "KA-MEAS-03", "KA-MEAS-04", "KA-MEAS-05", "KA-MEAS-06",
-    "KA-MEAS-07", "KA-MKT-01", "KA-NET-01", "KA-NET-02", "KA-NET-03", "KA-PIG-01", "KA-PIG-02",
-    "KA-PIG-03", "KA-PIG-04", "KA-PIG-05", "KA-PIG-06", "KA-RB-01", "KA-RB-01R", "KA-RB-02",
-    "KA-RB-03", "KA-RB-04", "KA-RB-05", "KA-RB-06", "KA-RB-GAS", "KA-SCHED-01", "KA-SCHED-02",
-    "KA-SCHED-03", "KA-SCHED-04", "KA-SCHED-05", "KA-SCHED-06", "KA-STOR-01", "KA-STOR-02",
-    "KA-STOR-03", "KA-SUB-01", "KA-SUB-02", "KA-SUB-03", "KA-SUB-04", "KA-SUB-06", "KA-SUB-07",
-    "KA-SUB-08", "KA-SUB-09", "KA-SUB-10", "KA-SUB-11", "KA-SUB-12", "KA-SUB-13", "KA-SUB-14",
-    "KA-SUB-15", "KA-SUB-16", "KA-SUB-17", "KA-SUB-18", "KA-TAIL-01", "KA-TRF-01", "KA-TRF-02",
-    "KA-TRF-03", "KA-TRF-04",
-    "KILL-AS", "KILL-CAPX-LAB", "KILL-DONATE", "KILL-EXPLICIT-WORLD", "KILL-FA-FIT",
-    "KILL-FA-SCALE", "KILL-FSQL", "KILL-GYM-HACK", "KILL-GYM-MEANING", "KILL-HOOP-1", "KILL-LEAF",
-    "KILL-LIVE-CR", "KILL-MCP", "KILL-MEDIUM", "KILL-OSN-MULT", "KILL-PHYS-NULL", "KILL-RLPIPE",
-    "KILL-RLREF", "KILL-SPEC", "KILL-SURR-AUTH", "KILL-TRF-ORDER",
+/// Six historical shorthand references retained for backward compatibility with existing ODR fixtures.
+const LEGACY_SHORTHAND_GATE_IDS: &[&str] = &[
+    "GATE-FREE-02", "GATE-FSIM-LEAF", "GATE-GEN-01", "GATE-PLUMB-E5", "GATE-REF-01", "KA-RB-06",
 ];
 
 fn parse_open_row(table: &Table, idx: usize) -> Result<OpenRow, RegistryError> {

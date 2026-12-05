@@ -385,15 +385,7 @@ fn url(r: &Reader<'_>, field: &str) -> Result<String, RegistryError> {
 }
 
 pub(crate) fn unit(r: Reader<'_>) -> Result<UnitRow, RegistryError> {
-    r.fields(&[
-        "id",
-        "kind",
-        "exact_si",
-        "representation",
-        "target_scale",
-        "rounding",
-        "source",
-    ])?;
+    r.fields(&["id", "kind", "exact_si", "representation", "target_scale", "rounding", "source"])?;
     let id = r.string("id")?;
     let (expected_kind, expected_scale) = match id.as_str() {
         "Dth" | "MMBtu" | "GJ" => (UnitKind::Energy, 3),
@@ -412,24 +404,15 @@ pub(crate) fn unit(r: Reader<'_>) -> Result<UnitRow, RegistryError> {
         _ => return Err(r.invalid("id", "unit is not in the version-1 kind/scale contract")),
     };
     let kind = r.enumeration("kind", UnitKind::parse)?;
-    if kind != expected_kind {
-        return Err(r.invalid("kind", "unit kind disagrees with the units contract"));
-    }
+    if kind != expected_kind { return Err(r.invalid("kind", "unit kind disagrees with the units contract")); }
     let scale = r.uint("target_scale")?;
-    if scale != expected_scale {
-        return Err(r.invalid(
-            "target_scale",
-            "unit target scale disagrees with the units contract",
-        ));
-    }
+    if scale != expected_scale { return Err(r.invalid("target_scale", "unit target scale disagrees with the units contract")); }
     let exact_si = positive_ratio(&r, "exact_si")?;
     if id == "Dth" && (exact_si.numerator(), exact_si.denominator()) != (52_752_792_631, 50) {
         return Err(r.invalid("exact_si", "Dth requires the canonical IT conversion to joules"));
     }
     Ok(UnitRow {
-        id,
-        kind,
-        exact_si,
+        id, kind, exact_si,
         representation: r.enumeration("representation", Representation::parse)?,
         target_scale: scale as u8,
         rounding: prefixed(&r, "rounding", "ROUND-")?,
@@ -443,34 +426,19 @@ pub(crate) fn basis(r: Reader<'_>) -> Result<BasisRow, RegistryError> {
         "gas" => &["pressure_pa", "temperature_k", "water"][..],
         "energy" => &["btu", "joules_per_btu"],
         "liquid" | "volume_distance" => &["liquid_basis"],
-        "si_energy"
-        | "dimensionless"
-        | "absolute_pressure"
-        | "absolute_temperature"
-        | "temperature_delta"
-        | "duration"
-        | "power"
-        | "length" => &[],
+        "si_energy" | "dimensionless" | "absolute_pressure" | "absolute_temperature"
+        | "temperature_delta" | "duration" | "power" | "length" => &[],
         _ => return Err(r.invalid("kind", "unknown basis kind")),
     });
     r.fields(&fields)?;
     let id = r.string("id")?;
-    let valid_id = if kind == "si_energy" {
-        id == "SI"
-    } else if kind == "energy" {
-        id.starts_with("BTU-") && identifier(&id) && id.len() > 4
-    } else {
-        id.starts_with("BASE-") && identifier(&id) && id.len() > 5
-    };
-    if !valid_id {
-        return Err(r.invalid("id", "basis identity does not match its definition kind"));
-    }
+    let valid_id = if kind == "si_energy" { id == "SI" }
+        else if kind == "energy" { id.starts_with("BTU-") && identifier(&id) && id.len() > 4 }
+        else { id.starts_with("BASE-") && identifier(&id) && id.len() > 5 };
+    if !valid_id { return Err(r.invalid("id", "basis identity does not match its definition kind")); }
     let source = citation(r.child("source")?)?;
     if kind == "gas" && (!source.reference.starts_with("TRF-") || !identifier(&source.reference)) {
-        return Err(r.invalid(
-            "source.reference",
-            "gas bases require a TRF- source reference",
-        ));
+        return Err(r.invalid("source.reference", "gas bases require a TRF- source reference"));
     }
     let definition = match kind {
         "gas" => BasisDefinition::Gas {
@@ -483,12 +451,8 @@ pub(crate) fn basis(r: Reader<'_>) -> Result<BasisRow, RegistryError> {
             joules_per_btu: positive_ratio(&r, "joules_per_btu")?,
         },
         "si_energy" => BasisDefinition::SiEnergy,
-        "liquid" => BasisDefinition::Liquid {
-            basis: r.enumeration("liquid_basis", LiquidBasis::parse)?,
-        },
-        "volume_distance" => BasisDefinition::VolumeDistance {
-            basis: r.enumeration("liquid_basis", LiquidBasis::parse)?,
-        },
+        "liquid" => BasisDefinition::Liquid { basis: r.enumeration("liquid_basis", LiquidBasis::parse)? },
+        "volume_distance" => BasisDefinition::VolumeDistance { basis: r.enumeration("liquid_basis", LiquidBasis::parse)? },
         "dimensionless" => BasisDefinition::Dimensionless,
         "absolute_pressure" => BasisDefinition::AbsolutePressure,
         "absolute_temperature" => BasisDefinition::AbsoluteTemperature,
@@ -498,32 +462,16 @@ pub(crate) fn basis(r: Reader<'_>) -> Result<BasisRow, RegistryError> {
         "length" => BasisDefinition::Length,
         _ => return Err(r.invalid("kind", "unknown basis kind")),
     };
-    Ok(BasisRow {
-        id,
-        definition,
-        source,
-    })
+    Ok(BasisRow { id, definition, source })
 }
 fn cycle_time(r: Reader<'_>) -> Result<CycleTime, RegistryError> {
     r.fields(&["day_offset", "time"])?;
     let offset = r.signed("day_offset")?;
-    if !(-1..=1).contains(&offset) {
-        return Err(r.invalid("day_offset", "cycle offset must be -1, 0 or 1"));
-    }
-    Ok(CycleTime {
-        day_offset: offset as i8,
-        time: local(&r, "time")?,
-    })
+    if !(-1..=1).contains(&offset) { return Err(r.invalid("day_offset", "cycle offset must be -1, 0 or 1")); }
+    Ok(CycleTime { day_offset: offset as i8, time: local(&r, "time")? })
 }
 fn cycle(r: Reader<'_>) -> Result<CycleRow, RegistryError> {
-    r.fields(&[
-        "id",
-        "nominations",
-        "confirmations",
-        "scheduled",
-        "flow",
-        "bumping",
-    ])?;
+    r.fields(&["id", "nominations", "confirmations", "scheduled", "flow", "bumping"])?;
     let row = CycleRow {
         id: r.enumeration("id", CycleId::parse)?,
         nominations: cycle_time(r.child("nominations")?)?,
@@ -532,40 +480,16 @@ fn cycle(r: Reader<'_>) -> Result<CycleRow, RegistryError> {
         flow: cycle_time(r.child("flow")?)?,
         bumping: r.enumeration("bumping", Bumping::parse)?,
     };
-    let ordinal = |v: CycleTime| {
-        i32::from(v.day_offset) * 1440 + i32::from(v.time.hour) * 60 + i32::from(v.time.minute)
-    };
-    if !(ordinal(row.nominations) < ordinal(row.confirmations)
-        && ordinal(row.confirmations) < ordinal(row.scheduled)
-        && ordinal(row.scheduled) <= ordinal(row.flow))
-    {
-        return Err(r.invalid(
-            "flow",
-            "cycle must satisfy nominations < confirmations < scheduled <= flow",
-        ));
+    let ordinal = |v: CycleTime| i32::from(v.day_offset) * 1440 + i32::from(v.time.hour) * 60 + i32::from(v.time.minute);
+    if !(ordinal(row.nominations) < ordinal(row.confirmations) && ordinal(row.confirmations) < ordinal(row.scheduled) && ordinal(row.scheduled) <= ordinal(row.flow)) {
+        return Err(r.invalid("flow", "cycle must satisfy nominations < confirmations < scheduled <= flow"));
     }
     Ok(row)
 }
 pub(crate) fn gas_day(r: Reader<'_>) -> Result<GasDayCalendarRow, RegistryError> {
-    r.fields(&[
-        "id",
-        "scope",
-        "jurisdiction",
-        "effective",
-        "zone",
-        "start",
-        "naesb",
-        "qualification",
-        "tz_release",
-        "tz_digest",
-        "cycles",
-        "source",
-    ])?;
+    r.fields(&["id", "scope", "jurisdiction", "effective", "zone", "start", "naesb", "qualification", "tz_release", "tz_digest", "cycles", "source"])?;
     let id = id(&r, "id")?;
-    if !["CAL-", "CALENDAR-", "GASCAL-"]
-        .iter()
-        .any(|prefix| id.starts_with(prefix) && id.len() > prefix.len())
-    {
+    if !["CAL-", "CALENDAR-", "GASCAL-"].iter().any(|p| id.starts_with(p) && id.len() > p.len()) {
         return Err(r.invalid("id", "expected calendar identity"));
     }
     let zone = zone(&r, "zone")?;
@@ -574,116 +498,52 @@ pub(crate) fn gas_day(r: Reader<'_>) -> Result<GasDayCalendarRow, RegistryError>
     if naesb && (zone != "America/Chicago" || start != (LocalTime { hour: 9, minute: 0 })) {
         return Err(r.invalid("start", "NAESB calendar requires 09:00 America/Chicago"));
     }
-    let cycles: Vec<_> = r
-        .children("cycles")?
-        .into_iter()
-        .map(cycle)
-        .collect::<Result<_, _>>()?;
+    let cycles: Vec<_> = r.children("cycles")?.into_iter().map(cycle).collect::<Result<_, _>>()?;
     let cycle_ids: BTreeSet<_> = cycles.iter().map(|c| c.id).collect();
     if cycles.len() != 5 || cycle_ids.len() != 5 {
-        return Err(r.invalid(
-            "cycles",
-            "exactly the five distinct TIM/EVE/ID1/ID2/ID3 cycles are required",
-        ));
+        return Err(r.invalid("cycles", "exactly the five distinct TIM/EVE/ID1/ID2/ID3 cycles are required"));
     }
     let source = citation(r.child("source")?)?;
     if !source.reference.starts_with("TRF-") || !identifier(&source.reference) {
-        return Err(r.invalid(
-            "source.reference",
-            "calendar requires a TRF- source reference",
-        ));
+        return Err(r.invalid("source.reference", "calendar requires a TRF- source reference"));
     }
     let qualification = r.enumeration("qualification", CalendarQualification::parse)?;
-    if (qualification == CalendarQualification::Synthetic)
-        != (source.origin == EvidenceOrigin::Synthetic)
-        || qualification == CalendarQualification::Reviewed
-            && source.origin != EvidenceOrigin::Captured
+    if (qualification == CalendarQualification::Synthetic) != (source.origin == EvidenceOrigin::Synthetic)
+        || qualification == CalendarQualification::Reviewed && source.origin != EvidenceOrigin::Captured
     {
-        return Err(r.invalid(
-            "qualification",
-            "synthetic and reviewed calendars must retain matching source origin",
-        ));
+        return Err(r.invalid("qualification", "synthetic and reviewed calendars must retain matching source origin"));
     }
     Ok(GasDayCalendarRow {
-        id,
-        scope: id_field(&r, "scope")?,
-        jurisdiction: id_field(&r, "jurisdiction")?,
-        effective: effective(r.child("effective")?)?,
-        zone,
-        start,
-        naesb,
-        qualification,
+        id, scope: id_field(&r, "scope")?, jurisdiction: id_field(&r, "jurisdiction")?,
+        effective: effective(r.child("effective")?)?, zone, start, naesb, qualification,
         tz_release: r.string("tz_release")?,
-        tz_digest: r
-            .text("tz_digest")?
-            .parse()
-            .map_err(|_| r.invalid("tz_digest", "expected BLAKE3 digest"))?,
-        cycles,
-        source,
+        tz_digest: r.text("tz_digest")?.parse().map_err(|_| r.invalid("tz_digest", "expected BLAKE3 digest"))?,
+        cycles, source,
     })
 }
-fn id_field(r: &Reader<'_>, field: &str) -> Result<String, RegistryError> {
-    id(r, field)
-}
+fn id_field(r: &Reader<'_>, field: &str) -> Result<String, RegistryError> { id(r, field) }
 pub(crate) fn business_day(r: Reader<'_>) -> Result<BusinessDayCalendarRow, RegistryError> {
-    r.fields(&[
-        "id",
-        "scope",
-        "jurisdiction",
-        "governing_rule",
-        "effective",
-        "zone",
-        "weekend",
-        "observance",
-        "holidays",
-        "roll",
-        "source",
-    ])?;
-    let weekend: Vec<_> = r
-        .strings("weekend")?
-        .iter()
+    r.fields(&["id", "scope", "jurisdiction", "governing_rule", "effective", "zone", "weekend", "observance", "holidays", "roll", "source"])?;
+    let weekend: Vec<_> = r.strings("weekend")?.iter()
         .map(|s| Weekday::parse(s).ok_or_else(|| r.invalid("weekend", "unknown weekday")))
         .collect::<Result<_, _>>()?;
-    if weekend.len() >= 7 {
-        return Err(r.invalid(
-            "weekend",
-            "calendar must have at least one possible business weekday",
-        ));
-    }
+    if weekend.len() >= 7 { return Err(r.invalid("weekend", "calendar must have at least one possible business weekday")); }
     let observance = r.enumeration("observance", Observance::parse)?;
-    let holidays: Vec<_> = r
-        .children("holidays")?
-        .into_iter()
-        .map(|h| {
-            h.fields(&["date", "observed", "source"])?;
-            Ok(HolidayRow {
-                date: date(&h, "date")?,
-                observed: date(&h, "observed")?,
-                source: citation(h.child("source")?)?,
-            })
-        })
-        .collect::<Result<_, RegistryError>>()?;
+    let holidays: Vec<_> = r.children("holidays")?.into_iter().map(|h| {
+        h.fields(&["date", "observed", "source"])?;
+        Ok(HolidayRow { date: date(&h, "date")?, observed: date(&h, "observed")?, source: citation(h.child("source")?)? })
+    }).collect::<Result<_, RegistryError>>()?;
     let effective = effective(r.child("effective")?)?;
     if observance == Observance::None && holidays.iter().any(|h| h.date != h.observed) {
         return Err(r.invalid("observance", "none cannot shift a holiday's date"));
     }
     if holidays.iter().any(|h| !effective.contains(&h.observed)) {
-        return Err(r.invalid(
-            "holidays",
-            "observed holiday is outside this calendar's effective interval",
-        ));
+        return Err(r.invalid("holidays", "observed holiday is outside this calendar's effective interval"));
     }
     Ok(BusinessDayCalendarRow {
-        id: id(&r, "id")?,
-        scope: id(&r, "scope")?,
-        jurisdiction: id(&r, "jurisdiction")?,
-        governing_rule: r.string("governing_rule")?,
-        effective,
-        zone: zone(&r, "zone")?,
-        weekend,
-        observance,
-        holidays,
-        roll: r.enumeration("roll", RollConvention::parse)?,
+        id: id(&r, "id")?, scope: id(&r, "scope")?, jurisdiction: id(&r, "jurisdiction")?,
+        governing_rule: r.string("governing_rule")?, effective, zone: zone(&r, "zone")?,
+        weekend, observance, holidays, roll: r.enumeration("roll", RollConvention::parse)?,
         source: citation(r.child("source")?)?,
     })
 }
@@ -692,243 +552,99 @@ pub(crate) fn tolerance(r: Reader<'_>) -> Result<ToleranceRow, RegistryError> {
     let kind = r.enumeration("kind", ToleranceKind::parse)?;
     let value = ratio(r.child("value")?)?;
     if value.numerator < 0 || kind == ToleranceKind::Ulp && value.denominator != 1 {
-        return Err(r.invalid(
-            "value",
-            "tolerance must be nonnegative; ULP tolerance must be integral",
-        ));
+        return Err(r.invalid("value", "tolerance must be nonnegative; ULP tolerance must be integral"));
     }
     let class = r.enumeration("class", DeterminismClass::parse)?;
     if class == DeterminismClass::Exact && value.numerator != 0 {
         return Err(r.invalid("value", "Exact comparisons have zero tolerance"));
     }
     Ok(ToleranceRow {
-        id: prefixed(&r, "id", "TOL-")?,
-        qoi: r.string("qoi")?,
-        kind,
-        value,
-        class,
-        source: citation(r.child("source")?)?,
-        owner: r.string("owner")?,
+        id: prefixed(&r, "id", "TOL-")?, qoi: r.string("qoi")?, kind, value, class,
+        source: citation(r.child("source")?)?, owner: r.string("owner")?,
         content_digest: hash(toml::canonical(r.table).as_bytes()),
     })
 }
 
 pub(crate) fn source_card(r: Reader<'_>) -> Result<SourceCard, RegistryError> {
-    r.fields(&[
-        "source_key",
-        "publisher",
-        "url_template",
-        "content",
-        "granularity",
-        "latency",
-        "format",
-        "access",
-        "feeds",
-        "tag",
-        "last_verified",
-        "access_terms",
-        "parser_ids",
-    ])?;
+    r.fields(&["source_key", "publisher", "url_template", "content", "granularity", "latency", "format", "access", "feeds", "tag", "last_verified", "access_terms", "parser_ids"])?;
     let latency = r.child("latency")?;
     latency.fields(&["expected_seconds", "tolerance_seconds"])?;
     let feeds = r.strings("feeds")?;
     let parser_ids = r.strings("parser_ids")?;
-    if feeds.iter().any(|s| !identifier(s)) {
-        return Err(r.invalid("feeds", "invalid feed identity"));
-    }
-    if parser_ids.iter().any(|s| !identifier(s)) {
-        return Err(r.invalid("parser_ids", "invalid parser identity"));
-    }
+    if feeds.iter().any(|s| !identifier(s)) { return Err(r.invalid("feeds", "invalid feed identity")); }
+    if parser_ids.iter().any(|s| !identifier(s)) { return Err(r.invalid("parser_ids", "invalid parser identity")); }
     Ok(SourceCard {
-        source_key: dotted_id(&r, "source_key")?,
-        publisher: r.string("publisher")?,
-        url_template: url(&r, "url_template")?,
-        content: r.string("content")?,
+        source_key: dotted_id(&r, "source_key")?, publisher: r.string("publisher")?,
+        url_template: url(&r, "url_template")?, content: r.string("content")?,
         granularity: r.string("granularity")?,
-        latency: Latency {
-            expected_seconds: latency.uint("expected_seconds")?,
-            tolerance_seconds: latency.uint("tolerance_seconds")?,
-        },
-        format: id(&r, "format")?,
-        access: r.enumeration("access", SourceAccess::parse)?,
-        feeds,
-        tag: r.string("tag")?,
-        last_verified: date(&r, "last_verified")?,
-        access_terms: id(&r, "access_terms")?,
-        parser_ids,
+        latency: Latency { expected_seconds: latency.uint("expected_seconds")?, tolerance_seconds: latency.uint("tolerance_seconds")? },
+        format: id(&r, "format")?, access: r.enumeration("access", SourceAccess::parse)?,
+        feeds, tag: r.string("tag")?, last_verified: date(&r, "last_verified")?,
+        access_terms: id(&r, "access_terms")?, parser_ids,
     })
 }
 fn artifact_scope(r: &Reader<'_>, field: &str) -> Result<String, RegistryError> {
     let value = r.string(field)?;
-    if value.len() > 1024
-        || value.split('/').any(|part| {
-            part.is_empty()
-                || matches!(part, "." | "..")
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        })
-    {
-        return Err(r.invalid(
-            field,
-            "scope requires canonical nonempty path segments without traversal or escapes",
-        ));
+    if value.len() > 1024 || value.split('/').any(|p| p.is_empty() || matches!(p, "." | "..") || !p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))) {
+        return Err(r.invalid(field, "scope requires canonical nonempty path segments without traversal or escapes"));
     }
     Ok(value)
 }
 pub(crate) fn access_terms(r: Reader<'_>) -> Result<AccessTerms, RegistryError> {
-    r.fields(&[
-        "id",
-        "licence_class",
-        "artifact_scope",
-        "rights_holder",
-        "licence_sha256",
-        "attribution",
-        "robots",
-        "terms_url",
-        "terms_sha256",
-        "access_method",
-        "automated_access",
-        "key_requirement",
-        "grants",
-        "permission_refs",
-        "owner_ruling_refs",
-        "valid",
-    ])?;
+    r.fields(&["id", "licence_class", "artifact_scope", "rights_holder", "licence_sha256", "attribution", "robots", "terms_url", "terms_sha256", "access_method", "automated_access", "key_requirement", "grants", "permission_refs", "owner_ruling_refs", "valid"])?;
     let robots = r.child("robots")?;
     robots.fields(&["fetched_at", "sha256", "agent", "disallow"])?;
     let disallow = robots.strings("disallow")?;
-    if disallow
-        .iter()
-        .any(|s| !(s.starts_with('/') || s == "*") || s.chars().any(char::is_whitespace))
-    {
+    if disallow.iter().any(|s| !(s.starts_with('/') || s == "*") || s.chars().any(char::is_whitespace)) {
         return Err(robots.invalid("disallow", "robots paths must start with / or be *"));
     }
     let automated_access = r.enumeration("automated_access", AutomatedAccess::parse)?;
     let access_method = r.enumeration("access_method", AccessMethod::parse)?;
     let parent_scope = artifact_scope(&r, "artifact_scope")?;
     let key_requirement = r.enumeration("key_requirement", KeyRequirement::parse)?;
-    if access_method == AccessMethod::AuthenticatedApi
-        && key_requirement != KeyRequirement::Required
-    {
+    if access_method == AccessMethod::AuthenticatedApi && key_requirement != KeyRequirement::Required {
         return Err(r.invalid("key_requirement", "authenticated API access requires a key"));
     }
     let permission_refs = r.strings("permission_refs")?;
     let owner_ruling_refs = r.strings("owner_ruling_refs")?;
-    if permission_refs
-        .iter()
-        .chain(&owner_ruling_refs)
-        .any(|s| !identifier(s))
-    {
-        return Err(r.invalid(
-            "permission_refs",
-            "permission and owner-ruling references must be identities",
-        ));
+    if permission_refs.iter().chain(&owner_ruling_refs).any(|s| !identifier(s)) {
+        return Err(r.invalid("permission_refs", "permission and owner-ruling references must be identities"));
     }
-    let grants: Vec<_> = r
-        .children("grants")?
-        .into_iter()
-        .map(|g| {
-            g.fields(&[
-                "operation",
-                "scope",
-                "conditions",
-                "expires_at",
-                "permission_ref",
-            ])?;
-            let operation = g.enumeration("operation", AccessOperation::parse)?;
-            if operation == AccessOperation::Fetch
-                && (automated_access == AutomatedAccess::Prohibited
-                    || access_method == AccessMethod::ManualImport)
-            {
-                return Err(g.invalid(
-                    "operation",
-                    "automated fetch contradicts the recorded access restrictions",
-                ));
-            }
-            let scope = artifact_scope(&g, "scope")?;
-            if scope != parent_scope && !scope.starts_with(&format!("{parent_scope}/")) {
-                return Err(g.invalid("scope", "operation grant exceeds its artifact scope"));
-            }
-            let permission_ref = id(&g, "permission_ref")?;
-            if !permission_refs.contains(&permission_ref)
-                && !owner_ruling_refs.contains(&permission_ref)
-            {
-                return Err(g.invalid(
-                    "permission_ref",
-                    "grant must resolve to an explicit permission or owner ruling",
-                ));
-            }
-            Ok(OperationGrant {
-                operation,
-                scope,
-                conditions: g.strings("conditions")?,
-                expires_at: utc(&g, "expires_at")?,
-                permission_ref,
-            })
-        })
-        .collect::<Result<_, RegistryError>>()?;
+    let grants: Vec<_> = r.children("grants")?.into_iter().map(|g| {
+        g.fields(&["operation", "scope", "conditions", "expires_at", "permission_ref"])?;
+        let operation = g.enumeration("operation", AccessOperation::parse)?;
+        if operation == AccessOperation::Fetch && (automated_access == AutomatedAccess::Prohibited || access_method == AccessMethod::ManualImport) {
+            return Err(g.invalid("operation", "automated fetch contradicts the recorded access restrictions"));
+        }
+        let scope = artifact_scope(&g, "scope")?;
+        if scope != parent_scope && !scope.starts_with(&format!("{parent_scope}/")) {
+            return Err(g.invalid("scope", "operation grant exceeds its artifact scope"));
+        }
+        let permission_ref = id(&g, "permission_ref")?;
+        if !permission_refs.contains(&permission_ref) && !owner_ruling_refs.contains(&permission_ref) {
+            return Err(g.invalid("permission_ref", "grant must resolve to an explicit permission or owner ruling"));
+        }
+        Ok(OperationGrant { operation, scope, conditions: g.strings("conditions")?, expires_at: utc(&g, "expires_at")?, permission_ref })
+    }).collect::<Result<_, RegistryError>>()?;
     Ok(AccessTerms {
-        id: id(&r, "id")?,
-        licence_class: r.enumeration("licence_class", LicenceClass::parse)?,
-        artifact_scope: parent_scope,
-        rights_holder: r.string("rights_holder")?,
-        licence_sha256: hex64(&r, "licence_sha256")?,
-        attribution: r.string("attribution")?,
-        robots: RobotsEvidence {
-            fetched_at: utc(&robots, "fetched_at")?,
-            sha256: hex64(&robots, "sha256")?,
-            agent: robots.string("agent")?,
-            disallow,
-        },
-        terms_url: url(&r, "terms_url")?,
-        terms_sha256: hex64(&r, "terms_sha256")?,
-        access_method,
-        automated_access,
-        key_requirement,
-        grants,
-        permission_refs,
-        owner_ruling_refs,
+        id: id(&r, "id")?, licence_class: r.enumeration("licence_class", LicenceClass::parse)?,
+        artifact_scope: parent_scope, rights_holder: r.string("rights_holder")?,
+        licence_sha256: hex64(&r, "licence_sha256")?, attribution: r.string("attribution")?,
+        robots: RobotsEvidence { fetched_at: utc(&robots, "fetched_at")?, sha256: hex64(&robots, "sha256")?, agent: robots.string("agent")?, disallow },
+        terms_url: url(&r, "terms_url")?, terms_sha256: hex64(&r, "terms_sha256")?,
+        access_method, automated_access, key_requirement, grants, permission_refs, owner_ruling_refs,
         valid: r.boolean("valid")?,
     })
 }
-pub(crate) fn source_links(
-    name: &str,
-    cards: &[SourceCard],
-    terms: &[AccessTerms],
-) -> Result<(), RegistryError> {
+pub(crate) fn source_links(name: &str, cards: &[SourceCard], terms: &[AccessTerms]) -> Result<(), RegistryError> {
     for card in cards {
-        let row = terms
-            .iter()
-            .find(|t| t.id == card.access_terms)
-            .ok_or_else(|| {
-                error(
-                    name,
-                    &card.source_key,
-                    "access_terms",
-                    ErrorKind::InvalidValue,
-                    "reference has no AccessTerms row in this registry",
-                )
-            })?;
-        if card.access == SourceAccess::PublicKeyless
-            && row.key_requirement == KeyRequirement::Required
-        {
-            return Err(error(
-                name,
-                &card.source_key,
-                "access",
-                ErrorKind::InvalidValue,
-                "public_keyless contradicts the AccessTerms key requirement",
-            ));
+        let row = terms.iter().find(|t| t.id == card.access_terms)
+            .ok_or_else(|| error(name, &card.source_key, "access_terms", ErrorKind::InvalidValue, "reference has no AccessTerms row in this registry"))?;
+        if card.access == SourceAccess::PublicKeyless && row.key_requirement == KeyRequirement::Required {
+            return Err(error(name, &card.source_key, "access", ErrorKind::InvalidValue, "public_keyless contradicts the AccessTerms key requirement"));
         }
         if card.access == SourceAccess::Keyed && row.key_requirement == KeyRequirement::None {
-            return Err(error(
-                name,
-                &card.source_key,
-                "access",
-                ErrorKind::InvalidValue,
-                "keyed access requires an explicit key requirement",
-            ));
+            return Err(error(name, &card.source_key, "access", ErrorKind::InvalidValue, "keyed access requires an explicit key requirement"));
         }
     }
     Ok(())
@@ -936,100 +652,36 @@ pub(crate) fn source_links(
 fn action(r: Reader<'_>) -> Result<FixAction, RegistryError> {
     r.fields(&["verb", "arguments"])?;
     let mut seen_names = BTreeSet::new();
-    let arguments = r
-        .children("arguments")?
-        .into_iter()
-        .map(|a| {
-            let kind = a.text("kind")?;
-            let value = match kind {
-                "literal" => {
-                    a.fields(&["name", "kind", "value"])?;
-                    ActionValue::Literal(a.string("value")?)
-                }
-                "binding" => {
-                    a.fields(&["name", "kind", "binding", "schema"])?;
-                    ActionValue::Binding {
-                        name: id(&a, "binding")?,
-                        schema: a.string("schema")?,
-                    }
-                }
-                _ => return Err(a.invalid("kind", "action argument must be literal or binding")),
-            };
-            let name = id(&a, "name")?;
-            if !seen_names.insert(name.clone()) {
-                return Err(a.err(
-                    "name",
-                    ErrorKind::DuplicateIdentity,
-                    "duplicate argument name in fix action",
-                ));
-            }
-            Ok(ActionArgument { name, value })
-        })
-        .collect::<Result<_, RegistryError>>()?;
-    Ok(FixAction {
-        verb: dotted_id(&r, "verb")?,
-        arguments,
-    })
+    let arguments = r.children("arguments")?.into_iter().map(|a| {
+        let value = match a.text("kind")? {
+            "literal" => { a.fields(&["name", "kind", "value"])?; ActionValue::Literal(a.string("value")?) }
+            "binding" => { a.fields(&["name", "kind", "binding", "schema"])?; ActionValue::Binding { name: id(&a, "binding")?, schema: a.string("schema")? } }
+            _ => return Err(a.invalid("kind", "action argument must be literal or binding")),
+        };
+        let name = id(&a, "name")?;
+        if !seen_names.insert(name.clone()) {
+            return Err(a.err("name", ErrorKind::DuplicateIdentity, "duplicate argument name in fix action"));
+        }
+        Ok(ActionArgument { name, value })
+    }).collect::<Result<_, RegistryError>>()?;
+    Ok(FixAction { verb: dotted_id(&r, "verb")?, arguments })
 }
 pub(crate) fn refusal(r: Reader<'_>) -> Result<RefusalRow, RegistryError> {
-    r.fields(&[
-        "code",
-        "family",
-        "exit",
-        "title",
-        "why",
-        "disposition",
-        "fix",
-        "retryable",
-        "docs",
-    ])?;
+    r.fields(&["code", "family", "exit", "title", "why", "disposition", "fix", "retryable", "docs"])?;
     let code = r.uint("code")?;
-    if !(1..=999).contains(&code) {
-        return Err(r.invalid("code", "refusal code must be 1..999"));
-    }
+    if !(1..=999).contains(&code) { return Err(r.invalid("code", "refusal code must be 1..999")); }
     let exit = r.uint("exit")?;
-    if !(1..=255).contains(&exit) {
-        return Err(r.invalid(
-            "exit",
-            "refusal exit must be nonzero and fit a process exit code",
-        ));
-    }
-    let fix: Vec<_> = r
-        .children("fix")?
-        .into_iter()
-        .map(action)
-        .collect::<Result<_, _>>()?;
-    if fix.is_empty() {
-        return Err(r.invalid("fix", "at least one typed next action is required"));
-    }
+    if !(1..=255).contains(&exit) { return Err(r.invalid("exit", "refusal exit must be nonzero and fit a process exit code")); }
+    let fix: Vec<_> = r.children("fix")?.into_iter().map(action).collect::<Result<_, _>>()?;
+    if fix.is_empty() { return Err(r.invalid("fix", "at least one typed next action is required")); }
     Ok(RefusalRow {
-        code: code as u16,
-        family: id(&r, "family")?,
-        exit: exit as u8,
-        title: r.string("title")?,
-        why: r.string("why")?,
-        disposition: r.string("disposition")?,
-        fix,
-        retryable: r.boolean("retryable")?,
-        docs: r.string("docs")?,
+        code: code as u16, family: id(&r, "family")?, exit: exit as u8, title: r.string("title")?,
+        why: r.string("why")?, disposition: r.string("disposition")?, fix,
+        retryable: r.boolean("retryable")?, docs: r.string("docs")?,
     })
 }
 pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
-    r.fields(&[
-        "id",
-        "class",
-        "effect",
-        "key_family",
-        "modes",
-        "input_schema",
-        "output_schema",
-        "refusals",
-        "idempotency",
-        "examples",
-        "mcp_cluster",
-        "tui_view",
-        "required_principal",
-    ])?;
+    r.fields(&["id", "class", "effect", "key_family", "modes", "input_schema", "output_schema", "refusals", "idempotency", "examples", "mcp_cluster", "tui_view", "required_principal"])?;
     let verb_id = dotted_id(&r, "id")?;
     let class = r.enumeration("class", VerbClass::parse)?;
     let effect = r.enumeration("effect", VerbEffect::parse)?;
