@@ -102,14 +102,9 @@ fn invoke(
         });
     }
 
-    // Registry-driven `--schema` and `--help` for ANY installed verb BEFORE daemon routing (BD-952).
+    // Registry-driven `--schema` and `--help` for ANY installed verb BEFORE daemon routing (BD-952, BD-102).
     if words.len() >= 2 && words.last() == Some(&"--schema") {
-        let raw_id = words[..words.len() - 1].join(".");
-        let verb_id = match raw_id.as_str() {
-            "explain" => "world.explain".to_owned(),
-            "orient.show" => "world.show".to_owned(),
-            _ => raw_id,
-        };
+        let verb_id = canonical_verb_id_for_meta(&words[..words.len() - 1]);
         let schema = catalog.output_schema(&verb_id)?;
         let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
         let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
@@ -124,12 +119,7 @@ fn invoke(
         });
     }
     if words.len() >= 2 && words.last() == Some(&"--help") {
-        let raw_id = words[..words.len() - 1].join(".");
-        let verb_id = match raw_id.as_str() {
-            "explain" => "world.explain".to_owned(),
-            "orient.show" => "world.show".to_owned(),
-            _ => raw_id,
-        };
+        let verb_id = canonical_verb_id_for_meta(&words[..words.len() - 1]);
         let help = catalog.help(&verb_id)?;
         let mut data = Fields::new();
         data.insert("help".into(), JsonValue::string(&help));
@@ -163,7 +153,7 @@ fn invoke(
         ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, gate list|show|check|register|decision register, obligation list|register, question list|show|run, world show|explain, survey source harvest, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, survey source harvest, open list|show|resolve, forecast register|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
@@ -218,6 +208,18 @@ fn invoke(
         human,
         pre_encoded: None,
     })
+}
+
+fn canonical_verb_id_for_meta(prefix: &[&str]) -> String {
+    match prefix {
+        ["explain"] => "world.explain".to_owned(),
+        ["orient", "show"] => "world.show".to_owned(),
+        ["tariff", "ceiling"] => "tariff.ceiling.run".to_owned(),
+        ["ratebase", "screen"] => "ratebase.screen.run".to_owned(),
+        ["ratebase", "screen", "record"] => "ratebase.screen.register".to_owned(),
+        ["ratebase", "known-answer"] => "ratebase.known-answer.run".to_owned(),
+        other => other.join("."),
+    }
 }
 
 fn output_options() -> Result<(Vec<String>, bool), SurfaceError> {

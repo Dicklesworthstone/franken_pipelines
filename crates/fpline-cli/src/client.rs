@@ -724,6 +724,19 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("log_digest".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--trace-digest" if i + 1 < rest.len() => {
+                args.insert("trace_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--measured-denominators" if i + 1 < rest.len() => {
+                let n: u64 = rest[i + 1].parse().map_err(|_| "invalid --measured-denominators")?;
+                args.insert("measured_denominators".into(), JsonValue::unsigned(n));
+                i += 2;
+            }
+            "--anchor" if i + 1 < rest.len() => {
+                args.insert("anchor".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--from-record" if i + 1 < rest.len() => {
                 args.insert("from_record".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -1099,5 +1112,65 @@ mod tests {
         assert_eq!(gate_run.verb, "gate.run");
         assert_eq!(gate_run.args.get("from_record"), Some(&JsonValue::string("gtr_1234567890abcdef")));
         assert_eq!(gate_run.args.get("expected_digest"), Some(&JsonValue::string("deadbeef")));
+
+        let anc = parse_daemon_command(&["anchor", "show", "--anchor", "anc_0000000000000001"]).unwrap().unwrap();
+        assert_eq!(anc.verb, "anchor.show");
+        assert_eq!(anc.args.get("anchor"), Some(&JsonValue::string("anc_0000000000000001")));
+
+        let greg = parse_daemon_command(&[
+            "gate", "register", "--gate-id", "GATE-RB-01", "--measured-denominators", "0", "--trace-digest", "abcd",
+        ]).unwrap().unwrap();
+        assert_eq!(greg.args.get("measured_denominators"), Some(&JsonValue::unsigned(0)));
+        assert_eq!(greg.args.get("trace_digest"), Some(&JsonValue::string("abcd")));
+    }
+
+    #[test]
+    fn bd102_every_registered_verbs_toml_example_parses_cleanly() {
+        let snap = fpline_verbs::StackSnapshot::embedded().expect("embedded snapshot");
+        let cat = crate::catalog::build(&snap).expect("catalog builds cleanly");
+        let docs_bytes = cat.robot_docs(fpline_verbs::DocsFilter::All).expect("robot_docs");
+        let docs = json::parse(&docs_bytes).expect("parse robot_docs json");
+        let JsonValue::Array(verbs) = docs.get("verbs").expect("verbs array") else {
+            panic!("missing verbs array");
+        };
+        let mut total_examples = 0usize;
+        for v in verbs {
+            let vid = v.get("id").and_then(JsonValue::as_str).expect("verb id");
+            let JsonValue::Array(examples) = v.get("examples").expect("examples") else {
+                panic!("missing examples for {vid}");
+            };
+            assert!(examples.len() >= 2, "verb {vid} must declare >= 2 examples");
+            for ex in examples {
+                total_examples += 1;
+                let JsonValue::Array(raw_argv) = ex.get("argv").expect("argv") else {
+                    panic!("missing argv for {vid}");
+                };
+                let argv: Vec<&str> = raw_argv.iter().map(|s| s.as_str().expect("str")).collect();
+                assert_eq!(argv.first().copied(), Some("fpline"));
+                if vid == "stack.show" {
+                    continue;
+                }
+                let tail: Vec<&str> = argv[1..]
+                    .iter()
+                    .copied()
+                    .filter(|t| !matches!(*t, "--json" | "--human"))
+                    .collect();
+                let parsed = parse_daemon_command(&tail).unwrap_or_else(|e| {
+                    panic!("BD-102: example for {vid} failed to parse ({e}): {argv:?}")
+                });
+                let inv = parsed.unwrap_or_else(|| {
+                    panic!("BD-102: example for {vid} did not route as daemon command: {argv:?}")
+                });
+                let expected = match vid {
+                    "world.explain" => "explain.id",
+                    "tariff.ceiling.run" => "tariff.ceiling",
+                    "ratebase.screen.run" => "ratebase.screen",
+                    "ratebase.known-answer.run" => "ratebase.known_answer",
+                    other => other,
+                };
+                assert_eq!(inv.verb, expected, "verb routing mismatch for example {argv:?}");
+            }
+        }
+        assert!(total_examples >= 66, "expected >= 66 verified examples, got {total_examples}");
     }
 }

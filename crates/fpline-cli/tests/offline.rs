@@ -109,6 +109,27 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         grun_help_text.contains("--from-record"),
         "BD-097 AC #5: gate run --help must expose --from-record: {grun_help_text}"
     );
+    // BD-102: hyphenated, shorthand, and aliased verbs must ALL resolve `--schema` and `--help` cleanly!
+    for prefix in [
+        &["tariff", "ceiling"][..],
+        &["tariff", "ceiling", "run"][..],
+        &["ratebase", "screen"][..],
+        &["ratebase", "screen", "run"][..],
+        &["ratebase", "screen", "record"][..],
+        &["ratebase", "known-answer"][..],
+        &["ratebase", "known-answer", "run"][..],
+        &["anchor", "show"][..],
+        &["world", "explain"][..],
+    ] {
+        let mut s_args = prefix.to_vec();
+        s_args.push("--schema");
+        let (sch, _) = call(&s_args, 0);
+        assert_eq!(sch.verb(), "faceplate.schema", "failed --schema for {prefix:?}");
+        let mut h_args = prefix.to_vec();
+        h_args.push("--help");
+        let (hlp, _) = call(&h_args, 0);
+        assert_eq!(hlp.verb(), "faceplate.help", "failed --help for {prefix:?}");
+    }
 
     let (docs, _) = call(&["robot-docs", "--verb", "gate.decision.register"], 0);
     let catalog = &docs.data()["catalog"];

@@ -334,6 +334,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("claim_kind", "Claim kind (K|R|D|P|F).", false),
             str_arg("commit", "Commit SHA.", false),
             str_arg("log_digest", "Optional 64-hex testlog BLAKE3 digest.", false),
+            str_arg("trace_digest", "Optional 64-hex trace BLAKE3 digest.", false),
+            str_arg("measured_denominators", "Measured denominator count (default 1).", false),
         ],
         None,
     );
