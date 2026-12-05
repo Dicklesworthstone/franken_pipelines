@@ -39,8 +39,23 @@ fn embedded_verbs_ids_flags_gates_and_stage_catalogue_validate() {
 
     let flags = CanonicalFlags::embedded();
     assert_eq!(flags.flags().len(), 10);
-    assert_eq!(flags.flags()[0].name, "execution_authorized");
-    assert_eq!(flags.flags()[9].name, "no_leak_claim");
+    assert_eq!(flags.retired_flags().len(), 3);
+    assert!(flags.flags().iter().all(|f| !f.name.is_empty() && !f.refuses_to_claim.is_empty()));
+    let golden_flags = include_str!("../../../data/golden/bd-007/flags-6.5.toml");
+    for f in flags.flags() {
+        assert!(
+            golden_flags.contains(&format!("name = \"{}\"", f.name)),
+            "flag '{}' missing from pinned golden flags-6.5.toml",
+            f.name
+        );
+    }
+    for (alias, canon) in flags.retired_flags() {
+        assert!(
+            golden_flags.contains(&format!("\"{alias}\""))
+                && golden_flags.contains(&format!("name = \"{canon}\"")),
+            "retired alias '{alias}' -> '{canon}' missing from pinned golden flags-6.5.toml"
+        );
+    }
 
     let gates = CanonicalGates::embedded();
     assert!(gates.gates().len() >= 340);
