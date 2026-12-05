@@ -2602,7 +2602,18 @@ impl ServiceNode {
             status_ref: prepared.erb_id.clone(),
             outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
         });
-        let _ = self.idempotency.persist();
+        if let Err(e) = self.idempotency.persist() {
+            return self.reply_refusal_for(
+                Some(session),
+                None,
+                verb,
+                505,
+                "Indeterminate",
+                &format!("ERB {} sealed on disk but idempotency persist failed (replay with same key): {e}", prepared.erb_id),
+                ExitCode::Indeterminate,
+                vec![],
+            );
+        }
         self.reply_ok(verb, Some(anchor.anchor_id), data, format!("prepared {} ({})", prepared.erb_id, requested_class.as_str()))
     }
 
@@ -2637,7 +2648,7 @@ impl ServiceNode {
             Ok(v) => v,
             Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
-        let same_dir = fs::canonicalize(&dest_dir).ok() == fs::canonicalize(&self.data_dir).ok();
+        let same_dir = fpline_ledger::recovery::paths_overlap(&dest_dir, &self.data_dir).unwrap_or(true);
         let dest_domain = if same_dir {
             "primary-host"
         } else {
@@ -2685,6 +2696,31 @@ impl ServiceNode {
         {
             return refusal;
         }
+        let scoped_key = idem_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, verb, args) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.reply_refusal(verb, 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
+            }
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
+                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    return self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("replay restore replay {}", rec.status_ref));
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal_for(Some(session), None, verb, 560, "KeyConflict", "Idempotency key already committed with a different replay.restore.run payload.", ExitCode::Conflict, vec![]);
+                }
+                IdempotencyDecision::Fresh => {}
+            }
+        }
         let Some(digest) = args.get("digest").or_else(|| args.get("erb_id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
             return self.reply_refusal(verb, 201, "MissingDigest", "replay restore run requires --digest <erb-digest|erb_>.", ExitCode::Usage, vec![]);
         };
@@ -2719,7 +2755,21 @@ impl ServiceNode {
         ) {
             Ok(rep) => {
                 let mut data = BTreeMap::new();
+                data.insert("already_prepared".into(), JsonValue::Bool(false));
                 data.insert("report".into(), erb_report_json(&rep));
+                if let Some(key) = scoped_key {
+                    let outcome_bytes = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
+                    self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+                        key,
+                        request_digest: req_digest,
+                        origin_principal: session.principal_id.clone(),
+                        status_ref: loaded.erb_id.clone(),
+                        outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
+                    });
+                    if let Err(e) = self.idempotency.persist() {
+                        return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("restore {} succeeded on target but idempotency persist failed (replay with same key): {e}", loaded.erb_id), ExitCode::Indeterminate, vec![]);
+                    }
+                }
                 self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("restored {} to {target}", loaded.erb_id))
             }
             Err(e) => self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),

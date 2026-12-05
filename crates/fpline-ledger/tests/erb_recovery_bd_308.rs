@@ -147,6 +147,10 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     assert!(prepared.erb_id.starts_with("erb_"));
     assert!(prepared.bundle.lane_tags.contains("internal"));
     assert_eq!(prepared.bundle.segments.len(), 2);
+    assert!(
+        prepared.bundle.segments.iter().all(|s| s.format_version == 2),
+        "must record real FPLN v2 header format_version from disk segments"
+    );
     assert_eq!(prepared.bundle.cas_objects.len(), 1);
     assert_eq!(prepared.bundle.external_receipts.len(), 1);
     assert!(prepared.bundle.blinding_vault_included);
@@ -188,6 +192,24 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             &epochs,
         ),
         Err(RecoveryError::SameFailureDomain)
+    );
+    // Nested backup inside source_data_dir MUST be refused WITHOUT creating the nested directory.
+    let nested_backup = src_dir.join("nested_backup_sub");
+    assert_eq!(
+        backup_bundle_to_domain(
+            &src_dir,
+            &prepared,
+            &nested_backup,
+            "primary-host-a",
+            "backup-host-b",
+            &live_vers,
+            &epochs,
+        ),
+        Err(RecoveryError::SameFailureDomain)
+    );
+    assert!(
+        !nested_backup.exists(),
+        "rejected nested backup must not mutate source directory"
     );
 
     // 5. Real separate-domain backup copies authority artifacts and verifies Met for Integrity & Decode.
@@ -267,7 +289,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     assert_eq!(restore_rep.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
     assert_eq!(restore_rep.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
 
-    // 8. Restoring onto a non-empty target directory MUST be refused.
+    // 8. Restoring onto a non-empty target, regular file, or overlapping backup dir MUST be refused.
     let non_empty_err = restore_bundle_to_empty_host(
         &backup_dir,
         &prepared.frame_bytes,
@@ -280,6 +302,37 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         |_| Ok(true),
     );
     assert_eq!(non_empty_err, Err(RecoveryError::TargetNotEmpty));
+
+    let colliding_file = temp_dir("file-collision").join("not_a_dir");
+    fs::write(&colliding_file, b"regular-file").unwrap();
+    assert_eq!(
+        restore_bundle_to_empty_host(
+            &backup_dir,
+            &prepared.frame_bytes,
+            None,
+            &colliding_file,
+            "primary-host-a",
+            "recovery-host-c",
+            &live_vers,
+            &epochs,
+            |_| Ok(true),
+        ),
+        Err(RecoveryError::TargetNotEmpty)
+    );
+    assert_eq!(
+        restore_bundle_to_empty_host(
+            &backup_dir,
+            &prepared.frame_bytes,
+            None,
+            &backup_dir.join("nested_restore"),
+            "primary-host-a",
+            "recovery-host-c",
+            &live_vers,
+            &epochs,
+            |_| Ok(true),
+        ),
+        Err(RecoveryError::SameFailureDomain)
+    );
 
     // 9. Metamorphic invariant: Prepare -> backup -> restore -> re-prepare at same anchor yields identical digest!
     let reprepared = prepare_recovery_bundle(&restore_dir, make_input("backup-host-d", true)).unwrap();

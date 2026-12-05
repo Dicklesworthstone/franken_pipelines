@@ -504,7 +504,39 @@ fn bd_308_live_replay_bundle_and_restore_lifecycle() {
     // Plant untrusted copied projection in backup_dir -> interactive admin restore ignores it & rebuilds from genesis!
     fs::create_dir_all(backup_dir.join("projection")).unwrap();
     fs::write(backup_dir.join("projection").join("stale.db"), b"untrusted-copy").unwrap();
+    let restore_key = "fpline1:sho.deplocal.1:erb:m0:restore1:FY2025:g0";
+    let restore_args = BTreeMap::from([
+        ("digest".into(), JsonValue::string(&bundle_digest)),
+        ("source_dir".into(), JsonValue::string(backup_dir.to_string_lossy())),
+        ("target".into(), JsonValue::string(restore_dir.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("recovery-host-c")),
+    ]);
     let (rest_ex, rest_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.restore.run",
+        restore_args.clone(),
+        Some(restore_key),
+    );
+    assert_eq!(rest_ex, ExitCode::Ok, "replay.restore.run failed: {rest_env:?}");
+    assert_eq!(rest_env.data().get("already_prepared"), Some(&JsonValue::Bool(false)));
+    let rrep = rest_env.data().get("report").expect("restore report");
+    assert_eq!(rrep.get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
+    assert_eq!(rrep.get("copied_projections_ignored"), Some(&JsonValue::unsigned(1)));
+
+    // Retrying with the SAME idempotency key & payload replays already_prepared=true without hitting TargetNotEmpty!
+    let (rest_replay_ex, rest_replay_env) = invoke(
+        &mut node,
+        &operator,
+        "replay.restore.run",
+        restore_args,
+        Some(restore_key),
+    );
+    assert_eq!(rest_replay_ex, ExitCode::Ok);
+    assert_eq!(rest_replay_env.data().get("already_prepared"), Some(&JsonValue::Bool(true)));
+
+    // Reusing the same restore key with a DIFFERENT payload refuses 560 KeyConflict!
+    let (rest_conf_ex, rest_conf_env) = invoke(
         &mut node,
         &operator,
         "replay.restore.run",
@@ -512,16 +544,14 @@ fn bd_308_live_replay_bundle_and_restore_lifecycle() {
             ("digest".into(), JsonValue::string(&bundle_digest)),
             ("source_dir".into(), JsonValue::string(backup_dir.to_string_lossy())),
             ("target".into(), JsonValue::string(restore_dir.to_string_lossy())),
-            ("destination_domain".into(), JsonValue::string("recovery-host-c")),
+            ("destination_domain".into(), JsonValue::string("different-host-d")),
         ]),
-        None,
+        Some(restore_key),
     );
-    assert_eq!(rest_ex, ExitCode::Ok, "replay.restore.run failed: {rest_env:?}");
-    let rrep = rest_env.data().get("report").expect("restore report");
-    assert_eq!(rrep.get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
-    assert_eq!(rrep.get("copied_projections_ignored"), Some(&JsonValue::unsigned(1)));
+    assert_eq!(rest_conf_ex, ExitCode::Conflict);
+    assert_eq!(rest_conf_env.refusal().unwrap().code(), 560);
 
-    // Restoring onto the now non-empty target directory MUST be refused!
+    // Restoring onto the now non-empty target directory WITHOUT a matching replay key MUST be refused!
     let (ne_ex, ne_env) = invoke(
         &mut node,
         &operator,

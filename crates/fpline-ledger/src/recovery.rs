@@ -93,9 +93,21 @@ pub fn prepare_recovery_bundle(
     data_dir: &Path,
     input: PrepareBundleInput,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
+    const ALL_CONTEXTS: [ContextId; 10] = [
+        ContextId::CellSrc,
+        ContextId::CellFil,
+        ContextId::CellReg,
+        ContextId::CellScr,
+        ContextId::CellFcst,
+        ContextId::CellPost,
+        ContextId::CellQuar,
+        ContextId::CellDec,
+        ContextId::CellGate,
+        ContextId::CellAud,
+    ];
     let mut segments = Vec::new();
     let ledger_root = data_dir.join("ledger");
-    for ctx in ContextId::M0_CONTEXTS {
+    for ctx in ALL_CONTEXTS {
         let ctx_dir = ledger_root.join(ctx.as_str());
         if !ctx_dir.is_dir() {
             continue;
@@ -116,6 +128,7 @@ pub fn prepare_recovery_bundle(
             };
             let bytes = fs::read(&path)
                 .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            let format_version = segment_format_version(&bytes)?;
             let digest = *hash(&bytes).as_bytes();
             let mut lanes = BTreeSet::new();
             if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud) {
@@ -124,7 +137,7 @@ pub fn prepare_recovery_bundle(
             segments.push(BundleSegmentEntry {
                 context: ctx.as_str().to_owned(),
                 seq,
-                format_version: 1,
+                format_version,
                 digest,
                 byte_len: bytes.len() as u64,
                 lanes,
@@ -336,15 +349,11 @@ pub fn backup_bundle_to_domain(
     {
         return Err(RecoveryError::SameFailureDomain);
     }
-    fs::create_dir_all(backup_dir)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", backup_dir.display())))?;
-    let src_canon = fs::canonicalize(source_data_dir)
-        .map_err(|e| RecoveryError::Io(format!("canonicalize source: {e}")))?;
-    let dst_canon = fs::canonicalize(backup_dir)
-        .map_err(|e| RecoveryError::Io(format!("canonicalize backup: {e}")))?;
-    if src_canon == dst_canon {
+    if paths_overlap(source_data_dir, backup_dir)? {
         return Err(RecoveryError::SameFailureDomain);
     }
+    fs::create_dir_all(backup_dir)
+        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", backup_dir.display())))?;
 
     if source_data_dir.join("ledger").is_dir() {
         copy_tree_files(&source_data_dir.join("ledger"), &backup_dir.join("ledger"))?;
@@ -475,7 +484,13 @@ pub fn restore_bundle_to_empty_host<F>(
 where
     F: FnOnce(&Path) -> Result<bool, String>,
 {
+    if paths_overlap(backup_dir, target_dir)? {
+        return Err(RecoveryError::SameFailureDomain);
+    }
     if target_dir.exists() {
+        if !target_dir.is_dir() {
+            return Err(RecoveryError::TargetNotEmpty);
+        }
         let mut iter = fs::read_dir(target_dir)
             .map_err(|e| RecoveryError::Io(format!("read target {}: {e}", target_dir.display())))?;
         if iter.next().is_some() {
@@ -541,6 +556,75 @@ where
         projections_rebuilt,
         copied_projections_ignored,
     )
+}
+
+/// Return `true` if `a` and `b` resolve to the same path or one is nested inside the other.
+pub fn paths_overlap(a: &Path, b: &Path) -> Result<bool, RecoveryError> {
+    let ca = canonical_best_effort(a)?;
+    let cb = canonical_best_effort(b)?;
+    Ok(ca.starts_with(&cb) || cb.starts_with(&ca))
+}
+
+fn canonical_best_effort(path: &Path) -> Result<PathBuf, RecoveryError> {
+    use std::path::Component;
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| RecoveryError::Io(format!("current_dir: {e}")))?
+            .join(path)
+    };
+    let mut norm = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => norm.push(p.as_os_str()),
+            Component::RootDir => norm.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = norm.pop();
+            }
+            Component::Normal(s) => norm.push(s),
+        }
+    }
+    let mut existing = norm.as_path();
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    let mut base = if existing.exists() {
+        fs::canonicalize(existing)
+            .map_err(|e| RecoveryError::Io(format!("canonicalize {}: {e}", existing.display())))?
+    } else {
+        existing.to_path_buf()
+    };
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    Ok(base)
+}
+
+fn segment_format_version(bytes: &[u8]) -> Result<u16, CodecError> {
+    let ver = if bytes.len() >= 12 && &bytes[4..8] == b"FPLN" {
+        u16::from_le_bytes([bytes[10], bytes[11]])
+    } else if bytes.len() >= 8 && &bytes[0..4] == b"FPLN" {
+        u16::from_le_bytes([bytes[6], bytes[7]])
+    } else {
+        return Err(CodecError::BadMagic);
+    };
+    if ver == 0 {
+        return Err(CodecError::UnsupportedVersion {
+            observed: 0,
+            current: crate::batch::SEG_VERSION_POLICY.current(),
+        });
+    }
+    Ok(ver)
 }
 
 fn parse_segment_gen(filename: &str) -> Option<u64> {
