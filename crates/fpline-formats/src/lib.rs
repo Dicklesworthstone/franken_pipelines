@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod decision_header;
+pub mod erb;
 pub mod frame;
 pub mod qty;
 pub mod testlog;
