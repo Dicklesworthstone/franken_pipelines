@@ -216,6 +216,7 @@ for step_name, subcmd in [
     ("xtask.check_roster", ["check-roster", "--json"]),
     ("xtask.check_lifts", ["check-lifts", "--json"]),
     ("xtask.check_facts", ["check-facts", "--json"]),
+    ("xtask.check_quotes", ["check-quotes", "--json"]),
     ("xtask.check_layers", ["check-layers", "--live", "--json"]),
 ]:
     proc, exec_rec, dt = tl.run_binary("xtask", XTASK_BIN, bin_digest, subcmd, REPO_ROOT)

@@ -1,0 +1,11 @@
+<!-- Synthetic eCFR processed versioner XML excerpt fixture for BD-066 / GATE-REG-01 (current 2026-11-25 edition).
+     Not an independently captured live ecfr.gov download (BD-063 / BD-410 own live CAS capture). -->
+<DIV5 N="342" TYPE="PART">
+<HEAD>PART 342—OIL PIPELINE RATE METHODOLOGIES AND PROCEDURES</HEAD>
+<DIV8 N="342.3" TYPE="SECTION">
+<HEAD>§ 342.3 Indexing.</HEAD>
+<P>(a) <I>Rate changes.</I> A rate charged by a carrier may be changed, at any time, to a level which does not exceed the ceiling level established by paragraph (d) of this section, upon compliance with the applicable filing and notice requirements and with an opportunity for a protest; a proposed rate change takes effect subject to refund.</P>
+<P>(c) <I>Index year.</I> The index year is the period from July 1 to June 30, and the Commission publishes the annual index figure prior to June 1 for the index year beginning July 1 (operative 2026–2031 five-year review cycle).</P>
+<P>(d)(1) <I>Ceiling levels.</I> The ceiling level for an index year is computed by multiplying the prior index year ceiling level by the annual index published by the Commission for that index year.</P>
+</DIV8>
+</DIV5>

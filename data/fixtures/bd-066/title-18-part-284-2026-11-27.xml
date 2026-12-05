@@ -1,0 +1,20 @@
+<!-- Synthetic eCFR processed versioner XML excerpt fixture for BD-066 / GATE-REG-01.
+     Not an independently captured live ecfr.gov download (BD-063 / BD-410 own live CAS capture). -->
+<DIV5 N="284" TYPE="PART">
+<HEAD>PART 284—CERTAIN SALES AND TRANSPORTATION OF NATURAL GAS UNDER THE NATURAL GAS POLICY ACT OF 1974 AND RELATED AUTHORITIES</HEAD>
+<DIV6 N="A" TYPE="SUBPART">
+<HEAD>Subpart A—General Provisions and Conditions</HEAD>
+<DIV8 N="284.12" TYPE="SECTION">
+<HEAD>§ 284.12 Standards for pipeline business operations and communications.</HEAD>
+<P>(a) <I>Incorporation by reference of NAESB standards.</I> (1) An interstate pipeline that transports gas under subparts B or G of this part must comply with the business practice and electronic communication standards promulgated by the North American Energy Standards Board Wholesale Gas Quadrant (WGQ) Version&#xA0;4.0.</P>
+<P>(b)(1)(i)(B) A nomination taking effect on the gas day begins at 9:00 a.m. Central Clock Time (CCT) and continues for the standard twenty-four hour gas day.</P>
+<P>(b)(2)(iv) <I>Operational flow orders.</I> A pipeline issuing an operational flow order must provide notice stating when the operational flow order
+  will begin and end, together with the specific tariff basis for the order.</P>
+</DIV8>
+<DIV8 N="284.13" TYPE="SECTION">
+<HEAD>§ 284.13 Reporting requirements for interstate pipelines.</HEAD>
+<P>(d)(1) <I>Capacity and service information.</I> An interstate pipeline must provide on its Internet web site and in downloadable file formats, in conformity with § 284.12 of this part, equal and timely access to information relevant to the availability of capacity, including design capacity, operationally available capacity, scheduled quantities, and
+  all planned and actual service outages, posted whenever capacity is scheduled, and no-notice volumes posted before 11:30 a.m. CCT on the third day after the gas day.</P>
+</DIV8>
+</DIV6>
+</DIV5>

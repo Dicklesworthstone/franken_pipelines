@@ -1,0 +1,34 @@
+<!-- Synthetic eCFR processed versioner XML excerpt fixture for BD-066 / GATE-REG-01 (in-force edition; PHMSA-2025-0019 pending NPRM does not replace the operative floor).
+     Not an independently captured live ecfr.gov download (BD-063 / BD-410 own live CAS capture). -->
+<DIV5 N="192" TYPE="PART">
+<HEAD>PART 192—TRANSPORTATION OF NATURAL AND OTHER GAS BY PIPELINE: MINIMUM FEDERAL SAFETY STANDARDS</HEAD>
+<DIV6 N="C" TYPE="SUBPART">
+<HEAD>Subpart C—Pipe Design</HEAD>
+<DIV8 N="192.105" TYPE="SECTION">
+<HEAD>§ 192.105 Design formula for steel pipe.</HEAD>
+<P>(a) The design pressure for steel pipe is determined in accordance with the following formula: P = (2 S t / D) × F × E × T.</P>
+</DIV8>
+</DIV6>
+<DIV6 N="M" TYPE="SUBPART">
+<HEAD>Subpart M—Maintenance</HEAD>
+<DIV8 N="192.712" TYPE="SECTION">
+<HEAD>§ 192.712 Analysis of predicted failure pressure and critical strain level.</HEAD>
+<P>(e)(2) Until an operator confirms material properties through traceable, verifiable, and complete records, conservative default values prescribed by this section apply.</P>
+<P>(f) Each analysis performed under this section must be
+  reviewed and confirmed by a subject matter expert and approved by responsible operator management.</P>
+</DIV8>
+<DIV8 N="192.714" TYPE="SECTION">
+<HEAD>§ 192.714 Transmission lines: Repair criteria for onshore transmission pipelines.</HEAD>
+<P>(d)(1) An operator must remediate immediate repair conditions in non-high consequence areas using the prescribed predicted failure pressure threshold and temporary pressure reduction until repair is completed.</P>
+</DIV8>
+</DIV6>
+<DIV6 N="O" TYPE="SUBPART">
+<HEAD>Subpart O—Gas Transmission Pipeline Integrity Management</HEAD>
+<DIV8 N="192.933" TYPE="SECTION">
+<HEAD>§ 192.933 What actions must be taken to address integrity issues?</HEAD>
+<P>(a)(1)(i) If an operator is unable to respond within the time limits for certain conditions specified in this section, the operator must temporarily reduce the operating pressure of the pipeline or take other action that ensures the safety of the covered segment.</P>
+<P>(b) <I>Discovery of condition.</I> Discovery of a condition occurs when an operator has adequate information about a condition to determine that the condition presents a potential threat to the integrity of the pipeline; an operator must promptly, but no later than 180 days after conducting an integrity assessment, obtain sufficient information about a condition to make that determination.</P>
+<P>(d)(1) <I>Immediate repair conditions.</I> To maintain safety, an operator must temporarily reduce operating pressure or shut down the pipeline until the operator completes the repair of these conditions.</P>
+</DIV8>
+</DIV6>
+</DIV5>

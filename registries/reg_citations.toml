@@ -1,0 +1,233 @@
+# Canonical regulatory citation and pinned eCFR edition registry (BD-066, IW-08, GATE-REG-01).
+#
+# Shared by xtask check-quotes, fpline-filing::reg_quote, fplined (reg.show/reg.diff/reg.list),
+# and downstream reg.ecfr / OB-REGWATCH derivation (BD-063 / BD-165 / P6 §47.9).
+#
+# HONESTY NOTE: The XML files under data/fixtures/bd-066/ carry provenance =
+# "synthetic_ecfr_excerpt_fixture" and are M0 verification fixtures, NOT live harvested
+# ecfr.gov versioner XML captures (which BD-063 / BD-410 own into CAS).
+
+schema = 1
+registry = "reg_citations"
+canonicalization_id = "ws-collapse-v1"
+
+[[part_pin]]
+title = 18
+part = "284"
+edition = "2026-11-27"
+effective_from = "2026-11-27"
+source_fixture = "data/fixtures/bd-066/title-18-part-284-2026-11-27.xml"
+source_sha256 = "sha256:c17a752b9155ad7f97b8c4340d8bd042bc15dd247dd361c727bc710ec49e120c"
+provenance = "synthetic_ecfr_excerpt_fixture"
+
+[[part_pin]]
+title = 18
+part = "342"
+edition = "2025-07-01"
+effective_from = "2021-07-01"
+superseded_on = "2026-07-01"
+source_fixture = "data/fixtures/bd-066/title-18-part-342-2025-07-01.xml"
+source_sha256 = "sha256:90d048e1aeee85931b24752d6fad5323b5c37ac1975930db279d531f976b8dab"
+provenance = "synthetic_ecfr_excerpt_fixture"
+
+[[part_pin]]
+title = 18
+part = "342"
+edition = "2026-11-25"
+effective_from = "2026-07-01"
+source_fixture = "data/fixtures/bd-066/title-18-part-342-2026-11-25.xml"
+source_sha256 = "sha256:e3a0594433c346758a4de266a2111f84e3865141889da609f4a8b6a0c57a14bd"
+provenance = "synthetic_ecfr_excerpt_fixture"
+
+[[part_pin]]
+title = 49
+part = "192"
+edition = "2026-11-27"
+effective_from = "2026-11-27"
+source_fixture = "data/fixtures/bd-066/title-49-part-192-2026-11-27.xml"
+source_sha256 = "sha256:ba4e8822b8f1e9d04979da76ead675651abf525038becfb7f0bb0d275d330427"
+provenance = "synthetic_ecfr_excerpt_fixture"
+
+[[citation]]
+id = "rc_18cfr_284_12_a_1"
+cite = "18 CFR 284.12(a)(1)"
+title = 18
+part = "284"
+section = "284.12"
+paragraph = "(a)(1)"
+edition = "2026-11-27"
+owning_row = "§14.11; BD-063; GATE-REG-01"
+status = "in_force"
+regime_pending = false
+quoted_span = "North American Energy Standards Board Wholesale Gas Quadrant (WGQ) Version 4.0."
+
+[[citation]]
+id = "rc_18cfr_284_12_b_1_i_b"
+cite = "18 CFR 284.12(b)(1)(i)(B)"
+title = 18
+part = "284"
+section = "284.12"
+paragraph = "(b)(1)(i)(B)"
+edition = "2026-11-27"
+owning_row = "§8.1; fpline-time GasDay"
+status = "in_force"
+regime_pending = false
+quoted_span = "A nomination taking effect on the gas day begins at 9:00 a.m. Central Clock Time (CCT)"
+
+[[citation]]
+id = "rc_18cfr_284_12_b_2_iv"
+cite = "18 CFR 284.12(b)(2)(iv)"
+title = 18
+part = "284"
+section = "284.12"
+paragraph = "(b)(2)(iv)"
+edition = "2026-11-27"
+owning_row = "§6.5; OFO notice rule"
+status = "in_force"
+regime_pending = false
+quoted_span = "notice stating when the operational flow order will begin and end"
+
+[[citation]]
+id = "rc_18cfr_284_13_d_1"
+cite = "18 CFR 284.13(d)(1)"
+title = 18
+part = "284"
+section = "284.13"
+paragraph = "(d)(1)"
+edition = "2026-11-27"
+owning_row = "§6.7; §14.11; NL-13; OB-OAC; OB-NONOTICE"
+status = "in_force"
+regime_pending = false
+quoted_span = "design capacity, operationally available capacity, scheduled quantities, and all planned and actual service outages, posted whenever capacity is scheduled"
+
+[[citation]]
+id = "rc_18cfr_342_3_a"
+cite = "18 CFR 342.3(a)"
+title = 18
+part = "342"
+section = "342.3"
+paragraph = "(a)"
+edition = "2026-11-25"
+owning_row = "§7.7; §19.6; BD-079"
+status = "in_force"
+regime_pending = false
+quoted_span = "a proposed rate change takes effect subject to refund."
+
+[[citation]]
+id = "rc_18cfr_342_3_c_hist_2025"
+cite = "18 CFR 342.3(c)"
+title = 18
+part = "342"
+section = "342.3"
+paragraph = "(c)"
+edition = "2025-07-01"
+owning_row = "§19.6; historical index cycle replay"
+status = "amended"
+regime_pending = false
+quoted_span = "the Commission publishes the annual index figure prior to June 1 for the index year beginning July 1 (historical 2021–2026 five-year review cycle)."
+
+[[citation]]
+id = "rc_18cfr_342_3_c_2026"
+cite = "18 CFR 342.3(c)"
+title = 18
+part = "342"
+section = "342.3"
+paragraph = "(c)"
+edition = "2026-11-25"
+owning_row = "§19.6; BD-076; BD-079; KA-RB-01"
+status = "in_force"
+regime_pending = false
+quoted_span = "the Commission publishes the annual index figure prior to June 1 for the index year beginning July 1 (operative 2026–2031 five-year review cycle)."
+
+[[citation]]
+id = "rc_49cfr_192_105_a"
+cite = "49 CFR 192.105(a)"
+title = 49
+part = "192"
+section = "192.105"
+paragraph = "(a)"
+edition = "2026-11-27"
+owning_row = "§11; KA-FLU-03; fpline-coupon"
+status = "in_force"
+regime_pending = false
+quoted_span = "P = (2 S t / D) × F × E × T."
+
+[[citation]]
+id = "rc_49cfr_192_712_f"
+cite = "49 CFR 192.712(f)"
+title = 49
+part = "192"
+section = "192.712"
+paragraph = "(f)"
+edition = "2026-11-27"
+owning_row = "§6.8; IntegritySme; OPEN-013"
+status = "pending_nprm"
+regime_pending = true
+pending_docket = "PHMSA-2025-0019"
+pending_fr_cite = "91 FR 42272"
+pending_comments_close = "2026-09-08"
+quoted_span = "reviewed and confirmed by a subject matter expert"
+
+[[citation]]
+id = "rc_49cfr_192_714_d_1"
+cite = "49 CFR 192.714(d)(1)"
+title = 49
+part = "192"
+section = "192.714"
+paragraph = "(d)(1)"
+edition = "2026-11-27"
+owning_row = "§6.8; §22.10; OPEN-013; GATE-REG-02"
+status = "pending_nprm"
+regime_pending = true
+pending_docket = "PHMSA-2025-0019"
+pending_fr_cite = "91 FR 42272"
+pending_comments_close = "2026-09-08"
+quoted_span = "remediate immediate repair conditions in non-high consequence areas"
+
+[[citation]]
+id = "rc_49cfr_192_933_a_1_i"
+cite = "49 CFR 192.933(a)(1)(i)"
+title = 49
+part = "192"
+section = "192.933"
+paragraph = "(a)(1)(i)"
+edition = "2026-11-27"
+owning_row = "§6.8; Deviable; FPLINE-REF-411; OPEN-013"
+status = "pending_nprm"
+regime_pending = true
+pending_docket = "PHMSA-2025-0019"
+pending_fr_cite = "91 FR 42272"
+pending_comments_close = "2026-09-08"
+quoted_span = "If an operator is unable to respond within the time limits"
+
+[[citation]]
+id = "rc_49cfr_192_933_b"
+cite = "49 CFR 192.933(b)"
+title = 49
+part = "192"
+section = "192.933"
+paragraph = "(b)"
+edition = "2026-11-27"
+owning_row = "§6.8; 180-day discovery clock; OPEN-013"
+status = "pending_nprm"
+regime_pending = true
+pending_docket = "PHMSA-2025-0019"
+pending_fr_cite = "91 FR 42272"
+pending_comments_close = "2026-09-08"
+quoted_span = "no later than 180 days after conducting an integrity assessment"
+
+[[citation]]
+id = "rc_49cfr_192_933_d_1"
+cite = "49 CFR 192.933(d)(1)"
+title = 49
+part = "192"
+section = "192.933"
+paragraph = "(d)(1)"
+edition = "2026-11-27"
+owning_row = "§6.8; return_to_service; OPEN-013"
+status = "pending_nprm"
+regime_pending = true
+pending_docket = "PHMSA-2025-0019"
+pending_fr_cite = "91 FR 42272"
+pending_comments_close = "2026-09-08"
+quoted_span = "until the operator completes the repair"
