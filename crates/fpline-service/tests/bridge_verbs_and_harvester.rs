@@ -1439,3 +1439,200 @@ fn real_multiprocess_daemon_and_harvester_over_unix_socket() {
     assert_eq!(jpath(&env_s, &["data", "receipt_count"]), &JsonValue::unsigned(1));
     assert_eq!(jpath(&env_s, &["data", "daemon_outbound_network"]), &JsonValue::Bool(false));
 }
+
+#[test]
+fn pass_a_hardening_anchor_lookup_obligation_family_ineligible_lift_and_harvester_560() {
+    let dir = temp_dir("pass_a");
+    let mut node = open_node(&dir);
+    let admin = node.sessions_mut().issue(
+        "admin-a",
+        BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::FilingWrite,
+            ServiceRoleCap::CiGateRunner,
+            ServiceRoleCap::LeadDecision,
+        ]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    // 1. Bug A9: anchor.show --anchor <anc_> returns named anchor or refuses 561 UnknownAnchor.
+    let (ex_a0, env_a0) = call(&mut node, &admin, "anchor.show", BTreeMap::new(), None);
+    assert_eq!(ex_a0, ExitCode::Ok);
+    let first_anc = jpath(&env_a0, &["data", "anchor_id"]).as_str().unwrap().to_owned();
+    let (ex_a1, env_a1) = call(
+        &mut node,
+        &admin,
+        "anchor.show",
+        BTreeMap::from([("anchor".into(), JsonValue::string(&first_anc))]),
+        None,
+    );
+    assert_eq!(ex_a1, ExitCode::Ok);
+    assert_eq!(jpath(&env_a1, &["data", "anchor_id"]).as_str(), Some(first_anc.as_str()));
+    let (ex_abad, env_abad) = call(
+        &mut node,
+        &admin,
+        "anchor.show",
+        BTreeMap::from([("anchor".into(), JsonValue::string("anc_9999999999999999"))]),
+        None,
+    );
+    assert_eq!(ex_abad, ExitCode::Conflict);
+    assert_eq!(jpath(&env_abad, &["refusal", "code"]).as_str(), Some("FPLINE-REF-561"));
+
+    // 2. Bug A6: obligation.register rejects wrong key family (non-'post') with 201 InvalidKeyFamily.
+    let (ex_fam, env_fam) = call(
+        &mut node,
+        &admin,
+        "obligation.register",
+        BTreeMap::from([
+            ("id".into(), JsonValue::string("ob-bad-fam")),
+            ("kind".into(), JsonValue::string("OB-OAC")),
+            ("event".into(), JsonValue::string("reserve")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:oac:ob-bad-fam:2025-07-01:g0"),
+    );
+    assert_eq!(ex_fam, ExitCode::Usage);
+    assert_eq!(jpath(&env_fam, &["refusal", "title"]).as_str(), Some("InvalidKeyFamily"));
+
+    // 3. Bug A4 + A1 + A3: zero-denominator FAIL does not open stop; ineligible PASS cannot lift stop; bad lift_stop bool refuses 201.
+    let (ex_z0, env_z0) = call(
+        &mut node,
+        &admin,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("FAIL")),
+            ("measured_denominators".into(), JsonValue::unsigned(0)),
+            ("reason".into(), JsonValue::string("zero denom")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:z0:g0"),
+    );
+    assert_eq!(ex_z0, ExitCode::Ok, "{env_z0:?}");
+    assert_eq!(jpath(&env_z0, &["data", "ob_m0_stop_open"]), &JsonValue::Bool(false));
+
+    // Real eligible FAIL -> opens stop.
+    let (ex_f, env_f) = call(
+        &mut node,
+        &admin,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("FAIL")),
+            ("reason".into(), JsonValue::string("real fail")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:f_elig:g0"),
+    );
+    assert_eq!(ex_f, ExitCode::Ok);
+    let gtr_fail = jpath(&env_f, &["data", "record_id"]).as_str().unwrap().to_owned();
+    assert_eq!(jpath(&env_f, &["data", "ob_m0_stop_open"]), &JsonValue::Bool(true));
+
+    // Ineligible claim_kind=D PASS MUST NOT satisfy stop-lift requirement (Bug A1)!
+    let (ex_pd, _) = call(
+        &mut node,
+        &admin,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("claim_kind".into(), JsonValue::string("D")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:p_inelig:g0"),
+    );
+    assert_eq!(ex_pd, ExitCode::Ok);
+    let (ex_lift_bad, env_lift_bad) = call(
+        &mut node,
+        &admin,
+        "gate.decision.register",
+        BTreeMap::from([
+            ("decision".into(), JsonValue::string("resume")),
+            ("cite".into(), JsonValue::string(&gtr_fail)),
+            ("reason".into(), JsonValue::string("cannot lift on D pass")),
+            ("lift_stop".into(), JsonValue::Bool(true)),
+        ]),
+        Some("fpline1:sho.deplocal.1:dec:m0:GATE-RB-01:badlift:g0"),
+    );
+    assert_eq!(ex_lift_bad, ExitCode::DomainLaw);
+    assert_eq!(jpath(&env_lift_bad, &["refusal", "code"]).as_str(), Some("FPLINE-REF-206"));
+
+    // Invalid non-bool lift_stop refuses 201 Usage (Bug A3).
+    let (ex_type, env_type) = call(
+        &mut node,
+        &admin,
+        "gate.decision.register",
+        BTreeMap::from([
+            ("decision".into(), JsonValue::string("resume")),
+            ("cite".into(), JsonValue::string(&gtr_fail)),
+            ("reason".into(), JsonValue::string("bad type")),
+            ("lift_stop".into(), JsonValue::string("yes")),
+        ]),
+        Some("fpline1:sho.deplocal.1:dec:m0:GATE-RB-01:badtype:g0"),
+    );
+    assert_eq!(ex_type, ExitCode::Usage);
+    assert_eq!(jpath(&env_type, &["refusal", "title"]).as_str(), Some("InvalidLiftStop"));
+
+    // Bug A2: gate.run --from-record returns cas_payload_verified == true.
+    let (ex_gr, env_gr) = call(
+        &mut node,
+        &admin,
+        "gate.run",
+        BTreeMap::from([("from_record".into(), JsonValue::string(&gtr_fail))]),
+        None,
+    );
+    assert_eq!(ex_gr, ExitCode::Ok, "{env_gr:?}");
+    assert_eq!(jpath(&env_gr, &["data", "cas_payload_verified"]), &JsonValue::Bool(true));
+
+    // 4. Bug A8: Harvester refuses 560 KeyConflict when completed request_id is reused with a different endpoint!
+    #[cfg(feature = "m0")]
+    {
+        use fpline_harvest::governor::{HostClass, HostConfig};
+        use fpline_service::harvester::{
+            HarvestItemOutcome, HarvestWorkItem, HarvesterConfig, HarvesterEngine, LoopbackHttpTransport,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut b = [0u8; 512];
+                let _ = s.read(&mut b);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        let hdir = temp_dir("pass_a_h560");
+        let now = 1_767_225_600i64;
+        let hosts = vec![HostConfig {
+            host: "127.0.0.1".into(),
+            class: HostClass::FederalBulk,
+            initial_backoff_seconds: 1,
+            maximum_backoff_seconds: 10,
+        }];
+        let mut cfg = HarvesterConfig::new(hdir);
+        cfg.allow_loopback = true;
+        let mut eng = HarvesterEngine::open(cfg, hosts, now).expect("open harvester");
+        let item1 = HarvestWorkItem {
+            request_id: "req-dup-560".into(),
+            source_key: "cer.one".into(),
+            feed: "cer".into(),
+            endpoint: format!("http://{addr}/one"),
+            host_class: HostClass::FederalBulk,
+            requires_api_key: false,
+            terms_resolved: true,
+            terms_reviewed_at_unix: now,
+            robots_disallowed: false,
+            expected_format: "text/plain".into(),
+        };
+        let r1 = eng.execute_batch(&[item1.clone()], &LoopbackHttpTransport, now).expect("b1");
+        let _ = srv.join();
+        assert_eq!(r1.stored_count, 1);
+
+        let mut item_conflict = item1;
+        item_conflict.endpoint = format!("http://{addr}/DIFFERENT");
+        let r2 = eng.execute_batch(&[item_conflict], &LoopbackHttpTransport, now + 5).expect("b2");
+        assert_eq!(r2.refused_count, 1);
+        assert!(matches!(r2.items[0], HarvestItemOutcome::Refused { code: 560, .. }));
+    }
+}

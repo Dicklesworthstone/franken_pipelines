@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::hash::{Hasher, hash};
 use fpline_core::{Digest, WorldId};
-use fpline_envelope::{ExitCode, IdempotencyKey, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
 use fpline_registry::canonical::CanonicalGates;
 use fpline_registry::gate_eval::{
@@ -21,10 +21,9 @@ use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
-    ServiceNode, ServiceReply, optional_opt_str_arg, request_fingerprint, scoped_idem_key,
-    wall_clock_seconds,
+    ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg, wall_clock_seconds,
 };
-use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
+use crate::idempotency::StoredIdempotencyRecord;
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 /// Decoded committed `gtr_` record from `CELL-GATE`.
@@ -530,144 +529,77 @@ impl ServiceNode {
 
     /// `fpline gate run --from-record <gtr_id>` (`BD-097` AC #5, `§44.3` G/S; L->305, `§51.11`):
     /// Offline deterministic rerun from pinned inputs. Leaves `CELL-GATE` unchanged and refuses
-    /// any pin/digest mismatch with `FPLINE-REF-614 ReplayMismatch`.
+    /// any pin/digest/CAS mismatch with `FPLINE-REF-614 ReplayMismatch`.
     pub(crate) fn handle_gate_run(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
         if matches!(session.world, WorldId::Live { .. }) || self.mode == fpline_envelope::Mode::LiveAdvisory {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-GATE"),
-                "gate.run",
-                305,
-                "WorldMismatch",
-                "gate run is refused in Live-advisory mode (§44.3 G, S; L->305).",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.run", 305, "WorldMismatch", "gate run is refused in Live-advisory mode (§44.3 G, S; L->305).", ExitCode::Authorization, vec![]);
         }
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("gate.run", &e);
         }
-        let Some(from_record) = args
-            .get("from_record")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return self.reply_refusal(
-                "gate.run",
-                201,
-                "MissingFromRecord",
-                "gate run requires --from-record <gtr_id>.",
-                ExitCode::Usage,
-                vec![],
-            );
+        let Some(from_record) = args.get("from_record").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>.", ExitCode::Usage, vec![]);
         };
         let head_before = self.ledger.head(ContextId::CellGate);
-        let Some(rec) = self
-            .replay_gate_records(None)
-            .into_iter()
-            .find(|r| r.record_id == from_record)
-        else {
-            return self.reply_refusal(
-                "gate.run",
-                201,
-                "RecordNotFound",
-                &format!("Gate record '{from_record}' not found in CELL-GATE."),
-                ExitCode::DomainLaw,
-                vec![],
-            );
+        let Some(rec) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == from_record) else {
+            return self.reply_refusal("gate.run", 201, "RecordNotFound", &format!("Gate record '{from_record}' not found in CELL-GATE."), ExitCode::DomainLaw, vec![]);
         };
-        if !rec.log_valid || rec.cas_root.is_empty() {
-            return self.reply_refusal(
-                "gate.run",
-                614,
-                "ReplayMismatch",
-                "Pinned gate record is missing valid log_digest, trace_digest, or CAS root.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
-        }
+        let mismatch = |msg: &str| self.reply_refusal("gate.run", 614, "ReplayMismatch", msg, ExitCode::DomainLaw, vec![]);
         let Ok(cas_dig) = Digest::parse_hex(&rec.cas_root) else {
-            return self.reply_refusal(
-                "gate.run",
-                614,
-                "ReplayMismatch",
-                "Pinned gate record has malformed CAS root digest.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return mismatch("Pinned gate record has missing or malformed CAS root digest.");
         };
-        if self.cas.get_verified(cas_dig).is_err() {
-            return self.reply_refusal(
-                "gate.run",
-                614,
-                "ReplayMismatch",
-                "CAS payload referenced by pinned gate record failed integrity verification.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+        if !rec.log_valid {
+            return mismatch("Pinned gate record is missing valid log_digest or trace_digest.");
+        }
+        let Ok((_, cas_bytes)) = self.cas.get_verified(cas_dig) else {
+            return mismatch("CAS payload referenced by pinned gate record failed Merkle integrity verification.");
+        };
+        let Ok(JsonValue::Object(cas_map)) = json::parse(&cas_bytes) else {
+            return mismatch("CAS payload for pinned gate record is not a valid JSON object.");
+        };
+        let cas_matches = |k: &str, expected: &str| cas_map.get(k).and_then(JsonValue::as_str) == Some(expected);
+        if !cas_matches("record_id", &rec.record_id)
+            || !cas_matches("gate_id", &rec.gate_id)
+            || !cas_matches("stage", &rec.stage)
+            || !cas_matches("outcome", &rec.outcome_str)
+            || !cas_matches("commit", &rec.commit)
+            || !cas_matches("build_profile", &rec.build_profile)
+            || !cas_matches("log_digest", &rec.log_digest.to_hex())
+            || !cas_matches("trace_digest", &rec.trace_digest.to_hex())
+        {
+            return mismatch("CAS payload contents disagree with committed CELL-GATE witness fields.");
         }
         let recomputed_digest = hash(format!("gtr:{}:{}", rec.record_id, rec.seq).as_bytes()).to_hex();
         if let Some(exp) = args.get("expected_digest").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            && exp.trim() != recomputed_digest
-            && exp.trim() != rec.cas_root
+            && exp.trim() != recomputed_digest && exp.trim() != rec.cas_root
         {
-            return self.reply_refusal(
-                "gate.run",
-                614,
-                "ReplayMismatch",
-                "Recomputed witness digest disagrees with pinned --expected-digest.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return mismatch("Recomputed witness digest disagrees with pinned --expected-digest.");
         }
-        if let Some(exp_commit) = args.get("commit").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            && exp_commit.trim() != rec.commit
-        {
-            return self.reply_refusal(
-                "gate.run",
-                614,
-                "ReplayMismatch",
-                "Pinned gate record commit disagrees with requested --commit.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+        if let Some(c) = args.get("commit").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) && c.trim() != rec.commit {
+            return mismatch("Pinned gate record commit disagrees with requested --commit.");
         }
-        if let Some(exp_prof) = args.get("profile").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            && exp_prof.trim() != rec.build_profile
-        {
-            return self.reply_refusal(
-                "gate.run",
-                614,
-                "ReplayMismatch",
-                "Pinned gate record build_profile disagrees with requested --profile.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+        if let Some(p) = args.get("profile").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) && p.trim() != rec.build_profile {
+            return mismatch("Pinned gate record build_profile disagrees with requested --profile.");
         }
         let head_after = self.ledger.head(ContextId::CellGate);
-        let mut data = BTreeMap::new();
-        data.insert("from_record".into(), JsonValue::string(&rec.record_id));
-        data.insert("gate_id".into(), JsonValue::string(&rec.gate_id));
-        data.insert("stage".into(), JsonValue::string(&rec.stage));
-        data.insert("outcome".into(), JsonValue::string(&rec.outcome_str));
-        data.insert("commit".into(), JsonValue::string(&rec.commit));
-        data.insert("build_profile".into(), JsonValue::string(&rec.build_profile));
-        data.insert("cas_root".into(), JsonValue::string(&rec.cas_root));
-        data.insert("recomputed_witness_digest".into(), JsonValue::string(&recomputed_digest));
-        data.insert("reproduced".into(), JsonValue::Bool(true));
-        data.insert("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "gate.run",
-            anchor,
-            data,
-            format!("gate run --from-record {} reproduced ({}/{})", rec.record_id, rec.gate_id, rec.stage),
-        )
+        let data = BTreeMap::from([
+            ("from_record".into(), JsonValue::string(&rec.record_id)),
+            ("gate_id".into(), JsonValue::string(&rec.gate_id)),
+            ("stage".into(), JsonValue::string(&rec.stage)),
+            ("outcome".into(), JsonValue::string(&rec.outcome_str)),
+            ("commit".into(), JsonValue::string(&rec.commit)),
+            ("build_profile".into(), JsonValue::string(&rec.build_profile)),
+            ("cas_root".into(), JsonValue::string(&rec.cas_root)),
+            ("recomputed_witness_digest".into(), JsonValue::string(&recomputed_digest)),
+            ("cas_payload_verified".into(), JsonValue::Bool(true)),
+            ("reproduced".into(), JsonValue::Bool(true)),
+            ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
+        ]);
+        self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run --from-record {} reproduced ({}/{})", rec.record_id, rec.gate_id, rec.stage))
     }
 
     fn replay_owner_decisions_and_reruns_for_gate_eval(
@@ -737,39 +669,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::CiGateRunner) {
             return self.reply_auth_err("gate.register", &e);
         }
-        let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 201, "MissingIdempotencyKey", "gate register requires --key fpline1:<world>:gate:...", ExitCode::Usage, vec![]);
+        let (canonical_key, scoped_key, req_digest) = match self.begin_keyed_write(
+            session, Some("CELL-GATE"), "gate.register", "gate", "record_id", args, idem_key,
+        ) {
+            Ok(v) => v,
+            Err(r) => return r,
         };
-        let parsed_key = match IdempotencyKey::parse(raw_key) {
-            Ok(k) => k,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![]),
-        };
-        if parsed_key.world() != self.sessions.active_world() {
-            return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 305, "WorldMismatch", "Idempotency key world mismatches active service world.", ExitCode::Authorization, vec![]);
-        }
-        if parsed_key.family() != "gate" {
-            return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 201, "InvalidKeyFamily", "gate register requires key family 'gate'.", ExitCode::Usage, vec![]);
-        }
-        let canonical_key = parsed_key.to_string();
-        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
-        let req_digest = match request_fingerprint(&session.principal_id, "gate.register", args) {
-            Ok(d) => d,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 201, "InvalidRequest", &e, ExitCode::Usage, vec![]),
-        };
-        match self.idempotency.check(&scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let mut data = BTreeMap::new();
-                data.insert("already_prepared".into(), JsonValue::Bool(true));
-                data.insert("record_id".into(), JsonValue::string(&rec.status_ref));
-                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("gate.register", anchor, data, format!("gate register replay {}", rec.status_ref));
-            }
-            IdempotencyDecision::Conflict { .. } => {
-                return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 560, "KeyConflict", "Idempotency key already committed with a different gate.register payload.", ExitCode::Conflict, vec![]);
-            }
-            IdempotencyDecision::Fresh => {}
-        }
 
         let Some(raw_gate) = args.get("gate_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
             return self.reply_refusal("gate.register", 201, "MissingGateId", "gate register requires --gate-id.", ExitCode::Usage, vec![]);
@@ -801,7 +706,23 @@ impl ServiceNode {
                 _ => return self.reply_refusal("gate.register", 201, "InvalidLogDigest", "log_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
             }
         };
-        let trace_digest = hash(format!("fpline.trace.v1:{canon_gate}:{stage}:{log_digest}").as_bytes());
+        let measured_denominators = match args.get("measured_denominators") {
+            None | Some(JsonValue::Null) => 1u64,
+            Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => match s.trim().parse::<u64>() {
+                Ok(n) => n,
+                Err(_) => return self.reply_refusal("gate.register", 201, "InvalidMeasuredDenominators", "measured_denominators must be a non-negative integer.", ExitCode::Usage, vec![]),
+            },
+            Some(_) => return self.reply_refusal("gate.register", 201, "InvalidMeasuredDenominators", "measured_denominators must be a non-negative integer.", ExitCode::Usage, vec![]),
+        };
+        let trace_digest_hex = args.get("trace_digest").and_then(JsonValue::as_str).unwrap_or("");
+        let trace_digest = if trace_digest_hex.is_empty() {
+            hash(format!("fpline.trace.v1:{canon_gate}:{stage}:{log_digest}").as_bytes())
+        } else {
+            match Digest::parse_hex(trace_digest_hex) {
+                Ok(d) if d.as_bytes() != &[0u8; 32] => d,
+                _ => return self.reply_refusal("gate.register", 201, "InvalidTraceDigest", "trace_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
+            }
+        };
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
         let anchor_digest = self
@@ -829,7 +750,7 @@ impl ServiceNode {
             ("claim_kind".into(), JsonValue::string(claim_kind)),
             ("outcome".into(), JsonValue::string(&outcome)),
             ("reason".into(), JsonValue::string(reason)),
-            ("measured_denominators".into(), JsonValue::unsigned(1)),
+            ("measured_denominators".into(), JsonValue::unsigned(measured_denominators)),
             ("log_digest".into(), JsonValue::string(log_digest.to_hex())),
             ("trace_digest".into(), JsonValue::string(trace_digest.to_hex())),
             ("recorded_at_unix".into(), JsonValue::Number(now_unix.to_string())),
@@ -932,39 +853,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::LeadDecision) {
             return self.reply_auth_err("gate.decision.register", &e);
         }
-        let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 201, "MissingIdempotencyKey", "gate decision register requires --key fpline1:<world>:dec:...", ExitCode::Usage, vec![]);
+        let (canonical_key, scoped_key, req_digest) = match self.begin_keyed_write(
+            session, Some("CELL-DEC"), "gate.decision.register", "dec", "decision_id", args, idem_key,
+        ) {
+            Ok(v) => v,
+            Err(r) => return r,
         };
-        let parsed_key = match IdempotencyKey::parse(raw_key) {
-            Ok(k) => k,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![]),
-        };
-        if parsed_key.world() != self.sessions.active_world() {
-            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 305, "WorldMismatch", "Idempotency key world mismatches active service world.", ExitCode::Authorization, vec![]);
-        }
-        if parsed_key.family() != "dec" {
-            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 201, "InvalidKeyFamily", "gate decision register requires key family 'dec'.", ExitCode::Usage, vec![]);
-        }
-        let canonical_key = parsed_key.to_string();
-        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
-        let req_digest = match request_fingerprint(&session.principal_id, "gate.decision.register", args) {
-            Ok(d) => d,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 201, "InvalidRequest", &e, ExitCode::Usage, vec![]),
-        };
-        match self.idempotency.check(&scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let mut data = BTreeMap::new();
-                data.insert("already_prepared".into(), JsonValue::Bool(true));
-                data.insert("decision_id".into(), JsonValue::string(&rec.status_ref));
-                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("gate.decision.register", anchor, data, format!("gate decision replay {}", rec.status_ref));
-            }
-            IdempotencyDecision::Conflict { .. } => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 560, "KeyConflict", "Idempotency key already committed with a different gate.decision.register payload.", ExitCode::Conflict, vec![]);
-            }
-            IdempotencyDecision::Fresh => {}
-        }
 
         let decision = args.get("decision").and_then(JsonValue::as_str).unwrap_or("").trim().to_ascii_lowercase();
         if !matches!(decision.as_str(), "stop" | "resume" | "continue") {
@@ -976,24 +870,35 @@ impl ServiceNode {
         let Some(reason) = args.get("reason").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
             return self.reply_refusal("gate.decision.register", 201, "MissingReason", "gate decision register requires non-empty --reason.", ExitCode::Usage, vec![]);
         };
-        let lifts_stop = matches!(args.get("lift_stop"), Some(JsonValue::Bool(true)));
+        let lifts_stop = match optional_bool_arg(args, "lift_stop", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("gate.decision.register", 201, "InvalidLiftStop", m, ExitCode::Usage, vec![]),
+        };
         let gtrs = self.replay_gate_records(None);
         let Some(cited) = gtrs.iter().find(|r| r.record_id == cite_gtr) else {
             return self.reply_refusal("gate.decision.register", 201, "UnknownGateRecord", &format!("Cited gate record '{cite_gtr}' not found in CELL-GATE."), ExitCode::DomainLaw, vec![]);
         };
         if decision == "resume" && lifts_stop {
-            let has_newer_pass = gtrs
-                .iter()
-                .any(|r| r.gate_id == cited.gate_id && r.seq > cited.seq && r.outcome_str == "PASS");
-            if !has_newer_pass {
-                return self.reply_refusal(
-                    "gate.decision.register",
-                    206,
-                    "StopCannotLiftWithoutNewerPass",
-                    "BD-310: a resume lifting a feature-work stop requires an eligible PASS of the failing gate on a newer cut.",
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+            let latest_eligible_seq = |outcome: &str| {
+                gtrs.iter()
+                    .filter(|r| {
+                        r.gate_id == cited.gate_id
+                            && r.seq > cited.seq
+                            && r.outcome_str == outcome
+                            && r.log_valid
+                            && r.measured_denominators > 0
+                            && r.claim_kind == ClaimKind::K
+                    })
+                    .map(|r| r.seq)
+                    .max()
+            };
+            let has_unbroken_newer_pass = match (latest_eligible_seq("PASS"), latest_eligible_seq("FAIL")) {
+                (Some(pass_seq), Some(fail_seq)) => pass_seq > fail_seq,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if !has_unbroken_newer_pass {
+                return self.reply_refusal("gate.decision.register", 206, "StopCannotLiftWithoutNewerPass", "BD-310: a resume lifting a feature-work stop requires an eligible PASS of the failing gate on a newer cut with no subsequent eligible FAIL.", ExitCode::DomainLaw, vec![]);
             }
         }
 

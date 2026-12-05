@@ -10,7 +10,7 @@ use fpline_automata::{
 };
 use fpline_core::hash::hash;
 use fpline_core::{Digest, WorldId};
-use fpline_envelope::{ExitCode, IdempotencyKey, JsonValue, Mode, json};
+use fpline_envelope::{ExitCode, JsonValue, Mode, json};
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
 use fpline_registry::canonical::{CanonicalQuestions, QuestionCard};
 use fpline_runtime::storage::{
@@ -19,10 +19,9 @@ use fpline_runtime::storage::{
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
-    ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg, request_fingerprint,
-    scoped_idem_key, wall_clock_seconds,
+    ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg, wall_clock_seconds,
 };
-use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
+use crate::idempotency::StoredIdempotencyRecord;
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 const EMBED_OBLIGATIONS_TOML: &str = include_str!("../../../registries/obligations.toml");
@@ -244,36 +243,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("obligation.register", &e);
         }
-        let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 201, "MissingIdempotencyKey", "obligation register requires --key fpline1:<world>:post:...", ExitCode::Usage, vec![]);
+        let (canonical_key, scoped_key, req_digest) = match self.begin_keyed_write(
+            session, Some("CELL-POST"), "obligation.register", "post", "obligation_id", args, idem_key,
+        ) {
+            Ok(v) => v,
+            Err(r) => return r,
         };
-        let parsed_key = match IdempotencyKey::parse(raw_key) {
-            Ok(k) => k,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![]),
-        };
-        if parsed_key.world() != self.sessions.active_world() {
-            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 305, "WorldMismatch", "Idempotency key world mismatches active service world.", ExitCode::Authorization, vec![]);
-        }
-        let canonical_key = parsed_key.to_string();
-        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
-        let req_digest = match request_fingerprint(&session.principal_id, "obligation.register", args) {
-            Ok(d) => d,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 201, "InvalidRequest", &e, ExitCode::Usage, vec![]),
-        };
-        match self.idempotency.check(&scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let mut data = BTreeMap::new();
-                data.insert("already_prepared".into(), JsonValue::Bool(true));
-                data.insert("obligation_id".into(), JsonValue::string(&rec.status_ref));
-                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("obligation.register", anchor, data, format!("obligation register replay {}", rec.status_ref));
-            }
-            IdempotencyDecision::Conflict { .. } => {
-                return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 560, "KeyConflict", "Idempotency key already committed with a different obligation.register payload.", ExitCode::Conflict, vec![]);
-            }
-            IdempotencyDecision::Fresh => {}
-        }
 
         let Some(ob_id) = args.get("id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
             return self.reply_refusal("obligation.register", 201, "MissingObligationId", "obligation register requires --id <obligation-id>.", ExitCode::Usage, vec![]);
@@ -644,7 +619,7 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
         match verb {
-            "anchor.show" => self.handle_anchor_show(session),
+            "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
             "doctor.run" => self.handle_doctor(session),
             "log.show" => self.handle_log_show(session, args),

@@ -356,6 +356,7 @@ impl HarvestTransport for PinnedCurlTransport {
                 "--silent",
                 "--show-error",
                 "--include",
+                "--raw",
                 "--max-redirs",
                 "0",
                 "--proto",
@@ -370,6 +371,7 @@ impl HarvestTransport for PinnedCurlTransport {
                 "Accept-Encoding: identity",
                 "-H",
                 &format!("User-Agent: {user_agent}"),
+                "--",
                 endpoint,
             ])
             .output()
@@ -607,9 +609,31 @@ impl HarvesterEngine {
             });
         }
 
-        // 6. Idempotent completion guard (never double-spend budget or re-fetch).
+        // 6. Idempotent completion guard (never double-spend budget; refuse 560 if reused with changed binding!).
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         if self.governor.completed(req_digest) {
+            let conflicting = self
+                .ledger
+                .batches_for(ContextId::CellSrc)
+                .into_iter()
+                .flat_map(|b| b.deltas.iter())
+                .filter(|d| d.kind == "harvest.run")
+                .filter_map(|d| json::parse(&d.payload).ok())
+                .any(|v| {
+                    v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str())
+                        && (v.get("endpoint").and_then(JsonValue::as_str) != Some(item.endpoint.as_str())
+                            || v.get("source_key").and_then(JsonValue::as_str) != Some(item.source_key.as_str()))
+                });
+            if conflicting {
+                return Ok(HarvestItemOutcome::Refused {
+                    request_id: item.request_id.clone(),
+                    source_key: item.source_key.clone(),
+                    code: 560,
+                    title: "KeyConflict".into(),
+                    detail: "request_id already committed in CELL-SRC for a different source_key or endpoint".into(),
+                    network_attempted: false,
+                });
+            }
             return Ok(HarvestItemOutcome::AlreadyCompleted {
                 request_id: item.request_id.clone(),
                 source_key: item.source_key.clone(),

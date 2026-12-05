@@ -488,7 +488,7 @@ impl ServiceNode {
             "doctor.run" => self.handle_doctor(&session),
             "log.verify" => self.handle_log_verify(&session, &req.args),
             "log.show" => self.handle_log_show(&session, &req.args),
-            "anchor.show" => self.handle_anchor_show(&session),
+            "anchor.show" => self.handle_anchor_show(&session, &req.args),
             "anchor.diff" => self.handle_anchor_diff(&session, &req.args),
             "repair.prepare" => {
                 self.handle_repair_prepare(&session, &req.args, req.idempotency_key.as_deref())
@@ -1004,30 +1004,32 @@ impl ServiceNode {
         )
     }
 
-    /// Lane-scoped `anchor.show` hiding restricted context sequences behind opaque commitment (ADR-LEAD-08).
-    pub(crate) fn handle_anchor_show(&self, session: &VerifiedSession) -> ServiceReply {
+    /// Lane-scoped `anchor.show` (`[--anchor <anc_>]`) hiding restricted context sequences behind opaque commitment (ADR-LEAD-08).
+    pub(crate) fn handle_anchor_show(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("anchor.show", &e);
         }
-        let Some(ref aid) = self.latest_anchor_id else {
-            return self.reply_refusal(
-                "anchor.show",
-                542,
-                "WriterDegraded",
-                "No anchor published.",
-                ExitCode::Degraded,
-                vec![],
-            );
+        let requested_aid = match optional_opt_str_arg(args, "anchor") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("anchor.show", 201, "InvalidAnchorArg", m, ExitCode::Usage, vec![]),
         };
-        let Some(anchor) = self.anchor_at(aid) else {
-            return self.reply_refusal(
-                "anchor.show",
-                542,
-                "WriterDegraded",
-                "Latest anchor record missing.",
-                ExitCode::Degraded,
-                vec![],
-            );
+        let anchor = if let Some(ref req_id) = requested_aid {
+            let Some(a) = self.anchor_at(req_id) else {
+                return self.reply_refusal("anchor.show", 561, "UnknownAnchor", &format!("Requested anchor '{req_id}' does not exist."), ExitCode::Conflict, vec![]);
+            };
+            a
+        } else {
+            let Some(ref aid) = self.latest_anchor_id else {
+                return self.reply_refusal("anchor.show", 542, "WriterDegraded", "No anchor published.", ExitCode::Degraded, vec![]);
+            };
+            let Some(a) = self.anchor_at(aid) else {
+                return self.reply_refusal("anchor.show", 542, "WriterDegraded", "Latest anchor record missing.", ExitCode::Degraded, vec![]);
+            };
+            a
         };
         let (lane, readable): (&str, BTreeSet<ContextId>) =
             if session.roles.contains(&ServiceRoleCap::OperatorRead) {
@@ -2599,6 +2601,50 @@ impl ServiceNode {
                 ExitCode::Usage,
                 vec![],
             )),
+        }
+    }
+
+    /// Shared strict keyed-write admission guard (world, family, idempotency replay/conflict).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_keyed_write(
+        &self,
+        session: &VerifiedSession,
+        cell: Option<&str>,
+        verb: &str,
+        expected_family: &str,
+        ref_field: &str,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> Result<(String, String, String), ServiceReply> {
+        let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(self.reply_refusal_for(Some(session), cell, verb, 201, "MissingIdempotencyKey", &format!("{verb} requires --key fpline1:<world>:{expected_family}:..."), ExitCode::Usage, vec![]));
+        };
+        let parsed_key = IdempotencyKey::parse(raw_key).map_err(|e| {
+            self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![])
+        })?;
+        if parsed_key.world() != self.sessions.active_world() {
+            return Err(self.reply_refusal_for(Some(session), cell, verb, 305, "WorldMismatch", "Idempotency key world mismatches active service world.", ExitCode::Authorization, vec![]));
+        }
+        if parsed_key.family() != expected_family {
+            return Err(self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidKeyFamily", &format!("{verb} requires key family '{expected_family}'."), ExitCode::Usage, vec![]));
+        }
+        let canonical_key = parsed_key.to_string();
+        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
+        let req_digest = request_fingerprint(&session.principal_id, verb, args).map_err(|e| {
+            self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidRequest", &e, ExitCode::Usage, vec![])
+        })?;
+        match self.idempotency.check(&scoped_key, &req_digest) {
+            IdempotencyDecision::Replay(rec) => {
+                let mut data = BTreeMap::new();
+                data.insert("already_prepared".into(), JsonValue::Bool(true));
+                data.insert(ref_field.into(), JsonValue::string(&rec.status_ref));
+                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                Err(self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("{verb} replay {}", rec.status_ref)))
+            }
+            IdempotencyDecision::Conflict { .. } => {
+                Err(self.reply_refusal_for(Some(session), cell, verb, 560, "KeyConflict", &format!("Idempotency key already committed with a different {verb} payload."), ExitCode::Conflict, vec![]))
+            }
+            IdempotencyDecision::Fresh => Ok((canonical_key, scoped_key, req_digest)),
         }
     }
 
