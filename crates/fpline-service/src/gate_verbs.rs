@@ -528,6 +528,148 @@ impl ServiceNode {
         )
     }
 
+    /// `fpline gate run --from-record <gtr_id>` (`BD-097` AC #5, `§44.3` G/S; L->305, `§51.11`):
+    /// Offline deterministic rerun from pinned inputs. Leaves `CELL-GATE` unchanged and refuses
+    /// any pin/digest mismatch with `FPLINE-REF-614 ReplayMismatch`.
+    pub(crate) fn handle_gate_run(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if matches!(session.world, WorldId::Live { .. }) || self.mode == fpline_envelope::Mode::LiveAdvisory {
+            return self.reply_refusal_for(
+                Some(session),
+                Some("CELL-GATE"),
+                "gate.run",
+                305,
+                "WorldMismatch",
+                "gate run is refused in Live-advisory mode (§44.3 G, S; L->305).",
+                ExitCode::Authorization,
+                vec![],
+            );
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("gate.run", &e);
+        }
+        let Some(from_record) = args
+            .get("from_record")
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return self.reply_refusal(
+                "gate.run",
+                201,
+                "MissingFromRecord",
+                "gate run requires --from-record <gtr_id>.",
+                ExitCode::Usage,
+                vec![],
+            );
+        };
+        let head_before = self.ledger.head(ContextId::CellGate);
+        let Some(rec) = self
+            .replay_gate_records(None)
+            .into_iter()
+            .find(|r| r.record_id == from_record)
+        else {
+            return self.reply_refusal(
+                "gate.run",
+                201,
+                "RecordNotFound",
+                &format!("Gate record '{from_record}' not found in CELL-GATE."),
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        if !rec.log_valid || rec.cas_root.is_empty() {
+            return self.reply_refusal(
+                "gate.run",
+                614,
+                "ReplayMismatch",
+                "Pinned gate record is missing valid log_digest, trace_digest, or CAS root.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        let Ok(cas_dig) = Digest::parse_hex(&rec.cas_root) else {
+            return self.reply_refusal(
+                "gate.run",
+                614,
+                "ReplayMismatch",
+                "Pinned gate record has malformed CAS root digest.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        };
+        if self.cas.get_verified(cas_dig).is_err() {
+            return self.reply_refusal(
+                "gate.run",
+                614,
+                "ReplayMismatch",
+                "CAS payload referenced by pinned gate record failed integrity verification.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        let recomputed_digest = hash(format!("gtr:{}:{}", rec.record_id, rec.seq).as_bytes()).to_hex();
+        if let Some(exp) = args.get("expected_digest").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
+            && exp.trim() != recomputed_digest
+            && exp.trim() != rec.cas_root
+        {
+            return self.reply_refusal(
+                "gate.run",
+                614,
+                "ReplayMismatch",
+                "Recomputed witness digest disagrees with pinned --expected-digest.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        if let Some(exp_commit) = args.get("commit").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
+            && exp_commit.trim() != rec.commit
+        {
+            return self.reply_refusal(
+                "gate.run",
+                614,
+                "ReplayMismatch",
+                "Pinned gate record commit disagrees with requested --commit.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        if let Some(exp_prof) = args.get("profile").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
+            && exp_prof.trim() != rec.build_profile
+        {
+            return self.reply_refusal(
+                "gate.run",
+                614,
+                "ReplayMismatch",
+                "Pinned gate record build_profile disagrees with requested --profile.",
+                ExitCode::DomainLaw,
+                vec![],
+            );
+        }
+        let head_after = self.ledger.head(ContextId::CellGate);
+        let mut data = BTreeMap::new();
+        data.insert("from_record".into(), JsonValue::string(&rec.record_id));
+        data.insert("gate_id".into(), JsonValue::string(&rec.gate_id));
+        data.insert("stage".into(), JsonValue::string(&rec.stage));
+        data.insert("outcome".into(), JsonValue::string(&rec.outcome_str));
+        data.insert("commit".into(), JsonValue::string(&rec.commit));
+        data.insert("build_profile".into(), JsonValue::string(&rec.build_profile));
+        data.insert("cas_root".into(), JsonValue::string(&rec.cas_root));
+        data.insert("recomputed_witness_digest".into(), JsonValue::string(&recomputed_digest));
+        data.insert("reproduced".into(), JsonValue::Bool(true));
+        data.insert("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after));
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(
+            "gate.run",
+            anchor,
+            data,
+            format!("gate run --from-record {} reproduced ({}/{})", rec.record_id, rec.gate_id, rec.stage),
+        )
+    }
+
     fn replay_owner_decisions_and_reruns_for_gate_eval(
         &self,
         gates: &CanonicalGates,

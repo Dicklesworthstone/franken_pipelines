@@ -538,6 +538,7 @@ impl ServiceNode {
 
         let mut step_results = Vec::new();
         let mut next_action: Option<JsonValue> = None;
+        let mut answered_by_expected_refusal = false;
 
         for (idx, step) in card.recipe.iter().enumerate() {
             // Substitute `{slot}` bindings into step args.
@@ -585,11 +586,23 @@ impl ServiceNode {
             let step_env_bytes = step_reply.envelope.encode_line().unwrap_or_default();
             let step_env_json = json::parse(step_env_bytes.trim_ascii_end())
                 .unwrap_or(JsonValue::Null);
+            let refusal_code_opt = step_env_json
+                .get("refusal")
+                .and_then(|r| r.get("code"))
+                .and_then(JsonValue::as_str)
+                .and_then(|c| c.strip_prefix("FPLINE-REF-"))
+                .and_then(|n| n.parse::<u16>().ok());
+            let expected_refusal_answer = !step_ok
+                && refusal_code_opt.is_some_and(|code| card.expected_refusals.contains(&code));
+            if expected_refusal_answer {
+                answered_by_expected_refusal = true;
+            }
             step_results.push(JsonValue::Object(BTreeMap::from([
                 ("step_index".into(), JsonValue::unsigned(idx as u64)),
                 ("verb".into(), JsonValue::string(&step.verb)),
                 ("class".into(), JsonValue::string(&step.class)),
                 ("ok".into(), JsonValue::Bool(step_ok)),
+                ("expected_refusal_answer".into(), JsonValue::Bool(expected_refusal_answer)),
                 ("exit_code".into(), JsonValue::unsigned(step_reply.exit as u64)),
                 ("envelope".into(), step_env_json),
             ])));
@@ -608,6 +621,7 @@ impl ServiceNode {
         data.insert("question".into(), JsonValue::string(&card.question));
         data.insert("pinned_anchor".into(), pinned_anchor.as_ref().map_or(JsonValue::Null, JsonValue::string));
         data.insert("authority_unchanged".into(), JsonValue::Bool(authority_unchanged));
+        data.insert("answered_by_expected_refusal".into(), JsonValue::Bool(answered_by_expected_refusal));
         data.insert("steps_executed".into(), JsonValue::unsigned(step_results.len() as u64));
         data.insert("steps".into(), JsonValue::Array(step_results));
         data.insert("next_action".into(), next_action.unwrap_or(JsonValue::Null));
@@ -641,13 +655,23 @@ impl ServiceNode {
             "gate.list" => self.handle_gate_list(session, args),
             "gate.show" => self.handle_gate_show(session, args),
             "gate.check" => self.handle_gate_check(session, args),
+            "gate.run" => self.handle_gate_run(session, args),
             "obligation.list" => self.handle_obligation_list(session, args),
+            "explain.id" | "world.explain" => self.handle_explain_id(session, args),
+            "cert.show" => self.handle_cert_show(session, args),
+            "tariff.search" => self.handle_tariff_search(session, args),
             #[cfg(feature = "m0")]
             "tariff.ceiling" => self.handle_tariff_ceiling(session, args),
+            #[cfg(feature = "m0")]
+            "ratebase.pct" => self.handle_ratebase_pct(session, args),
+            #[cfg(feature = "m0")]
+            "ratebase.kahn" => self.handle_ratebase_kahn(session, args),
             #[cfg(feature = "m0")]
             "ratebase.screen" => self.handle_ratebase_screen(session, args),
             #[cfg(feature = "m0")]
             "ratebase.known_answer" => self.handle_ratebase_known_answer(session, args),
+            #[cfg(feature = "m0")]
+            "crosswalk.normalize" => self.handle_crosswalk_normalize(session, args),
             other => self.reply_refusal(
                 "question.run",
                 201,
@@ -699,8 +723,17 @@ impl ServiceNode {
             })
             .collect();
         let mut heads = BTreeMap::new();
+        let mut since_last_anchor = BTreeMap::new();
+        let latest_anchor_ref = self.latest_anchor_id.as_deref().and_then(|id| self.anchor_at(id));
         for (ctx, h) in self.ledger.all_heads() {
             heads.insert(ctx.as_str().to_owned(), JsonValue::unsigned(h.seq));
+            let base_seq = latest_anchor_ref
+                .and_then(|a| a.contexts.get(&ctx))
+                .map_or(0, |ah| ah.seq);
+            since_last_anchor.insert(
+                ctx.as_str().to_owned(),
+                JsonValue::unsigned(h.seq.saturating_sub(base_seq)),
+            );
         }
 
         let mut data = BTreeMap::new();
@@ -718,6 +751,8 @@ impl ServiceNode {
         data.insert("health".into(), JsonValue::string(health));
         data.insert("open_obligations".into(), JsonValue::unsigned(total_open_obligations));
         data.insert("conservation_verified".into(), JsonValue::Bool(conservation_verified));
+        data.insert("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex()));
+        data.insert("since_last_anchor".into(), JsonValue::Object(since_last_anchor));
         data.insert("context_heads".into(), JsonValue::Object(heads));
         data.insert("next_actions".into(), JsonValue::Array(top3));
         let anchor = self.latest_anchor_id.clone();

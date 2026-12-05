@@ -12,7 +12,7 @@ use fpline_core::hash::{Hasher, hash};
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{
     Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Disposition, Envelope, ExitCode,
-    JsonValue, Mode, Refusal, json,
+    IdempotencyKey, JsonValue, Mode, Refusal, json,
 };
 use fpline_ledger::{
     Anchor, ContextHead, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
@@ -490,7 +490,9 @@ impl ServiceNode {
             "log.show" => self.handle_log_show(&session, &req.args),
             "anchor.show" => self.handle_anchor_show(&session),
             "anchor.diff" => self.handle_anchor_diff(&session, &req.args),
-            "repair.prepare" => self.handle_repair_prepare(&session, &req.args),
+            "repair.prepare" => {
+                self.handle_repair_prepare(&session, &req.args, req.idempotency_key.as_deref())
+            }
             "repair.run" => {
                 self.handle_repair_run(&session, &req.args, req.idempotency_key.as_deref())
             }
@@ -538,6 +540,7 @@ impl ServiceNode {
             "gate.list" => self.handle_gate_list(&session, &req.args),
             "gate.show" => self.handle_gate_show(&session, &req.args),
             "gate.check" => self.handle_gate_check(&session, &req.args),
+            "gate.run" => self.handle_gate_run(&session, &req.args),
             "gate.register" => {
                 self.handle_gate_register(&session, &req.args, req.idempotency_key.as_deref())
             }
@@ -1161,12 +1164,37 @@ impl ServiceNode {
         &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
     ) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) {
             return self.reply_auth_err("repair.prepare", &e);
         }
         if let Err(e) = self.sessions.require_interactive_human(session) {
             return self.reply_auth_err("repair.prepare", &e);
+        }
+        let mut scoped_opt: Option<(String, String)> = None;
+        if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(refusal) = self.check_optional_idem_key_world(session, "repair.prepare", raw_k) {
+                return refusal;
+            }
+            let sk = scoped_idem_key(self.sessions.active_world(), &session.principal_id, raw_k);
+            let rd = match request_fingerprint(&session.principal_id, "repair.prepare", args) {
+                Ok(d) => d,
+                Err(e) => return self.reply_refusal("repair.prepare", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]),
+            };
+            match self.idempotency.check(&sk, &rd) {
+                IdempotencyDecision::Replay(rec) => {
+                    let mut data = BTreeMap::new();
+                    data.insert("already_prepared".into(), JsonValue::Bool(true));
+                    data.insert("plan_digest".into(), JsonValue::string(&rec.status_ref));
+                    let anchor = self.latest_anchor_id.clone();
+                    return self.reply_ok("repair.prepare", anchor, data, format!("repair prepare replay {}", rec.status_ref));
+                }
+                IdempotencyDecision::Conflict { .. } => {
+                    return self.reply_refusal_for(Some(session), None, "repair.prepare", 560, "KeyConflict", "Idempotency key already committed with a different repair.prepare payload.", ExitCode::Conflict, vec![]);
+                }
+                IdempotencyDecision::Fresh => scoped_opt = Some((sk, rd)),
+            }
         }
         let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") {
             Ok(s) => s,
@@ -1238,6 +1266,15 @@ impl ServiceNode {
         );
         let plan_hex = plan.plan_digest.to_hex();
         self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
+        if let Some((sk, rd)) = scoped_opt {
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+                key: sk,
+                request_digest: rd,
+                origin_principal: session.principal_id.clone(),
+                status_ref: plan_hex.clone(),
+                outcome_json: format!("{{\"plan_digest\":\"{plan_hex}\"}}"),
+            });
+        }
         let mut data = BTreeMap::new();
         data.insert("plan_digest".into(), JsonValue::string(&plan_hex));
         data.insert("context".into(), JsonValue::string(ctx.as_str()));
@@ -1285,6 +1322,11 @@ impl ServiceNode {
             );
         };
 
+        if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(refusal) = self.check_optional_idem_key_world(session, "repair.run", raw_k)
+        {
+            return refusal;
+        }
         let scoped_key = idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
         let req_digest = match request_fingerprint(&session.principal_id, "repair.run", args) {
             Ok(d) => d,
@@ -1490,6 +1532,11 @@ impl ServiceNode {
             return self.reply_auth_err("filing.ingest", &e);
         }
 
+        if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
+            && let Some(refusal) = self.check_optional_idem_key_world(session, "filing.ingest", raw_k)
+        {
+            return refusal;
+        }
         let scoped_key = idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
         let req_digest = match request_fingerprint(&session.principal_id, "filing.ingest", args) {
             Ok(d) => d,
@@ -2090,7 +2137,7 @@ impl ServiceNode {
     }
 
     /// Tariff full-text search + unified wording lint check (`BD-019`).
-    fn handle_tariff_search(
+    pub(crate) fn handle_tariff_search(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
@@ -2388,7 +2435,7 @@ impl ServiceNode {
     }
 
     /// Authorized `cert.show` lookup (BD-045 / BD-046 PR2).
-    fn handle_cert_show(
+    pub(crate) fn handle_cert_show(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
@@ -2510,6 +2557,49 @@ impl ServiceNode {
         self.anchors.insert(anchor_id.clone(), stored);
         self.latest_anchor_id = Some(anchor_id.clone());
         Ok(anchor_id)
+    }
+
+    fn check_optional_idem_key_world(
+        &self,
+        session: &VerifiedSession,
+        verb: &str,
+        raw_k: &str,
+    ) -> Option<ServiceReply> {
+        let mut parts = raw_k.split(':');
+        if parts.next() != Some("fpline1") {
+            return None;
+        }
+        let world_seg = parts.next().unwrap_or("");
+        let has_world_prefix = world_seg.starts_with("sim.")
+            || world_seg.starts_with("shp.")
+            || world_seg.starts_with("sho.")
+            || world_seg.starts_with("live.");
+        if !has_world_prefix && raw_k.split(':').count() < 7 {
+            return None;
+        }
+        match IdempotencyKey::parse(raw_k) {
+            Ok(parsed_key) if parsed_key.world() != self.sessions.active_world() => Some(self.reply_refusal_for(
+                Some(session),
+                None,
+                verb,
+                305,
+                "WorldMismatch",
+                "Idempotency key world does not match active service world.",
+                ExitCode::Authorization,
+                vec![],
+            )),
+            Ok(_) => None,
+            Err(e) => Some(self.reply_refusal_for(
+                Some(session),
+                None,
+                verb,
+                201,
+                "InvalidIdempotencyKey",
+                &format!("invalid canonical idempotency key: {e}"),
+                ExitCode::Usage,
+                vec![],
+            )),
+        }
     }
 
     pub(crate) fn anchor_at(&self, id: &str) -> Option<&Anchor> {

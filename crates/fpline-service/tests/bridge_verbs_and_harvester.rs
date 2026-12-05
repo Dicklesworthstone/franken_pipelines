@@ -1010,3 +1010,432 @@ fn harvester_security_chunked_100_continue_and_multihost_plan_inference() {
         other => panic!("expected Stored for chunked 100-continue response, got {other:?}"),
     }
 }
+
+#[test]
+fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
+    let dir = temp_dir("bd281_grun");
+    let mut node = open_node(&dir);
+    let op_admin = node.sessions_mut().issue(
+        "op-admin",
+        BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::FilingWrite,
+            ServiceRoleCap::RepairAdmin,
+            ServiceRoleCap::Owner,
+        ]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let other_unauth = node.sessions_mut().issue(
+        "unauth-reader",
+        BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let ci_cred = node.sessions_mut().issue(
+        "ci-bot",
+        BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::CiGateRunner]),
+        CallerSurface::Service,
+        "fplined",
+        1000,
+    );
+
+    // === Part A: BD-281 keyed-write admission matrix (repair.prepare, repair.run, open.resolve) ===
+    let prep_args = BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]);
+    let prep_key = "fpline1:sho.deplocal.1:rep:cell-fil:plan1:2025-07-01:g0";
+
+    // A1: Missing key on open.resolve -> 201 Usage.
+    let (ex_nokey, _) = call(&mut node, &op_admin, "open.resolve", BTreeMap::new(), None);
+    assert_eq!(ex_nokey, ExitCode::Usage);
+
+    // A2a: Well-formed foreign Sim world key -> 305 WorldMismatch Authorization (BD-281 PR3).
+    let (ex_sim, env_sim) = call(
+        &mut node,
+        &op_admin,
+        "repair.prepare",
+        prep_args.clone(),
+        Some("fpline1:sim.w7kq2ma.000f7fff:rep:cell-fil:plan1:2025-07-01:g0"),
+    );
+    assert_eq!(ex_sim, ExitCode::Authorization, "{env_sim:?}");
+    assert_eq!(jpath(&env_sim, &["refusal", "code"]).as_str(), Some("FPLINE-REF-305"));
+
+    // A2b: Malformed Sim alias key -> 201 InvalidIdempotencyKey Usage (BD-281 PR3).
+    let (ex_mal, env_mal) = call(
+        &mut node,
+        &op_admin,
+        "repair.prepare",
+        prep_args.clone(),
+        Some("fpline1:sim.s1.01234567:rep:cell-fil:plan1:2025-07-01:g0"),
+    );
+    assert_eq!(ex_mal, ExitCode::Usage, "{env_mal:?}");
+    assert_eq!(jpath(&env_mal, &["refusal", "code"]).as_str(), Some("FPLINE-REF-201"));
+
+    // A3: First call commits plan digest; unchanged replay returns already_prepared.
+    let (ex_first, env_first) = call(&mut node, &op_admin, "repair.prepare", prep_args.clone(), Some(prep_key));
+    assert_eq!(ex_first, ExitCode::Ok, "{env_first:?}");
+    let plan_digest = jpath(&env_first, &["data", "plan_digest"]).as_str().unwrap().to_owned();
+    let (ex_rep, env_rep) = call(&mut node, &op_admin, "repair.prepare", prep_args.clone(), Some(prep_key));
+    assert_eq!(ex_rep, ExitCode::Ok);
+    assert_eq!(jpath(&env_rep, &["data", "already_prepared"]), &JsonValue::Bool(true));
+
+    // A4: Changed body on same key -> 560 KeyConflict.
+    let (ex_conf, env_conf) = call(
+        &mut node,
+        &op_admin,
+        "repair.prepare",
+        BTreeMap::from([("context".into(), JsonValue::string("CELL-SRC"))]),
+        Some(prep_key),
+    );
+    assert_eq!(ex_conf, ExitCode::Conflict);
+    assert_eq!(jpath(&env_conf, &["refusal", "code"]).as_str(), Some("FPLINE-REF-560"));
+
+    // A5: Unauthorized replay MUST fail 306 and leak ZERO bytes of original plan_digest!
+    let (ex_unauth, env_unauth) = call(&mut node, &other_unauth, "repair.prepare", prep_args.clone(), Some(prep_key));
+    assert_eq!(ex_unauth, ExitCode::Authorization);
+    let raw_unauth = String::from_utf8_lossy(&json::encode(&env_unauth).unwrap()).into_owned();
+    assert!(!raw_unauth.contains(&plan_digest), "BD-281 AC #3: unauthorized replay leaked original digest");
+
+    // A6: open.resolve first call -> stale repair.run refuses 561 -> fresh repair.prepare + repair.run advances anchor -> replay open.resolve returns already_prepared!
+    let ev_hex = "b".repeat(64);
+    let odr_args = BTreeMap::from([
+        ("open_id".into(), JsonValue::string("OPEN-001")),
+        ("decision".into(), JsonValue::string("BD-281 matrix secret decision 987654")),
+        ("evidence".into(), JsonValue::Array(vec![JsonValue::string(&ev_hex)])),
+    ]);
+    let odr_key = "fpline1:sho.deplocal.1:odr:m0:OPEN-001:bd281:g0";
+    let (ex_o1, env_o1) = call(&mut node, &op_admin, "open.resolve", odr_args.clone(), Some(odr_key));
+    assert_eq!(ex_o1, ExitCode::Ok, "{env_o1:?}");
+    let odr_id = jpath(&env_o1, &["data", "odr_id"]).as_str().unwrap().to_owned();
+
+    // Stale plan_digest from before open.resolve MUST refuse 561 StaleAnchor!
+    let (ex_stale_rr, env_stale_rr) = call(
+        &mut node,
+        &op_admin,
+        "repair.run",
+        BTreeMap::from([("digest".into(), JsonValue::string(&plan_digest))]),
+        Some("fpline1:sho.deplocal.1:rep:cell-fil:stale1:2025-07-01:g0"),
+    );
+    assert_eq!(ex_stale_rr, ExitCode::Conflict);
+    assert_eq!(jpath(&env_stale_rr, &["refusal", "code"]).as_str(), Some("FPLINE-REF-561"));
+
+    // Prepare a fresh plan at the new anchor and apply it via repair.run to advance the anchor cleanly.
+    let (ex_p2, env_p2) = call(
+        &mut node,
+        &op_admin,
+        "repair.prepare",
+        prep_args.clone(),
+        Some("fpline1:sho.deplocal.1:rep:cell-fil:plan2:2025-07-01:g0"),
+    );
+    assert_eq!(ex_p2, ExitCode::Ok, "{env_p2:?}");
+    let plan2_digest = jpath(&env_p2, &["data", "plan_digest"]).as_str().unwrap().to_owned();
+    let rrun_args = BTreeMap::from([("digest".into(), JsonValue::string(&plan2_digest))]);
+    let rrun_key = "fpline1:sho.deplocal.1:rep:cell-fil:run2:2025-07-01:g0";
+    let (ex_rr1, env_rr1) = call(&mut node, &op_admin, "repair.run", rrun_args.clone(), Some(rrun_key));
+    assert_eq!(ex_rr1, ExitCode::Ok, "{env_rr1:?}");
+    let (ex_rr2, env_rr2) = call(&mut node, &op_admin, "repair.run", rrun_args, Some(rrun_key));
+    assert_eq!(ex_rr2, ExitCode::Ok);
+    assert_eq!(jpath(&env_rr2, &["data", "already_prepared"]), &JsonValue::Bool(true));
+
+    // Replay open.resolve AFTER anchor advanced -> still already_prepared with zero second write!
+    let dec_head_before = node.ledger().head(fpline_ledger::ContextId::CellDec);
+    let (ex_o2, env_o2) = call(&mut node, &op_admin, "open.resolve", odr_args.clone(), Some(odr_key));
+    assert_eq!(ex_o2, ExitCode::Ok);
+    assert_eq!(jpath(&env_o2, &["data", "already_prepared"]), &JsonValue::Bool(true));
+    assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellDec), dec_head_before);
+
+    // Unauthorized replay of open.resolve leaks zero bytes of odr_id or decision text.
+    let (ex_ou, env_ou) = call(&mut node, &other_unauth, "open.resolve", odr_args, Some(odr_key));
+    assert_eq!(ex_ou, ExitCode::Authorization);
+    let raw_ou = String::from_utf8_lossy(&json::encode(&env_ou).unwrap()).into_owned();
+    assert!(!raw_ou.contains(&odr_id) && !raw_ou.contains("987654"));
+
+    // === Part B: BD-097 AC #5 gate.run --from-record (reproduce Ok, mismatch -> 614, Live -> 305) ===
+    let (ex_g, env_g) = call(
+        &mut node,
+        &ci_cred,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-CORE-02")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:m0:GATE-CORE-02:grun1:g0"),
+    );
+    assert_eq!(ex_g, ExitCode::Ok);
+    let gtr_id = jpath(&env_g, &["data", "record_id"]).as_str().unwrap().to_owned();
+    let gate_head_before = node.ledger().head(fpline_ledger::ContextId::CellGate);
+
+    let (ex_run_ok, env_run_ok) = call(
+        &mut node,
+        &other_unauth,
+        "gate.run",
+        BTreeMap::from([("from_record".into(), JsonValue::string(&gtr_id))]),
+        None,
+    );
+    assert_eq!(ex_run_ok, ExitCode::Ok, "{env_run_ok:?}");
+    assert_eq!(jpath(&env_run_ok, &["data", "reproduced"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&env_run_ok, &["data", "cell_gate_unchanged"]), &JsonValue::Bool(true));
+    assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellGate), gate_head_before);
+
+    let (ex_run_bad, env_run_bad) = call(
+        &mut node,
+        &other_unauth,
+        "gate.run",
+        BTreeMap::from([
+            ("from_record".into(), JsonValue::string(&gtr_id)),
+            ("expected_digest".into(), JsonValue::string(&"0".repeat(64))),
+        ]),
+        None,
+    );
+    assert_eq!(ex_run_bad, ExitCode::DomainLaw);
+    assert_eq!(jpath(&env_run_bad, &["refusal", "code"]).as_str(), Some("FPLINE-REF-614"));
+
+    // === Part C: BD-048 AC #2 expected refusal (Q-AGENT-03 missing anchor 561) + world.show since_last_anchor ===
+    let (ex_q3, env_q3) = call(
+        &mut node,
+        &op_admin,
+        "question.run",
+        BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-AGENT-03")),
+            ("from".into(), JsonValue::string("anc_9999999999999999")),
+        ]),
+        None,
+    );
+    assert_eq!(ex_q3, ExitCode::Ok, "{env_q3:?}");
+    assert_eq!(jpath(&env_q3, &["data", "authority_unchanged"]), &JsonValue::Bool(true));
+
+    let (ex_w, env_w) = call(&mut node, &op_admin, "world.show", BTreeMap::new(), None);
+    assert_eq!(ex_w, ExitCode::Ok);
+    assert!(jpath(&env_w, &["data", "questions_registry_digest"]).as_str().is_some());
+    assert!(matches!(jpath(&env_w, &["data", "since_last_anchor"]), JsonValue::Object(_)));
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn real_multiprocess_daemon_and_harvester_over_unix_socket() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+    use std::time::Duration;
+
+    let dir = temp_dir("mp_bin");
+    let sock_dir = PathBuf::from(format!(
+        "/tmp/fpl-mp-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() % 1_000_000
+    ));
+    let mut db = fs::DirBuilder::new();
+    db.recursive(true).mode(0o700);
+    db.create(&sock_dir).expect("create 0700 sock dir");
+    let sock = sock_dir.join("d.sock");
+    let op_cred_path = dir.join("op.cred.json");
+    let owner_cred_path = dir.join("owner.cred.json");
+    let ci_cred_path = dir.join("ci.cred.json");
+
+    // 1. Start real loopback HTTP server for the separate harvester OS process.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let srv = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = "pipeline,date,vol\nalliance,2025-07-01,4200\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    // 2. Spawn REAL `fplined --role daemon` with operator, owner/lead, and CI 0600 credentials.
+    let daemon_child = Command::new(env!("CARGO_BIN_EXE_fplined"))
+        .args([
+            "--role", "daemon",
+            "--data-dir", dir.to_str().unwrap(),
+            "--socket", sock.to_str().unwrap(),
+            "--credential-out", op_cred_path.to_str().unwrap(),
+            "--owner-credential-out", owner_cred_path.to_str().unwrap(),
+            "--ci-credential-out", ci_cred_path.to_str().unwrap(),
+            "--max-requests", "8",
+        ])
+        .spawn()
+        .expect("spawn fplined daemon");
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    let mut daemon_guard = ChildGuard(Some(daemon_child));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while (!ci_cred_path.is_file() || !sock.exists()) && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(ci_cred_path.is_file() && sock.exists(), "fplined daemon did not start cleanly");
+
+    let send = |cred_path: &PathBuf, verb: &str, args: BTreeMap<String, JsonValue>, idem: Option<&str>| -> JsonValue {
+        let doc = json::parse(&fs::read(cred_path).unwrap()).unwrap();
+        let mut stream = UnixStream::connect(&sock).expect("connect unix socket");
+        let req = JsonValue::Object(BTreeMap::from([
+            ("credential_id".into(), doc.get("credential_id").unwrap().clone()),
+            ("token".into(), doc.get("token").unwrap().clone()),
+            ("peer_uid".into(), doc.get("peer_uid").unwrap().clone()),
+            ("audience".into(), JsonValue::string("fplined")),
+            ("verb".into(), JsonValue::string(verb)),
+            ("args".into(), JsonValue::Object(args)),
+            ("idempotency_key".into(), idem.map_or(JsonValue::Null, JsonValue::string)),
+        ]));
+        let mut bytes = json::encode(&req).unwrap();
+        bytes.push(b'\n');
+        stream.write_all(&bytes).unwrap();
+        stream.flush().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        json::parse(line.trim_end().as_bytes()).unwrap()
+    };
+
+    // Req 1: world.show over real Unix socket.
+    let r1 = send(&op_cred_path, "world.show", BTreeMap::new(), None);
+    assert_eq!(jpath(&r1, &["exit"]).as_str(), None);
+    assert_eq!(jpath(&r1, &["envelope", "verb"]).as_str(), Some("world.show"));
+
+    // Req 2: CI registers GATE-RB-01 PASS over real Unix socket.
+    let r2 = send(
+        &ci_cred_path,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:mp1:g0"),
+    );
+    let gtr_id = jpath(&r2, &["envelope", "data", "record_id"]).as_str().unwrap().to_owned();
+
+    // Req 3: gate.run --from-record reproduces gtr_id offline over real Unix socket.
+    let r3 = send(
+        &op_cred_path,
+        "gate.run",
+        BTreeMap::from([("from_record".into(), JsonValue::string(&gtr_id))]),
+        None,
+    );
+    assert_eq!(jpath(&r3, &["envelope", "data", "reproduced"]), &JsonValue::Bool(true));
+
+    // Req 4: obligation.register reserves OB-OAC over real Unix socket.
+    let r4 = send(
+        &op_cred_path,
+        "obligation.register",
+        BTreeMap::from([
+            ("id".into(), JsonValue::string("ob-mp-1")),
+            ("kind".into(), JsonValue::string("OB-OAC")),
+            ("event".into(), JsonValue::string("reserve")),
+        ]),
+        Some("fpline1:sho.deplocal.1:post:oac:ob-mp-1:r:g0"),
+    );
+    assert_eq!(jpath(&r4, &["envelope", "data", "conservation_verified"]), &JsonValue::Bool(true));
+
+    // Req 5: explain.id resolves OB-OAC over real Unix socket.
+    let r5 = send(&op_cred_path, "explain.id", BTreeMap::from([("id".into(), JsonValue::string("OB-OAC"))]), None);
+    assert_eq!(jpath(&r5, &["envelope", "data", "kind"]).as_str(), Some("obligation"));
+
+    // Req 6: owner resolves OPEN-001 with gates_rerun=[GATE-RB-01] over real Unix socket.
+    let r6 = send(
+        &owner_cred_path,
+        "open.resolve",
+        BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Multiprocess rerun check")),
+            ("evidence".into(), JsonValue::Array(vec![JsonValue::string(&"c".repeat(64))])),
+            ("gates_rerun".into(), JsonValue::Array(vec![JsonValue::string("GATE-RB-01")])),
+        ]),
+        Some("fpline1:sho.deplocal.1:odr:m0:OPEN-001:mp1:g0"),
+    );
+    assert!(jpath(&r6, &["envelope", "data", "odr_id"]).as_str().is_some());
+
+    // Req 7: operator stages a real harvest plan via survey.source.harvest --stage-plan (zero outbound network in daemon!).
+    let r7 = send(
+        &op_cred_path,
+        "survey.source.harvest",
+        BTreeMap::from([
+            ("stage_plan".into(), JsonValue::Bool(true)),
+            ("request_id".into(), JsonValue::string("mp-req-001")),
+            ("source_key".into(), JsonValue::string("cer.mp")),
+            ("endpoint".into(), JsonValue::string(format!("http://{addr}/mp.csv"))),
+            ("host_class".into(), JsonValue::string("federal_bulk")),
+            ("terms_resolved".into(), JsonValue::Bool(true)),
+        ]),
+        None,
+    );
+    assert_eq!(jpath(&r7, &["envelope", "data", "staged"]), &JsonValue::Bool(true));
+
+    // 3a. Single-writer ledger lock enforcement: running harvester while daemon holds ledger lock MUST refuse 542!
+    let locked_out = Command::new(env!("CARGO_BIN_EXE_fplined"))
+        .args([
+            "--role", "harvester",
+            "--data-dir", dir.to_str().unwrap(),
+            "--once",
+            "--loopback-allow",
+        ])
+        .output()
+        .expect("run fplined --role harvester while locked");
+    assert!(
+        !locked_out.status.success()
+            && String::from_utf8_lossy(&locked_out.stderr).contains("FPLINE-REF-542"),
+        "expected single-writer FPLINE-REF-542 while daemon holds lock, got status={:?} stderr={}",
+        locked_out.status,
+        String::from_utf8_lossy(&locked_out.stderr)
+    );
+
+    // Req 8 (final request): close daemon cleanly so single-writer lock is released cleanly.
+    let _ = send(&op_cred_path, "world.show", BTreeMap::new(), None);
+    let status = daemon_guard.0.take().unwrap().wait().expect("wait daemon child");
+    assert!(status.success(), "daemon child exited non-zero: {status:?}");
+
+    // 3b. Spawn SEPARATE REAL OS PROCESS `fplined --role harvester --once --loopback-allow` cleanly!
+    let harv_out = Command::new(env!("CARGO_BIN_EXE_fplined"))
+        .args([
+            "--role", "harvester",
+            "--data-dir", dir.to_str().unwrap(),
+            "--once",
+            "--loopback-allow",
+        ])
+        .output()
+        .expect("run fplined --role harvester");
+    assert!(
+        harv_out.status.success(),
+        "fplined --role harvester failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&harv_out.stdout),
+        String::from_utf8_lossy(&harv_out.stderr)
+    );
+    let _ = srv.join();
+    // Staged plan was archived into processed_plans/ (never deleted!).
+    assert!(
+        dir.join("harvester").join("processed_plans").join("mp-req-001.json").is_file(),
+        "harvester --once must archive staged plan into processed_plans/ without deleting it"
+    );
+
+    // 4. Reopen daemon ServiceNode and verify CELL-SRC receipt committed by harvester OS process!
+    let mut reopened = open_node(&dir);
+    let op_re = reopened.sessions_mut().issue(
+        "op-re",
+        BTreeSet::from([ServiceRoleCap::OperatorRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let (ex_s, env_s) = call(&mut reopened, &op_re, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(ex_s, ExitCode::Ok);
+    assert_eq!(jpath(&env_s, &["data", "receipt_count"]), &JsonValue::unsigned(1));
+    assert_eq!(jpath(&env_s, &["data", "daemon_outbound_network"]), &JsonValue::Bool(false));
+}

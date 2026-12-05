@@ -41,6 +41,7 @@ fn main() -> process::ExitCode {
     let mut socket_path = PathBuf::from("./fplined-data/fplined.sock");
     let mut credential_out: Option<PathBuf> = None;
     let mut owner_credential_out: Option<PathBuf> = None;
+    let mut ci_credential_out: Option<PathBuf> = None;
     let mut max_requests: Option<usize> = None;
     let mut plan_path: Option<PathBuf> = None;
     let mut once = false;
@@ -76,6 +77,10 @@ fn main() -> process::ExitCode {
             }
             "--owner-credential-out" if i + 1 < args.len() => {
                 owner_credential_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--ci-credential-out" if i + 1 < args.len() => {
+                ci_credential_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--max-requests" if i + 1 < args.len() => {
@@ -184,6 +189,7 @@ fn main() -> process::ExitCode {
         ServiceRoleCap::FilingWrite,
         ServiceRoleCap::CertRead,
         ServiceRoleCap::RepairAdmin,
+        ServiceRoleCap::Harvester,
     ]
     .into_iter()
     .collect();
@@ -196,62 +202,16 @@ fn main() -> process::ExitCode {
         effective_uid,
     );
     let cred_path = credential_out.unwrap_or_else(|| data_dir.join("operator.cred.json"));
-    if let Some(parent) = cred_path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        eprintln!("fplined failed creating credential parent dir: {e}");
+    if let Err(e) = write_0600_credential(
+        &cred_path,
+        &bootstrap_cred.credential_id,
+        &bootstrap_cred.token,
+        effective_uid,
+        &socket_path,
+        None,
+    ) {
+        eprintln!("fplined failed writing 0600 bootstrap credential file: {e}");
         return process::ExitCode::from(5);
-    }
-    let cred_json = JsonValue::Object(BTreeMap::from([
-        (
-            "credential_id".into(),
-            JsonValue::string(&bootstrap_cred.credential_id),
-        ),
-        ("token".into(), JsonValue::string(&bootstrap_cred.token)),
-        ("peer_uid".into(), JsonValue::unsigned(u64::from(effective_uid))),
-        (
-            "socket".into(),
-            JsonValue::string(socket_path.display().to_string()),
-        ),
-    ]));
-    match json::encode(&cred_json).map_err(|e| e.to_string()).and_then(|bytes| {
-        let staging = cred_path.with_file_name(format!(
-            ".{}.staging.{}.tmp",
-            cred_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("operator.cred.json"),
-            process::id()
-        ));
-        let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&staging)
-            .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-        f.write_all(&bytes)
-            .and_then(|()| f.write_all(b"\n"))
-            .and_then(|()| f.sync_all())
-            .map_err(|e| e.to_string())?;
-        drop(f);
-        std::fs::rename(&staging, &cred_path).map_err(|e| e.to_string())?;
-        if let Some(parent) = cred_path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Ok(dir) = File::open(parent)
-        {
-            let _ = dir.sync_all();
-        }
-        Ok(())
-    }) {
-        Ok(()) => {}
-        Err(e) => {
-            eprintln!("fplined failed writing 0600 bootstrap credential file: {e}");
-            return process::ExitCode::from(5);
-        }
     }
     eprintln!(
         "fplined daemon listening on unix:{} (bootstrap credential_id={} written 0600 to {})",
@@ -265,6 +225,7 @@ fn main() -> process::ExitCode {
             ServiceRoleCap::PublicRead,
             ServiceRoleCap::OperatorRead,
             ServiceRoleCap::Owner,
+            ServiceRoleCap::LeadDecision,
         ]
         .into_iter()
         .collect();
@@ -275,58 +236,14 @@ fn main() -> process::ExitCode {
             "fplined",
             effective_uid,
         );
-        if let Some(parent) = owner_path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            eprintln!("fplined failed creating owner credential parent dir: {e}");
-            return process::ExitCode::from(5);
-        }
-        let owner_json = JsonValue::Object(BTreeMap::from([
-            (
-                "credential_id".into(),
-                JsonValue::string(&owner_cred.credential_id),
-            ),
-            ("token".into(), JsonValue::string(&owner_cred.token)),
-            ("peer_uid".into(), JsonValue::unsigned(u64::from(effective_uid))),
-            (
-                "socket".into(),
-                JsonValue::string(socket_path.display().to_string()),
-            ),
-            ("role".into(), JsonValue::string("owner")),
-        ]));
-        if let Err(e) = json::encode(&owner_json).map_err(|e| e.to_string()).and_then(|bytes| {
-            let staging = owner_path.with_file_name(format!(
-                ".{}.staging.{}.tmp",
-                owner_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("owner.cred.json"),
-                process::id()
-            ));
-            let mut f = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(&staging)
-                .map_err(|e| e.to_string())?;
-            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-            f.write_all(&bytes)
-                .and_then(|()| f.write_all(b"\n"))
-                .and_then(|()| f.sync_all())
-                .map_err(|e| e.to_string())?;
-            drop(f);
-            std::fs::rename(&staging, &owner_path).map_err(|e| e.to_string())?;
-            if let Some(parent) = owner_path.parent()
-                && !parent.as_os_str().is_empty()
-                && let Ok(dir) = File::open(parent)
-            {
-                let _ = dir.sync_all();
-            }
-            Ok(())
-        }) {
+        if let Err(e) = write_0600_credential(
+            &owner_path,
+            &owner_cred.credential_id,
+            &owner_cred.token,
+            effective_uid,
+            &socket_path,
+            Some("owner"),
+        ) {
             eprintln!("fplined failed writing 0600 owner credential file: {e}");
             return process::ExitCode::from(5);
         }
@@ -337,6 +254,38 @@ fn main() -> process::ExitCode {
         );
     }
 
+    if let Some(ci_path) = ci_credential_out {
+        let ci_roles: BTreeSet<ServiceRoleCap> = [
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::CiGateRunner,
+        ]
+        .into_iter()
+        .collect();
+        let ci_cred = node.sessions_mut().issue(
+            "ci-local",
+            ci_roles,
+            CallerSurface::Service,
+            "fplined",
+            effective_uid,
+        );
+        if let Err(e) = write_0600_credential(
+            &ci_path,
+            &ci_cred.credential_id,
+            &ci_cred.token,
+            effective_uid,
+            &socket_path,
+            Some("ci"),
+        ) {
+            eprintln!("fplined failed writing 0600 ci credential file: {e}");
+            return process::ExitCode::from(5);
+        }
+        eprintln!(
+            "fplined ci credential_id={} written 0600 to {}",
+            ci_cred.credential_id,
+            ci_path.display()
+        );
+    }
+
     match serve_unix_socket(&mut node, &socket_path, max_requests) {
         Ok(_) => process::ExitCode::from(0),
         Err(e) => {
@@ -344,6 +293,60 @@ fn main() -> process::ExitCode {
             process::ExitCode::from(5)
         }
     }
+}
+
+fn write_0600_credential(
+    path: &std::path::Path,
+    credential_id: &str,
+    token: &str,
+    peer_uid: u32,
+    socket_path: &std::path::Path,
+    role_tag: Option<&str>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut map = BTreeMap::from([
+        ("credential_id".into(), JsonValue::string(credential_id)),
+        ("token".into(), JsonValue::string(token)),
+        ("peer_uid".into(), JsonValue::unsigned(u64::from(peer_uid))),
+        ("socket".into(), JsonValue::string(socket_path.display().to_string())),
+    ]);
+    if let Some(r) = role_tag {
+        map.insert("role".into(), JsonValue::string(r));
+    }
+    let bytes = json::encode(&JsonValue::Object(map)).map_err(|e| e.to_string())?;
+    let staging = path.with_file_name(format!(
+        ".{}.staging.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("cred.json"),
+        process::id()
+    ));
+    let mut f = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&staging)
+        .map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
+    f.write_all(&bytes)
+        .and_then(|()| f.write_all(b"\n"))
+        .and_then(|()| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&staging, path).map_err(|e| e.to_string())?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(feature = "m0")]
