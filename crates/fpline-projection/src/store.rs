@@ -14,6 +14,9 @@ use crate::model::{
     ProjectionCut, ProjectionError, TariffTextRow,
 };
 use crate::segments::SegmentsEngine;
+use crate::snapshot::{
+    SnapshotRejectReason, decode_verified_snapshot, persist_snapshot_bytes,
+};
 
 enum EngineImpl {
     #[cfg(feature = "fsqlite")]
@@ -24,6 +27,33 @@ enum EngineImpl {
 /// Receipt emitted after a deterministic rebuild from authoritative log + CAS.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RebuildReceipt {
+    pub backend: ProjectionBackendKind,
+    pub batches_replayed: u64,
+    pub anchor: ProjectionCut,
+    pub projection_digest: [u8; 32],
+}
+
+/// Truthful disposition reported after attempting a disposable `FMT-PROJ-1` warm start (`BD-955`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WarmStartDisposition {
+    WarmSnapshot,
+    RebuiltFromLog { reason: SnapshotRejectReason },
+}
+
+impl WarmStartDisposition {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::WarmSnapshot => "warm_snapshot",
+            Self::RebuiltFromLog { .. } => "rebuilt_from_log",
+        }
+    }
+}
+
+/// Receipt emitted by `ProjectionStore::restore_or_rebuild_from_log`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WarmStartReceipt {
+    pub disposition: WarmStartDisposition,
     pub backend: ProjectionBackendKind,
     pub batches_replayed: u64,
     pub anchor: ProjectionCut,
@@ -94,6 +124,15 @@ impl ProjectionStore {
     }
 
     #[must_use]
+    pub fn amount_scale(&self) -> &RegisteredScale {
+        match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.amount_scale(),
+            EngineImpl::Segments(e) => e.amount_scale(),
+        }
+    }
+
+    #[must_use]
     pub fn cut(&self) -> &ProjectionCut {
         match &self.engine {
             #[cfg(feature = "fsqlite")]
@@ -108,6 +147,15 @@ impl ProjectionStore {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.high_water_marks(),
             EngineImpl::Segments(e) => e.high_water_marks(),
+        }
+    }
+
+    #[must_use]
+    pub fn hwm_digests(&self) -> BTreeMap<String, (u64, [u8; 32])> {
+        match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.hwm_digests(),
+            EngineImpl::Segments(e) => e.hwm_digests(),
         }
     }
 
@@ -303,6 +351,177 @@ impl ProjectionStore {
             projection_digest: digest,
             backend: self.backend_kind,
             evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Export a canonically ordered, CRC32C + BLAKE3 framed `FMT-PROJ-1` disposable checkpoint
+    /// usable by both `fsqlite` and `segments-only` backends (`BD-955`).
+    pub fn export_verified_snapshot(&self) -> Result<Vec<u8>, ProjectionError> {
+        self.check_read_gates(None, true)?;
+        let (frame, _digest) = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.export_verified_snapshot()?,
+            EngineImpl::Segments(e) => e.export_verified_snapshot(),
+        };
+        Ok(frame)
+    }
+
+    /// Atomically publish a verified `FMT-PROJ-1` checkpoint to `dir/filename` via `fpline-runtime`.
+    pub fn persist_warm_checkpoint(
+        &self,
+        dir: &Path,
+        filename: &str,
+    ) -> Result<[u8; 32], ProjectionError> {
+        self.check_read_gates(None, true)?;
+        let (frame, digest) = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.export_verified_snapshot()?,
+            EngineImpl::Segments(e) => e.export_verified_snapshot(),
+        };
+        persist_snapshot_bytes(dir, filename, &frame)?;
+        Ok(digest)
+    }
+
+    /// Verify `FMT-PROJ-1` bytes against authoritative `expected_hwms` and active scale; on exact
+    /// match bulk-load into the active backend, seal to `target_cut` (whose context heads must
+    /// equal `expected_hwms`), and return `Ok(Ok(new_digest))`. On ANY corruption, scale drift,
+    /// HWM mismatch, or digest disagreement, leave the store untouched and return `Ok(Err(reason))`.
+    pub fn try_warm_load_for_cut(
+        &mut self,
+        bytes: &[u8],
+        expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
+        target_cut: ProjectionCut,
+    ) -> Result<Result<[u8; 32], SnapshotRejectReason>, ProjectionError> {
+        let decoded = match decode_verified_snapshot(bytes, self.amount_scale(), expected_hwms) {
+            Ok(d) => d,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        for (ctx, &expected_seq) in &target_cut.context_heads {
+            let have_seq = decoded.hwm.get(ctx).map_or(0, |(s, _)| *s);
+            if have_seq != expected_seq {
+                return Ok(Err(SnapshotRejectReason::CutMismatch(format!(
+                    "target cut context '{ctx}' seq {expected_seq} != checkpoint hwm {have_seq}"
+                ))));
+            }
+        }
+        for (ctx, &(have_seq, _)) in &decoded.hwm {
+            let expected_seq = target_cut.context_heads.get(ctx).copied().unwrap_or(0);
+            if have_seq != expected_seq {
+                return Ok(Err(SnapshotRejectReason::CutMismatch(format!(
+                    "checkpoint hwm context '{ctx}' seq {have_seq} != target cut seq {expected_seq}"
+                ))));
+            }
+        }
+        let expected_snapshot_digest = decoded.canonical_digest;
+        match &mut self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.restore_decoded_snapshot(decoded)?,
+            EngineImpl::Segments(e) => e.restore_decoded_snapshot(decoded),
+        }
+        let restored_digest = self.canonical_digest()?;
+        if restored_digest != expected_snapshot_digest {
+            self.begin_rebuild("post-restore canonical digest mismatch");
+            return Ok(Err(SnapshotRejectReason::DigestMismatch {
+                stored: expected_snapshot_digest,
+                recomputed: restored_digest,
+            }));
+        }
+        let sealed_digest = self.seal_cut(target_cut)?;
+        self.rebuilding = None;
+        self.last_verified_digest = Some(sealed_digest);
+        Ok(Ok(sealed_digest))
+    }
+
+    /// Verify `FMT-PROJ-1` bytes against authoritative `expected_hwms` and active scale; on exact
+    /// match bulk-load into the active backend and return `Ok(true)`. On ANY corruption, scale
+    /// drift, HWM mismatch, or digest disagreement, leave the store untouched and return `Ok(false)`.
+    pub fn load_verified_snapshot(
+        &mut self,
+        bytes: &[u8],
+        expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
+    ) -> Result<bool, ProjectionError> {
+        Ok(self
+            .try_load_verified_snapshot_detailed(bytes, expected_hwms, None)?
+            .is_ok())
+    }
+
+    fn try_load_verified_snapshot_detailed(
+        &mut self,
+        bytes: &[u8],
+        expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
+        expected_cut: Option<&ProjectionCut>,
+    ) -> Result<Result<[u8; 32], SnapshotRejectReason>, ProjectionError> {
+        let decoded = match decode_verified_snapshot(bytes, self.amount_scale(), expected_hwms) {
+            Ok(d) => d,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if let Some(target_cut) = expected_cut
+            && &decoded.cut != target_cut
+        {
+            return Ok(Err(SnapshotRejectReason::CutMismatch(format!(
+                "checkpoint cut '{}' does not match target cut '{}'",
+                decoded.cut.anchor_id, target_cut.anchor_id
+            ))));
+        }
+        let expected_digest = decoded.canonical_digest;
+        match &mut self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.restore_decoded_snapshot(decoded)?,
+            EngineImpl::Segments(e) => e.restore_decoded_snapshot(decoded),
+        }
+        let post_digest = self.canonical_digest()?;
+        if post_digest != expected_digest {
+            self.begin_rebuild("post-restore canonical digest mismatch");
+            return Ok(Err(SnapshotRejectReason::DigestMismatch {
+                stored: expected_digest,
+                recomputed: post_digest,
+            }));
+        }
+        self.rebuilding = None;
+        self.last_verified_digest = Some(post_digest);
+        Ok(Ok(post_digest))
+    }
+
+    /// Attempt to warm-load `checkpoint_path` verified against `expected_hwms` and `target_cut`.
+    /// On ANY missing file, read error, bit-flip, truncation, scale mismatch, cut mismatch, or
+    /// HWM mismatch, deterministically rebuild from `batches` and return `RebuiltFromLog { reason }`.
+    pub fn restore_or_rebuild_from_log(
+        &mut self,
+        checkpoint_path: &Path,
+        expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
+        batches: &[ProjectionBatch],
+        target_cut: ProjectionCut,
+    ) -> Result<WarmStartReceipt, ProjectionError> {
+        let reject_reason = match std::fs::read(checkpoint_path) {
+            Ok(bytes) => match self.try_load_verified_snapshot_detailed(
+                &bytes,
+                expected_hwms,
+                Some(&target_cut),
+            )? {
+                Ok(digest) => {
+                    return Ok(WarmStartReceipt {
+                        disposition: WarmStartDisposition::WarmSnapshot,
+                        backend: self.backend_kind,
+                        batches_replayed: 0,
+                        anchor: target_cut,
+                        projection_digest: digest,
+                    });
+                }
+                Err(reason) => reason,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SnapshotRejectReason::Missing,
+            Err(e) => SnapshotRejectReason::IoError(e.to_string()),
+        };
+
+        let rebuilt = self.rebuild_from_log(batches, target_cut)?;
+        Ok(WarmStartReceipt {
+            disposition: WarmStartDisposition::RebuiltFromLog {
+                reason: reject_reason,
+            },
+            backend: rebuilt.backend,
+            batches_replayed: rebuilt.batches_replayed,
+            anchor: rebuilt.anchor,
+            projection_digest: rebuilt.projection_digest,
         })
     }
 

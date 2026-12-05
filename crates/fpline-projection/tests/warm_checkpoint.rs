@@ -1,0 +1,271 @@
+//! Cut-verified disposable `FMT-PROJ-1` warm-start checkpoint tests (`BD-955`, `INV-SUB-12`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fpline_core::hash::hash;
+use fpline_projection::snapshot::{FORMAT_VERSION, KIND_PROJ_SEG, MAGIC, decode_verified_snapshot};
+use fpline_projection::{
+    DEFAULT_AMOUNT_SCALE, FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut,
+    ProjectionEvent, ProjectionStore, RegisteredScale, SnapshotRejectReason, TariffTextRow,
+    WarmStartDisposition,
+};
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "fpline_proj_warm_{tag}_{}_{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn fixture_batches() -> (Vec<ProjectionBatch>, ProjectionCut, BTreeMap<String, (u64, [u8; 32])>) {
+    let d1 = *hash(b"batch-fil-1").as_bytes();
+    let d2 = *hash(b"batch-reg-1").as_bytes();
+    let b1 = ProjectionBatch {
+        context: "CELL-FIL".into(),
+        seq: 1,
+        batch_digest: d1,
+        events: vec![
+            ProjectionEvent::UpsertFilingFact(FilingFactRow {
+                fact_id: "ff_2025_001".into(),
+                context: "CELL-FIL".into(),
+                seq: 1,
+                company_id: "C000118".into(),
+                form_kind: "Form6".into(),
+                report_year: 2025,
+                schedule: "Page700".into(),
+                line_code: "L10".into(),
+                account: "400".into(),
+                amount_mantissa: 12_345_678_901_234,
+                amount_scale: 2,
+                amount_unit: "USD".into(),
+                source_cas_digest: *hash(b"cas-ff-1").as_bytes(),
+                effective_utc_ns: 1_767_225_600_000_000_000,
+                decision_utc_ns: 1_767_225_600_000_000_000,
+            }),
+            ProjectionEvent::UpsertFilingFact(FilingFactRow {
+                fact_id: "ff_2025_002".into(),
+                context: "CELL-FIL".into(),
+                seq: 1,
+                company_id: "C000118".into(),
+                form_kind: "Form6".into(),
+                report_year: 2025,
+                schedule: "Page700".into(),
+                line_code: "L11".into(),
+                account: "401".into(),
+                amount_mantissa: -42_500_000,
+                amount_scale: 2,
+                amount_unit: "USD".into(),
+                source_cas_digest: *hash(b"cas-ff-2").as_bytes(),
+                effective_utc_ns: 1_767_225_600_000_000_000,
+                decision_utc_ns: 1_767_225_600_000_000_000,
+            }),
+        ],
+    };
+    let b2 = ProjectionBatch {
+        context: "CELL-REG".into(),
+        seq: 1,
+        batch_digest: d2,
+        events: vec![ProjectionEvent::UpsertTariffText(TariffTextRow {
+            tariff_id: "trf_oil_342_3".into(),
+            context: "CELL-REG".into(),
+            seq: 1,
+            pipeline_id: "C000118".into(),
+            section_id: "18-CFR-342.3".into(),
+            title: "Oil Indexing Ceiling".into(),
+            body: "Annual July 1 ceiling multiplier computation under 18 CFR 342.3".into(),
+            effective_utc_ns: 1_782_864_000_000_000_000,
+            source_cas_digest: *hash(b"cas-trf-1").as_bytes(),
+        })],
+    };
+    let cut = ProjectionCut::from_heads(
+        "anc_0000000000000002",
+        BTreeMap::from([("CELL-FIL".into(), 1), ("CELL-REG".into(), 1)]),
+    );
+    let hwms = BTreeMap::from([("CELL-FIL".into(), (1, d1)), ("CELL-REG".into(), (1, d2))]);
+    (vec![b1, b2], cut, hwms)
+}
+
+#[test]
+fn segments_warm_checkpoint_roundtrip_and_golden_header() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = scratch_dir("seg_rt");
+
+    let mut producer = ProjectionStore::open_segments(scale.clone());
+    let rebuilt = producer
+        .rebuild_from_log(&batches, cut.clone())
+        .expect("rebuild");
+    let exported = producer.export_verified_snapshot().expect("export");
+    assert_eq!(&exported[0..4], MAGIC);
+    assert_eq!(u16::from_le_bytes([exported[4], exported[5]]), KIND_PROJ_SEG);
+    assert_eq!(u16::from_le_bytes([exported[6], exported[7]]), FORMAT_VERSION);
+
+    let saved_digest = producer
+        .persist_warm_checkpoint(&dir, "snapshot.fproj")
+        .expect("persist warm checkpoint");
+    assert_eq!(saved_digest, rebuilt.projection_digest);
+
+    let mut consumer = ProjectionStore::open_segments(scale);
+    let warm = consumer
+        .restore_or_rebuild_from_log(&dir.join("snapshot.fproj"), &hwms, &batches, cut.clone())
+        .expect("warm restore");
+    assert_eq!(warm.disposition, WarmStartDisposition::WarmSnapshot);
+    assert_eq!(warm.batches_replayed, 0);
+    assert_eq!(warm.projection_digest, rebuilt.projection_digest);
+
+    let q_prod = producer.query_filing_facts(&FilingQuery::default()).expect("prod query");
+    let q_cons = consumer.query_filing_facts(&FilingQuery::default()).expect("cons query");
+    assert_eq!(q_prod.value, q_cons.value);
+    assert_eq!(q_prod.projection_digest, q_cons.projection_digest);
+
+    let a_prod = producer
+        .aggregate_filing_amounts(&FilingQuery::default())
+        .expect("prod agg");
+    let a_cons = consumer
+        .aggregate_filing_amounts(&FilingQuery::default())
+        .expect("cons agg");
+    assert_eq!(a_prod.value, a_cons.value);
+
+    let t_prod = producer.search_tariffs("ceiling", None, false).expect("prod tariff");
+    let t_cons = consumer.search_tariffs("ceiling", None, false).expect("cons tariff");
+    assert_eq!(t_prod.value, t_cons.value);
+}
+
+#[test]
+fn warm_checkpoint_rejects_corruption_truncation_scale_hwm_and_cut_drift() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = scratch_dir("neg");
+
+    let mut producer = ProjectionStore::open_segments(scale.clone());
+    let rebuilt = producer
+        .rebuild_from_log(&batches, cut.clone())
+        .expect("rebuild");
+    let frame = producer.export_verified_snapshot().expect("export");
+
+    // 1. Single bit-flip in body triggers ChecksumMismatch and clean rebuild fallback.
+    let mut flipped = frame.clone();
+    flipped[24] ^= 0x01;
+    assert!(matches!(
+        decode_verified_snapshot(&flipped, &scale, &hwms),
+        Err(SnapshotRejectReason::ChecksumMismatch(_))
+    ));
+    let corrupt_path = dir.join("corrupt.fproj");
+    fs::write(&corrupt_path, &flipped).expect("write corrupt");
+    let mut consumer = ProjectionStore::open_segments(scale.clone());
+    let receipt = consumer
+        .restore_or_rebuild_from_log(&corrupt_path, &hwms, &batches, cut.clone())
+        .expect("fallback rebuild");
+    assert!(matches!(
+        receipt.disposition,
+        WarmStartDisposition::RebuiltFromLog {
+            reason: SnapshotRejectReason::ChecksumMismatch(_)
+        }
+    ));
+    assert_eq!(receipt.batches_replayed, batches.len() as u64);
+    assert_eq!(receipt.projection_digest, rebuilt.projection_digest);
+
+    // 2. Truncated frame rejected.
+    let truncated = &frame[..frame.len() - 7];
+    assert!(matches!(
+        decode_verified_snapshot(truncated, &scale, &hwms),
+        Err(SnapshotRejectReason::CorruptFrame(_))
+    ));
+
+    // 3. Wrong RegisteredScale rejected.
+    let wrong_scale = RegisteredScale::new("amount", 4).expect("scale 4");
+    assert!(matches!(
+        decode_verified_snapshot(&frame, &wrong_scale, &hwms),
+        Err(SnapshotRejectReason::ScaleMismatch { .. })
+    ));
+
+    // 4. Advanced HWM seq or changed batch digest rejected.
+    let mut advanced_hwms = hwms.clone();
+    advanced_hwms.insert("CELL-FIL".into(), (2, *hash(b"batch-fil-2").as_bytes()));
+    assert!(matches!(
+        decode_verified_snapshot(&frame, &scale, &advanced_hwms),
+        Err(SnapshotRejectReason::HwmMismatch(_))
+    ));
+
+    // 5. Cut anchor mismatch rejected via restore_or_rebuild_from_log.
+    let other_cut = ProjectionCut::from_heads(
+        "anc_0000000000000099",
+        BTreeMap::from([("CELL-FIL".into(), 1), ("CELL-REG".into(), 1)]),
+    );
+    let good_path = dir.join("good.fproj");
+    fs::write(&good_path, &frame).expect("write good");
+    let mut cut_consumer = ProjectionStore::open_segments(scale);
+    let cut_receipt = cut_consumer
+        .restore_or_rebuild_from_log(&good_path, &hwms, &batches, other_cut)
+        .expect("cut mismatch rebuild");
+    assert!(matches!(
+        cut_receipt.disposition,
+        WarmStartDisposition::RebuiltFromLog {
+            reason: SnapshotRejectReason::CutMismatch(_)
+        }
+    ));
+}
+
+#[cfg(feature = "fsqlite")]
+#[test]
+fn fsqlite_and_segments_warm_checkpoint_cross_backend_bit_parity() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = scratch_dir("fsqlite_parity");
+
+    let mut fsql_prod =
+        ProjectionStore::open_fsqlite_deterministic(scale.clone(), 7, 1, 1).expect("fsqlite prod");
+    let fsql_rebuilt = fsql_prod
+        .rebuild_from_log(&batches, cut.clone())
+        .expect("fsqlite rebuild");
+    fsql_prod
+        .persist_warm_checkpoint(&dir, "snapshot.fproj")
+        .expect("persist from fsqlite");
+
+    // Warm-load fsqlite-exported checkpoint into fresh fsqlite AND into fresh segments-only.
+    let mut fsql_warm =
+        ProjectionStore::open_fsqlite_deterministic(scale.clone(), 8, 1, 1).expect("fsqlite warm");
+    let fsql_receipt = fsql_warm
+        .restore_or_rebuild_from_log(&dir.join("snapshot.fproj"), &hwms, &batches, cut.clone())
+        .expect("fsqlite warm load");
+    assert_eq!(fsql_receipt.disposition, WarmStartDisposition::WarmSnapshot);
+    assert_eq!(fsql_receipt.batches_replayed, 0);
+    assert_eq!(fsql_receipt.projection_digest, fsql_rebuilt.projection_digest);
+
+    let mut seg_warm = ProjectionStore::open_segments(scale);
+    let seg_receipt = seg_warm
+        .restore_or_rebuild_from_log(&dir.join("snapshot.fproj"), &hwms, &batches, cut)
+        .expect("segments warm load");
+    assert_eq!(seg_receipt.disposition, WarmStartDisposition::WarmSnapshot);
+    assert_eq!(seg_receipt.projection_digest, fsql_rebuilt.projection_digest);
+
+    assert_eq!(
+        fsql_warm
+            .query_filing_facts(&FilingQuery::default())
+            .expect("fsql query")
+            .value,
+        seg_warm
+            .query_filing_facts(&FilingQuery::default())
+            .expect("seg query")
+            .value
+    );
+    assert_eq!(
+        fsql_warm
+            .search_tariffs("342.3", None, false)
+            .expect("fsql tariff")
+            .value,
+        seg_warm
+            .search_tariffs("342.3", None, false)
+            .expect("seg tariff")
+            .value
+    );
+}

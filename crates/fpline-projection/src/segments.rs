@@ -7,21 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use fpline_core::Digest;
-use fpline_core::hash::Hasher;
-use fpline_runtime::storage::{
-    DurabilityClass, IntegrityCheck, OsDurableFs, crc32c_portable, publish_durable_with_fs,
-};
-
 use crate::keys::{ExactAggregate, OrderedDecimalKey, RegisteredScale, checked_aggregate_i128};
 use crate::model::{
     FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut, ProjectionError, ProjectionEvent,
     TariffTextRow, compute_canonical_digest, tokenize_text,
 };
-
-const MAGIC: &[u8; 4] = b"FPLN";
-const KIND_PROJ_SEG: u16 = 0x5052;
-const FORMAT_VERSION: u16 = 1;
+use crate::snapshot::{DecodedSnapshot, encode_verified_snapshot, persist_snapshot_bytes};
 
 /// Pure-Rust deterministic projection engine backed by atomic `FMT-PROJ-1` segment snapshots.
 #[derive(Clone, Debug)]
@@ -59,6 +50,11 @@ impl SegmentsEngine {
     }
 
     #[must_use]
+    pub fn amount_scale(&self) -> &RegisteredScale {
+        &self.amount_scale
+    }
+
+    #[must_use]
     pub fn cut(&self) -> &ProjectionCut {
         &self.cut
     }
@@ -69,6 +65,11 @@ impl SegmentsEngine {
             .iter()
             .map(|(ctx, (seq, _))| (ctx.clone(), *seq))
             .collect()
+    }
+
+    #[must_use]
+    pub fn hwm_digests(&self) -> BTreeMap<String, (u64, [u8; 32])> {
+        self.hwm.clone()
     }
 
     /// Apply one committed authoritative batch in strict sequence order.
@@ -285,86 +286,48 @@ impl SegmentsEngine {
         )
     }
 
+    /// Encode a verified `FMT-PROJ-1` snapshot byte frame and return `(frame_bytes, canonical_digest)`.
+    #[must_use]
+    pub fn export_verified_snapshot(&self) -> (Vec<u8>, [u8; 32]) {
+        let ordered_facts: Vec<(OrderedDecimalKey, &FilingFactRow)> = self
+            .amount_index
+            .iter()
+            .filter_map(|(k, id)| self.facts.get(id).map(|(_, row)| (*k, row)))
+            .collect();
+        let ordered_tariffs: Vec<&TariffTextRow> = self.tariffs.values().collect();
+        encode_verified_snapshot(
+            &self.amount_scale,
+            &self.cut,
+            &self.hwm,
+            &ordered_facts,
+            &ordered_tariffs,
+        )
+    }
+
+    /// Bulk-restore a previously verified `DecodedSnapshot` without replaying individual batches.
+    pub fn restore_decoded_snapshot(&mut self, decoded: DecodedSnapshot) {
+        self.clear();
+        for (key, row) in decoded.facts {
+            self.amount_index.insert((key, row.fact_id.clone()));
+            self.facts.insert(row.fact_id.clone(), (key, row));
+        }
+        for row in decoded.tariffs {
+            for tok in tokenize_text(&format!("{} {}", row.title, row.body)) {
+                self.tariff_inverted
+                    .entry(tok)
+                    .or_default()
+                    .insert(row.tariff_id.clone());
+            }
+            self.tariffs.insert(row.tariff_id.clone(), row);
+        }
+        self.hwm = decoded.hwm;
+        self.cut = decoded.cut;
+    }
+
     /// Persist a framed, CRC32C + BLAKE3 verified `FMT-PROJ-1` snapshot atomically via `fpline-runtime`.
     pub fn persist_snapshot(&self, dir: &Path) -> Result<[u8; 32], ProjectionError> {
-        let digest = self.canonical_digest();
-        let mut body = Vec::new();
-        body.extend_from_slice(&digest);
-        write_str(&mut body, &self.cut.anchor_id);
-        body.extend_from_slice(&self.cut.anchor_digest);
-        body.extend_from_slice(&(self.hwm.len() as u32).to_le_bytes());
-        for (ctx, (seq, bd)) in &self.hwm {
-            write_str(&mut body, ctx);
-            body.extend_from_slice(&seq.to_le_bytes());
-            body.extend_from_slice(bd);
-        }
-        body.extend_from_slice(&(self.facts.len() as u32).to_le_bytes());
-        for (key, id) in &self.amount_index {
-            if let Some((_, row)) = self.facts.get(id) {
-                body.extend_from_slice(key.as_bytes());
-                write_str(&mut body, &row.fact_id);
-                write_str(&mut body, &row.context);
-                body.extend_from_slice(&row.seq.to_le_bytes());
-                write_str(&mut body, &row.company_id);
-                write_str(&mut body, &row.form_kind);
-                body.extend_from_slice(&row.report_year.to_le_bytes());
-                write_str(&mut body, &row.schedule);
-                write_str(&mut body, &row.line_code);
-                write_str(&mut body, &row.account);
-                body.extend_from_slice(&row.amount_mantissa.to_le_bytes());
-                body.push(row.amount_scale);
-                write_str(&mut body, &row.amount_unit);
-                body.extend_from_slice(&row.source_cas_digest);
-                body.extend_from_slice(&row.effective_utc_ns.to_le_bytes());
-                body.extend_from_slice(&row.decision_utc_ns.to_le_bytes());
-            }
-        }
-        body.extend_from_slice(&(self.tariffs.len() as u32).to_le_bytes());
-        for row in self.tariffs.values() {
-            write_str(&mut body, &row.tariff_id);
-            write_str(&mut body, &row.context);
-            body.extend_from_slice(&row.seq.to_le_bytes());
-            write_str(&mut body, &row.pipeline_id);
-            write_str(&mut body, &row.section_id);
-            write_str(&mut body, &row.title);
-            write_str(&mut body, &row.body);
-            body.extend_from_slice(&row.effective_utc_ns.to_le_bytes());
-            body.extend_from_slice(&row.source_cas_digest);
-        }
-
-        let mut frame = Vec::with_capacity(16 + body.len() + 36);
-        frame.extend_from_slice(MAGIC);
-        frame.extend_from_slice(&KIND_PROJ_SEG.to_le_bytes());
-        frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-        frame.extend_from_slice(&(body.len() as u64).to_le_bytes());
-        frame.extend_from_slice(&body);
-        let crc = crc32c_portable(&frame);
-        frame.extend_from_slice(&crc.to_le_bytes());
-        let mut h = Hasher::new();
-        h.update(&frame);
-        let frame_hash = *h.finalize().as_bytes();
-        frame.extend_from_slice(&frame_hash);
-
-        let full_hash = fpline_core::hash::hash(&frame);
-        let mut fs = OsDurableFs::default();
-        publish_durable_with_fs(
-            &mut fs,
-            dir,
-            "projection.seg",
-            &frame,
-            IntegrityCheck::Blake3(full_hash),
-            DurabilityClass::Checkpoint,
-            false,
-        )
-        .map_err(|e| ProjectionError::Backend {
-            detail: e.to_string(),
-        })?;
-        let _ = Digest::from_bytes(frame_hash);
+        let (frame, digest) = self.export_verified_snapshot();
+        persist_snapshot_bytes(dir, "projection.seg", &frame)?;
         Ok(digest)
     }
-}
-
-fn write_str(buf: &mut Vec<u8>, s: &str) {
-    buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
-    buf.extend_from_slice(s.as_bytes());
 }

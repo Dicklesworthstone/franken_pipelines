@@ -13,6 +13,7 @@ pub mod fsqlite_engine;
 pub mod keys;
 pub mod model;
 pub mod segments;
+pub mod snapshot;
 pub mod store;
 
 pub use keys::{
@@ -24,4 +25,5 @@ pub use model::{
     ProjectionCut, ProjectionError, ProjectionEvent, TariffTextRow,
 };
 pub use segments::SegmentsEngine;
-pub use store::{ProjectionStore, RebuildReceipt};
+pub use snapshot::{DecodedSnapshot, SnapshotRejectReason};
+pub use store::{ProjectionStore, RebuildReceipt, WarmStartDisposition, WarmStartReceipt};

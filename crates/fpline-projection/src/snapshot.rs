@@ -1,0 +1,565 @@
+//! Disposable, cut-verified `FMT-PROJ-1` projection warm-start checkpoints (`BD-955`, `SLO-SUB-08`).
+//!
+//! Projections are strictly disposable derived views (`INV-SUB-12`). Every checkpoint binds the
+//! exact `RegisteredScale`, sealed `ProjectionCut`, per-context high-water marks `(seq, batch_digest)`,
+//! canonically sorted filing facts and tariff text rows, and the canonical BLAKE3 `projection_digest`,
+//! wrapped in an `FPLN` frame protected by both CRC32C and BLAKE3. Any missing file, byte corruption,
+//! truncation, scale mismatch, cut mismatch, or HWM drift rejects warm-load and triggers a clean
+//! deterministic genesis rebuild from the authority log.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use fpline_core::hash::{Hasher, hash};
+use fpline_runtime::storage::{
+    DurabilityClass, IntegrityCheck, OsDurableFs, crc32c_portable, publish_durable_with_fs,
+};
+
+use crate::keys::{OrderedDecimalKey, RegisteredScale};
+use crate::model::{
+    FilingFactRow, ProjectionCut, ProjectionError, TariffTextRow, compute_canonical_digest,
+};
+
+pub const MAGIC: &[u8; 4] = b"FPLN";
+pub const KIND_PROJ_SEG: u16 = 0x5052;
+pub const FORMAT_VERSION: u16 = 1;
+const HEADER_BYTES: usize = 16;
+const TRAILER_BYTES: usize = 36;
+const MAX_SNAPSHOT_ROWS: usize = 5_000_000;
+const MAX_SNAPSHOT_STR_BYTES: usize = 16 * 1024 * 1024;
+
+/// Decoded, cryptographically verified `FMT-PROJ-1` checkpoint ready to bulk-load.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedSnapshot {
+    pub canonical_digest: [u8; 32],
+    pub amount_scale: RegisteredScale,
+    pub cut: ProjectionCut,
+    pub hwm: BTreeMap<String, (u64, [u8; 32])>,
+    pub facts: Vec<(OrderedDecimalKey, FilingFactRow)>,
+    pub tariffs: Vec<TariffTextRow>,
+}
+
+/// Typed reason a disposable warm checkpoint was rejected before triggering deterministic rebuild.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotRejectReason {
+    Missing,
+    IoError(String),
+    CorruptFrame(String),
+    ChecksumMismatch(String),
+    ScaleMismatch {
+        expected_column: String,
+        expected_scale: u8,
+        found_column: String,
+        found_scale: u8,
+    },
+    HwmMismatch(String),
+    CutMismatch(String),
+    DigestMismatch {
+        stored: [u8; 32],
+        recomputed: [u8; 32],
+    },
+}
+
+impl std::fmt::Display for SnapshotRejectReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => write!(f, "warm checkpoint missing"),
+            Self::IoError(msg) => write!(f, "warm checkpoint read error: {msg}"),
+            Self::CorruptFrame(msg) => write!(f, "corrupt FMT-PROJ-1 frame: {msg}"),
+            Self::ChecksumMismatch(msg) => write!(f, "FMT-PROJ-1 integrity check failed: {msg}"),
+            Self::ScaleMismatch {
+                expected_column,
+                expected_scale,
+                found_column,
+                found_scale,
+            } => write!(
+                f,
+                "scale mismatch: expected {expected_column}@{expected_scale}, found {found_column}@{found_scale}"
+            ),
+            Self::HwmMismatch(msg) => write!(f, "high-water-mark mismatch: {msg}"),
+            Self::CutMismatch(msg) => write!(f, "sealed cut mismatch: {msg}"),
+            Self::DigestMismatch { .. } => {
+                write!(f, "recomputed projection_digest disagreed with checkpoint header")
+            }
+        }
+    }
+}
+
+/// Encode a canonically ordered, CRC32C + BLAKE3 framed `FMT-PROJ-1` checkpoint.
+pub fn encode_verified_snapshot(
+    amount_scale: &RegisteredScale,
+    cut: &ProjectionCut,
+    hwm: &BTreeMap<String, (u64, [u8; 32])>,
+    ordered_facts: &[(OrderedDecimalKey, &FilingFactRow)],
+    ordered_tariffs: &[&TariffTextRow],
+) -> (Vec<u8>, [u8; 32]) {
+    let digest = compute_canonical_digest(amount_scale, cut, hwm, ordered_facts, ordered_tariffs);
+    let mut body = Vec::new();
+    body.extend_from_slice(&digest);
+    write_str(&mut body, &amount_scale.column);
+    body.push(amount_scale.scale);
+    write_str(&mut body, &cut.anchor_id);
+    body.extend_from_slice(&cut.anchor_digest);
+    body.extend_from_slice(&(cut.context_heads.len() as u32).to_le_bytes());
+    for (ctx, seq) in &cut.context_heads {
+        write_str(&mut body, ctx);
+        body.extend_from_slice(&seq.to_le_bytes());
+    }
+    body.extend_from_slice(&(hwm.len() as u32).to_le_bytes());
+    for (ctx, (seq, bd)) in hwm {
+        write_str(&mut body, ctx);
+        body.extend_from_slice(&seq.to_le_bytes());
+        body.extend_from_slice(bd);
+    }
+    body.extend_from_slice(&(ordered_facts.len() as u32).to_le_bytes());
+    for (key, row) in ordered_facts {
+        body.extend_from_slice(key.as_bytes());
+        write_str(&mut body, &row.fact_id);
+        write_str(&mut body, &row.context);
+        body.extend_from_slice(&row.seq.to_le_bytes());
+        write_str(&mut body, &row.company_id);
+        write_str(&mut body, &row.form_kind);
+        body.extend_from_slice(&row.report_year.to_le_bytes());
+        write_str(&mut body, &row.schedule);
+        write_str(&mut body, &row.line_code);
+        write_str(&mut body, &row.account);
+        body.extend_from_slice(&row.amount_mantissa.to_le_bytes());
+        body.push(row.amount_scale);
+        write_str(&mut body, &row.amount_unit);
+        body.extend_from_slice(&row.source_cas_digest);
+        body.extend_from_slice(&row.effective_utc_ns.to_le_bytes());
+        body.extend_from_slice(&row.decision_utc_ns.to_le_bytes());
+    }
+    body.extend_from_slice(&(ordered_tariffs.len() as u32).to_le_bytes());
+    for row in ordered_tariffs {
+        write_str(&mut body, &row.tariff_id);
+        write_str(&mut body, &row.context);
+        body.extend_from_slice(&row.seq.to_le_bytes());
+        write_str(&mut body, &row.pipeline_id);
+        write_str(&mut body, &row.section_id);
+        write_str(&mut body, &row.title);
+        write_str(&mut body, &row.body);
+        body.extend_from_slice(&row.effective_utc_ns.to_le_bytes());
+        body.extend_from_slice(&row.source_cas_digest);
+    }
+
+    let mut frame = Vec::with_capacity(HEADER_BYTES + body.len() + TRAILER_BYTES);
+    frame.extend_from_slice(MAGIC);
+    frame.extend_from_slice(&KIND_PROJ_SEG.to_le_bytes());
+    frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    frame.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    frame.extend_from_slice(&body);
+    let crc = crc32c_portable(&frame);
+    frame.extend_from_slice(&crc.to_le_bytes());
+    let mut h = Hasher::new();
+    h.update(&frame);
+    let frame_hash = *h.finalize().as_bytes();
+    frame.extend_from_slice(&frame_hash);
+    (frame, digest)
+}
+
+/// Atomically publish `FMT-PROJ-1` bytes to `dir/filename` via `fpline-runtime` (zero `rm` syscalls).
+pub fn persist_snapshot_bytes(
+    dir: &Path,
+    filename: &str,
+    frame: &[u8],
+) -> Result<(), ProjectionError> {
+    let full_hash = hash(frame);
+    let mut fs = OsDurableFs::default();
+    publish_durable_with_fs(
+        &mut fs,
+        dir,
+        filename,
+        frame,
+        IntegrityCheck::Blake3(full_hash),
+        DurabilityClass::Checkpoint,
+        false,
+    )
+    .map_err(|e| ProjectionError::Backend {
+        detail: e.to_string(),
+    })?;
+    Ok(())
+}
+
+/// Strictly decode and verify a disposable `FMT-PROJ-1` checkpoint against `expected_scale`
+/// and authoritative `expected_hwms`. Rejects any corruption, truncation, scale drift, HWM
+/// mismatch, unsealed cut, or canonical digest mismatch.
+pub fn decode_verified_snapshot(
+    bytes: &[u8],
+    expected_scale: &RegisteredScale,
+    expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
+) -> Result<DecodedSnapshot, SnapshotRejectReason> {
+    if bytes.len() < HEADER_BYTES + TRAILER_BYTES {
+        return Err(SnapshotRejectReason::CorruptFrame(format!(
+            "frame too short ({} bytes)",
+            bytes.len()
+        )));
+    }
+    if &bytes[0..4] != MAGIC {
+        return Err(SnapshotRejectReason::CorruptFrame("bad magic".into()));
+    }
+    let kind = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if kind != KIND_PROJ_SEG {
+        return Err(SnapshotRejectReason::CorruptFrame(format!(
+            "unexpected frame kind 0x{kind:04x}"
+        )));
+    }
+    let version = u16::from_le_bytes([bytes[6], bytes[7]]);
+    if version != FORMAT_VERSION {
+        return Err(SnapshotRejectReason::CorruptFrame(format!(
+            "unsupported FMT-PROJ-1 version {version}"
+        )));
+    }
+    let declared_body_len = u64::from_le_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    let actual_body_len = (bytes.len() - HEADER_BYTES - TRAILER_BYTES) as u64;
+    if declared_body_len != actual_body_len {
+        return Err(SnapshotRejectReason::CorruptFrame(format!(
+            "body length mismatch: header declares {declared_body_len}, frame has {actual_body_len}"
+        )));
+    }
+
+    let hash_offset = bytes.len() - 32;
+    let crc_offset = bytes.len() - 36;
+    let stored_hash = &bytes[hash_offset..];
+    let mut h = Hasher::new();
+    h.update(&bytes[..hash_offset]);
+    let computed_hash = *h.finalize().as_bytes();
+    if computed_hash.as_slice() != stored_hash {
+        return Err(SnapshotRejectReason::ChecksumMismatch(
+            "BLAKE3 trailer mismatch".into(),
+        ));
+    }
+    let stored_crc = u32::from_le_bytes([
+        bytes[crc_offset],
+        bytes[crc_offset + 1],
+        bytes[crc_offset + 2],
+        bytes[crc_offset + 3],
+    ]);
+    let computed_crc = crc32c_portable(&bytes[..crc_offset]);
+    if computed_crc != stored_crc {
+        return Err(SnapshotRejectReason::ChecksumMismatch(format!(
+            "CRC32C mismatch: stored 0x{stored_crc:08x} != computed 0x{computed_crc:08x}"
+        )));
+    }
+
+    let mut cur = Cursor::new(&bytes[HEADER_BYTES..crc_offset]);
+    let stored_digest = cur.read_array32()?;
+    let found_column = cur.read_str()?;
+    let found_scale = cur.read_u8()?;
+    if found_column != expected_scale.column || found_scale != expected_scale.scale {
+        return Err(SnapshotRejectReason::ScaleMismatch {
+            expected_column: expected_scale.column.clone(),
+            expected_scale: expected_scale.scale,
+            found_column,
+            found_scale,
+        });
+    }
+    let amount_scale = RegisteredScale::new(found_column, found_scale)
+        .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+
+    let anchor_id = cur.read_str()?;
+    let anchor_digest = cur.read_array32()?;
+    let head_count = cur.read_count("cut.context_heads")?;
+    let mut context_heads = BTreeMap::new();
+    for _ in 0..head_count {
+        let ctx = cur.read_str()?;
+        let seq = cur.read_u64()?;
+        if context_heads.insert(ctx.clone(), seq).is_some() {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "duplicate context head '{ctx}'"
+            )));
+        }
+    }
+    let cut = ProjectionCut {
+        anchor_id,
+        anchor_digest,
+        context_heads,
+    };
+
+    let hwm_count = cur.read_count("hwm")?;
+    let mut hwm = BTreeMap::new();
+    for _ in 0..hwm_count {
+        let ctx = cur.read_str()?;
+        let seq = cur.read_u64()?;
+        let batch_digest = cur.read_array32()?;
+        if hwm.insert(ctx.clone(), (seq, batch_digest)).is_some() {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "duplicate HWM context '{ctx}'"
+            )));
+        }
+    }
+
+    // Verify sealed cut consistency against HWM and exact equality against authoritative expected_hwms.
+    for (ctx, &cut_seq) in &cut.context_heads {
+        let hwm_seq = hwm.get(ctx).map_or(0, |(s, _)| *s);
+        if cut_seq != hwm_seq {
+            return Err(SnapshotRejectReason::CutMismatch(format!(
+                "context '{ctx}' cut seq {cut_seq} != checkpoint hwm {hwm_seq}"
+            )));
+        }
+    }
+    for (ctx, &(hwm_seq, _)) in &hwm {
+        let cut_seq = cut.context_heads.get(ctx).copied().unwrap_or(0);
+        if hwm_seq != cut_seq {
+            return Err(SnapshotRejectReason::CutMismatch(format!(
+                "context '{ctx}' checkpoint hwm {hwm_seq} != cut seq {cut_seq}"
+            )));
+        }
+    }
+    if !hwms_equal(&hwm, expected_hwms) {
+        return Err(SnapshotRejectReason::HwmMismatch(format!(
+            "checkpoint HWMs ({} contexts) do not match authoritative ledger HWMs ({} contexts)",
+            hwm.len(),
+            expected_hwms.len()
+        )));
+    }
+
+    let fact_count = cur.read_count("facts")?;
+    let mut facts = Vec::with_capacity(fact_count);
+    let mut seen_facts = BTreeSet::new();
+    for _ in 0..fact_count {
+        let stored_key_bytes = cur.read_array16()?;
+        let stored_key = OrderedDecimalKey::from_slice(&stored_key_bytes)
+            .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+        let fact_id = cur.read_str()?;
+        let context = cur.read_str()?;
+        let seq = cur.read_u64()?;
+        let company_id = cur.read_str()?;
+        let form_kind = cur.read_str()?;
+        let report_year = cur.read_u32()?;
+        let schedule = cur.read_str()?;
+        let line_code = cur.read_str()?;
+        let account = cur.read_str()?;
+        let amount_mantissa = cur.read_i128()?;
+        let row_scale = cur.read_u8()?;
+        let amount_unit = cur.read_str()?;
+        let source_cas_digest = cur.read_array32()?;
+        let effective_utc_ns = cur.read_i64()?;
+        let decision_utc_ns = cur.read_i64()?;
+        if !seen_facts.insert(fact_id.clone()) {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "duplicate fact_id '{fact_id}'"
+            )));
+        }
+        let row = FilingFactRow {
+            fact_id,
+            context,
+            seq,
+            company_id,
+            form_kind,
+            report_year,
+            schedule,
+            line_code,
+            account,
+            amount_mantissa,
+            amount_scale: row_scale,
+            amount_unit,
+            source_cas_digest,
+            effective_utc_ns,
+            decision_utc_ns,
+        };
+        let (_, computed_key) = row
+            .ordered_amount_key(&amount_scale)
+            .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+        if computed_key != stored_key {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "stored OrderedDecimalKey disagreed with exact row value for '{}'",
+                row.fact_id
+            )));
+        }
+        facts.push((computed_key, row));
+    }
+
+    let tariff_count = cur.read_count("tariffs")?;
+    let mut tariffs = Vec::with_capacity(tariff_count);
+    let mut seen_tariffs = BTreeSet::new();
+    for _ in 0..tariff_count {
+        let tariff_id = cur.read_str()?;
+        let context = cur.read_str()?;
+        let seq = cur.read_u64()?;
+        let pipeline_id = cur.read_str()?;
+        let section_id = cur.read_str()?;
+        let title = cur.read_str()?;
+        let body = cur.read_str()?;
+        let effective_utc_ns = cur.read_i64()?;
+        let source_cas_digest = cur.read_array32()?;
+        if !seen_tariffs.insert(tariff_id.clone()) {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "duplicate tariff_id '{tariff_id}'"
+            )));
+        }
+        tariffs.push(TariffTextRow {
+            tariff_id,
+            context,
+            seq,
+            pipeline_id,
+            section_id,
+            title,
+            body,
+            effective_utc_ns,
+            source_cas_digest,
+        });
+    }
+
+    if !cur.is_eof() {
+        return Err(SnapshotRejectReason::CorruptFrame(format!(
+            "unexpected {} trailing bytes in body",
+            cur.remaining()
+        )));
+    }
+
+    // Enforce canonical ordering before computing digest.
+    facts.sort_by(|(ka, ra), (kb, rb)| ka.cmp(kb).then_with(|| ra.fact_id.cmp(&rb.fact_id)));
+    tariffs.sort_by(|a, b| a.tariff_id.cmp(&b.tariff_id));
+
+    let fact_refs: Vec<(OrderedDecimalKey, &FilingFactRow)> =
+        facts.iter().map(|(k, r)| (*k, r)).collect();
+    let tariff_refs: Vec<&TariffTextRow> = tariffs.iter().collect();
+    let recomputed =
+        compute_canonical_digest(&amount_scale, &cut, &hwm, &fact_refs, &tariff_refs);
+    if recomputed != stored_digest {
+        return Err(SnapshotRejectReason::DigestMismatch {
+            stored: stored_digest,
+            recomputed,
+        });
+    }
+
+    Ok(DecodedSnapshot {
+        canonical_digest: stored_digest,
+        amount_scale,
+        cut,
+        hwm,
+        facts,
+        tariffs,
+    })
+}
+
+fn hwms_equal(
+    actual: &BTreeMap<String, (u64, [u8; 32])>,
+    expected: &BTreeMap<String, (u64, [u8; 32])>,
+) -> bool {
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for k in actual.keys() {
+        keys.insert(k.as_str());
+    }
+    for k in expected.keys() {
+        keys.insert(k.as_str());
+    }
+    for ctx in keys {
+        let a = actual.get(ctx).copied().unwrap_or((0, [0u8; 32]));
+        let e = expected.get(ctx).copied().unwrap_or((0, [0u8; 32]));
+        if a != e {
+            return false;
+        }
+    }
+    true
+}
+
+fn write_str(buf: &mut Vec<u8>, s: &str) {
+    buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    buf.extend_from_slice(s.as_bytes());
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    const fn is_eof(&self) -> bool {
+        self.pos == self.bytes.len()
+    }
+
+    fn take(&mut self, n: usize) -> Result<&'a [u8], SnapshotRejectReason> {
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or_else(|| SnapshotRejectReason::CorruptFrame("cursor overflow".into()))?;
+        if end > self.bytes.len() {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "truncated snapshot: needed {n} bytes with {} remaining",
+                self.remaining()
+            )));
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, SnapshotRejectReason> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn read_u32(&mut self) -> Result<u32, SnapshotRejectReason> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_u64(&mut self) -> Result<u64, SnapshotRejectReason> {
+        let b = self.take(8)?;
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn read_i64(&mut self) -> Result<i64, SnapshotRejectReason> {
+        let b = self.take(8)?;
+        Ok(i64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn read_i128(&mut self) -> Result<i128, SnapshotRejectReason> {
+        let b = self.take(16)?;
+        let mut arr = [0u8; 16];
+        arr.copy_from_slice(b);
+        Ok(i128::from_le_bytes(arr))
+    }
+
+    fn read_array16(&mut self) -> Result<[u8; 16], SnapshotRejectReason> {
+        let b = self.take(16)?;
+        let mut arr = [0u8; 16];
+        arr.copy_from_slice(b);
+        Ok(arr)
+    }
+
+    fn read_array32(&mut self) -> Result<[u8; 32], SnapshotRejectReason> {
+        let b = self.take(32)?;
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(b);
+        Ok(arr)
+    }
+
+    fn read_count(&mut self, label: &str) -> Result<usize, SnapshotRejectReason> {
+        let count = self.read_u32()? as usize;
+        if count > MAX_SNAPSHOT_ROWS {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "{label} count {count} exceeds maximum {MAX_SNAPSHOT_ROWS}"
+            )));
+        }
+        Ok(count)
+    }
+
+    fn read_str(&mut self) -> Result<String, SnapshotRejectReason> {
+        let len = self.read_u32()? as usize;
+        if len > MAX_SNAPSHOT_STR_BYTES {
+            return Err(SnapshotRejectReason::CorruptFrame(format!(
+                "string length {len} exceeds maximum {MAX_SNAPSHOT_STR_BYTES}"
+            )));
+        }
+        let raw = self.take(len)?;
+        std::str::from_utf8(raw)
+            .map(ToOwned::to_owned)
+            .map_err(|e| SnapshotRejectReason::CorruptFrame(format!("invalid UTF-8: {e}")))
+    }
+}

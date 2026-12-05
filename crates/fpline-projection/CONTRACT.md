@@ -23,8 +23,9 @@ Authoritative committed `ProjectionBatch` records (per-context monotonic `seq`,
 
 `ProjectedAnswer<T>` carrying the query result, the exact `ProjectionCut` anchor
 at which it was served, the canonical portable BLAKE3 `projection_digest`, the
-active `ProjectionBackendKind`, and `ClassifiedOutput::DisplayOnly`. Rebuilds
-return a `RebuildReceipt`.
+active `ProjectionBackendKind`, and `OutputClass::Exact`. Rebuilds return a
+`RebuildReceipt`; disposable `FMT-PROJ-1` warm-start attempts return a
+`WarmStartReceipt` reporting `WarmSnapshot` vs `RebuiltFromLog { reason }`.
 
 ## Invariants
 
@@ -60,8 +61,10 @@ and cut produce identical canonical BLAKE3 digests across both `fsqlite` and
 
 ## Evidence class of outputs
 
-Derived index views (`ClassifiedOutput::DisplayOnly`). Projections never confer
-authority; the authority log and CAS remain the sole source of truth.
+Derived index views carrying `OutputClass::Exact` for deterministic ordering and
+checked `i128` aggregation over projected facts. Projections remain strictly
+disposable and never confer authority (`INV-SUB-12`); the authority log and CAS
+remain the sole source of truth.
 
 ## Validity domain
 
@@ -76,11 +79,19 @@ boundary and extreme negative values, inexact scale refusal, checked `i128`
 aggregation, Form 2/6 2020–2025 dataset parity between `fsqlite` and
 `segments-only`, deterministic rebuilds through `ConnectionEnv::new_with_root_cx`,
 540/541 freshness refusals, and drift detection -> discard -> identical digest
-recovery.
+recovery. `tests/warm_checkpoint.rs` tests cut-verified disposable `FMT-PROJ-1`
+checkpoint export/restore parity across both `fsqlite` and `segments-only`
+backends and negative controls (bit-flip, truncation, scale mismatch, HWM drift,
+and cut mismatch fallback to genesis rebuild).
 
 ## Known gaps
 
-M0 ships in-memory `fsqlite` connections (`default-features = false` matching
-`franken-stack.lock` `FD-FSQL-00` `features = []`) rebuilt from log/CAS and
-atomic `FMT-PROJ-1` segment snapshots under `segments-only`. Large-scale stage
-`f` reference-host 10-minute SLO timing receipts belong to `BD-100`.
+M0 ships in-memory `fsqlite` connections (`default-features = false`,
+`features = ["native"]` matching `franken-stack.lock` `FD-FSQL-00` and
+`crates/fpline-projection/Cargo.toml`) backed by atomic, disposable, cut-verified
+`FMT-PROJ-1` warm-start checkpoints (`export_verified_snapshot`,
+`persist_warm_checkpoint`, `load_verified_snapshot`, `restore_or_rebuild_from_log`)
+shared across both `fsqlite` and `segments-only` backends, falling back to full
+deterministic log/CAS rebuild on any mismatch or corruption (`INV-SUB-12`).
+Large-scale stage `f` reference-host 10-minute SLO timing receipts (`GATE-STORE-01`,
+`SLO-SUB-08`) belong to `BD-100` and `BD-282`.

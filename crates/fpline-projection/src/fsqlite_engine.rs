@@ -23,6 +23,7 @@ use crate::model::{
     FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut, ProjectionError, ProjectionEvent,
     TariffTextRow, compute_canonical_digest, tokenize_text,
 };
+use crate::snapshot::{DecodedSnapshot, encode_verified_snapshot};
 
 /// Dedicated worker stack size (16 MiB) for unoptimized debug-mode `fsqlite` SQL execution.
 const FSQLITE_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
@@ -121,6 +122,12 @@ enum WorkerCmd {
         query_text: String,
         reply: Sender<Result<Vec<TariffTextRow>, ProjectionError>>,
     },
+    RestoreSnapshot {
+        facts: Vec<(OrderedDecimalKey, FilingFactRow)>,
+        tariffs: Vec<TariffTextRow>,
+        hwm: BTreeMap<String, (u64, [u8; 32])>,
+        reply: Sender<Result<(), ProjectionError>>,
+    },
     InjectDrift {
         fact_id: String,
         corrupted_account: String,
@@ -198,6 +205,19 @@ impl FsqliteWorker {
                         }
                         WorkerCmd::SearchTariffs { query_text, reply } => {
                             let res = worker_search_tariffs(&conn, &query_text);
+                            let _ = reply.send(res);
+                        }
+                        WorkerCmd::RestoreSnapshot {
+                            facts,
+                            tariffs,
+                            hwm,
+                            reply,
+                        } => {
+                            let res = open_conn(&root_cx).and_then(|fresh| {
+                                worker_restore_snapshot(&fresh, &facts, &tariffs, &hwm)?;
+                                conn = fresh;
+                                Ok(())
+                            });
                             let _ = reply.send(res);
                         }
                         WorkerCmd::InjectDrift {
@@ -391,6 +411,43 @@ fn worker_apply_batch(
 }
 
 #[inline(never)]
+fn worker_restore_snapshot(
+    conn: &Connection,
+    facts: &[(OrderedDecimalKey, FilingFactRow)],
+    tariffs: &[TariffTextRow],
+    hwm: &BTreeMap<String, (u64, [u8; 32])>,
+) -> Result<(), ProjectionError> {
+    block_on_inline(conn.execute("BEGIN")).map_err(|e| ProjectionError::Backend {
+        detail: format!("fsqlite restore BEGIN failed: {e}"),
+    })?;
+    for (key, row) in facts {
+        if let Err(err) = worker_insert_filing_fact(conn, *key, row) {
+            let _ = block_on_inline(conn.execute("ROLLBACK"));
+            return Err(err);
+        }
+    }
+    for row in tariffs {
+        if let Err(err) = worker_insert_tariff_doc(conn, row) {
+            let _ = block_on_inline(conn.execute("ROLLBACK"));
+            return Err(err);
+        }
+    }
+    for (ctx, (seq, digest)) in hwm {
+        if let Err(err) = worker_update_hwm(conn, ctx, *seq, digest) {
+            let _ = block_on_inline(conn.execute("ROLLBACK"));
+            return Err(err);
+        }
+    }
+    if let Err(e) = block_on_inline(conn.execute("COMMIT")) {
+        let _ = block_on_inline(conn.execute("ROLLBACK"));
+        return Err(ProjectionError::Backend {
+            detail: format!("fsqlite restore COMMIT failed: {e}"),
+        });
+    }
+    Ok(())
+}
+
+#[inline(never)]
 fn worker_query_filing_facts(
     conn: &Connection,
     query: &FilingQuery,
@@ -541,6 +598,11 @@ impl FsqliteEngine {
     }
 
     #[must_use]
+    pub fn amount_scale(&self) -> &RegisteredScale {
+        &self.amount_scale
+    }
+
+    #[must_use]
     pub fn cut(&self) -> &ProjectionCut {
         &self.cut
     }
@@ -551,6 +613,11 @@ impl FsqliteEngine {
             .iter()
             .map(|(ctx, (seq, _))| (ctx.clone(), *seq))
             .collect()
+    }
+
+    #[must_use]
+    pub fn hwm_digests(&self) -> BTreeMap<String, (u64, [u8; 32])> {
+        self.hwm.clone()
     }
 
     /// Apply one authoritative committed batch in strict sequence order inside an `fsqlite` transaction.
@@ -698,6 +765,45 @@ impl FsqliteEngine {
             &keyed,
             &tariff_refs,
         ))
+    }
+
+    /// Encode a verified `FMT-PROJ-1` snapshot byte frame from the current `fsqlite` state.
+    pub fn export_verified_snapshot(&self) -> Result<(Vec<u8>, [u8; 32]), ProjectionError> {
+        let facts = self.query_filing_facts(&FilingQuery::default())?;
+        let tariffs = self.search_tariffs("")?;
+        let mut keyed = Vec::with_capacity(facts.len());
+        for row in &facts {
+            let (_, key) = row.ordered_amount_key(&self.amount_scale)?;
+            keyed.push((key, row));
+        }
+        let tariff_refs: Vec<&TariffTextRow> = tariffs.iter().collect();
+        Ok(encode_verified_snapshot(
+            &self.amount_scale,
+            &self.cut,
+            &self.hwm,
+            &keyed,
+            &tariff_refs,
+        ))
+    }
+
+    /// Bulk-restore a previously verified `DecodedSnapshot` inside a single `BEGIN`/`COMMIT` transaction.
+    pub fn restore_decoded_snapshot(
+        &mut self,
+        decoded: DecodedSnapshot,
+    ) -> Result<(), ProjectionError> {
+        let (reply, rx) = mpsc::channel();
+        self.worker.send(WorkerCmd::RestoreSnapshot {
+            facts: decoded.facts,
+            tariffs: decoded.tariffs,
+            hwm: decoded.hwm.clone(),
+            reply,
+        })?;
+        rx.recv().map_err(|_| ProjectionError::Backend {
+            detail: "fsqlite worker dropped restore_snapshot reply".into(),
+        })??;
+        self.hwm = decoded.hwm;
+        self.cut = decoded.cut;
+        Ok(())
     }
 
     /// Corrupt one SQL column directly (for testing doctor drift detection and rebuild).
