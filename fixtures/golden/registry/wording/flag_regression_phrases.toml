@@ -1,0 +1,5 @@
+# Independent fixed trigger-phrase fixture for BD-019 wording regression tests.
+# Kept outside `crates/` so `xtask check-flags` sees zero normalized D-02 flag phrases
+# in Rust source while tests remain 100% independent of `registries/wording.toml` patterns.
+w013_banned = "Mainline section is cleared for return to service."
+w013_allowed = "Line restart authorization remains solely with the licensed operator."

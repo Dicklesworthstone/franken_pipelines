@@ -111,16 +111,63 @@ fn wording_lint_loads_registry_covers_all_ten_flags_and_exempts_source_bound_quo
     assert_eq!(quote.excerpt_digest(), hash(excerpt.as_bytes()));
     assert_eq!(quote.text(), excerpt);
 
-    let v_quote = lint.check_segments(
+    let v_quote_unattached = lint.check_segments(
+        RenderContext::Ratebase,
+        &[
+            TextSegment::Authored("The screen notes the Commission order excerpt:".into()),
+            TextSegment::ValidatedQuote(quote.clone()),
+        ],
+    );
+    assert!(
+        !v_quote_unattached.passed,
+        "fail-closed: WordingLint with empty default catalog must NOT exempt quotes"
+    );
+    assert_eq!(v_quote_unattached.validated_quotes_exempted, 0);
+    assert_eq!(v_quote_unattached.authored_segments_checked, 2);
+
+    let trusted_lint = lint.clone().with_trusted_catalog(catalog.clone());
+    let v_quote = trusted_lint.check_segments(
         RenderContext::Ratebase,
         &[
             TextSegment::Authored("The screen notes the Commission order excerpt:".into()),
             TextSegment::ValidatedQuote(quote),
         ],
     );
-    assert!(v_quote.passed, "catalog-admitted source-bound quotes must be exempt by type");
+    assert!(v_quote.passed, "quotes registered in linter's trusted catalog must be exempt by type");
     assert_eq!(v_quote.validated_quotes_exempted, 1);
     assert_eq!(v_quote.authored_segments_checked, 1);
+
+    // ScarletDesert trust-boundary control (BD-019): a caller-built rogue catalog holding a local
+    // draft and self-issued receipt digest MUST NOT exempt the quote when passed to `trusted_lint`!
+    let mut rogue_catalog = AdmittedSourceCatalog::new();
+    let rogue_local = b"The pipe is fit for service.";
+    rogue_catalog
+        .admit(
+            PrimarySourceAuthority::CfrEdition,
+            "49 CFR Part 192 (2025-10-01)",
+            hash(rogue_local),
+            hash(b"self-issued-rogue-receipt"),
+        )
+        .expect("rogue caller can populate their own local catalog");
+    let rogue_quote = ValidatedQuote::bind_from_catalog(
+        &rogue_catalog,
+        "49 CFR Part 192 (2025-10-01)",
+        rogue_local,
+        "The pipe is fit for service.",
+    )
+    .expect("rogue quote binds against caller's rogue catalog");
+    let v_rogue = trusted_lint.check_segments(
+        RenderContext::AllRenders,
+        &[TextSegment::ValidatedQuote(rogue_quote)],
+    );
+    assert!(
+        !v_rogue.passed,
+        "quote bound from untrusted caller catalog MUST be linted as authored prose and refused"
+    );
+    assert_eq!(v_rogue.validated_quotes_exempted, 0);
+    assert_eq!(v_rogue.authored_segments_checked, 1);
+    assert_eq!(v_rogue.findings[0].rule_id, "W-001");
+    assert_eq!(v_rogue.findings[0].refusal_code, 307);
 
     // Adjacent authored segments split either mid-word or at a word boundary without trailing spaces
     // must BOTH still trip the wording lint.
@@ -257,17 +304,23 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
     let d_w012 = Digest::parse_hex("94e485a6111e5f153242de1b4186462ff4febb6063515007756b0953183ecd4d").unwrap();
     let d_w013 = Digest::parse_hex("5bd3eb9f75600093dbec2634a01b75fe5f4e53ede5156b39b95fee9d60e8e5b7").unwrap();
 
-    // Read W-013's trigger phrase from registries/wording.toml so no normalized D-02 flag
-    // literal appears in Rust test source (`xtask check-flags` / GATE-CORE-02 invariant),
-    // while keeping the expected flag digest `d_w013` independently pinned above.
-    let w013_pattern = lint
-        .rules()
-        .iter()
-        .find(|r| r.id == "W-013")
-        .expect("W-013 rule present in wording.toml")
-        .pattern
-        .as_str();
-    let w013_banned = format!("Mainline section is {w013_pattern}.");
+    // Load fixed W-013 phrases from external non-Rust fixture (completely independent of
+    // `registries/wording.toml` patterns while keeping `crates/` free of normalized D-02 phrases).
+    let w013_fixture = fs::read_to_string(
+        repo_root().join("fixtures/golden/registry/wording/flag_regression_phrases.toml"),
+    )
+    .expect("read fixtures/golden/registry/wording/flag_regression_phrases.toml");
+    let extract_kv = |key: &str| -> String {
+        w013_fixture
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix(key)?.trim().strip_prefix('=')?.trim();
+                Some(rest.trim_matches('"').to_owned())
+            })
+            .unwrap_or_else(|| panic!("missing key {key} in flag_regression_phrases.toml"))
+    };
+    let w013_banned = extract_kv("w013_banned");
+    let w013_allowed = extract_kv("w013_allowed");
 
     // 10 distinct flag templates pinned to independent flag digests (never copied from `lint.rules()`).
     let flag_specs: [(Digest, RenderContext, &str, &str); 10] = [
@@ -329,7 +382,7 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
             d_w013,
             RenderContext::AllRenders,
             w013_banned.as_str(),
-            "Line restart authorization remains solely with the licensed operator.",
+            w013_allowed.as_str(),
         ),
     ];
 
@@ -434,6 +487,24 @@ fn wording_corpus_evaluator_tracks_all_ten_flags_per_flag_allowed_fp_and_order_i
         "swapping W-001 and W-002 flag_ids must trigger 60 false negatives (30 + 30) against independent digests"
     );
     assert!(!swapped_score.meets_threshold());
+
+    // ScarletDesert W-013 pattern-mutation control (078deed Finding 1): replacing W-013's pattern
+    // in `registries/wording.toml` with an unrelated phrase MUST trigger 30 false negatives against
+    // the independent fixed-phrase fixture!
+    let w013_orig_pat = lint.rules().iter().find(|r| r.id == "W-013").unwrap().pattern.clone();
+    let mutated_w013_toml = raw_wording.replacen(
+        &format!("pattern = \"{w013_orig_pat}\""),
+        "pattern = \"sample readiness placeholder\"",
+        1,
+    );
+    assert_ne!(mutated_w013_toml, raw_wording, "W-013 pattern mutation must apply");
+    let mutated_w013_lint = WordingLint::load(&mutated_w013_toml).expect("mutated wording.toml loads");
+    let mutated_w013_score = mutated_w013_lint.evaluate_corpus(&synthetic_corpus);
+    assert_eq!(
+        mutated_w013_score.false_negatives, 30,
+        "weakening W-013's pattern must surface 30 false negatives against the independent fixture"
+    );
+    assert!(!mutated_w013_score.meets_threshold());
 
     // Mixed label-form unification (BD-019 Finding 3b): two allowed W-009 sentences — one labelled
     // with string `expected_flag_id` and one labelled with `expected_flag_digest` — MUST collapse
@@ -928,9 +999,48 @@ fn open_queue_validates_gate_open_01_dates_exact_scoped_gates_and_distinct_odr_i
     assert!(is_registered_gate_id("KILL-EXPLICIT-WORLD"));
     assert!(is_registered_gate_id("KILL-EXPLICIT-WORLD/M3/build"));
     assert!(is_registered_gate_id("INT-AS-001"));
+    // §52.3 line 19596: KILL-DONATE/M6/cards/<tranche-id> requires concrete tranche keys (no aggregate!).
+    assert!(is_registered_gate_id("KILL-DONATE/M6/cards/T1"));
+    assert!(is_registered_gate_id("KILL-DONATE/M6/cards/T2"));
+    assert!(is_registered_gate_id("KILL-DONATE/M6/cards/tranche-01"));
+    assert!(!is_registered_gate_id("KILL-DONATE/M6/cards"));
+    assert!(!is_registered_gate_id("KILL-DONATE/M6/cards/"));
+    assert!(!is_registered_gate_id("KILL-DONATE/M6/cards/all"));
+    assert!(!is_registered_gate_id("KILL-DONATE/M6/cards/aggregate"));
+    assert!(!is_registered_gate_id("KILL-DONATE/M6/cards/T1/extra"));
     assert!(!is_registered_gate_id("GATE-OPEN-01/bogus"));
     assert!(!is_registered_gate_id("KILL-EXPLICIT-WORLD/bogus"));
     assert!(!is_registered_gate_id("GATE-NONEXISTENT-99"));
+
+    // Plan-derived §52.3 parity check: every backtick-scoped stage ID registered in §52.3 of
+    // COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md must be accepted (substituting concrete tranche T1
+    // for `<tranche-id>` and confirming the bare aggregate is rejected).
+    let plan_path = repo_root().join("COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md");
+    if let Ok(plan_text) = fs::read_to_string(&plan_path)
+        && let Some(s52_start) = plan_text.find("### 52.3")
+        && let Some(rel_end) = plan_text[s52_start..].find("### 52.4")
+    {
+        let sec = &plan_text[s52_start..s52_start + rel_end];
+        let mut checked_scoped = 0usize;
+        for chunk in sec.split('`').skip(1).step_by(2) {
+            let is_gate_prefix = chunk.starts_with("GATE-")
+                || chunk.starts_with("KA-")
+                || chunk.starts_with("KILL-")
+                || chunk.starts_with("INT-");
+            if is_gate_prefix && chunk.contains('/') && !chunk.contains(' ') {
+                if chunk.contains("<tranche-id>") {
+                    let concrete = chunk.replace("<tranche-id>", "T1");
+                    assert!(is_registered_gate_id(&concrete), "concrete tranche '{concrete}' missing");
+                    let agg = chunk.trim_end_matches("/<tranche-id>");
+                    assert!(!is_registered_gate_id(agg), "aggregate '{agg}' must be rejected");
+                } else {
+                    assert!(is_registered_gate_id(chunk), "§52.3 scoped stage '{chunk}' missing from allowlist");
+                }
+                checked_scoped += 1;
+            }
+        }
+        assert!(checked_scoped >= 100, "expected >= 100 §52.3 scoped stages verified, got {checked_scoped}");
+    }
 
     // Strict ISO date / UTC timestamp parser checks.
     assert!(parse_iso_timestamp_unix_secs("2026-11-30").is_ok());
@@ -979,10 +1089,17 @@ fn open_queue_validates_gate_open_01_dates_exact_scoped_gates_and_distinct_odr_i
         "GATE-DET-01".into(),
         "GATE-SYS-01/M0/coverage".into(),
         "KILL-EXPLICIT-WORLD/M3/build".into(),
+        "KILL-DONATE/M6/cards/T1".into(),
         "INT-AS-001".into(),
     ];
     OwnerDecisionRecord::build(canonical_gates)
         .expect("canonical base and staged rerun gates from §52.3 must be accepted");
+
+    let mut agg_gate = mk_input(None, None);
+    agg_gate.gates_rerun = vec!["KILL-DONATE/M6/cards".into()];
+    let err_agg = OwnerDecisionRecord::build(agg_gate)
+        .expect_err("aggregate KILL-DONATE/M6/cards must be refused by OwnerDecisionRecord::build");
+    assert_eq!(err_agg.field, "gates_rerun");
 
     let mut bad_gate = mk_input(None, None);
     bad_gate.gates_rerun = vec!["GATE-OPEN-01/bogus".into()];

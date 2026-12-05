@@ -363,13 +363,14 @@ impl CorpusScorecard {
     }
 }
 
-/// Loaded unified wording lint ruleset.
+/// Loaded unified wording lint ruleset paired with its authoritative trusted primary-source catalog.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WordingLint {
     pub schema_version: u64,
     pub epoch: u64,
     rules: Vec<WordingRule>,
     digest: Digest,
+    trusted_catalog: AdmittedSourceCatalog,
 }
 
 impl WordingLint {
@@ -448,7 +449,13 @@ impl WordingLint {
         let canonical_bytes = toml::canonical(&doc);
         let mut domain_bytes = b"fpline.registry.wording.v1\0".to_vec();
         domain_bytes.extend_from_slice(canonical_bytes.as_bytes());
-        let lint = Self { schema_version, epoch, rules, digest: hash(&domain_bytes) };
+        let lint = Self {
+            schema_version,
+            epoch,
+            rules,
+            digest: hash(&domain_bytes),
+            trusted_catalog: AdmittedSourceCatalog::new(),
+        };
 
         // Self-consistency guard: NO rule's replacement guidance may trigger any rule active in its context(s).
         const ALL_CTXS: [RenderContext; 4] = [
@@ -476,16 +483,42 @@ impl WordingLint {
     #[must_use]
     pub fn digest(&self) -> Digest { self.digest }
 
+    /// Attach the renderer's authoritative `CELL-SRC`/`CELL-REG` admitted primary-source catalog.
+    /// Quotes not present in this catalog are NEVER exempted by `check_segments`.
+    #[must_use]
+    pub fn with_trusted_catalog(mut self, catalog: AdmittedSourceCatalog) -> Self {
+        self.trusted_catalog = catalog;
+        self
+    }
+
+    #[must_use]
+    pub fn trusted_catalog(&self) -> &AdmittedSourceCatalog { &self.trusted_catalog }
+
     /// Lint a single authored text string in `context`.
     #[must_use]
     pub fn check_text(&self, context: RenderContext, text: &str) -> WordingVerdict {
         self.check_segments(context, &[TextSegment::Authored(text.to_owned())])
     }
 
-    /// Lint typed segments in `context`. Adjacent authored segments are coalesced (both directly
-    /// and with space separation) so mid-word or word-boundary splits never bypass the lint.
+    /// Lint typed segments against this linter's attached `trusted_catalog`.
     #[must_use]
     pub fn check_segments(&self, context: RenderContext, segments: &[TextSegment]) -> WordingVerdict {
+        self.check_segments_with_catalog(context, segments, &self.trusted_catalog)
+    }
+
+    /// Lint typed segments in `context` against an explicit authoritative `trusted_catalog`.
+    ///
+    /// A `TextSegment::ValidatedQuote` is exempted ONLY if `(quote.source_digest(), quote.provenance())`
+    /// matches an entry in `trusted_catalog`. A quote bound from any untrusted or caller-minted catalog
+    /// is treated fail-closed as authored prose and linted normally. Adjacent authored segments are
+    /// coalesced (both directly and with space separation) so splits never bypass the lint.
+    #[must_use]
+    pub fn check_segments_with_catalog(
+        &self,
+        context: RenderContext,
+        segments: &[TextSegment],
+        trusted_catalog: &AdmittedSourceCatalog,
+    ) -> WordingVerdict {
         let mut findings = Vec::new();
         let mut authored_checked = 0usize;
         let mut quotes_exempted = 0usize;
@@ -512,7 +545,9 @@ impl WordingLint {
 
         for (seg_idx, segment) in segments.iter().enumerate() {
             match segment {
-                TextSegment::ValidatedQuote(_) => {
+                TextSegment::ValidatedQuote(quote)
+                    if trusted_catalog.lookup(quote.source_digest()) == Some(quote.provenance()) =>
+                {
                     if run_len > 1 {
                         scan_text(&run_concat, run_start_idx, &mut findings, &mut seen_hits);
                         scan_text(&run_spaced, run_start_idx, &mut findings, &mut seen_hits);
@@ -521,6 +556,16 @@ impl WordingLint {
                     run_spaced.clear();
                     run_len = 0;
                     quotes_exempted += 1;
+                }
+                TextSegment::ValidatedQuote(untrusted_quote) => {
+                    // Fail-closed: quote provenance is NOT registered in the linter's trusted catalog.
+                    let raw = untrusted_quote.text();
+                    authored_checked += 1;
+                    scan_text(raw, seg_idx, &mut findings, &mut seen_hits);
+                    if run_len == 0 { run_start_idx = seg_idx; } else { run_spaced.push(' '); }
+                    run_concat.push_str(raw);
+                    run_spaced.push_str(raw);
+                    run_len += 1;
                 }
                 TextSegment::Authored(raw) => {
                     authored_checked += 1;

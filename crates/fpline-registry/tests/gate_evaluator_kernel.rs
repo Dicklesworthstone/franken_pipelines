@@ -57,6 +57,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             acceptance: AcceptanceClass::Pass,
             claim_kind: ClaimKind::D,
             permitted_outcomes: pass_only.clone(),
+            permitted_not_run_reasons: BTreeSet::new(),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/core".into(),
             forbidden_scopes: forbidden_prod.clone(),
@@ -71,6 +73,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             acceptance: AcceptanceClass::Pass,
             claim_kind: ClaimKind::D,
             permitted_outcomes: pass_only.clone(),
+            permitted_not_run_reasons: BTreeSet::new(),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/catalogue".into(),
             forbidden_scopes: forbidden_prod.clone(),
@@ -85,6 +89,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             acceptance: AcceptanceClass::Record,
             claim_kind: ClaimKind::R,
             permitted_outcomes: all_outcomes.clone(),
+            permitted_not_run_reasons: BTreeSet::from(["weekly window closed".into()]),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/weekly".into(),
             forbidden_scopes: forbidden_prod.clone(),
@@ -99,6 +105,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             acceptance: AcceptanceClass::Record,
             claim_kind: ClaimKind::R,
             permitted_outcomes: all_outcomes,
+            permitted_not_run_reasons: BTreeSet::from(["filing window closed".into()]),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/census".into(),
             forbidden_scopes: forbidden_prod.clone(),
@@ -116,6 +124,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             },
             claim_kind: ClaimKind::F,
             permitted_outcomes: kill_outcomes,
+            permitted_not_run_reasons: BTreeSet::new(),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/projection".into(),
             forbidden_scopes: forbidden_prod.clone(),
@@ -133,6 +143,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             },
             claim_kind: ClaimKind::D,
             permitted_outcomes: pass_only.clone(),
+            permitted_not_run_reasons: BTreeSet::new(),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/default".into(),
             forbidden_scopes: forbidden_prod.clone(),
@@ -147,6 +159,8 @@ fn build_m0_catalogue(alias_for_ka_rb_04: &str) -> GateCatalogue {
             acceptance: AcceptanceClass::Pass,
             claim_kind: ClaimKind::K,
             permitted_outcomes: pass_only,
+            permitted_not_run_reasons: BTreeSet::new(),
+            not_run_preserves_prior_pass: false,
             required_subject: SUBJECT_M0.into(),
             required_scope: "m0/delivery".into(),
             forbidden_scopes: forbidden_prod,
@@ -172,6 +186,7 @@ fn base_cut(stages: &[(&str, &str)]) -> CandidateCut {
         cut_seq: 100,
         cut_unix_secs: CUT_TS,
         required_stages: stages.iter().map(|(g, s)| StageKey::new(*g, *s)).collect(),
+        requested_scopes: BTreeMap::new(),
         target_record_id: None,
     }
 }
@@ -197,12 +212,15 @@ fn mk_witness(
         scope: scope.into(),
         registry_digest: reg_digest(),
         anchor_id: ANCHOR_ID.into(),
+        anchor_digest: anchor_digest(),
+        witness_anchor_seq: seq,
         claim_kind,
         outcome,
         measured_denominators: 0,
         log_state: valid_log(record_id),
         witness_digest: hash(format!("witness:{record_id}:{seq}").as_bytes()),
         prerequisite_witnesses: BTreeMap::new(),
+        prerequisite_equivalences: BTreeMap::new(),
         equivalence_proof: None,
         owner_decision_id: None,
         pre_exclusion: None,
@@ -219,6 +237,7 @@ fn mk_fallback(fallback_id: &str, target_id: &str, scope: &str) -> FallbackEvide
         build_profile: PROFILE_M0.into(),
         evidence_digest: hash(format!("fallback:{fallback_id}:{target_id}").as_bytes()),
         shipped_verified: true,
+        prerequisite_witnesses: BTreeMap::new(),
     }
 }
 
@@ -316,7 +335,9 @@ fn eval_named_case(case: &str) -> Result<(String, String, String, String, String
             };
             let mut w = mk_witness("gtr_cond_ok", 5, "GATE-OPEN-COND", "m0", "m0/owner-approved", ClaimKind::D, WitnessOutcome::Pass);
             w.owner_decision_id = Some("odr_open001_active".into());
-            let rep = evaluate_gates(&cat, &base_cut(&[("GATE-OPEN-COND", "m0")]), &[w], &[], &[dec]).map_err(|e| e.to_string())?;
+            let mut cut = base_cut(&[("GATE-OPEN-COND", "m0")]);
+            cut.requested_scopes.insert(StageKey::new("GATE-OPEN-COND", "m0"), "m0/owner-approved".into());
+            let rep = evaluate_gates(&cat, &cut, &[w], &[], &[dec]).map_err(|e| e.to_string())?;
             let ev = &rep.stages[&StageKey::new("GATE-OPEN-COND", "m0")];
             Ok(fmt_eval(ev, rep.report_digest))
         }
@@ -332,7 +353,9 @@ fn eval_named_case(case: &str) -> Result<(String, String, String, String, String
             };
             let mut w = mk_witness("gtr_cond_stale", 5, "GATE-OPEN-COND", "m0", "m0/owner-approved", ClaimKind::D, WitnessOutcome::Pass);
             w.owner_decision_id = Some("odr_open001_expired".into());
-            let rep = evaluate_gates(&cat, &base_cut(&[("GATE-OPEN-COND", "m0")]), &[w], &[], &[dec]).map_err(|e| e.to_string())?;
+            let mut cut = base_cut(&[("GATE-OPEN-COND", "m0")]);
+            cut.requested_scopes.insert(StageKey::new("GATE-OPEN-COND", "m0"), "m0/owner-approved".into());
+            let rep = evaluate_gates(&cat, &cut, &[w], &[], &[dec]).map_err(|e| e.to_string())?;
             let ev = &rep.stages[&StageKey::new("GATE-OPEN-COND", "m0")];
             Ok(fmt_eval(ev, rep.report_digest))
         }
@@ -623,6 +646,8 @@ fn metamorphic_invariants_golden_two_stage_and_negative_controls() {
         acceptance: AcceptanceClass::Pass,
         claim_kind: ClaimKind::D,
         permitted_outcomes: BTreeSet::from([OutcomeKind::Pass]),
+        permitted_not_run_reasons: BTreeSet::new(),
+        not_run_preserves_prior_pass: false,
         required_subject: SUBJECT_M0.into(),
         required_scope: "m0".into(),
         forbidden_scopes: BTreeSet::new(),
@@ -700,6 +725,8 @@ fn metamorphic_invariants_golden_two_stage_and_negative_controls() {
         acceptance: AcceptanceClass::Pass,
         claim_kind: ClaimKind::D,
         permitted_outcomes: BTreeSet::from([OutcomeKind::Pass]),
+        permitted_not_run_reasons: BTreeSet::new(),
+        not_run_preserves_prior_pass: false,
         required_subject: SUBJECT_M0.into(),
         required_scope: "m0/core".into(),
         forbidden_scopes: BTreeSet::from(["synthetic".into()]),
