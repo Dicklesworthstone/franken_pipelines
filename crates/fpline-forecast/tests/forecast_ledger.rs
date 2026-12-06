@@ -386,4 +386,33 @@ fn bd038_exact_wire_formula_derived_nowcast_target_binding_proof_608_and_correct
     .expect("withheld correction");
     assert_eq!(withheld.new_disposition.as_str(), "withheld");
     assert_ne!(corr.correction_digest, withheld.correction_digest);
+
+    // A later correction must extend the current proof, not branch silently
+    // from the original resolution. Original registration and losses are intact.
+    let original_resolution = counted.clone();
+    let original_registration = reg.canonical_record_bytes();
+    let first_correction = corr.clone();
+    let evidence = hash(b"later-disclosure-review");
+    let disposition = ResolutionDisposition::Withheld {
+        reason: "uncertain publication precision requires withholding".into(),
+    };
+    let next = corr.append(disposition.clone(), evidence).expect("extend correction");
+    assert_eq!(next.registration_id, counted.registration_id);
+    assert_eq!(next.prior_resolution_digest, corr.correction_digest);
+    assert_eq!(next, corr.append(disposition.clone(), evidence).unwrap());
+    let branched = correct_resolution(&counted, disposition.clone(), evidence).unwrap();
+    assert_ne!(next.correction_digest, branched.correction_digest);
+    let third = next.append(disposition, evidence).expect("retain another review");
+    assert_eq!(third.prior_resolution_digest, next.correction_digest);
+    assert_ne!(third.correction_digest, next.correction_digest);
+    assert_eq!(corr, first_correction);
+    assert_eq!(counted, original_resolution);
+    assert_eq!(reg.canonical_record_bytes(), original_registration);
+    assert!(next.append(
+        ResolutionDisposition::Uncounted { reason: "  ".into() }, evidence,
+    ).is_err());
+    assert!(next.append(
+        ResolutionDisposition::Uncounted { reason: "source evidence unavailable".into() },
+        fpline_core::Digest::from_bytes([0; 32]),
+    ).is_err());
 }

@@ -480,7 +480,9 @@ pub struct ForecastResolution {
     pub resolution_digest: Digest,
 }
 
-/// Append-only post-resolution correction record chaining `prior_resolution_digest` (BD-038 AC3).
+/// Append-only post-resolution correction record (BD-038 AC3).
+/// `prior_resolution_digest` names the original resolution for the first correction,
+/// and the preceding correction's digest for each subsequent correction.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForecastCorrection {
     pub registration_id: String,
@@ -490,10 +492,42 @@ pub struct ForecastCorrection {
     pub correction_digest: Digest,
 }
 
+impl ForecastCorrection {
+    /// Extend the proof-disposition history without replacing the original score
+    /// or an earlier correction. The caller retains and verifies the entire chain.
+    /// This calculation binds supplied evidence; it does not authenticate it.
+    pub fn append(
+        &self,
+        new_disposition: ResolutionDisposition,
+        evidence_digest: Digest,
+    ) -> Result<Self, LedgerForecastError> {
+        make_correction(
+            &self.registration_id,
+            self.correction_digest,
+            new_disposition,
+            evidence_digest,
+        )
+    }
+}
+
 /// Append a non-destructive disposition correction (e.g. `Counted -> Uncounted` or `Withheld`)
 /// chained cryptographically to `prior.resolution_digest`.
 pub fn correct_resolution(
     prior: &ForecastResolution,
+    new_disposition: ResolutionDisposition,
+    evidence_digest: Digest,
+) -> Result<ForecastCorrection, LedgerForecastError> {
+    make_correction(
+        &prior.registration_id,
+        prior.resolution_digest,
+        new_disposition,
+        evidence_digest,
+    )
+}
+
+fn make_correction(
+    registration_id: &str,
+    prior_proof_digest: Digest,
     new_disposition: ResolutionDisposition,
     evidence_digest: Digest,
 ) -> Result<ForecastCorrection, LedgerForecastError> {
@@ -511,16 +545,16 @@ pub fn correct_resolution(
     }
     let mut h = Hasher::new();
     h.update(b"fpline.forecast.correction.v1\0");
-    push_lp_hasher(&mut h, &prior.registration_id);
-    h.update(prior.resolution_digest.as_bytes());
+    push_lp_hasher(&mut h, registration_id);
+    h.update(prior_proof_digest.as_bytes());
     push_lp_hasher(&mut h, new_disposition.as_str());
     if let Some(reason) = new_disposition.reason() {
         push_lp_hasher(&mut h, reason.trim());
     }
     h.update(evidence_digest.as_bytes());
     Ok(ForecastCorrection {
-        registration_id: prior.registration_id.clone(),
-        prior_resolution_digest: prior.resolution_digest,
+        registration_id: registration_id.to_owned(),
+        prior_resolution_digest: prior_proof_digest,
         new_disposition,
         evidence_digest,
         correction_digest: h.finalize(),
