@@ -1,0 +1,548 @@
+//! Private forecast reads and append-only exclusion corrections (BD-038).
+//! Retained evidence can reproduce a calculation without authenticating a TSA.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fpline_core::{Digest, WorldId};
+use fpline_envelope::{Envelope, ExitCode, IdempotencyKey, JsonValue, json};
+use fpline_forecast::{ForecastCorrection, ForecastResolution, correct_resolution};
+use fpline_ledger::{ContextHead, ContextId, DeltaRecord, HeadWitness, LedgerError};
+use fpline_runtime::storage::DurabilityClass;
+use fpline_time::{Instant, TimeEvidence, TimeSource};
+
+use crate::daemon::{
+    ServiceNode, ServiceReply, optional_opt_str_arg, request_fingerprint, scoped_idem_key,
+    wall_clock_seconds,
+};
+use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
+use crate::session::{ServiceRoleCap, VerifiedSession};
+
+use super::{StoredForecast, decode_hex_bytes, forecast_record, hex_bytes};
+
+struct RecordedCorrection {
+    value: JsonValue,
+    correction: ForecastCorrection,
+    seq: u64,
+    root: Digest,
+}
+
+struct ForecastHistory {
+    commit_seq: u64,
+    original: Option<ForecastResolution>,
+    original_record: Option<JsonValue>,
+    original_seq: Option<u64>,
+    original_root: Option<Digest>,
+    corrections: Vec<RecordedCorrection>,
+}
+
+impl ForecastHistory {
+    fn proof_digest(&self) -> Option<Digest> {
+        self.corrections.last().map(|record| record.correction.correction_digest)
+            .or_else(|| self.original.as_ref().map(|original| original.resolution_digest))
+    }
+
+    fn disposition(&self) -> &str {
+        self.corrections.last().map(|record| record.correction.new_disposition.as_str())
+            .or_else(|| self.original.as_ref().map(|original| original.disposition.as_str()))
+            .unwrap_or("unresolved")
+    }
+
+    fn status_data(&self) -> BTreeMap<String, JsonValue> {
+        let original_digest = self.original.as_ref().map(|original| original.resolution_digest);
+        BTreeMap::from([
+            ("resolved".into(), JsonValue::Bool(self.original.is_some())),
+            ("disposition".into(), JsonValue::string(self.disposition())),
+            ("effective_disposition".into(), JsonValue::string(self.disposition())),
+            ("proof_digest".into(), self.proof_digest().map_or(JsonValue::Null, |digest| JsonValue::string(digest.to_hex()))),
+            ("resolution_digest".into(), original_digest.map_or(JsonValue::Null, |digest| JsonValue::string(digest.to_hex()))),
+            ("original_resolution_digest".into(), original_digest.map_or(JsonValue::Null, |digest| JsonValue::string(digest.to_hex()))),
+            ("correction_count".into(), JsonValue::unsigned(self.corrections.len() as u64)),
+            // Structural receipt replay supplies no external signature authentication.
+            ("receipt_authentication".into(), JsonValue::string("not_verified")),
+            ("counted_eligible".into(), JsonValue::Bool(false)),
+        ])
+    }
+}
+
+impl ServiceNode {
+    /// Read only a complete retained prefix. Later evidence is never visited for
+    /// an older cut, and neither the vault's cached status nor the idempotency
+    /// sidecar can replace the original resolution or its correction history.
+    fn forecast_history_at(
+        &self,
+        stored: &StoredForecast,
+        requested: ContextHead,
+    ) -> Result<Option<ForecastHistory>, String> {
+        let mut observed = ContextHead::GENESIS;
+        let mut history: Option<ForecastHistory> = None;
+        let mut keys = BTreeSet::new();
+        for batch in self.ledger.batches_for(ContextId::CellFcst).iter()
+            .take_while(|batch| batch.seq <= requested.seq)
+        {
+            if batch.context != ContextId::CellFcst
+                || observed.seq.checked_add(1) != Some(batch.seq)
+                || batch.prev_hash != observed.digest
+            {
+                return Err("forecast cut has a noncontiguous authority prefix".into());
+            }
+            observed = ContextHead { seq: batch.seq, digest: batch.digest() };
+            for delta in batch.deltas.iter().filter(|delta| {
+                delta.subject == stored.commitment.registration_id && delta.kind.starts_with("forecast.")
+            }) {
+                let root = delta.cas_root.ok_or("forecast record missing CAS root")?;
+                let (_, bytes) = self.cas.get_verified(root)
+                    .map_err(|error| format!("forecast CAS verification: {error}"))?;
+                if bytes != delta.payload {
+                    return Err("forecast CAS bytes disagree with the authority log".into());
+                }
+                let record = json::parse(&bytes).map_err(|error| error.to_string())?;
+                if record.get("registration_id").and_then(JsonValue::as_str) != Some(delta.subject.as_str()) {
+                    return Err("forecast record subject disagrees with registration_id".into());
+                }
+                match delta.kind.as_str() {
+                    "forecast.commit" => {
+                        if history.is_some() {
+                            return Err("duplicate forecast commitment".into());
+                        }
+                        stored.commitment.verify_reveal(&stored.registration, stored.nonce)
+                            .map_err(|error| error.to_string())?;
+                        if record.get("commitment_digest").and_then(JsonValue::as_str)
+                            != Some(stored.commitment.commitment_digest.to_hex().as_str())
+                            || record.get("anchor_id").and_then(JsonValue::as_str)
+                                != Some(stored.registration.anchor_id.as_str())
+                            || record.get("is_nowcast_at_issue")
+                                != Some(&JsonValue::Bool(stored.registration.is_nowcast_at_issue))
+                        {
+                            return Err("forecast opening disagrees with its committed evidence".into());
+                        }
+                        history = Some(ForecastHistory {
+                            commit_seq: batch.seq, original: None, original_record: None,
+                            original_seq: None, original_root: None, corrections: Vec::new(),
+                        });
+                    }
+                    "forecast.resolve" => {
+                        let history = history.as_mut().ok_or("forecast resolution precedes commitment")?;
+                        if history.original.is_some() {
+                            return Err("duplicate forecast resolution".into());
+                        }
+                        history.original = Some(forecast_record::replay_resolution(
+                            &record, &stored.registration, &stored.commitment, stored.nonce,
+                        )?);
+                        history.original_record = Some(record);
+                        history.original_seq = Some(batch.seq);
+                        history.original_root = Some(root);
+                    }
+                    "forecast.correct" => {
+                        let history = history.as_mut().ok_or("forecast correction precedes commitment")?;
+                        let original = history.original.as_ref().ok_or("forecast correction precedes resolution")?;
+                        let correction = forecast_record::replay_correction(
+                            &record, original, history.corrections.last().map(|entry| &entry.correction),
+                            &stored.registration.world,
+                        )?;
+                        let key = record.get("_idem_key").and_then(JsonValue::as_str)
+                            .ok_or("forecast correction missing its idempotency key")?;
+                        if !keys.insert(key.to_owned()) {
+                            return Err("duplicate forecast correction idempotency key".into());
+                        }
+                        history.corrections.push(RecordedCorrection { value: record, correction, seq: batch.seq, root });
+                    }
+                    _ => return Err("unsupported forecast lifecycle record".into()),
+                }
+            }
+        }
+        if observed != requested {
+            return Err("forecast cut does not match a retained authority head".into());
+        }
+        Ok(history)
+    }
+
+    pub(crate) fn handle_forecast_show(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        self.forecast_read_reply(session, args, "forecast.show", true)
+    }
+
+    pub(super) fn verified_forecast_resolution_replay(
+        &self,
+        id: &str,
+        scoped_key: &str,
+        request_digest: &str,
+    ) -> Result<BTreeMap<String, JsonValue>, String> {
+        let stored = self.forecasts.get(id).ok_or("forecast opening unavailable")?;
+        let history = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))?
+            .ok_or("forecast commitment unavailable")?;
+        let original = history.original.as_ref().ok_or("forecast resolution unavailable")?;
+        let record = history.original_record.as_ref().ok_or("forecast resolution evidence unavailable")?;
+        if record.get("_idem_key").and_then(JsonValue::as_str) != Some(scoped_key)
+            || record.get("_idem_req_digest").and_then(JsonValue::as_str) != Some(request_digest)
+        {
+            return Err("cached forecast outcome has no matching authoritative resolution".into());
+        }
+        let mut data = forecast_record::resolution_data(original);
+        data.insert("original_disposition".into(), JsonValue::string(original.disposition.as_str()));
+        data.extend(history.status_data());
+        if let Some(seq) = history.original_seq {
+            data.insert("cell_fcst_seq".into(), JsonValue::unsigned(seq));
+        }
+        if let Some(root) = history.original_root {
+            data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
+        }
+        Ok(data)
+    }
+
+    /// Explain uses the same cut and proof, but omits the private opening,
+    /// predictive law and resolution evidence from its summary.
+    pub(super) fn forecast_read_reply(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        verb: &str,
+        include_opening: bool,
+    ) -> ServiceReply {
+        if matches!(session.world, WorldId::Sim { .. }) {
+            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 305, "WorldMismatch",
+                "Private forecast history requires a Shadow or Live session.", ExitCode::Authorization, vec![]);
+        }
+        if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return if include_opening { self.reply_auth_err(verb, &error) } else { self.forecast_not_found(verb) };
+        }
+        let Some(id) = args.get("registration_id").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(verb, 201, "MissingRegistrationId",
+                "Supply a forecast registration_id.", ExitCode::Usage, vec![]);
+        };
+        let Some(stored) = self.forecasts.get(id).filter(|stored| stored.committed
+            && (stored.registration.author_principal == session.principal_id
+                || session.roles.contains(&ServiceRoleCap::RepairAdmin)))
+        else {
+            return self.forecast_not_found(verb);
+        };
+        let anchor_id = match optional_opt_str_arg(args, "as_of") {
+            Ok(id) => id.or_else(|| self.latest_anchor_id.clone()),
+            Err(error) => return self.reply_refusal(verb, 201, "InvalidAsOf", error, ExitCode::Usage, vec![]),
+        };
+        let Some(anchor) = anchor_id.as_deref().and_then(|id| self.anchor_at(id)) else {
+            return self.reply_refusal(verb, 201, "UnknownAnchor",
+                "The requested forecast anchor is not retained.", ExitCode::DomainLaw, vec![]);
+        };
+        let head = anchor.contexts.get(&ContextId::CellFcst).copied().unwrap_or(ContextHead::GENESIS);
+        let history = match self.forecast_history_at(stored, head) {
+            Ok(Some(history)) => history,
+            Ok(None) => return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id),
+            Err(error) => return self.forecast_reply_at_cut(
+                self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542, "ForecastEvidenceUnavailable",
+                    &error, ExitCode::Degraded, vec![]), &anchor.anchor_id,
+            ),
+        };
+        let mut data = history.status_data();
+        data.insert("registration_id".into(), JsonValue::string(id));
+        data.insert("commitment_digest".into(), JsonValue::string(stored.commitment.commitment_digest.to_hex()));
+        data.insert("question_id".into(), JsonValue::string(&stored.registration.question_id));
+        data.insert("respondent_id".into(), JsonValue::string(&stored.registration.respondent_id));
+        data.insert("cell_fcst_seq".into(), JsonValue::unsigned(head.seq));
+        data.insert("commit_seq".into(), JsonValue::unsigned(history.commit_seq));
+        data.insert("cut_anchor_digest".into(), JsonValue::string(anchor.digest().to_hex()));
+        if include_opening {
+            data.insert("registration".into(), JsonValue::Object(forecast_record::registration_data(&stored.registration)));
+            data.insert("opening".into(), JsonValue::Object(BTreeMap::from([
+                ("canonical_record_hex".into(), JsonValue::string(hex_bytes(&stored.registration.canonical_record_bytes()))),
+                ("nonce_hex".into(), JsonValue::string(hex_bytes(stored.nonce.as_bytes()))),
+            ])));
+            let original = history.original_record.as_ref().map(|record| {
+                let mut data = forecast_record::visible_record(record);
+                if let Some(seq) = history.original_seq {
+                    data.insert("cell_fcst_seq".into(), JsonValue::unsigned(seq));
+                }
+                if let Some(root) = history.original_root {
+                    data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
+                }
+                JsonValue::Object(data)
+            }).unwrap_or(JsonValue::Null);
+            data.insert("original_resolution".into(), original);
+            data.insert("corrections".into(), JsonValue::Array(history.corrections.iter().map(|entry| {
+                let mut data = forecast_record::visible_record(&entry.value);
+                data.insert("cell_fcst_seq".into(), JsonValue::unsigned(entry.seq));
+                data.insert("cas_blake3".into(), JsonValue::string(entry.root.to_hex()));
+                data.insert("evidence_cas_blake3".into(), JsonValue::string(entry.root.to_hex()));
+                JsonValue::Object(data)
+            }).collect()));
+        } else {
+            data.insert("id".into(), JsonValue::string(id));
+            data.insert("kind".into(), JsonValue::string("forecast_registration"));
+            data.insert("owning_context".into(), JsonValue::string("CELL-FCST (BD-038)"));
+            data.insert("found_live".into(), JsonValue::Bool(true));
+        }
+        self.reply_ok(verb, Some(anchor.anchor_id.clone()), data,
+            format!("forecast {id}: {} ({} corrections)", history.disposition(), history.corrections.len()))
+    }
+
+    fn forecast_not_found(&self, verb: &str) -> ServiceReply {
+        self.reply_refusal(verb, 201, "ForecastNotFound",
+            "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![])
+    }
+
+    fn forecast_reply_at_cut(&self, mut reply: ServiceReply, anchor: &str) -> ServiceReply {
+        if let Some(refusal) = reply.envelope.refusal().cloned() {
+            let actions = reply.envelope.next_actions().to_vec();
+            reply.envelope = Envelope::from_outcome(
+                reply.envelope.verb().to_owned(), Some(anchor.to_owned()), self.mode, Err(refusal),
+            ).and_then(|envelope| envelope.with_actions(actions))
+                .expect("existing forecast refusal with a retained served anchor");
+        }
+        reply
+    }
+
+    /// An exclusion is a new event, not a new outcome. No branch in this handler
+    /// can upgrade a forecast to counted or authenticate caller-supplied evidence.
+    pub(super) fn handle_forecast_correction(
+        &mut self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        idem_key: Option<&str>,
+    ) -> ServiceReply {
+        let verb = "forecast.resolve";
+        if matches!(session.world, WorldId::Sim { .. }) {
+            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 305, "WorldMismatch",
+                "Forecast correction requires a Shadow or Live session.", ExitCode::Authorization, vec![]);
+        }
+        if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
+            return self.reply_auth_err(verb, &error);
+        }
+        let Some(id) = args.get("registration_id").and_then(JsonValue::as_str) else {
+            return self.reply_refusal(verb, 201, "MissingRegistrationId",
+                "Correction requires registration_id.", ExitCode::Usage, vec![]);
+        };
+        // Authorize the actual record before reading keys, evidence or outcomes.
+        let Some(stored) = self.forecasts.get(id).filter(|stored| stored.committed
+            && (stored.registration.author_principal == session.principal_id
+                || session.roles.contains(&ServiceRoleCap::RepairAdmin)))
+        else {
+            return self.forecast_not_found(verb);
+        };
+        let allowed = ["registration_id", "correction", "reason", "evidence_locator",
+            "evidence_hex", "expect_predecessor", "expect_anchor"];
+        if args.keys().any(|key| !allowed.contains(&key.as_str())) {
+            return self.reply_refusal(verb, 201, "MixedCorrectionInputs",
+                "Correction accepts only registration_id, correction, reason, evidence_locator, evidence_hex, expect_predecessor and optional expect_anchor; outcomes and receipt inputs are immutable.",
+                ExitCode::Usage, vec![]);
+        }
+        let Some(raw_key) = idem_key else {
+            return self.reply_refusal(verb, 201, "InvalidIdempotencyKey",
+                "Correction requires a canonical --key fpline1:<world>:fc:<scope>:<subject>:<tcoord>:g<generation>.",
+                ExitCode::Usage, vec![]);
+        };
+        let key = match IdempotencyKey::parse(raw_key) {
+            Ok(key) if key.family() == "fc" => key,
+            _ => return self.reply_refusal(verb, 201, "InvalidIdempotencyKey",
+                "Correction requires a canonical fc-family idempotency key.", ExitCode::Usage, vec![]),
+        };
+        if key.world() != self.sessions.active_world() {
+            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 305, "WorldMismatch",
+                "Idempotency key must name the active world.", ExitCode::Authorization, vec![]);
+        }
+        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, raw_key);
+        let request_digest = match request_fingerprint(&session.principal_id, verb, args) {
+            Ok(digest) => digest,
+            Err(error) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &error, ExitCode::Usage, vec![]),
+        };
+        let head = self.ledger.head(ContextId::CellFcst);
+        let history = match self.forecast_history_at(stored, head) {
+            Ok(Some(history)) => history,
+            Ok(None) => return self.forecast_not_found(verb),
+            Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
+                "ForecastEvidenceUnavailable", &error, ExitCode::Degraded, vec![]),
+        };
+        // Reconstruct the original typed outcome from verified authority, even
+        // after sidecar loss. Replaying an older correction also reports today's
+        // effective proof separately from that immutable correction.
+        if let Some(entry) = history.corrections.iter().find(|entry| {
+            entry.value.get("_idem_key").and_then(JsonValue::as_str) == Some(scoped_key.as_str())
+        }) {
+            if entry.value.get("_idem_req_digest").and_then(JsonValue::as_str) != Some(request_digest.as_str()) {
+                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 560, "KeyConflict",
+                    "Idempotency key already committed with a different forecast correction.", ExitCode::Conflict, vec![]);
+            }
+            let data = correction_reply_data(entry, &history, true);
+            let anchor = match self.current_forecast_anchor() {
+                Ok(anchor) => anchor,
+                Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 505,
+                    "Indeterminate", &error, ExitCode::Indeterminate, vec![]),
+            };
+            return self.reply_ok(verb, Some(anchor), data, format!("forecast correction replay for {id}"));
+        }
+        match self.idempotency.check(&scoped_key, &request_digest) {
+            IdempotencyDecision::Fresh => {}
+            IdempotencyDecision::Conflict { .. } => return self.reply_refusal_for(
+                Some(session), Some("CELL-FCST"), verb, 560, "KeyConflict",
+                "Idempotency key already belongs to a different committed request.", ExitCode::Conflict, vec![]),
+            IdempotencyDecision::Replay(_) => return self.reply_refusal_for(
+                Some(session), Some("CELL-FCST"), verb, 505, "Indeterminate",
+                "The key's cached outcome has no verified matching correction.", ExitCode::Indeterminate, vec![]),
+        }
+        if self.ledger.is_degraded(ContextId::CellFcst).is_some() {
+            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542, "WriterDegraded",
+                "Recover CELL-FCST before appending another forecast correction.", ExitCode::Degraded, vec![]);
+        }
+        let Some(original) = history.original.as_ref() else {
+            return self.reply_refusal(verb, 201, "ForecastUnresolved",
+                "A correction requires an existing committed resolution.", ExitCode::DomainLaw, vec![]);
+        };
+        let required = |name: &str| -> Result<&str, String> {
+            args.get(name).and_then(JsonValue::as_str).ok_or_else(|| format!("Correction requires string {name}."))
+        };
+        let parsed = (|| -> Result<_, String> {
+            let disposition = forecast_record::exclusion_disposition(required("correction")?, required("reason")?)?;
+            let expected_hex = required("expect_predecessor")?;
+            let expected = Digest::parse_hex(expected_hex).map_err(|error| error.to_string())?;
+            if expected.to_hex() != expected_hex {
+                return Err("expect_predecessor must be a canonical lower-case 64-hex proof digest".into());
+            }
+            let evidence_hex = required("evidence_hex")?;
+            if evidence_hex.len() > forecast_record::MAX_CORRECTION_EVIDENCE_BYTES * 2 {
+                return Err("correction evidence exceeds 65536 bytes".into());
+            }
+            let bytes = decode_hex_bytes(evidence_hex).map_err(str::to_owned)?;
+            let evidence = forecast_record::correction_evidence(required("evidence_locator")?, &bytes)?;
+            Ok((disposition, expected, evidence))
+        })();
+        let (disposition, expected, evidence) = match parsed {
+            Ok(values) => values,
+            Err(error) => return self.reply_refusal(verb, 201, "InvalidCorrection",
+                &error, ExitCode::Usage, vec![]),
+        };
+        if history.proof_digest() != Some(expected) {
+            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 561, "StaleAnchor",
+                "The forecast proof has changed; read forecast show and submit its current proof_digest.",
+                ExitCode::Conflict, vec![]);
+        }
+        match optional_opt_str_arg(args, "expect_anchor") {
+            Ok(Some(id)) if self.anchor_at(&id).is_none_or(|anchor| {
+                anchor.contexts.get(&ContextId::CellFcst).copied().unwrap_or(ContextHead::GENESIS) != head
+            }) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 561, "StaleAnchor",
+                "The expected CELL-FCST anchor no longer names the current head.", ExitCode::Conflict, vec![]),
+            Err(error) => return self.reply_refusal(verb, 201, "InvalidWitness", error, ExitCode::Usage, vec![]),
+            _ => {}
+        }
+        let evidence_digest = match forecast_record::correction_evidence_digest(&evidence) {
+            Ok(digest) => digest,
+            Err(error) => return self.reply_refusal(verb, 201, "InvalidCorrection", &error, ExitCode::Usage, vec![]),
+        };
+        let correction = match history.corrections.last() {
+            Some(prior) => prior.correction.append(disposition, evidence_digest),
+            None => correct_resolution(original, disposition, evidence_digest),
+        };
+        let correction = match correction {
+            Ok(correction) => correction,
+            Err(error) => return self.reply_refusal(verb, 201, "InvalidCorrection",
+                &error.to_string(), ExitCode::Usage, vec![]),
+        };
+        let mut record = forecast_record::correction_record(original, &correction, evidence, &session.principal_id);
+        record.insert("_idem_key".into(), JsonValue::string(&scoped_key));
+        record.insert("_idem_raw_key".into(), JsonValue::string(raw_key));
+        record.insert("_idem_req_digest".into(), JsonValue::string(&request_digest));
+        record.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+        record.insert("_idem_status_ref".into(), JsonValue::string(correction.correction_digest.to_hex()));
+        let record = JsonValue::Object(record);
+        let bytes = match json::encode(&record) {
+            Ok(bytes) => bytes,
+            Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
+                "EncodeFailed", &error.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let manifest = match self.cas.put_bytes(&bytes) {
+            Ok((manifest, _)) => manifest,
+            Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
+                "CasWriteFailed", &error.to_string(), ExitCode::Degraded, vec![]),
+        };
+        // This is only the local record time. It never supplies prospective
+        // forecast timing evidence or authenticates the submitted correction.
+        let record_time = match wall_clock_seconds().and_then(|seconds| {
+            TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(seconds), None)
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(time) => time,
+            Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
+                "ClockUnavailable", &error, ExitCode::Degraded, vec![]),
+        };
+        let writer = self.ledger.writer_owner(ContextId::CellFcst).unwrap_or("fplined-CELL-FCST").to_owned();
+        let receipt = match self.ledger.append_batch(
+            ContextId::CellFcst, format!("batch-fcst-{}", head.seq + 1), &writer, "m0-dev",
+            self.stack_lock_digest, DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: id.to_owned(), kind: "forecast.correct".into(), lane: "operator".into(),
+                cas_root: Some(manifest.root), refs: Vec::new(), payload: bytes,
+            }],
+            vec![HeadWitness {
+                context: ContextId::CellFcst, subject: "*".into(),
+                expected_seq: head.seq, expected_digest: head.digest,
+            }],
+            Some(record_time),
+        ) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let (code, title, exit) = match &error {
+                    LedgerError::PersistenceFault { .. } => (505, "Indeterminate", ExitCode::Indeterminate),
+                    LedgerError::StaleWitness { .. } => (561, "StaleAnchor", ExitCode::Conflict),
+                    _ => (542, "WriterDegraded", ExitCode::Degraded),
+                };
+                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, code, title,
+                    &error.to_string(), exit, vec![]);
+            }
+        };
+        let _ = self.supervisor.record_verified_commit(ContextId::CellFcst.as_str(), receipt.seq);
+        let entry = RecordedCorrection { value: record, correction, seq: receipt.seq, root: manifest.root };
+        let mut history = history;
+        history.corrections.push(entry);
+        let entry = history.corrections.last().expect("just appended correction");
+        let data = correction_reply_data(entry, &history, false);
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
+            key: scoped_key, request_digest, origin_principal: session.principal_id.clone(),
+            status_ref: entry.correction.correction_digest.to_hex(),
+            outcome_json: String::new(),
+        });
+        let anchor = match self.publish_current_anchor().and_then(|anchor| {
+            self.idempotency.persist().map(|_| anchor)
+        }) {
+            Ok(anchor) => anchor,
+            Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 505, "Indeterminate",
+                &format!("Forecast correction committed at CELL-FCST seq {} but publication failed: {error}", receipt.seq),
+                ExitCode::Indeterminate, vec![]),
+        };
+        self.reply_ok(verb, Some(anchor), data, format!("forecast {id} corrected to {}", history.disposition()))
+    }
+
+    pub(super) fn current_forecast_anchor(&mut self) -> Result<String, String> {
+        let head = self.ledger.head(ContextId::CellFcst);
+        if let Some(id) = &self.latest_anchor_id
+            && self.anchor_at(id).is_some_and(|anchor| {
+                anchor.contexts.get(&ContextId::CellFcst).copied().unwrap_or(ContextHead::GENESIS) == head
+            })
+        {
+            return Ok(id.clone());
+        }
+        self.publish_current_anchor()
+    }
+}
+
+fn correction_reply_data(
+    entry: &RecordedCorrection,
+    history: &ForecastHistory,
+    replay: bool,
+) -> BTreeMap<String, JsonValue> {
+    let mut data = forecast_record::visible_record(&entry.value);
+    // The submitted bytes remain available through the authorized history read;
+    // the write receipt carries their stable identity and locator.
+    data.remove("evidence");
+    data.insert("evidence_locator".into(), entry.value.get("evidence")
+        .and_then(|evidence| evidence.get("locator")).cloned().unwrap_or(JsonValue::Null));
+    data.insert("already_prepared".into(), JsonValue::Bool(replay));
+    data.insert("cell_fcst_seq".into(), JsonValue::unsigned(entry.seq));
+    data.insert("cas_blake3".into(), JsonValue::string(entry.root.to_hex()));
+    data.insert("evidence_cas_blake3".into(), JsonValue::string(entry.root.to_hex()));
+    data.insert("proof_digest".into(), history.proof_digest()
+        .map_or(JsonValue::Null, |digest| JsonValue::string(digest.to_hex())));
+    data.insert("effective_disposition".into(), JsonValue::string(history.disposition()));
+    data.insert("receipt_authentication".into(), JsonValue::string("not_verified"));
+    data.insert("counted_eligible".into(), JsonValue::Bool(false));
+    data
+}

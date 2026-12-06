@@ -35,6 +35,57 @@ retryable = true
 docs = "spec:44.4"
 "#;
 const SCHEMA: &[u8] = include_bytes!("../catalog/stack-show.schema.json");
+const FORECAST_SHOW_SCHEMA: &[u8] = br#"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:forecast.show:output:1",
+  "title": "Authorized forecast opening and append-only history at the served anchor",
+  "type": "object",
+  "required": [
+    "registration_id", "commitment_digest", "registration", "opening", "resolved",
+    "original_resolution", "corrections", "disposition", "proof_digest",
+    "cell_fcst_seq", "receipt_authentication", "counted_eligible"
+  ],
+  "properties": {
+    "registration_id": {"type": "string"},
+    "commitment_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "registration": {
+      "type": "object",
+      "description": "Frozen named registration, visible only to its author or an authorized repair administrator."
+    },
+    "opening": {
+      "type": "object",
+      "required": ["canonical_record_hex", "nonce_hex"],
+      "properties": {
+        "canonical_record_hex": {"type": "string"},
+        "nonce_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "resolved": {"type": "boolean"},
+    "original_resolution": {
+      "type": ["object", "null"],
+      "description": "Original retained resolution evidence and immutable score, or null before resolution."
+    },
+    "corrections": {
+      "type": "array",
+      "items": {"type": "object"},
+      "description": "Append-only eligibility corrections visible at the requested cut, in ledger order."
+    },
+    "disposition": {
+      "type": "string",
+      "enum": ["unresolved", "counted", "nowcast", "void", "withheld", "uncounted"]
+    },
+    "proof_digest": {
+      "type": ["string", "null"],
+      "description": "Current proof predecessor for a correction; null before resolution."
+    },
+    "cell_fcst_seq": {"type": "integer", "minimum": 0},
+    "receipt_authentication": {
+      "const": "not_verified",
+      "description": "Retained receipt material does not establish independently verified receipt authentication."
+    },
+    "counted_eligible": {"const": false}
+  }
+}"#;
 pub const VERB: &str = "stack.show";
 
 pub type StackShowFn = fn(&Snapshot, Option<&str>) -> Option<BTreeMap<String, JsonValue>>;
@@ -66,6 +117,20 @@ fn bool_arg(name: &str, description: &str) -> Argument {
         basis: None,
         required: false,
         position: None,
+    }
+}
+
+fn choice_arg(name: &str, description: &str, choices: &[&str]) -> Argument {
+    Argument {
+        kind: ArgumentKind::StringEnum(choices.iter().map(|value| (*value).to_owned()).collect()),
+        ..str_arg(name, description, false)
+    }
+}
+
+fn number_arg(name: &str, description: &str) -> Argument {
+    Argument {
+        kind: ArgumentKind::Number,
+        ..str_arg(name, description, false)
     }
 }
 
@@ -298,10 +363,50 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "forecast.show",
+        "forecast_show",
+        "Read a forecast opening, original score and correction history at one anchor; author or repair administrator only.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
+            },
+            str_arg("as_of", "Optional anchor ID; the reply identifies the exact served cut.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "forecast.resolve",
         "forecast_resolve",
-        "Open and score a registered forecast against independent time evidence.",
-        vec![str_arg("registration_id", "Forecast registration ID (fc_...).", true)],
+        "Resolve a forecast or append an evidenced eligibility correction without changing its original score.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
+            },
+            choice_arg("correction", "Append a correction instead of an initial resolution. Requires reason, evidence_locator, evidence_hex, expect_predecessor and an explicit canonical fc key; do not mix with receipt or outcome arguments.", &["withheld", "uncounted"]),
+            str_arg("reason", "Required for corrections: nonempty reason, at most 4096 UTF-8 bytes.", false),
+            str_arg("evidence_locator", "Required for corrections: retained evidence locator, at most 4096 UTF-8 bytes.", false),
+            str_arg("evidence_hex", "Required for corrections: hex encoding of 1 to 65536 evidence bytes, retained in the correction record.", false),
+            str_arg("expect_predecessor", "Required for corrections: exact 64-lowercase-hex proof_digest from forecast show.", false),
+            str_arg("expect_anchor", "Optional expected anchor; the server checks its CELL-FCST head before appending.", false),
+            str_arg("question_id", "Initial resolution only: defaults to the frozen question; a mismatch is refused.", false),
+            str_arg("respondent_id", "Initial resolution only: defaults to the frozen respondent; a mismatch is refused.", false),
+            choice_arg("receipt_kind", "Initial resolution only: retained independent time receipt format.", &["rfc3161_tsa", "transparency_log"]),
+            number_arg("receipt_unix_secs", "Initial resolution only: receipt time in UTC Unix seconds."),
+            number_arg("disclosure_unix_secs", "Initial resolution only: first-disclosure cutoff in UTC Unix seconds."),
+            str_arg("tsa_authority", "Initial resolution only: RFC 3161 authority identity.", false),
+            str_arg("log_id", "Initial resolution only: transparency log identity.", false),
+            number_arg("checkpoint_index", "Initial resolution only: transparency log checkpoint index."),
+            str_arg("receipt_token_digest", "Initial resolution only: BLAKE3 digest of retained proof bytes.", false),
+            str_arg("trust_anchor_digest", "Initial resolution only: pinned receipt trust-anchor digest.", false),
+            str_arg("proof_hex", "Initial resolution only: retained receipt proof bytes encoded as hex.", false),
+            str_arg("disclosure_locator", "Initial resolution only: locator of matching public disclosure.", false),
+            str_arg("observation_source_digest", "Initial resolution only: digest of the resolving observation source.", false),
+            str_arg("outcome_value", "Initial resolution only: finite decimal outcome for a real-valued law.", false),
+            bool_arg("outcome_occurred", "Initial resolution only: whether the registered event occurred."),
+            str_arg("void_reason", "Initial resolution only: reason the resolution source failed.", false),
+        ],
         None,
     );
     add_daemon(
@@ -311,6 +416,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![str_arg("cert_id", "Certificate ID (cert_...).", true)],
         None,
     );
+
+    for output in &mut outputs {
+        if output.id == "urn:fpline:forecast.show:output:1" {
+            output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
+        }
+    }
 
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }

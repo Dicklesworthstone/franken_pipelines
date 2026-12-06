@@ -61,6 +61,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["ratebase", "known-answer", "run", rest @ ..] => ("ratebase.known_answer", rest),
         ["ratebase", "known-answer", rest @ ..] => ("ratebase.known_answer", rest),
         ["forecast", "register", rest @ ..] => ("forecast.register", rest),
+        ["forecast", "show", rest @ ..] => ("forecast.show", rest),
         ["forecast", "resolve", rest @ ..] => ("forecast.resolve", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
@@ -340,7 +341,33 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--registration-id" if i + 1 < rest.len() => {
+                if args.contains_key("registration_id") {
+                    return Err("forecast registration ID must be supplied once");
+                }
                 args.insert("registration_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--correction" if verb == "forecast.resolve" && i + 1 < rest.len() => {
+                if !matches!(rest[i + 1], "withheld" | "uncounted") {
+                    return Err("invalid --correction (expected withheld|uncounted)");
+                }
+                args.insert("correction".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--reason" if verb == "forecast.resolve" && i + 1 < rest.len() => {
+                args.insert("reason".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--evidence-locator" if verb == "forecast.resolve" && i + 1 < rest.len() => {
+                args.insert("evidence_locator".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--evidence-hex" if verb == "forecast.resolve" && i + 1 < rest.len() => {
+                args.insert("evidence_hex".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--expect-predecessor" if verb == "forecast.resolve" && i + 1 < rest.len() => {
+                args.insert("expect_predecessor".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
             "--law-kind" if i + 1 < rest.len() => {
@@ -670,6 +697,13 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("fact_id".into(), JsonValue::string(tok));
                 i += 1;
             }
+            tok if matches!(verb, "forecast.show" | "forecast.resolve")
+                && !tok.starts_with('-')
+                && !args.contains_key("registration_id") =>
+            {
+                args.insert("registration_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
             tok if verb == "ratebase.known_answer"
                 && !tok.starts_with('-')
                 && !args.contains_key("ka_id") =>
@@ -872,6 +906,86 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn forecast_show_preserves_registration_and_requested_cut_for_both_cli_forms() {
+        for words in [
+            vec!["forecast", "show", "fc_0123456789abcdef", "--as-of", "anc_0000000000000001"],
+            vec!["forecast", "show", "--registration-id", "fc_0123456789abcdef", "--as-of", "anc_0000000000000001"],
+        ] {
+            let invocation = parse_daemon_command(&words).unwrap().unwrap();
+            assert_eq!(invocation.verb, "forecast.show");
+            assert_eq!(invocation.args, BTreeMap::from([
+                ("registration_id".into(), JsonValue::string("fc_0123456789abcdef")),
+                ("as_of".into(), JsonValue::string("anc_0000000000000001")),
+            ]));
+            assert_eq!(invocation.idempotency_key, None);
+        }
+    }
+
+    #[test]
+    fn forecast_corrections_preserve_evidence_witness_and_explicit_request_key() {
+        let predecessor = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let key = "fpline1:sho.local.1:fc:fc_0123456789abcdef:correction:proof1:g0";
+        for disposition in ["withheld", "uncounted"] {
+            let invocation = parse_daemon_command(&[
+                "forecast", "resolve", "fc_0123456789abcdef", "--correction", disposition,
+                "--reason", "Earlier matching disclosure", "--evidence-locator", "cas:source-disclosure",
+                "--evidence-hex", "0001ff", "--expect-predecessor", predecessor,
+                "--expect-anchor", "anc_0000000000000002", "--key", key,
+            ]).unwrap().unwrap();
+            assert_eq!(invocation.verb, "forecast.resolve");
+            assert_eq!(invocation.idempotency_key.as_deref(), Some(key));
+            assert_eq!(invocation.args, BTreeMap::from([
+                ("registration_id".into(), JsonValue::string("fc_0123456789abcdef")),
+                ("correction".into(), JsonValue::string(disposition)),
+                ("reason".into(), JsonValue::string("Earlier matching disclosure")),
+                ("evidence_locator".into(), JsonValue::string("cas:source-disclosure")),
+                ("evidence_hex".into(), JsonValue::string("0001ff")),
+                ("expect_predecessor".into(), JsonValue::string(predecessor)),
+                ("expect_anchor".into(), JsonValue::string("anc_0000000000000002")),
+            ]));
+        }
+    }
+
+    #[test]
+    fn original_forecast_resolution_and_void_arguments_remain_available() {
+        let key = "fpline1:sho.local.1:fc:fc_0123456789abcdef:resolve:initial:g0";
+        let ordinary = parse_daemon_command(&[
+            "forecast", "resolve", "--registration-id", "fc_0123456789abcdef",
+            "--receipt-kind", "rfc3161_tsa", "--receipt-unix-secs", "10",
+            "--disclosure-unix-secs", "30", "--outcome-value", "1.5",
+            "--proof-hex", "0001ff", "--idempotency-key", key,
+        ]).unwrap().unwrap();
+        assert_eq!(ordinary.verb, "forecast.resolve");
+        assert_eq!(ordinary.idempotency_key.as_deref(), Some(key));
+        assert_eq!(ordinary.args.get("receipt_unix_secs"), Some(&JsonValue::unsigned(10)));
+        assert_eq!(ordinary.args.get("disclosure_unix_secs"), Some(&JsonValue::unsigned(30)));
+        assert_eq!(ordinary.args.get("outcome_value"), Some(&JsonValue::string("1.5")));
+        assert_eq!(ordinary.args.get("proof_hex"), Some(&JsonValue::string("0001ff")));
+        assert!(!ordinary.args.contains_key("correction"));
+
+        let voided = parse_daemon_command(&[
+            "forecast", "resolve", "--registration-id", "fc_0123456789abcdef",
+            "--void-reason", "Resolution source unavailable",
+        ]).unwrap().unwrap();
+        assert_eq!(voided.args.get("void_reason"), Some(&JsonValue::string("Resolution source unavailable")));
+        assert!(!voided.args.contains_key("correction"));
+    }
+
+    #[test]
+    fn forecast_cli_rejects_ambiguous_targets_and_invalid_correction_options() {
+        for words in [
+            vec!["forecast", "show", "fc_first", "--registration-id", "fc_second"],
+            vec!["forecast", "show", "--registration-id", "fc_first", "fc_second"],
+            vec!["forecast", "resolve", "--registration-id", "fc_first", "--registration-id", "fc_second"],
+            vec!["forecast", "resolve", "fc_first", "--correction", "counted"],
+            vec!["forecast", "show", "fc_first", "--correction", "uncounted"],
+            vec!["forecast", "resolve", "fc_first", "--expect-predecessor"],
+        ] {
+            assert!(parse_daemon_command(&words).is_err(), "accepted invalid forecast options");
+        }
+    }
 
     #[test]
     fn ratebase_routes_keep_compute_and_keyed_record_separate() {

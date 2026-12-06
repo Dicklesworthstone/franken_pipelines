@@ -41,6 +41,9 @@ use crate::session::{ServiceRoleCap, VerifiedSession};
 #[cfg(feature = "m0")]
 #[path = "forecast_record.rs"]
 mod forecast_record;
+#[cfg(feature = "m0")]
+#[path = "forecast_lifecycle.rs"]
+mod forecast_lifecycle;
 
 fn is_cid(id: &str) -> bool {
     id.len() == 7 && id.starts_with('C') && id.as_bytes()[1..].iter().all(u8::is_ascii_digit)
@@ -375,33 +378,12 @@ impl ServiceNode {
 
         if id.starts_with("fc_") {
             #[cfg(feature = "m0")]
-            if session.roles.contains(&ServiceRoleCap::OperatorRead)
-                && let Some(fc) = self.forecasts.get(id)
-                && fc.committed
-                && (fc.registration.author_principal == session.principal_id
-                    || session.roles.contains(&ServiceRoleCap::RepairAdmin))
             {
-                data.insert("kind".into(), JsonValue::string("forecast_registration"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-FCST (BD-038)"));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                data.insert("question_id".into(), JsonValue::string(&fc.registration.question_id));
-                data.insert("respondent_id".into(), JsonValue::string(&fc.registration.respondent_id));
-                data.insert(
-                    "commitment_digest".into(),
-                    JsonValue::string(fc.commitment.commitment_digest.to_hex()),
-                );
-                data.insert("resolved".into(), JsonValue::Bool(fc.resolved));
-                if let Some(rd) = fc.resolution_digest {
-                    data.insert("resolution_digest".into(), JsonValue::string(rd.to_hex()));
-                }
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok(
-                    "explain.id",
-                    anchor,
-                    data,
-                    format!("explain {id} (forecast_registration)"),
-                );
+                let mut forecast_args = args.clone();
+                forecast_args.insert("registration_id".into(), JsonValue::string(id));
+                return self.forecast_read_reply(session, &forecast_args, "explain.id", false);
             }
+            #[cfg(not(feature = "m0"))]
             return self.reply_refusal(
                 "explain.id",
                 201,
@@ -3657,8 +3639,24 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
         idem_key: Option<&str>,
     ) -> ServiceReply {
+        if args.contains_key("correction") {
+            return self.handle_forecast_correction(session, args, idem_key);
+        }
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("forecast.resolve", &e);
+        }
+        let Some(reg_id) = args.get("registration_id").and_then(JsonValue::as_str) else {
+            return self.reply_refusal("forecast.resolve", 201, "MissingRegistrationId", "forecast resolve requires registration_id.", ExitCode::Usage, vec![]);
+        };
+        let Some(stored) = self.forecasts.get(reg_id).filter(|stored| stored.committed) else {
+            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
+        };
+        // A formerly privileged principal cannot replay another author's outcome
+        // after losing its reviewer role. Record authorization precedes dedup.
+        if stored.registration.author_principal != session.principal_id
+            && !session.roles.contains(&ServiceRoleCap::RepairAdmin)
+        {
+            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
         }
         let scoped_key =
             idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
@@ -3671,14 +3669,26 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
-                    let mut data = BTreeMap::new();
+                    let mut data = match self.verified_forecast_resolution_replay(reg_id, key, &req_digest) {
+                        Ok(data) => data,
+                        Err(error) => return self.reply_refusal_for(
+                            Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate",
+                            &error, ExitCode::Indeterminate, vec![],
+                        ),
+                    };
                     data.insert("already_prepared".into(), JsonValue::Bool(true));
                     data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
                     data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                    let anchor = self.latest_anchor_id.clone();
+                    let anchor = match self.current_forecast_anchor() {
+                        Ok(anchor) => anchor,
+                        Err(error) => return self.reply_refusal_for(
+                            Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate",
+                            &error, ExitCode::Indeterminate, vec![],
+                        ),
+                    };
                     return self.reply_ok(
                         "forecast.resolve",
-                        anchor,
+                        Some(anchor),
                         data,
                         format!("forecast resolve replay (already_prepared) for key {key}"),
                     );
@@ -3704,18 +3714,6 @@ impl ServiceNode {
                 "CELL-FCST has an unresolved persistence fault; reconcile the retained ledger and reveal vault before retrying.",
                 ExitCode::Degraded, vec![],
             );
-        }
-        let Some(reg_id) = args.get("registration_id").and_then(JsonValue::as_str) else {
-            return self.reply_refusal("forecast.resolve", 201, "MissingRegistrationId", "forecast resolve requires registration_id.", ExitCode::Usage, vec![]);
-        };
-        let Some(stored) = self.forecasts.get(reg_id).filter(|stored| stored.committed) else {
-            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
-        };
-        // Record-level ownership wall (INV-SUB-32): another non-admin principal cannot resolve this forecast!
-        if stored.registration.author_principal != session.principal_id
-            && !session.roles.contains(&ServiceRoleCap::RepairAdmin)
-        {
-            return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
         }
         if stored.resolved {
             return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 560, "AlreadyResolved", "Forecast registration is already resolved.", ExitCode::Conflict, vec![]);
@@ -3952,6 +3950,11 @@ impl ServiceNode {
         };
 
         let mut data = forecast_record::resolution_data(&resolved);
+        data.insert("proof_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
+        data.insert("original_resolution_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
+        data.insert("effective_disposition".into(), JsonValue::string(resolved.disposition.as_str()));
+        data.insert("receipt_authentication".into(), JsonValue::string("not_verified"));
+        data.insert("counted_eligible".into(), JsonValue::Bool(false));
         // Record every digest-bearing operand, including exact outcome bits and the
         // receipt variant. A rounded score cannot reconstruct its observation.
         let mut cas_map = forecast_record::resolution_record(
@@ -4336,9 +4339,11 @@ impl ServiceNode {
     pub(crate) fn reload_forecast_vault(&mut self) -> Result<(), String> {
         let mut committed_in_ledger = BTreeMap::new();
         let mut resolved_in_ledger = BTreeMap::new();
+        let mut corrected_in_ledger: BTreeMap<String, Vec<JsonValue>> = BTreeMap::new();
+        let mut correction_keys = BTreeSet::new();
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
-                if d.kind != "forecast.commit" && d.kind != "forecast.resolve" {
+                if !matches!(d.kind.as_str(), "forecast.commit" | "forecast.resolve" | "forecast.correct") {
                     continue;
                 }
                 let root = d.cas_root.ok_or("committed forecast record missing CAS root")?;
@@ -4356,13 +4361,23 @@ impl ServiceNode {
                     if committed_in_ledger.insert(d.subject.clone(), record).is_some() {
                         return Err("duplicate forecast commitment in CELL-FCST".into());
                     }
-                } else {
+                } else if d.kind == "forecast.resolve" {
                     if !committed_in_ledger.contains_key(&d.subject) {
                         return Err("forecast resolution precedes its commitment".into());
                     }
                     if resolved_in_ledger.insert(d.subject.clone(), record).is_some() {
                         return Err("duplicate forecast resolution in CELL-FCST".into());
                     }
+                } else {
+                    if !resolved_in_ledger.contains_key(&d.subject) {
+                        return Err("forecast correction precedes its resolution".into());
+                    }
+                    let key = record.get("_idem_key").and_then(JsonValue::as_str)
+                        .ok_or("forecast correction missing idempotency key")?;
+                    if !correction_keys.insert(key.to_owned()) {
+                        return Err("duplicate forecast correction idempotency key".into());
+                    }
+                    corrected_in_ledger.entry(d.subject.clone()).or_default().push(record);
                 }
             }
         }
@@ -4542,10 +4557,17 @@ impl ServiceNode {
             {
                 return Err(format!("forecast opening disagrees with committed evidence for {reg_id}"));
             }
-            let resolution_digest = resolved_in_ledger.get(&reg_id)
+            let resolution = resolved_in_ledger.get(&reg_id)
                 .map(|record| forecast_record::replay_resolution(record, &reg, &commitment, nonce))
-                .transpose()?
-                .map(|resolution| resolution.resolution_digest);
+                .transpose()?;
+            if let Some(corrections) = corrected_in_ledger.get(&reg_id) {
+                let original = resolution.as_ref().ok_or("forecast correction has no original resolution")?;
+                let mut prior = None;
+                for record in corrections {
+                    prior = Some(forecast_record::replay_correction(record, original, prior.as_ref(), &reg.world)?);
+                }
+            }
+            let resolution_digest = resolution.map(|resolution| resolution.resolution_digest);
             if recovered.insert(
                 reg_id,
                 StoredForecast {

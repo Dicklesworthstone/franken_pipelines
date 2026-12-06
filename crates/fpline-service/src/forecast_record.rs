@@ -5,17 +5,194 @@
 
 use std::collections::BTreeMap;
 
-use fpline_core::{CanonicalF64, Digest};
-use fpline_envelope::JsonValue;
+use fpline_core::{CanonicalF64, Digest, WorldId, hash::hash};
+use fpline_envelope::{IdempotencyKey, JsonValue, json};
 use fpline_forecast::{
     BlindedCommitment, BlindingNonce, DisclosureEvidence, EventSpace, ForecastOutcome,
-    ForecastRegistration, ForecastResolution, IndependentTimeReceipt, QuantitySpace,
-    TimeReceiptKind, resolve_forecast,
+    ForecastCorrection, ForecastRegistration, ForecastResolution, IndependentTimeReceipt,
+    QuantitySpace, RegisteredLaw, ResolutionDisposition, TimeReceiptKind, correct_resolution,
+    resolve_forecast,
 };
 
 use super::{decode_hex_bytes, hex_bytes, json_u64};
 
 const SCHEMA: &str = "fpline.forecast_resolution/2";
+const CORRECTION_SCHEMA: &str = "fpline.forecast_correction/1";
+const EVIDENCE_SCHEMA: &str = "fpline.forecast_correction_evidence/1";
+pub(super) const MAX_CORRECTION_EVIDENCE_BYTES: usize = 65_536;
+pub(super) const MAX_CORRECTION_TEXT_BYTES: usize = 4_096;
+
+/// Authorized reviewer materialization. Exact bits accompany readable values;
+/// the separate canonical opening remains the source of commitment identity.
+pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap<String, JsonValue> {
+    let law = match &registration.law {
+        RegisteredLaw::Gaussian { space, mean, std_dev } => BTreeMap::from([
+            ("kind".into(), JsonValue::string("gaussian")),
+            ("quantity".into(), JsonValue::string(space.quantity())),
+            ("unit".into(), JsonValue::string(space.unit())),
+            ("mean".into(), JsonValue::string(mean.get().to_string())),
+            ("std_dev".into(), JsonValue::string(std_dev.get().to_string())),
+            ("mean_bits".into(), JsonValue::string(mean.to_bits().to_string())),
+            ("std_dev_bits".into(), JsonValue::string(std_dev.to_bits().to_string())),
+        ]),
+        RegisteredLaw::CentralInterval { space, lower, upper, alpha } => BTreeMap::from([
+            ("kind".into(), JsonValue::string("interval")),
+            ("quantity".into(), JsonValue::string(space.quantity())),
+            ("unit".into(), JsonValue::string(space.unit())),
+            ("lower".into(), JsonValue::string(lower.get().to_string())),
+            ("upper".into(), JsonValue::string(upper.get().to_string())),
+            ("alpha".into(), JsonValue::string(alpha.value().get().to_string())),
+            ("lower_bits".into(), JsonValue::string(lower.to_bits().to_string())),
+            ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())),
+            ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string())),
+        ]),
+        RegisteredLaw::Bernoulli { event, probability } => BTreeMap::from([
+            ("kind".into(), JsonValue::string("bernoulli")),
+            ("event".into(), JsonValue::string(event.id())),
+            ("probability".into(), JsonValue::string(probability.value().get().to_string())),
+            ("probability_bits".into(), JsonValue::string(probability.value().to_bits().to_string())),
+        ]),
+    };
+    BTreeMap::from([
+        ("world".into(), JsonValue::string(registration.world.to_string())),
+        ("question_id".into(), JsonValue::string(&registration.question_id)),
+        ("respondent_id".into(), JsonValue::string(&registration.respondent_id)),
+        ("anchor_id".into(), JsonValue::string(&registration.anchor_id)),
+        ("author_principal".into(), JsonValue::string(&registration.author_principal)),
+        ("estimand".into(), JsonValue::string(registration.estimand.as_str())),
+        ("target_start_unix_secs".into(), JsonValue::Number(registration.target_start_unix_secs.to_string())),
+        ("disclosure_search_rule".into(), JsonValue::string(&registration.disclosure_search_rule)),
+        ("law".into(), JsonValue::Object(law)),
+        ("source_digests".into(), JsonValue::Array(registration.source_digests.iter()
+            .map(|digest| JsonValue::string(digest.to_hex())).collect())),
+        ("is_nowcast_at_issue".into(), JsonValue::Bool(registration.is_nowcast_at_issue)),
+    ])
+}
+
+pub(super) fn exclusion_disposition(kind: &str, reason: &str) -> Result<ResolutionDisposition, String> {
+    if reason.trim().is_empty() || reason.len() > MAX_CORRECTION_TEXT_BYTES {
+        return Err("correction reason must contain 1..4096 bytes of nonblank text".into());
+    }
+    match kind {
+        "withheld" => Ok(ResolutionDisposition::Withheld { reason: reason.trim().to_owned() }),
+        "uncounted" => Ok(ResolutionDisposition::Uncounted { reason: reason.trim().to_owned() }),
+        _ => Err("correction must be withheld or uncounted; it cannot grant counted eligibility".into()),
+    }
+}
+
+pub(super) fn correction_evidence(locator: &str, bytes: &[u8]) -> Result<JsonValue, String> {
+    if locator.trim().is_empty() || locator.len() > MAX_CORRECTION_TEXT_BYTES {
+        return Err("evidence_locator must contain 1..4096 bytes of nonblank text".into());
+    }
+    if bytes.is_empty() || bytes.len() > MAX_CORRECTION_EVIDENCE_BYTES {
+        return Err("correction evidence must contain 1..65536 bytes".into());
+    }
+    Ok(JsonValue::Object(BTreeMap::from([
+        ("schema".into(), JsonValue::string(EVIDENCE_SCHEMA)),
+        ("locator".into(), JsonValue::string(locator.trim())),
+        ("content_hex".into(), JsonValue::string(hex_bytes(bytes))),
+    ])))
+}
+
+pub(super) fn correction_evidence_digest(evidence: &JsonValue) -> Result<Digest, String> {
+    if text(evidence, "schema")? != EVIDENCE_SCHEMA {
+        return Err("unsupported forecast correction evidence schema".into());
+    }
+    let raw = text(evidence, "content_hex")?;
+    if raw.len() > MAX_CORRECTION_EVIDENCE_BYTES * 2 {
+        return Err("forecast correction evidence exceeds the byte limit".into());
+    }
+    let bytes = decode_hex_bytes(raw).map_err(str::to_owned)?;
+    let canonical = correction_evidence(text(evidence, "locator")?, &bytes)?;
+    if &canonical != evidence {
+        return Err("forecast correction evidence is not canonical".into());
+    }
+    let bytes = json::encode(&canonical).map_err(|error| error.to_string())?;
+    Ok(hash(&bytes))
+}
+
+pub(super) fn correction_record(
+    original: &ForecastResolution,
+    correction: &ForecastCorrection,
+    evidence: JsonValue,
+    author_principal: &str,
+) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("schema".into(), JsonValue::string(CORRECTION_SCHEMA)),
+        ("registration_id".into(), JsonValue::string(&correction.registration_id)),
+        ("original_resolution_digest".into(), JsonValue::string(original.resolution_digest.to_hex())),
+        ("prior_proof_digest".into(), JsonValue::string(correction.prior_resolution_digest.to_hex())),
+        ("correction_digest".into(), JsonValue::string(correction.correction_digest.to_hex())),
+        ("disposition".into(), JsonValue::string(correction.new_disposition.as_str())),
+        ("reason".into(), correction.new_disposition.reason().map_or(JsonValue::Null, JsonValue::string)),
+        ("evidence_blake3".into(), JsonValue::string(correction.evidence_digest.to_hex())),
+        ("evidence".into(), evidence),
+        ("author_principal".into(), JsonValue::string(author_principal)),
+    ])
+}
+
+/// Recompute every exclusion against its actual predecessor and exact retained
+/// evidence. The evidence is an operator submission, not authenticated TSA proof.
+pub(super) fn replay_correction(
+    record: &JsonValue,
+    original: &ForecastResolution,
+    prior: Option<&ForecastCorrection>,
+    world: &WorldId,
+) -> Result<ForecastCorrection, String> {
+    if text(record, "schema")? != CORRECTION_SCHEMA
+        || text(record, "registration_id")? != original.registration_id
+        || digest(record, "original_resolution_digest")? != original.resolution_digest
+    {
+        return Err("forecast correction does not bind its original resolution".into());
+    }
+    let disposition = exclusion_disposition(text(record, "disposition")?, text(record, "reason")?)?;
+    if disposition.reason() != Some(text(record, "reason")?) {
+        return Err("forecast correction reason is not canonical".into());
+    }
+    let evidence = record.get("evidence").ok_or("forecast correction missing retained evidence")?;
+    let evidence_digest = correction_evidence_digest(evidence)?;
+    let correction = match prior {
+        Some(prior) => prior.append(disposition, evidence_digest),
+        None => correct_resolution(original, disposition, evidence_digest),
+    }.map_err(|error| format!("forecast correction replay: {error}"))?;
+    let author = text(record, "author_principal")?;
+    if author.trim().is_empty() {
+        return Err("forecast correction has no author".into());
+    }
+    let raw_key = text(record, "_idem_raw_key")?;
+    let key = IdempotencyKey::parse(raw_key).map_err(|error| error.to_string())?;
+    if key.world() != world || key.family() != "fc"
+        || text(record, "_idem_key")? != super::scoped_idem_key(world, author, raw_key)
+        || text(record, "_idem_principal")? != author
+        || text(record, "_idem_status_ref")? != correction.correction_digest.to_hex()
+        || digest(record, "_idem_req_digest")?.to_hex() != text(record, "_idem_req_digest")?
+    {
+        return Err("forecast correction has inconsistent idempotency ownership".into());
+    }
+    let expected = correction_record(original, &correction, evidence.clone(), author);
+    let JsonValue::Object(fields) = record else {
+        return Err("forecast correction must be an object".into());
+    };
+    if fields.keys().any(|key| !expected.contains_key(key) && !matches!(key.as_str(),
+        "_idem_key" | "_idem_raw_key" | "_idem_req_digest" | "_idem_principal" | "_idem_status_ref"
+    )) {
+        return Err("forecast correction contains unsupported fields".into());
+    }
+    for (key, value) in &expected {
+        if record.get(key) != Some(value) {
+            return Err(format!("forecast correction replay disagrees with committed {key}"));
+        }
+    }
+    Ok(correction)
+}
+
+pub(super) fn visible_record(record: &JsonValue) -> BTreeMap<String, JsonValue> {
+    match record {
+        JsonValue::Object(map) => map.iter().filter(|(key, _)| !key.starts_with("_idem_"))
+            .map(|(key, value)| (key.clone(), value.clone())).collect(),
+        _ => BTreeMap::new(),
+    }
+}
 
 pub(super) fn resolution_data(resolved: &ForecastResolution) -> BTreeMap<String, JsonValue> {
     let mut data = BTreeMap::from([

@@ -14,7 +14,8 @@ paged `log show`, lane-scoped `anchor show`, `anchor diff`, reviewed
 `repair prepare` / `repair run`, `cert show`, `explain`, `packet prepare`,
 F1 Public snapshot export, and (under feature `m0`) wired domain verbs
 `tariff ceiling`, `ratebase pct`, `ratebase kahn`, `forecast register` /
-`forecast resolve` (with private `0o600` reveal vault), and `crosswalk normalize`.
+`forecast show` / `forecast resolve` (with private `0o600` reveal vault), and
+`crosswalk normalize`.
 
 ## Inputs
 
@@ -54,6 +55,15 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   evidence, and void reason replayed against the committed digest and scores.
   Cached vault resolution flags are not authority. An indeterminate append
   retains its opening, returns `505`, and blocks fresh writes pending recovery.
+- **Forecast review and corrections (BD-038):** `forecast.show` exposes the
+  frozen registration, private opening, original resolution and ordered
+  correction history only to its author or an authorized repair administrator,
+  at the requested anchor. `forecast.resolve --correction` appends an evidenced
+  `withheld` or `uncounted` disposition using an explicit same-world canonical
+  `fc` key and the current proof digest as a predecessor witness. Every correction
+  retains its evidence in CAS, extends the preceding proof, and preserves the
+  original score. Restart and historical reads replay the chain; corrections
+  cannot grant counted eligibility. Receipt authentication remains unverified.
 
 ## Refusals
 
@@ -97,6 +107,13 @@ readiness fallback. `tests/forecast_recovery.rs` covers all supported forecast
 laws, both receipt variants, voids, missing/altered/duplicate openings, cached
 flag tampering, incomplete resolution evidence, and indeterminate-write reveal
 retention. These regressions are not power-loss or external-proof qualification.
+
+`tests/forecast_lifecycle.rs` covers private opening verification, immutable
+scores, multiple corrections and historical cuts, current proof materialization
+on retries, sidecar loss, revoked reviewer privileges, validation before any
+CAS mutation, broken or duplicated correction chains, missing evidence, and
+indeterminate-append recovery. CLI parser and discovery regressions cover the
+same fields and keep private forecast reads off the F1 Public snapshot path.
 
 ## Known gaps
 

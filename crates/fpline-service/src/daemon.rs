@@ -437,6 +437,8 @@ impl ServiceNode {
                 self.handle_forecast_register(&session, &req.args, req.idempotency_key.as_deref())
             }
             #[cfg(feature = "m0")]
+            "forecast.show" => self.handle_forecast_show(&session, &req.args),
+            #[cfg(feature = "m0")]
             "forecast.resolve" => {
                 self.handle_forecast_resolve(&session, &req.args, req.idempotency_key.as_deref())
             }

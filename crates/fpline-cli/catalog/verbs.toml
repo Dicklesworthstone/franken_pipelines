@@ -242,6 +242,19 @@ mcp_cluster = "forecast"
 tui_view = "forecast"
 
 [[verbs]]
+id = "forecast.show"
+class = "read"
+effect = "none"
+modes = ["S", "L"]
+input_schema = "urn:fpline:forecast.show:input:1"
+output_schema = "urn:fpline:forecast.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Inspect an authorized forecast opening and append-only history", argv = ["fpline", "forecast", "show", "fc_0123456789abcdef"] }, { description = "Read forecast history at a pinned anchor", argv = ["fpline", "forecast", "show", "fc_0123456789abcdef", "--as-of", "anc_0000000000000001"] }]
+mcp_cluster = "forecast"
+tui_view = "forecast"
+
+[[verbs]]
 id = "forecast.resolve"
 class = "record"
 effect = "record"
@@ -251,7 +264,7 @@ input_schema = "urn:fpline:forecast.resolve:input:1"
 output_schema = "urn:fpline:forecast.resolve:output:1"
 refusals = []
 idempotency = "required"
-examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210"] }]
+examples = [{ description = "Resolve a registered forecast with retained receipt and outcome evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef"] }, { description = "Append an uncounted eligibility correction under an explicit forecast key", argv = ["fpline", "forecast", "resolve", "fc_0123456789abcdef", "--correction", "uncounted", "--reason", "Earlier matching disclosure", "--evidence-locator", "cas:source-disclosure", "--evidence-hex", "0001ff", "--expect-predecessor", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--key", "fpline1:sho.local.1:fc:fc_0123456789abcdef:correction:proof1:g0"] }]
 mcp_cluster = "forecast"
 tui_view = "forecast"
 
