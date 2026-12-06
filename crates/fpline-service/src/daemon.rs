@@ -382,6 +382,79 @@ impl ServiceNode {
         &self.cas
     }
 
+    /// Run an admitted source-owner operation against this node's existing
+    /// stores. The caller supplies the resolved principal and trusted policy
+    /// snapshots to the capture API while holding its policy-update lock.
+    /// This Rust owner entry point performs no HTTP and mints no source grant.
+    ///
+    /// Reconcile committed source state even if the operation later refuses,
+    /// for example because disclosure rights changed while a request was in
+    /// flight. An anchor publication failure leaves its durable receipt/pending
+    /// reservation available for authoritative recovery rather than dispatching
+    /// the same request a second time.
+    #[cfg(feature = "m0")]
+    pub fn with_governed_capture<T>(
+        &mut self,
+        principal: fpline_claim::ScopeId,
+        config: fpline_harvest::governor::GovernorConfig,
+        initial_at: Instant,
+        operation: impl FnOnce(
+            &mut crate::harvest_store::GovernedCaptureStore<'_>,
+        ) -> Result<T, crate::harvest_store::CaptureError>,
+    ) -> Result<T, crate::harvest_store::CaptureError> {
+        use crate::harvest_store::{CaptureError, CaptureScope, GovernedCaptureStore};
+
+        if self.role != ProcessRole::Harvester
+            || matches!(self.sessions.active_world(), WorldId::Sim { .. })
+        {
+            return Err(CaptureError::Invalid(
+                "governed capture requires a Shadow or Live harvester owner",
+            ));
+        }
+        let scope = CaptureScope {
+            world: self.sessions.active_world().clone(),
+            principal,
+            producer: self.ledger.writer_owner(ContextId::CellSrc)
+                .unwrap_or("fplined-CELL-SRC").to_owned(),
+            code_revision: "m0-dev".into(),
+            stack_lock_digest: self.stack_lock_digest,
+        };
+        let result = {
+            let mut store = GovernedCaptureStore::recover(
+                &mut self.ledger, &mut self.cas, scope, config, initial_at,
+            )?;
+            operation(&mut store)
+        };
+        if let Some(refusal) = self.ledger.is_degraded(ContextId::CellSrc) {
+            let _ = self.supervisor.report_writer_failure(
+                ContextId::CellSrc.as_str(),
+                0,
+                ChildFailure::PersistenceFault { detail: refusal.detail.clone() },
+            );
+            return match result {
+                Err(error) => Err(error),
+                Ok(_) => Err(CaptureError::Stopped),
+            };
+        }
+        let head = self.ledger.head(ContextId::CellSrc);
+        self.supervisor.record_verified_commit(ContextId::CellSrc.as_str(), head.seq)
+            .map_err(|error| CaptureError::Publication(error.to_string()))?;
+        let published = self.latest_anchor_id.as_deref()
+            .and_then(|id| self.anchor_at(id))
+            .is_some_and(|anchor| {
+                anchor.contexts.get(&ContextId::CellSrc).copied()
+                    .unwrap_or(ContextHead::GENESIS) == head
+            });
+        if !published {
+            let time = self.ledger.batches_for(ContextId::CellSrc).last()
+                .ok_or(CaptureError::Integrity("source head has no retained record-time evidence"))?
+                .record_time;
+            self.publish_current_anchor_with_evidence(time)
+                .map_err(CaptureError::Publication)?;
+        }
+        result
+    }
+
     #[must_use]
     pub fn open_registry(&self) -> &OpenRegistry {
         &self.open_registry
@@ -2385,11 +2458,15 @@ impl ServiceNode {
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
-        self.anchor_counter = self.anchor_counter.checked_add(1).ok_or("anchor counter exhausted")?;
-        let anchor_id = format!("anc_{:016}", self.anchor_counter);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1))
             .map_err(|e| format!("time evidence: {e}"))?;
+        self.publish_current_anchor_with_evidence(evidence)
+    }
+
+    fn publish_current_anchor_with_evidence(&mut self, evidence: TimeEvidence) -> Result<String, String> {
+        self.anchor_counter = self.anchor_counter.checked_add(1).ok_or("anchor counter exhausted")?;
+        let anchor_id = format!("anc_{:016}", self.anchor_counter);
         let anchor = publish_anchor(
             &self.ledger,
             &anchor_id,

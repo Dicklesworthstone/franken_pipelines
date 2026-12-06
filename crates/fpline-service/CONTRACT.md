@@ -125,3 +125,57 @@ Older filing records without retained CAS evidence and older forecast resolution
 records without complete replay operands fail closed; recovery requires the
 original evidence. Forecast replay verifies internal consistency, not the
 signature or trust chain of an external TSA or transparency-log receipt.
+
+## Durable governed capture (partial BD-050)
+
+Under `m0`, `harvest_store::GovernedCaptureStore` composes actual admitted
+`HarvestPlan` requests, the shared host governor, CAS and `CELL-SRC`. It borrows
+the authority owner's existing ledger and CAS rather than opening a second
+writer. The caller supplies the authenticated owner scope, current source and
+disclosure policy snapshots, viewer and explicit record-time evidence, and
+serializes policy changes with these operations.
+
+`ServiceNode::with_governed_capture` exposes the shared-store operation to a
+Shadow or Live harvester owner. It derives the world and writer binding from
+the node, reconciles the supervisor after the operation, and publishes the
+current source head even when a subsequent step returns an error. Its anchor
+uses the committed source batch's supplied time evidence. The daemon role
+cannot use this owner entry point.
+
+`prepare` durably records the spent reservation and governor checkpoints before
+returning a transport handoff. `finish_response` and `finish_failure` preserve
+the exact observation and publish one authority batch before installing new
+in-memory state. Accepted raw bytes retain their SHA-256, CAS identity, request,
+source bindings, permissions, labels and retrieval time. Refused, partial,
+unchanged and HTTP 304 responses do not create a new raw capture. Indeterminate
+publication stops the adapter until the existing stores are reopened.
+
+`recover` scans all capture records, refuses a different owner or governor
+configuration, verifies CAS evidence, replays each actual reserve/complete
+transition and compares its checkpoint bytes. Pending attempts remain spent;
+reopening never returns them as new dispatches. Exact repeated observations
+return their committed receipt, and changed observations conflict. Retries and
+redirects require the actual completed predecessor and matching endpoint.
+
+`read_raw` selects one exact `RawHandle`, even when several captures share the
+same bytes. It requires a fresh `ReplayOpen` admission for the same source
+bindings and complete transitive rights manifest. Current Artifact permissions
+must cover the actual content digest for every source; retained labels still
+apply. Conditional-validator restoration uses the same current replay check
+and verifies the original committed capture. `record_policy_fence` durably
+prevents rollback to an older or conflicting policy epoch.
+
+`tests/harvest_store.rs` composes real source admission, governor, CAS and ledger
+implementations with synthetic source-policy inputs. It exercises accepted and
+conditional capture across restart, spent pending reservations, uncertain
+responses, retries, idempotent completions, policy fences and current replay
+rights, distinct provenance for identical bytes, missing retained objects,
+inconsistent confidentiality metadata, failed publication and the existing-node
+owner entry point. These tests supply no live transport or native durability
+qualification.
+
+This is a storage-owner API, not a live HTTP harvester command. Trusted policy
+loading, transport/session integration, publisher-time evidence, FilingAct
+construction, complete collection coverage and native durability qualification
+remain with their existing owners. Raw capture receipts grant none of those
+properties.

@@ -6,6 +6,8 @@
 pub mod daemon;
 mod domain_verbs;
 mod filing_read;
+#[cfg(feature = "m0")]
+pub mod harvest_store;
 pub mod idempotency;
 pub mod session;
 pub mod socket;

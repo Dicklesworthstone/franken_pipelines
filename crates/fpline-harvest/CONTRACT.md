@@ -513,10 +513,19 @@ These are in-memory handoffs. The transport owns framing validation and disables
 automatic redirects, retries and decompression. The service must keep accepted
 bytes available and durably publish them before persisting their validator
 state, then commit the governor, RawObject and HarvestRun through their owning
-runtime and storage protocols. This module supplies no durable witness, restored
-validator cache, live HTTP client, publication proof or dataset qualification.
+runtime and storage protocols. This module supplies no durable witness, live
+HTTP client, publication proof or dataset qualification.
 Tests compose the real plan, governor, source guards and RSS parser, with exact
 hash known answers and adversarial content, validators, clocks and revocation.
+
+The `response::storage` hook exports guarded representation snapshots and
+restores validators only for the matching freshly admitted dispatch and
+retained restrictions. A storage owner must first verify the committed raw
+bytes and provenance. A separate guarded `ReplayOpen` derivation preserves the
+acquisition's complete source inputs; acquisition permission alone cannot
+authorize reading retained content or validators. The `fpline-service`
+`GovernedCaptureStore` adapter implements that durable owner handoff and
+checkpoint replay over its existing CAS and `CELL-SRC` owners.
 
 Observed redirects can be followed only through an explicit Redirect request
 whose exact allowlisted endpoint matches the resolved Location and original
