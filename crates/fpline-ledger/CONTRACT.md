@@ -41,7 +41,18 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
 - Stale witnesses fail with exit 6 without consuming any sequence number.
 - Exact zero-tolerance i128 allocation conservation (`Σ ALC + OBA == M`) enforced at commit;
   violations refuse with `FPLINE-REF-101` `AllocationIncomplete` (exit 3).
-- Staged cross-context deltas remain invisible until the combiner commits all contexts.
+- Staged cross-context deltas remain invisible until the combiner publishes one
+  durable, CRC-framed commit record referring to immutable, digest-addressed
+  member snapshots. All witnesses are checked against the same original cut;
+  no participant head advances before the final publication succeeds.
+- A persistence fault leaves every participant degraded and the transaction
+  outcome indeterminate. Reopening verifies all committed members before
+  exposing any recovered transaction. The original transaction id returns its
+  original receipts after recovery; changed inputs under that id conflict.
+- Ordinary appends after a combiner commit use a new segment generation and
+  retain the journal snapshots. Recovery checks ancestor commit records even
+  when their batches are also present in later ordinary generations. Reviewed
+  repair cannot discard one member of a committed transaction.
 - `log_verify_segment` never modifies source bytes; `repair_run` refuses `561 StaleAnchor`
   (exit 6) if any context head moved since `repair_prepare` and retains the old generation.
 - `publish_anchor` rejects any dangling cross-context reference; `query_as_of_decision`
@@ -54,6 +65,8 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
 - `FPLINE-REF-542` `WriterDegraded` (exit 4) on degraded context or persistence fault
 - `FPLINE-REF-561` `StaleAnchor` (exit 6) on `repair_run` after head advance
 - Stale witness returns exit 6; duplicate writer returns exit 7.
+- Reused combiner ids with different inputs return exit 6. Missing, corrupt, or
+  inconsistent committed transaction evidence stops recovery with exit 4.
 
 ## Determinism class
 
@@ -82,9 +95,19 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
   refusal & immutable new generation, `FMT-SEG-1` & `ServedAnchor` v1/v2 N/N-1 codecs,
   dangling-ref rejection, zero-lookahead as-of queries, snapshot mismatch genesis rebuild,
   `ADR-LEAD-08` lane hiding, and `anchor_diff` composition.
+- `tests/combiner_atomicity.rs` exercises mutual witnesses at the original cut,
+  interruption at every filesystem publication boundary, restart before
+  acknowledgment, exact retries and conflicting ids, corrupt/missing members,
+  missing ancestor markers, subsequent ordinary appends, repair preservation,
+  and parent-directory durability faults.
 
 ## Known gaps
 
 - 1,000-seed lab fault injection (`BD-031`), `GATE-CORE-10` 30-gas-day replay (`BD-030`),
   `GATE-TRENCH-LAB-01` (`BD-109`), and `fplined` CLI/socket wiring (`BD-046`) live in their
   owning beads.
+- Legacy cross-context batches without a commit record fail closed: their
+  atomicity cannot be established from separate context files. A missing or
+  damaged journal snapshot is recoverable only when a retained ordinary
+  generation reproduces its exact committed bytes. Otherwise reopening refuses;
+  this change does not add an offline repair or legacy migration command.

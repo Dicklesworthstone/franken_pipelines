@@ -321,10 +321,16 @@ impl DurableFs for DirFlushFaultFs {
         self.files.insert(to.to_path_buf(), d);
         Ok(())
     }
-    fn flush_dir(&mut self, _dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
-        Err(PersistFault::DirFlushFailed {
-            detail: "EIO on dir fsync".to_owned(),
-        })
+    fn flush_dir(&mut self, dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+        // Parent names are now synced before publication. Keep this fault at
+        // the segment directory flush, after its rename has made outcome unknown.
+        if dir.file_name().and_then(|name| name.to_str()) == Some("CELL-SRC") {
+            Err(PersistFault::DirFlushFailed {
+                detail: "EIO on segment dir fsync after rename".to_owned(),
+            })
+        } else {
+            Ok(())
+        }
     }
     fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
         self.files.remove(path);
