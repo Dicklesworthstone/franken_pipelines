@@ -668,8 +668,11 @@ impl CasStore {
         Ok((manifest, obligation_id))
     }
 
-    /// Publish a previously staged manifest (root-last) after verifying EVERY chunk exists
-    /// durably, then resolve its `OB-SEAL` obligation to `Committed` exactly once.
+    /// Publish a previously staged manifest (root-last) after rechecking every chunk's
+    /// bytes, length, BLAKE3 and the complete raw SHA-256, then confirming durability.
+    /// Verification temporarily assembles one object-sized buffer, as `get_verified`
+    /// does, because the shared source SHA-256 implementation accepts a byte slice.
+    /// Resolve its `OB-SEAL` obligation to `Committed` only after root publication.
     pub fn commit_root_with_fs<F: DurableFs>(
         &mut self,
         fs: &mut F,
@@ -710,17 +713,28 @@ impl CasStore {
                 observed: computed_root,
             });
         }
+        let frame = manifest.encode_frame()?;
+        // Apply the same canonical manifest checks used on retrieval before writing
+        // any root. A successful publication must be readable by the live decoder.
+        CasManifest::decode_frame(&frame)?;
+        // Stage and commit may be separated by a restart or an external storage
+        // fault. Existence alone proves neither byte integrity nor durability.
+        drop(self.read_verified_chunks(fs, manifest)?);
+        let mode = fs.flush_mode();
+        let mut flushed = BTreeSet::new();
         for chunk in &manifest.chunks {
-            let path = self.chunk_path(chunk.digest);
-            if !fs.exists(&path) {
-                return Err(CasError::MissingChunk {
-                    root: manifest.root,
-                    chunk: chunk.digest,
-                });
+            if flushed.insert(chunk.digest) {
+                fs.flush_file(&self.chunk_path(chunk.digest), mode)?;
             }
         }
+        fs.flush_dir(&self.chunks_dir, mode)?;
+        // Confirm chunks/roots/journal directory names and the CAS directory's
+        // own name before the root can make those payloads authoritative.
+        fs.flush_dir(&self.root_dir, mode)?;
+        if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs.flush_dir(parent, mode)?;
+        }
 
-        let frame = manifest.encode_frame()?;
         let frame_digest = hash::hash(&frame);
         let root_name = format!("{}.root", manifest.root.to_hex());
         publish_durable_with_fs(
@@ -811,19 +825,30 @@ impl CasStore {
             });
         }
 
-        let cap = usize::try_from(manifest.total_bytes)
-            .unwrap_or(MAX_MANIFEST_BYTES)
-            .min(MAX_MANIFEST_BYTES);
-        let mut payload = Vec::with_capacity(cap);
+        let payload = self.read_verified_chunks(fs, &manifest)?;
+        Ok((manifest, payload))
+    }
+
+    /// Shared verification for reads and root publication; never trusts a staged
+    /// manifest's claimed SHA-256 without hashing the actual ordered chunk bytes.
+    fn read_verified_chunks<F: DurableFs>(
+        &self,
+        fs: &F,
+        manifest: &CasManifest,
+    ) -> Result<Vec<u8>, CasError> {
+        let mut payload = Vec::new();
         for chunk in &manifest.chunks {
             let chunk_path = self.chunk_path(chunk.digest);
             if !fs.exists(&chunk_path) {
                 return Err(CasError::MissingChunk {
-                    root,
+                    root: manifest.root,
                     chunk: chunk.digest,
                 });
             }
             let chunk_bytes = fs.read_bytes(&chunk_path)?;
+            if u32::try_from(chunk_bytes.len()) != Ok(chunk.byte_len) {
+                return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
+            }
             let observed = chunk_content_digest(&chunk_bytes);
             if observed != chunk.digest {
                 return Err(CasError::ChunkDigestMismatch {
@@ -831,10 +856,13 @@ impl CasStore {
                     observed,
                 });
             }
-            if u32::try_from(chunk_bytes.len()) != Ok(chunk.byte_len) {
-                return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
-            }
+            payload.try_reserve(chunk_bytes.len()).map_err(|e| CasError::Io {
+                detail: format!("unable to allocate verified CAS payload: {e}"),
+            })?;
             payload.extend_from_slice(&chunk_bytes);
+        }
+        if u64::try_from(payload.len()) != Ok(manifest.total_bytes) {
+            return Err(CasError::Codec(CodecError::InvalidField("total_bytes")));
         }
 
         let observed_sha = hash::sha256_bytes(&payload);
@@ -844,7 +872,7 @@ impl CasStore {
                 observed_hex: bytes_to_hex(&observed_sha),
             });
         }
-        Ok((manifest, payload))
+        Ok(payload)
     }
 
     /// Explicitly refuse collecting a root referenced by any anchor, naming the anchor.

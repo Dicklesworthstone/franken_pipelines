@@ -35,6 +35,10 @@ reachability GC preserving every object cited by old or current anchors.
 - 4 MiB fixed chunk size (`CHUNK_SIZE`), fanout-16 domain-separated Merkle tree.
 - Root-last ordering (PO-TRENCH-3): every chunk must be staged, verified, flushed,
   renamed, and directory-flushed before any root manifest is written.
+- Root publication re-reads the actual staged bytes, checks every length and
+  BLAKE3 digest and the complete ordered payload SHA-256, and confirms chunk
+  and parent-directory durability again. A stale or caller-modified manifest
+  cannot turn corrupted staged bytes into an acknowledged root.
 - Existing identical chunks/roots are preserved without overwrite.
 - `OB-SEAL` conservation (`reserved == committed + aborted + live`) and exact-once
   resolution (`Live -> Committed` or `Live -> Aborted`).
@@ -74,9 +78,16 @@ reachability GC preserving every object cited by old or current anchors.
   same-digest inode/mtime preservation, `OB-SEAL` abort & conservation, old-anchor GC
   retention, mixed-reference restart replay, independent SHA-256 parity, and crash
   injection at every stage/flush/rename/root point.
+- Commit-time regressions cover real staged-file corruption, truncation and missing
+  chunks, a false raw SHA-256 with an independent `abc` known answer, and file/directory
+  reflush failures. The fault sweep derives its complete publication boundary count
+  from the successful control run instead of a fixed bound.
 
 ## Known gaps
 
 - Full host crash-consistency qualification belongs to `BD-031` and `BD-109`
   (`GATE-TRENCH-LAB-01`); backup/restore sealing belongs to `BD-239` and `BD-308`.
 - `tests/e2e/bd-024-cas-root-last.sh` cross-harness log ingestion awaits `BD-042`.
+- Complete source SHA-256 verification currently uses one temporary object-sized
+  buffer at root commit, with checked allocation growth; reads use the same verifier.
+  Streaming source hashing would remove that additional commit-time memory cost.

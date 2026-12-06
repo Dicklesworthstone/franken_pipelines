@@ -224,8 +224,13 @@ fn missing_chunk_refuses_root_publication() {
 #[test]
 fn crash_at_every_stage_flush_rename_and_root_point_preserves_root_last_invariant() {
     let payload: Vec<u8> = (0..180_u8).collect();
-    // Run across every single call index 1..=20 to inject a crash at every stage/flush/rename/root point.
-    for fail_step in 1..=20 {
+    // Derive the complete mutating-operation/flush trace from a successful run.
+    // A fixed bound would miss root publication after adding commit-time reflushes.
+    let control_dir = temp_cas_dir("crash-boundary-control");
+    let mut control = CasStore::open_with_chunk_size(&control_dir, 64).expect("open control");
+    let mut control_fs = FaultCasFs::default();
+    control.put_bytes_with_fs(&mut control_fs, &payload, None).expect("control publication");
+    for fail_step in 1..=control_fs.call_count {
         let dir = temp_cas_dir(&format!("crash-{fail_step}"));
         let mut store = CasStore::open_with_chunk_size(&dir, 64).expect("open");
         let mut fs = FaultCasFs {
@@ -253,6 +258,91 @@ fn crash_at_every_stage_flush_rename_and_root_point_preserves_root_last_invarian
                 }
             }
         }
+    }
+}
+
+#[test]
+fn corruption_truncation_and_missing_chunks_after_staging_refuse_root_publication() {
+    use fpline_runtime::storage::OsDurableFs;
+
+    for damage in ["corrupt", "truncate", "missing"] {
+        let dir = temp_cas_dir(&format!("post-stage-{damage}"));
+        let mut store = CasStore::open_with_chunk_size(&dir, 32).expect("open");
+        let mut os_fs = OsDurableFs::new();
+        let payload: Vec<u8> = (0..96_u8).collect();
+        let (manifest, obligation) = store.stage_bytes_with_fs(&mut os_fs, &payload, None).expect("stage");
+        let chunk = manifest.chunks[1];
+        let path = store.chunk_path(chunk.digest);
+        let original = fs::read(&path).expect("read staged chunk");
+        match damage {
+            "corrupt" => {
+                let mut corrupted = original.clone();
+                corrupted[0] ^= 0x80;
+                fs::write(&path, corrupted).expect("inject same-length corruption");
+            }
+            "truncate" => fs::write(&path, &original[..original.len() - 1]).expect("truncate staged chunk"),
+            "missing" => fs::rename(&path, path.with_extension("retained")).expect("retain missing chunk elsewhere"),
+            _ => unreachable!(),
+        }
+        let error = store.commit_root_with_fs(&mut os_fs, &manifest, &obligation).expect_err("damaged staged bytes must refuse");
+        match damage {
+            "corrupt" => assert!(matches!(error, CasError::ChunkDigestMismatch { expected, .. } if expected == chunk.digest)),
+            "truncate" => assert!(matches!(error, CasError::Codec(fpline_formats::CodecError::InvalidField("chunk.byte_len")))),
+            "missing" => assert!(matches!(error, CasError::MissingChunk { chunk: missing, .. } if missing == chunk.digest)),
+            _ => unreachable!(),
+        }
+        assert!(!store.has_root(manifest.root));
+        assert!(!store.root_path(manifest.root).exists());
+        assert_eq!(store.obligations()[&obligation].status, ObSealStatus::Live);
+        assert!(store.ob_seal_conservation().holds());
+        drop(store);
+        let reopened = CasStore::open_with_chunk_size(&dir, 32).expect("reopen incomplete staged set");
+        assert!(!reopened.has_root(manifest.root));
+        assert_eq!(reopened.obligations()[&obligation].status, ObSealStatus::Live);
+    }
+}
+
+#[test]
+fn raw_sha256_must_match_actual_ordered_chunks_before_the_root_is_published() {
+    use fpline_runtime::storage::OsDurableFs;
+
+    let dir = temp_cas_dir("commit-source-sha");
+    let mut store = CasStore::open_with_chunk_size(&dir, 2).expect("open");
+    let mut os_fs = OsDurableFs::new();
+    let (original, obligation) = store.stage_bytes_with_fs(&mut os_fs, b"abc", None).expect("stage");
+    let mut false_source = original.clone();
+    false_source.raw_sha256 = hash::sha256_bytes(b"different source");
+    let error = store.commit_root_with_fs(&mut os_fs, &false_source, &obligation).expect_err("false raw SHA must refuse");
+    match error {
+        CasError::RawSha256Mismatch { observed_hex, .. } => assert_eq!(
+            observed_hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "published SHA-256 known answer for abc, spanning two CAS chunks",
+        ),
+        other => panic!("expected raw-source mismatch, got {other:?}"),
+    }
+    assert!(!store.root_path(original.root).exists());
+    assert_eq!(store.obligations()[&obligation].status, ObSealStatus::Live);
+    store.commit_root_with_fs(&mut os_fs, &original, &obligation).expect("original manifest still commits");
+    assert_eq!(store.get_verified(original.root).expect("verified read").1, b"abc".to_vec());
+    assert_eq!(store.obligations()[&obligation].status, ObSealStatus::Committed);
+}
+
+#[test]
+fn commit_time_chunk_and_directory_flush_failures_leave_the_root_unpublished() {
+    // Three distinct chunks, followed by their directory, the CAS root, and its parent.
+    for failed_flush in 1..=6 {
+        let dir = temp_cas_dir(&format!("commit-reflush-{failed_flush}"));
+        let mut store = CasStore::open_with_chunk_size(&dir, 32).expect("open");
+        let mut fault_fs = FaultCasFs::default();
+        let payload: Vec<u8> = (0..96_u8).collect();
+        let (manifest, obligation) = store.stage_bytes_with_fs(&mut fault_fs, &payload, None).expect("stage");
+        fault_fs.fail_on_call = Some(fault_fs.call_count + failed_flush);
+        let error = store.commit_root_with_fs(&mut fault_fs, &manifest, &obligation).expect_err("reflush fault must refuse root");
+        assert!(matches!(error, CasError::Persist(PersistFault::FileFlushFailed { .. } | PersistFault::DirFlushFailed { .. })));
+        assert!(!fault_fs.exists(&store.root_path(manifest.root)));
+        assert!(!store.has_root(manifest.root));
+        assert_eq!(store.obligations()[&obligation].status, ObSealStatus::Live);
     }
 }
 
