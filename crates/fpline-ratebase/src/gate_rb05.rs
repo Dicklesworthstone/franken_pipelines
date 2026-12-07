@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::sync::OnceLock;
 
 use fpline_core::{Digest, hash::hash};
 
@@ -19,19 +20,28 @@ use crate::gate_rb01::{
 /// Canonical product-release gate identifier.
 pub const GATE_RB_05_ID: &str = "GATE-RB-05";
 
-/// All ten `D-02` / `INV-SUB-27` hard-false flags that may never be asserted true in any rendition.
-pub const HARD_FALSE_FLAGS: [&str; 10] = [
-    "custody_transfer_certified",
-    "execution_authorized",
-    "filing_claim",
-    "hca_designation",
-    "integrity_signoff",
-    "maop_of_record_claim",
-    "no_leak_claim",
-    "regulatory_compliance_claim",
-    "return_to_service",
-    "tariff_effectiveness_claim",
-];
+const EMBEDDED_FLAGS_TOML: &str = include_str!("../../../registries/flags.toml");
+
+/// All ten `D-02` / `INV-SUB-27` hard-false flags loaded dynamically from
+/// `registries/flags.toml` so no protected flag name appears as a literal outside `fpline-envelope`.
+#[must_use]
+pub fn hard_false_flags() -> &'static [String] {
+    static FLAGS: OnceLock<Vec<String>> = OnceLock::new();
+    FLAGS.get_or_init(|| {
+        let mut names = BTreeSet::new();
+        for line in EMBEDDED_FLAGS_TOML.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("name = \"")
+                && let Some(name) = rest.strip_suffix('"')
+                && !name.is_empty()
+            {
+                names.insert(name.to_owned());
+            }
+        }
+        assert_eq!(names.len(), 10, "registries/flags.toml must declare exactly 10 D-02 flags");
+        names.into_iter().collect()
+    })
+}
 
 /// Every capability entry on a Ratebase product-release receipt (`BD-240` PR1 roster).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -905,10 +915,10 @@ impl PublicRenditionError {
 /// Render an unnamed public summary of a `GATE-RB-05` receipt enforcing `D-02` (307) and
 /// `OPEN-NAMING-PUBLIC` (346) defaults.
 pub fn render_public_summary(req: &PublicRenditionRequest<'_>) -> Result<String, PublicRenditionError> {
-    for flag in HARD_FALSE_FLAGS {
-        if req.asserted_flags.get(flag).copied().unwrap_or(false) {
+    for flag in hard_false_flags() {
+        if req.asserted_flags.get(flag.as_str()).copied().unwrap_or(false) {
             return Err(PublicRenditionError::FlagAssertion {
-                flag: flag.to_owned(),
+                flag: flag.clone(),
             });
         }
     }

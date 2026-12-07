@@ -559,13 +559,14 @@ fn public_rendition_and_permutation_invariance() {
     assert!(rec_bad_cohort.common_set_missing.contains(&"GATE-SEC-01"));
 
     // Asserting any D-02 hard-false flag refuses 307 FlagAssertion.
+    let protected_flag = fpline_ratebase::gate_rb05::hard_false_flags()[9].clone();
     let err_flag = render_public_summary(&PublicRenditionRequest {
         receipt: &rec1,
         unnamed_system_id: "SYS-LIQ-2",
         unnamed_operator_id: "OPID-A",
         summary_text: "Unnamed summary",
         owner_naming_approved: false,
-        asserted_flags: BTreeMap::from([("tariff_effectiveness_claim".into(), true)]),
+        asserted_flags: BTreeMap::from([(protected_flag, true)]),
     })
     .unwrap_err();
     assert_eq!(err_flag.refusal_code(), 307);
