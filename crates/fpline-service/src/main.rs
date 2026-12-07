@@ -323,12 +323,7 @@ fn write_0600_credential(
     {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut map = BTreeMap::from([
-        ("credential_id".into(), JsonValue::string(credential_id)),
-        ("token".into(), JsonValue::string(token)),
-        ("peer_uid".into(), JsonValue::unsigned(u64::from(peer_uid))),
-        ("socket".into(), JsonValue::string(socket_path.display().to_string())),
-    ]);
+    let mut map = BTreeMap::from([("credential_id".into(), JsonValue::string(credential_id)), ("token".into(), JsonValue::string(token)), ("peer_uid".into(), JsonValue::unsigned(u64::from(peer_uid))), ("socket".into(), JsonValue::string(socket_path.display().to_string())),]);
     if let Some(r) = role_tag {
         map.insert("role".into(), JsonValue::string(r));
     }
@@ -478,17 +473,30 @@ fn run_harvester_role(
                 eprintln!("fplined harvester create processed_plans error: {e}");
                 return process::ExitCode::from(5);
             }
-            let tag = std::fs::read(pf).map(|b| fpline_core::hash::hash(&b).to_hex()[..12].to_owned()).unwrap_or_else(|_| now_secs.to_string());
-            let mut dst = archived_dir.join(fname);
-            if std::fs::symlink_metadata(&dst).is_ok() {
-                let lossy = fname.to_string_lossy();
-                let mut n = 0u64;
-                loop {
-                    let cand = if n == 0 { archived_dir.join(format!("{tag}.{lossy}")) } else { archived_dir.join(format!("{tag}.{n}.{lossy}")) };
-                    if std::fs::symlink_metadata(&cand).is_err() { dst = cand; break; }
-                    n += 1;
+            let dst_base = archived_dir.join(fname);
+            let dst = match std::fs::symlink_metadata(&dst_base) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => dst_base,
+                Err(e) => {
+                    eprintln!("fplined harvester stat archive error ({}): {e}", dst_base.display());
+                    return process::ExitCode::from(5);
                 }
-            }
+                Ok(_) => {
+                    let raw = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            eprintln!("fplined harvester bounded read for archive failed: {e}");
+                            return process::ExitCode::from(5);
+                        }
+                    };
+                    match fpline_service::daemon::unique_archive_dest(&archived_dir, fname, &raw) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("fplined harvester archive dest error ({}): {e}", pf.display());
+                            return process::ExitCode::from(5);
+                        }
+                    }
+                }
+            };
             if let Err(e) = std::fs::rename(pf, &dst) {
                 eprintln!("fplined harvester archive plan error ({}): {e}", pf.display());
                 return process::ExitCode::from(5);
@@ -501,22 +509,14 @@ fn run_harvester_role(
         }
     }
 
-    let out = JsonValue::Object(BTreeMap::from([
-        ("role".into(), JsonValue::string("harvester")),
-        ("plans_processed".into(), JsonValue::unsigned(reports.len() as u64)),
-        ("reports".into(), JsonValue::Array(reports)),
-    ]));
+    let out = JsonValue::Object(BTreeMap::from([("role".into(), JsonValue::string("harvester")), ("plans_processed".into(), JsonValue::unsigned(reports.len() as u64)), ("reports".into(), JsonValue::Array(reports)),]));
     if let Ok(bytes) = json::encode(&out) {
         let _ = std::io::stdout().write_all(&bytes);
         let _ = std::io::stdout().write_all(b"\n");
     }
-    if total_errors > 0 {
-        process::ExitCode::from(4)
-    } else if total_refused > 0 {
-        process::ExitCode::from(if refusal_exit == 0 { 3 } else { refusal_exit })
-    } else {
-        process::ExitCode::from(0)
-    }
+    let err_exit: u8 = if total_errors > 0 { 4 } else { 0 };
+    let ref_exit: u8 = if total_refused > 0 { if refusal_exit == 0 { 3 } else { refusal_exit } } else { 0 };
+    process::ExitCode::from(err_exit.max(ref_exit))
 }
 
 #[cfg(not(feature = "m0"))]

@@ -83,6 +83,9 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["question", "run", rest @ ..] => ("question.run", rest),
         ["world", "show", rest @ ..] | ["orient", "show", rest @ ..] => ("world.show", rest),
         ["world", "explain", rest @ ..] => ("explain.id", rest),
+        ["stack", "verify", rest @ ..] => ("stack.verify", rest),
+        ["survey", "raw", "register", rest @ ..] => ("survey.raw.register", rest),
+        ["survey", "slot", "register", rest @ ..] => ("survey.slot.register", rest),
         ["survey", "source", "check", rest @ ..] => ("survey.source.check", rest),
         ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
         ["survey", "source", "list", rest @ ..] => ("survey.source.list", rest),
@@ -103,20 +106,18 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     let mut socket_path = std::env::var("FPLINE_SOCKET").ok();
     let mut credential_id = std::env::var("FPLINE_CREDENTIAL_ID").unwrap_or_default();
     let mut token = std::env::var("FPLINE_TOKEN").unwrap_or_default();
-    let env_peer_uid = match std::env::var("FPLINE_PEER_UID") {
-        Ok(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err("invalid FPLINE_PEER_UID");
-            }
-            Some(trimmed.parse::<u32>().map_err(|_| "invalid FPLINE_PEER_UID")?)
-        }
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => return Err("invalid FPLINE_PEER_UID"),
-    };
-    let mut peer_uid: Option<u32> = env_peer_uid;
+    let mut peer_uid: Option<u32> = None;
     let mut public_snapshot_path = std::env::var("FPLINE_PUBLIC_SNAPSHOT").ok();
     let mut credential_file = std::env::var("FPLINE_CREDENTIAL_FILE").ok();
+    let parse_uid = |raw: &str, msg: &'static str| -> Result<u32, &'static str> {
+        let t = raw.trim();
+        if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(msg);
+        }
+        let u = t.parse::<u32>().map_err(|_| msg)?;
+        if u == u32::MAX { return Err(msg); }
+        Ok(u)
+    };
 
     let mut i = 0;
     while i < rest.len() {
@@ -138,7 +139,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--peer-uid" if i + 1 < rest.len() => {
-                peer_uid = Some(rest[i + 1].parse().map_err(|_| "invalid --peer-uid")?);
+                peer_uid = Some(parse_uid(rest[i + 1], "invalid --peer-uid")?);
                 i += 2;
             }
             "--public-snapshot" if i + 1 < rest.len() => {
@@ -888,6 +889,100 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("include_blinding_vault".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            "--locator" if i + 1 < rest.len() => {
+                args.insert("locator".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--raw-hex" if i + 1 < rest.len() => {
+                args.insert("raw_hex".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--raw-text" if i + 1 < rest.len() => {
+                args.insert("raw_text".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--robots-disallowed" => {
+                args.insert("robots_disallowed".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--slot-key" if i + 1 < rest.len() => {
+                args.insert("slot_key".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--slot" if i + 1 < rest.len() => {
+                args.insert("slot".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--slot-state" if i + 1 < rest.len() => {
+                args.insert("slot_state".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--internal-name" if i + 1 < rest.len() => {
+                args.insert("internal_name".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--internal-cid" if i + 1 < rest.len() => {
+                let entry = args.entry("internal_cids".into()).or_insert_with(|| JsonValue::Array(Vec::new()));
+                if let JsonValue::Array(arr) = entry { arr.push(JsonValue::string(rest[i + 1])); }
+                i += 2;
+            }
+            "--decision-class" if i + 1 < rest.len() => {
+                args.insert("decision_class".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--attached-open" if i + 1 < rest.len() => {
+                let entry = args.entry("attached_opens".into()).or_insert_with(|| JsonValue::Array(Vec::new()));
+                if let JsonValue::Array(arr) = entry { arr.push(JsonValue::string(rest[i + 1])); }
+                i += 2;
+            }
+            "--evidence-json" if i + 1 < rest.len() => {
+                args.insert("evidence_json".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--version" if i + 1 < rest.len() => {
+                args.insert("version".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--notes" if i + 1 < rest.len() => {
+                args.insert("notes".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--bcv-id" | "--bd059-bcv-id" if i + 1 < rest.len() => {
+                args.insert("bd059_bcv_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--witness-digest" if i + 1 < rest.len() => {
+                args.insert("witness_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--includes-bd059-witness" => {
+                args.insert("includes_bd059_witness".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--observed-min-quarter-bps" if i + 1 < rest.len() => {
+                args.insert("observed_min_quarter_bps".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--b7-reference-min-bps" if i + 1 < rest.len() => {
+                args.insert("b7_reference_min_bps".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--bound-slot-record-id" if i + 1 < rest.len() => {
+                args.insert("bound_slot_record_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--bound-slot-version" if i + 1 < rest.len() => {
+                args.insert("bound_slot_version".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--cut-anchor-id" if i + 1 < rest.len() => {
+                args.insert("cut_anchor_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--candidate-commit" if i + 1 < rest.len() => {
+                args.insert("candidate_commit".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
                 i += 1;
@@ -953,6 +1048,15 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 1;
             }
             _ => return Err("unknown or incomplete daemon option"),
+        }
+    }
+
+    // Validate FPLINE_PEER_UID lazily so explicit `--peer-uid` and offline `--public-snapshot` are not blocked.
+    if peer_uid.is_none() && public_snapshot_path.is_none() {
+        match std::env::var("FPLINE_PEER_UID") {
+            Ok(s) => peer_uid = Some(parse_uid(&s, "invalid FPLINE_PEER_UID")?),
+            Err(std::env::VarError::NotPresent) => {}
+            Err(std::env::VarError::NotUnicode(_)) => return Err("invalid FPLINE_PEER_UID"),
         }
     }
 
@@ -1352,5 +1456,45 @@ mod tests {
             }
         }
         assert!(total_examples >= 80, "expected >= 80 verified examples, got {total_examples}");
+    }
+
+    #[test]
+    fn wave5_new_verbs_and_strict_peer_uid_parse() {
+        let sv = parse_daemon_command(&["stack", "verify", "--expected-digest", "abcd"]).unwrap().unwrap();
+        assert_eq!(sv.verb, "stack.verify");
+        assert_eq!(sv.args.get("expected_digest"), Some(&JsonValue::string("abcd")));
+
+        let raw = parse_daemon_command(&[
+            "survey", "raw", "register", "--source-key", "cer.throughput",
+            "--locator", "https://example.invalid/a", "--terms-resolved", "--raw-text", "ok",
+            "--robots-disallowed", "--peer-uid", "1000",
+        ]).unwrap().unwrap();
+        assert_eq!(raw.verb, "survey.raw.register");
+        assert_eq!(raw.peer_uid, 1000);
+        assert_eq!(raw.args.get("robots_disallowed"), Some(&JsonValue::Bool(true)));
+
+        let slot = parse_daemon_command(&[
+            "survey", "slot", "register", "--slot-key", "SYS-GAS-1", "--slot", "SYS-GAS-1",
+            "--version", "1", "--slot-state", "active", "--internal-name", "Sample",
+            "--internal-cid", "C000118", "--attached-open", "OPEN-VIKING-HEAT",
+            "--decision-class", "D-14", "--evidence-json", "{}",
+        ]).unwrap().unwrap();
+        assert_eq!(slot.verb, "survey.slot.register");
+        assert_eq!(slot.args.get("internal_cids"), Some(&JsonValue::Array(vec![JsonValue::string("C000118")])));
+        assert_eq!(slot.args.get("attached_opens"), Some(&JsonValue::Array(vec![JsonValue::string("OPEN-VIKING-HEAT")])));
+
+        let gsys = parse_daemon_command(&[
+            "gate", "run", "GATE-SYS-01", "--slot-key", "SYS-GAS-1",
+            "--bound-slot-record-id", "sys_0123456789abcdef", "--bound-slot-version", "2",
+            "--bcv-id", "bcv_1", "--observed-min-quarter-bps", "8757", "--b7-reference-min-bps", "8757",
+            "--includes-bd059-witness", "--witness-digest", "deadbeef", "--cut-anchor-id", "anc_0000000000000001",
+        ]).unwrap().unwrap();
+        assert_eq!(gsys.verb, "gate.run");
+        assert_eq!(gsys.args.get("gate_id"), Some(&JsonValue::string("GATE-SYS-01")));
+        assert_eq!(gsys.args.get("includes_bd059_witness"), Some(&JsonValue::Bool(true)));
+
+        assert!(parse_daemon_command(&["stack", "verify", "--peer-uid", "4294967295"]).is_err());
+        assert!(parse_daemon_command(&["stack", "verify", "--peer-uid", "+100"]).is_err());
+        assert!(parse_daemon_command(&["stack", "verify", "--peer-uid", ""]).is_err());
     }
 }

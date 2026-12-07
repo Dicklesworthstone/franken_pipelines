@@ -117,6 +117,13 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "stack.verify",
+        "stack_verify",
+        "Verify the embedded franken-stack.lock BLAKE3 digest against the running daemon and optional pinned expected_digest (BD-022/BD-045).",
+        vec![str_arg("expected_digest", "Optional pinned 64-hex BLAKE3 digest for franken-stack.lock.", false)],
+        None,
+    );
+    add_daemon(
         "filing.get",
         "filing_get",
         "Look up a filing fact by fact_id at a pinned anchor cut or CELL-FIL vintage.",
@@ -321,12 +328,21 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "gate.run",
         "gate_run",
-        "Offline deterministic rerun of a pinned CELL-GATE witness record (G/S only; L->305; mismatch->614).",
+        "Offline deterministic rerun of a pinned CELL-GATE witness record or GATE-RB-01/GATE-RB-05/GATE-SYS-01 evaluator (G/S only; L->305; mismatch->614).",
         vec![
             str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...).", true),
             str_arg("expected_digest", "Optional expected 64-hex witness or CAS digest.", false),
             str_arg("commit", "Optional pinned commit SHA assertion.", false),
             str_arg("profile", "Optional pinned BuildProfile assertion.", false),
+            str_arg("slot_key", "Slot key for GATE-SYS-01/M0/coverage.", false),
+            str_arg("bound_slot_record_id", "Bound sys_ record ID for GATE-SYS-01/M0/coverage.", false),
+            str_arg("bound_slot_version", "Bound slot version (u32) for GATE-SYS-01/M0/coverage.", false),
+            str_arg("cut_anchor_id", "Cut anchor ID (anc_...) for GATE-SYS-01/M0/coverage.", false),
+            str_arg("bcv_id", "Direct BD-059 bcv_ witness ID for GATE-SYS-01/M0/coverage.", false),
+            str_arg("observed_min_quarter_bps", "Observed minimum quarterly coverage in bps for GATE-SYS-01.", false),
+            str_arg("b7_reference_min_bps", "Pinned B7 reference minimum coverage in bps for GATE-SYS-01.", false),
+            bool_arg("includes_bd059_witness", "True only when paired with a direct BD-059 bcv_ witness."),
+            str_arg("witness_digest", "64-hex BLAKE3 digest of the BD-059 coverage witness.", false),
         ],
         None,
     );
@@ -534,5 +550,39 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
 
+    add_daemon(
+        "survey.raw.register",
+        "survey_raw_register",
+        "Authorized manual RawObject intake into CAS and CELL-SRC with §47.3 admission checks (harvester principal, S/L only; G->305; BD-049/BD-050).",
+        vec![
+            str_arg("source_key", "Source key identifier.", true),
+            str_arg("locator", "Immutable retrieval locator URI or description.", true),
+            str_arg("host_class", "Host class (defaults to federal_bulk; ebb refuses 340).", false),
+            bool_arg("terms_resolved", "True only when AccessTerms are resolved (false refuses 340)."),
+            bool_arg("requires_api_key", "True when source requires an API key (refuses 340 until OPEN-DATA-KEY)."),
+            bool_arg("robots_disallowed", "True when robots.txt disallows intake (refuses 341)."),
+            str_arg("raw_hex", "Hex-encoded raw payload (mutually exclusive with raw_text, <= 1 MiB).", false),
+            str_arg("raw_text", "UTF-8 raw payload text (mutually exclusive with raw_hex, <= 1 MiB).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "survey.slot.register",
+        "survey_slot_register",
+        "Append-only D-14 SYS slot designation (sys_) into CAS and CELL-DEC with blinded public summary (owner principal, S/L only; G->305; BD-087).",
+        vec![
+            str_arg("slot_key", "Logical slot history key (e.g. SYS-GAS-1 or DEMOTED-NBPL).", true),
+            str_arg("slot", "Canonical SlotCode (SYS-GAS-1|SYS-GAS-2|SYS-HYD-1|SYS-LIQ-1|SYS-LIQ-2).", false),
+            str_arg("version", "Monotonic positive version integer (v1 initial, +1 to supersede).", true),
+            str_arg("supersedes", "Exact predecessor sys_ record ID when version > 1.", false),
+            str_arg("slot_state", "Slot state (active|provisional|designated|demoted|candidate_only).", true),
+            str_arg("internal_name", "Internal-only legal system name (blinded in public summary).", true),
+            str_arg("decision_class", "Decision class (e.g. D-14).", true),
+            str_arg("cut_anchor_id", "Published anchor ID cut (defaults to latest daemon anchor).", false),
+            str_arg("notes", "Optional operator notes.", false),
+            str_arg("evidence_json", "JSON object describing SlotEvidence (gas_boundary_rule1|manufactured_hydraulic|liquids_monthly_rule3).", true),
+        ],
+        None,
+    );
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }

@@ -100,7 +100,7 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
         // Privileged owner/harvester record verbs must stay out of MCP clusters.
         if matches!(
             id,
-            "open.resolve" | "gate.register" | "gate.decision.register" | "survey.source.harvest"
+            "open.resolve" | "gate.register" | "gate.decision.register" | "survey.source.harvest" | "survey.raw.register" | "survey.slot.register"
         ) {
             assert!(
                 mcp_cluster.is_none(),
@@ -381,7 +381,7 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
             assert!(
                 !matches!(
                     vid,
-                    "open.resolve" | "gate.register" | "gate.decision.register" | "survey.source.harvest"
+                    "open.resolve" | "gate.register" | "gate.decision.register" | "survey.source.harvest" | "survey.raw.register" | "survey.slot.register"
                 ),
                 "privileged record verb `{vid}` leaked into MCP tools"
             );

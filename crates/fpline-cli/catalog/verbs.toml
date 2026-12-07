@@ -30,6 +30,19 @@ mcp_cluster = "stack"
 tui_view = "stack"
 
 [[verbs]]
+id = "stack.verify"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:stack.verify:input:1"
+output_schema = "urn:fpline:stack.verify:output:1"
+refusals = [201, 614]
+idempotency = "none"
+examples = [{ description = "Verify the embedded franken-stack.lock digest against the daemon stack lock", argv = ["fpline", "stack", "verify"] }, { description = "Verify franken-stack.lock against an explicit pinned BLAKE3 digest", argv = ["fpline", "stack", "verify", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+mcp_cluster = "stack"
+tui_view = "stack"
+
+[[verbs]]
 id = "filing.get"
 class = "read"
 effect = "none"
@@ -327,7 +340,7 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:gate.run:input:1"
 output_schema = "urn:fpline:gate.run:output:1"
-refusals = [201, 305, 614]
+refusals = [201, 305, 561, 614]
 idempotency = "none"
 examples = [{ description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "gate"
@@ -454,6 +467,36 @@ idempotency = "none"
 examples = [{ description = "Explain a refusal code from the 272-code registry", argv = ["fpline", "world", "explain", "FPLINE-REF-507"] }, { description = "Explain a gate, question, crate, or retired synonym", argv = ["fpline", "world", "explain", "GATE-RB-01"] }]
 mcp_cluster = "world"
 tui_view = "world"
+
+[[verbs]]
+id = "survey.raw.register"
+class = "record"
+effect = "record"
+key_family = "raw"
+modes = ["S", "L"]
+input_schema = "urn:fpline:survey.raw.register:input:1"
+output_schema = "urn:fpline:survey.raw.register:output:1"
+refusals = [201, 305, 306, 340, 341, 505, 542, 560]
+idempotency = "required"
+examples = [{ description = "Register a manual RawObject payload from UTF-8 text into CAS and CELL-SRC", argv = ["fpline", "survey", "raw", "register", "--source-key", "cer.throughput", "--locator", "https://example.invalid/cer.csv", "--terms-resolved", "--raw-text", "date,vol", "--key", "fpline1:sho.local.1:raw:cer:intake:202601:g0"] }, { description = "Register a manual RawObject payload from hex bytes into CAS and CELL-SRC", argv = ["fpline", "survey", "raw", "register", "--source-key", "ferc.ecollection", "--locator", "https://example.invalid/f6.bin", "--terms-resolved", "--raw-hex", "deadbeef", "--key", "fpline1:sho.local.1:raw:ferc:intake:202601:g0"] }]
+mcp_cluster = "none"
+tui_view = "survey"
+required_principal = "harvester"
+
+[[verbs]]
+id = "survey.slot.register"
+class = "record"
+effect = "record"
+key_family = "sys"
+modes = ["S", "L"]
+input_schema = "urn:fpline:survey.slot.register:input:1"
+output_schema = "urn:fpline:survey.slot.register:output:1"
+refusals = [108, 201, 254, 305, 306, 340, 505, 542, 560]
+idempotency = "required"
+examples = [{ description = "Register an append-only D-14 SYS gas slot designation into CAS and CELL-DEC", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-GAS-1", "--slot", "SYS-GAS-1", "--version", "1", "--slot-state", "active", "--internal-name", "Sample Gas System", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"gas_boundary_rule1\"}", "--key", "fpline1:sho.local.1:sys:SYS-GAS-1:register:v1:g0"] }, { description = "Register an append-only D-14 SYS hydraulic benchmark slot designation", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-HYD-1", "--slot", "SYS-HYD-1", "--version", "1", "--slot-state", "designated", "--internal-name", "Manufactured Hydraulic", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"manufactured_hydraulic\"}", "--key", "fpline1:sho.local.1:sys:SYS-HYD-1:register:v1:g0"] }]
+mcp_cluster = "none"
+tui_view = "survey"
+required_principal = "owner"
 
 [[verbs]]
 id = "survey.source.check"

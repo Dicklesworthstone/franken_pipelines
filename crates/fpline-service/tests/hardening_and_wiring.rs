@@ -814,3 +814,390 @@ fn wave4_crypto_sig_verifier_nowcast_demotion_pure_tariff_cas_and_typed_drain() 
     assert_eq!(de, ExitCode::Degraded);
     assert_eq!(denv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-542")));
 }
+
+#[test]
+fn wave5_stack_verify_and_survey_raw_register_end_to_end() {
+    use fpline_core::hash::sha256_bytes;
+    let dir = temp_dir("w5_core");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x55; 32], None).expect("open daemon");
+    let pub_cred = node.sessions_mut().issue(
+        "reader-w5",
+        [ServiceRoleCap::PublicRead].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let harv_cred = node.sessions_mut().issue(
+        "harv-w5",
+        [ServiceRoleCap::Harvester].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    // stack.verify: happy path, matching digest, mismatch -> 614, malformed -> 201
+    let (se, senv) = call(&mut node, &pub_cred, "stack.verify", BTreeMap::new(), None);
+    assert_eq!(se, ExitCode::Ok, "stack.verify failed: {senv:?}");
+    let lock_dig = senv.get("data").and_then(|d| d.get("stack_lock_digest")).and_then(JsonValue::as_str).unwrap().to_owned();
+    assert_eq!(senv.get("data").and_then(|d| d.get("verified")), Some(&JsonValue::Bool(true)));
+    let (se_ok, _) = call(&mut node, &pub_cred, "stack.verify", BTreeMap::from([("expected_digest".into(), JsonValue::string(&lock_dig))]), None);
+    assert_eq!(se_ok, ExitCode::Ok);
+    let (se_bad, senv_bad) = call(&mut node, &pub_cred, "stack.verify", BTreeMap::from([("expected_digest".into(), JsonValue::string("11".repeat(32)))]), None);
+    assert_eq!(se_bad, ExitCode::Authorization);
+    assert_eq!(senv_bad.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-614")));
+    let (se_mal, senv_mal) = call(&mut node, &pub_cred, "stack.verify", BTreeMap::from([("expected_digest".into(), JsonValue::string("not-hex"))]), None);
+    assert_eq!(se_mal, ExitCode::Usage);
+    assert_eq!(senv_mal.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+
+    // survey.raw.register: non-Harvester -> 306, terms_resolved=false -> 340, EBB (case/prefix) -> 340, robots -> 341
+    let base_raw = || BTreeMap::from([
+        ("source_key".into(), JsonValue::string("cer.throughput")),
+        ("locator".into(), JsonValue::string("https://example.invalid/cer.csv")),
+        ("terms_resolved".into(), JsonValue::Bool(true)),
+        ("raw_text".into(), JsonValue::string("date,vol\n2026-01,42")),
+    ]);
+    let (re_role, _) = call(&mut node, &pub_cred, "survey.raw.register", base_raw(), None);
+    assert_eq!(re_role, ExitCode::Authorization);
+
+    let mut no_terms = base_raw();
+    no_terms.insert("terms_resolved".into(), JsonValue::Bool(false));
+    let (_, env_nt) = call(&mut node, &harv_cred, "survey.raw.register", no_terms, None);
+    assert_eq!(env_nt.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-340")));
+
+    let mut ebb_cls = base_raw();
+    ebb_cls.insert("host_class".into(), JsonValue::string(" EBB "));
+    let (_, env_ebb) = call(&mut node, &harv_cred, "survey.raw.register", ebb_cls, None);
+    assert_eq!(env_ebb.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-340")));
+
+    let mut ebb_src = base_raw();
+    ebb_src.insert("source_key".into(), JsonValue::string("ebb.alliance"));
+    let (_, env_ebbs) = call(&mut node, &harv_cred, "survey.raw.register", ebb_src, None);
+    assert_eq!(env_ebbs.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-340")));
+
+    let mut rob = base_raw();
+    rob.insert("robots_disallowed".into(), JsonValue::Bool(true));
+    let (_, env_rob) = call(&mut node, &harv_cred, "survey.raw.register", rob, None);
+    assert_eq!(env_rob.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-341")));
+
+    // Valid raw_text -> raw_... + exact SHA-256 + idempotent replay + 560 on mutated payload
+    let key = "fpline1:sho.deplocal.1:raw:cer:intake:202601:g0";
+    let (ok_e, ok_env) = call(&mut node, &harv_cred, "survey.raw.register", base_raw(), Some(key));
+    assert_eq!(ok_e, ExitCode::Ok, "survey.raw.register failed: {ok_env:?}");
+    let raw_id = ok_env.get("data").and_then(|d| d.get("raw_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    assert!(raw_id.starts_with("raw_"));
+    let expected_sha: String = sha256_bytes(b"date,vol\n2026-01,42").iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(ok_env.get("data").and_then(|d| d.get("raw_sha256")).and_then(JsonValue::as_str), Some(expected_sha.as_str()));
+
+    let (rep_e, rep_env) = call(&mut node, &harv_cred, "survey.raw.register", base_raw(), Some(key));
+    assert_eq!(rep_e, ExitCode::Ok);
+    assert_eq!(rep_env.get("data").and_then(|d| d.get("already_prepared")), Some(&JsonValue::Bool(true)));
+    assert_eq!(rep_env.get("data").and_then(|d| d.get("status_ref")).and_then(JsonValue::as_str), Some(raw_id.as_str()));
+
+    let mut mutated = base_raw();
+    mutated.insert("raw_text".into(), JsonValue::string("tampered"));
+    let (conf_e, conf_env) = call(&mut node, &harv_cred, "survey.raw.register", mutated, Some(key));
+    assert_eq!(conf_e, ExitCode::Conflict);
+    assert_eq!(conf_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-560")));
+
+    // Gym mode -> 305 WorldMismatch
+    let gym_dir = temp_dir("w5_gym_raw");
+    let gym_world = WorldId::Sim {
+        alias: fpline_core::EpisodeAlias::new("w7kq2ma", [0, 15, 127, 255]).expect("alias"),
+    };
+    let mut gnode = ServiceNode::open(ProcessRole::Daemon, &gym_dir, gym_world, [0x56; 32], None).expect("open gym");
+    let gharv = gnode.sessions_mut().issue("harv-gym", [ServiceRoleCap::Harvester].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (ge, genv) = call(&mut gnode, &gharv, "survey.raw.register", base_raw(), None);
+    assert_eq!(ge, ExitCode::Authorization);
+    assert_eq!(genv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-305")));
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn wave5_sig_verifier_downgrade_closed_pure_fcst_cas_harvester_bindings_and_sys_slot_gate() {
+    use fpline_core::hash::{hash, keyed_hash};
+    use fpline_forecast::real_lane::CALENDAR_2027_START_UNIX;
+    use fpline_forecast::receipt_verify::ReceiptSignatureVerifier;
+    use fpline_harvest::governor::{HostClass, HostConfig};
+    use fpline_service::{HarvestItemOutcome, HarvestTransport, HarvestWorkItem, HarvesterConfig, HarvesterEngine, TransportResponse};
+    use std::sync::Arc;
+
+    struct HmacVerifier([u8; 32]);
+    impl ReceiptSignatureVerifier for HmacVerifier {
+        fn verify_signature(&self, _authority: &str, _anchor: fpline_core::Digest, payload: &[u8], sig: &[u8]) -> Result<(), &'static str> {
+            if sig == keyed_hash(&self.0, payload).as_bytes() { Ok(()) } else { Err("bad sig") }
+        }
+    }
+
+    let dir = temp_dir("w5_m0");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x55; 32], None).expect("open daemon");
+    let cred = node.sessions_mut().issue("op-w5", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let key = *hash(b"w5-verifier-key").as_bytes();
+    node.set_receipt_signature_verifier(Some(Arc::new(HmacVerifier(key))));
+
+    // 1. HIGH bypass closed: with verifier installed, strict_receipt=false + legacy substring proof MUST refuse 608!
+    let (re, renv) = call(
+        &mut node, &cred, "forecast.register",
+        BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-W5-BYPASS")),
+            ("respondent_id".into(), JsonValue::string("C000118")),
+            ("law_kind".into(), JsonValue::string("bernoulli")),
+            ("event".into(), JsonValue::string("ev_bp")),
+            ("probability".into(), JsonValue::string("0.60")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(CALENDAR_2027_START_UNIX as u64)),
+        ]),
+        None,
+    );
+    assert_eq!(re, ExitCode::Ok);
+    let reg_id = renv.get("data").and_then(|d| d.get("registration_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let cmt_hex = renv.get("data").and_then(|d| d.get("commitment_digest")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let legacy_proof_hex: String = cmt_hex.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let anchor = hash(b"w5-trust-anchor");
+    let (be, benv) = call(
+        &mut node, &cred, "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("receipt_kind".into(), JsonValue::string("transparency_log")),
+            ("log_id".into(), JsonValue::string("log.w5")),
+            ("checkpoint_index".into(), JsonValue::unsigned(0)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned((CALENDAR_2027_START_UNIX - 300) as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned((CALENDAR_2027_START_UNIX + 60) as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(anchor.to_hex())),
+            ("proof_hex".into(), JsonValue::string(&legacy_proof_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(cmt_hex.as_bytes()).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(hash(b"obs-w5").to_hex())),
+            ("outcome_occurred".into(), JsonValue::Bool(true)),
+            ("strict_receipt".into(), JsonValue::Bool(false)),
+        ]),
+        None,
+    );
+    assert_eq!(be, ExitCode::Authorization, "legacy proof with verifier installed must fail: {benv:?}");
+    assert_eq!(benv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-608")));
+    let bwhy = benv.get("refusal").and_then(|r| r.get("why")).and_then(JsonValue::as_str).unwrap_or("");
+    assert!(!bwhy.contains("checkpoint_index"), "step 1 failed on wrong check: {bwhy}");
+
+    // 2. forecast.resolve CAS payload must NOT contain `_idem_*`, while CELL-FCST delta carries `_idem_outcome`.
+    node.set_receipt_signature_verifier(None);
+    let idem_fc = "fpline1:sho.deplocal.1:fc:C000118:resolve:w5_pure:g0";
+    let (fe, fenv) = call(
+        &mut node, &cred, "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("receipt_kind".into(), JsonValue::string("transparency_log")),
+            ("log_id".into(), JsonValue::string("log.w5")),
+            ("checkpoint_index".into(), JsonValue::unsigned(0)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned((CALENDAR_2027_START_UNIX - 300) as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned((CALENDAR_2027_START_UNIX + 60) as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(anchor.to_hex())),
+            ("proof_hex".into(), JsonValue::string(&legacy_proof_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(cmt_hex.as_bytes()).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(hash(b"obs-w5").to_hex())),
+            ("outcome_occurred".into(), JsonValue::Bool(true)),
+            ("strict_receipt".into(), JsonValue::Bool(false)),
+        ]),
+        Some(idem_fc),
+    );
+    assert_eq!(fe, ExitCode::Ok, "forecast.resolve failed: {fenv:?}");
+    let last_fc = node.ledger().batches_for(ContextId::CellFcst).into_iter().last().expect("fcst batch");
+    let fc_cas = last_fc.deltas[0].cas_root.expect("fcst cas_root");
+    let (_, cas_bytes) = node.cas().get_verified(fc_cas).expect("verified cas");
+    let cas_text = String::from_utf8_lossy(&cas_bytes);
+    assert!(!cas_text.contains("_idem_"), "forecast.resolve CAS polluted with _idem_*: {cas_text}");
+    let delta_text = String::from_utf8_lossy(&last_fc.deltas[0].payload);
+    assert!(delta_text.contains("_idem_outcome"), "CELL-FCST delta missing _idem_outcome: {delta_text}");
+
+    // 3. Harvester per-request checksummed bindings across direct -> outbox switch + malformed Retry-After does not wedge feed.
+    struct BadRetryTransport;
+    impl HarvestTransport for BadRetryTransport {
+        fn get(&self, _endpoint: &str, _ua: &str, _max: usize) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                headers: vec![("Retry-After".into(), "totally-not-a-date-or-seconds".into())],
+                body: b"csv,ok\n1,2\n".to_vec(),
+                transfer_complete: true,
+            })
+        }
+    }
+    let hdir = temp_dir("w5_harv");
+    let host = HostConfig { host: "127.0.0.1".into(), class: HostClass::FederalBulk, initial_backoff_seconds: 1, maximum_backoff_seconds: 10 };
+    let mut cfg = HarvesterConfig::new(hdir.clone());
+    cfg.allow_loopback = true;
+    cfg.outbox_mode = false;
+    let mut h1 = HarvesterEngine::open(cfg.clone(), vec![host.clone()], 1_751_328_000).expect("open direct harvester");
+    let mk_item = |id: &str| HarvestWorkItem {
+        request_id: id.into(),
+        source_key: "cer.w5".into(),
+        feed: "cer".into(),
+        endpoint: "http://127.0.0.1:18081/w5.csv".into(),
+        host_class: HostClass::FederalBulk,
+        requires_api_key: false,
+        terms_resolved: true,
+        terms_reviewed_at_unix: 1_751_327_000,
+        robots_disallowed: false,
+        expected_format: "csv".into(),
+    };
+    let r1 = h1.execute_batch(&[mk_item("req_w5_1")], &BadRetryTransport, 1_751_328_000).expect("batch 1");
+    assert!(matches!(r1.items[0], HarvestItemOutcome::Stored { .. }), "r1={r1:?}");
+    let r2 = h1.execute_batch(&[mk_item("req_w5_2")], &BadRetryTransport, 1_751_328_005).expect("batch 2 not wedged");
+    assert!(matches!(r2.items[0], HarvestItemOutcome::Stored { .. }), "malformed Retry-After wedged feed: {r2:?}");
+    assert!(hdir.join("harvester").join("bindings").is_dir());
+    drop(h1);
+    cfg.outbox_mode = true;
+    let mut h2 = HarvesterEngine::open(cfg, vec![host], 1_751_328_010).expect("open outbox harvester");
+    let r_rep = h2.execute_batch(&[mk_item("req_w5_1")], &BadRetryTransport, 1_751_328_010).expect("replay across mode switch");
+    assert!(matches!(r_rep.items[0], HarvestItemOutcome::AlreadyCompleted { .. }), "expected AlreadyCompleted: {r_rep:?}");
+
+    // 4. BD-087 survey.slot.register + GATE-SYS-01/M0/coverage end-to-end (incl. restart supersession & blinding).
+    let w_dig = hash(b"bcv-win-1").to_hex();
+    let nbpl_ev = JsonValue::Object(BTreeMap::from([
+        ("kind".into(), JsonValue::string("gas_boundary_rule1")),
+        ("bcv_id".into(), JsonValue::string("bcv_nbpl")),
+        ("min_quarter_bps".into(), JsonValue::unsigned(7200)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(7200)),
+        ("windows".into(), JsonValue::Array(vec![
+            JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string("2025-FY")), ("kind".into(), JsonValue::string("annual")), ("coverage_bps".into(), JsonValue::unsigned(8100)), ("receipt_digest".into(), JsonValue::string(&w_dig))])),
+            JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string("2025-Q3")), ("kind".into(), JsonValue::string("quarterly")), ("coverage_bps".into(), JsonValue::unsigned(7200)), ("receipt_digest".into(), JsonValue::string(&w_dig))])),
+        ])),
+    ]));
+    let (ne, nenv) = call(&mut node, &cred, "survey.slot.register", BTreeMap::from([
+        ("slot_key".into(), JsonValue::string("DEMOTED-NBPL")),
+        ("slot".into(), JsonValue::string("SYS-GAS-1")),
+        ("version".into(), JsonValue::unsigned(1)),
+        ("slot_state".into(), JsonValue::string("active")),
+        ("internal_name".into(), JsonValue::string("Northern Border Pipeline")),
+        ("internal_cids".into(), JsonValue::Array(vec![JsonValue::string("C000999")])),
+        ("decision_class".into(), JsonValue::string("D-14")),
+        ("evidence".into(), nbpl_ev),
+    ]), None);
+    assert_eq!(ne, ExitCode::DomainLaw);
+    assert_eq!(nenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-254")));
+    let nmsg = nenv.get("refusal").and_then(|r| r.get("why")).and_then(JsonValue::as_str).unwrap_or("");
+    assert!(nmsg.contains("2025-Q3"), "254 refusal must name failing window: {nmsg}");
+
+    let gas1_ev = |min_q: u64, b7_ref: u64| JsonValue::Object(BTreeMap::from([
+        ("kind".into(), JsonValue::string("gas_boundary_rule1")),
+        ("bcv_id".into(), JsonValue::string("bcv_alliance_1")),
+        ("min_quarter_bps".into(), JsonValue::unsigned(min_q)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(b7_ref)),
+        ("windows".into(), JsonValue::Array(vec![
+            JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string("2025-FY")), ("kind".into(), JsonValue::string("annual")), ("coverage_bps".into(), JsonValue::unsigned(8900)), ("receipt_digest".into(), JsonValue::string(&w_dig))])),
+            JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string("2025-Q1")), ("kind".into(), JsonValue::string("quarterly")), ("coverage_bps".into(), JsonValue::unsigned(min_q)), ("receipt_digest".into(), JsonValue::string(&w_dig))])),
+        ])),
+    ]));
+    let slot_v1_args = BTreeMap::from([
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("slot".into(), JsonValue::string("SYS-GAS-1")),
+        ("version".into(), JsonValue::unsigned(1)),
+        ("slot_state".into(), JsonValue::string("active")),
+        ("internal_name".into(), JsonValue::string("Alliance Pipeline L.P.")),
+        ("internal_cids".into(), JsonValue::Array(vec![JsonValue::string("C000118")])),
+        ("decision_class".into(), JsonValue::string("D-14")),
+        ("evidence".into(), gas1_ev(8757, 8757)),
+    ]);
+    let (v1e, v1env) = call(&mut node, &cred, "survey.slot.register", slot_v1_args.clone(), Some("fpline1:sho.deplocal.1:sys:SYS-GAS-1:register:v1:g0"));
+    assert_eq!(v1e, ExitCode::Ok, "SYS-GAS-1 v1 failed: {v1env:?}");
+    let v1_id = v1env.get("data").and_then(|d| d.get("record_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let v1_pub_id = v1env.get("data").and_then(|d| d.get("public_record_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    assert!(v1_id.starts_with("sys_") && v1_pub_id.starts_with("sys_") && v1_id != v1_pub_id);
+    let pub_json = String::from_utf8_lossy(&json::encode(v1env.get("data").unwrap().get("public_summary").unwrap()).unwrap()).into_owned();
+    assert!(!pub_json.contains("Alliance") && !pub_json.contains("C000118") && !pub_json.contains(&v1_id), "public_summary leaked private info: {pub_json}");
+
+    // In-place v1 edit without same idem key -> 108 EditNotSupersede
+    let (ede, edenv) = call(&mut node, &cred, "survey.slot.register", slot_v1_args, None);
+    assert_eq!(ede, ExitCode::DomainLaw);
+    assert_eq!(edenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-108")));
+
+    // Restart daemon and supersede v1 -> v2
+    drop(node);
+    let mut node2 = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x55; 32], None).expect("reopen daemon");
+    let cred2 = node2.sessions_mut().issue("op-w5-2", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (v2e, v2env) = call(&mut node2, &cred2, "survey.slot.register", BTreeMap::from([
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("slot".into(), JsonValue::string("SYS-GAS-1")),
+        ("version".into(), JsonValue::unsigned(2)),
+        ("supersedes".into(), JsonValue::string(&v1_id)),
+        ("slot_state".into(), JsonValue::string("active")),
+        ("internal_name".into(), JsonValue::string("Alliance Pipeline L.P.")),
+        ("internal_cids".into(), JsonValue::Array(vec![JsonValue::string("C000118")])),
+        ("decision_class".into(), JsonValue::string("D-14")),
+        ("evidence".into(), gas1_ev(8762, 8757)),
+    ]), None);
+    assert_eq!(v2e, ExitCode::Ok, "SYS-GAS-1 v2 after restart failed: {v2env:?}");
+    let v2_id = v2env.get("data").and_then(|d| d.get("record_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let v2_cut = v2env.get("data").and_then(|d| d.get("cut_anchor_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+
+    // GATE-SYS-01: bare (includes_bd059_witness=false) -> 561; stale v1 -> 561; valid v2 <= 10 bps -> pass; > 10 bps -> requires_supersession
+    let wit_dig = hash(b"bd059-witness").to_hex();
+    let (g_bare, g_bare_env) = call(&mut node2, &cred2, "gate.run", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-SYS-01")),
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("bound_slot_record_id".into(), JsonValue::string(&v2_id)),
+        ("bound_slot_version".into(), JsonValue::unsigned(2)),
+        ("cut_anchor_id".into(), JsonValue::string(&v2_cut)),
+        ("bcv_id".into(), JsonValue::string("bcv_alliance_1")),
+        ("observed_min_quarter_bps".into(), JsonValue::unsigned(8762)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(8757)),
+        ("includes_bd059_witness".into(), JsonValue::Bool(false)),
+        ("witness_digest".into(), JsonValue::string(&wit_dig)),
+    ]), None);
+    assert_eq!(g_bare, ExitCode::Conflict);
+    assert_eq!(g_bare_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-561")));
+
+    let (g_stale, g_stale_env) = call(&mut node2, &cred2, "gate.run", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-SYS-01")),
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("bound_slot_record_id".into(), JsonValue::string(&v1_id)),
+        ("bound_slot_version".into(), JsonValue::unsigned(1)),
+        ("cut_anchor_id".into(), JsonValue::string(&v2_cut)),
+        ("bcv_id".into(), JsonValue::string("bcv_alliance_1")),
+        ("observed_min_quarter_bps".into(), JsonValue::unsigned(8757)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(8757)),
+        ("includes_bd059_witness".into(), JsonValue::Bool(true)),
+        ("witness_digest".into(), JsonValue::string(&wit_dig)),
+    ]), None);
+    assert_eq!(g_stale, ExitCode::Conflict);
+    assert_eq!(g_stale_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-561")));
+
+    let (g_ok, g_ok_env) = call(&mut node2, &cred2, "gate.run", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-SYS-01")),
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("bound_slot_record_id".into(), JsonValue::string(&v2_id)),
+        ("bound_slot_version".into(), JsonValue::unsigned(2)),
+        ("cut_anchor_id".into(), JsonValue::string(&v2_cut)),
+        ("bcv_id".into(), JsonValue::string("bcv_alliance_1")),
+        ("observed_min_quarter_bps".into(), JsonValue::unsigned(8762)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(8757)),
+        ("includes_bd059_witness".into(), JsonValue::Bool(true)),
+        ("witness_digest".into(), JsonValue::string(&wit_dig)),
+    ]), None);
+    assert_eq!(g_ok, ExitCode::Ok, "GATE-SYS-01 failed: {g_ok_env:?}");
+    assert_eq!(g_ok_env.get("data").and_then(|d| d.get("passed")), Some(&JsonValue::Bool(true)));
+    assert_eq!(g_ok_env.get("data").and_then(|d| d.get("cell_gate_unchanged")), Some(&JsonValue::Bool(true)));
+    assert_eq!(g_ok_env.get("data").and_then(|d| d.get("discrepancy_bps")), Some(&JsonValue::unsigned(5)));
+
+    let (g_drift, g_drift_env) = call(&mut node2, &cred2, "gate.run", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-SYS-01")),
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("bound_slot_record_id".into(), JsonValue::string(&v2_id)),
+        ("bound_slot_version".into(), JsonValue::unsigned(2)),
+        ("cut_anchor_id".into(), JsonValue::string(&v2_cut)),
+        ("bcv_id".into(), JsonValue::string("bcv_alliance_1")),
+        ("observed_min_quarter_bps".into(), JsonValue::unsigned(8775)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(8757)),
+        ("includes_bd059_witness".into(), JsonValue::Bool(true)),
+        ("witness_digest".into(), JsonValue::string(&wit_dig)),
+    ]), None);
+    assert_eq!(g_drift, ExitCode::Ok);
+    assert_eq!(g_drift_env.get("data").and_then(|d| d.get("passed")), Some(&JsonValue::Bool(false)));
+    assert_eq!(g_drift_env.get("data").and_then(|d| d.get("requires_supersession")), Some(&JsonValue::Bool(true)));
+
+    // Gym mode -> 305 WorldMismatch on survey.slot.register
+    let gym_dir = temp_dir("w5_gym_slot");
+    let gym_world = WorldId::Sim {
+        alias: fpline_core::EpisodeAlias::new("w7kq2ma", [1, 2, 3, 4]).expect("alias"),
+    };
+    let mut gnode = ServiceNode::open(ProcessRole::Daemon, &gym_dir, gym_world, [0x56; 32], None).expect("open gym");
+    let gowner = gnode.sessions_mut().issue("own-gym", [ServiceRoleCap::Owner].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (gse, gsenv) = call(&mut gnode, &gowner, "survey.slot.register", BTreeMap::new(), None);
+    assert_eq!(gse, ExitCode::Authorization);
+    assert_eq!(gsenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-305")));
+}

@@ -170,11 +170,17 @@ impl ServiceNode {
                 };
                 let log_opt = parse_opt_dig("log_digest");
                 let trace_opt = parse_opt_dig("trace_digest");
-                let anchor_digest = parse_opt_dig("anchor_digest").unwrap_or(Digest::from_bytes([0u8; 32]));
-                let cited_prerequisites: Vec<String> = match map.get("cited_prerequisites") {
-                    Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect(),
-                    _ => Vec::new(),
-                };
+                let anchor_digest = parse_strict_opt_dig("anchor_digest", &mut digests_ok).unwrap_or(Digest::from_bytes([0u8; 32]));
+                let mut cited_prerequisites = Vec::new();
+                match map.get("cited_prerequisites") {
+                    None | Some(JsonValue::Null) => {}
+                    Some(JsonValue::Array(arr)) => {
+                        for v in arr {
+                            if let Some(s) = v.as_str() { cited_prerequisites.push(s.to_owned()); } else { digests_ok = false; }
+                        }
+                    }
+                    Some(_) => { digests_ok = false; }
+                }
                 let catalogue_plan_digest = parse_strict_opt_dig("catalogue_plan_digest", &mut digests_ok);
                 let mut input_digests = Vec::new();
                 match map.get("input_digests") {
@@ -347,12 +353,7 @@ impl ServiceNode {
         data.insert("gates_registry_digest".into(), JsonValue::string(gates.digest().to_hex()));
         data.insert("gates".into(), JsonValue::Array(rows));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "gate.list",
-            anchor,
-            data,
-            format!("gate list: {} gates (milestone={})", listed.len(), milestone.unwrap_or("ALL")),
-        )
+        self.reply_ok("gate.list", anchor, data, format!("gate list: {} gates (milestone={})", listed.len(), milestone.unwrap_or("ALL")),)
     }
 
     /// `fpline gate show <GATE-id>`
@@ -381,12 +382,7 @@ impl ServiceNode {
             .stages_for_gate(&row.id)
             .into_iter()
             .map(|s| {
-                JsonValue::Object(BTreeMap::from([
-                    ("stage".into(), JsonValue::string(&s.stage)),
-                    ("producer".into(), JsonValue::string(&s.producer)),
-                    ("acceptance_class".into(), JsonValue::string(&s.acceptance_class)),
-                    ("membership".into(), JsonValue::string(&s.membership)),
-                ]))
+                JsonValue::Object(BTreeMap::from([("stage".into(), JsonValue::string(&s.stage)), ("producer".into(), JsonValue::string(&s.producer)), ("acceptance_class".into(), JsonValue::string(&s.acceptance_class)), ("membership".into(), JsonValue::string(&s.membership)),]))
             })
             .collect();
         let mut data = BTreeMap::new();
@@ -401,12 +397,7 @@ impl ServiceNode {
         data.insert("stages".into(), JsonValue::Array(stages));
         data.insert("records".into(), JsonValue::Array(records.clone()));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "gate.show",
-            anchor,
-            data,
-            format!("gate {}: milestone={} records={}", row.id, row.milestone, records.len()),
-        )
+        self.reply_ok("gate.show", anchor, data, format!("gate {}: milestone={} records={}", row.id, row.milestone, records.len()),)
     }
 
     /// `fpline gate check [--milestone M] [--commit SHA] [--profile m0] [--gate-id G]`
@@ -594,16 +585,7 @@ impl ServiceNode {
         data.insert("stages".into(), JsonValue::Array(stage_rows));
 
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "gate.check",
-            anchor,
-            data,
-            format!(
-                "gate check {milestone}: {satisfied_count}/{total_count} satisfied, overall_pass={} ob_m0_stop_open={}",
-                report.all_satisfied && !stop_state.delivery_stopped,
-                stop_state.open
-            ),
-        )
+        self.reply_ok("gate.check", anchor, data, format!("gate check {milestone}: {satisfied_count}/{total_count} satisfied, overall_pass={} ob_m0_stop_open={}", report.all_satisfied && !stop_state.delivery_stopped, stop_state.open),)
     }
 
     /// `fpline gate run --from-record <gtr_id>` (`BD-097` AC #5, `§44.3` G/S; L->305, `§51.11`):
@@ -620,6 +602,9 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("gate.run", &e);
         }
+        if let Some(fv) = args.get("from_record") && !matches!(fv, JsonValue::Null | JsonValue::String(_)) {
+            return self.reply_refusal("gate.run", 201, "InvalidArg", "from_record must be a string.", ExitCode::Usage, vec![]);
+        }
         #[cfg(feature = "m0")]
         if args.get("from_record").and_then(JsonValue::as_str).is_none_or(|s| s.trim().is_empty())
             && let Some(gid) = args.get("gate_id").and_then(JsonValue::as_str).map(str::trim)
@@ -630,9 +615,12 @@ impl ServiceNode {
             if gid == "GATE-RB-05" {
                 return self.handle_gate_run_rb05(args);
             }
+            if matches!(gid, "GATE-SYS-01" | "GATE-SYS-01/M0/coverage") {
+                return self.handle_gate_run_sys01(args);
+            }
         }
         let Some(from_record) = args.get("from_record").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>, GATE-RB-01, or GATE-RB-05.", ExitCode::Usage, vec![]);
+            return self.reply_refusal("gate.run", 201, "MissingFromRecord", "gate run requires --from-record <gtr_id>, GATE-RB-01, GATE-RB-05, or GATE-SYS-01.", ExitCode::Usage, vec![]);
         };
         let head_before = self.ledger.head(ContextId::CellGate);
         let Some(rec) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == from_record) else {
@@ -643,7 +631,7 @@ impl ServiceNode {
             return mismatch("Pinned gate record has missing or malformed CAS root digest.");
         };
         if !rec.log_valid {
-            return mismatch("Pinned gate record is missing valid log_digest or trace_digest.");
+            return mismatch("Pinned gate record has missing, zero, or malformed witness digest/prerequisite fields.");
         }
         let Ok((_, cas_bytes)) = self.cas.get_verified(cas_dig) else {
             return mismatch("CAS payload referenced by pinned gate record failed Merkle integrity verification.");
@@ -654,13 +642,19 @@ impl ServiceNode {
         let cas_matches = |k: &str, expected: &str| cas_map.get(k).and_then(JsonValue::as_str) == Some(expected);
         let cas_opt_dig_matches = |k: &str, expected: Option<Digest>| match (cas_map.get(k), expected) {
             (None | Some(JsonValue::Null), None) => true,
-            (Some(JsonValue::String(s)), Some(d)) => Digest::parse_hex(s.trim()).ok() == Some(d),
+            (Some(JsonValue::String(s)), Some(d)) => Digest::parse_hex(s).ok() == Some(d),
             _ => false,
         };
         let cas_inputs_ok = match cas_map.get("input_digests") {
             None | Some(JsonValue::Null) => rec.input_digests.is_empty(),
             Some(JsonValue::Array(a)) => a.len() == rec.input_digests.len()
-                && a.iter().zip(&rec.input_digests).all(|(v, d)| v.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok()) == Some(*d)),
+                && a.iter().zip(&rec.input_digests).all(|(v, d)| v.as_str().and_then(|s| Digest::parse_hex(s).ok()) == Some(*d)),
+            Some(_) => false,
+        };
+        let cas_prereqs_ok = match cas_map.get("cited_prerequisites") {
+            None | Some(JsonValue::Null) => rec.cited_prerequisites.is_empty(),
+            Some(JsonValue::Array(a)) => a.len() == rec.cited_prerequisites.len()
+                && a.iter().zip(&rec.cited_prerequisites).all(|(v, s)| v.as_str() == Some(s.as_str())),
             Some(_) => false,
         };
         if !cas_matches("record_id", &rec.record_id)
@@ -669,12 +663,21 @@ impl ServiceNode {
             || !cas_matches("outcome", &rec.outcome_str)
             || !cas_matches("commit", &rec.commit)
             || !cas_matches("build_profile", &rec.build_profile)
+            || !cas_matches("subject", &rec.subject)
+            || !cas_matches("scope", &rec.scope)
+            || !cas_matches("reason", &rec.reason)
+            || !cas_matches("anchor_id", &rec.anchor_id)
+            || !cas_matches("anchor_digest", &rec.anchor_digest.to_hex())
+            || json_u64(&cas_map, "measured_denominators") != rec.measured_denominators
+            || json_i64(&cas_map, "recorded_at_unix") != rec.recorded_at_unix
+            || ClaimKind::parse(&json_str(&cas_map, "claim_kind")) != Some(rec.claim_kind)
             || !cas_matches("log_digest", &rec.log_digest.to_hex())
             || !cas_matches("trace_digest", &rec.trace_digest.to_hex())
             || !cas_opt_dig_matches("filing_cohort_digest", rec.filing_cohort_digest)
             || !cas_opt_dig_matches("registry_digest", rec.registry_digest)
             || !cas_opt_dig_matches("catalogue_plan_digest", rec.catalogue_plan_digest)
             || !cas_inputs_ok
+            || !cas_prereqs_ok
         {
             return mismatch("CAS payload contents disagree with committed CELL-GATE witness fields.");
         }
@@ -968,11 +971,7 @@ impl ServiceNode {
         };
         let caps: Vec<JsonValue> = RatebaseCapability::ALL.iter().map(|c| {
             let st = &rec.capabilities[c];
-            JsonValue::Object(BTreeMap::from([
-                ("id".into(), JsonValue::string(st.id)),
-                ("disposition".into(), JsonValue::string(st.disposition.as_str())),
-                ("witness_count".into(), JsonValue::unsigned(st.witnesses.len() as u64)),
-            ]))
+            JsonValue::Object(BTreeMap::from([("id".into(), JsonValue::string(st.id)), ("disposition".into(), JsonValue::string(st.disposition.as_str())), ("witness_count".into(), JsonValue::unsigned(st.witnesses.len() as u64)),]))
         }).collect();
         let head_after = self.ledger.head(ContextId::CellGate);
         let data = BTreeMap::from([
@@ -1191,12 +1190,7 @@ impl ServiceNode {
             ("_idem_principal".into(), JsonValue::string(&session.principal_id)),
             ("_idem_status_ref".into(), JsonValue::string(&record_id)),
         ]);
-        let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([
-            ("record_id".into(), JsonValue::string(&record_id)),
-            ("gate_id".into(), JsonValue::string(canon_gate)),
-            ("stage".into(), JsonValue::string(stage)),
-            ("outcome".into(), JsonValue::string(&outcome)),
-        ])))
+        let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([("record_id".into(), JsonValue::string(&record_id)), ("gate_id".into(), JsonValue::string(canon_gate)), ("stage".into(), JsonValue::string(stage)), ("outcome".into(), JsonValue::string(&outcome)),])))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
         payload_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_summary));
@@ -1209,14 +1203,7 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal("gate.register", 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
         };
         let head = self.ledger.head(ContextId::CellGate);
-        let delta = DeltaRecord {
-            kind: "gate.record".into(),
-            lane: "ci_gate_runner".into(),
-            subject: format!("{canon_gate}/{stage}"),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload,
-        };
+        let delta = DeltaRecord { kind: "gate.record".into(), lane: "ci_gate_runner".into(), subject: format!("{canon_gate}/{stage}"), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload, };
         let witness = HeadWitness { context: ContextId::CellGate, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellGate).unwrap_or("fplined-CELL-GATE").to_owned();
         let evidence = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) {
@@ -1266,12 +1253,7 @@ impl ServiceNode {
         data.insert("ob_m0_stop_open".into(), JsonValue::Bool(stop_state.open));
         data.insert("delivery_stopped".into(), JsonValue::Bool(stop_state.delivery_stopped));
         data.insert("ka_rb_01_fix_cycle".into(), JsonValue::unsigned(stop_state.ka_rb_01_fix_cycle));
-        self.reply_ok(
-            "gate.register",
-            new_anchor,
-            data,
-            format!("registered {record_id} ({canon_gate}/{stage} = {outcome}, ob_m0_stop_open={})", stop_state.open),
-        )
+        self.reply_ok("gate.register", new_anchor, data, format!("registered {record_id} ({canon_gate}/{stage} = {outcome}, ob_m0_stop_open={})", stop_state.open),)
     }
 
     /// `fpline gate decision register` (`BD-310`: lead-only interactive human stop/resume/continue in `CELL-DEC`).
@@ -1385,14 +1367,7 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal("gate.decision.register", 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
         };
         let head = self.ledger.head(ContextId::CellDec);
-        let delta = DeltaRecord {
-            kind: "gate.decision".into(),
-            lane: "lead_decision".into(),
-            subject: cited.gate_id.clone(),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload,
-        };
+        let delta = DeltaRecord { kind: "gate.decision".into(), lane: "lead_decision".into(), subject: cited.gate_id.clone(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload, };
         let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
         let evidence = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) {
@@ -1441,13 +1416,200 @@ impl ServiceNode {
         data.insert("ob_m0_stop_open".into(), JsonValue::Bool(stop_after.open));
         data.insert("delivery_stopped".into(), JsonValue::Bool(stop_after.delivery_stopped));
         data.insert("ka_rb_01_fix_cycle".into(), JsonValue::unsigned(stop_after.ka_rb_01_fix_cycle));
-        self.reply_ok(
-            "gate.decision.register",
-            new_anchor,
-            data,
-            format!("recorded {decision_id} ({decision} citing {cite_gtr}, ob_m0_stop_open={})", stop_after.open),
-        )
+        self.reply_ok("gate.decision.register", new_anchor, data, format!("recorded {decision_id} ({decision} citing {cite_gtr}, ob_m0_stop_open={})", stop_after.open),)
     }
+
+    #[cfg(feature = "m0")]
+    fn replay_sys_slots(&self) -> Result<fpline_ratebase::sys_slot::SysSlotTable, String> {
+        let mut table = fpline_ratebase::sys_slot::SysSlotTable::new();
+        for batch in self.ledger.batches_for(ContextId::CellDec) {
+            for delta in &batch.deltas {
+                if delta.kind != "sys.slot" { continue; }
+                let JsonValue::Object(map) = json::parse(&delta.payload).map_err(|_| format!("corrupt sys.slot JSON at CELL-DEC seq {}", batch.seq))? else {
+                    return Err(format!("non-object sys.slot delta at CELL-DEC seq {}", batch.seq));
+                };
+                let rec = decode_sys_slot_map(&map, "").map_err(|e| format!("invalid sys.slot at CELL-DEC seq {}: {e}", batch.seq))?;
+                let committed_id = map.get("record_id").and_then(JsonValue::as_str);
+                let committed_dig = map.get("digest").and_then(JsonValue::as_str);
+                let reg = table.register(rec).map_err(|e| format!("sys.slot replay law error at CELL-DEC seq {}: {}", batch.seq, sys_slot_err_detail(&e).2))?;
+                if committed_id != Some(reg.record_id.as_str()) || committed_dig != Some(reg.digest.to_hex().as_str()) {
+                    return Err(format!("sys.slot digest/id mismatch at CELL-DEC seq {}", batch.seq));
+                }
+            }
+        }
+        Ok(table)
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_slot_register(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+        use crate::daemon::{request_fingerprint, scoped_idem_key};
+        use crate::idempotency::IdempotencyDecision;
+        if matches!(session.world, WorldId::Sim { .. }) || self.mode == fpline_envelope::Mode::Gym {
+            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 305, "WorldMismatch", "survey slot register is refused in Gym mode (D-14 S, L; G->305).", ExitCode::Authorization, vec![]);
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Owner) { return self.reply_auth_err("survey.slot.register", &e); }
+        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw_k) = clean_key && let Some(refusal) = self.check_optional_idem_key_world(session, "survey.slot.register", raw_k) { return refusal; }
+        let scoped_key = clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "survey.slot.register", args) { Ok(d) => d, Err(e) => return self.reply_refusal("survey.slot.register", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let anchor = if self.anchor_lags_context(ContextId::CellDec) { match self.publish_current_anchor() { Ok(a) => Some(a), Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 505, "Indeterminate", &format!("CELL-DEC replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]) } } else { self.latest_anchor_id.clone() };
+                    return self.reply_ok("survey.slot.register", anchor, BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]), format!("survey slot register replay for {key}"));
+                }
+                IdempotencyDecision::Conflict { .. } => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 560, "KeyConflict", "Idempotency key already committed with a different sys_ payload.", ExitCode::Conflict, vec![]),
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+        let default_anchor = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
+        let rec = match decode_sys_slot_map(args, &default_anchor) { Ok(r) => r, Err(m) => return self.reply_refusal("survey.slot.register", 201, "InvalidSlotRecord", m, ExitCode::Usage, vec![]) };
+        if let Ok(Some(ref exp)) = opt_alias_str(args, "cut_anchor_id", "anchor") && !exp.is_empty() && self.anchor_at(exp).is_none() { return self.reply_refusal("survey.slot.register", 201, "UnknownAnchor", &format!("Unknown cut anchor '{exp}'."), ExitCode::DomainLaw, vec![]) ; }
+        let mut table = match self.replay_sys_slots() { Ok(t) => t, Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 542, "LedgerCorrupt", &m, ExitCode::Degraded, vec![]) };
+        let registered = match table.register(rec) { Ok(r) => r, Err(e) => { let (t, ex, m) = sys_slot_err_detail(&e); return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", e.refusal_code(), t, &m, ex, vec![]); } };
+        let pub_sum = match registered.public_render(&self.lane_secret) { Ok(p) => p, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 542, "BlindingFailed", &sys_slot_err_detail(&e).2, ExitCode::Degraded, vec![]) };
+        let pure_map = encode_sys_slot_map(&registered);
+        let Ok(cas_bytes) = json::encode(&JsonValue::Object(pure_map.clone())) else { return self.reply_refusal("survey.slot.register", 542, "EncodeFailed", "failed encoding sys.slot CAS document.", ExitCode::Degraded, vec![]); };
+        let (cas_m, _) = match self.cas.put_bytes(&cas_bytes) { Ok(m) => m, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+        let pub_obj = JsonValue::Object(BTreeMap::from([("record_id".into(), JsonValue::string(&pub_sum.record_id)), ("slot".into(), pub_sum.slot.map_or(JsonValue::Null, |s| JsonValue::string(s.as_str()))), ("version".into(), JsonValue::unsigned(u64::from(pub_sum.version))), ("state".into(), JsonValue::string(pub_sum.state.as_str())), ("decision_class".into(), JsonValue::string(&pub_sum.decision_class)), ("attached_opens".into(), JsonValue::Array(pub_sum.attached_opens.iter().map(JsonValue::string).collect())), ("cut_anchor_id".into(), JsonValue::string(&pub_sum.cut_anchor_id)), ("public_digest".into(), JsonValue::string(pub_sum.public_digest.to_hex()))]));
+        let head = self.ledger.head(ContextId::CellDec);
+        let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_id".into(), JsonValue::string(&registered.record_id)), ("public_record_id".into(), JsonValue::string(&pub_sum.record_id)), ("public_digest".into(), JsonValue::string(pub_sum.public_digest.to_hex())), ("public_summary".into(), pub_obj), ("slot".into(), registered.slot.map_or(JsonValue::Null, |s| JsonValue::string(s.as_str()))), ("version".into(), JsonValue::unsigned(u64::from(registered.version))), ("state".into(), JsonValue::string(registered.state.as_str())), ("cut_anchor_id".into(), JsonValue::string(&registered.cut_anchor_id)), ("digest".into(), JsonValue::string(registered.digest.to_hex())), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("cell_dec_seq".into(), JsonValue::unsigned(head.seq + 1))]);
+        let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut dmap = pure_map;
+        if let Some(ref key) = scoped_key {
+            dmap.insert("_idem_key".into(), JsonValue::string(key));
+            dmap.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            dmap.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+            dmap.insert("_idem_status_ref".into(), JsonValue::string(&registered.record_id));
+            dmap.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
+        }
+        let Ok(payload) = json::encode(&JsonValue::Object(dmap)) else {
+            return self.reply_refusal("survey.slot.register", 542, "EncodeFailed", "failed encoding sys.slot delta.", ExitCode::Degraded, vec![]);
+        };
+        let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
+        let delta = DeltaRecord { kind: "sys.slot".into(), lane: "owner_decision".into(), subject: registered.record_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload };
+        let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
+        let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) else {
+            return self.reply_refusal("survey.slot.register", 542, "ClockUnavailable", "invalid RTC time evidence.", ExitCode::Degraded, vec![]);
+        };
+        let receipt = match self.ledger.append_batch(ContextId::CellDec, format!("batch-dec-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
+            Ok(r) => r,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), receipt.seq);
+        let had_idem = scoped_key.is_some();
+        if let Some(key) = scoped_key {
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: registered.record_id.clone(), outcome_json: outcome_str });
+        }
+        let anchor = match self.publish_current_anchor() {
+            Ok(a) => a,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 505, "Indeterminate", &format!("CELL-DEC committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]),
+        };
+        if had_idem && let Err(e) = self.idempotency.persist() {
+            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "survey.slot.register", 505, "Indeterminate", &format!("CELL-DEC committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
+        }
+        self.reply_ok("survey.slot.register", Some(anchor), data, format!("registered {} v{} ({})", registered.record_id, registered.version, registered.state.as_str()))
+    }
+
+    #[cfg(feature = "m0")]
+    fn handle_gate_run_sys01(&self, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_ratebase::sys_slot::{GateSys01CoverageInput, evaluate_gate_sys01_m0_coverage};
+        let head_before = self.ledger.head(ContextId::CellGate);
+        let req_s = |k: &str| args.get(k).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        let (Some(slot_key), Some(bound_slot_record_id)) = (req_s("slot_key"), req_s("bound_slot_record_id")) else { return self.reply_refusal("gate.run", 201, "InvalidArg", "GATE-SYS-01 requires slot_key and bound_slot_record_id.", ExitCode::Usage, vec![]); };
+        let (Ok(bound_slot_version), Ok(observed_min_quarter_bps), Ok(b7_reference_min_bps)) = (parse_u32_field(args, "bound_slot_version"), parse_u32_field(args, "observed_min_quarter_bps"), parse_u32_field(args, "b7_reference_min_bps")) else { return self.reply_refusal("gate.run", 201, "InvalidArg", "GATE-SYS-01 requires u32 bound_slot_version, observed_min_quarter_bps, and b7_reference_min_bps.", ExitCode::Usage, vec![]); };
+        let includes_bd059_witness = match optional_bool_arg(args, "includes_bd059_witness", false) { Ok(b) => b, Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let cut_anchor_id = match opt_alias_str(args, "cut_anchor_id", "anchor") { Ok(Some(v)) if !v.trim().is_empty() => v.trim().to_owned(), Ok(_) => self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into()), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let candidate_commit = match opt_alias_str(args, "candidate_commit", "commit") { Ok(Some(v)) => v.trim().to_owned(), Ok(None) => "HEAD".into(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let bd059_bcv_id = match opt_alias_str(args, "bd059_bcv_id", "bcv_id") { Ok(v) => v.unwrap_or_default().trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let witness_digest = match args.get("witness_digest") { None | Some(JsonValue::Null) => Digest::from_bytes([0u8; 32]), Some(JsonValue::String(s)) if s.trim().is_empty() => Digest::from_bytes([0u8; 32]), Some(JsonValue::String(s)) => match Digest::parse_hex(s.trim()) { Ok(d) => d, Err(_) => return self.reply_refusal("gate.run", 201, "InvalidArg", "witness_digest must be a 64-hex BLAKE3 string.", ExitCode::Usage, vec![]) }, Some(_) => return self.reply_refusal("gate.run", 201, "InvalidArg", "witness_digest must be a string.", ExitCode::Usage, vec![]) };
+        let table = match self.replay_sys_slots() { Ok(t) => t, Err(m) => return self.reply_refusal("gate.run", 542, "LedgerCorrupt", &m, ExitCode::Degraded, vec![]) };
+        let input = GateSys01CoverageInput { cut_anchor_id, candidate_commit, slot_key, bound_slot_record_id, bound_slot_version, bd059_bcv_id, observed_min_quarter_bps, b7_reference_min_bps, includes_bd059_witness, witness_digest };
+        let v = match evaluate_gate_sys01_m0_coverage(&table, &input) { Ok(v) => v, Err(e) => { let (t, ex, m) = sys_slot_err_detail(&e); return self.reply_refusal("gate.run", e.refusal_code(), t, &m, ex, vec![]); } };
+        let data = BTreeMap::from([("stage".into(), JsonValue::string(v.stage)), ("slot_key".into(), JsonValue::string(&v.slot_key)), ("bound_slot_record_id".into(), JsonValue::string(&v.bound_slot_record_id)), ("bound_slot_version".into(), JsonValue::unsigned(u64::from(v.bound_slot_version))), ("cut_anchor_id".into(), JsonValue::string(&v.cut_anchor_id)), ("discrepancy_bps".into(), JsonValue::unsigned(u64::from(v.discrepancy_bps))), ("requires_supersession".into(), JsonValue::Bool(v.requires_supersession)), ("passed".into(), JsonValue::Bool(v.passed)), ("receipt_digest".into(), JsonValue::string(v.receipt_digest.to_hex())), ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == self.ledger.head(ContextId::CellGate)))]);
+        self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run {} -> passed={} discrepancy_bps={}", v.stage, v.passed, v.discrepancy_bps))
+    }
+}
+
+#[cfg(feature = "m0")]
+fn sys_slot_err_detail(e: &fpline_ratebase::sys_slot::SysSlotError) -> (&'static str, ExitCode, String) {
+    use fpline_ratebase::sys_slot::SysSlotError as E;
+    match e { E::CoverageInsufficient { key, failing_windows } => ("CoverageInsufficient", ExitCode::DomainLaw, format!("D-14 rule-1 coverage failed for '{key}': {}", failing_windows.join(", "))), E::EditNotSupersede { key, existing_version, attempted_version } => ("EditNotSupersede", ExitCode::DomainLaw, format!("in-place edit refused for '{key}': existing v{existing_version}, attempted v{attempted_version}; supersede with v{}", existing_version.saturating_add(1))), E::InvalidRecord(m) => ("InvalidSlotRecord", ExitCode::Usage, (*m).to_owned()), E::TermsUnresolved(m) => ("TermsUnresolved", ExitCode::Authorization, (*m).to_owned()), E::IneligibleCoverageWitness(m) => ("IneligibleCoverageWitness", ExitCode::Conflict, (*m).to_owned()) }
+}
+
+#[cfg(feature = "m0")]
+fn parse_u32_field(map: &BTreeMap<String, JsonValue>, key: &str) -> Result<u32, &'static str> {
+    let raw = match map.get(key) { Some(JsonValue::Number(n)) => n.as_str(), Some(JsonValue::String(s)) => s.trim(), _ => return Err("missing or invalid u32 field") };
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) { return Err("expected unsigned integer"); }
+    raw.parse::<u32>().map_err(|_| "u32 overflow")
+}
+
+#[cfg(feature = "m0")]
+fn opt_alias_str(map: &BTreeMap<String, JsonValue>, primary: &str, alias: &str) -> Result<Option<String>, &'static str> {
+    let pick = |k: &str| match map.get(k) { None | Some(JsonValue::Null) => Ok(None), Some(JsonValue::String(s)) => Ok(Some(s.clone())), Some(_) => Err("expected string argument") };
+    match (pick(primary)?, pick(alias)?) { (Some(a), Some(b)) if a != b => Err("conflicting alias string arguments"), (Some(a), _) | (None, Some(a)) => Ok(Some(a)), (None, None) => Ok(None) }
+}
+
+#[cfg(feature = "m0")]
+fn parse_str_array(map: &BTreeMap<String, JsonValue>, key: &str) -> Result<Vec<String>, &'static str> {
+    match map.get(key) { None | Some(JsonValue::Null) => Ok(Vec::new()), Some(JsonValue::Array(arr)) => arr.iter().map(|v| v.as_str().map(ToOwned::to_owned).ok_or("array entries must be strings")).collect(), Some(_) => Err("expected JSON string array") }
+}
+
+#[cfg(feature = "m0")]
+fn decode_sys_slot_map(map: &BTreeMap<String, JsonValue>, default_anchor: &str) -> Result<fpline_ratebase::sys_slot::SysSlotRecord, &'static str> {
+    use fpline_ratebase::sys_slot::{CoverageWindowReceipt, SlotCode, SlotEvidence, SlotState, SysSlotRecord, WindowKind};
+    let key = opt_alias_str(map, "slot_key", "key")?.ok_or("slot_key required")?;
+    let slot = match map.get("slot") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) if s.trim().is_empty() => None, Some(JsonValue::String(s)) => Some(SlotCode::parse(s).ok_or("unknown slot code")?), Some(_) => return Err("slot must be a string or null") };
+    let version = parse_u32_field(map, "version")?;
+    let supersedes = match map.get("supersedes") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) if s.is_empty() => None, Some(JsonValue::String(s)) => Some(s.clone()), Some(_) => return Err("supersedes must be a string or null") };
+    let state = match opt_alias_str(map, "slot_state", "state")?.as_deref() { Some("active") => SlotState::Active, Some("provisional") => SlotState::Provisional, Some("designated") => SlotState::Designated, Some("demoted") => SlotState::Demoted, Some("candidate_only") => SlotState::CandidateOnly, _ => return Err("state must be active|provisional|designated|demoted|candidate_only") };
+    let req = |m: &BTreeMap<String, JsonValue>, k: &str| m.get(k).and_then(JsonValue::as_str).map(ToOwned::to_owned).ok_or("missing required string field");
+    let (internal_name, decision_class) = (req(map, "internal_name")?, req(map, "decision_class")?);
+    let cut_anchor_id = match opt_alias_str(map, "cut_anchor_id", "anchor")? { Some(s) if !s.is_empty() => s, _ => default_anchor.to_owned() };
+    let notes = match map.get("notes") { None | Some(JsonValue::Null) => String::new(), Some(JsonValue::String(s)) => s.clone(), Some(_) => return Err("notes must be a string") };
+    let (internal_cids, attached_opens) = (parse_str_array(map, "internal_cids")?, parse_str_array(map, "attached_opens")?);
+    let ev_owned: BTreeMap<String, JsonValue>;
+    let em = match (map.get("evidence"), map.get("evidence_json")) {
+        (Some(JsonValue::Object(o)), None | Some(JsonValue::Null)) => o,
+        (None | Some(JsonValue::Null), Some(JsonValue::String(s))) => { let JsonValue::Object(o) = json::parse(s.as_bytes()).map_err(|_| "evidence_json is invalid JSON")? else { return Err("evidence_json must be a JSON object"); }; ev_owned = o; &ev_owned }
+        _ => return Err("supply exactly one of evidence object or evidence_json string"),
+    };
+    let evidence = match em.get("kind").and_then(JsonValue::as_str) {
+        Some("gas_boundary_rule1") => {
+            let fuel_excluded_reason = match em.get("fuel_excluded_reason") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.clone()), Some(_) => return Err("fuel_excluded_reason must be a string") };
+            let JsonValue::Array(warr) = em.get("windows").ok_or("windows array required")? else { return Err("windows must be an array"); };
+            let mut windows = Vec::with_capacity(warr.len());
+            for wv in warr {
+                let JsonValue::Object(wm) = wv else { return Err("window entry must be an object"); };
+                let kind = match wm.get("kind").and_then(JsonValue::as_str) { Some("annual") => WindowKind::Annual, Some("quarterly") => WindowKind::Quarterly, _ => return Err("window kind must be annual|quarterly") };
+                let receipt_digest = Digest::parse_hex(wm.get("receipt_digest").and_then(JsonValue::as_str).ok_or("window receipt_digest required")?).map_err(|_| "invalid window receipt_digest")?;
+                windows.push(CoverageWindowReceipt { label: req(wm, "label")?, kind, coverage_bps: parse_u32_field(wm, "coverage_bps")?, receipt_digest });
+            }
+            SlotEvidence::GasBoundaryRule1 { bcv_id: req(em, "bcv_id")?, windows, min_quarter_bps: parse_u32_field(em, "min_quarter_bps")?, b7_reference_min_bps: parse_u32_field(em, "b7_reference_min_bps")?, fuel_excluded_reason }
+        }
+        Some("manufactured_hydraulic") => {
+            let Some(JsonValue::Bool(gaslib_excluded)) = em.get("gaslib_excluded") else { return Err("gaslib_excluded bool required"); };
+            SlotEvidence::ManufacturedHydraulic { benchmark_nodes: parse_u32_field(em, "benchmark_nodes")?, scale_fixture_min_nodes: parse_u32_field(em, "scale_fixture_min_nodes")?, gaslib_excluded: *gaslib_excluded, gaslib_open_id: req(em, "gaslib_open_id")?, validation_milestone: req(em, "validation_milestone")? }
+        }
+        Some("liquids_monthly_rule3") => {
+            let evidence_digest = Digest::parse_hex(em.get("evidence_digest").and_then(JsonValue::as_str).ok_or("evidence_digest required")?).map_err(|_| "invalid evidence_digest")?;
+            SlotEvidence::LiquidsMonthlyRule3 { ka_gate: req(em, "ka_gate")?, cadence_rule: req(em, "cadence_rule")?, evidence_digest }
+        }
+        _ => return Err("evidence.kind must be gas_boundary_rule1|manufactured_hydraulic|liquids_monthly_rule3"),
+    };
+    Ok(SysSlotRecord { record_id: String::new(), key, slot, version, supersedes, state, internal_name, internal_cids, decision_class, attached_opens, cut_anchor_id, evidence, notes, digest: Digest::from_bytes([0u8; 32]) })
+}
+
+#[cfg(feature = "m0")]
+fn encode_sys_slot_map(rec: &fpline_ratebase::sys_slot::SysSlotRecord) -> BTreeMap<String, JsonValue> {
+    use fpline_ratebase::sys_slot::{SlotEvidence, WindowKind};
+    let ev = match &rec.evidence {
+        SlotEvidence::GasBoundaryRule1 { bcv_id, windows, min_quarter_bps, b7_reference_min_bps, fuel_excluded_reason } => BTreeMap::from([("kind".into(), JsonValue::string("gas_boundary_rule1")), ("bcv_id".into(), JsonValue::string(bcv_id)), ("min_quarter_bps".into(), JsonValue::unsigned(u64::from(*min_quarter_bps))), ("b7_reference_min_bps".into(), JsonValue::unsigned(u64::from(*b7_reference_min_bps))), ("fuel_excluded_reason".into(), fuel_excluded_reason.as_ref().map_or(JsonValue::Null, JsonValue::string)), ("windows".into(), JsonValue::Array(windows.iter().map(|w| JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string(&w.label)), ("kind".into(), JsonValue::string(match w.kind { WindowKind::Annual => "annual", WindowKind::Quarterly => "quarterly" })), ("coverage_bps".into(), JsonValue::unsigned(u64::from(w.coverage_bps))), ("receipt_digest".into(), JsonValue::string(w.receipt_digest.to_hex()))]))).collect()))]),
+        SlotEvidence::ManufacturedHydraulic { benchmark_nodes, scale_fixture_min_nodes, gaslib_excluded, gaslib_open_id, validation_milestone } => BTreeMap::from([("kind".into(), JsonValue::string("manufactured_hydraulic")), ("benchmark_nodes".into(), JsonValue::unsigned(u64::from(*benchmark_nodes))), ("scale_fixture_min_nodes".into(), JsonValue::unsigned(u64::from(*scale_fixture_min_nodes))), ("gaslib_excluded".into(), JsonValue::Bool(*gaslib_excluded)), ("gaslib_open_id".into(), JsonValue::string(gaslib_open_id)), ("validation_milestone".into(), JsonValue::string(validation_milestone))]),
+        SlotEvidence::LiquidsMonthlyRule3 { ka_gate, cadence_rule, evidence_digest } => BTreeMap::from([("kind".into(), JsonValue::string("liquids_monthly_rule3")), ("ka_gate".into(), JsonValue::string(ka_gate)), ("cadence_rule".into(), JsonValue::string(cadence_rule)), ("evidence_digest".into(), JsonValue::string(evidence_digest.to_hex()))]),
+    };
+    BTreeMap::from([("record_id".into(), JsonValue::string(&rec.record_id)), ("slot_key".into(), JsonValue::string(&rec.key)), ("slot".into(), rec.slot.map_or(JsonValue::Null, |s| JsonValue::string(s.as_str()))), ("version".into(), JsonValue::unsigned(u64::from(rec.version))), ("supersedes".into(), rec.supersedes.as_ref().map_or(JsonValue::Null, JsonValue::string)), ("state".into(), JsonValue::string(rec.state.as_str())), ("internal_name".into(), JsonValue::string(&rec.internal_name)), ("internal_cids".into(), JsonValue::Array(rec.internal_cids.iter().map(JsonValue::string).collect())), ("decision_class".into(), JsonValue::string(&rec.decision_class)), ("attached_opens".into(), JsonValue::Array(rec.attached_opens.iter().map(JsonValue::string).collect())), ("cut_anchor_id".into(), JsonValue::string(&rec.cut_anchor_id)), ("notes".into(), JsonValue::string(&rec.notes)), ("evidence".into(), JsonValue::Object(ev)), ("digest".into(), JsonValue::string(rec.digest.to_hex()))])
 }
 
 struct GateRerunInvalidation {

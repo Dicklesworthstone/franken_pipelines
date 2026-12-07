@@ -303,6 +303,7 @@ impl ServiceNode {
     /// durable ledger append and `idempotency.json` persistence.
     fn reconcile_idempotency_from_ledger(&mut self) {
         for (ctx, prefix) in [
+            (ContextId::CellSrc, "raw"),
             (ContextId::CellFil, "fil"),
             (ContextId::CellScr, "scr"),
             (ContextId::CellFcst, "fcst"),
@@ -511,11 +512,24 @@ impl ServiceNode {
         self.receipt_sig_verifier = verifier;
     }
 
+    pub(crate) fn anchor_lags_context(&self, ctx: ContextId) -> bool {
+        let cur_seq = self.ledger.head(ctx).seq;
+        cur_seq > 0 && self.latest_anchor_id.as_deref()
+            .and_then(|id| self.anchors.get(id))
+            .is_none_or(|a| a.anchor.contexts.get(&ctx).map_or(0, |h| h.seq) < cur_seq)
+    }
+
     /// Register a certificate record durably into `CELL-DEC` (first-write-wins, append-only).
-    /// Returns `Ok(())` on exact repeat and `Err` on conflicting `cert_id` or persistence error.
+    /// Returns `Ok(())` on exact repeat (retrying anchor publish if `CELL-DEC` lags) and `Err` on conflict/IO failure.
     pub fn try_register_certificate(&mut self, cert: CertificateRecord) -> Result<(), String> {
         if let Some(prev) = self.certificates.get(&cert.cert_id) {
-            return if prev == &cert { Ok(()) } else { Err(format!("FPLINE-REF-560 conflicting cert_id '{}'", cert.cert_id)) };
+            if prev != &cert {
+                return Err(format!("FPLINE-REF-560 conflicting cert_id '{}'", cert.cert_id));
+            }
+            if self.anchor_lags_context(ContextId::CellDec) {
+                self.publish_current_anchor().map_err(|e| format!("FPLINE-REF-505 publish anchor after cert.register: {e}"))?;
+            }
+            return Ok(());
         }
         let payload_obj = JsonValue::Object(BTreeMap::from([
             ("cert_id".into(), JsonValue::string(&cert.cert_id)),
@@ -534,7 +548,7 @@ impl ServiceNode {
         let r = self.ledger.append_batch(ContextId::CellDec, format!("batch-cert-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)).map_err(|e| e.to_string())?;
         let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), r.seq);
         self.certificates.insert(cert.cert_id.clone(), cert);
-        self.publish_current_anchor().map(|_| ()).map_err(|e| format!("publish anchor after cert.register: {e}"))
+        self.publish_current_anchor().map(|_| ()).map_err(|e| format!("FPLINE-REF-505 publish anchor after cert.register: {e}"))
     }
 
     /// Infallible compatibility wrapper over [`Self::try_register_certificate`].
@@ -583,7 +597,15 @@ impl ServiceNode {
             }
         }
         files.sort();
-        if files.is_empty() { return match first_err { Some(e) => Err(e), None => Ok(0) }; }
+        if files.is_empty() {
+            if self.anchor_lags_context(ContextId::CellSrc)
+                && let Err(e) = self.publish_current_anchor()
+                && first_err.is_none()
+            {
+                first_err = Some(OutboxDrainError::Other(format!("publish anchor after outbox drain: {e}")));
+            }
+            return match first_err { Some(e) => Err(e), None => Ok(0) };
+        }
         let archived = self.data_dir.join("harvester").join("processed_outbox");
         fs::create_dir_all(&archived).map_err(|e| OutboxDrainError::Other(format!("create processed_outbox: {e}")))?;
         let mut committed = 0usize;
@@ -600,7 +622,7 @@ impl ServiceNode {
                 }
             }
         }
-        if committed > 0
+        if (committed > 0 || self.anchor_lags_context(ContextId::CellSrc))
             && let Err(e) = self.publish_current_anchor()
             && first_err.is_none()
         {
@@ -639,9 +661,14 @@ impl ServiceNode {
             for d in &b.deltas {
                 if d.kind != "harvest.run" { continue; }
                 if let Ok(v) = json::parse(&d.payload) && v.get("request_id").and_then(JsonValue::as_str) == Some(req_id.as_str()) {
+                    let feed_matches = match (feed, v.get("feed")) {
+                        (None, None | Some(JsonValue::Null)) => true,
+                        (Some(f), Some(JsonValue::String(ef))) => f == ef.as_str(),
+                        _ => false,
+                    };
                     if v.get("endpoint").and_then(JsonValue::as_str) != Some(endpoint)
                         || v.get("source_key").and_then(JsonValue::as_str) != Some(source_key.as_str())
-                        || v.get("feed").and_then(JsonValue::as_str) != feed
+                        || !feed_matches
                         || v.get("cas_root").and_then(JsonValue::as_str) != Some(cas_hex.as_str())
                     {
                         return (false, false, Some(OutboxDrainError::KeyConflict(format!("FPLINE-REF-560 KeyConflict draining outbox request_id '{req_id}'"))));
@@ -666,7 +693,10 @@ impl ServiceNode {
         }
         let mut did_rename = false;
         if let Some(name) = path.file_name() {
-            let dst = unique_archive_dest(archived, name, &raw);
+            let dst = match unique_archive_dest(archived, name, &raw) {
+                Ok(p) => p,
+                Err(e) => return (did_commit, false, Some(OutboxDrainError::Other(format!("choose archive dest {}: {e}", path.display())))),
+            };
             if let Err(e) = fs::rename(path, &dst) {
                 return (did_commit, false, Some(OutboxDrainError::Other(format!("archive outbox {}: {e}", path.display()))));
             }
@@ -768,6 +798,10 @@ impl ServiceNode {
             "question.run" => self.handle_question_run(&session, &req.args),
             "world.show" | "orient.show" => self.handle_orient(&session),
             "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args),
+            "survey.raw.register" => self.handle_survey_raw_register(&session, &req.args, req.idempotency_key.as_deref()),
+            #[cfg(feature = "m0")]
+            "survey.slot.register" => self.handle_survey_slot_register(&session, &req.args, req.idempotency_key.as_deref()),
+            "stack.verify" => self.handle_stack_verify(&session, &req.args),
             #[cfg(feature = "m0")]
             "survey.source.check" => self.handle_survey_source_check(&session, &req.args),
             #[cfg(feature = "m0")]
@@ -1769,10 +1803,7 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             source_map.insert("_idem_key".into(), JsonValue::string(key));
             source_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            source_map.insert(
-                "_idem_principal".into(),
-                JsonValue::string(&session.principal_id),
-            );
+            source_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id),);
         }
         let source_obj = JsonValue::Object(source_map);
         let source_bytes = match json::encode(&source_obj) {
@@ -1792,20 +1823,8 @@ impl ServiceNode {
         let head = self.ledger.head(ContextId::CellFil);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord {
-            subject: fact_id.clone(),
-            kind: "filing.fact".into(),
-            lane: "operator".into(),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload: source_bytes,
-        };
-        let witness = HeadWitness {
-            context: ContextId::CellFil,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
+        let delta = DeltaRecord { subject: fact_id.clone(), kind: "filing.fact".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: source_bytes, };
+        let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
         let fil_writer = self
             .ledger
             .writer_owner(ContextId::CellFil)
@@ -1843,12 +1862,7 @@ impl ServiceNode {
         // so any post-commit failure (projection/anchor/idempotency disk) still prevents
         // duplicate CELL-FIL appends on same-process retry.
         if let Some(ref key) = scoped_key {
-            let prelim = JsonValue::Object(BTreeMap::from([
-                ("already_prepared".into(), JsonValue::Bool(false)),
-                ("fact_id".into(), JsonValue::string(&fact_id)),
-                ("seq".into(), JsonValue::unsigned(receipt.seq)),
-                ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),
-            ]));
+            let prelim = JsonValue::Object(BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("fact_id".into(), JsonValue::string(&fact_id)), ("seq".into(), JsonValue::unsigned(receipt.seq)), ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),]));
             let prelim_json = json::encode(&prelim).unwrap_or_default();
             self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
                 key: key.clone(),
@@ -1901,20 +1915,21 @@ impl ServiceNode {
         let cut = ProjectionCut::from_heads(anchor_id.clone(), self.projection.high_water_marks());
         let proj_digest = match self.projection.seal_cut(cut) {
             Ok(d) => {
-                let proj_dir = self.data_dir.join("projection");
-                let _ = fs::create_dir_all(&proj_dir);
-                let _ = self
-                    .projection
-                    .persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
+                if !self.projection.is_rebuilding() {
+                    let proj_dir = self.data_dir.join("projection");
+                    let _ = fs::create_dir_all(&proj_dir);
+                    let _ = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
+                }
                 d
             }
             Err(e) => {
-                self.projection
-                    .begin_rebuild("projection cut seal failed after authoritative commit");
+                self.projection.begin_rebuild("projection cut seal failed after authoritative commit");
                 return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "CutSealFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
-        self.supervisor.set_projection_ready(receipt.seq);
+        if !self.projection.is_rebuilding() {
+            self.supervisor.set_projection_ready(receipt.seq);
+        }
 
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
@@ -2115,12 +2130,7 @@ impl ServiceNode {
             .value
             .iter()
             .map(|r: &TariffTextRow| {
-                JsonValue::Object(BTreeMap::from([
-                    ("tariff_id".into(), JsonValue::string(&r.tariff_id)),
-                    ("pipeline_id".into(), JsonValue::string(&r.pipeline_id)),
-                    ("section_id".into(), JsonValue::string(&r.section_id)),
-                    ("title".into(), JsonValue::string(&r.title)),
-                ]))
+                JsonValue::Object(BTreeMap::from([("tariff_id".into(), JsonValue::string(&r.tariff_id)), ("pipeline_id".into(), JsonValue::string(&r.pipeline_id)), ("section_id".into(), JsonValue::string(&r.section_id)), ("title".into(), JsonValue::string(&r.title)),]))
             })
             .collect();
         let mut data = BTreeMap::new();
@@ -2274,12 +2284,7 @@ impl ServiceNode {
 
     fn erb_registry_epochs(&self) -> BTreeMap<String, u64> {
         let ep = self.sessions.policy_epoch().max(1);
-        BTreeMap::from([
-            ("gates.toml".into(), ep),
-            ("refusals.toml".into(), ep),
-            ("replay_classes.toml".into(), ep),
-            ("verbs.toml".into(), ep),
-        ])
+        BTreeMap::from([("gates.toml".into(), ep), ("refusals.toml".into(), ep), ("replay_classes.toml".into(), ep), ("verbs.toml".into(), ep),])
     }
 
     fn handle_replay_bundle_prepare(
@@ -2550,15 +2555,7 @@ impl ServiceNode {
             .latest_anchor_id
             .clone()
             .unwrap_or_else(|| "anc_0000000000000000".to_owned());
-        let snap = JsonValue::Object(BTreeMap::from([
-            ("anchor".into(), JsonValue::string(&anchor_id)),
-            ("lane".into(), JsonValue::string("public")),
-            ("stale".into(), JsonValue::Bool(true)),
-            (
-                "projection_backend".into(),
-                JsonValue::string(self.projection.backend_kind().as_str()),
-            ),
-        ]));
+        let snap = JsonValue::Object(BTreeMap::from([("anchor".into(), JsonValue::string(&anchor_id)), ("lane".into(), JsonValue::string("public")), ("stale".into(), JsonValue::Bool(true)), ("projection_backend".into(), JsonValue::string(self.projection.backend_kind().as_str()),),]));
         let bytes = json::encode(&snap).unwrap_or_default();
         let digest = hash(&bytes);
         let mut osfs = OsDurableFs::default();
@@ -2578,6 +2575,31 @@ impl ServiceNode {
         data.insert("snapshot_path".into(), JsonValue::string(path.display().to_string()));
         data.insert("snapshot_blake3".into(), JsonValue::string(digest.to_hex()));
         self.reply_ok("snapshot.export_public", Some(anchor_id), data, format!("exported F1 public snapshot to {}", path.display()))
+    }
+
+    fn handle_stack_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
+            return self.reply_auth_err("stack.verify", &e);
+        }
+        let expected = match args.get("expected_digest") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::String(s)) => match Digest::parse_hex(s.trim()) {
+                Ok(d) if d.as_bytes() != &[0u8; 32] => Some(d),
+                _ => return self.reply_refusal("stack.verify", 201, "InvalidExpectedDigest", "expected_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
+            },
+            Some(_) => return self.reply_refusal("stack.verify", 201, "InvalidExpectedDigest", "expected_digest must be a 64-hex string.", ExitCode::Usage, vec![]),
+        };
+        let actual = hash(STACK_LOCK_BYTES);
+        if actual != self.stack_lock_digest || expected.is_some_and(|e| e != actual) {
+            return self.reply_refusal("stack.verify", 614, "ReplayMismatch", "embedded franken-stack.lock digest disagrees with pinned expected_digest.", ExitCode::Authorization, vec![]);
+        }
+        let data = BTreeMap::from([
+            ("verified".into(), JsonValue::Bool(true)),
+            ("stack_lock_digest".into(), JsonValue::string(actual.to_hex())),
+            ("stack_lock_bytes".into(), JsonValue::unsigned(STACK_LOCK_BYTES.len() as u64)),
+            ("tz_snapshot_digest".into(), JsonValue::string(self.tz_snapshot_digest.to_hex())),
+        ]);
+        self.reply_ok("stack.verify", self.latest_anchor_id.clone(), data, format!("verified franken-stack.lock ({})", &actual.to_hex()[..16]))
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
@@ -2854,10 +2876,7 @@ impl ServiceNode {
             }
             _ if has_public || session.is_none() => (
                 "explain.id",
-                BTreeMap::from([(
-                    "id".into(),
-                    JsonValue::string(format!("FPLINE-REF-{code:03}")),
-                )]),
+                BTreeMap::from([("id".into(), JsonValue::string(format!("FPLINE-REF-{code:03}")),)]),
                 "Inspect refusal code semantics, owner block, cause parents, and allowed exit codes.",
             ),
             _ => {
@@ -2920,12 +2939,7 @@ impl ModeToRegistry for Mode {
 }
 
 fn doctor_row(id: &str, status: &str, evidence: &str, fix: &str) -> JsonValue {
-    JsonValue::Object(BTreeMap::from([
-        ("id".into(), JsonValue::string(id)),
-        ("status".into(), JsonValue::string(status)),
-        ("evidence".into(), JsonValue::string(evidence)),
-        ("fix".into(), JsonValue::string(fix)),
-    ]))
+    JsonValue::Object(BTreeMap::from([("id".into(), JsonValue::string(id)), ("status".into(), JsonValue::string(status)), ("evidence".into(), JsonValue::string(evidence)), ("fix".into(), JsonValue::string(fix)),]))
 }
 
 fn parse_context(s: &str) -> Option<ContextId> {
@@ -3080,20 +3094,33 @@ fn parse_optional_decimal_bound(
     Ok(Some((mantissa, scale)))
 }
 
-pub(crate) fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -> PathBuf {
+/// Return a collision-free archive path inside `dir` (only treating `ErrorKind::NotFound`
+/// as free, bounding sequence retries, and keeping filenames `<= 255` UTF-8 bytes for `NAME_MAX`).
+pub fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -> std::io::Result<PathBuf> {
     let base = dir.join(name);
-    if fs::symlink_metadata(&base).is_err() { return base; }
+    match fs::symlink_metadata(&base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(base),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
     let tag = &hash(content).to_hex()[..12];
     let lossy = name.to_string_lossy();
-    let mut n = 0u64;
-    loop {
-        let cand = if n == 0 { dir.join(format!("{tag}.{lossy}")) } else { dir.join(format!("{tag}.{n}.{lossy}")) };
-        if fs::symlink_metadata(&cand).is_err() { return cand; }
-        n += 1;
+    for n in 0..10_000u64 {
+        let prefix = if n == 0 { format!("{tag}.") } else { format!("{tag}.{n}.") };
+        let max_tail = 255usize.saturating_sub(prefix.len());
+        let mut end = lossy.len().min(max_tail);
+        while end > 0 && !lossy.is_char_boundary(end) { end -= 1; }
+        let cand = dir.join(format!("{prefix}{}", &lossy[..end]));
+        match fs::symlink_metadata(&cand) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(cand),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
     }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exhausted archive collision suffixes"))
 }
 
-pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+pub fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
     let sm = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
@@ -3294,10 +3321,7 @@ impl StoredAnchor {
             ("record_source".into(), JsonValue::string(time_source)),
         ]));
         let body_bytes = json::encode(&body).map_err(|e| format!("encode anchor body: {e}"))?;
-        let bytes = json::encode(&JsonValue::Object(BTreeMap::from([
-            ("body".into(), body),
-            ("body_blake3".into(), JsonValue::string(hash(&body_bytes).to_hex())),
-        ]))).map_err(|e| format!("encode anchor archive: {e}"))?;
+        let bytes = json::encode(&JsonValue::Object(BTreeMap::from([("body".into(), body), ("body_blake3".into(), JsonValue::string(hash(&body_bytes).to_hex())),]))).map_err(|e| format!("encode anchor archive: {e}"))?;
         publish_durable(
             dir, &format!("{}.json", anchor.anchor_id), &bytes,
             IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, true,
@@ -3391,10 +3415,7 @@ fn erb_manifest_json(
         ("blinding_vault_included".into(), JsonValue::Bool(b.blinding_vault_included)),
         ("failure_domain_id".into(), JsonValue::string(&b.failure_domain_id)),
         ("lane_tags".into(), JsonValue::Array(b.lane_tags.iter().map(JsonValue::string).collect())),
-        ("absence_list".into(), JsonValue::Array(b.absence_list.iter().map(|a| JsonValue::Object(BTreeMap::from([
-            ("object_ref".into(), JsonValue::string(&a.object_ref)),
-            ("reason".into(), JsonValue::string(&a.reason)),
-        ]))).collect())),
+        ("absence_list".into(), JsonValue::Array(b.absence_list.iter().map(|a| JsonValue::Object(BTreeMap::from([("object_ref".into(), JsonValue::string(&a.object_ref)), ("reason".into(), JsonValue::string(&a.reason)),]))).collect())),
         ("m0_qualified_classes".into(), JsonValue::Array(rc.m0_qualified_classes().into_iter().map(|c| JsonValue::string(&c.id)).collect())),
     ])
 }

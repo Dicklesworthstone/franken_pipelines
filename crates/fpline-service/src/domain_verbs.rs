@@ -126,13 +126,7 @@ impl ServiceNode {
                 .iter()
                 .filter(|r| r.child_code == code)
                 .map(|r| {
-                    JsonValue::Object(BTreeMap::from([
-                        (
-                            "parent_code".into(),
-                            JsonValue::string(format!("FPLINE-REF-{:03}", r.parent_code)),
-                        ),
-                        ("note".into(), JsonValue::string(r.note)),
-                    ]))
+                    JsonValue::Object(BTreeMap::from([("parent_code".into(), JsonValue::string(format!("FPLINE-REF-{:03}", r.parent_code)),), ("note".into(), JsonValue::string(r.note)),]))
                 })
                 .collect();
             data.insert("cause_parents".into(), JsonValue::Array(parents));
@@ -637,11 +631,7 @@ impl ServiceNode {
         };
         match self.idempotency.check(&scoped_key, &req_digest) {
             IdempotencyDecision::Replay(rec) => {
-                let data = BTreeMap::from([
-                    ("already_prepared".into(), JsonValue::Bool(true)),
-                    ("status_ref".into(), JsonValue::string(&rec.status_ref)),
-                    ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),
-                ]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),]);
                 let anchor = self.latest_anchor_id.clone();
                 return self.reply_ok("open.resolve", anchor, data, format!("open resolve replay (already_prepared) for key {canonical_key}"));
             }
@@ -813,20 +803,8 @@ impl ServiceNode {
         let head = self.ledger.head(ContextId::CellDec);
         let ts = Instant::from_unix_seconds(decided_unix);
         let evidence_time = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord {
-            subject: odr.odr_id.clone(),
-            kind: "open.decision".into(),
-            lane: "operator".into(),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload: payload_bytes,
-        };
-        let witness = HeadWitness {
-            context: ContextId::CellDec,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
+        let delta = DeltaRecord { subject: odr.odr_id.clone(), kind: "open.decision".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: payload_bytes, };
+        let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
         let dec_writer = self
             .ledger
             .writer_owner(ContextId::CellDec)
@@ -1225,12 +1203,7 @@ impl ServiceNode {
             }
             Some(_) => return Err(Box::new(self.reply_refusal(verb, 201, "InvalidWitness", "--expect-anchor requires an anchor ID.", ExitCode::Usage, vec![]))),
         };
-        Ok(HeadWitness {
-            context: ContextId::CellScr,
-            subject: "*".into(),
-            expected_seq: expected.seq,
-            expected_digest: expected.digest,
-        })
+        Ok(HeadWitness { context: ContextId::CellScr, subject: "*".into(), expected_seq: expected.seq, expected_digest: expected.digest, })
     }
 
     fn screen_append_refusal(&self, session: &VerifiedSession, verb: &str, error: LedgerError) -> ServiceReply {
@@ -1323,11 +1296,7 @@ impl ServiceNode {
         let cut_id = screen.get("cut_anchor_id").and_then(JsonValue::as_str);
         match self.idempotency.check(&scoped_key, &req_digest) {
             IdempotencyDecision::Replay(rec) => {
-                let data = BTreeMap::from([
-                    ("already_prepared".into(), JsonValue::Bool(true)),
-                    ("status_ref".into(), JsonValue::string(&rec.status_ref)),
-                    ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),
-                ]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),]);
                 return self.reply_ok(verb, cut_id.map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref));
             }
             IdempotencyDecision::Conflict { .. } => {
@@ -1459,14 +1428,7 @@ impl ServiceNode {
         };
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord {
-            subject: packet_id.clone(),
-            kind: "packet.ratebase".into(),
-            lane: "operator".into(),
-            cas_root: Some(cas_manifest.root),
-            refs: vec![screen_commit],
-            payload,
-        };
+        let delta = DeltaRecord { subject: packet_id.clone(), kind: "packet.ratebase".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: vec![screen_commit], payload, };
         let scr_writer = self
             .ledger
             .writer_owner(ContextId::CellScr)
@@ -1851,14 +1813,7 @@ impl ServiceNode {
         let head = self.ledger.head(ContextId::CellScr);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord {
-            subject: screen_id.clone(),
-            kind: "screen.ratebase".into(),
-            lane: "operator".into(),
-            cas_root: Some(cas_manifest.root),
-            refs,
-            payload,
-        };
+        let delta = DeltaRecord { subject: screen_id.clone(), kind: "screen.ratebase".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs, payload, };
         let scr_writer = self
             .ledger
             .writer_owner(ContextId::CellScr)
@@ -2516,10 +2471,7 @@ impl ServiceNode {
         };
 
         let tally_obj = |t: &fpline_ratebase::census::CensusTally| -> JsonValue {
-            JsonValue::Object(BTreeMap::from([
-                ("matched".into(), JsonValue::unsigned(t.matched.len() as u64)),
-                ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64)),
-            ]))
+            JsonValue::Object(BTreeMap::from([("matched".into(), JsonValue::unsigned(t.matched.len() as u64)), ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64)),]))
         };
         let mut data = BTreeMap::new();
         data.insert("recipe".into(), JsonValue::string("census"));
@@ -2856,19 +2808,11 @@ impl ServiceNode {
         }
 
         // Publish ONLY the blinded commitment to CAS + CELL-FCST (never exposing raw nonce publicly).
-        let mut commit_map = BTreeMap::from([
-            ("registration_id".into(), JsonValue::string(&reg_id)),
-            ("commitment_digest".into(), JsonValue::string(&commit_hex)),
-            ("anchor_id".into(), JsonValue::string(&anchor_id)),
-            ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
-        ]);
+        let mut commit_map = BTreeMap::from([("registration_id".into(), JsonValue::string(&reg_id)), ("commitment_digest".into(), JsonValue::string(&commit_hex)), ("anchor_id".into(), JsonValue::string(&anchor_id)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),]);
         if let Some(ref key) = scoped_key {
             commit_map.insert("_idem_key".into(), JsonValue::string(key));
             commit_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            commit_map.insert(
-                "_idem_principal".into(),
-                JsonValue::string(&session.principal_id),
-            );
+            commit_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id),);
             commit_map.insert("_idem_status_ref".into(), JsonValue::string(&reg_id));
         }
         let commit_doc = JsonValue::Object(commit_map);
@@ -2891,20 +2835,8 @@ impl ServiceNode {
         let head = self.ledger.head(ContextId::CellFcst);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord {
-            subject: reg_id.clone(),
-            kind: "forecast.commit".into(),
-            lane: "operator".into(),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload: commit_bytes,
-        };
-        let witness = HeadWitness {
-            context: ContextId::CellFcst,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
+        let delta = DeltaRecord { subject: reg_id.clone(), kind: "forecast.commit".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: commit_bytes, };
+        let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
         let fcst_writer = self
             .ledger
             .writer_owner(ContextId::CellFcst)
@@ -3162,9 +3094,9 @@ impl ServiceNode {
                 receipt.proof_bytes.starts_with(b"FPLMKL01")
             }
         };
-        let (resolved, receipt_verification_mode, effective_latest_ts) = if (strict_receipt || is_structured_proof)
-            && let Some(ref sig_verifier) = self.receipt_sig_verifier
-        {
+        // When a pinned cryptographic verifier is installed on the node, ALWAYS enforce
+        // resolve_forecast_strict (prevents downgrading via strict_receipt=false + legacy proof).
+        let (resolved, receipt_verification_mode, effective_latest_ts) = if let Some(ref sig_verifier) = self.receipt_sig_verifier {
             match fpline_forecast::resolve_forecast_strict(
                 &stored.registration, &stored.commitment, stored.nonce, &receipt, &disclosure,
                 outcome.as_ref(), void_reason.as_deref(), sig_verifier.as_ref(),
@@ -3251,64 +3183,42 @@ impl ServiceNode {
         let mut cas_map = data.clone();
         cas_map.insert("question_id".into(), JsonValue::string(&disc_question));
         cas_map.insert("respondent_id".into(), JsonValue::string(&disc_respondent));
-        cas_map.insert(
-            "receipt_unix_secs".into(),
-            JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0)),
-        );
-        cas_map.insert(
-            "effective_latest_receipt_unix_secs".into(),
-            JsonValue::unsigned(u64::try_from(effective_latest_ts).unwrap_or(0)),
-        );
-        cas_map.insert(
-            "disclosure_unix_secs".into(),
-            JsonValue::unsigned(u64::try_from(disclosure_ts).unwrap_or(0)),
-        );
+        cas_map.insert("receipt_unix_secs".into(), JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0)),);
+        cas_map.insert("effective_latest_receipt_unix_secs".into(), JsonValue::unsigned(u64::try_from(effective_latest_ts).unwrap_or(0)),);
+        cas_map.insert("disclosure_unix_secs".into(), JsonValue::unsigned(u64::try_from(disclosure_ts).unwrap_or(0)),);
         cas_map.insert("trust_anchor_digest".into(), JsonValue::string(trust_anchor_digest.to_hex()));
         cas_map.insert("receipt_token_digest".into(), JsonValue::string(token_digest.to_hex()));
         cas_map.insert("proof_hex".into(), JsonValue::string(proof_hex.trim()));
         cas_map.insert("disclosure_locator".into(), JsonValue::string(locator));
-        cas_map.insert(
-            "observation_source_digest".into(),
-            JsonValue::string(observation_source_digest.to_hex()),
-        );
+        cas_map.insert("observation_source_digest".into(), JsonValue::string(observation_source_digest.to_hex()),);
+        let cas_bytes = match json::encode(&JsonValue::Object(cas_map.clone())) {
+            Ok(b) => b,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) {
+            Ok(m) => m,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let head = self.ledger.head(ContextId::CellFcst);
+        data.insert("already_prepared".into(), JsonValue::Bool(false));
+        data.insert("cell_fcst_seq".into(), JsonValue::unsigned(head.seq + 1));
+        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
+        let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if let Some(ref key) = scoped_key {
             cas_map.insert("_idem_key".into(), JsonValue::string(key));
             cas_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            cas_map.insert(
-                "_idem_principal".into(),
-                JsonValue::string(&session.principal_id),
-            );
+            cas_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
             cas_map.insert("_idem_status_ref".into(), JsonValue::string(reg_id));
+            cas_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
         }
-        let res_bytes = match json::encode(&JsonValue::Object(cas_map)) {
+        let delta_bytes = match json::encode(&JsonValue::Object(cas_map)) {
             Ok(b) => b,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let (cas_manifest, _) = match self.cas.put_bytes(&res_bytes) {
-            Ok(m) => m,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
-        };
-        let head = self.ledger.head(ContextId::CellFcst);
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord {
-            subject: resolved.registration_id.clone(),
-            kind: "forecast.resolve".into(),
-            lane: "operator".into(),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload: res_bytes,
-        };
-        let witness = HeadWitness {
-            context: ContextId::CellFcst,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
+        let delta = DeltaRecord { subject: resolved.registration_id.clone(), kind: "forecast.resolve".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes, };
+        let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
         let fcst_writer = self
             .ledger
             .writer_owner(ContextId::CellFcst)
@@ -3338,18 +3248,13 @@ impl ServiceNode {
             entry.resolution_digest = Some(resolved.resolution_digest);
         }
         let _ = self.persist_forecast_vault();
-        data.insert("already_prepared".into(), JsonValue::Bool(false));
-        data.insert("cell_fcst_seq".into(), JsonValue::unsigned(ledger_rec.seq));
-        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-
         if let Some(ref key) = scoped_key {
-            let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
             self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
                 key: key.clone(),
                 request_digest: req_digest,
                 origin_principal: session.principal_id.clone(),
                 status_ref: reg_id.to_owned(),
-                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
+                outcome_json: outcome_str,
             });
         }
 
@@ -3510,14 +3415,7 @@ impl ServiceNode {
                     ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string())),
                 ])),
                 fpline_forecast::RegisteredLaw::Bernoulli { event, probability } => {
-                    JsonValue::Object(BTreeMap::from([
-                        ("kind".into(), JsonValue::string("bernoulli")),
-                        ("event".into(), JsonValue::string(event.id())),
-                        (
-                            "probability_bits".into(),
-                            JsonValue::string(probability.value().to_bits().to_string()),
-                        ),
-                    ]))
+                    JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("bernoulli")), ("event".into(), JsonValue::string(event.id())), ("probability_bits".into(), JsonValue::string(probability.value().to_bits().to_string()),),]))
                 }
             };
             let source_digests: Vec<JsonValue> = reg
@@ -3555,10 +3453,7 @@ impl ServiceNode {
             }
             items.push(JsonValue::Object(obj));
         }
-        let doc = JsonValue::Object(BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.forecast_vault/1")),
-            ("entries".into(), JsonValue::Array(items)),
-        ]));
+        let doc = JsonValue::Object(BTreeMap::from([("schema".into(), JsonValue::string("fpline.forecast_vault/1")), ("entries".into(), JsonValue::Array(items)),]));
         let bytes = json::encode(&doc).map_err(|e| format!("encode forecast vault: {e}"))?;
         let seq = VAULT_NONCE.fetch_add(1, Ordering::Relaxed);
         let tag = &hash(&bytes).to_hex()[..12];
@@ -3833,12 +3728,7 @@ impl ServiceNode {
             ("locator_path".into(), JsonValue::string(&p.locator.element_path)),
             ("status".into(), JsonValue::string(p.status.as_str())),
         ]))).collect();
-        let notices: Vec<JsonValue> = res.pending_notices.iter().map(|n| JsonValue::Object(BTreeMap::from([
-            ("citation_id".into(), JsonValue::string(&n.citation_id)),
-            ("docket".into(), JsonValue::string(&n.docket)),
-            ("fr_cite".into(), JsonValue::string(&n.fr_cite)),
-            ("comments_close".into(), JsonValue::string(n.comments_close.to_string())),
-        ]))).collect();
+        let notices: Vec<JsonValue> = res.pending_notices.iter().map(|n| JsonValue::Object(BTreeMap::from([("citation_id".into(), JsonValue::string(&n.citation_id)), ("docket".into(), JsonValue::string(&n.docket)), ("fr_cite".into(), JsonValue::string(&n.fr_cite)), ("comments_close".into(), JsonValue::string(n.comments_close.to_string())),]))).collect();
         let data = BTreeMap::from([
             ("cite".into(), JsonValue::string(&res.cite)),
             ("edition".into(), JsonValue::string(res.edition.to_string())),
@@ -3920,11 +3810,7 @@ impl ServiceNode {
             ("regime_pending".into(), JsonValue::Bool(r.regime_pending)),
         ]))).collect();
         let n = rows.len();
-        let data = BTreeMap::from([
-            ("pending_only".into(), JsonValue::Bool(pending_only)),
-            ("count".into(), JsonValue::unsigned(n as u64)),
-            ("citations".into(), JsonValue::Array(rows)),
-        ]);
+        let data = BTreeMap::from([("pending_only".into(), JsonValue::Bool(pending_only)), ("count".into(), JsonValue::unsigned(n as u64)), ("citations".into(), JsonValue::Array(rows)),]);
         let anchor = Some(self.projection.cut().anchor_id.clone());
         self.reply_ok("reg.list", anchor, data, format!("{n} regulatory citation row(s)"))
     }
@@ -3958,12 +3844,7 @@ impl ServiceNode {
             })
             .collect();
         let count = rows.len() as u64;
-        let data = BTreeMap::from([
-            ("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)),
-            ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
-            ("count".into(), JsonValue::unsigned(count)),
-            ("sources".into(), JsonValue::Array(rows)),
-        ]);
+        let data = BTreeMap::from([("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)), ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())), ("count".into(), JsonValue::unsigned(count)), ("sources".into(), JsonValue::Array(rows)),]);
         let anchor = Some(self.projection.cut().anchor_id.clone());
         self.reply_ok("survey.source.list", anchor, data, format!("{count} registered source card(s)"))
     }

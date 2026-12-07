@@ -8,10 +8,11 @@ use std::sync::OnceLock;
 use fpline_automata::{
     AutomatonTable, ObligationCatalog, ObligationKind, ObligationLedger, ObligationTransition,
 };
-use fpline_core::hash::hash;
+use fpline_core::hash::{hash, sha256_bytes};
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{ExitCode, JsonValue, Mode, json};
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
+use fpline_object::RawProvenance;
 use fpline_registry::canonical::{CanonicalQuestions, QuestionCard};
 use fpline_runtime::storage::{
     DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
@@ -19,9 +20,10 @@ use fpline_runtime::storage::{
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
-    ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg, wall_clock_seconds,
+    ServiceNode, ServiceReply, hex_bytes, optional_bool_arg, optional_opt_str_arg,
+    request_fingerprint, scoped_idem_key, wall_clock_seconds,
 };
-use crate::idempotency::StoredIdempotencyRecord;
+use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 const EMBED_OBLIGATIONS_TOML: &str = include_str!("../../../registries/obligations.toml");
@@ -200,12 +202,7 @@ impl ServiceNode {
             for (kind, ctr) in summary.by_kind {
                 conservation.insert(
                     kind.as_str().to_owned(),
-                    JsonValue::Object(BTreeMap::from([
-                        ("reserved".into(), JsonValue::unsigned(ctr.reserved)),
-                        ("committed".into(), JsonValue::unsigned(ctr.committed)),
-                        ("aborted".into(), JsonValue::unsigned(ctr.aborted)),
-                        ("live".into(), JsonValue::unsigned(ctr.live)),
-                    ])),
+                    JsonValue::Object(BTreeMap::from([("reserved".into(), JsonValue::unsigned(ctr.reserved)), ("committed".into(), JsonValue::unsigned(ctr.committed)), ("aborted".into(), JsonValue::unsigned(ctr.aborted)), ("live".into(), JsonValue::unsigned(ctr.live)),])),
                 );
             }
         }
@@ -222,12 +219,7 @@ impl ServiceNode {
         data.insert("conservation".into(), JsonValue::Object(conservation));
         data.insert("obligations".into(), JsonValue::Array(items));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "obligation.list",
-            anchor,
-            data,
-            format!("obligations: open={open_count} conserved={conservation_verified} (live_only={live_only})"),
-        )
+        self.reply_ok("obligation.list", anchor, data, format!("obligations: open={open_count} conserved={conservation_verified} (live_only={live_only})"),)
     }
 
     /// `fpline obligation register` (`BD-028`): keyed automaton-validated transition into `CELL-POST`.
@@ -305,12 +297,7 @@ impl ServiceNode {
             return self.reply_refusal("obligation.register", 500, "ConservationViolation", &e.to_string(), ExitCode::FoundationIo, vec![]);
         }
         let rec = ob_ledger.get(ob_id).expect("applied obligation record");
-        let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([
-            ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
-            ("kind".into(), JsonValue::string(rec.kind.as_str())),
-            ("state".into(), JsonValue::string(&rec.state)),
-            ("status".into(), JsonValue::string(rec.status.as_str())),
-        ])))
+        let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([("obligation_id".into(), JsonValue::string(&rec.obligation_id)), ("kind".into(), JsonValue::string(rec.kind.as_str())), ("state".into(), JsonValue::string(&rec.state)), ("status".into(), JsonValue::string(rec.status.as_str())),])))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
 
@@ -340,14 +327,7 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal("obligation.register", 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
         };
         let head = self.ledger.head(ContextId::CellPost);
-        let delta = DeltaRecord {
-            kind: "obligation.transition".into(),
-            lane: "operator".into(),
-            subject: ob_id.to_owned(),
-            cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
-            payload,
-        };
+        let delta = DeltaRecord { kind: "obligation.transition".into(), lane: "operator".into(), subject: ob_id.to_owned(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload, };
         let witness = HeadWitness { context: ContextId::CellPost, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellPost).unwrap_or("fplined-CELL-POST").to_owned();
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
@@ -392,12 +372,7 @@ impl ServiceNode {
         data.insert("status".into(), JsonValue::string(rec.status.as_str()));
         data.insert("cell_post_seq".into(), JsonValue::unsigned(receipt.seq));
         data.insert("conservation_verified".into(), JsonValue::Bool(true));
-        self.reply_ok(
-            "obligation.register",
-            new_anchor,
-            data,
-            format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, receipt.seq),
-        )
+        self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, receipt.seq),)
     }
 
     /// `fpline question list [--reader R] [--milestone M] [--match TEXT]` (`BD-048`).
@@ -481,14 +456,7 @@ impl ServiceNode {
             return self.reply_refusal("question.run", 305, "WorldMismatch", &format!("Question '{}' is not permitted in mode {mode_letter}.", card.id), ExitCode::Authorization, vec![]);
         }
         if card.status != "active" {
-            return self.reply_refusal(
-                "question.run",
-                201,
-                "QuestionNotActiveInM0",
-                &format!("Question '{}' is declared for milestone {} and not runnable in M0.", card.id, card.milestone),
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("question.run", 201, "QuestionNotActiveInM0", &format!("Question '{}' is declared for milestone {} and not runnable in M0.", card.id, card.milestone), ExitCode::DomainLaw, vec![],);
         }
 
         // Resolve typed slots against explicit caller overrides (strings, numbers, or bools) + defaults.
@@ -499,14 +467,7 @@ impl ServiceNode {
             } else if let Some(def) = &slot.default {
                 slot_values.insert(slot.name.clone(), def.clone());
             } else if slot.required {
-                return self.reply_refusal(
-                    "question.run",
-                    201,
-                    "MissingQuestionSlot",
-                    &format!("Question '{}' requires slot '{}' ({}).", card.id, slot.name, slot.kind),
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("question.run", 201, "MissingQuestionSlot", &format!("Question '{}' requires slot '{}' ({}).", card.id, slot.name, slot.kind), ExitCode::Usage, vec![],);
             }
         }
 
@@ -607,16 +568,8 @@ impl ServiceNode {
         data.insert("steps_executed".into(), JsonValue::unsigned(step_results.len() as u64));
         data.insert("steps".into(), JsonValue::Array(step_results));
         data.insert("next_action".into(), next_action.unwrap_or(JsonValue::Null));
-        data.insert(
-            "expected_refusals".into(),
-            JsonValue::Array(card.expected_refusals.iter().map(|c| JsonValue::unsigned(u64::from(*c))).collect()),
-        );
-        self.reply_ok(
-            "question.run",
-            pinned_anchor,
-            data,
-            format!("question run {}: authority_unchanged={authority_unchanged}", card.id),
-        )
+        data.insert("expected_refusals".into(), JsonValue::Array(card.expected_refusals.iter().map(|c| JsonValue::unsigned(u64::from(*c))).collect()),);
+        self.reply_ok("question.run", pinned_anchor, data, format!("question run {}: authority_unchanged={authority_unchanged}", card.id),)
     }
 
     fn dispatch_read_or_compute_step(
@@ -654,14 +607,7 @@ impl ServiceNode {
             "ratebase.known_answer" => self.handle_ratebase_known_answer(session, args),
             #[cfg(feature = "m0")]
             "crosswalk.normalize" => self.handle_crosswalk_normalize(session, args),
-            other => self.reply_refusal(
-                "question.run",
-                201,
-                "StepUnavailable",
-                &format!("Read/compute step '{other}' is not installed in this M0 service."),
-                ExitCode::DomainLaw,
-                vec![],
-            ),
+            other => self.reply_refusal("question.run", 201, "StepUnavailable", &format!("Read/compute step '{other}' is not installed in this M0 service."), ExitCode::DomainLaw, vec![],),
         }
     }
 
@@ -696,12 +642,7 @@ impl ServiceNode {
             .filter(|c| c.status == "active" && c.milestone == "M0" && c.modes.iter().any(|m| m == mode_str))
             .take(3)
             .map(|c| {
-                JsonValue::Object(BTreeMap::from([
-                    ("verb".into(), JsonValue::string("question.run")),
-                    ("question_id".into(), JsonValue::string(&c.id)),
-                    ("question".into(), JsonValue::string(&c.question)),
-                    ("cli".into(), JsonValue::string(format!("fpline question run {}", c.id))),
-                ]))
+                JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string("question.run")), ("question_id".into(), JsonValue::string(&c.id)), ("question".into(), JsonValue::string(&c.question)), ("cli".into(), JsonValue::string(format!("fpline question run {}", c.id))),]))
             })
             .collect();
         let mut heads = BTreeMap::new();
@@ -722,14 +663,8 @@ impl ServiceNode {
         data.insert("mode".into(), JsonValue::string(mode_str));
         data.insert("world".into(), JsonValue::string(session.world.to_string()));
         data.insert("principal".into(), JsonValue::string(&session.principal_id));
-        data.insert(
-            "roles".into(),
-            JsonValue::Array(session.roles.iter().map(|r| JsonValue::string(r.as_str())).collect()),
-        );
-        data.insert(
-            "latest_anchor".into(),
-            self.latest_anchor_id.as_ref().map_or(JsonValue::Null, JsonValue::string),
-        );
+        data.insert("roles".into(), JsonValue::Array(session.roles.iter().map(|r| JsonValue::string(r.as_str())).collect()),);
+        data.insert("latest_anchor".into(), self.latest_anchor_id.as_ref().map_or(JsonValue::Null, JsonValue::string),);
         data.insert("health".into(), JsonValue::string(health));
         data.insert("open_obligations".into(), JsonValue::unsigned(total_open_obligations));
         data.insert("conservation_verified".into(), JsonValue::Bool(conservation_verified));
@@ -738,15 +673,7 @@ impl ServiceNode {
         data.insert("context_heads".into(), JsonValue::Object(heads));
         data.insert("next_actions".into(), JsonValue::Array(top3));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "world.show",
-            anchor,
-            data,
-            format!(
-                "franken_pipelines ({mode_str}) principal={} world={} health={health} open_obligations={total_open_obligations}",
-                session.principal_id, session.world
-            ),
-        )
+        self.reply_ok("world.show", anchor, data, format!("franken_pipelines ({mode_str}) principal={} world={} health={health} open_obligations={total_open_obligations}", session.principal_id, session.world),)
     }
 
     /// Daemon-side `survey.source.harvest` (`BD-953`): strictly ZERO outbound network I/O in `ProcessRole::Daemon`.
@@ -801,14 +728,7 @@ impl ServiceNode {
                 }
                 Some(JsonValue::String(s)) if is_safe_request_id(s) => s.clone(),
                 _ => {
-                    return self.reply_refusal(
-                        "survey.source.harvest",
-                        201,
-                        "InvalidRequestId",
-                        "request_id must match [A-Za-z0-9_.-]{1,128} with no path separators or '..'.",
-                        ExitCode::Usage,
-                        vec![],
-                    );
+                    return self.reply_refusal("survey.source.harvest", 201, "InvalidRequestId", "request_id must match [A-Za-z0-9_.-]{1,128} with no path separators or '..'.", ExitCode::Usage, vec![],);
                 }
             };
             let plan = JsonValue::Object(BTreeMap::from([
@@ -852,12 +772,7 @@ impl ServiceNode {
             data.insert("request_id".into(), JsonValue::string(&req_id));
             data.insert("plan_file".into(), JsonValue::string(pending_dir.join(&filename).display().to_string()));
             let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok(
-                "survey.source.harvest",
-                anchor,
-                data,
-                format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"),
-            );
+            return self.reply_ok("survey.source.harvest", anchor, data, format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"),);
         }
 
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
@@ -894,12 +809,129 @@ impl ServiceNode {
         data.insert("receipt_count".into(), JsonValue::unsigned(receipts.len() as u64));
         data.insert("receipts".into(), JsonValue::Array(receipts));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "survey.source.harvest",
-            anchor,
-            data,
-            "survey source harvest status (zero daemon outbound network)".to_string(),
-        )
+        self.reply_ok("survey.source.harvest", anchor, data, "survey source harvest status (zero daemon outbound network)".to_string(),)
+    }
+
+    /// `fpline survey raw register` (`BD-049`/`BD-050`, §47.3 manual intake: `S, L; G->305`).
+    pub(crate) fn handle_survey_raw_register(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+        if matches!(session.world, WorldId::Sim { .. }) || self.mode == Mode::Gym {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 305, "WorldMismatch", "survey raw register is refused in Gym mode (§47.3 S, L; G->305).", ExitCode::Authorization, vec![]);
+        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) {
+            return self.reply_auth_err("survey.raw.register", &e);
+        }
+        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw_k) = clean_key && let Some(refusal) = self.check_optional_idem_key_world(session, "survey.raw.register", raw_k) {
+            return refusal;
+        }
+        let scoped_key = clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = match request_fingerprint(&session.principal_id, "survey.raw.register", args) {
+            Ok(d) => d,
+            Err(e) => return self.reply_refusal("survey.raw.register", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]),
+        };
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => {
+                    let anchor = if self.anchor_lags_context(ContextId::CellSrc) {
+                        match self.publish_current_anchor() {
+                            Ok(a) => Some(a),
+                            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]),
+                        }
+                    } else { self.latest_anchor_id.clone() };
+                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
+                    return self.reply_ok("survey.raw.register", anchor, data, format!("survey raw register replay for {key}"));
+                }
+                IdempotencyDecision::Conflict { .. } => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 560, "KeyConflict", "Idempotency key already committed with a different raw payload.", ExitCode::Conflict, vec![]),
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+        let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("survey.raw.register", 201, "MissingSourceKey", "survey raw register requires --source-key.", ExitCode::Usage, vec![]);
+        };
+        let Some(locator) = args.get("locator").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal("survey.raw.register", 201, "MissingLocator", "survey raw register requires --locator.", ExitCode::Usage, vec![]);
+        };
+        let host_class = match optional_opt_str_arg(args, "host_class") {
+            Ok(Some(v)) => {
+                let norm = v.trim().to_ascii_lowercase();
+                if norm.is_empty() { return self.reply_refusal("survey.raw.register", 201, "InvalidHostClass", "host_class must not be empty.", ExitCode::Usage, vec![]); }
+                norm
+            }
+            Ok(None) => "federal_bulk".to_owned(),
+            Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidHostClass", m, ExitCode::Usage, vec![]),
+        };
+        let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
+        let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
+        let robots_disallowed = match optional_bool_arg(args, "robots_disallowed", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
+        let is_ebb = host_class == "ebb" || source_key.eq_ignore_ascii_case("ebb") || source_key.to_ascii_lowercase().starts_with("ebb.");
+        if is_ebb || requires_api_key || !terms_resolved {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 340, "TermsUnresolved", "§47.3 admission requires non-EBB, keyless (unless approved), and terms_resolved=true.", ExitCode::Authorization, vec![]);
+        }
+        if robots_disallowed {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 341, "RobotsDisallowed", "§47.3 admission refused because robots_disallowed=true.", ExitCode::Authorization, vec![]);
+        }
+        let raw_bytes = match (args.get("raw_hex"), args.get("raw_text")) {
+            (Some(JsonValue::String(hx)), None | Some(JsonValue::Null)) => {
+                let t = hx.trim();
+                if t.is_empty() || t.len() % 2 != 0 || t.len() / 2 > json::MAX_BYTES {
+                    return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be non-empty even-length hex within 1 MiB.", ExitCode::Usage, vec![]);
+                }
+                let mut out = Vec::with_capacity(t.len() / 2);
+                for ch in t.as_bytes().chunks_exact(2) {
+                    let Ok(s) = std::str::from_utf8(ch) else { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be ASCII hex.", ExitCode::Usage, vec![]); };
+                    let Ok(b) = u8::from_str_radix(s, 16) else { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex contains invalid hex byte.", ExitCode::Usage, vec![]); };
+                    out.push(b);
+                }
+                out
+            }
+            (None | Some(JsonValue::Null), Some(JsonValue::String(txt))) if !txt.is_empty() && txt.len() <= json::MAX_BYTES => txt.as_bytes().to_vec(),
+            _ => return self.reply_refusal("survey.raw.register", 201, "InvalidRawPayload", "supply exactly one non-empty raw_hex or raw_text (<= 1 MiB).", ExitCode::Usage, vec![]),
+        };
+        let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
+        let prov = RawProvenance { source_key: source_key.to_owned(), parser_id: "manual.intake".into(), parser_version: "0.1.0".into(), locator: locator.to_owned(), retrieved_at_utc: format!("unix:{now_unix}") };
+        let cas_r = match self.cas.put_raw_object(&raw_bytes, prov) {
+            Ok(r) => r,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let sha_hex = hex_bytes(&sha256_bytes(&raw_bytes));
+        let raw_id = format!("raw_{}", &cas_r.root.to_hex()[..16]);
+        let head = self.ledger.head(ContextId::CellSrc);
+        let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("raw_id".into(), JsonValue::string(&raw_id)), ("source_key".into(), JsonValue::string(source_key)), ("locator".into(), JsonValue::string(locator)), ("cas_root".into(), JsonValue::string(cas_r.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha_hex)), ("bytes".into(), JsonValue::unsigned(cas_r.total_bytes)), ("cell_src_seq".into(), JsonValue::unsigned(head.seq + 1))]);
+        let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut dmap = BTreeMap::from([("raw_id".into(), JsonValue::string(&raw_id)), ("source_key".into(), JsonValue::string(source_key)), ("locator".into(), JsonValue::string(locator)), ("host_class".into(), JsonValue::string(&host_class)), ("cas_root".into(), JsonValue::string(cas_r.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha_hex)), ("bytes".into(), JsonValue::unsigned(cas_r.total_bytes)), ("recorded_at_unix".into(), JsonValue::Number(now_unix.to_string()))]);
+        if let Some(ref key) = scoped_key {
+            dmap.insert("_idem_key".into(), JsonValue::string(key));
+            dmap.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            dmap.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+            dmap.insert("_idem_status_ref".into(), JsonValue::string(&raw_id));
+            dmap.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
+        }
+        let Ok(payload) = json::encode(&JsonValue::Object(dmap)) else {
+            return self.reply_refusal("survey.raw.register", 542, "EncodeFailed", "failed encoding raw.register delta.", ExitCode::Degraded, vec![]);
+        };
+        let delta = DeltaRecord { kind: "raw.register".into(), lane: "harvester".into(), subject: source_key.to_owned(), cas_root: Some(cas_r.root), refs: Vec::new(), payload };
+        let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let writer = self.ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
+        let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) else {
+            return self.reply_refusal("survey.raw.register", 542, "ClockUnavailable", "invalid RTC time evidence.", ExitCode::Degraded, vec![]);
+        };
+        let rec = match self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
+            Ok(r) => r,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+        };
+        let _ = self.supervisor.record_verified_commit(ContextId::CellSrc.as_str(), rec.seq);
+        let had_idem = scoped_key.is_some();
+        if let Some(key) = scoped_key {
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: raw_id.clone(), outcome_json: outcome_str });
+        }
+        let anchor = match self.publish_current_anchor() {
+            Ok(a) => a,
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]),
+        };
+        if had_idem && let Err(e) = self.idempotency.persist() {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
+        }
+        self.reply_ok("survey.raw.register", Some(anchor), data, format!("registered manual RawObject {raw_id} ({source_key})"))
     }
 }
 
@@ -917,19 +949,10 @@ fn question_card_summary(c: &QuestionCard) -> JsonValue {
 
 fn question_card_full(c: &QuestionCard) -> JsonValue {
     let slots = c.slots.iter().map(|s| {
-        JsonValue::Object(BTreeMap::from([
-            ("name".into(), JsonValue::string(&s.name)),
-            ("kind".into(), JsonValue::string(&s.kind)),
-            ("required".into(), JsonValue::Bool(s.required)),
-            ("default".into(), s.default.as_ref().map_or(JsonValue::Null, JsonValue::string)),
-        ]))
+        JsonValue::Object(BTreeMap::from([("name".into(), JsonValue::string(&s.name)), ("kind".into(), JsonValue::string(&s.kind)), ("required".into(), JsonValue::Bool(s.required)), ("default".into(), s.default.as_ref().map_or(JsonValue::Null, JsonValue::string)),]))
     }).collect();
     let recipe = c.recipe.iter().map(|st| {
-        JsonValue::Object(BTreeMap::from([
-            ("verb".into(), JsonValue::string(&st.verb)),
-            ("class".into(), JsonValue::string(&st.class)),
-            ("page_limit".into(), JsonValue::unsigned(u64::from(st.page_limit))),
-        ]))
+        JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string(&st.verb)), ("class".into(), JsonValue::string(&st.class)), ("page_limit".into(), JsonValue::unsigned(u64::from(st.page_limit))),]))
     }).collect();
     JsonValue::Object(BTreeMap::from([
         ("id".into(), JsonValue::string(&c.id)),

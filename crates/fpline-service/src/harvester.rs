@@ -198,10 +198,7 @@ impl HarvestItemOutcome {
                 m.insert("request_id".into(), JsonValue::string(request_id));
                 m.insert("source_key".into(), JsonValue::string(source_key));
                 m.insert("http_status".into(), JsonValue::unsigned(u64::from(*status)));
-                m.insert(
-                    "consecutive_failures".into(),
-                    JsonValue::unsigned(u64::from(*consecutive_failures)),
-                );
+                m.insert("consecutive_failures".into(), JsonValue::unsigned(u64::from(*consecutive_failures)),);
                 m.insert("paused".into(), JsonValue::Bool(*paused));
                 m.insert("network_attempted".into(), JsonValue::Bool(true));
             }
@@ -216,10 +213,7 @@ impl HarvestItemOutcome {
                 m.insert("request_id".into(), JsonValue::string(request_id));
                 m.insert("source_key".into(), JsonValue::string(source_key));
                 m.insert("detail".into(), JsonValue::string(detail));
-                m.insert(
-                    "consecutive_failures".into(),
-                    JsonValue::unsigned(u64::from(*consecutive_failures)),
-                );
+                m.insert("consecutive_failures".into(), JsonValue::unsigned(u64::from(*consecutive_failures)),);
                 m.insert("paused".into(), JsonValue::Bool(*paused));
                 m.insert("network_attempted".into(), JsonValue::Bool(true));
             }
@@ -647,9 +641,13 @@ impl HarvesterEngine {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(format!("read harvester {sub}: {e}")); } continue; }
                     };
+                    let mut json_paths = Vec::new();
                     for entry in entries {
                         let p = match entry { Ok(e) => e.path(), Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(format!("read {sub} entry: {e}")); } continue; } };
-                        if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+                        if p.extension().and_then(|e| e.to_str()) == Some("json") { json_paths.push(p); }
+                    }
+                    json_paths.sort();
+                    for p in json_paths {
                         let parsed = crate::daemon::read_bounded_regular_file(&p, json::MAX_BYTES).and_then(|raw| {
                             let env = json::parse(&raw).map_err(|e| format!("corrupt {sub} JSON {}: {e}", p.display()))?;
                             let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", p.display()))?;
@@ -670,12 +668,25 @@ impl HarvesterEngine {
                 }
             }
             if !conflicting && !matched {
-                let idx_path = self.config.data_dir.join("harvester").join("completed_bindings.json");
-                if let Ok(raw) = crate::daemon::read_bounded_regular_file(&idx_path, json::MAX_BYTES)
-                    && let Ok(JsonValue::Object(m)) = json::parse(&raw)
-                    && let Some(v) = m.get(&item.request_id)
-                {
-                    if same_binding(v) { matched = true; } else { conflicting = true; }
+                let b_path = self.config.data_dir.join("harvester").join("bindings").join(format!("{}.json", req_digest.to_hex()));
+                match fs::symlink_metadata(&b_path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => {
+                        let parsed = crate::daemon::read_bounded_regular_file(&b_path, json::MAX_BYTES).and_then(|raw| {
+                            let env = json::parse(&raw).map_err(|e| format!("corrupt binding JSON {}: {e}", b_path.display()))?;
+                            let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", b_path.display()))?;
+                            let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {}", b_path.display()))?;
+                            if hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt binding checksum in {}", b_path.display())); }
+                            json::parse(ps.as_bytes()).map_err(|e| format!("corrupt binding payload in {}: {e}", b_path.display()))
+                        });
+                        match parsed {
+                            Ok(v) if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) => {
+                                if same_binding(&v) { matched = true; } else { conflicting = true; }
+                            }
+                            Ok(_) => { if first_scan_err.is_none() { first_scan_err = Some(format!("binding request_id mismatch in {}", b_path.display())); } }
+                            Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(e); } }
+                        }
+                    }
                 }
             }
             if !conflicting && !matched && let Some(e) = first_scan_err { return Err(e); }
@@ -764,7 +775,8 @@ impl HarvesterEngine {
             .headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-            .map(|(_, v)| v.as_str());
+            .map(|(_, v)| v.as_str())
+            .filter(|v| fpline_harvest::governor::retry_after_deadline(v, now).is_ok());
 
         // 9. Redirects are NEVER auto-followed; account them in governor and refuse cleanly.
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
@@ -815,13 +827,7 @@ impl HarvesterEngine {
 
         // 10. Persist RawObject into CAS with exact SHA-256 + BLAKE3 provenance, then commit CELL-SRC
         //     BEFORE marking governor completion so a ledger-append crash can never falsely report AlreadyCompleted.
-        let provenance = RawProvenance {
-            source_key: item.source_key.clone(),
-            parser_id: "fplined-harvester".into(),
-            parser_version: "0.1.0".into(),
-            locator: item.endpoint.clone(),
-            retrieved_at_utc: format!("unix:{now_secs}"),
-        };
+        let provenance = RawProvenance { source_key: item.source_key.clone(), parser_id: "fplined-harvester".into(), parser_version: "0.1.0".into(), locator: item.endpoint.clone(), retrieved_at_utc: format!("unix:{now_secs}"), };
         let cas_receipt = match self.cas.put_raw_object(&resp.body, provenance) {
             Ok(r) => r,
             Err(e) => {
@@ -848,20 +854,8 @@ impl HarvesterEngine {
         let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
         let (cell_src_seq, receipt_digest) = if let Some(ref mut ledger) = self.ledger {
             let head = ledger.head(ContextId::CellSrc);
-            let delta = DeltaRecord {
-                kind: "harvest.run".into(),
-                lane: "harvester".into(),
-                subject: item.source_key.clone(),
-                cas_root: Some(cas_receipt.root),
-                refs: Vec::new(),
-                payload,
-            };
-            let witness = HeadWitness {
-                context: ContextId::CellSrc,
-                subject: "*".into(),
-                expected_seq: head.seq,
-                expected_digest: head.digest,
-            };
+            let delta = DeltaRecord { kind: "harvest.run".into(), lane: "harvester".into(), subject: item.source_key.clone(), cas_root: Some(cas_receipt.root), refs: Vec::new(), payload, };
+            let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
             let writer = ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
             let evidence = TimeEvidence::new(TimeSource::DeviceRtc, now, Some(1))
                 .map_err(|e| format!("time evidence: {e}"))?;
@@ -887,10 +881,7 @@ impl HarvesterEngine {
             // Concurrent outbox mode: publish checksummed receipt atomically for the daemon writer.
             let p_str = String::from_utf8(payload).map_err(|e| format!("utf8 harvest payload: {e}"))?;
             let p_dig = hash(p_str.as_bytes()).to_hex();
-            let out_env = JsonValue::Object(BTreeMap::from([
-                ("payload_blake3".into(), JsonValue::string(&p_dig)),
-                ("payload_json".into(), JsonValue::string(&p_str)),
-            ]));
+            let out_env = JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(&p_dig)), ("payload_json".into(), JsonValue::string(&p_str)),]));
             let out_bytes = json::encode(&out_env).map_err(|e| format!("encode outbox receipt: {e}"))?;
             let safe_name: String = item.request_id.chars()
                 .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
@@ -916,22 +907,14 @@ impl HarvesterEngine {
             (0, p_dig)
         };
 
-        // Mirror committed binding for direct <-> outbox mode switches without taking ledger lock.
-        let h_dir = self.config.data_dir.join("harvester");
-        let idx_path = h_dir.join("completed_bindings.json");
-        let mut idx_map = crate::daemon::read_bounded_regular_file(&idx_path, json::MAX_BYTES).ok()
-            .and_then(|b| json::parse(&b).ok())
-            .and_then(|v| if let JsonValue::Object(m) = v { Some(m) } else { None })
-            .unwrap_or_default();
-        idx_map.entry(item.request_id.clone()).or_insert_with(|| JsonValue::Object(BTreeMap::from([
-            ("source_key".into(), JsonValue::string(&item.source_key)),
-            ("feed".into(), JsonValue::string(&item.feed)),
-            ("endpoint".into(), JsonValue::string(&item.endpoint)),
-        ])));
-        if let Ok(ib) = json::encode(&JsonValue::Object(idx_map)) {
-            let mut fs_idx = OsDurableFs::default();
-            let _ = publish_durable_with_fs(&mut fs_idx, &h_dir, "completed_bindings.json", &ib, IntegrityCheck::Blake3(hash(&ib)), DurabilityClass::Durable, false);
-        }
+        // Write immutable per-request checksummed binding (O(1), lockless, no 1 MiB ceiling) for direct <-> outbox switches.
+        let b_dir = self.config.data_dir.join("harvester").join("bindings");
+        fs::create_dir_all(&b_dir).map_err(|e| format!("create harvester bindings dir: {e}"))?;
+        let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint)),]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
+        let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str)),]))).map_err(|e| format!("encode binding env: {e}"))?;
+        let mut fs_idx = OsDurableFs::default();
+        publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true)
+            .map_err(|e| format!("publish harvester binding: {e}"))?;
 
         let _ = self
             .governor
