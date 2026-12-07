@@ -66,6 +66,8 @@ pub struct ProjectionStore {
     backend_kind: ProjectionBackendKind,
     rebuilding: Option<String>,
     last_verified_digest: Option<[u8; 32]>,
+    #[cfg(feature = "fsqlite")]
+    fsqlite_ids: (u64, u64, u64),
 }
 
 impl ProjectionStore {
@@ -77,6 +79,8 @@ impl ProjectionStore {
             backend_kind: ProjectionBackendKind::SegmentsOnly,
             rebuilding: None,
             last_verified_digest: None,
+            #[cfg(feature = "fsqlite")]
+            fsqlite_ids: (1, 1, 1),
         }
     }
 
@@ -94,6 +98,7 @@ impl ProjectionStore {
             backend_kind: ProjectionBackendKind::Fsqlite,
             rebuilding: None,
             last_verified_digest: None,
+            fsqlite_ids: (trace_id, decision_id, policy_id),
         })
     }
 
@@ -167,6 +172,7 @@ impl ProjectionStore {
 
     /// Apply one committed batch from the authority log.
     pub fn apply_batch(&mut self, batch: &ProjectionBatch) -> Result<(), ProjectionError> {
+        self.last_verified_digest = None;
         match &mut self.engine {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.apply_batch(batch),
@@ -176,6 +182,7 @@ impl ProjectionStore {
 
     /// Seal a verified whole cut once all context high-water marks equal the cut's context heads.
     pub fn seal_cut(&mut self, cut: ProjectionCut) -> Result<[u8; 32], ProjectionError> {
+        self.last_verified_digest = None;
         match &mut self.engine {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.seal_cut(cut)?,
@@ -184,6 +191,36 @@ impl ProjectionStore {
         let digest = self.canonical_digest()?;
         self.last_verified_digest = Some(digest);
         Ok(digest)
+    }
+
+    fn read_digest(&self) -> Result<[u8; 32], ProjectionError> {
+        match self.last_verified_digest {
+            Some(d) => Ok(d),
+            None => self.canonical_digest(),
+        }
+    }
+
+    fn restore_into_candidate(
+        &self,
+        decoded: crate::snapshot::DecodedSnapshot,
+    ) -> Result<(EngineImpl, [u8; 32]), ProjectionError> {
+        let scale = self.amount_scale().clone();
+        match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(_) => {
+                let (t, d, p) = self.fsqlite_ids;
+                let mut cand = FsqliteEngine::open_deterministic(scale, t, d, p)?;
+                cand.restore_decoded_snapshot(decoded)?;
+                let dig = cand.canonical_digest()?;
+                Ok((EngineImpl::Fsqlite(cand), dig))
+            }
+            EngineImpl::Segments(_) => {
+                let mut cand = SegmentsEngine::new(scale);
+                cand.restore_decoded_snapshot(decoded);
+                let dig = cand.canonical_digest();
+                Ok((EngineImpl::Segments(cand), dig))
+            }
+        }
     }
 
     /// Compute the deterministic canonical BLAKE3 digest of the entire projected state.
@@ -222,6 +259,7 @@ impl ProjectionStore {
         target_cut: ProjectionCut,
     ) -> Result<RebuildReceipt, ProjectionError> {
         self.begin_rebuild("rebuild from authoritative log and CAS");
+        self.last_verified_digest = None;
         match &mut self.engine {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.clear()?,
@@ -299,7 +337,7 @@ impl ProjectionStore {
             EngineImpl::Fsqlite(e) => e.query_filing_facts(query)?,
             EngineImpl::Segments(e) => e.query_filing_facts(query)?,
         };
-        let digest = self.canonical_digest()?;
+        let digest = self.read_digest()?;
         Ok(ProjectedAnswer {
             value: rows,
             anchor: self.cut().clone(),
@@ -321,7 +359,7 @@ impl ProjectionStore {
             EngineImpl::Fsqlite(e) => e.aggregate_filing_amounts(query)?,
             EngineImpl::Segments(e) => e.aggregate_filing_amounts(query)?,
         };
-        let digest = self.canonical_digest()?;
+        let digest = self.read_digest()?;
         Ok(ProjectedAnswer {
             value: agg,
             anchor: self.cut().clone(),
@@ -344,7 +382,7 @@ impl ProjectionStore {
             EngineImpl::Fsqlite(e) => e.search_tariffs(query_text)?,
             EngineImpl::Segments(e) => e.search_tariffs(query_text),
         };
-        let digest = self.canonical_digest()?;
+        let digest = self.read_digest()?;
         Ok(ProjectedAnswer {
             value: rows,
             anchor: self.cut().clone(),
@@ -418,20 +456,24 @@ impl ProjectionStore {
             }
         }
         let expected_snapshot_digest = decoded.canonical_digest;
-        match &mut self.engine {
-            #[cfg(feature = "fsqlite")]
-            EngineImpl::Fsqlite(e) => e.restore_decoded_snapshot(decoded)?,
-            EngineImpl::Segments(e) => e.restore_decoded_snapshot(decoded),
-        }
-        let restored_digest = self.canonical_digest()?;
+        let (mut candidate, restored_digest) = self.restore_into_candidate(decoded)?;
         if restored_digest != expected_snapshot_digest {
-            self.begin_rebuild("post-restore canonical digest mismatch");
             return Ok(Err(SnapshotRejectReason::DigestMismatch {
                 stored: expected_snapshot_digest,
                 recomputed: restored_digest,
             }));
         }
-        let sealed_digest = self.seal_cut(target_cut)?;
+        match &mut candidate {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.seal_cut(target_cut)?,
+            EngineImpl::Segments(e) => e.seal_cut(target_cut)?,
+        }
+        let sealed_digest = match &candidate {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.canonical_digest()?,
+            EngineImpl::Segments(e) => e.canonical_digest(),
+        };
+        self.engine = candidate;
         self.rebuilding = None;
         self.last_verified_digest = Some(sealed_digest);
         Ok(Ok(sealed_digest))
@@ -469,19 +511,14 @@ impl ProjectionStore {
             ))));
         }
         let expected_digest = decoded.canonical_digest;
-        match &mut self.engine {
-            #[cfg(feature = "fsqlite")]
-            EngineImpl::Fsqlite(e) => e.restore_decoded_snapshot(decoded)?,
-            EngineImpl::Segments(e) => e.restore_decoded_snapshot(decoded),
-        }
-        let post_digest = self.canonical_digest()?;
+        let (candidate, post_digest) = self.restore_into_candidate(decoded)?;
         if post_digest != expected_digest {
-            self.begin_rebuild("post-restore canonical digest mismatch");
             return Ok(Err(SnapshotRejectReason::DigestMismatch {
                 stored: expected_digest,
                 recomputed: post_digest,
             }));
         }
+        self.engine = candidate;
         self.rebuilding = None;
         self.last_verified_digest = Some(post_digest);
         Ok(Ok(post_digest))

@@ -100,18 +100,18 @@ pub fn encode_verified_snapshot(
     body.push(amount_scale.scale);
     write_str(&mut body, &cut.anchor_id);
     body.extend_from_slice(&cut.anchor_digest);
-    body.extend_from_slice(&(cut.context_heads.len() as u32).to_le_bytes());
+    body.extend_from_slice(&checked_u32_len(cut.context_heads.len()).to_le_bytes());
     for (ctx, seq) in &cut.context_heads {
         write_str(&mut body, ctx);
         body.extend_from_slice(&seq.to_le_bytes());
     }
-    body.extend_from_slice(&(hwm.len() as u32).to_le_bytes());
+    body.extend_from_slice(&checked_u32_len(hwm.len()).to_le_bytes());
     for (ctx, (seq, bd)) in hwm {
         write_str(&mut body, ctx);
         body.extend_from_slice(&seq.to_le_bytes());
         body.extend_from_slice(bd);
     }
-    body.extend_from_slice(&(ordered_facts.len() as u32).to_le_bytes());
+    body.extend_from_slice(&checked_u32_len(ordered_facts.len()).to_le_bytes());
     for (key, row) in ordered_facts {
         body.extend_from_slice(key.as_bytes());
         write_str(&mut body, &row.fact_id);
@@ -130,7 +130,7 @@ pub fn encode_verified_snapshot(
         body.extend_from_slice(&row.effective_utc_ns.to_le_bytes());
         body.extend_from_slice(&row.decision_utc_ns.to_le_bytes());
     }
-    body.extend_from_slice(&(ordered_tariffs.len() as u32).to_le_bytes());
+    body.extend_from_slice(&checked_u32_len(ordered_tariffs.len()).to_le_bytes());
     for row in ordered_tariffs {
         write_str(&mut body, &row.tariff_id);
         write_str(&mut body, &row.context);
@@ -484,8 +484,12 @@ fn hwms_equal(
     true
 }
 
+fn checked_u32_len(len: usize) -> u32 {
+    u32::try_from(len).expect("FMT-PROJ-1 length exceeds u32::MAX")
+}
+
 fn write_str(buf: &mut Vec<u8>, s: &str) {
-    buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&checked_u32_len(s.len()).to_le_bytes());
     buf.extend_from_slice(s.as_bytes());
 }
 
