@@ -33,10 +33,14 @@ pub enum IdempotencyDecision {
     },
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use fpline_runtime::storage::DurableFs;
+
 /// Durable file-backed idempotency table persisted via `fpline-runtime` atomic rename+fsync.
 pub struct IdempotencyTable {
     dir: PathBuf,
     records: BTreeMap<String, StoredIdempotencyRecord>,
+    dirty: AtomicBool,
 }
 
 impl IdempotencyTable {
@@ -44,8 +48,8 @@ impl IdempotencyTable {
         fs::create_dir_all(dir).map_err(|e| format!("create idempotency dir: {e}"))?;
         let file = dir.join("idempotency.json");
         let mut records = BTreeMap::new();
-        if file.is_file() {
-            let bytes = fs::read(&file).map_err(|e| format!("read idempotency table: {e}"))?;
+        if !matches!(fs::symlink_metadata(&file), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+            let bytes = OsDurableFs::new().read_bytes(&file).map_err(|e| format!("read idempotency table: {e}"))?;
             let parsed = json::parse(&bytes).map_err(|e| format!("parse idempotency table: {e}"))?;
             if let JsonValue::Array(items) = parsed {
                 for item in items {
@@ -90,6 +94,7 @@ impl IdempotencyTable {
         Ok(Self {
             dir: dir.to_path_buf(),
             records,
+            dirty: AtomicBool::new(false),
         })
     }
 
@@ -118,8 +123,14 @@ impl IdempotencyTable {
     /// Record a committed ledger outcome in memory immediately after an authoritative
     /// ledger append succeeds, BEFORE anchor publish or disk persistence, so a same-process
     /// retry after a post-commit 505 Indeterminate can NEVER append a second batch.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+
     pub fn record_committed_in_memory(&mut self, record: StoredIdempotencyRecord) {
         self.records.insert(record.key.clone(), record);
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Persist the current in-memory table durably to `idempotency.json`.
@@ -151,6 +162,7 @@ impl IdempotencyTable {
             false,
         )
         .map_err(|e| format!("durable commit idempotency table: {e}"))?;
+        self.dirty.store(false, Ordering::Relaxed);
         Ok(())
     }
 
@@ -159,6 +171,7 @@ impl IdempotencyTable {
     /// retries never double-commit after an authoritative ledger append.
     pub fn commit(&mut self, record: StoredIdempotencyRecord) -> Result<(), String> {
         self.records.insert(record.key.clone(), record);
+        self.dirty.store(true, Ordering::Relaxed);
         self.persist()
     }
 }

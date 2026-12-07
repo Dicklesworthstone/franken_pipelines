@@ -100,14 +100,25 @@ fn json_str(map: &BTreeMap<String, JsonValue>, k: &str) -> String {
 }
 
 fn strict_json_u64(map: &BTreeMap<String, JsonValue>, k: &str) -> Option<u64> {
-    match map.get(k) { Some(JsonValue::Number(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(), _ => None }
+    match map.get(k) {
+        Some(JsonValue::Number(s))
+            if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && !(s.len() > 1 && s.starts_with('0')) =>
+        {
+            s.parse().ok()
+        }
+        _ => None,
+    }
 }
 
 fn strict_json_i64(map: &BTreeMap<String, JsonValue>, k: &str) -> Option<i64> {
     match map.get(k) {
-        Some(JsonValue::Number(s)) => {
+        Some(JsonValue::Number(s)) if s != "-0" => {
             let digits = s.strip_prefix('-').unwrap_or(s);
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && !(digits.len() > 1 && digits.starts_with('0')) {
+                s.parse().ok()
+            } else {
+                None
+            }
         }
         _ => None,
     }
@@ -182,7 +193,7 @@ impl ServiceNode {
                     Some(d) => d,
                     None => { digests_ok = false; Digest::from_bytes([0u8; 32]) }
                 };
-                let claim_kind = match map.get("claim_kind").and_then(JsonValue::as_str).and_then(ClaimKind::parse) {
+                let claim_kind = match map.get("claim_kind").and_then(JsonValue::as_str).and_then(|s| ClaimKind::parse(s).filter(|ck| ck.as_str() == s)) {
                     Some(ck) => ck,
                     None => { digests_ok = false; ClaimKind::K }
                 };
@@ -216,9 +227,11 @@ impl ServiceNode {
                 }
                 let filing_cohort_digest = parse_strict_opt_dig("filing_cohort_digest", &mut digests_ok);
                 let registry_digest = parse_strict_opt_dig("registry_digest", &mut digests_ok);
+                let mut req_str = |k: &str| match map.get(k) { Some(JsonValue::String(s)) => s.clone(), _ => { digests_ok = false; String::new() } };
+                let (record_id, gate_id, stage, commit, build_profile, subject, scope, outcome_str, reason, anchor_id) = (req_str("record_id"), req_str("gate_id"), req_str("stage"), req_str("commit"), req_str("build_profile"), req_str("subject"), req_str("scope"), req_str("outcome"), req_str("reason"), req_str("anchor_id"));
                 let log_valid = log_opt.is_some() && trace_opt.is_some() && digests_ok;
                 out.push(CommittedGateRecord {
-                    record_id: json_str(&map, "record_id"), seq: batch.seq, gate_id: json_str(&map, "gate_id"), stage: json_str(&map, "stage"), commit: json_str(&map, "commit"), build_profile: json_str(&map, "build_profile"), subject: json_str(&map, "subject"), scope: json_str(&map, "scope"), claim_kind, outcome_str: json_str(&map, "outcome"), reason: json_str(&map, "reason"), measured_denominators, log_digest: log_opt.unwrap_or(Digest::from_bytes([0u8; 32])), trace_digest: trace_opt.unwrap_or(Digest::from_bytes([0u8; 32])), log_valid, recorded_at_unix, anchor_id: json_str(&map, "anchor_id"), anchor_digest, cas_root: delta.cas_root.map(|d| d.to_hex()).unwrap_or_default(), cited_prerequisites, catalogue_plan_digest, input_digests, filing_cohort_digest, registry_digest,
+                    record_id, seq: batch.seq, gate_id, stage, commit, build_profile, subject, scope, claim_kind, outcome_str, reason, measured_denominators, log_digest: log_opt.unwrap_or(Digest::from_bytes([0u8; 32])), trace_digest: trace_opt.unwrap_or(Digest::from_bytes([0u8; 32])), log_valid, recorded_at_unix, anchor_id, anchor_digest, cas_root: delta.cas_root.map(|d| d.to_hex()).unwrap_or_default(), cited_prerequisites, catalogue_plan_digest, input_digests, filing_cohort_digest, registry_digest,
                 });
             }
         }
@@ -666,7 +679,7 @@ impl ServiceNode {
             || !cas_matches("anchor_digest", &rec.anchor_digest.to_hex())
             || strict_json_u64(&cas_map, "measured_denominators") != Some(rec.measured_denominators)
             || strict_json_i64(&cas_map, "recorded_at_unix") != Some(rec.recorded_at_unix)
-            || cas_map.get("claim_kind").and_then(JsonValue::as_str).and_then(ClaimKind::parse) != Some(rec.claim_kind)
+            || !cas_matches("claim_kind", rec.claim_kind.as_str())
             || !cas_matches("log_digest", &rec.log_digest.to_hex())
             || !cas_matches("trace_digest", &rec.trace_digest.to_hex())
             || !cas_opt_dig_matches("filing_cohort_digest", rec.filing_cohort_digest)
@@ -687,7 +700,7 @@ impl ServiceNode {
         {
             return mismatch("Recomputed witness digest disagrees with pinned --expected-digest.");
         }
-        let commit_arg = match optional_opt_str_arg(args, "commit") {
+        let commit_arg = match opt_alias_str(args, "commit", "candidate_commit") {
             Ok(v) => v,
             Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
@@ -726,7 +739,7 @@ impl ServiceNode {
             compute_ka_rb_01_fix_cycle, evaluate_gate_rb01,
         };
         let head_before = self.ledger.head(ContextId::CellGate);
-        let commit = args.get("commit").and_then(JsonValue::as_str).unwrap_or("HEAD").trim().to_owned();
+        let commit = match opt_alias_str(args, "commit", "candidate_commit") { Ok(Some(v)) => v.trim().to_owned(), Ok(None) => "HEAD".into(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
         let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or("M0").trim().to_owned();
         let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
@@ -876,7 +889,7 @@ impl ServiceNode {
         use fpline_ratebase::gate_rb05::{ClosureCheckResult, RatebaseCapability, ReleaseWitness, attends, evaluate_gate_rb05, publishable};
         let head_before = self.ledger.head(ContextId::CellGate);
         let release_id = args.get("release").and_then(JsonValue::as_str).unwrap_or("m0-candidate").trim().to_owned();
-        let commit = args.get("commit").and_then(JsonValue::as_str).unwrap_or("HEAD").trim().to_owned();
+        let commit = match opt_alias_str(args, "commit", "candidate_commit") { Ok(Some(v)) => v.trim().to_owned(), Ok(None) => "HEAD".into(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
         let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or("M0").trim().to_owned();
         let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
@@ -1512,7 +1525,6 @@ fn parse_u32_field(map: &BTreeMap<String, JsonValue>, key: &str) -> Result<u32, 
     raw.parse::<u32>().map_err(|_| "u32 overflow")
 }
 
-#[cfg(feature = "m0")]
 fn opt_alias_str(map: &BTreeMap<String, JsonValue>, primary: &str, alias: &str) -> Result<Option<String>, &'static str> {
     let pick = |k: &str| match map.get(k) { None | Some(JsonValue::Null) => Ok(None), Some(JsonValue::String(s)) => Ok(Some(s.clone())), Some(_) => Err("expected string argument") };
     match (pick(primary)?, pick(alias)?) { (Some(a), Some(b)) if a != b => Err("conflicting alias string arguments"), (Some(a), _) | (None, Some(a)) => Ok(Some(a)), (None, None) => Ok(None) }

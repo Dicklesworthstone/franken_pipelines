@@ -101,6 +101,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["time", "gasday", "show", rest @ ..] => ("time.gasday.show", rest),
         ["units", "basis", "list", rest @ ..] => ("units.basis.list", rest),
         ["units", "conversion", "run", rest @ ..] => ("units.conversion.run", rest),
+        ["lane", "show", rest @ ..] => ("lane.show", rest),
         _ => return Ok(None),
     };
 
@@ -1010,11 +1011,15 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("same_base".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            "--venue" if i + 1 < rest.len() => {
+                args.insert("venue".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             tok if verb == "time.gasday.show" && !tok.starts_with('-') && !args.contains_key("date") => {
                 args.insert("date".into(), JsonValue::string(tok));
                 i += 1;
             }
-            tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
+            tok if matches!(verb, "explain.id" | "lane.show") && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
                 i += 1;
             }
@@ -1084,7 +1089,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
 
     // Validate FPLINE_PEER_UID lazily so explicit `--peer-uid` and strictly offline `anchor.show --public-snapshot` are not blocked.
     let offline_public_snapshot = verb == "anchor.show"
-        && public_snapshot_path.is_some()
+        && public_snapshot_path.as_deref().is_some_and(|p| !p.trim().is_empty())
         && socket_path.is_none()
         && credential_file.is_none();
     if peer_uid.is_none() && !offline_public_snapshot {
@@ -1573,6 +1578,15 @@ mod tests {
         let uc = parse_daemon_command(&["units", "conversion", "run", "--value", "1.5", "--from-unit", "Mcf", "--to-unit", "10^3m3", "--same-base"]).unwrap().unwrap();
         assert_eq!(uc.verb, "units.conversion.run");
         assert_eq!(uc.args.get("value"), Some(&JsonValue::string("1.5")));
+
+        // Wave-7: --from/--to aliases on units conversion run + lane show <id> --venue <v>.
+        let uc2 = parse_daemon_command(&["units", "conversion", "run", "--value", "2", "--from", "Dth", "--to", "GJ"]).unwrap().unwrap();
+        assert_eq!(uc2.args.get("from"), Some(&JsonValue::string("Dth")));
+        assert_eq!(uc2.args.get("to"), Some(&JsonValue::string("GJ")));
+        let ls = parse_daemon_command(&["lane", "show", "anc_0000000000000001", "--venue", "controller"]).unwrap().unwrap();
+        assert_eq!(ls.verb, "lane.show");
+        assert_eq!(ls.args.get("id"), Some(&JsonValue::string("anc_0000000000000001")));
+        assert_eq!(ls.args.get("venue"), Some(&JsonValue::string("controller")));
         assert_eq!(uc.args.get("from"), Some(&JsonValue::string("Mcf")));
         assert_eq!(uc.args.get("to"), Some(&JsonValue::string("10^3m3")));
         assert_eq!(uc.args.get("same_base"), Some(&JsonValue::Bool(true)));

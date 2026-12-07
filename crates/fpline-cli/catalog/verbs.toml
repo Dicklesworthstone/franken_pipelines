@@ -275,7 +275,7 @@ key_family = "fc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:forecast.resolve:input:1"
 output_schema = "urn:fpline:forecast.resolve:output:1"
-refusals = []
+refusals = [201, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
 examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210"] }]
 mcp_cluster = "forecast"
@@ -354,7 +354,7 @@ key_family = "gate"
 modes = ["S", "L"]
 input_schema = "urn:fpline:gate.register:input:1"
 output_schema = "urn:fpline:gate.register:output:1"
-refusals = [201, 305, 306, 542, 560]
+refusals = [201, 305, 306, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Register a CI PASS witness for GATE-CORE-02 in CELL-GATE", argv = ["fpline", "gate", "register", "--gate-id", "GATE-CORE-02", "--outcome", "PASS"] }, { description = "Register an adverse GATE-RB-01 witness opening OB-M0-STOP", argv = ["fpline", "gate", "register", "--gate-id", "GATE-RB-01", "--outcome", "FAIL"] }]
 mcp_cluster = "none"
@@ -369,7 +369,7 @@ key_family = "dec"
 modes = ["S", "L"]
 input_schema = "urn:fpline:gate.decision.register:input:1"
 output_schema = "urn:fpline:gate.decision.register:output:1"
-refusals = [201, 206, 305, 306, 309, 542, 560]
+refusals = [201, 206, 305, 306, 309, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Record a lead stop decision discharging OB-M0-STOP", argv = ["fpline", "gate", "decision", "register", "--decision", "stop", "--cite", "gtr_0123456789abcdef"] }, { description = "Record a diagnosis resume decision citing an adverse gtr_", argv = ["fpline", "gate", "decision", "register", "--decision", "resume", "--cite", "gtr_0123456789abcdef"] }]
 mcp_cluster = "none"
@@ -397,7 +397,7 @@ key_family = "post"
 modes = ["S", "L"]
 input_schema = "urn:fpline:obligation.register:input:1"
 output_schema = "urn:fpline:obligation.register:output:1"
-refusals = [201, 305, 306, 542, 560]
+refusals = [201, 305, 306, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Reserve an OB-OAC per-cycle obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "reserve"] }, { description = "Commit an open OB-OAC obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "post"] }]
 mcp_cluster = "obligation"
@@ -612,7 +612,7 @@ key_family = "erb"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:replay.bundle.prepare:input:1"
 output_schema = "urn:fpline:replay.bundle.prepare:output:1"
-refusals = [201, 305, 560, 561]
+refusals = [201, 305, 505, 560, 561]
 idempotency = "required"
 examples = [{ description = "Prepare a sealed FMT-ERB-1 recovery bundle at a published anchor for M0 decode class", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "decode"] }, { description = "Prepare and copy a recovery bundle to a separate failure-domain backup directory", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "integrity", "--destination-domain", "backup-host-b"] }]
 mcp_cluster = "replay"
@@ -666,7 +666,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:time.gasday.show:input:1"
 output_schema = "urn:fpline:time.gasday.show:output:1"
-refusals = [201, 306, 542]
+refusals = [184, 201, 306, 542]
 idempotency = "none"
 examples = [{ description = "Show the 23-hour spring-forward NAESB reference gas day in America/Chicago", argv = ["fpline", "time", "gasday", "show", "--date", "2026-03-07"] }, { description = "Show the 25-hour fall-back NAESB reference gas day in America/Chicago", argv = ["fpline", "time", "gasday", "show", "2026-10-31", "--zone", "America/Chicago"] }]
 mcp_cluster = "time"
@@ -697,3 +697,16 @@ idempotency = "none"
 examples = [{ description = "Convert 1 Dth (IT Btu) to gigajoules using exact rational arithmetic", argv = ["fpline", "units", "conversion", "run", "--value", "1", "--from", "Dth", "--to", "GJ"] }, { description = "Convert 1000 Mcf to 10^3m3 under explicit same-base acknowledgment", argv = ["fpline", "units", "conversion", "run", "--value", "1000", "--from", "Mcf", "--to", "10^3m3", "--same-base"] }]
 mcp_cluster = "units"
 tui_view = "units"
+
+[[verbs]]
+id = "lane.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:lane.show:input:1"
+output_schema = "urn:fpline:lane.show:output:1"
+refusals = [201, 306, 408, 542]
+idempotency = "none"
+examples = [{ description = "Inspect the canonical public confidentiality lane label and digest", argv = ["fpline", "lane", "show", "public"] }, { description = "Evaluate guard_lane_show for an anchor under the public venue", argv = ["fpline", "lane", "show", "--id", "anc_0000000000000001", "--venue", "public"] }]
+mcp_cluster = "lane"
+tui_view = "lane"

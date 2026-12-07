@@ -632,5 +632,15 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         ],
         None,
     );
+    add_daemon(
+        "lane.show",
+        "lane_show",
+        "Inspect a confidentiality lane descriptor or guard_lane_show projection for a live object id without existence oracles, refusing controller-facing outputs with 408 (BD-037 / Q-CTRL-02).",
+        vec![
+            str_arg("id", "Named lane (public|internal|non_public_tf|ssi|<kind>:<scope>) or live object id (anc_|gtr_|dec_|cert_|raw_|sys_|odr_|pkt_|rsc_|ff_|fc_|erb_).", true),
+            str_arg("venue", "Optional disclosure venue preview (public|internal|external; controller/scada refuses 408).", false),
+        ],
+        None,
+    );
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }

@@ -140,7 +140,8 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     assert!(refusals.len() >= 7, "gate.decision.register must expose its canonical refusals");
     assert!(refusals.iter().any(|r| r.get("code") == Some(&JsonValue::unsigned(560))));
 
-    // Wave-6 A-#4: FPLINE_PUBLIC_SNAPSHOT must NOT suppress invalid FPLINE_PEER_UID on live/non-anchor.show verbs!
+    // Wave-6/7 A-#4 & A-#15: FPLINE_PUBLIC_SNAPSHOT must NOT suppress invalid FPLINE_PEER_UID on live verbs,
+    // empty FPLINE_PUBLIC_SNAPSHOT, or when FPLINE_SOCKET is also set on anchor show!
     let bad_uid_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["stack", "verify"])
         .env("FPLINE_PUBLIC_SNAPSHOT", "/nonexistent/snapshot.json")
@@ -148,4 +149,25 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         .output()
         .unwrap();
     assert_eq!(bad_uid_out.status.code(), Some(2), "invalid FPLINE_PEER_UID must fail on stack verify even when FPLINE_PUBLIC_SNAPSHOT is set");
+    let empty_snap = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["anchor", "show"])
+        .env("FPLINE_PUBLIC_SNAPSHOT", "")
+        .env("FPLINE_PEER_UID", "4294967295")
+        .output()
+        .unwrap();
+    assert_eq!(empty_snap.status.code(), Some(2), "empty FPLINE_PUBLIC_SNAPSHOT must not bypass FPLINE_PEER_UID");
+    let sock_and_snap = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["anchor", "show"])
+        .env("FPLINE_PUBLIC_SNAPSHOT", "/tmp/nonexistent_pub_snap.json")
+        .env("FPLINE_SOCKET", "/tmp/nonexistent_fpline.sock")
+        .env("FPLINE_PEER_UID", "4294967295")
+        .output()
+        .unwrap();
+    assert_eq!(sock_and_snap.status.code(), Some(2), "FPLINE_SOCKET + FPLINE_PUBLIC_SNAPSHOT must validate FPLINE_PEER_UID");
+
+    // Wave-7: lane show catalog schema + help work offline.
+    let (ls_sch, _) = call(&["lane", "show", "--schema"], 0);
+    assert_eq!(ls_sch.verb(), "faceplate.schema");
+    let (ls_hlp, _) = call(&["lane", "show", "--help"], 0);
+    assert_eq!(ls_hlp.verb(), "faceplate.help");
 }

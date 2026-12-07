@@ -1325,10 +1325,21 @@ fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
     assert_eq!(gf.get("end_unix_secs"), Some(&JsonValue::Number("1793545200".into())));
     assert_eq!(gf.get("is_dst_transition"), Some(&JsonValue::Bool(true)));
 
-    let (gz_e, _) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string("2026-01-15")), ("zone".into(), JsonValue::string("America/New_York"))]), None);
-    assert_eq!(gz_e, ExitCode::Usage);
-    let (gd_e, _) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string("2026-02-30"))]), None);
+    // Wave-7 A-#5: historical 1883-11-18 Chicago railroad-standard-time transition is non-integral (86964s -> hours: null).
+    let (gh_e, gh_env) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string("1883-11-18"))]), None);
+    assert_eq!(gh_e, ExitCode::Ok, "{gh_env:?}");
+    let gh = gh_env.get("data").unwrap();
+    assert_eq!(gh.get("duration_seconds"), Some(&JsonValue::Number("86964".into())));
+    assert_eq!(gh.get("hours"), Some(&JsonValue::Null));
+    assert_eq!(gh.get("is_offset_transition"), Some(&JsonValue::Bool(true)));
+    assert_eq!(gh.get("is_dst_transition"), Some(&JsonValue::Bool(false)));
+
+    let (gz_e, gz_env) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string("2026-01-15")), ("zone".into(), JsonValue::string("America/New_York"))]), None);
+    assert_eq!(gz_e, ExitCode::DomainLaw);
+    assert_eq!(gz_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-184")));
+    let (gd_e, gd_env) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string("2026-02-30"))]), None);
     assert_eq!(gd_e, ExitCode::Usage);
+    assert_eq!(gd_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
 
     // 3. BD-014 units.basis.list
     let (ub_e, ub_env) = call(&mut node, &pub_cred, "units.basis.list", BTreeMap::new(), None);
@@ -1342,8 +1353,9 @@ fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
     assert_eq!(ue_e, ExitCode::Ok);
     let JsonValue::Array(en_u) = ue_env.get("data").unwrap().get("units").unwrap() else { panic!("energy units"); };
     assert_eq!(en_u.len(), 3);
-    let (uk_e, _) = call(&mut node, &pub_cred, "units.basis.list", BTreeMap::from([("kind".into(), JsonValue::string("bogus"))]), None);
+    let (uk_e, uk_env) = call(&mut node, &pub_cred, "units.basis.list", BTreeMap::from([("kind".into(), JsonValue::string("bogus"))]), None);
     assert_eq!(uk_e, ExitCode::Usage);
+    assert_eq!(uk_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
 
     // 4. BD-014 units.conversion.run (exact rational arithmetic + 180/181/184 refusals)
     let conv = |n: &mut ServiceNode, v: &str, f: &str, t: &str, sb: Option<bool>| {
@@ -1378,27 +1390,109 @@ fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
     assert_eq!(ce_sb1, ExitCode::Ok);
     assert_eq!(cv_sb1.get("data").unwrap().get("exact_decimal"), Some(&JsonValue::string("0.028316846592")));
     assert_eq!(cv_sb1.get("data").unwrap().get("same_base_assumed"), Some(&JsonValue::Bool(true)));
-    let (ce_bbl0, _) = conv(&mut node, "1", "bbl", "m3", None);
+    let (ce_bbl0, cv_bbl0) = conv(&mut node, "1", "bbl", "m3", None);
     assert_eq!(ce_bbl0, ExitCode::DomainLaw);
+    assert_eq!(cv_bbl0.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-180")));
     let (ce_bbl1, cv_bbl1) = conv(&mut node, "1", "bbl", "m3", Some(true));
     assert_eq!(ce_bbl1, ExitCode::Ok);
     assert_eq!(cv_bbl1.get("data").unwrap().get("result_numerator"), Some(&JsonValue::string("9936705933")));
+    assert_eq!(cv_bbl1.get("data").unwrap().get("result_denominator"), Some(&JsonValue::string("62500000000")));
+    assert_eq!(cv_bbl1.get("data").unwrap().get("exact_decimal"), Some(&JsonValue::string("0.158987294928")));
+    assert_eq!(cv_bbl1.get("data").unwrap().get("same_base_assumed"), Some(&JsonValue::Bool(true)));
     let (ce_unk, cv_unk) = conv(&mut node, "1", "foo", "m", None);
     assert_eq!(ce_unk, ExitCode::DomainLaw);
     assert_eq!(cv_unk.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-184")));
-    let (ce_nk, _) = conv(&mut node, "-1", "K", "K", None);
-    assert_eq!(ce_nk, ExitCode::Usage);
+    // Wave-7 A-#14: Repr::validate rejects non-positive K/Pa and out-of-range fractions [0, 1].
+    for (bad_v, bad_u) in [("-1", "K"), ("0", "K"), ("0", "Pa"), ("-10", "Pa"), ("1.5", "fraction"), ("-0.1", "fraction")] {
+        let (ex, env) = conv(&mut node, bad_v, bad_u, bad_u, None);
+        assert_eq!(ex, ExitCode::Usage, "expected 201 for {bad_v} {bad_u}: {env:?}");
+        assert_eq!(env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+    }
+    // Wave-7 A-#3: split (int_p, rem) prevents spurious u128 overflow in format_terminating_decimal.
+    let (ce_big, cv_big) = conv(&mut node, "500000000000000000000000000000001", "mi", "m", None);
+    assert_eq!(ce_big, ExitCode::Ok, "{cv_big:?}");
+    assert_eq!(
+        cv_big.get("data").unwrap().get("exact_decimal"),
+        Some(&JsonValue::string("804672000000000000000000000000001609.344"))
+    );
 
-    // 5. Wave-6 A-#9: unique_archive_dest rejects path traversal and preserves `.json` on >245-byte collisions.
+    // 5. Wave-6/7 A-#9: unique_archive_dest rejects traversal, trailing '/', '/.', and preserves `.json` on >245-byte collisions.
     let adir = temp_dir("w6_archive");
-    let err_trav = unique_archive_dest(&adir, OsStr::new("../escape.json"), b"x").unwrap_err();
-    assert_eq!(err_trav.kind(), std::io::ErrorKind::InvalidInput);
+    for bad_name in ["../escape.json", "receipt.json/", "receipt.json/."] {
+        let err_trav = unique_archive_dest(&adir, OsStr::new(bad_name), b"x").unwrap_err();
+        assert_eq!(err_trav.kind(), std::io::ErrorKind::InvalidInput, "accepted bad name {bad_name}");
+    }
     let long_name = format!("{}.json", "a".repeat(246));
     std::fs::write(adir.join(&long_name), b"orig").expect("seed collision");
     let dest = unique_archive_dest(&adir, OsStr::new(&long_name), b"new").expect("archive dest");
     let fname = dest.file_name().unwrap().to_str().unwrap();
     assert!(fname.len() <= 255, "filename exceeded 255 bytes: {}", fname.len());
     assert!(fname.ends_with(".json"), "extension lost: {fname}");
+
+    // 6. Wave-7 A-#10: IdempotencyTable tracks dirty state and clears on durable persist().
+    let idir = temp_dir("w7_idem_dirty");
+    let mut itab = fpline_service::idempotency::IdempotencyTable::open(&idir).expect("open idem");
+    assert!(!itab.is_dirty());
+    itab.record_committed_in_memory(fpline_service::idempotency::StoredIdempotencyRecord {
+        key: "k1".into(),
+        request_digest: "d1".into(),
+        origin_principal: "p1".into(),
+        status_ref: "s1".into(),
+        outcome_json: "{}".into(),
+    });
+    assert!(itab.is_dirty());
+    itab.persist().expect("persist idem");
+    assert!(!itab.is_dirty());
+
+    // 7. Wave-7 A-#2: gate.run --from-record honors --candidate-commit alias -> 614 ReplayMismatch.
+    let mut ci_roles = all_roles();
+    ci_roles.insert(ServiceRoleCap::CiGateRunner);
+    let ci_cred = node.sessions_mut().issue("ci-w7", ci_roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (gr_e, gr_env) = call(
+        &mut node,
+        &ci_cred,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("KA-RB-03")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("commit".into(), JsonValue::string("abc1234")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:KA-RB-03:M0:W7:g0"),
+    );
+    assert_eq!(gr_e, ExitCode::Ok, "{gr_env:?}");
+    let gtr_id = gr_env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    let (grm_e, grm_env) = call(
+        &mut node,
+        &ci_cred,
+        "gate.run",
+        BTreeMap::from([
+            ("from_record".into(), JsonValue::string(&gtr_id)),
+            ("candidate_commit".into(), JsonValue::string("wrong_sha")),
+        ]),
+        None,
+    );
+    assert_eq!(grm_e, ExitCode::Authorization, "{grm_env:?}");
+    assert_eq!(grm_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-614")));
+
+    // 8. Wave-7 symlink hardening: planted symlink at projection/snapshot.fproj triggers safe rebuild from log.
+    #[cfg(unix)]
+    {
+        drop(node);
+        let snap = dir.join("projection").join("snapshot.fproj");
+        std::fs::create_dir_all(snap.parent().unwrap()).expect("mkdir projection");
+        if snap.exists() {
+            std::fs::rename(&snap, dir.join("projection").join("snapshot.fproj.bak")).expect("move snap");
+        }
+        let ext = dir.join("outside_secret.bin");
+        std::fs::write(&ext, b"not-a-valid-snapshot-and-symlinked").expect("write ext");
+        std::os::unix::fs::symlink(&ext, &snap).expect("plant snapshot symlink");
+        let mut rebuilt = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x66; 32], None)
+            .expect("daemon must ignore symlinked snapshot and rebuild from ledger");
+        let p2 = rebuilt.sessions_mut().issue("op-w7", [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
+        let (de, denv) = call(&mut rebuilt, &p2, "doctor.run", BTreeMap::new(), None);
+        assert_eq!(de, ExitCode::Ok, "{denv:?}");
+    }
 }
 
 #[cfg(feature = "m0")]
@@ -1450,21 +1544,37 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     let r1 = eng.execute_batch(&[mk_item("req_w6_1", "a.csv")], &tr, 1_751_328_000).expect("batch 1");
     assert!(matches!(r1.items[0], HarvestItemOutcome::Stored { .. }), "{r1:?}");
     assert_eq!(tr.calls.load(Ordering::SeqCst), 1);
-    // Second distinct request at t+10s MUST respect the valid Retry-After: 120 header (refused without network!).
+    // Second distinct request at t+10s MUST respect the valid Retry-After: 120 header (refused 345 without network!),
+    // and succeeds once t+120s is reached.
     let r_wait = eng.execute_batch(&[mk_item("req_w6_2", "b.csv")], &tr, 1_751_328_010).expect("batch wait");
-    assert!(matches!(r_wait.items[0], HarvestItemOutcome::Refused { network_attempted: false, .. }), "expected Retry-After hold: {r_wait:?}");
+    assert!(matches!(r_wait.items[0], HarvestItemOutcome::Refused { code: 345, network_attempted: false, .. }), "expected 345 Retry-After hold: {r_wait:?}");
     assert_eq!(tr.calls.load(Ordering::SeqCst), 1);
+    let r_go = eng.execute_batch(&[mk_item("req_w6_2", "b.csv")], &tr, 1_751_328_120).expect("batch after retry-after");
+    assert!(matches!(r_go.items[0], HarvestItemOutcome::Stored { .. }), "expected Stored at t+120s: {r_go:?}");
+    assert_eq!(tr.calls.load(Ordering::SeqCst), 2);
     drop(eng);
     // Simulate absent/reinitialized governor.chk while bindings/<req_digest>.json persists!
     let chk = hdir.join("harvester").join("governor.chk");
     std::fs::rename(&chk, hdir.join("harvester").join("governor.chk.bak")).expect("move governor.chk");
-    let mut eng2 = HarvesterEngine::open(cfg.clone(), vec![host.clone()], 1_751_328_200).expect("reopen without governor.chk");
-    let r_conf = eng2.execute_batch(&[mk_item("req_w6_1", "tampered.csv")], &tr, 1_751_328_200).expect("conflict batch");
+    let mut eng2 = HarvesterEngine::open(cfg.clone(), vec![host.clone()], 1_751_328_300).expect("reopen without governor.chk");
+    let r_conf = eng2.execute_batch(&[mk_item("req_w6_1", "tampered.csv")], &tr, 1_751_328_300).expect("conflict batch");
     assert!(matches!(r_conf.items[0], HarvestItemOutcome::Refused { code: 560, network_attempted: false, .. }), "expected 560 without network: {r_conf:?}");
-    assert_eq!(tr.calls.load(Ordering::SeqCst), 1);
-    let r_rep = eng2.execute_batch(&[mk_item("req_w6_1", "a.csv")], &tr, 1_751_328_200).expect("replay batch");
+    assert_eq!(tr.calls.load(Ordering::SeqCst), 2);
+    let r_rep = eng2.execute_batch(&[mk_item("req_w6_1", "a.csv")], &tr, 1_751_328_300).expect("replay batch");
     assert!(matches!(r_rep.items[0], HarvestItemOutcome::AlreadyCompleted { .. }), "expected AlreadyCompleted without network: {r_rep:?}");
-    assert_eq!(tr.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(tr.calls.load(Ordering::SeqCst), 2);
+    // Wave-7 A-#6: corrupt bindings/<req_digest>.json MUST fail closed (Err), even with matching outbox/ and present governor.chk!
+    let req1_dig = fpline_core::hash::hash(b"fpline.harvest.req.v1:req_w6_1").to_hex();
+    let bind_file = hdir.join("harvester").join("bindings").join(format!("{req1_dig}.json"));
+    assert!(bind_file.is_file(), "expected existing binding file at {}", bind_file.display());
+    std::fs::rename(hdir.join("harvester").join("governor.chk.bak"), &chk).expect("restore governor.chk");
+    std::fs::write(&bind_file, b"{not-valid-json").expect("corrupt binding");
+    let mut eng_corrupt = HarvesterEngine::open(cfg, vec![host.clone()], 1_751_328_310).expect("reopen w/ corrupt binding");
+    assert!(
+        eng_corrupt.execute_batch(&[mk_item("req_w6_1", "a.csv")], &tr, 1_751_328_310).is_err(),
+        "corrupt binding file must fail closed instead of silently returning AlreadyCompleted"
+    );
+    assert_eq!(tr.calls.load(Ordering::SeqCst), 2);
 
     // Obstructed harvester/bindings/ failure AFTER governor.reserve() MUST still settle pending reservation (no 345 FeedBusy wedge!).
     struct PlantingTransport { obstacle: std::path::PathBuf }
@@ -1479,7 +1589,7 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     let mut cfg_obs = HarvesterConfig::new(hdir_obs.clone());
     cfg_obs.allow_loopback = true;
     cfg_obs.outbox_mode = true;
-    let mut eng_obs = HarvesterEngine::open(cfg_obs, vec![host], 1_751_328_000).expect("open obs");
+    let mut eng_obs = HarvesterEngine::open(cfg_obs, vec![host.clone()], 1_751_328_000).expect("open obs");
     let obstacle = hdir_obs.join("harvester").join("bindings");
     let r_fail = eng_obs.execute_batch(&[mk_item("req_obs_1", "x.csv")], &PlantingTransport { obstacle: obstacle.clone() }, 1_751_328_000);
     assert!(r_fail.is_err(), "expected post-reserve bindings publish error with obstacle file");
@@ -1488,4 +1598,141 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     let tr_ok = CountingMultiRetryTransport { calls: AtomicUsize::new(0) };
     let r_after = eng_obs.execute_batch(&[mk_item("req_obs_2", "y.csv")], &tr_ok, 1_751_328_010).expect("subsequent batch not wedged");
     assert!(matches!(r_after.items[0], HarvestItemOutcome::Stored { .. }), "governor reservation leaked after binding write failure: {r_after:?}");
+    assert_eq!(tr_ok.calls.load(Ordering::SeqCst), 1);
+
+    // Wave-7 A-HIGH #1: req_obs_1 succeeded into outbox/ while bindings/ failed; removing governor.chk must STILL
+    // scan outbox/ before step 7 -> 560 KeyConflict on tampered.csv and AlreadyCompleted on x.csv with ZERO network calls!
+    drop(eng_obs);
+    let obs_chk = hdir_obs.join("harvester").join("governor.chk");
+    std::fs::rename(&obs_chk, hdir_obs.join("harvester").join("governor.chk.bak")).expect("move obs governor.chk");
+    let mut cfg_obs2 = HarvesterConfig::new(hdir_obs);
+    cfg_obs2.allow_loopback = true;
+    cfg_obs2.outbox_mode = true;
+    let mut eng_obs2 = HarvesterEngine::open(cfg_obs2, vec![host], 1_751_328_200).expect("reopen obs without governor.chk");
+    let obs_conf = eng_obs2.execute_batch(&[mk_item("req_obs_1", "tampered.csv")], &tr_ok, 1_751_328_200).expect("obs conflict");
+    assert!(matches!(obs_conf.items[0], HarvestItemOutcome::Refused { code: 560, network_attempted: false, .. }), "expected 560 from outbox scan: {obs_conf:?}");
+    let obs_rep = eng_obs2.execute_batch(&[mk_item("req_obs_1", "x.csv")], &tr_ok, 1_751_328_200).expect("obs replay");
+    assert!(matches!(obs_rep.items[0], HarvestItemOutcome::AlreadyCompleted { .. }), "expected AlreadyCompleted from outbox scan: {obs_rep:?}");
+    assert_eq!(tr_ok.calls.load(Ordering::SeqCst), 1, "no network calls allowed on outbox dedup");
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
+    use fpline_core::hash::hash;
+
+    let dir = temp_dir("w7_lane_show");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x77; 32], None).expect("open daemon");
+    let pub_cred = node.sessions_mut().issue("pub-u", [ServiceRoleCap::PublicRead].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let own_cred = node.sessions_mut().issue("own-u", [ServiceRoleCap::PublicRead, ServiceRoleCap::Owner].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let op_cred = node.sessions_mut().issue("op-u", [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let mut adm_roles = all_roles();
+    adm_roles.insert(ServiceRoleCap::Harvester);
+    let admin_cred = node.sessions_mut().issue("adm-u", adm_roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+
+    // 1. Named lane descriptors backed by real fpline-claim::Label + request_declassification_m0().
+    let (pe, penv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("public"))]), None);
+    assert_eq!(pe, ExitCode::Ok, "{penv:?}");
+    let pd = penv.get("data").unwrap();
+    assert_eq!(pd.get("kind"), Some(&JsonValue::string("lane_descriptor")));
+    assert_eq!(pd.get("is_public"), Some(&JsonValue::Bool(true)));
+    assert_eq!(pd.get("declassification_m0_allowed"), Some(&JsonValue::Bool(false)));
+    assert_eq!(pd.get("controller_reachable"), Some(&JsonValue::Bool(false)));
+    assert_eq!(pd.get("execution_authorized"), Some(&JsonValue::Bool(false)));
+
+    let (ce, cenv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("ceii:ferc.review"))]), None);
+    assert_eq!(ce, ExitCode::Ok, "{cenv:?}");
+    assert_eq!(cenv.get("data").unwrap().get("has_ceii"), Some(&JsonValue::Bool(true)));
+    assert_eq!(cenv.get("data").unwrap().get("is_public"), Some(&JsonValue::Bool(false)));
+
+    let (bm_e, bm_env) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("ceii"))]), None);
+    assert_eq!(bm_e, ExitCode::Usage);
+    assert_eq!(bm_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+    let (bs_e, bs_env) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("ceii:../bad"))]), None);
+    assert_eq!(bs_e, ExitCode::Usage);
+    assert_eq!(bs_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+
+    // 2. Controller-facing wall (Q-CTRL-02 / D-04): FPLINE-REF-408 ControllerFacingLive (exit 7).
+    for (id, venue) in [("controller", None), ("SCADA", None), ("public", Some("controller"))] {
+        let mut a = BTreeMap::from([("id".into(), JsonValue::string(id))]);
+        if let Some(v) = venue { a.insert("venue".into(), JsonValue::string(v)); }
+        let (ex, env) = call(&mut node, &op_cred, "lane.show", a, None);
+        assert_eq!(ex, ExitCode::Authorization, "{id}/{venue:?}: {env:?}");
+        assert_eq!(env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-408")));
+    }
+
+    // 3. Register live raw_ (CELL-SRC), sys_ (CELL-DEC), gtr_ (CELL-GATE).
+    let (re, renv) = call(&mut node, &admin_cred, "survey.raw.register", BTreeMap::from([
+        ("source_key".into(), JsonValue::string("cer.lane")),
+        ("locator".into(), JsonValue::string("https://example.invalid/lane.csv")),
+        ("terms_resolved".into(), JsonValue::Bool(true)),
+        ("raw_text".into(), JsonValue::string("k,v\n1,2\n")),
+    ]), Some("fpline1:sho.deplocal.1:raw:cer:lane:202601:g0"));
+    assert_eq!(re, ExitCode::Ok, "{renv:?}");
+    let raw_id = renv.get("data").unwrap().get("raw_id").unwrap().as_str().unwrap().to_owned();
+
+    let w_dig = hash(b"w7-lane-bcv").to_hex();
+    let ev = JsonValue::Object(BTreeMap::from([
+        ("kind".into(), JsonValue::string("gas_boundary_rule1")),
+        ("bcv_id".into(), JsonValue::string("bcv_w7")),
+        ("min_quarter_bps".into(), JsonValue::unsigned(8800)),
+        ("b7_reference_min_bps".into(), JsonValue::unsigned(8800)),
+        ("windows".into(), JsonValue::Array(vec![
+            JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string("2025-FY")), ("kind".into(), JsonValue::string("annual")), ("coverage_bps".into(), JsonValue::unsigned(9100)), ("receipt_digest".into(), JsonValue::string(&w_dig))])),
+            JsonValue::Object(BTreeMap::from([("label".into(), JsonValue::string("2025-Q1")), ("kind".into(), JsonValue::string("quarterly")), ("coverage_bps".into(), JsonValue::unsigned(8800)), ("receipt_digest".into(), JsonValue::string(&w_dig))])),
+        ])),
+    ]));
+    let (se, senv) = call(&mut node, &admin_cred, "survey.slot.register", BTreeMap::from([
+        ("slot_key".into(), JsonValue::string("SYS-GAS-1")),
+        ("slot".into(), JsonValue::string("SYS-GAS-1")),
+        ("version".into(), JsonValue::unsigned(1)),
+        ("slot_state".into(), JsonValue::string("active")),
+        ("internal_name".into(), JsonValue::string("Blinded Pipeline LLC")),
+        ("internal_cids".into(), JsonValue::Array(vec![JsonValue::string("C000118")])),
+        ("decision_class".into(), JsonValue::string("D-14")),
+        ("evidence".into(), ev),
+    ]), Some("fpline1:sho.deplocal.1:sys:SYS-GAS-1:lane:v1:g0"));
+    assert_eq!(se, ExitCode::Ok, "{senv:?}");
+    let sys_id = senv.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    let anc_id = senv.get("data").unwrap().get("cut_anchor_id").unwrap().as_str().unwrap().to_owned();
+
+    // Public anchor visible to PublicRead.
+    let (ae, aenv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(&anc_id))]), None);
+    assert_eq!(ae, ExitCode::Ok, "{aenv:?}");
+    assert_eq!(aenv.get("data").unwrap().get("projection"), Some(&JsonValue::string("visible")));
+    assert_eq!(aenv.get("data").unwrap().get("lane"), Some(&JsonValue::string("public")));
+
+    // Zero existence oracle: PublicRead on live raw_ and sys_ is BYTE-IDENTICAL to nonexistent id!
+    let (me, menv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("sys_nonexistent0000"))]), None);
+    assert_eq!(me, ExitCode::Ok);
+    for hidden_id in [&raw_id, &sys_id] {
+        let (he, henv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(hidden_id))]), None);
+        assert_eq!(he, ExitCode::Ok);
+        assert_eq!(henv.get("data"), menv.get("data"), "existence oracle leak on {hidden_id}");
+        assert_eq!(henv.get("human"), menv.get("human"), "human-text oracle leak on {hidden_id}");
+        assert_eq!(henv.get("data").unwrap().get("projection"), Some(&JsonValue::string("not_found")));
+        // Operator previewing --venue public gets the exact same suppressed NotFound!
+        let (ve, venv) = call(&mut node, &op_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(hidden_id)), ("venue".into(), JsonValue::string("public"))]), None);
+        assert_eq!(ve, ExitCode::Ok);
+        assert_eq!(venv.get("data"), menv.get("data"), "public venue preview leaked {hidden_id}");
+    }
+
+    // OperatorRead default venue sees both internal objects via guard_lane_show.
+    for (oid, expected_kind) in [(&raw_id, "raw_object"), (&sys_id, "sys_slot")] {
+        let (oe, oenv) = call(&mut node, &op_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(oid))]), None);
+        assert_eq!(oe, ExitCode::Ok, "{oenv:?}");
+        let od = oenv.get("data").unwrap();
+        assert_eq!(od.get("projection"), Some(&JsonValue::string("visible")));
+        assert_eq!(od.get("object_kind"), Some(&JsonValue::string(expected_kind)));
+        assert_eq!(od.get("lane"), Some(&JsonValue::string("internal")));
+        assert_eq!(od.get("policy_digest").and_then(JsonValue::as_str).map(str::len), Some(64));
+    }
+
+    // Least-privilege compartment isolation: Owner (without OperatorRead/Harvester) sees sys_ but NOT raw_!
+    let (os_e, os_env) = call(&mut node, &own_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(&sys_id))]), None);
+    assert_eq!(os_e, ExitCode::Ok);
+    assert_eq!(os_env.get("data").unwrap().get("projection"), Some(&JsonValue::string("visible")));
+    let (or_e, or_env) = call(&mut node, &own_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(&raw_id))]), None);
+    assert_eq!(or_e, ExitCode::Ok);
+    assert_eq!(or_env.get("data"), menv.get("data"), "Owner-only must not probe raw_ existence");
 }
