@@ -1,12 +1,25 @@
 //! Restoration of immutable v1 legal bodies through the existing constructors.
 use super::*;
-use crate::{RecordArchive, RecordArchiveKind, RecordRecipe, TransformId};
+use crate::{RecordArchive, RecordArchiveKind, RecordDisclosure, RecordRecipe, TransformId};
 use crate::record_decode::{Reader, decode_money, decode_price, decode_quantity};
 use fpline_units::Registry;
 
 fn invalid(reason: &'static str) -> RecordError { RecordError::Invalid(reason) }
 
 impl LegalFact {
+    /// Compare an authenticated storage index with this restored immutable
+    /// record. A persistence owner guards the header before opening the body,
+    /// then checks all effective fields before exposing content or diagnostics.
+    /// Equality supplies no current grant or issuer authentication.
+    pub fn verify_storage_disclosure(&self, header: &RecordDisclosure) -> Result<(), RecordError> {
+        if &header.world != self.world() || header.digest != self.id.digest()
+            || header.label != self.spec.confidentiality || header.rights != self.spec.rights
+            || header.existence != self.spec.existence {
+            return Err(invalid("legal storage disclosure header differs from its record"));
+        }
+        Ok(())
+    }
+
     /// Export the complete body only after current content, artifact-rights and
     /// naming checks. This is a value archive, never a durability acknowledgement.
     pub fn project_archive(

@@ -768,6 +768,144 @@ fn verify_raw(cas: &CasStore, raw: &RawRecord) -> Result<Vec<u8>, CaptureError> 
     Ok(bytes)
 }
 
+/// Structural evidence for another authority owner. This is deliberately
+/// crate-private: the caller must join these retained restrictions into its
+/// records and apply current disclosure policy before revealing diagnostics or
+/// bytes. It establishes neither a new acquisition grant nor publication time.
+pub(crate) struct VerifiedCapturedSource {
+    pub world: WorldId,
+    pub label: Label,
+    pub rights: RightsManifest,
+    /// Exact retained authority dependencies, including the original dispatch.
+    /// Consumers must carry these into their causal and record-time checks.
+    pub refs: Vec<ContextRef>,
+}
+
+/// Guard every actual retained source before verifying any of their raw or
+/// auxiliary CAS objects. The authority payload is used only to locate retained
+/// restrictions; it never bypasses the subsequent exact structural verification.
+/// Unknown or undecodable records remain undisclosed. Typed consumers keep the
+/// verified bytes internal; exporting raw bytes still uses `read_raw` and its
+/// separate current ReplayOpen/Artifact admission.
+pub(crate) fn project_captured_sources(
+    ledger: &LedgerStore, cas: &CasStore, inputs: &[(&RawHandle, ContextRef)], context: &ViewContext<'_>,
+) -> Result<Projected<Vec<VerifiedCapturedSource>>, CaptureError> {
+    if inputs.is_empty() || inputs.len() > 16 { return Ok(Projected::NotFound); }
+    let mut admissions = Vec::new();
+    for (handle, reference) in inputs {
+        if reference.context != ContextId::CellSrc { return Ok(Projected::NotFound); }
+        let subject = handle.request_id.to_hex();
+        let Some(selected) = ledger.batches_for(ContextId::CellSrc).iter().find(|batch| batch.seq == reference.seq)
+            else { return Ok(Projected::NotFound); };
+        if !selected.deltas.iter().any(|delta| delta.kind == EVENT_KIND && delta.subject == subject) {
+            return Ok(Projected::NotFound);
+        }
+        let mut count = 0;
+        for batch in ledger.batches_for(ContextId::CellSrc).iter().take_while(|batch| batch.seq <= reference.seq) {
+            for delta in batch.deltas.iter().filter(|delta| delta.kind == EVENT_KIND && delta.subject == subject) {
+                count += 1;
+                if count > 4 { return Ok(Projected::NotFound); }
+                let Ok(event) = codec::decode(&delta.payload) else { return Ok(Projected::NotFound); };
+                match event.kind {
+                    EventKind::Dispatch(record) => admissions.push(record.admission),
+                    EventKind::Complete(record) => if let Some(raw) = record.raw { admissions.push(raw.admission); },
+                    EventKind::Reconcile(record) => admissions.push(record.admission),
+                    EventKind::Fence => return Ok(Projected::NotFound),
+                }
+            }
+        }
+        if count == 0 { return Ok(Projected::NotFound); }
+    }
+    if admissions.is_empty() { return Ok(Projected::NotFound); }
+    for admission in &admissions {
+        if !matches!(guard_record(admission, context, || ()), Ok(Projected::Visible(()))) {
+            return Ok(Projected::NotFound);
+        }
+    }
+    inputs.iter().map(|(handle, reference)| verify_captured_source(ledger, cas, handle, *reference))
+        .collect::<Result<Vec<_>, _>>().map(Projected::Visible)
+}
+
+pub(crate) fn verify_captured_source(
+    ledger: &LedgerStore, cas: &CasStore, handle: &RawHandle, committed: ContextRef,
+) -> Result<VerifiedCapturedSource, CaptureError> {
+    let event = retained_capture_event(ledger, cas, committed)?;
+    let EventKind::Complete(complete) = &event.kind else {
+        return Err(CaptureError::Integrity("source reference is not an original capture completion"));
+    };
+    let raw = complete.raw.as_ref().ok_or(CaptureError::Integrity("source completion has no original raw capture"))?;
+    let representation = complete.representation.as_ref().ok_or(CaptureError::Integrity("source completion has no accepted representation"))?;
+    if &raw.handle != handle || complete.request_id != handle.request_id
+        || complete.disposition != CaptureDisposition::Response(ResponseDisposition::Candidate)
+        || complete.status != Some(200) || !complete.transfer_complete || complete.received_bytes == 0
+        || complete.observation.is_none() || complete.retrieved_at != raw.metadata.retrieved_at
+        || complete.received_bytes != raw.metadata.size || raw.metadata.status != 200
+        || raw.metadata.request_method != "GET" || raw.metadata.request_body_sha256.as_bytes() != &sha256_bytes(b"")
+        || raw.admission.world != event.world || raw.metadata.label != raw.admission.label
+        || !codec::admission_matches_event(&raw.admission, &event)
+        || representation.raw != raw.metadata || representation.observed_at != complete.retrieved_at
+        || !representation.label.contains_all(&raw.admission.label)
+    { return Err(CaptureError::Integrity("source capture does not bind its original admitted bytes")); }
+
+    let mut dispatch = None;
+    for batch in ledger.batches_for(ContextId::CellSrc).iter().take_while(|batch| batch.seq < committed.seq) {
+        if batch.deltas.iter().any(|delta| delta.kind == EVENT_KIND && delta.subject == handle.request_id.to_hex()) {
+            let reference = ContextRef {
+                context: ContextId::CellSrc, seq: batch.seq, digest: batch.digest(),
+            };
+            let earlier = retained_capture_event(ledger, cas, reference)?;
+            match &earlier.kind {
+                EventKind::Dispatch(record) => {
+                    if dispatch.is_some() || record.request_id != planned_request_id(&record.key, record.slot, record.attempt)
+                        || record.scheduled_at > earlier.at || record.admission.world != earlier.world
+                        || !codec::admission_matches_event(&record.admission, &earlier)
+                    { return Err(CaptureError::Integrity("source capture has an invalid or duplicate reservation")); }
+                    dispatch = Some((record.clone(), earlier.world, earlier.principal, earlier.producer, earlier.config, earlier.at, reference));
+                }
+                EventKind::Complete(_) | EventKind::Reconcile(_) => {
+                    return Err(CaptureError::Integrity("source capture follows a terminal or uncertain observation of the same request"));
+                }
+                EventKind::Fence => {},
+            }
+        }
+    }
+    let (dispatch, world, principal, producer, config, dispatched_at, dispatched) =
+        dispatch.ok_or(CaptureError::Integrity("source capture has no retained reservation"))?;
+    if world != event.world || principal != event.principal || producer != event.producer || config != event.config
+        || dispatched_at > complete.retrieved_at || complete.retrieved_at > event.at
+        || dispatch.request_id != handle.request_id || dispatch.plan != raw.metadata.plan
+        || dispatch.admission.request != raw.admission.request || dispatch.admission.world != raw.admission.world
+        || dispatch.admission.source != raw.admission.source || dispatch.admission.endpoint != raw.admission.endpoint
+        || dispatch.admission.sources != raw.admission.sources || dispatch.admission.rights != raw.admission.rights
+        || dispatch.admission.endpoint != raw.metadata.endpoint || representation.binding != dispatch.validator_scope
+        || !raw.admission.label.contains_all(&dispatch.admission.label)
+    { return Err(CaptureError::Integrity("source capture differs from its committed reservation")); }
+    verify_raw(cas, raw)?;
+    let mut refs = vec![dispatched, committed];
+    refs.sort();
+    refs.dedup();
+    Ok(VerifiedCapturedSource { world: event.world,
+        label: raw.admission.label.clone(), rights: raw.admission.rights.clone(), refs })
+}
+
+fn retained_capture_event(ledger: &LedgerStore, cas: &CasStore, reference: ContextRef) -> Result<Event, CaptureError> {
+    if reference.context != ContextId::CellSrc { return Err(CaptureError::Integrity("source reference has the wrong authority context")); }
+    let batch = ledger.batches_for(ContextId::CellSrc).iter().find(|batch| batch.seq == reference.seq)
+        .ok_or(CaptureError::Integrity("source reference is outside retained authority history"))?;
+    if batch.digest() != reference.digest { return Err(CaptureError::Integrity("source reference differs from its retained batch")); }
+    let mut events = batch.deltas.iter().filter(|delta| delta.kind == EVENT_KIND);
+    let delta = events.next().ok_or(CaptureError::Integrity("source batch has no capture event"))?;
+    if events.next().is_some() { return Err(CaptureError::Integrity("source batch has multiple capture events")); }
+    let root = delta.cas_root.ok_or(CaptureError::Integrity("source event has no CAS root"))?;
+    let (_, bytes) = cas.get_verified(root)?;
+    if bytes != delta.payload { return Err(CaptureError::Integrity("source event differs from its committed CAS bytes")); }
+    let event = codec::decode(&bytes)?;
+    if batch.producer != event.producer || batch.record_time.observed_at() != event.at
+        || delta.subject != event.subject() || batch.deltas != event_deltas(&event, root, bytes)
+    { return Err(CaptureError::Integrity("source batch does not bind its complete capture transition")); }
+    Ok(event)
+}
+
 impl CaptureState {
     fn empty(config: GovernorConfig, at: Instant) -> Self {
         Self { governor: Governor::new(config, at), genesis: at, at, policy: None,

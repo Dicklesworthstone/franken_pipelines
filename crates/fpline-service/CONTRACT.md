@@ -236,3 +236,49 @@ Reconciliation appends a separate durable event and preserves the original reser
 Current source and disclosure permissions are checked before reconciliation diagnostics. Stronger retained labels remain effective on replay and retries. Recovery verifies termination CAS evidence, causal references and before/after checkpoints, then independently reproduces the governor transition. Supplied record-time evidence must follow every retained context head before source mutations write any CAS bytes.
 
 `tests/harvest_recovery.rs` supplies seven synthetic integration cases using the real governor, CAS and ledger for crash/restart recovery, malformed responses, spent-token retention, retry backoff, invocation reuse, current rights and retained labels, evidence conflict/corruption and global record-time preflight. These authored tests do not establish live HTTP behavior or an executed Rust/gate result.
+
+## Durable extracted filings (partial BD-026/035/051/055)
+
+Under `m0`, `ServiceNode::admit_extracted_filing` connects an actual
+`AdmittedExtraction` and its `FilingAct` to CAS and `CELL-FIL`. It requires the
+authenticated Harvester owner, FilingWrite capability, exact decider scope,
+current trusted disclosure context, original successful raw capture, and a
+separately retained availability witness. The raw SHA-256, source receipt,
+extractor provenance, immutable fact and act identities, and explicit issuer
+or parser predecessors must agree before any write. A captured response never
+supplies a missing publication or decider-availability time.
+
+The owner retains canonical fact and act archives plus a `filing.admitted`
+authority event with exact causal references and authenticated whole-record
+disclosure headers. Current permissions for both captures and both intrinsic
+records are checked before CAS reads; restored records must match their
+headers. Complete archive persistence additionally requires Artifact rights.
+Fresh writes observe the trusted record clock once after authorization,
+validation and idempotency lookup. Exact retries reuse the retained receipt
+and can succeed with an unavailable new clock. Projection and anchor
+reconciliation use actual committed evidence.
+
+`ServiceNode::read_admitted_filing` resolves a retained anchor itself and
+reconstructs the typed `FilingHistory` from verified authority and CAS evidence.
+Operational eligibility requires the entire supported record-time interval
+and every transitive causal dependency to precede or equal the decision cut.
+An uncertain predecessor therefore cannot become knowable through a more
+precisely timed successor. Issuer amendments and parser re-extractions remain
+separate chains. HistoricalPublic is explicitly labelled reconstruction;
+unknown availability, unordered amendments, missing vintage policy and
+AsUsedBy without an admitted Order input manifest remain refusals.
+
+Legacy `filing.fact` rows retain their existing behavior and never become
+typed filing evidence. These methods are owner APIs; loading trusted policy,
+qualifying external issuer/publication evidence and adding a live transport
+command remain separate work. Current recovery conservatively requires rights
+to every typed record in the requested decision scope and cut, so an unrelated
+restricted record can hide another cell in that scope.
+
+`tests/filing_store.rs` exercises the real XBRL decoder, extraction mapper,
+governed source capture, CAS, ledger and typed selection across restart. It
+covers old cuts, issuer amendments, parser corrections, absent publication
+proof, denied scopes and sources, exact retries, unavailable fresh clocks,
+private archive diagnostics and transitive clock uncertainty. Source policies
+and issuer acts are synthetic fixtures; the tests require execution through
+the repository's prescribed Rust runner.
