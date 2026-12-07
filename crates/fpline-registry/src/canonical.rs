@@ -176,8 +176,8 @@ impl CanonicalVerbs {
                 return Err(cerr("verbs", &canonical, "class", ErrorKind::InvalidValue, format!("invalid verb class `{class}`")));
             }
             let modes = req_str("verbs", &canonical, t, "modes")?;
-            if !modes.bytes().any(|b| matches!(b, b'G' | b'S' | b'L')) {
-                return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name G, S, or L")));
+            if !modes.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
+                return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name standalone mode token G, S, L, or GSL")));
             }
             let owner = req_str("verbs", &canonical, t, "owner")?;
             if matches!(owner.trim(), "GSL" | "G" | "S" | "L") {

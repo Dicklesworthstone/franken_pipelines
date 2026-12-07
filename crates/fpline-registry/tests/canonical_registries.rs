@@ -42,6 +42,11 @@ fn embedded_verbs_ids_flags_gates_and_stage_catalogue_validate() {
     )
     .expect_err("column-shifted verb row must be rejected");
     assert_eq!(shifted_err.kind, ErrorKind::InvalidValue);
+    let mode_substr_err = CanonicalVerbs::load(
+        "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n\n[[verb]]\ncanonical = \"fpline survey demo show\"\nclass = \"read\"\neffect = \"none\"\nmodes = \"Survey §47\"\nowner = \"§47\"\n",
+    )
+    .expect_err("owner text containing S substring in modes must be rejected");
+    assert_eq!(mode_substr_err.kind, ErrorKind::InvalidValue);
 
     let ids = CanonicalIds::embedded();
     assert_eq!(ids.crates().len(), 75);
