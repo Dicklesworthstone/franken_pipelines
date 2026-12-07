@@ -176,11 +176,12 @@ impl CanonicalVerbs {
                 return Err(cerr("verbs", &canonical, "class", ErrorKind::InvalidValue, format!("invalid verb class `{class}`")));
             }
             let modes = req_str("verbs", &canonical, t, "modes")?;
-            if !modes.split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.' | '\u{2013}' | '\u{2014}')).any(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
+            if !modes.split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.' | '\u{2013}' | '\u{2014}')).map(|w| w.trim_end_matches('.')).any(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
                 return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name standalone mode token G, S, L, GS, GL, SL, or GSL")));
             }
             let owner = req_str("verbs", &canonical, t, "owner")?;
-            if !owner.trim().is_empty() && owner.split(|c: char| c.is_whitespace() || matches!(c, ',' | '/' | ';' | '|')).filter(|p| !p.is_empty()).all(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
+            let mut ow = owner.split(|c: char| c.is_whitespace() || matches!(c, ',' | '/' | ';' | '|')).filter(|p| !p.is_empty());
+            if ow.next().is_some_and(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) && ow.all(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
                 return Err(cerr("verbs", &canonical, "owner", ErrorKind::InvalidValue, "owner contains mode token (possible column shift)"));
             }
             rows.push(CanonicalVerbRow {
