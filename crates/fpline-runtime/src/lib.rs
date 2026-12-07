@@ -45,7 +45,7 @@ pub fn unix_peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result
     let restore = stream.set_nonblocking(false);
     let c = cred?;
     restore?;
-    if c.uid == u32::MAX || c.gid == u32::MAX {
+    if c.uid == u32::MAX || (c.gid == u32::MAX && c.pid == Some(0)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,
             "unix socket peer credentials unavailable (unconnected socket)",
@@ -83,7 +83,7 @@ pub fn unix_peer_uid(_stream: &std::os::unix::net::UnixStream) -> std::io::Resul
 pub fn current_euid() -> std::io::Result<u32> {
     let (a, _b) = asupersync::net::unix::UnixStream::pair()?;
     let c = a.peer_cred()?;
-    if c.uid == u32::MAX || c.gid == u32::MAX {
+    if c.uid == u32::MAX || (c.gid == u32::MAX && c.pid == Some(0)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,
             "unix socketpair peer credentials unavailable",

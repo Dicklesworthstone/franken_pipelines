@@ -287,10 +287,18 @@ impl DurableFs for OsDurableFs {
     }
 
     fn exists(&self, path: &Path) -> bool {
-        fs::symlink_metadata(path).is_ok()
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
+        let sm = fs::symlink_metadata(path).map_err(|e| PersistFault::VerificationFailed {
+            detail: format!("failed stating file `{}`: {e}", path.display()),
+        })?;
+        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("refusing symlink or non-regular file `{}`", path.display()),
+            });
+        }
         fs::read(path).map_err(|e| PersistFault::VerificationFailed {
             detail: format!("failed reading staged file `{}`: {e}", path.display()),
         })
@@ -424,11 +432,24 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     }
 
     let suffix = &expected_blake3.to_hex()[..16];
-    let nonce = STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let temp_path = dir.join(format!(".{final_name}.staging.{suffix}.{pid}.{nonce}.tmp"));
+    let mut temp_path = dir.join(format!(
+        ".{final_name}.staging.{suffix}.{pid}.{}.tmp",
+        STAGE_NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    for _ in 0..64 {
+        if !fs.exists(&temp_path) {
+            break;
+        }
+        temp_path = dir.join(format!(
+            ".{final_name}.staging.{suffix}.{pid}.{}.tmp",
+            STAGE_NONCE.fetch_add(1, Ordering::Relaxed)
+        ));
+    }
     if fs.exists(&temp_path) {
-        let _ = fs.remove_file(&temp_path);
+        return Err(PersistFault::VerificationFailed {
+            detail: format!("staging path collision at `{}`", temp_path.display()),
+        });
     }
 
     // Step 1: Write temporary staged file.

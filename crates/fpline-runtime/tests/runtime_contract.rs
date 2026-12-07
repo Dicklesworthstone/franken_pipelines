@@ -703,3 +703,29 @@ fn batch_status_state_conflict_retry_and_idempotent_writer_preserve_restarts() {
         "idempotent re-registration must not erase restart budget"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn os_durable_fs_rejects_dangling_and_live_symlinks() {
+    use fpline_runtime::storage::OsDurableFs;
+    use std::os::unix::fs::symlink;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("fpline_rt_symlink_{}_{nanos}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let regular = root.join("regular.bin");
+    std::fs::write(&regular, b"hello").expect("write regular");
+    let live_link = root.join("live.lnk");
+    let dangling_link = root.join("dangling.lnk");
+    symlink(&regular, &live_link).expect("live symlink");
+    symlink(root.join("missing.bin"), &dangling_link).expect("dangling symlink");
+
+    let fs = OsDurableFs::default();
+    assert!(fs.exists(&regular));
+    assert!(!fs.exists(&live_link), "live symlink must not report as regular file");
+    assert!(!fs.exists(&dangling_link), "dangling symlink must not report as existing");
+    assert_eq!(fs.read_bytes(&regular).expect("read regular"), b"hello");
+    assert!(fs.read_bytes(&live_link).is_err(), "read_bytes must reject live symlink");
+    assert!(fs.read_bytes(&dangling_link).is_err(), "read_bytes must reject dangling symlink");
+}
