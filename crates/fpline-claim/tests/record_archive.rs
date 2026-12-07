@@ -166,3 +166,82 @@ fn public_forms_cannot_be_downgraded_to_a_private_archive_audience() {
     let refusal = visible(public.project_archive(&reader.context()).unwrap()).unwrap_err();
     assert_eq!(refusal.refusal_code(), Some(346));
 }
+
+#[test]
+fn retained_disclosure_header_matches_all_effective_fields_after_restore() {
+    let input = source("source-owned-archive-right");
+    let (spec, act) = fc::fixture(123, FilingVintage::OriginallyFiled, 11);
+    // The right comes from the source, not the caller's requested fact fields.
+    let fact = FilingFact::from_admitted_act(spec, &act, &SourceRestrictions {
+        label: Label::public(), rights: RightsManifest::new([input]).unwrap(),
+    }, &Label::public()).unwrap();
+    let reader = reader_with_grants(&fc::world(), &[input], &[DisclosureForm::Artifact], &[fact.digest()]);
+    let archive = visible(fact.project_archive(&reader.context()).unwrap()).unwrap();
+    let header = archive.disclosure_for_storage();
+    assert_eq!(header.world, fc::world());
+    assert_eq!(header.digest, fact.digest());
+    assert_eq!(header.label, Label::public());
+    assert_eq!(header.rights, RightsManifest::new([input]).unwrap());
+    assert_eq!(header.existence, Existence::ContentOnly);
+    assert!(!format!("{header:?}").contains(&fact.digest().to_hex()));
+    let registry = fpline_units::Registry::new(vec![common::energy(0).basis_row().clone()], vec![]).unwrap();
+    let restored = FilingFact::restore(fact.id(), fact.world(), archive.body(), &registry, &act, None).unwrap();
+    assert!(restored.verify_storage_disclosure(header).is_ok());
+    for change in 0..5 {
+        let mut altered = header.clone();
+        match change {
+            0 => altered.world = WorldId::parse("shp.other").unwrap(),
+            1 => altered.digest = digest("other-record"),
+            2 => altered.label = Label::new([Restriction::Internal]).unwrap(),
+            3 => altered.rights = RightsManifest::new([]).unwrap(),
+            _ => altered.existence = Existence::Under(Label::public()),
+        }
+        assert!(restored.verify_storage_disclosure(&altered).is_err(), "field {change}");
+    }
+}
+
+#[test]
+fn retained_disclosure_header_preserves_hidden_precedence_over_source_rights() {
+    let input = source("revocable-source");
+    let (spec, act) = fc::fixture(123, FilingVintage::OriginallyFiled, 11);
+    let fact = FilingFact::from_admitted_act(spec, &act, &SourceRestrictions {
+        label: Label::public(), rights: RightsManifest::new([input]).unwrap(),
+    },
+        &Label::new([Restriction::Internal]).unwrap()).unwrap();
+    let mut allowed = disclosure(&fc::world(), true);
+    allowed.policy = DisclosurePolicy::new(2, vec![(fc::world(), Label::public())],
+        vec![EntitlementGrant {
+            id: scope("internal-content"), principal: scope("reviewer"), world: fc::world(),
+            compartments: Label::new([Restriction::Internal]).unwrap(),
+            purposes: BTreeSet::from([allowed.viewer.purpose().clone()]),
+            access: EntitlementAccess::Content, validity: interval(0, 2000),
+        }], vec![RightsGrant {
+            id: scope("archive-source"), source: input, world: fc::world(),
+            recipients: BTreeSet::from([allowed.viewer.recipient().clone()]),
+            purposes: BTreeSet::from([allowed.viewer.purpose().clone()]),
+            venues: BTreeSet::from([allowed.usage.venue.clone()]),
+            forms: BTreeSet::from([DisclosureForm::Artifact]), fields: BTreeSet::new(),
+            byte_objects: BTreeSet::from([fact.digest()]), reconstruction_inputs: BTreeSet::new(),
+            required_conditions: BTreeSet::new(), validity: interval(0, 2000),
+        }]).unwrap();
+    let archive = visible(fact.project_archive(&allowed.context()).unwrap()).unwrap();
+    let header = archive.disclosure_for_storage();
+    assert_eq!(header.label, Label::new([Restriction::Internal]).unwrap());
+    let outsider = disclosure(&fc::world(), false);
+    // A source right that the outsider lacks must not become an existence
+    // oracle. The header is the same narrower fact label that protects content.
+    let result = guard(Some(GuardedOutput {
+        world: &header.world, label: &header.label, rights: &header.rights,
+        existence: &header.existence, digest: header.digest,
+    }), &outsider.context(), || -> () { panic!("hidden lookup must not materialize source bytes") });
+    assert!(matches!(result.unwrap(), Projected::NotFound));
+    assert!(fact.verify_storage_disclosure(header).is_ok());
+    let entitled_but_revoked = disclosure(&fc::world(), true);
+    let result = guard(Some(GuardedOutput {
+        world: &header.world, label: &header.label, rights: &header.rights,
+        existence: &header.existence, digest: header.digest,
+    }), &entitled_but_revoked.context(), || -> () { panic!("revoked rights must not materialize source bytes") });
+    assert!(matches!(result, Err(ClaimError::Refused(Refusal {
+        code: RefusalCode::GrantConditionsExceeded, ..
+    }))));
+}

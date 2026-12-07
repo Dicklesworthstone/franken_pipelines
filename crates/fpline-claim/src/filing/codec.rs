@@ -1,6 +1,6 @@
 //! Restore the existing immutable FilingFact body without weakening admission.
 use super::*;
-use crate::record_archive::{RecordArchive, RecordArchiveKind, project_record_archive};
+use crate::record_archive::{RecordArchive, RecordArchiveKind, RecordDisclosure, project_record_archive};
 use crate::record_decode::{Reader, decode_money, decode_quantity};
 use fpline_units::Registry;
 
@@ -117,6 +117,21 @@ impl FilingFact {
             world: self.world(), label: self.label(), existence: self.existence(),
             digest: self.digest, rights: self.rights(),
         }, RecordArchiveKind::FilingFact, self.id.as_str(), &self.body, context)
+    }
+
+    /// Verify an authenticated storage index's disclosure header against every
+    /// effective restriction in the actual immutable record. Owners may use the
+    /// header to hide a lookup before restore, but must perform this check before
+    /// releasing a restored value or reporting its source-integrity diagnostics.
+    /// Equality does not itself grant current content or source access.
+    pub fn verify_storage_disclosure(&self, header: &RecordDisclosure) -> Result<(), RecordError> {
+        if &header.world != self.world() || header.digest != self.digest
+            || &header.label != self.label() || &header.rights != self.rights()
+            || &header.existence != self.existence()
+        {
+            return Err(RecordError::Invalid("filing storage disclosure header differs from its record"));
+        }
+        Ok(())
     }
 }
 

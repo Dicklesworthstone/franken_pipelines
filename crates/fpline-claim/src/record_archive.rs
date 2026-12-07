@@ -6,8 +6,8 @@
 //! Storage confidentiality, access auditing and trusted expected identities
 //! remain responsibilities of the persistence and session owners.
 use crate::{
-    ClaimError, DisclosureForm, DisclosureVenue, GuardedOutput, Projected,
-    RecordError, ViewContext, guard,
+    ClaimError, DisclosureForm, DisclosureVenue, Existence, GuardedOutput, Label,
+    Projected, RecordError, RightsManifest, ViewContext, guard,
 };
 use crate::record::{MAX_RECORD_BYTES, guard_named_record};
 use fpline_units::{ClassifiedOutput, Digest, OutputClass, WorldId, hash};
@@ -30,6 +30,28 @@ impl RecordArchiveKind {
     }
 }
 
+/// Effective disclosure metadata accompanying a guarded canonical archive.
+/// A persistence owner may retain this in its authenticated record index and
+/// apply the current policy before opening or checking sensitive source bytes.
+///
+/// Public fields permit bounded storage decoding, not self-authorization. A
+/// decoded header must be authenticated by its retained authority envelope and
+/// checked against the restored record before releasing content. This header
+/// carries no policy snapshot, recipient grant or issuer approval.
+#[derive(Clone, Eq, PartialEq)]
+pub struct RecordDisclosure {
+    pub world: WorldId,
+    pub label: Label,
+    pub rights: RightsManifest,
+    pub existence: Existence,
+    pub digest: Digest,
+}
+impl std::fmt::Debug for RecordDisclosure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordDisclosure").finish_non_exhaustive()
+    }
+}
+
 /// Complete canonical bytes already admitted by the current disclosure guard.
 /// Debug intentionally reveals no body, record identity, world or locator.
 /// This is a value for the storage owner, not proof of a durable write, source
@@ -41,6 +63,7 @@ pub struct RecordArchive {
     world: WorldId,
     digest: Digest,
     body: Vec<u8>,
+    disclosure: RecordDisclosure,
 }
 impl std::fmt::Debug for RecordArchive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,6 +77,9 @@ impl RecordArchive {
     pub const fn digest(&self) -> Digest { self.digest }
     pub fn body(&self) -> &[u8] { &self.body }
     pub fn into_body(self) -> Vec<u8> { self.body }
+    /// Storage metadata admitted under the same full-artifact guard as `body`.
+    /// Current access must still be checked on every later read.
+    pub fn disclosure_for_storage(&self) -> &RecordDisclosure { &self.disclosure }
 
     /// Materialize only inside the archive guard, after any record-specific
     /// semantic gate. Identity verification does not itself authorize export.
@@ -68,11 +94,17 @@ impl RecordArchive {
         Ok(Self {
             kind, id: id.to_owned(), world: output.world.clone(),
             digest: output.digest, body: body.to_vec(),
+            disclosure: RecordDisclosure {
+                world: output.world.clone(), label: output.label.clone(),
+                rights: output.rights.clone(), existence: output.existence.clone(),
+                digest: output.digest,
+            },
         })
     }
 }
 impl ClassifiedOutput for RecordArchive { const OUTPUT_CLASS: OutputClass = OutputClass::Exact; }
 impl ClassifiedOutput for RecordArchiveKind { const OUTPUT_CLASS: OutputClass = OutputClass::Exact; }
+impl ClassifiedOutput for RecordDisclosure { const OUTPUT_CLASS: OutputClass = OutputClass::Exact; }
 
 pub(crate) fn project_record_archive(
     output: GuardedOutput<'_>, kind: RecordArchiveKind, id: &str,
