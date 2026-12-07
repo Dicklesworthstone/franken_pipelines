@@ -728,4 +728,21 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
     assert_eq!(fs.read_bytes(&regular).expect("read regular"), b"hello");
     assert!(fs.read_bytes(&live_link).is_err(), "read_bytes must reject live symlink");
     assert!(fs.read_bytes(&dangling_link).is_err(), "read_bytes must reject dangling symlink");
+
+    // Wave-6 B-#2/#3: pre-planted symlink at final_path with preserve_existing=true MUST fail closed
+    // and leave the symlink untouched (never silently overwritten via rename).
+    let mut osfs = OsDurableFs::default();
+    let payload = b"immutable-object";
+    let res = publish_durable_with_fs(
+        &mut osfs,
+        &root,
+        "live.lnk",
+        payload,
+        IntegrityCheck::Blake3(fpline_core::hash::hash(payload)),
+        DurabilityClass::Durable,
+        true,
+    );
+    assert!(res.is_err(), "publish_durable preserve_existing must fail closed on planted symlink");
+    assert!(std::fs::symlink_metadata(&live_link).expect("lstat").file_type().is_symlink());
+    assert_eq!(std::fs::read(&regular).expect("target untouched"), b"hello");
 }
