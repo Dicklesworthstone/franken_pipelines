@@ -294,9 +294,57 @@ fn read_completion(value: &JsonValue) -> Result<CompletionRecord, CaptureError> 
         retry_after: maybe(get(value, "retry_after")?, |v| text(v).map(str::to_owned))?, observation: maybe(get(value, "observation")?, digest)?,
         raw: maybe(get(value, "raw")?, read_raw)?, representation: maybe(get(value, "representation")?, read_representation)? })
 }
+fn reference(value: &ContextRef) -> JsonValue {
+    object([("context", string(value.context.as_str())), ("seq", number(value.seq)), ("digest", string(value.digest))])
+}
+fn read_reference(value: &JsonValue) -> Result<ContextRef, CaptureError> {
+    Ok(ContextRef { context: ContextId::parse(field(value, "context")?).ok_or_else(bad)?,
+        seq: uint(value, "seq")?, digest: dig(value, "digest")? })
+}
+fn invocation_end(value: InvocationEnd) -> JsonValue {
+    let (kind, detail) = match value {
+        InvocationEnd::TransportReturned => ("transport_returned", JsonValue::Null),
+        InvocationEnd::ProcessExited { code } => ("process_exited", number(code)),
+        InvocationEnd::ProcessReaped { signal } => ("process_reaped", number(signal)),
+    };
+    object([("kind", string(kind)), ("detail", detail)])
+}
+fn read_invocation_end(value: &JsonValue) -> Result<InvocationEnd, CaptureError> {
+    let detail = get(value, "detail")?;
+    let result = match field(value, "kind")? {
+        "transport_returned" if detail == &JsonValue::Null => InvocationEnd::TransportReturned,
+        "process_exited" => InvocationEnd::ProcessExited { code: u8::try_from(unsigned(detail)?).map_err(|_| bad())? },
+        "process_reaped" => InvocationEnd::ProcessReaped { signal: u8::try_from(unsigned(detail)?).map_err(|_| bad())? },
+        _ => return Err(bad()),
+    };
+    if invocation_end(result) != *value { return Err(bad()); } Ok(result)
+}
+fn termination(value: &TerminationRecord) -> JsonValue {
+    object([("request_id", string(value.request_id)), ("reserved", reference(&value.reserved)),
+        ("invocation", string(value.invocation)), ("started_at", at(value.started_at)),
+        ("deadline", at(value.deadline)), ("ended_at", at(value.ended_at)), ("end", invocation_end(value.end)),
+        ("evidence", checkpoint(&value.evidence))])
+}
+fn read_termination(value: &JsonValue) -> Result<TerminationRecord, CaptureError> {
+    Ok(TerminationRecord { request_id: dig(value, "request_id")?, reserved: read_reference(get(value, "reserved")?)?,
+        invocation: dig(value, "invocation")?, started_at: timestamp(get(value, "started_at")?)?,
+        deadline: timestamp(get(value, "deadline")?)?, ended_at: timestamp(get(value, "ended_at")?)?,
+        end: read_invocation_end(get(value, "end")?)?, evidence: read_checkpoint(get(value, "evidence")?)? })
+}
+fn reconciliation(value: &ReconciliationRecord) -> JsonValue {
+    object([("input", string(value.input)), ("termination", termination(&value.termination)),
+        ("prior_observation", optional(value.prior_observation.as_ref(), reference)),
+        ("admission", admission(&value.admission)), ("retry_not_before", at(value.retry_not_before))])
+}
+fn read_reconciliation(value: &JsonValue) -> Result<ReconciliationRecord, CaptureError> {
+    Ok(ReconciliationRecord { input: dig(value, "input")?, termination: read_termination(get(value, "termination")?)?,
+        prior_observation: maybe(get(value, "prior_observation")?, read_reference)?,
+        admission: read_admission(get(value, "admission")?)?, retry_not_before: timestamp(get(value, "retry_not_before")?)? })
+}
 fn event(value: &Event) -> JsonValue {
     let (kind, record) = match &value.kind { EventKind::Dispatch(d) => ("dispatch", dispatch(d)),
-        EventKind::Complete(c) => ("complete", completion(c)), EventKind::Fence => ("fence", JsonValue::Null) };
+        EventKind::Complete(c) => ("complete", completion(c)), EventKind::Reconcile(r) => ("reconcile", reconciliation(r)),
+        EventKind::Fence => ("fence", JsonValue::Null) };
     object([("schema", string(SCHEMA)), ("world", string(&value.world)), ("principal", string(value.principal.as_str())),
         ("producer", string(&value.producer)), ("config", string(value.config)), ("genesis", at(value.genesis)), ("at", at(value.at)),
         ("policy", pins(&value.policy)), ("before", checkpoint(&value.before)), ("after", checkpoint(&value.after)),
@@ -311,6 +359,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event, CaptureError> {
     let record = get(&value, "record")?;
     let kind = match field(&value, "kind")? { "dispatch" => EventKind::Dispatch(read_dispatch(record)?),
         "complete" => EventKind::Complete(read_completion(record)?), "fence" if record == &JsonValue::Null => EventKind::Fence,
+        "reconcile" => EventKind::Reconcile(read_reconciliation(record)?),
         _ => return Err(bad()) };
     let result = Event { world: world(get(&value, "world")?)?, principal: id(get(&value, "principal")?)?, producer: field(&value, "producer")?.into(),
         config: dig(&value, "config")?, genesis: timestamp(get(&value, "genesis")?)?, at: timestamp(get(&value, "at")?)?,

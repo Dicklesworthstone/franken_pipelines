@@ -8,7 +8,7 @@
 #[path = "harvest_codec.rs"]
 mod codec;
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, io::Read};
 use fpline_claim::{
     ClaimError, DisclosureForm, Existence, GuardedOutput, Label, Projected, Recipient,
     RightsManifest, ScopeId, SourceRights, SourceSha256, ViewContext, guard,
@@ -31,6 +31,7 @@ const EVENT_KIND: &str = "harvest.store.event";
 const BEFORE_KIND: &str = "harvest.store.governor.before";
 const AFTER_KIND: &str = "harvest.store.governor.after";
 const RAW_KIND: &str = "harvest.store.raw";
+const TERMINATION_KIND: &str = "harvest.store.termination";
 const LANE: &str = "harvest";
 
 /// One persisted budget owner. A different principal, world or producer cannot
@@ -117,6 +118,59 @@ pub struct PendingCapture {
     pub dispatched_at: Instant,
 }
 
+pub const MAX_TERMINATION_EVIDENCE_BYTES: usize = 65_536;
+pub const MAX_INVOCATION_SECONDS: i64 = 3_600;
+
+/// An actual terminal observation from the transport owner. A timer firing, a
+/// missing response or a harvester restart is deliberately not a terminal kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InvocationEnd {
+    /// The send/read operation returned and its connection has been closed.
+    TransportReturned,
+    /// The finite client process exited and its owner observed that exit.
+    ProcessExited { code: u8 },
+    /// The owner observed/reaped the client after termination by this signal.
+    ProcessReaped { signal: u8 },
+}
+
+/// Source-owner handoff for one finite invocation that has actually ended.
+/// `evidence` is the owner's retained execution/termination receipt, never a
+/// timeout estimate. The owner must bind the invocation to this exact durable
+/// reservation and stop/reap it before constructing this report. This API does
+/// not inspect another process or authenticate an external transport receipt.
+pub struct TerminatedInvocation {
+    pub request_id: Digest,
+    pub reserved: ContextRef,
+    pub invocation: Digest,
+    pub started_at: Instant,
+    pub deadline: Instant,
+    pub ended_at: Instant,
+    pub end: InvocationEnd,
+    pub evidence: Vec<u8>,
+}
+impl fmt::Debug for TerminatedInvocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TerminatedInvocation").field("request_id", &self.request_id)
+            .field("invocation", &self.invocation).field("end", &self.end).finish_non_exhaustive()
+    }
+}
+
+/// An uncertain acquisition remains uncertain after reconciliation. This
+/// receipt only proves the recorded budget transition and retained owner
+/// termination evidence; it admits no raw bytes and advances no coverage.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReconciledCapture {
+    pub request_id: Digest,
+    pub plan: Digest,
+    pub reserved: ContextRef,
+    pub prior_observation: Option<ContextRef>,
+    pub committed: ContextRef,
+    pub invocation: Digest,
+    pub evidence_digest: Digest,
+    pub ended_at: Instant,
+    pub retry_not_before: Instant,
+}
+
 /// A non-cloneable transport handoff. Only a newly committed reservation can
 /// construct this value; replay returns a receipt or a pending disposition.
 pub struct DurableRequest {
@@ -135,7 +189,10 @@ impl fmt::Debug for DurableRequest {
     }
 }
 #[derive(Debug)]
-pub enum PrepareOutcome { Dispatch(DurableRequest), Recorded(CaptureReceipt), Pending(PendingCapture) }
+pub enum PrepareOutcome {
+    Dispatch(DurableRequest), Recorded(CaptureReceipt), Pending(PendingCapture),
+    Reconciled(ReconciledCapture),
+}
 
 pub struct CapturedBytes { bytes: Vec<u8>, metadata: RawMetadata, receipt: CaptureReceipt }
 impl CapturedBytes {
@@ -202,7 +259,18 @@ struct CompletionRecord {
     representation: Option<RepresentationSnapshot>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum EventKind { Dispatch(DispatchRecord), Complete(CompletionRecord), Fence }
+struct TerminationRecord {
+    request_id: Digest, reserved: ContextRef, invocation: Digest,
+    started_at: Instant, deadline: Instant, ended_at: Instant, end: InvocationEnd,
+    evidence: Checkpoint,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ReconciliationRecord {
+    input: Digest, termination: TerminationRecord, prior_observation: Option<ContextRef>,
+    admission: AdmissionRecord, retry_not_before: Instant,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum EventKind { Dispatch(DispatchRecord), Complete(CompletionRecord), Reconcile(ReconciliationRecord), Fence }
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Event {
     world: WorldId, principal: ScopeId, producer: String, config: Digest,
@@ -210,7 +278,8 @@ struct Event {
 }
 impl Event {
     fn subject(&self) -> String {
-        match &self.kind { EventKind::Dispatch(d) => d.request_id.to_hex(), EventKind::Complete(c) => c.request_id.to_hex(), EventKind::Fence => "policy".into() }
+        match &self.kind { EventKind::Dispatch(d) => d.request_id.to_hex(), EventKind::Complete(c) => c.request_id.to_hex(),
+            EventKind::Reconcile(r) => r.termination.request_id.to_hex(), EventKind::Fence => "policy".into() }
     }
     fn raw(&self) -> Option<&RawRecord> { match &self.kind { EventKind::Complete(c) => c.raw.as_ref(), _ => None } }
 }
@@ -221,6 +290,7 @@ struct CaptureState {
     governor: Governor, genesis: Instant, at: Instant, policy: Option<PolicyPins>,
     dispatches: BTreeMap<Digest, Recorded<DispatchRecord>>,
     completions: BTreeMap<Digest, Recorded<CompletionRecord>>,
+    reconciliations: BTreeMap<Digest, Recorded<ReconciliationRecord>>,
     captures: BTreeMap<Digest, RawRecord>, representations: BTreeMap<Digest, RepresentationSnapshot>,
     plans: BTreeMap<String, Digest>,
 }
@@ -294,11 +364,18 @@ impl<'a> GovernedCaptureStore<'a> {
         let id = plan.request_id(slot, attempt)?;
         if let Some(old) = self.state.dispatches.get(&id) {
             let old = old.clone();
+            if let Some(record) = self.state.reconciliations.get(&id)
+                && !matches!(guard_record(&record.value.admission, context, || ())?, Projected::Visible(())) {
+                return Ok(Projected::NotFound);
+            }
             return flatten(guard_record(&old.value.admission, context, || {
                 if old.value.plan != plan.fingerprint() || old.value.key != plan.idempotency_key()
                     || old.value.admission.request != request.fingerprint() || old.value.pipeline_day != pipeline_day
                     || !old.value.admission.same_material(&view)
                 { return Err(CaptureError::Conflict("request identity was already committed with different inputs")); }
+                if let Some(record) = self.state.reconciliations.get(&id) {
+                    return self.state.reconciled_receipt(record).map(PrepareOutcome::Reconciled);
+                }
                 Ok(match self.state.completions.get(&id) {
                     Some(done) => PrepareOutcome::Recorded(self.state.receipt(done)?),
                     None => PrepareOutcome::Pending(PendingCapture { request_id: id, plan: old.value.plan, reserved: old.committed, dispatched_at: old.at }),
@@ -350,6 +427,9 @@ impl<'a> GovernedCaptureStore<'a> {
     ) -> Result<Projected<CaptureReceipt>, CaptureError> {
         self.check_mutation(context, time)?;
         self.check_request(request)?;
+        if self.state.reconciliations.contains_key(&request.request_id()) {
+            return Err(CaptureError::Conflict("a reconciled invocation cannot accept later transport evidence"));
+        }
         let pins = PolicyPins::current(catalog, policy, context);
         self.check_policy(&pins)?;
         let input = response_input(&response)?;
@@ -385,6 +465,9 @@ impl<'a> GovernedCaptureStore<'a> {
     ) -> Result<Projected<CaptureReceipt>, CaptureError> {
         self.check_mutation(context, time)?;
         self.check_request(request)?;
+        if self.state.reconciliations.contains_key(&request.request_id()) {
+            return Err(CaptureError::Conflict("a reconciled invocation cannot accept later transport evidence"));
+        }
         let pins = PolicyPins::current(catalog, policy, context); self.check_policy(&pins)?;
         let mut bytes = b"fpline.harvest.failure-input/1\0".to_vec(); bytes.extend_from_slice(&failed_at.unix_seconds().to_le_bytes());
         let input = hash(&bytes);
@@ -397,6 +480,85 @@ impl<'a> GovernedCaptureStore<'a> {
         self.persist(EventKind::Complete(record), next, pins, time)?;
         let done = self.state.completions.get(&request.request_id()).ok_or(CaptureError::Integrity("committed failure missing"))?;
         self.project_receipt(done, &request.request, catalog, policy, context)
+    }
+
+    /// Reconcile a recovered pending request or a retained uncertain response
+    /// only after its source owner supplies actual finite-invocation termination
+    /// evidence. Merely reaching `deadline` does not call this method and cannot
+    /// release a reservation. The old request is never dispatched again, its
+    /// spent token is not refunded, and a retry is a new admitted ordinal after
+    /// the governor's deterministic failure backoff.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconcile_terminated(
+        &mut self, request: &SourceRequest, termination: &TerminatedInvocation,
+        catalog: &SourceCatalog, policy: &SourcePolicy, context: &ViewContext<'_>, time: TimeEvidence,
+    ) -> Result<Projected<ReconciledCapture>, CaptureError> {
+        // Resolve current source and disclosure permission before looking up
+        // another request or exposing any termination/state diagnostics.
+        let Some(admission) = visible(catalog.admit(request, policy, context)?)? else { return Ok(Projected::NotFound); };
+        let Some(view) = visible(admission.project(catalog, policy, context)?)? else { return Ok(Projected::NotFound); };
+        let Some(dispatch) = self.state.dispatches.get(&termination.request_id).cloned() else { return Ok(Projected::NotFound); };
+        if !matches!(guard_record(&dispatch.value.admission, context, || ())?, Projected::Visible(())) {
+            return Ok(Projected::NotFound);
+        }
+        if context.viewer.world() != &self.scope.world || context.viewer.recipient() != &Recipient::Principal(self.scope.principal.clone()) {
+            return Err(CaptureError::ScopeMismatch);
+        }
+        if self.stopped || self.ledger.is_degraded(ContextId::CellSrc).is_some() { return Err(CaptureError::Stopped); }
+        let pins = PolicyPins::current(catalog, policy, context);
+        self.check_policy(&pins)?;
+        if dispatch.committed != termination.reserved || dispatch.value.admission.request != request.fingerprint()
+            || !dispatch.value.admission.same_material(&view) {
+            return Err(CaptureError::Conflict("termination does not belong to this admitted reservation"));
+        }
+        if termination.evidence.is_empty() || termination.evidence.len() > MAX_TERMINATION_EVIDENCE_BYTES {
+            return Err(CaptureError::Invalid("termination requires 1..65536 bytes of retained owner evidence"));
+        }
+        let mut ended = TerminationRecord {
+            request_id: termination.request_id, reserved: termination.reserved, invocation: termination.invocation,
+            started_at: termination.started_at, deadline: termination.deadline, ended_at: termination.ended_at,
+            end: termination.end, evidence: Checkpoint { root: Digest::from_bytes([0; 32]), digest: hash(&termination.evidence) },
+        };
+        validate_termination(&ended, dispatch.at, context.viewer.at())?;
+        let input = termination_input(&ended);
+        if let Some(old) = self.state.reconciliations.get(&termination.request_id) {
+            return flatten(guard_record(&old.value.admission, context, || {
+                if old.value.input != input { return Err(CaptureError::Conflict("a different termination is already committed for this request")); }
+                self.state.reconciled_receipt(old)
+            })?);
+        }
+        if let Some(old) = self.state.reconciliations.values().find(|old| old.value.termination.invocation == ended.invocation) {
+            if !matches!(guard_record(&old.value.admission, context, || ()), Ok(Projected::Visible(()))) {
+                return Ok(Projected::NotFound);
+            }
+            return Err(CaptureError::Conflict("a terminated invocation cannot reconcile a second request"));
+        }
+        self.check_mutation(context, time)?;
+        let prior_observation = match self.state.completions.get(&termination.request_id) {
+            Some(old) if old.value.disposition == CaptureDisposition::Uncertain => {
+                if old.value.retrieved_at > termination.ended_at {
+                    return Err(CaptureError::Invalid("transport termination precedes its retained response observation"));
+                }
+                Some(old.committed)
+            }
+            Some(_) => return Err(CaptureError::Conflict("an already completed acquisition cannot be reconciled again")),
+            None => None,
+        };
+        let mut next = self.state.governor.clone();
+        let reservation = next.pending(termination.request_id).cloned()
+            .ok_or(CaptureError::Integrity("unreconciled invocation has no spent reservation"))?;
+        let completed = next.complete(&reservation, TransportOutcome::Failure, None, time.observed_at())?;
+        let retry_not_before = completed.cooldown_until.into_iter().chain(completed.paused_until)
+            .fold(time.observed_at(), Instant::max);
+        let label = dispatch.value.admission.label.join(&view.data.label)?;
+        // Only now, after all authorization and semantic checks, retain bytes.
+        ended.evidence = self.put(&termination.evidence)?;
+        let record = ReconciliationRecord { input, termination: ended, prior_observation,
+            admission: AdmissionRecord::new(&view, label), retry_not_before };
+        self.persist(EventKind::Reconcile(record), next, pins, time)?;
+        let recorded = self.state.reconciliations.get(&termination.request_id)
+            .ok_or(CaptureError::Integrity("committed termination reconciliation missing"))?;
+        Ok(Projected::Visible(self.state.reconciled_receipt(recorded)?))
     }
 
     /// Open one selected committed capture under a fresh ReplayOpen admission.
@@ -431,6 +593,15 @@ impl<'a> GovernedCaptureStore<'a> {
         }
         if time.observed_at() != context.viewer.at() || time.observed_at() < self.state.at {
             return Err(CaptureError::Invalid("capture time must match its viewer and follow the durable history"));
+        }
+        // The source transition will be published in a multi-context anchor.
+        // Refuse an older record time before writing any CAS object or batch,
+        // rather than discovering the contradiction during anchor publication.
+        for context in self.ledger.all_heads().keys() {
+            if self.ledger.batches_for(*context).last().is_some_and(|batch|
+                batch.record_time.observed_at() > time.observed_at()) {
+                return Err(CaptureError::Invalid("capture record time precedes a retained authority head"));
+            }
         }
         Ok(())
     }
@@ -530,6 +701,9 @@ fn event_deltas(event: &Event, root: Digest, payload: Vec<u8>) -> Vec<DeltaRecor
     let mut deltas = vec![delta(EVENT_KIND, root, payload), delta(BEFORE_KIND, event.before.root, event.before.digest.as_bytes().to_vec()),
         delta(AFTER_KIND, event.after.root, event.after.digest.as_bytes().to_vec())];
     if let Some(raw) = event.raw() { deltas.push(delta(RAW_KIND, raw.handle.cas_root, raw.handle.content_digest.as_bytes().to_vec())); }
+    if let EventKind::Reconcile(record) = &event.kind {
+        deltas.push(delta(TERMINATION_KIND, record.termination.evidence.root, record.termination.evidence.digest.as_bytes().to_vec()));
+    }
     // LedgerBatch canonicalizes delta ordering before commit.
     deltas.sort(); deltas
 }
@@ -547,6 +721,44 @@ fn response_input(response: &ReceivedResponse<'_>) -> Result<Digest, CaptureErro
     bytes.extend_from_slice(hash(response.body).as_bytes()); bytes.push(u8::from(response.transfer_complete));
     bytes.extend_from_slice(&response.retrieved_at.unix_seconds().to_le_bytes()); Ok(hash(&bytes))
 }
+fn validate_termination(ended: &TerminationRecord, dispatched_at: Instant, observed_at: Instant) -> Result<(), CaptureError> {
+    let duration = ended.deadline.unix_seconds().checked_sub(ended.started_at.unix_seconds());
+    if ended.reserved.context != ContextId::CellSrc || ended.reserved.seq == 0
+        || ended.invocation == Digest::from_bytes([0; 32]) || ended.started_at < dispatched_at
+        || duration.is_none_or(|seconds| !(1..=MAX_INVOCATION_SECONDS).contains(&seconds))
+        || ended.ended_at < ended.started_at || ended.ended_at > observed_at
+        || matches!(ended.end, InvocationEnd::ProcessReaped { signal: 0 })
+    { return Err(CaptureError::Invalid("termination must bind an ended finite invocation of its exact reservation")); }
+    Ok(())
+}
+fn termination_input(ended: &TerminationRecord) -> Digest {
+    let mut bytes = b"fpline.harvest.terminated-invocation/1\0".to_vec();
+    bytes.extend_from_slice(ended.request_id.as_bytes());
+    bytes.extend_from_slice(ended.reserved.context.as_str().as_bytes());
+    bytes.extend_from_slice(&ended.reserved.seq.to_le_bytes());
+    bytes.extend_from_slice(ended.reserved.digest.as_bytes());
+    bytes.extend_from_slice(ended.invocation.as_bytes());
+    for at in [ended.started_at, ended.deadline, ended.ended_at] {
+        bytes.extend_from_slice(&at.unix_seconds().to_le_bytes());
+    }
+    match ended.end {
+        InvocationEnd::TransportReturned => bytes.extend_from_slice(&[0, 0]),
+        InvocationEnd::ProcessExited { code } => bytes.extend_from_slice(&[1, code]),
+        InvocationEnd::ProcessReaped { signal } => bytes.extend_from_slice(&[2, signal]),
+    }
+    bytes.extend_from_slice(ended.evidence.digest.as_bytes());
+    hash(&bytes)
+}
+fn verify_termination_evidence(cas: &CasStore, evidence: &Checkpoint) -> Result<(), CaptureError> {
+    let mut reader = cas.open_verified(evidence.root)?;
+    if !(1..=MAX_TERMINATION_EVIDENCE_BYTES as u64).contains(&reader.manifest().total_bytes) {
+        return Err(CaptureError::Integrity("retained termination evidence exceeds its bound"));
+    }
+    let mut bytes = Vec::with_capacity(reader.manifest().total_bytes as usize);
+    reader.read_to_end(&mut bytes).map_err(|_| CaptureError::Integrity("retained termination evidence cannot be read"))?;
+    if hash(&bytes) != evidence.digest { return Err(CaptureError::Integrity("retained termination evidence identity differs")); }
+    Ok(())
+}
 fn verify_raw(cas: &CasStore, raw: &RawRecord) -> Result<Vec<u8>, CaptureError> {
     let (_, bytes) = cas.get_verified(raw.handle.cas_root)?;
     if bytes.len() as u64 != raw.metadata.size || hash(&bytes) != raw.handle.content_digest
@@ -559,8 +771,17 @@ fn verify_raw(cas: &CasStore, raw: &RawRecord) -> Result<Vec<u8>, CaptureError> 
 impl CaptureState {
     fn empty(config: GovernorConfig, at: Instant) -> Self {
         Self { governor: Governor::new(config, at), genesis: at, at, policy: None,
-            dispatches: BTreeMap::new(), completions: BTreeMap::new(), captures: BTreeMap::new(),
+            dispatches: BTreeMap::new(), completions: BTreeMap::new(), reconciliations: BTreeMap::new(), captures: BTreeMap::new(),
             representations: BTreeMap::new(), plans: BTreeMap::new() }
+    }
+    fn reconciled_receipt(&self, recorded: &Recorded<ReconciliationRecord>) -> Result<ReconciledCapture, CaptureError> {
+        let record = &recorded.value;
+        let ended = &record.termination;
+        let dispatch = self.dispatches.get(&ended.request_id).ok_or(CaptureError::Integrity("reconciliation has no dispatch"))?;
+        Ok(ReconciledCapture { request_id: ended.request_id, plan: dispatch.value.plan,
+            reserved: ended.reserved, prior_observation: record.prior_observation, committed: recorded.committed,
+            invocation: ended.invocation, evidence_digest: ended.evidence.digest, ended_at: ended.ended_at,
+            retry_not_before: record.retry_not_before })
     }
     fn receipt(&self, done: &Recorded<CompletionRecord>) -> Result<CaptureReceipt, CaptureError> {
         let dispatch = self.dispatches.get(&done.value.request_id).ok_or(CaptureError::Integrity("completion has no dispatch"))?;
@@ -589,10 +810,16 @@ impl CaptureState {
             return Ok(Label::public());
         };
         let old = self.dispatches.get(&id).ok_or(CaptureError::Conflict("retry predecessor was not committed by this store"))?;
-        let done = self.completions.get(&id).ok_or(CaptureError::Conflict("pending predecessor cannot be retried"))?;
         if old.value.plan != plan || old.value.key != key || old.value.slot != slot {
             return Err(CaptureError::Conflict("retry predecessor belongs to another plan slot"));
         }
+        if let Some(reconciled) = self.reconciliations.get(&id) {
+            if action != AcquisitionAction::Retry || old.value.admission.endpoint != endpoint {
+                return Err(CaptureError::Conflict("reconciled uncertainty permits only a fresh admitted retry at its original endpoint"));
+            }
+            return Ok(reconciled.value.admission.label.clone());
+        }
+        let done = self.completions.get(&id).ok_or(CaptureError::Conflict("pending predecessor cannot be retried"))?;
         match (&done.value.disposition, action) {
             (CaptureDisposition::Response(ResponseDisposition::Redirect { location }), AcquisitionAction::Redirect) if location == endpoint => {},
             (CaptureDisposition::Response(ResponseDisposition::Rejected(_)), AcquisitionAction::Retry)
@@ -633,7 +860,8 @@ impl CaptureState {
             }
             EventKind::Complete(c) => {
                 let dispatch = self.dispatches.get(&c.request_id).ok_or(CaptureError::Integrity("completion precedes its dispatch"))?;
-                if self.completions.contains_key(&c.request_id) || c.retrieved_at < dispatch.at || c.retrieved_at > event.at {
+                if self.completions.contains_key(&c.request_id) || self.reconciliations.contains_key(&c.request_id)
+                    || c.retrieved_at < dispatch.at || c.retrieved_at > event.at {
                     return Err(CaptureError::Integrity("duplicate or impossible capture observation"));
                 }
                 let reservation = next.pending(c.request_id).cloned().ok_or(CaptureError::Integrity("completion has no pending budget reservation"))?;
@@ -692,6 +920,40 @@ impl CaptureState {
                     }
                 }
             }
+            EventKind::Reconcile(record) => {
+                let ended = &record.termination;
+                let dispatch = self.dispatches.get(&ended.request_id)
+                    .ok_or(CaptureError::Integrity("termination reconciliation precedes its reservation"))?;
+                if self.reconciliations.contains_key(&ended.request_id) || ended.reserved != dispatch.committed
+                    || self.reconciliations.values().any(|old| old.value.termination.invocation == ended.invocation)
+                    || record.input != termination_input(ended)
+                    || record.admission.request != dispatch.value.admission.request
+                    || record.admission.world != dispatch.value.admission.world
+                    || record.admission.source != dispatch.value.admission.source
+                    || record.admission.endpoint != dispatch.value.admission.endpoint
+                    || record.admission.sources != dispatch.value.admission.sources
+                    || record.admission.rights != dispatch.value.admission.rights
+                    || !record.admission.label.contains_all(&dispatch.value.admission.label)
+                    || !codec::admission_matches_event(&record.admission, event)
+                { return Err(CaptureError::Integrity("termination reconciliation differs from its exact admitted reservation")); }
+                validate_termination(ended, dispatch.at, event.at)?;
+                match self.completions.get(&ended.request_id) {
+                    Some(prior) if prior.value.disposition == CaptureDisposition::Uncertain
+                        && record.prior_observation == Some(prior.committed)
+                        && prior.value.retrieved_at <= ended.ended_at => {},
+                    None if record.prior_observation.is_none() => {},
+                    _ => return Err(CaptureError::Integrity("reconciliation must retain its original uncertain observation")),
+                }
+                verify_termination_evidence(cas, &ended.evidence)?;
+                let reservation = next.pending(ended.request_id).cloned()
+                    .ok_or(CaptureError::Integrity("termination reconciliation has no pending spent reservation"))?;
+                let complete = next.complete(&reservation, TransportOutcome::Failure, None, event.at)?;
+                let retry_not_before = complete.cooldown_until.into_iter().chain(complete.paused_until)
+                    .fold(event.at, Instant::max);
+                if record.retry_not_before != retry_not_before {
+                    return Err(CaptureError::Integrity("reconciliation does not preserve deterministic failure backoff"));
+                }
+            }
         }
         if next.checkpoint()? != after { return Err(CaptureError::Integrity("recorded governor checkpoint does not reproduce its actual transition")); }
         match &event.kind {
@@ -704,6 +966,9 @@ impl CaptureState {
                 if let Some(snapshot) = &c.representation { self.representations.insert(snapshot.binding, snapshot.clone()); }
                 self.completions.insert(c.request_id, Recorded { value: c.clone(), at: event.at, committed });
             }
+            EventKind::Reconcile(r) => {
+                self.reconciliations.insert(r.termination.request_id, Recorded { value: r.clone(), at: event.at, committed });
+            }
             EventKind::Fence => {},
         }
         self.governor = next; self.at = event.at; self.policy = Some(event.policy.clone());
@@ -713,6 +978,7 @@ impl CaptureState {
         match kind {
             EventKind::Dispatch(d) => if let Some(record) = self.dispatches.get_mut(&d.request_id) { record.committed = committed; },
             EventKind::Complete(c) => if let Some(record) = self.completions.get_mut(&c.request_id) { record.committed = committed; },
+            EventKind::Reconcile(r) => if let Some(record) = self.reconciliations.get_mut(&r.termination.request_id) { record.committed = committed; },
             EventKind::Fence => {},
         }
     }

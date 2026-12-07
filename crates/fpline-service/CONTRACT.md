@@ -226,3 +226,13 @@ loading, transport/session integration, publisher-time evidence, FilingAct
 construction, complete collection coverage and native durability qualification
 remain with their existing owners. Raw capture receipts grant none of those
 properties.
+
+### Recovery of interrupted acquisition
+
+`reconcile_terminated` completes the budget transition for a retained pending request or uncertain response only after the source owner supplies evidence that the finite transport invocation actually returned, exited or was reaped. A restart, elapsed deadline or missing response alone cannot release the reservation. The handoff binds the exact request, committed reservation, invocation identity, start/deadline/end times and 1–65,536 bytes of retained termination evidence. The invocation window is bounded to one hour; the owner still authenticates the external execution evidence.
+
+Reconciliation appends a separate durable event and preserves the original reservation and any uncertain response. It admits no raw bytes, advances no data coverage and refunds no budget. The actual governor applies deterministic failure backoff and pause rules. Replaying the original request returns `PrepareOutcome::Reconciled`; only the next freshly admitted retry ordinal for the same endpoint can dispatch after the backoff. A reconciled request rejects later transport completions, changed termination evidence conflicts, and one ended invocation cannot settle a second request.
+
+Current source and disclosure permissions are checked before reconciliation diagnostics. Stronger retained labels remain effective on replay and retries. Recovery verifies termination CAS evidence, causal references and before/after checkpoints, then independently reproduces the governor transition. Supplied record-time evidence must follow every retained context head before source mutations write any CAS bytes.
+
+`tests/harvest_recovery.rs` supplies seven synthetic integration cases using the real governor, CAS and ledger for crash/restart recovery, malformed responses, spent-token retention, retry backoff, invocation reuse, current rights and retained labels, evidence conflict/corruption and global record-time preflight. These authored tests do not establish live HTTP behavior or an executed Rust/gate result.
