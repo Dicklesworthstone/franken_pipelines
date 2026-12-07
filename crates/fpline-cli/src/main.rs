@@ -51,25 +51,30 @@ fn invoke(
 ) -> Result<Reply, SurfaceError> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
 
-    // Check daemon-backed M0 verbs first (never touches ambient files unless a daemon verb was named).
-    match client::parse_daemon_command(&words) {
-        Ok(Some(daemon_inv)) => {
-            let outcome = client::execute_daemon_invocation(&daemon_inv);
-            return Ok(Reply {
-                verb: daemon_inv.verb,
-                data: Fields::new(),
-                exit: outcome.exit,
-                human: outcome.human,
-                pre_encoded: Some(outcome.envelope_line),
-            });
-        }
-        Ok(None) => {}
-        Err(_) => return Err(SurfaceError::InvalidArgument),
+    if let [path @ .., option @ ("--schema" | "--help")] = words.as_slice()
+        && let Some(id) = catalog.verb_for_path(path)
+    {
+        let (verb, field, value, human) = if *option == "--help" {
+            let help = catalog.help(id)?;
+            ("faceplate.help", "help", JsonValue::string(&help), help)
+        } else {
+            let schema = catalog.output_schema(id)?;
+            let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
+            let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
+            ("faceplate.schema", "schema", schema.clone(), human)
+        };
+        return Ok(Reply {
+            verb,
+            data: Fields::from([(field.into(), value)]),
+            exit: ExitCode::Ok,
+            human,
+            pre_encoded: None,
+        });
     }
 
     let mut data = Fields::new();
     let (verb, human) = match words.as_slice() {
-        ["--help"] | ["stack", "show", "--help"] => {
+        ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
                 "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, log show|verify, anchor show|diff, repair prepare|run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, open list|show|resolve, forecast register|show|resolve, crosswalk normalize, packet prepare, explain <id>, cert show, snapshot export-public"
@@ -94,14 +99,21 @@ fn invoke(
             );
             ("faceplate.robot_docs", human)
         }
-        ["stack", "show", "--schema"] => {
-            let schema = catalog.output_schema(VERB)?;
-            let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
-            let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
-            data.insert("schema".into(), schema.clone());
-            ("faceplate.schema", human)
-        }
         _ => {
+            match client::parse_daemon_command(&words) {
+                Ok(Some(daemon_inv)) => {
+                    let outcome = client::execute_daemon_invocation(&daemon_inv);
+                    return Ok(Reply {
+                        verb: daemon_inv.verb,
+                        data: Fields::new(),
+                        exit: outcome.exit,
+                        human: outcome.human,
+                        pre_encoded: Some(outcome.envelope_line),
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => return Err(SurfaceError::InvalidArgument),
+            }
             let mut argv = vec!["fpline".to_owned()];
             argv.extend_from_slice(args);
             let parsed = catalog.parse_cli(&argv)?;

@@ -285,6 +285,13 @@ impl<H> SurfaceCatalog<H> {
         Ok(self.command(verb)?.binding.input.schema())
     }
 
+    /// Resolve a complete installed CLI path without parsing invocation arguments.
+    pub fn verb_for_path(&self, words: &[&str]) -> Option<&str> {
+        self.commands.values()
+            .find(|command| command.words.iter().map(String::as_str).eq(words.iter().copied()))
+            .map(|command| command.row.id.as_str())
+    }
+
     /// Registered output contract for discovery and the CLI's --schema path.
     pub fn output_schema(&self, verb: &str) -> Result<&JsonValue, SurfaceError> {
         let command = self.command(verb)?;
