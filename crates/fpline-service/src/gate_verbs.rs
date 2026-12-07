@@ -87,16 +87,11 @@ fn parse_cohort_digest_arg(args: &BTreeMap<String, JsonValue>, default: Digest) 
     match args.get("cohort_digest") {
         None | Some(JsonValue::Null) => Ok(default),
         Some(JsonValue::String(s)) => {
-            let t = s.trim();
-            if t.is_empty() { return Err("cohort_digest must not be empty."); }
-            if let Ok(d) = Digest::parse_hex(t) {
-                if d.as_bytes() == &[0u8; 32] { return Err("cohort_digest must be non-zero."); }
-                Ok(d)
-            } else {
-                Ok(hash(t.as_bytes()))
-            }
+            let d = Digest::parse_hex(s.trim()).map_err(|_| "cohort_digest must be a 64-hex BLAKE3 digest.")?;
+            if d.as_bytes() == &[0u8; 32] { return Err("cohort_digest must be non-zero."); }
+            Ok(d)
         }
-        Some(_) => Err("cohort_digest must be a string."),
+        Some(_) => Err("cohort_digest must be a 64-hex string."),
     }
 }
 
@@ -164,21 +159,39 @@ impl ServiceNode {
                         .and_then(|s| Digest::parse_hex(s).ok())
                         .filter(|d| d.as_bytes() != &[0u8; 32])
                 };
+                let mut digests_ok = true;
+                let parse_strict_opt_dig = |k: &str, ok: &mut bool| match map.get(k) {
+                    None | Some(JsonValue::Null) => None,
+                    Some(JsonValue::String(s)) => match Digest::parse_hex(s.trim()) {
+                        Ok(d) if d.as_bytes() != &[0u8; 32] => Some(d),
+                        _ => { *ok = false; None }
+                    },
+                    Some(_) => { *ok = false; None }
+                };
                 let log_opt = parse_opt_dig("log_digest");
                 let trace_opt = parse_opt_dig("trace_digest");
-                let log_valid = log_opt.is_some() && trace_opt.is_some();
                 let anchor_digest = parse_opt_dig("anchor_digest").unwrap_or(Digest::from_bytes([0u8; 32]));
                 let cited_prerequisites: Vec<String> = match map.get("cited_prerequisites") {
                     Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect(),
                     _ => Vec::new(),
                 };
-                let catalogue_plan_digest = parse_opt_dig("catalogue_plan_digest");
-                let input_digests: Vec<Digest> = match map.get("input_digests") {
-                    Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok())).filter(|d| d.as_bytes() != &[0u8; 32]).collect(),
-                    _ => Vec::new(),
-                };
-                let filing_cohort_digest = parse_opt_dig("filing_cohort_digest");
-                let registry_digest = parse_opt_dig("registry_digest");
+                let catalogue_plan_digest = parse_strict_opt_dig("catalogue_plan_digest", &mut digests_ok);
+                let mut input_digests = Vec::new();
+                match map.get("input_digests") {
+                    None | Some(JsonValue::Null) => {}
+                    Some(JsonValue::Array(arr)) => {
+                        for v in arr {
+                            match v.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok()) {
+                                Some(d) if d.as_bytes() != &[0u8; 32] => input_digests.push(d),
+                                _ => { digests_ok = false; }
+                            }
+                        }
+                    }
+                    Some(_) => { digests_ok = false; }
+                }
+                let filing_cohort_digest = parse_strict_opt_dig("filing_cohort_digest", &mut digests_ok);
+                let registry_digest = parse_strict_opt_dig("registry_digest", &mut digests_ok);
+                let log_valid = log_opt.is_some() && trace_opt.is_some() && digests_ok;
                 out.push(CommittedGateRecord {
                     record_id: json_str(&map, "record_id"),
                     seq: batch.seq,
@@ -639,6 +652,17 @@ impl ServiceNode {
             return mismatch("CAS payload for pinned gate record is not a valid JSON object.");
         };
         let cas_matches = |k: &str, expected: &str| cas_map.get(k).and_then(JsonValue::as_str) == Some(expected);
+        let cas_opt_dig_matches = |k: &str, expected: Option<Digest>| match (cas_map.get(k), expected) {
+            (None | Some(JsonValue::Null), None) => true,
+            (Some(JsonValue::String(s)), Some(d)) => Digest::parse_hex(s.trim()).ok() == Some(d),
+            _ => false,
+        };
+        let cas_inputs_ok = match cas_map.get("input_digests") {
+            None | Some(JsonValue::Null) => rec.input_digests.is_empty(),
+            Some(JsonValue::Array(a)) => a.len() == rec.input_digests.len()
+                && a.iter().zip(&rec.input_digests).all(|(v, d)| v.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok()) == Some(*d)),
+            Some(_) => false,
+        };
         if !cas_matches("record_id", &rec.record_id)
             || !cas_matches("gate_id", &rec.gate_id)
             || !cas_matches("stage", &rec.stage)
@@ -647,6 +671,10 @@ impl ServiceNode {
             || !cas_matches("build_profile", &rec.build_profile)
             || !cas_matches("log_digest", &rec.log_digest.to_hex())
             || !cas_matches("trace_digest", &rec.trace_digest.to_hex())
+            || !cas_opt_dig_matches("filing_cohort_digest", rec.filing_cohort_digest)
+            || !cas_opt_dig_matches("registry_digest", rec.registry_digest)
+            || !cas_opt_dig_matches("catalogue_plan_digest", rec.catalogue_plan_digest)
+            || !cas_inputs_ok
         {
             return mismatch("CAS payload contents disagree with committed CELL-GATE witness fields.");
         }

@@ -767,7 +767,7 @@ impl ServiceNode {
         };
         let stage_mode = stage_flag
             || legacy_stage_flag
-            || args.get("endpoint").and_then(JsonValue::as_str).is_some();
+            || args.get("endpoint").is_some_and(|v| !matches!(v, JsonValue::Null));
 
         if stage_mode {
             if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) {
@@ -863,13 +863,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("survey.source.harvest", &e);
         }
-        if let Err(e) = self.drain_harvester_outbox() {
-            let (code, name, exit) = if e.contains("FPLINE-REF-560") {
-                (560, "KeyConflict", ExitCode::Conflict)
-            } else {
-                (542, "OutboxDrainFailed", ExitCode::Degraded)
+        if let Err(e) = self.drain_harvester_outbox_typed() {
+            let (code, name, exit, msg) = match e {
+                crate::daemon::OutboxDrainError::KeyConflict(m) => (560, "KeyConflict", ExitCode::Conflict, m),
+                crate::daemon::OutboxDrainError::Other(m) => (542, "OutboxDrainFailed", ExitCode::Degraded, m),
             };
-            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", code, name, &e, exit, vec![]);
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", code, name, &msg, exit, vec![]);
         }
         let filter_source = match optional_opt_str_arg(args, "source_key") {
             Ok(v) => v,

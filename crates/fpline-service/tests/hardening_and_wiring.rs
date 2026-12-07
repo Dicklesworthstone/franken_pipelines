@@ -558,3 +558,259 @@ fn forecast_resolve_enforces_strict_rfc6962_merkle_proof_and_rejects_legacy_when
     let (op_exit, _) = call(&mut node, &cred, "survey.source.harvest", BTreeMap::new(), None);
     assert_eq!(op_exit, ExitCode::Degraded);
 }
+
+#[cfg(feature = "m0")]
+#[test]
+fn wave4_crypto_sig_verifier_nowcast_demotion_pure_tariff_cas_and_typed_drain() {
+    use fpline_core::hash::{hash, keyed_hash};
+    use fpline_forecast::{
+        ParsedMerkleProof, ReceiptSignatureVerifier, encode_merkle_proof_frame,
+        encode_sth_signed_bytes, merkle_leaf_hash_blake3, real_lane::CALENDAR_2027_START_UNIX,
+    };
+    use std::sync::Arc;
+
+    struct HmacVerifier {
+        anchor: fpline_core::Digest,
+        key: [u8; 32],
+    }
+    impl ReceiptSignatureVerifier for HmacVerifier {
+        fn verify_signature(
+            &self,
+            _auth: &str,
+            anchor: fpline_core::Digest,
+            msg: &[u8],
+            sig: &[u8],
+        ) -> Result<(), &'static str> {
+            if anchor != self.anchor { return Err("wrong anchor"); }
+            if sig == keyed_hash(&self.key, msg).as_bytes() { Ok(()) } else { Err("bad sig") }
+        }
+    }
+
+    let der_tlv = |tag: u8, body: &[u8]| {
+        let mut out = vec![tag];
+        if body.len() < 128 {
+            out.push(body.len() as u8);
+        } else {
+            out.push(0x81);
+            out.push(body.len() as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    };
+
+    let dir = temp_dir("w4_crypto");
+    let mut node =
+        ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [19u8; 32], None).expect("open");
+    let cred = node.sessions_mut().issue(
+        "op-w4",
+        all_roles(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    // 1. Live ReceiptSignatureVerifier: forged 1-byte sig refused 608; real signed FPLMKL01 -> rfc6962_merkle_sig_verified!
+    let anchor = hash(b"w4-live-anchor");
+    let key = *hash(b"w4-live-key").as_bytes();
+    node.set_receipt_signature_verifier(Some(Arc::new(HmacVerifier { anchor, key })));
+    let (re, renv) = call(
+        &mut node, &cred, "forecast.register",
+        BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-W4-SIG")),
+            ("respondent_id".into(), JsonValue::string("C000201")),
+            ("law_kind".into(), JsonValue::string("bernoulli")),
+            ("event".into(), JsonValue::string("ev_sig")),
+            ("probability".into(), JsonValue::string("0.70")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(CALENDAR_2027_START_UNIX as u64)),
+        ]),
+        Some("fpline1:sho.deplocal.1:fcst:C000201:Q-W4-SIG:REG:g0"),
+    );
+    assert_eq!(re, ExitCode::Ok);
+    let reg_id = renv.get("data").and_then(|d| d.get("registration_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let cmt_hex = renv.get("data").and_then(|d| d.get("commitment_digest")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let cmt_dig = fpline_core::Digest::parse_hex(&cmt_hex).unwrap();
+    let rcpt_ts = CALENDAR_2027_START_UNIX - 3_600;
+    let disc_ts = CALENDAR_2027_START_UNIX + 86_400;
+    let mut leaf = Vec::with_capacity(40);
+    leaf.extend_from_slice(cmt_dig.as_bytes());
+    leaf.extend_from_slice(&rcpt_ts.to_le_bytes());
+    let root = merkle_leaf_hash_blake3(&leaf);
+    let forged = encode_merkle_proof_frame(&ParsedMerkleProof {
+        leaf_index: 0, tree_size: 1, expected_root: root, audit_path: vec![], signature: vec![0x99],
+    });
+    let forged_hex: String = forged.iter().map(|b| format!("{b:02x}")).collect();
+    let (fe, fenv) = call(
+        &mut node, &cred, "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("receipt_kind".into(), JsonValue::string("transparency_log")),
+            ("log_id".into(), JsonValue::string("tlog.w4")),
+            ("checkpoint_index".into(), JsonValue::unsigned(0)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned(rcpt_ts as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(anchor.to_hex())),
+            ("proof_hex".into(), JsonValue::string(&forged_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(&forged).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(hash(b"obs-w4").to_hex())),
+            ("outcome_occurred".into(), JsonValue::Bool(true)),
+            ("strict_receipt".into(), JsonValue::Bool(true)),
+        ]),
+        None,
+    );
+    assert_eq!(fe, ExitCode::Authorization);
+    assert_eq!(fenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-608")));
+
+    let sth = encode_sth_signed_bytes("tlog.w4", 1, rcpt_ts, &root);
+    let real_sig = keyed_hash(&key, &sth).as_bytes().to_vec();
+    let signed_frame = encode_merkle_proof_frame(&ParsedMerkleProof {
+        leaf_index: 0, tree_size: 1, expected_root: root, audit_path: vec![], signature: real_sig,
+    });
+    let signed_hex: String = signed_frame.iter().map(|b| format!("{b:02x}")).collect();
+    let (se, senv) = call(
+        &mut node, &cred, "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("receipt_kind".into(), JsonValue::string("transparency_log")),
+            ("log_id".into(), JsonValue::string("tlog.w4")),
+            ("checkpoint_index".into(), JsonValue::unsigned(0)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned(rcpt_ts as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(anchor.to_hex())),
+            ("proof_hex".into(), JsonValue::string(&signed_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(&signed_frame).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(hash(b"obs-w4").to_hex())),
+            ("outcome_occurred".into(), JsonValue::Bool(true)),
+            ("strict_receipt".into(), JsonValue::Bool(true)),
+        ]),
+        None,
+    );
+    assert_eq!(se, ExitCode::Ok, "signed strict resolve failed: {senv:?}");
+    assert_eq!(senv.get("data").and_then(|d| d.get("receipt_verification_mode")).and_then(JsonValue::as_str), Some("rfc6962_merkle_sig_verified"));
+    assert_eq!(senv.get("data").and_then(|d| d.get("disposition")).and_then(JsonValue::as_str), Some("counted"));
+
+    // 2. DER RFC 3161 genTime = target_start - 2s + Accuracy 5s -> latest_defensible >= target_start -> demoted to nowcast!
+    let (re2, renv2) = call(
+        &mut node, &cred, "forecast.register",
+        BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-W4-ACC")),
+            ("respondent_id".into(), JsonValue::string("C000202")),
+            ("law_kind".into(), JsonValue::string("bernoulli")),
+            ("event".into(), JsonValue::string("ev_acc")),
+            ("probability".into(), JsonValue::string("0.55")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(CALENDAR_2027_START_UNIX as u64)),
+        ]),
+        None,
+    );
+    assert_eq!(re2, ExitCode::Ok);
+    let reg2_id = renv2.get("data").and_then(|d| d.get("registration_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let cmt2_dig = fpline_core::Digest::parse_hex(renv2.get("data").and_then(|d| d.get("commitment_digest")).and_then(JsonValue::as_str).unwrap()).unwrap();
+    let alg = der_tlv(0x30, &der_tlv(0x06, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]));
+    let mut mi = alg;
+    mi.extend_from_slice(&der_tlv(0x04, cmt2_dig.as_bytes()));
+    let mut tst_seq = der_tlv(0x02, &[1]);
+    tst_seq.extend_from_slice(&der_tlv(0x06, &[0x2a, 0x03]));
+    tst_seq.extend_from_slice(&der_tlv(0x30, &mi));
+    tst_seq.extend_from_slice(&der_tlv(0x02, &[7]));
+    tst_seq.extend_from_slice(&der_tlv(0x18, b"20261231235958Z")); // CALENDAR_2027_START_UNIX - 2
+    tst_seq.extend_from_slice(&der_tlv(0x30, &der_tlv(0x02, &[5]))); // Accuracy = 5s -> +3s into 2027!
+    let tst_der = der_tlv(0x30, &tst_seq);
+    let tst_sig = keyed_hash(&key, &tst_der).as_bytes().to_vec();
+    let mut env_body = der_tlv(0x04, &tst_der);
+    env_body.extend_from_slice(&der_tlv(0x04, &tst_sig));
+    let tsa_env = der_tlv(0x30, &env_body);
+    let tsa_hex: String = tsa_env.iter().map(|b| format!("{b:02x}")).collect();
+    let (ae, aenv) = call(
+        &mut node, &cred, "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg2_id)),
+            ("receipt_kind".into(), JsonValue::string("rfc3161_tsa")),
+            ("tsa_authority".into(), JsonValue::string("tsa.w4")),
+            ("receipt_unix_secs".into(), JsonValue::unsigned((CALENDAR_2027_START_UNIX - 2) as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(anchor.to_hex())),
+            ("proof_hex".into(), JsonValue::string(&tsa_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(&tsa_env).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(hash(b"obs-w4-2").to_hex())),
+            ("outcome_occurred".into(), JsonValue::Bool(false)),
+            ("strict_receipt".into(), JsonValue::Bool(true)),
+        ]),
+        None,
+    );
+    assert_eq!(ae, ExitCode::Ok, "signed TSA resolve failed: {aenv:?}");
+    assert_eq!(aenv.get("data").and_then(|d| d.get("receipt_verification_mode")).and_then(JsonValue::as_str), Some("rfc3161_der_sig_verified"));
+    assert_eq!(aenv.get("data").and_then(|d| d.get("disposition")).and_then(JsonValue::as_str), Some("nowcast"));
+
+    // 3. tariff_doc CAS root MUST NOT depend on idempotency key; try_register_certificate rejects conflict;
+    //    malformed cohort_digest -> 201; non-string endpoint -> 201; filename FPLINE-REF-560.json cannot spoof 560!
+    let t_args = BTreeMap::from([
+        ("record_kind".into(), JsonValue::string("tariff_doc")),
+        ("tariff_id".into(), JsonValue::string("trf_pure_1")),
+        ("pipeline_id".into(), JsonValue::string("C000118")),
+        ("section_id".into(), JsonValue::string("GT&C-1")),
+        ("title".into(), JsonValue::string("Pressure")),
+        ("body".into(), JsonValue::string("Minimum delivery pressure 800 psig.")),
+        ("effective_utc_ns".into(), JsonValue::unsigned(1_751_328_000_000_000_000)),
+    ]);
+    let (te1, tenv1) = call(&mut node, &cred, "filing.ingest", t_args.clone(), Some("fpline1:sho.deplocal.1:fil:C000118:trf_pure_1:A:g0"));
+    let (te2, tenv2) = call(&mut node, &cred, "filing.ingest", t_args, Some("fpline1:sho.deplocal.1:fil:C000118:trf_pure_1:B:g0"));
+    assert_eq!(te1, ExitCode::Ok);
+    assert_eq!(te2, ExitCode::Ok);
+    assert_eq!(
+        tenv1.get("data").and_then(|d| d.get("cas_root")),
+        tenv2.get("data").and_then(|d| d.get("cas_root"))
+    );
+
+    let cert = fpline_service::CertificateRecord {
+        cert_id: "cert_w4_1".into(), subject: "M0".into(), anchor_id: "anc_1".into(),
+        gate_id: "GATE-RB-01".into(), digest_hex: hash(b"c1").to_hex(), durability_claim: "durable".into(),
+    };
+    node.try_register_certificate(cert.clone()).expect("first cert");
+    node.try_register_certificate(cert.clone()).expect("idempotent cert");
+    let mut cert_bad = cert;
+    cert_bad.digest_hex = hash(b"c2").to_hex();
+    assert!(node.try_register_certificate(cert_bad).unwrap_err().contains("560"));
+
+    let (ge, genv) = call(
+        &mut node, &cred, "gate.run",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("cohort_digest".into(), JsonValue::string("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg")),
+        ]),
+        None,
+    );
+    assert_eq!(ge, ExitCode::Usage);
+    assert_eq!(genv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+
+    // Non-Harvester with non-string endpoint: 123 enters stage_mode (refuses Authorization, never drains outbox),
+    // and Harvester role with endpoint: 123 refuses 201 MissingSourceKey/MissingEndpoint!
+    let (ee_unauth, _) = call(
+        &mut node, &cred, "survey.source.harvest",
+        BTreeMap::from([("endpoint".into(), JsonValue::unsigned(123))]),
+        None,
+    );
+    assert_eq!(ee_unauth, ExitCode::Authorization);
+    let harv_cred = node.sessions_mut().issue(
+        "harv-w4",
+        [ServiceRoleCap::Harvester].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let (ee, eenv) = call(
+        &mut node, &harv_cred, "survey.source.harvest",
+        BTreeMap::from([
+            ("source_key".into(), JsonValue::string("src.w4")),
+            ("endpoint".into(), JsonValue::unsigned(123)),
+        ]),
+        None,
+    );
+    assert_eq!(ee, ExitCode::Usage);
+    assert_eq!(eenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+
+    let outbox = dir.join("harvester").join("outbox");
+    std::fs::create_dir_all(&outbox).unwrap();
+    std::fs::write(outbox.join("FPLINE-REF-560.json"), b"{corrupt").unwrap();
+    let (de, denv) = call(&mut node, &cred, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(de, ExitCode::Degraded);
+    assert_eq!(denv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-542")));
+}

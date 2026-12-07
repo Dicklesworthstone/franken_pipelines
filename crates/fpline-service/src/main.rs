@@ -11,6 +11,9 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static CRED_NONCE: AtomicU64 = AtomicU64::new(1);
 
 use fpline_core::{DeploymentId, Digest, Opid, WorldId};
 use fpline_envelope::{JsonValue, json};
@@ -333,9 +336,10 @@ fn write_0600_credential(
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
+    let seq = CRED_NONCE.fetch_add(1, Ordering::Relaxed);
     let tag = &fpline_core::hash::hash(&bytes).to_hex()[..12];
     let staging = path.with_file_name(format!(
-        ".{}.staging.{}.{nanos}.{tag}.tmp",
+        ".{}.staging.{}.{nanos}.{seq}.{tag}.tmp",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("cred.json"),
         process::id()
     ));
@@ -431,20 +435,8 @@ fn run_harvester_role(
     let mut reports = Vec::new();
     let mut total_refused = 0usize;
     let mut total_errors = 0usize;
-    let mut refusal_exit: u8 = 3;
+    let mut refusal_exit: u8 = 0;
     for pf in &plan_files {
-        let sm = match std::fs::symlink_metadata(pf) {
-            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_file() && m.len() <= json::MAX_BYTES as u64 => m,
-            Ok(_) => {
-                eprintln!("fplined harvester refused non-regular or oversized plan ({})", pf.display());
-                return process::ExitCode::from(2);
-            }
-            Err(e) => {
-                eprintln!("fplined harvester plan stat error ({}): {e}", pf.display());
-                return process::ExitCode::from(2);
-            }
-        };
-        let _ = sm;
         let (hosts, items) = match load_plan_file(pf) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -470,11 +462,10 @@ fn run_harvester_role(
         total_errors += report.error_count;
         for it in &report.items {
             if let fpline_service::harvester::HarvestItemOutcome::Refused { code, .. } = it {
-                refusal_exit = match *code {
-                    560 => 6,
-                    300..=399 => 7,
-                    _ => refusal_exit,
-                };
+                let mapped = fpline_envelope::ExitCode::for_refusal(*code, fpline_envelope::FreshnessPolicy::RequiredByGate)
+                    .map(|ec| ec as u8)
+                    .unwrap_or(3);
+                refusal_exit = refusal_exit.max(mapped);
             }
         }
         reports.push(report.to_json());
@@ -487,14 +478,23 @@ fn run_harvester_role(
                 eprintln!("fplined harvester create processed_plans error: {e}");
                 return process::ExitCode::from(5);
             }
+            let tag = std::fs::read(pf).map(|b| fpline_core::hash::hash(&b).to_hex()[..12].to_owned()).unwrap_or_else(|_| now_secs.to_string());
             let mut dst = archived_dir.join(fname);
             if std::fs::symlink_metadata(&dst).is_ok() {
-                dst = archived_dir.join(format!("{now_secs}.{}", fname.to_string_lossy()));
+                let lossy = fname.to_string_lossy();
+                let mut n = 0u64;
+                loop {
+                    let cand = if n == 0 { archived_dir.join(format!("{tag}.{lossy}")) } else { archived_dir.join(format!("{tag}.{n}.{lossy}")) };
+                    if std::fs::symlink_metadata(&cand).is_err() { dst = cand; break; }
+                    n += 1;
+                }
             }
             if let Err(e) = std::fs::rename(pf, &dst) {
                 eprintln!("fplined harvester archive plan error ({}): {e}", pf.display());
                 return process::ExitCode::from(5);
             }
+            if let Ok(d) = File::open(&archived_dir) { let _ = d.sync_all(); }
+            if let Some(par) = pf.parent() && let Ok(d) = File::open(par) { let _ = d.sync_all(); }
         }
         if once {
             break;
@@ -513,7 +513,7 @@ fn run_harvester_role(
     if total_errors > 0 {
         process::ExitCode::from(4)
     } else if total_refused > 0 {
-        process::ExitCode::from(refusal_exit)
+        process::ExitCode::from(if refusal_exit == 0 { 3 } else { refusal_exit })
     } else {
         process::ExitCode::from(0)
     }

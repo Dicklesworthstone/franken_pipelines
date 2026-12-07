@@ -104,12 +104,15 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     let mut credential_id = std::env::var("FPLINE_CREDENTIAL_ID").unwrap_or_default();
     let mut token = std::env::var("FPLINE_TOKEN").unwrap_or_default();
     let env_peer_uid = match std::env::var("FPLINE_PEER_UID") {
-        Ok(s) if !s.trim().is_empty() => Some(
-            s.trim()
-                .parse::<u32>()
-                .map_err(|_| "invalid FPLINE_PEER_UID")?,
-        ),
-        _ => None,
+        Ok(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("invalid FPLINE_PEER_UID");
+            }
+            Some(trimmed.parse::<u32>().map_err(|_| "invalid FPLINE_PEER_UID")?)
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return Err("invalid FPLINE_PEER_UID"),
     };
     let mut peer_uid: Option<u32> = env_peer_uid;
     let mut public_snapshot_path = std::env::var("FPLINE_PUBLIC_SNAPSHOT").ok();

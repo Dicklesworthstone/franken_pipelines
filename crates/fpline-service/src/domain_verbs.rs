@@ -3154,97 +3154,80 @@ impl ServiceNode {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
-        let (receipt_verification_mode, effective_latest_ts) = match &receipt.kind {
+        let is_structured_proof = match &receipt.kind {
             fpline_forecast::TimeReceiptKind::Rfc3161Tsa { .. } => {
-                if fpline_forecast::looks_like_der_rfc3161_token(&receipt.proof_bytes) || strict_receipt {
-                    let check = fpline_forecast::receipt_verify::split_tst_info_and_signature(&receipt.proof_bytes)
-                        .and_then(|(tst, sig)| {
-                            let parsed = fpline_forecast::receipt_verify::parse_rfc3161_tst_info(tst)?;
-                            if parsed.hashed_message.as_slice() != stored.commitment.commitment_digest.as_bytes() {
-                                return Err(fpline_forecast::LedgerForecastError::ReceiptBindingMismatch);
-                            }
-                            if parsed.gen_time_unix_secs != receipt_ts {
-                                return Err(fpline_forecast::LedgerForecastError::InvalidReceipt(
-                                    "receipt_unix_secs disagrees with RFC 3161 TSTInfo.genTime",
-                                ));
-                            }
-                            if strict_receipt && sig.is_empty() {
-                                return Err(fpline_forecast::LedgerForecastError::InvalidReceipt(
-                                    "strict_receipt requires non-empty RFC 3161 signature bytes",
-                                ));
-                            }
-                            Ok((!sig.is_empty(), parsed.latest_defensible_unix_secs))
-                        });
-                    match check {
-                        Ok((has_sig, latest_ts)) => (
-                            if has_sig { "rfc3161_der_structural_sig_unverified" } else { "rfc3161_der_unsigned" },
-                            latest_ts,
-                        ),
-                        Err(e) => return late(&format!("FPLINE-REF-608: RFC 3161 DER structural check failed: {e}")),
-                    }
-                } else {
-                    ("legacy_substring_binding_only", receipt_ts)
-                }
+                fpline_forecast::looks_like_der_rfc3161_token(&receipt.proof_bytes)
             }
-            fpline_forecast::TimeReceiptKind::TransparencyLog { checkpoint_index, .. } => {
-                if receipt.proof_bytes.starts_with(b"FPLMKL01") || strict_receipt {
-                    let check = fpline_forecast::receipt_verify::decode_merkle_proof_frame(&receipt.proof_bytes)
-                        .and_then(|pf| {
-                            if pf.leaf_index != *checkpoint_index {
-                                return Err(fpline_forecast::LedgerForecastError::ReceiptBindingMismatch);
-                            }
-                            let mut leaf_payload = Vec::with_capacity(40);
-                            leaf_payload.extend_from_slice(stored.commitment.commitment_digest.as_bytes());
-                            leaf_payload.extend_from_slice(&receipt_ts.to_le_bytes());
-                            let lh = fpline_forecast::receipt_verify::merkle_leaf_hash_blake3(&leaf_payload);
-                            fpline_forecast::receipt_verify::verify_merkle_inclusion_proof(
-                                pf.leaf_index, pf.tree_size, lh, &pf.audit_path, &pf.expected_root,
-                                fpline_forecast::receipt_verify::merkle_node_hash_blake3,
-                            )?;
-                            if strict_receipt && pf.signature.is_empty() {
-                                return Err(fpline_forecast::LedgerForecastError::InvalidReceipt(
-                                    "strict_receipt requires non-empty transparency-log STH signature bytes",
-                                ));
-                            }
-                            Ok(!pf.signature.is_empty())
-                        });
-                    match check {
-                        Ok(has_sig) => (
-                            if has_sig { "rfc6962_merkle_structural_sig_unverified" } else { "rfc6962_merkle_unsigned" },
-                            receipt_ts,
-                        ),
-                        Err(e) => return late(&format!("FPLINE-REF-608: RFC 6962 Merkle structural check failed: {e}")),
-                    }
-                } else {
-                    ("legacy_substring_binding_only", receipt_ts)
-                }
+            fpline_forecast::TimeReceiptKind::TransparencyLog { .. } => {
+                receipt.proof_bytes.starts_with(b"FPLMKL01")
             }
         };
-        if effective_latest_ts >= disclosure.earliest_public_disclosure_unix_secs {
-            return late("FPLINE-REF-608: latest defensible receipt timestamp (incl. fraction/accuracy) is at or after disclosure");
-        }
-
-        let resolved = match fpline_forecast::resolve_forecast(
-            &stored.registration,
-            &stored.commitment,
-            stored.nonce,
-            &receipt,
-            &disclosure,
-            outcome.as_ref(),
-            void_reason.as_deref(),
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                let code = e.refusal_code();
-                let title = if code == 608 {
-                    "LateRegistration"
-                } else if code == 617 {
-                    "ImproperScoringRule"
-                } else {
-                    "ForecastResolveRefused"
-                };
-                return self.reply_refusal("forecast.resolve", code, title, &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::Authorization), vec![]);
+        let (resolved, receipt_verification_mode, effective_latest_ts) = if (strict_receipt || is_structured_proof)
+            && let Some(ref sig_verifier) = self.receipt_sig_verifier
+        {
+            match fpline_forecast::resolve_forecast_strict(
+                &stored.registration, &stored.commitment, stored.nonce, &receipt, &disclosure,
+                outcome.as_ref(), void_reason.as_deref(), sig_verifier.as_ref(),
+            ) {
+                Ok((r, att)) => {
+                    let mode = match &receipt.kind {
+                        fpline_forecast::TimeReceiptKind::Rfc3161Tsa { .. } => "rfc3161_der_sig_verified",
+                        fpline_forecast::TimeReceiptKind::TransparencyLog { .. } => "rfc6962_merkle_sig_verified",
+                    };
+                    (r, mode, att.latest_defensible_unix_secs)
+                }
+                Err(e) => {
+                    let code = e.refusal_code();
+                    let title = if code == 608 { "LateRegistration" } else if code == 617 { "ImproperScoringRule" } else { "ForecastResolveRefused" };
+                    return self.reply_refusal("forecast.resolve", code, title, &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::Authorization), vec![]);
+                }
             }
+        } else {
+            let (mode, latest_ts) = match &receipt.kind {
+                fpline_forecast::TimeReceiptKind::Rfc3161Tsa { .. } if is_structured_proof || strict_receipt => {
+                    let check = fpline_forecast::receipt_verify::split_tst_info_and_signature(&receipt.proof_bytes).and_then(|(tst, sig)| {
+                        let parsed = fpline_forecast::receipt_verify::parse_rfc3161_tst_info(tst)?;
+                        if parsed.hashed_message.as_slice() != stored.commitment.commitment_digest.as_bytes() { return Err(fpline_forecast::LedgerForecastError::ReceiptBindingMismatch); }
+                        if parsed.gen_time_unix_secs != receipt_ts { return Err(fpline_forecast::LedgerForecastError::InvalidReceipt("receipt_unix_secs disagrees with RFC 3161 TSTInfo.genTime")); }
+                        if strict_receipt && sig.is_empty() { return Err(fpline_forecast::LedgerForecastError::InvalidReceipt("strict_receipt requires non-empty RFC 3161 signature bytes")); }
+                        Ok((!sig.is_empty(), parsed.latest_defensible_unix_secs))
+                    });
+                    match check {
+                        Ok((has_sig, lts)) => (if has_sig { "rfc3161_der_structural_sig_unverified" } else { "rfc3161_der_unsigned" }, lts),
+                        Err(e) => return late(&format!("FPLINE-REF-608: RFC 3161 DER structural check failed: {e}")),
+                    }
+                }
+                fpline_forecast::TimeReceiptKind::TransparencyLog { checkpoint_index, .. } if is_structured_proof || strict_receipt => {
+                    let check = fpline_forecast::receipt_verify::decode_merkle_proof_frame(&receipt.proof_bytes).and_then(|pf| {
+                        if pf.leaf_index != *checkpoint_index { return Err(fpline_forecast::LedgerForecastError::ReceiptBindingMismatch); }
+                        let mut leaf_payload = Vec::with_capacity(40);
+                        leaf_payload.extend_from_slice(stored.commitment.commitment_digest.as_bytes());
+                        leaf_payload.extend_from_slice(&receipt_ts.to_le_bytes());
+                        let lh = fpline_forecast::receipt_verify::merkle_leaf_hash_blake3(&leaf_payload);
+                        fpline_forecast::receipt_verify::verify_merkle_inclusion_proof(pf.leaf_index, pf.tree_size, lh, &pf.audit_path, &pf.expected_root, fpline_forecast::receipt_verify::merkle_node_hash_blake3)?;
+                        if strict_receipt && pf.signature.is_empty() { return Err(fpline_forecast::LedgerForecastError::InvalidReceipt("strict_receipt requires non-empty transparency-log STH signature bytes")); }
+                        Ok(!pf.signature.is_empty())
+                    });
+                    match check {
+                        Ok(has_sig) => (if has_sig { "rfc6962_merkle_structural_sig_unverified" } else { "rfc6962_merkle_unsigned" }, receipt_ts),
+                        Err(e) => return late(&format!("FPLINE-REF-608: RFC 6962 Merkle structural check failed: {e}")),
+                    }
+                }
+                _ => ("legacy_substring_binding_only", receipt_ts),
+            };
+            // resolve_forecast enforces latest_defensible_unix_secs for both disclosure (608) and target_start (Nowcast).
+            let r = match fpline_forecast::resolve_forecast(
+                &stored.registration, &stored.commitment, stored.nonce, &receipt, &disclosure,
+                outcome.as_ref(), void_reason.as_deref(),
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    let code = e.refusal_code();
+                    let title = if code == 608 { "LateRegistration" } else if code == 617 { "ImproperScoringRule" } else { "ForecastResolveRefused" };
+                    return self.reply_refusal("forecast.resolve", code, title, &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::Authorization), vec![]);
+                }
+            };
+            (r, mode, latest_ts)
         };
 
         let mut data = BTreeMap::new();
@@ -3271,6 +3254,10 @@ impl ServiceNode {
         cas_map.insert(
             "receipt_unix_secs".into(),
             JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0)),
+        );
+        cas_map.insert(
+            "effective_latest_receipt_unix_secs".into(),
+            JsonValue::unsigned(u64::try_from(effective_latest_ts).unwrap_or(0)),
         );
         cas_map.insert(
             "disclosure_unix_secs".into(),

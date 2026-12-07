@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "m0")]
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -121,6 +123,18 @@ const STACK_LOCK_BYTES: &[u8] = include_bytes!("../../../franken-stack.lock");
 #[cfg(feature = "m0")]
 const ROLES_TOML: &str = include_str!("../../../registries/roles.toml");
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum OutboxDrainError {
+    KeyConflict(String),
+    Other(String),
+}
+
+impl OutboxDrainError {
+    pub(crate) fn into_message(self) -> String {
+        match self { Self::KeyConflict(m) | Self::Other(m) => m }
+    }
+}
+
 /// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
 pub struct ServiceNode {
     pub(crate) role: ProcessRole,
@@ -142,6 +156,8 @@ pub struct ServiceNode {
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
+    #[cfg(feature = "m0")]
+    pub(crate) receipt_sig_verifier: Option<Arc<dyn fpline_forecast::ReceiptSignatureVerifier + Send + Sync>>,
     #[cfg(feature = "m0")]
     pub(crate) role_catalog_count: usize,
     #[cfg(feature = "m0")]
@@ -258,6 +274,8 @@ impl ServiceNode {
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
+            #[cfg(feature = "m0")]
+            receipt_sig_verifier: None,
             #[cfg(feature = "m0")]
             role_catalog_count,
             #[cfg(feature = "m0")]
@@ -483,12 +501,21 @@ impl ServiceNode {
         &self.open_registry
     }
 
-    /// Register a certificate record served through authorized `cert.show` (and persist into `CELL-DEC`).
-    /// Never caches an unpersisted certificate if durable ledger append fails, and ignores conflicting
-    /// overwrites of an already-persisted `cert_id` (append-only).
-    pub fn register_certificate(&mut self, cert: CertificateRecord) {
-        if self.certificates.contains_key(&cert.cert_id) {
-            return;
+    /// Attach or clear a pinned cryptographic [`fpline_forecast::ReceiptSignatureVerifier`]
+    /// so `forecast.resolve` enforces full `GATE-CORE-12` `resolve_forecast_strict` checks.
+    #[cfg(feature = "m0")]
+    pub fn set_receipt_signature_verifier(
+        &mut self,
+        verifier: Option<Arc<dyn fpline_forecast::ReceiptSignatureVerifier + Send + Sync>>,
+    ) {
+        self.receipt_sig_verifier = verifier;
+    }
+
+    /// Register a certificate record durably into `CELL-DEC` (first-write-wins, append-only).
+    /// Returns `Ok(())` on exact repeat and `Err` on conflicting `cert_id` or persistence error.
+    pub fn try_register_certificate(&mut self, cert: CertificateRecord) -> Result<(), String> {
+        if let Some(prev) = self.certificates.get(&cert.cert_id) {
+            return if prev == &cert { Ok(()) } else { Err(format!("FPLINE-REF-560 conflicting cert_id '{}'", cert.cert_id)) };
         }
         let payload_obj = JsonValue::Object(BTreeMap::from([
             ("cert_id".into(), JsonValue::string(&cert.cert_id)),
@@ -498,19 +525,21 @@ impl ServiceNode {
             ("digest_hex".into(), JsonValue::string(&cert.digest_hex)),
             ("durability_claim".into(), JsonValue::string(&cert.durability_claim)),
         ]));
-        if let Ok(payload) = json::encode(&payload_obj) {
-            let head = self.ledger.head(ContextId::CellDec);
-            let delta = DeltaRecord { kind: "cert.register".into(), lane: "service".into(), subject: cert.cert_id.clone(), cas_root: None, refs: Vec::new(), payload };
-            let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-            let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
-            if let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1))
-                && let Ok(r) = self.ledger.append_batch(ContextId::CellDec, format!("batch-cert-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev))
-            {
-                let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), r.seq);
-                self.certificates.insert(cert.cert_id.clone(), cert);
-                let _ = self.publish_current_anchor();
-            }
-        }
+        let payload = json::encode(&payload_obj).map_err(|e| format!("encode cert: {e}"))?;
+        let head = self.ledger.head(ContextId::CellDec);
+        let delta = DeltaRecord { kind: "cert.register".into(), lane: "service".into(), subject: cert.cert_id.clone(), cas_root: None, refs: Vec::new(), payload };
+        let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
+        let ev = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)).map_err(|e| e.to_string())?;
+        let r = self.ledger.append_batch(ContextId::CellDec, format!("batch-cert-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)).map_err(|e| e.to_string())?;
+        let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), r.seq);
+        self.certificates.insert(cert.cert_id.clone(), cert);
+        self.publish_current_anchor().map(|_| ()).map_err(|e| format!("publish anchor after cert.register: {e}"))
+    }
+
+    /// Infallible compatibility wrapper over [`Self::try_register_certificate`].
+    pub fn register_certificate(&mut self, cert: CertificateRecord) {
+        let _ = self.try_register_certificate(cert);
     }
 
     fn reconcile_certificates_from_ledger(&mut self) {
@@ -522,95 +551,100 @@ impl ServiceNode {
                 if let (Some(cert_id), Some(subject), Some(anchor_id), Some(gate_id), Some(digest_hex), Some(durability_claim)) =
                     (s("cert_id"), s("subject"), s("anchor_id"), s("gate_id"), s("digest_hex"), s("durability_claim"))
                 {
-                    self.certificates.insert(cert_id.clone(), CertificateRecord { cert_id, subject, anchor_id, gate_id, digest_hex, durability_claim });
+                    self.certificates.entry(cert_id.clone()).or_insert(CertificateRecord { cert_id, subject, anchor_id, gate_id, digest_hex, durability_claim });
                 }
             }
         }
     }
 
-    /// Drain durable checksummed receipt files staged by a concurrent `fplined --role harvester --outbox`
-    /// worker into authoritative `CELL-SRC` using this daemon's exclusive ledger lock, archiving
-    /// processed files under `harvester/processed_outbox/` (never deleting files).
+    /// Drain durable checksummed receipt files staged by `fplined --role harvester --outbox` into
+    /// authoritative `CELL-SRC`, archiving under `harvester/processed_outbox/` (never deleting).
     pub fn drain_harvester_outbox(&mut self) -> Result<usize, String> {
+        self.drain_harvester_outbox_typed().map_err(OutboxDrainError::into_message)
+    }
+
+    pub(crate) fn drain_harvester_outbox_typed(&mut self) -> Result<usize, OutboxDrainError> {
         let outbox = self.data_dir.join("harvester").join("outbox");
         let entries = match fs::read_dir(&outbox) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(format!("read outbox dir {}: {e}", outbox.display())),
+            Err(e) => return Err(OutboxDrainError::Other(format!("read outbox dir {}: {e}", outbox.display()))),
         };
-        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")).collect();
-        files.sort();
-        if files.is_empty() { return Ok(0); }
-        let archived = self.data_dir.join("harvester").join("processed_outbox");
-        fs::create_dir_all(&archived).map_err(|e| format!("create processed_outbox: {e}"))?;
-        let mut committed = 0usize;
-        let mut first_err: Option<String> = None;
-        for path in files {
-            match self.drain_one_outbox_file(&path, &archived) {
-                Ok(did_commit) => committed += usize::from(did_commit),
-                Err(e) => { if first_err.is_none() { first_err = Some(e); } }
+        let mut files = Vec::new();
+        let mut first_err: Option<OutboxDrainError> = None;
+        for item in entries {
+            match item {
+                Ok(e) => {
+                    let p = e.path();
+                    if p.extension().and_then(|x| x.to_str()) == Some("json") { files.push(p); }
+                }
+                Err(e) if first_err.is_none() => { first_err = Some(OutboxDrainError::Other(format!("read outbox entry: {e}"))); }
+                Err(_) => {}
             }
         }
-        if committed > 0 {
-            if let Err(e) = self.publish_current_anchor() && first_err.is_none() {
-                first_err = Some(format!("publish anchor after outbox drain: {e}"));
+        files.sort();
+        if files.is_empty() { return match first_err { Some(e) => Err(e), None => Ok(0) }; }
+        let archived = self.data_dir.join("harvester").join("processed_outbox");
+        fs::create_dir_all(&archived).map_err(|e| OutboxDrainError::Other(format!("create processed_outbox: {e}")))?;
+        let mut committed = 0usize;
+        let mut renamed = 0usize;
+        for path in files {
+            let (did_commit, did_rename, err) = self.drain_one_outbox_file(&path, &archived);
+            committed += usize::from(did_commit);
+            renamed += usize::from(did_rename);
+            if let Some(e) = err {
+                if matches!(e, OutboxDrainError::KeyConflict(_)) {
+                    if !matches!(first_err, Some(OutboxDrainError::KeyConflict(_))) { first_err = Some(e); }
+                } else if first_err.is_none() {
+                    first_err = Some(e);
+                }
             }
+        }
+        if committed > 0
+            && let Err(e) = self.publish_current_anchor()
+            && first_err.is_none()
+        {
+            first_err = Some(OutboxDrainError::Other(format!("publish anchor after outbox drain: {e}")));
+        }
+        if renamed > 0 {
             if let Ok(d) = fs::File::open(&archived) { let _ = d.sync_all(); }
             if let Ok(d) = fs::File::open(&outbox) { let _ = d.sync_all(); }
         }
         match first_err { Some(e) => Err(e), None => Ok(committed) }
     }
 
-    fn drain_one_outbox_file(&mut self, path: &Path, archived: &Path) -> Result<bool, String> {
-        let raw = read_bounded_regular_file(path, json::MAX_BYTES)?;
-        let JsonValue::Object(mut env) = json::parse(&raw)
-            .map_err(|e| format!("corrupt outbox JSON at {}: {e}", path.display()))?
-        else { return Err(format!("outbox receipt must be JSON object at {}", path.display())); };
-        let payload_str = env.remove("payload_json").and_then(|v| v.as_str().map(ToOwned::to_owned))
-            .ok_or_else(|| format!("missing payload_json at {}", path.display()))?;
-        let expected_hex = env.remove("payload_blake3").and_then(|v| v.as_str().map(ToOwned::to_owned))
-            .ok_or_else(|| format!("missing payload_blake3 at {}", path.display()))?;
-        if hash(payload_str.as_bytes()).to_hex() != expected_hex {
-            return Err(format!("corrupt harvester outbox checksum at {}", path.display()));
-        }
-        let JsonValue::Object(pmap) = json::parse(payload_str.as_bytes())
-            .map_err(|e| format!("corrupt outbox payload JSON at {}: {e}", path.display()))?
-        else { return Err(format!("outbox payload must be JSON object at {}", path.display())); };
-        let source_key = pmap.get("source_key").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("missing source_key in outbox {}", path.display()))?.to_owned();
-        let endpoint = pmap.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("missing endpoint in outbox {}", path.display()))?;
-        let feed = pmap.get("feed").and_then(JsonValue::as_str);
-        let req_id = pmap.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("missing request_id in outbox {}", path.display()))?.to_owned();
-        let cas_digest = match pmap.get("cas_root").and_then(JsonValue::as_str) {
-            Some(hex) => {
-                let d = Digest::parse_hex(hex).map_err(|e| format!("invalid cas_root in outbox {}: {e}", path.display()))?;
-                if d.as_bytes() == &[0u8; 32] { return Err(format!("zero cas_root in outbox {}", path.display())); }
-                d
-            }
-            None => return Err(format!("missing cas_root in outbox {}", path.display())),
+    fn drain_one_outbox_file(&mut self, path: &Path, archived: &Path) -> (bool, bool, Option<OutboxDrainError>) {
+        let other = |m: String| (false, false, Some(OutboxDrainError::Other(m)));
+        let raw = match read_bounded_regular_file(path, json::MAX_BYTES) { Ok(b) => b, Err(e) => return other(e) };
+        let Ok(JsonValue::Object(mut env)) = json::parse(&raw) else { return other(format!("corrupt outbox JSON object at {}", path.display())); };
+        let Some(payload_str) = env.remove("payload_json").and_then(|v| v.as_str().map(ToOwned::to_owned)) else { return other(format!("missing payload_json at {}", path.display())); };
+        let Some(expected_hex) = env.remove("payload_blake3").and_then(|v| v.as_str().map(ToOwned::to_owned)) else { return other(format!("missing payload_blake3 at {}", path.display())); };
+        if hash(payload_str.as_bytes()).to_hex() != expected_hex { return other(format!("corrupt harvester outbox checksum at {}", path.display())); }
+        let Ok(JsonValue::Object(pmap)) = json::parse(payload_str.as_bytes()) else { return other(format!("corrupt outbox payload object at {}", path.display())); };
+        let Some(source_key) = pmap.get("source_key").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned) else { return other(format!("missing source_key in outbox {}", path.display())); };
+        let Some(endpoint) = pmap.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return other(format!("missing endpoint in outbox {}", path.display())); };
+        let feed = match pmap.get("feed") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::String(s)) => Some(s.as_str()),
+            Some(_) => return other(format!("non-string feed in outbox {}", path.display())),
+        };
+        let Some(req_id) = pmap.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()).map(ToOwned::to_owned) else { return other(format!("missing request_id in outbox {}", path.display())); };
+        let cas_digest = match pmap.get("cas_root").and_then(JsonValue::as_str).and_then(|h| Digest::parse_hex(h).ok()) {
+            Some(d) if d.as_bytes() != &[0u8; 32] => d,
+            _ => return other(format!("missing/invalid/zero cas_root in outbox {}", path.display())),
         };
         let cas_hex = cas_digest.to_hex();
         let mut already = false;
         for b in self.ledger.batches_for(ContextId::CellSrc) {
             for d in &b.deltas {
                 if d.kind != "harvest.run" { continue; }
-                if let Ok(v) = json::parse(&d.payload)
-                    && v.get("request_id").and_then(JsonValue::as_str) == Some(req_id.as_str())
-                {
-                    let same_feed = match (feed, v.get("feed").and_then(JsonValue::as_str)) {
-                        (Some(a), Some(b)) => a == b,
-                        (None, None) => true,
-                        _ => false,
-                    };
+                if let Ok(v) = json::parse(&d.payload) && v.get("request_id").and_then(JsonValue::as_str) == Some(req_id.as_str()) {
                     if v.get("endpoint").and_then(JsonValue::as_str) != Some(endpoint)
                         || v.get("source_key").and_then(JsonValue::as_str) != Some(source_key.as_str())
-                        || !same_feed
+                        || v.get("feed").and_then(JsonValue::as_str) != feed
                         || v.get("cas_root").and_then(JsonValue::as_str) != Some(cas_hex.as_str())
                     {
-                        return Err(format!("FPLINE-REF-560 KeyConflict draining outbox request_id '{req_id}'"));
+                        return (false, false, Some(OutboxDrainError::KeyConflict(format!("FPLINE-REF-560 KeyConflict draining outbox request_id '{req_id}'"))));
                     }
                     already = true;
                 }
@@ -622,21 +656,23 @@ impl ServiceNode {
             let delta = DeltaRecord { kind: "harvest.run".into(), lane: "harvester".into(), subject: source_key, cas_root: Some(cas_digest), refs: Vec::new(), payload: payload_str.into_bytes() };
             let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
             let writer = self.ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
-            let ev = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)).map_err(|e| e.to_string())?;
-            let receipt = self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev))
-                .map_err(|e| format!("commit outbox harvest receipt: {e}"))?;
+            let ev = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)) { Ok(v) => v, Err(e) => return other(e.to_string()) };
+            let receipt = match self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
+                Ok(r) => r,
+                Err(e) => return other(format!("commit outbox harvest receipt: {e}")),
+            };
             let _ = self.supervisor.record_verified_commit(ContextId::CellSrc.as_str(), receipt.seq);
             did_commit = true;
         }
+        let mut did_rename = false;
         if let Some(name) = path.file_name() {
-            let mut dst = archived.join(name);
-            if fs::symlink_metadata(&dst).is_ok() {
-                let tag = &hash(&raw).to_hex()[..12];
-                dst = archived.join(format!("{tag}.{}", name.to_string_lossy()));
+            let dst = unique_archive_dest(archived, name, &raw);
+            if let Err(e) = fs::rename(path, &dst) {
+                return (did_commit, false, Some(OutboxDrainError::Other(format!("archive outbox {}: {e}", path.display()))));
             }
-            fs::rename(path, &dst).map_err(|e| format!("archive outbox {}: {e}", path.display()))?;
+            did_rename = true;
         }
-        Ok(did_commit)
+        (did_commit, did_rename, None)
     }
 
     /// Dispatch a single authenticated request through authorize -> idempotency -> handler.
@@ -687,7 +723,7 @@ impl ServiceNode {
                 self.handle_ratebase_screen_record(&session, &req.args, req.idempotency_key.as_deref())
             }
             #[cfg(feature = "m0")]
-            "ratebase.known_answer" | "ratebase.known-answer.run" => self.handle_ratebase_known_answer(&session, &req.args),
+            "ratebase.known_answer" | "ratebase.known_answer.run" | "ratebase.known-answer.run" => self.handle_ratebase_known_answer(&session, &req.args),
             #[cfg(feature = "m0")]
             "forecast.register" => {
                 self.handle_forecast_register(&session, &req.args, req.idempotency_key.as_deref())
@@ -1556,21 +1592,27 @@ impl ServiceNode {
                 ("body".into(), JsonValue::string(&body)),
                 ("effective_utc_ns".into(), JsonValue::Number(effective_utc_ns.to_string())),
             ]);
+            let Ok(cas_bytes) = json::encode(&JsonValue::Object(doc_map.clone())) else {
+                return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc", ExitCode::Usage, vec![]);
+            };
+            let (cas_m, _) = match self.cas.put_bytes(&cas_bytes) {
+                Ok(v) => v,
+                Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+            };
+            let head = self.ledger.head(ContextId::CellFil);
+            let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("tariff_id".into(), JsonValue::string(&tariff_id)), ("seq".into(), JsonValue::unsigned(head.seq + 1)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex()))]);
+            let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
             if let Some(ref key) = scoped_key {
                 doc_map.insert("_idem_key".into(), JsonValue::string(key));
                 doc_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
                 doc_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
                 doc_map.insert("_idem_status_ref".into(), JsonValue::string(&tariff_id));
+                doc_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
             }
-            let Ok(doc_bytes) = json::encode(&JsonValue::Object(doc_map)) else {
-                return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc", ExitCode::Usage, vec![]);
+            let Ok(delta_bytes) = json::encode(&JsonValue::Object(doc_map)) else {
+                return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc delta", ExitCode::Usage, vec![]);
             };
-            let (cas_m, _) = match self.cas.put_bytes(&doc_bytes) {
-                Ok(v) => v,
-                Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),
-            };
-            let head = self.ledger.head(ContextId::CellFil);
-            let delta = DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tariff_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: doc_bytes };
+            let delta = DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tariff_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: delta_bytes };
             let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
             let writer = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();
             let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)) else {
@@ -1581,11 +1623,9 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
             };
             let _ = self.supervisor.record_verified_commit(ContextId::CellFil.as_str(), rec.seq);
-            let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("tariff_id".into(), JsonValue::string(&tariff_id)), ("seq".into(), JsonValue::unsigned(rec.seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex()))]);
             let had_idem = scoped_key.is_some();
             if let Some(key) = scoped_key {
-                let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
-                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: tariff_id.clone(), outcome_json: String::from_utf8_lossy(&outcome_json).into_owned() });
+                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: tariff_id.clone(), outcome_json: outcome_str });
             }
             let trow = fpline_projection::TariffTextRow { tariff_id: tariff_id.clone(), context: "CELL-FIL".into(), seq: rec.seq, pipeline_id, section_id, title, body, effective_utc_ns, source_cas_digest: *cas_m.root.as_bytes() };
             let batch = ProjectionBatch { context: "CELL-FIL".into(), seq: rec.seq, batch_digest: *rec.digest.as_bytes(), events: vec![ProjectionEvent::UpsertTariffText(trow)] };
@@ -1606,10 +1646,12 @@ impl ServiceNode {
                 self.projection.begin_rebuild("tariff_doc cut seal failed after authoritative commit");
                 return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "CutSealFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
-            let proj_dir = self.data_dir.join("projection");
-            let _ = fs::create_dir_all(&proj_dir);
-            let _ = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
-            self.supervisor.set_projection_ready(rec.seq);
+            if !self.projection.is_rebuilding() {
+                let proj_dir = self.data_dir.join("projection");
+                let _ = fs::create_dir_all(&proj_dir);
+                let _ = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
+                self.supervisor.set_projection_ready(rec.seq);
+            }
             if had_idem && let Err(e) = self.idempotency.persist() {
                 return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
             }
@@ -3038,22 +3080,34 @@ fn parse_optional_decimal_bound(
     Ok(Some((mantissa, scale)))
 }
 
+pub(crate) fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -> PathBuf {
+    let base = dir.join(name);
+    if fs::symlink_metadata(&base).is_err() { return base; }
+    let tag = &hash(content).to_hex()[..12];
+    let lossy = name.to_string_lossy();
+    let mut n = 0u64;
+    loop {
+        let cand = if n == 0 { dir.join(format!("{tag}.{lossy}")) } else { dir.join(format!("{tag}.{n}.{lossy}")) };
+        if fs::symlink_metadata(&cand).is_err() { return cand; }
+        n += 1;
+    }
+}
+
 pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
+    use std::os::unix::fs::MetadataExt as _;
     let sm = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
     if sm.file_type().is_symlink() || !sm.file_type().is_file() {
         return Err(format!("refusing non-regular file {}", path.display()));
     }
     let file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let fm = file.metadata().map_err(|e| format!("fstat {}: {e}", path.display()))?;
-    if !fm.file_type().is_file() || fm.len() > max_bytes as u64 {
-        return Err(format!("file exceeds {max_bytes}-byte cap or is non-regular: {}", path.display()));
+    if !fm.file_type().is_file() || (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) || fm.len() > max_bytes as u64 {
+        return Err(format!("file swapped, non-regular, or exceeds {max_bytes}-byte cap: {}", path.display()));
     }
     let mut buf = Vec::new();
-    file.take(max_bytes as u64 + 1).read_to_end(&mut buf).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if buf.len() > max_bytes {
-        return Err(format!("file grew past {max_bytes}-byte cap: {}", path.display()));
-    }
+    file.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut buf).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if buf.len() > max_bytes { return Err(format!("file grew past {max_bytes}-byte cap: {}", path.display())); }
     Ok(buf)
 }
 
@@ -3071,17 +3125,12 @@ pub(crate) fn decode_tariff_delta(seq: u64, delta: &DeltaRecord) -> Option<fplin
         _ => return None,
     };
     let tariff_id = map.get("tariff_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())?.to_owned();
-    Some(fpline_projection::TariffTextRow {
-        tariff_id,
-        context: "CELL-FIL".into(),
-        seq,
-        pipeline_id: opt_str("pipeline_id", "FERC-001")?,
-        section_id: opt_str("section_id", "S1")?,
-        title: opt_str("title", "")?,
-        body: opt_str("body", "")?,
-        effective_utc_ns,
-        source_cas_digest,
-    })
+    let pipeline_id = opt_str("pipeline_id", "FERC-001").filter(|s| !s.trim().is_empty())?;
+    let section_id = opt_str("section_id", "S1").filter(|s| !s.trim().is_empty())?;
+    let title = opt_str("title", "")?;
+    let body = opt_str("body", "")?;
+    if title.trim().is_empty() && body.trim().is_empty() { return None; }
+    Some(fpline_projection::TariffTextRow { tariff_id, context: "CELL-FIL".into(), seq, pipeline_id, section_id, title, body, effective_utc_ns, source_cas_digest })
 }
 
 pub(crate) fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {

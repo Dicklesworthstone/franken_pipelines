@@ -629,43 +629,56 @@ impl HarvesterEngine {
             };
             let mut matched = false;
             let mut conflicting = false;
+            let mut first_scan_err: Option<String> = None;
             if let Some(ref l) = self.ledger {
                 for v in l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter())
-                    .filter(|d| d.kind == "harvest.run")
-                    .filter_map(|d| json::parse(&d.payload).ok())
+                    .filter(|d| d.kind == "harvest.run").filter_map(|d| json::parse(&d.payload).ok())
                 {
                     if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) {
                         if same_binding(&v) { matched = true; } else { conflicting = true; break; }
                     }
                 }
-            } else {
+            }
+            if !conflicting {
                 for sub in ["outbox", "processed_outbox"] {
                     let dir = self.config.data_dir.join("harvester").join(sub);
                     let entries = match fs::read_dir(&dir) {
                         Ok(e) => e,
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(e) => return Err(format!("read harvester {sub}: {e}")),
+                        Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(format!("read harvester {sub}: {e}")); } continue; }
                     };
-                    for entry in entries.flatten() {
-                        let p = entry.path();
+                    for entry in entries {
+                        let p = match entry { Ok(e) => e.path(), Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(format!("read {sub} entry: {e}")); } continue; } };
                         if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
-                        let raw = crate::daemon::read_bounded_regular_file(&p, json::MAX_BYTES)?;
-                        let env = json::parse(&raw).map_err(|e| format!("corrupt {sub} JSON {}: {e}", p.display()))?;
-                        let ps = env.get("payload_json").and_then(JsonValue::as_str)
-                            .ok_or_else(|| format!("missing payload_json in {}", p.display()))?;
-                        let exp = env.get("payload_blake3").and_then(JsonValue::as_str)
-                            .ok_or_else(|| format!("missing payload_blake3 in {}", p.display()))?;
-                        if hash(ps.as_bytes()).to_hex() != exp {
-                            return Err(format!("corrupt payload_blake3 in {}", p.display()));
-                        }
-                        let v = json::parse(ps.as_bytes()).map_err(|e| format!("corrupt payload in {}: {e}", p.display()))?;
-                        if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) {
-                            if same_binding(&v) { matched = true; } else { conflicting = true; break; }
+                        let parsed = crate::daemon::read_bounded_regular_file(&p, json::MAX_BYTES).and_then(|raw| {
+                            let env = json::parse(&raw).map_err(|e| format!("corrupt {sub} JSON {}: {e}", p.display()))?;
+                            let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", p.display()))?;
+                            let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {}", p.display()))?;
+                            if hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt payload_blake3 in {}", p.display())); }
+                            json::parse(ps.as_bytes()).map_err(|e| format!("corrupt payload in {}: {e}", p.display()))
+                        });
+                        match parsed {
+                            Ok(v) if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) => {
+                                if same_binding(&v) { matched = true; } else { conflicting = true; break; }
+                            }
+                            Ok(_) => {}
+                            Err(e) if first_scan_err.is_none() => { first_scan_err = Some(e); }
+                            Err(_) => {}
                         }
                     }
                     if conflicting { break; }
                 }
             }
+            if !conflicting && !matched {
+                let idx_path = self.config.data_dir.join("harvester").join("completed_bindings.json");
+                if let Ok(raw) = crate::daemon::read_bounded_regular_file(&idx_path, json::MAX_BYTES)
+                    && let Ok(JsonValue::Object(m)) = json::parse(&raw)
+                    && let Some(v) = m.get(&item.request_id)
+                {
+                    if same_binding(v) { matched = true; } else { conflicting = true; }
+                }
+            }
+            if !conflicting && !matched && let Some(e) = first_scan_err { return Err(e); }
             if conflicting {
                 return Ok(HarvestItemOutcome::Refused {
                     request_id: item.request_id.clone(),
@@ -812,7 +825,7 @@ impl HarvesterEngine {
         let cas_receipt = match self.cas.put_raw_object(&resp.body, provenance) {
             Ok(r) => r,
             Err(e) => {
-                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
                 let _ = self.persist_governor_checkpoint();
                 return Err(format!("cas put_raw_object: {e}"));
             }
@@ -865,7 +878,7 @@ impl HarvesterEngine {
             ) {
                 Ok(r) => (r.seq, r.digest.to_hex()),
                 Err(e) => {
-                    let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                    let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
                     let _ = self.persist_governor_checkpoint();
                     return Err(format!("append CELL-SRC harvest receipt: {e}"));
                 }
@@ -896,12 +909,29 @@ impl HarvesterEngine {
                 DurabilityClass::Durable,
                 true,
             ) {
-                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
                 let _ = self.persist_governor_checkpoint();
                 return Err(format!("publish outbox receipt: {e}"));
             }
             (0, p_dig)
         };
+
+        // Mirror committed binding for direct <-> outbox mode switches without taking ledger lock.
+        let h_dir = self.config.data_dir.join("harvester");
+        let idx_path = h_dir.join("completed_bindings.json");
+        let mut idx_map = crate::daemon::read_bounded_regular_file(&idx_path, json::MAX_BYTES).ok()
+            .and_then(|b| json::parse(&b).ok())
+            .and_then(|v| if let JsonValue::Object(m) = v { Some(m) } else { None })
+            .unwrap_or_default();
+        idx_map.entry(item.request_id.clone()).or_insert_with(|| JsonValue::Object(BTreeMap::from([
+            ("source_key".into(), JsonValue::string(&item.source_key)),
+            ("feed".into(), JsonValue::string(&item.feed)),
+            ("endpoint".into(), JsonValue::string(&item.endpoint)),
+        ])));
+        if let Ok(ib) = json::encode(&JsonValue::Object(idx_map)) {
+            let mut fs_idx = OsDurableFs::default();
+            let _ = publish_durable_with_fs(&mut fs_idx, &h_dir, "completed_bindings.json", &ib, IntegrityCheck::Blake3(hash(&ib)), DurabilityClass::Durable, false);
+        }
 
         let _ = self
             .governor
@@ -924,7 +954,7 @@ impl HarvesterEngine {
 
 /// Parse a JSON harvest plan file (`{ "hosts": [...], "items": [...] }`).
 pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkItem>), String> {
-    let bytes = fs::read(path).map_err(|e| format!("read harvest plan {}: {e}", path.display()))?;
+    let bytes = crate::daemon::read_bounded_regular_file(path, json::MAX_BYTES)?;
     let val = json::parse(&bytes).map_err(|e| format!("parse harvest plan JSON: {e}"))?;
     let JsonValue::Object(root) = val else {
         return Err("harvest plan root must be a JSON object".into());
