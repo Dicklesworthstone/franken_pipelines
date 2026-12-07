@@ -392,6 +392,44 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     dup_open.key = "DUP-OPEN".into();
     dup_open.attached_opens = vec!["OPEN-1".into(), "OPEN-1".into()];
     assert_eq!(table.register(dup_open).unwrap_err().refusal_code(), 201);
+
+    // Empty table rejects constant blinding key; non-gas slot with empty GasBoundaryRule1 -> 201 (not 254)!
+    assert_eq!(SysSlotTable::new().latest_public_rows(&[0u8; 32]).unwrap_err().refusal_code(), 201);
+    let mut bad_liq = make_sys_gas_1(1, None, "anc_1");
+    bad_liq.key = "BAD-LIQ".into();
+    bad_liq.slot = Some(SlotCode::SysLiq1);
+    if let SlotEvidence::GasBoundaryRule1 { ref mut windows, ref mut min_quarter_bps, .. } = bad_liq.evidence {
+        windows.clear();
+        *min_quarter_bps = 0;
+    }
+    assert_eq!(table.register(bad_liq).unwrap_err().refusal_code(), 201);
+
+    // SYS-GAS-2 cannot jump Demoted (v1) -> Active (v2), bypassing Provisional + OPEN tags!
+    let mut t_g2_bad = SysSlotTable::new();
+    let mut g2_dem = make_sys_gas_1(1, None, "anc_1");
+    g2_dem.key = "SYS-GAS-2".into();
+    g2_dem.slot = Some(SlotCode::SysGas2);
+    g2_dem.state = SlotState::Demoted;
+    let d1 = t_g2_bad.register(g2_dem).expect("demoted v1");
+    let mut g2_jump = make_sys_gas_1(2, Some(d1.record_id), "anc_2");
+    g2_jump.key = "SYS-GAS-2".into();
+    g2_jump.slot = Some(SlotCode::SysGas2);
+    g2_jump.state = SlotState::Active;
+    assert_eq!(t_g2_bad.register(g2_jump).unwrap_err().refusal_code(), 201);
+
+    // SYS-GAS-2 Provisional (v1 w/ both OPENs) -> Active (v2 w/ both OPENs cleared) succeeds!
+    let mut t_g2_ok = SysSlotTable::new();
+    let mut g2_p1 = make_sys_gas_1(1, None, "anc_1");
+    g2_p1.key = "SYS-GAS-2".into();
+    g2_p1.slot = Some(SlotCode::SysGas2);
+    g2_p1.state = SlotState::Provisional;
+    g2_p1.attached_opens = vec!["OPEN-VIKING-HEAT".into(), "OPEN-SYS-GAS-2-FALLBACK".into()];
+    let p1 = t_g2_ok.register(g2_p1).expect("provisional v1");
+    let mut g2_a2 = make_sys_gas_1(2, Some(p1.record_id), "anc_2");
+    g2_a2.key = "SYS-GAS-2".into();
+    g2_a2.slot = Some(SlotCode::SysGas2);
+    g2_a2.state = SlotState::Active;
+    t_g2_ok.register(g2_a2).expect("provisional -> active v2 promotion");
 }
 
 #[test]

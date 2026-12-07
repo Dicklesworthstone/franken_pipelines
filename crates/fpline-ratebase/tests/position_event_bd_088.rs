@@ -427,4 +427,17 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
         route: EffectiveDateRoute::OilNotice342_3a { notice_ref: "IS26-1".into() },
     };
     assert_eq!(mor_cal.append_event(pre_start).unwrap_err().refusal_code(), 201);
+
+    // Unrelated required_right_id is not blocked by an unpaired moratorium on a DIFFERENT right_id,
+    // while a second later moratorium on the same right_id requires its own >= dated comeback!
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:mor2".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_m2".into(),
+        legal_fact_digest: hash(b"m2"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_756_000_000, digest: zero_digest(),
+    }).expect("append second moratorium");
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+    mor_cal.check_inv_trf_04(&BTreeSet::new(), 1_760_000_000).expect("scoped check ignores non-required rights");
 }

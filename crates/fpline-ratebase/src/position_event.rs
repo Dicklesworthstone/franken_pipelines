@@ -410,7 +410,8 @@ impl PositionEventCalendar {
     }
 
     /// Enforce `INV-TRF-04`: every required `right_id` has an admitted event at `cut_unix_secs`,
-    /// and every `SettlementMoratoriumEnd` right at `cut_unix_secs` has a paired `SettlementComeback`.
+    /// and every in-scope `SettlementMoratoriumEnd` has a distinct paired `SettlementComeback`
+    /// on the same `(system_key, right_id)` dated on or after the moratorium end.
     pub fn check_inv_trf_04(
         &self,
         required_right_ids: &BTreeSet<String>,
@@ -423,16 +424,33 @@ impl PositionEventCalendar {
                 return Err(PositionEventError::OrphanRight { right_id: rid.clone() });
             }
         }
-        let comebacks: BTreeSet<(&str, &str)> = visible
-            .iter()
-            .filter(|e| matches!(e.kind, PositionEventKind::SettlementComeback { .. }))
-            .map(|e| (e.system_key.as_str(), e.right_id.as_str()))
-            .collect();
+        let mut moratoria: BTreeMap<(&str, &str), Vec<(u16, u8, u8)>> = BTreeMap::new();
+        let mut comebacks: BTreeMap<(&str, &str), Vec<(u16, u8, u8)>> = BTreeMap::new();
         for ev in &visible {
-            if matches!(ev.kind, PositionEventKind::SettlementMoratoriumEnd { .. })
-                && !comebacks.contains(&(ev.system_key.as_str(), ev.right_id.as_str()))
-            {
-                return Err(PositionEventError::OrphanRight { right_id: ev.right_id.clone() });
+            if !required_right_ids.contains(ev.right_id.as_str()) {
+                continue;
+            }
+            let Some(dt) = ev.event_date else { continue; };
+            let key = (ev.system_key.as_str(), ev.right_id.as_str());
+            match ev.kind {
+                PositionEventKind::SettlementMoratoriumEnd { .. } => moratoria.entry(key).or_default().push((dt.year, dt.month, dt.day)),
+                PositionEventKind::SettlementComeback { .. } => comebacks.entry(key).or_default().push((dt.year, dt.month, dt.day)),
+                _ => {}
+            }
+        }
+        for ((sys, rid), mut m_dates) in moratoria {
+            m_dates.sort_unstable();
+            let mut c_dates = comebacks.remove(&(sys, rid)).unwrap_or_default();
+            c_dates.sort_unstable();
+            let mut ci = 0usize;
+            for md in m_dates {
+                while ci < c_dates.len() && c_dates[ci] < md {
+                    ci += 1;
+                }
+                if ci == c_dates.len() {
+                    return Err(PositionEventError::OrphanRight { right_id: rid.to_owned() });
+                }
+                ci += 1;
             }
         }
         Ok(())

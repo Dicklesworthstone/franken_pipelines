@@ -163,7 +163,13 @@ impl SysSlotRecord {
         if blinding_key.iter().all(|&b| b == blinding_key[0]) {
             return Err(SysSlotError::InvalidRecord("blinding_key must have non-constant 256-bit entropy"));
         }
-        let record_id = format!("sys_{}", &keyed_hash(blinding_key, self.digest.as_bytes()).to_hex()[..16]);
+        if self.digest.as_bytes() == &[0u8; 32] || self.digest != compute_slot_digest(self) {
+            return Err(SysSlotError::InvalidRecord("slot record must be frozen with unmodified canonical digest before public_render"));
+        }
+        let mut msg = Vec::with_capacity(29 + 32);
+        msg.extend_from_slice(b"fpline.sys_slot.public_id.v1\0");
+        msg.extend_from_slice(self.digest.as_bytes());
+        let record_id = format!("sys_{}", &keyed_hash(blinding_key, &msg).to_hex()[..16]);
         let mut h = Hasher::new();
         h.update(b"fpline.sys_slot.public.v1\0");
         hash_len_str(&mut h, &record_id);
@@ -338,6 +344,23 @@ impl SysSlotTable {
         if rec.state == SlotState::Designated && rec.slot != Some(SlotCode::SysHyd1) {
             return Err(SysSlotError::InvalidRecord("Designated state is permitted only for SYS-HYD-1"));
         }
+        match rec.slot {
+            Some(SlotCode::SysGas1 | SlotCode::SysGas2) if !matches!(rec.evidence, SlotEvidence::GasBoundaryRule1 { .. }) => {
+                return Err(SysSlotError::InvalidRecord("gas slots require GasBoundaryRule1 evidence"));
+            }
+            Some(SlotCode::SysLiq1 | SlotCode::SysLiq2) if !matches!(rec.evidence, SlotEvidence::LiquidsMonthlyRule3 { .. }) => {
+                return Err(SysSlotError::InvalidRecord("liquids slots require LiquidsMonthlyRule3 evidence"));
+            }
+            Some(SlotCode::SysHyd1) => {
+                if !matches!(rec.state, SlotState::Designated | SlotState::Demoted) {
+                    return Err(SysSlotError::InvalidRecord("SYS-HYD-1 may only be Designated or Demoted at M0"));
+                }
+                if !matches!(rec.evidence, SlotEvidence::ManufacturedHydraulic { .. }) {
+                    return Err(SysSlotError::InvalidRecord("SYS-HYD-1 requires ManufacturedHydraulic evidence"));
+                }
+            }
+            _ => {}
+        }
         match &rec.evidence {
             SlotEvidence::GasBoundaryRule1 { bcv_id, windows, min_quarter_bps, .. } => {
                 if !ok_tok(bcv_id) {
@@ -384,35 +407,20 @@ impl SysSlotTable {
                 }
             }
         }
-        match rec.slot {
-            Some(SlotCode::SysGas1 | SlotCode::SysGas2) if !matches!(rec.evidence, SlotEvidence::GasBoundaryRule1 { .. }) => {
-                return Err(SysSlotError::InvalidRecord("gas slots require GasBoundaryRule1 evidence"));
-            }
-            Some(SlotCode::SysLiq1 | SlotCode::SysLiq2) if !matches!(rec.evidence, SlotEvidence::LiquidsMonthlyRule3 { .. }) => {
-                return Err(SysSlotError::InvalidRecord("liquids slots require LiquidsMonthlyRule3 evidence"));
-            }
-            Some(SlotCode::SysHyd1) => {
-                if !matches!(rec.state, SlotState::Designated | SlotState::Demoted) {
-                    return Err(SysSlotError::InvalidRecord("SYS-HYD-1 may only be Designated or Demoted at M0"));
-                }
-                match &rec.evidence {
-                    SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017" => {}
-                    SlotEvidence::ManufacturedHydraulic { .. } => {
-                        return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
-                    }
-                    _ => return Err(SysSlotError::InvalidRecord("SYS-HYD-1 requires ManufacturedHydraulic evidence")),
-                }
-            }
-            _ => {}
+        if rec.slot == Some(SlotCode::SysHyd1)
+            && !matches!(&rec.evidence, SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017")
+        {
+            return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
         }
+        let prev_state = self.history.get(&rec.key).and_then(|c| c.last()).map(|p| p.state);
         if rec.slot == Some(SlotCode::SysGas2) {
             let has_heat = rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT");
             let has_fb = rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK");
             match rec.state {
                 SlotState::Provisional if has_heat && has_fb => {}
-                SlotState::Active if rec.version >= 2 && !has_heat && !has_fb => {}
+                SlotState::Active if rec.version >= 2 && matches!(prev_state, Some(SlotState::Provisional | SlotState::Active)) && !has_heat && !has_fb => {}
                 SlotState::Demoted => {}
-                _ => return Err(SysSlotError::InvalidRecord("SYS-GAS-2 requires Provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK (or v>=2 Active once both are resolved)")),
+                _ => return Err(SysSlotError::InvalidRecord("SYS-GAS-2 requires Provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK (or v>=2 Active promoted from Provisional once both are resolved)")),
             }
         }
         if let Some(code) = rec.slot
@@ -454,6 +462,9 @@ impl SysSlotTable {
     }
 
     pub fn latest_public_rows(&self, blinding_key: &[u8; 32]) -> Result<Vec<PublicSlotSummary>, SysSlotError> {
+        if blinding_key.iter().all(|&b| b == blinding_key[0]) {
+            return Err(SysSlotError::InvalidRecord("blinding_key must have non-constant 256-bit entropy"));
+        }
         let mut rows = Vec::with_capacity(self.history.len());
         for v in self.history.values() {
             if let Some(last) = v.last() {
