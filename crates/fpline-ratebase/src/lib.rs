@@ -13,6 +13,8 @@ pub mod gate_rb05;
 pub mod kahn;
 pub mod lineage;
 pub mod oracle;
+pub mod position_event;
+pub mod sys_slot;
 pub mod workpaper;
 
 mod canonical;

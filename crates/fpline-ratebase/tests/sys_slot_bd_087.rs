@@ -1,0 +1,406 @@
+//! `BD-087` tests: D-14 `SYS` slot designations (`sys_`), rule-1 coverage promotion guards,
+//! append-only supersession (`FPLINE-REF-108`), unnamed public summaries (`OPEN-NAMING-PUBLIC`),
+//! and `GATE-SYS-01/M0/coverage` witness verification.
+
+use fpline_core::Digest;
+use fpline_core::hash::hash;
+use fpline_ratebase::sys_slot::{
+    CoverageWindowReceipt, D14_MIN_COVERAGE_BPS, GateSys01CoverageInput, SlotCode, SlotEvidence,
+    SlotState, SysSlotError, SysSlotRecord, SysSlotTable, WindowKind,
+    evaluate_gate_sys01_m0_coverage,
+};
+
+fn zero_digest() -> Digest {
+    Digest::from_bytes([0u8; 32])
+}
+
+fn gas_window(label: &str, kind: WindowKind, coverage_bps: u32) -> CoverageWindowReceipt {
+    CoverageWindowReceipt {
+        label: label.to_owned(),
+        kind,
+        coverage_bps,
+        receipt_digest: hash(format!("{label}:{coverage_bps}").as_bytes()),
+    }
+}
+
+fn make_sys_gas_1(version: u32, supersedes: Option<String>, cut: &str) -> SysSlotRecord {
+    SysSlotRecord {
+        record_id: String::new(),
+        key: "SYS-GAS-1".to_owned(),
+        slot: Some(SlotCode::SysGas1),
+        version,
+        supersedes,
+        state: SlotState::Active,
+        internal_name: "Kern River Gas Transmission Company".to_owned(),
+        internal_cids: vec!["C000123".to_owned()],
+        decision_class: "D-14-RULE-1".to_owned(),
+        attached_opens: vec![],
+        cut_anchor_id: cut.to_owned(),
+        evidence: SlotEvidence::GasBoundaryRule1 {
+            bcv_id: "bcv_kern_2025".to_owned(),
+            windows: vec![
+                gas_window("2024-annual", WindowKind::Annual, 9_120),
+                gas_window("2024-Q1", WindowKind::Quarterly, 8_910),
+                gas_window("2024-Q2", WindowKind::Quarterly, 8_757),
+                gas_window("2024-Q3", WindowKind::Quarterly, 9_040),
+                gas_window("2024-Q4", WindowKind::Quarterly, 9_215),
+            ],
+            min_quarter_bps: 8_757,
+            b7_reference_min_bps: 8_757,
+            fuel_excluded_reason: Some("compressor fuel tracked separately".to_owned()),
+        },
+        notes: "Primary active gas boundary slot".to_owned(),
+        digest: zero_digest(),
+    }
+}
+
+#[test]
+fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() {
+    let mut table = SysSlotTable::new();
+    let cut = "anc_m0_cut_001";
+
+    let g1 = table.register(make_sys_gas_1(1, None, cut)).expect("SYS-GAS-1");
+    assert!(g1.record_id.starts_with("sys_"));
+
+    let g2 = table
+        .register(SysSlotRecord {
+            record_id: String::new(),
+            key: "SYS-GAS-2".to_owned(),
+            slot: Some(SlotCode::SysGas2),
+            version: 1,
+            supersedes: None,
+            state: SlotState::Provisional,
+            internal_name: "Viking Gas Transmission Company".to_owned(),
+            internal_cids: vec!["C000456".to_owned()],
+            decision_class: "D-14-RULE-1-PROVISIONAL".to_owned(),
+            attached_opens: vec![
+                "OPEN-VIKING-HEAT".to_owned(),
+                "OPEN-SYS-GAS-2-FALLBACK".to_owned(),
+            ],
+            cut_anchor_id: cut.to_owned(),
+            evidence: SlotEvidence::GasBoundaryRule1 {
+                bcv_id: "bcv_viking_2025".to_owned(),
+                windows: vec![
+                    gas_window("2024-annual", WindowKind::Annual, 8_420),
+                    gas_window("2024-Q1", WindowKind::Quarterly, 8_110),
+                ],
+                min_quarter_bps: 8_110,
+                b7_reference_min_bps: 8_115,
+                fuel_excluded_reason: None,
+            },
+            notes: "Provisional pending heating-value and fallback opens".to_owned(),
+            digest: zero_digest(),
+        })
+        .expect("SYS-GAS-2");
+    assert_eq!(g2.state, SlotState::Provisional);
+
+    let hyd = table
+        .register(SysSlotRecord {
+            record_id: String::new(),
+            key: "SYS-HYD-1".to_owned(),
+            slot: Some(SlotCode::SysHyd1),
+            version: 1,
+            supersedes: None,
+            state: SlotState::Designated,
+            internal_name: "Manufactured Hydraulic Benchmark".to_owned(),
+            internal_cids: vec![],
+            decision_class: "D-14-RULE-2".to_owned(),
+            attached_opens: vec!["OPEN-017".to_owned()],
+            cut_anchor_id: cut.to_owned(),
+            evidence: SlotEvidence::ManufacturedHydraulic {
+                benchmark_nodes: 48,
+                scale_fixture_min_nodes: 200,
+                gaslib_excluded: true,
+                gaslib_open_id: "OPEN-017".to_owned(),
+                validation_milestone: "M3".to_owned(),
+            },
+            notes: "GasLib excluded pending OPEN-017".to_owned(),
+            digest: zero_digest(),
+        })
+        .expect("SYS-HYD-1");
+    assert_eq!(hyd.slot, Some(SlotCode::SysHyd1));
+
+    for (code, key, name, cid, gate) in [
+        (SlotCode::SysLiq1, "SYS-LIQ-1", "Keystone Pipeline", "C000701", "KA-LIQ-1"),
+        (SlotCode::SysLiq2, "SYS-LIQ-2", "Epping Crude System", "C000702", "KA-LIQ-2"),
+    ] {
+        table
+            .register(SysSlotRecord {
+                record_id: String::new(),
+                key: key.to_owned(),
+                slot: Some(code),
+                version: 1,
+                supersedes: None,
+                state: SlotState::Active,
+                internal_name: name.to_owned(),
+                internal_cids: vec![cid.to_owned()],
+                decision_class: "D-14-RULE-3".to_owned(),
+                attached_opens: vec![],
+                cut_anchor_id: cut.to_owned(),
+                evidence: SlotEvidence::LiquidsMonthlyRule3 {
+                    ka_gate: gate.to_owned(),
+                    cadence_rule: "monthly-throughput".to_owned(),
+                    evidence_digest: hash(key.as_bytes()),
+                },
+                notes: String::new(),
+                digest: zero_digest(),
+            })
+            .expect(key);
+    }
+
+    // Demoted systems (GTN, NBPL) allowed in Demoted state even with sub-80% windows.
+    for (key, name, cid, low_bps) in [
+        ("DEMOTED-GTN", "Gas Transmission Northwest LLC", "C000801", 7_420),
+        ("DEMOTED-NBPL", "Northern Border Pipeline Company", "C000802", 7_850),
+    ] {
+        table
+            .register(SysSlotRecord {
+                record_id: String::new(),
+                key: key.to_owned(),
+                slot: None,
+                version: 1,
+                supersedes: None,
+                state: SlotState::Demoted,
+                internal_name: name.to_owned(),
+                internal_cids: vec![cid.to_owned()],
+                decision_class: "D-14-DEMOTION".to_owned(),
+                attached_opens: vec![],
+                cut_anchor_id: cut.to_owned(),
+                evidence: SlotEvidence::GasBoundaryRule1 {
+                    bcv_id: format!("bcv_{key}"),
+                    windows: vec![gas_window("2024-Q3", WindowKind::Quarterly, low_bps)],
+                    min_quarter_bps: low_bps,
+                    b7_reference_min_bps: low_bps,
+                    fuel_excluded_reason: None,
+                },
+                notes: "Demoted under D-14 rule 1".to_owned(),
+                digest: zero_digest(),
+            })
+            .expect(key);
+    }
+
+    // Non-slot candidate (Marketlink).
+    table
+        .register(SysSlotRecord {
+            record_id: String::new(),
+            key: "CAND-LIQ-1".to_owned(),
+            slot: None,
+            version: 1,
+            supersedes: None,
+            state: SlotState::CandidateOnly,
+            internal_name: "Marketlink LLC".to_owned(),
+            internal_cids: vec!["C000909".to_owned()],
+            decision_class: "D-14-CANDIDATE".to_owned(),
+            attached_opens: vec![],
+            cut_anchor_id: cut.to_owned(),
+            evidence: SlotEvidence::LiquidsMonthlyRule3 {
+                ka_gate: "KA-CAND-1".to_owned(),
+                cadence_rule: "monthly-throughput".to_owned(),
+                evidence_digest: hash(b"marketlink"),
+            },
+            notes: "Candidate only".to_owned(),
+            digest: zero_digest(),
+        })
+        .expect("Marketlink candidate");
+
+    let public_rows = table.latest_public_rows();
+    assert_eq!(public_rows.len(), 8);
+    let rendered = format!("{public_rows:?}");
+    for forbidden in [
+        "Kern River",
+        "Viking",
+        "Keystone",
+        "Epping",
+        "Northwest",
+        "Northern Border",
+        "Marketlink",
+        "C000123",
+        "C000456",
+        "C000701",
+        "C000702",
+        "C000801",
+        "C000802",
+        "C000909",
+    ] {
+        assert!(
+            !rendered.contains(forbidden),
+            "public slot render leaked internal identifier {forbidden}: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn rejects_promotion_failing_d14_coverage_with_ref_254_naming_windows() {
+    let mut table = SysSlotTable::new();
+    let err = table
+        .register(SysSlotRecord {
+            record_id: String::new(),
+            key: "PROMOTE-NBPL".to_owned(),
+            slot: Some(SlotCode::SysGas1),
+            version: 1,
+            supersedes: None,
+            state: SlotState::Active,
+            internal_name: "Northern Border Pipeline".to_owned(),
+            internal_cids: vec!["C000802".to_owned()],
+            decision_class: "D-14-RULE-1".to_owned(),
+            attached_opens: vec![],
+            cut_anchor_id: "anc_001".to_owned(),
+            evidence: SlotEvidence::GasBoundaryRule1 {
+                bcv_id: "bcv_nbpl".to_owned(),
+                windows: vec![
+                    // Annual == 80.00% passes (>= 8000), Quarterly == 80.00% FAILS (strict > 8000)!
+                    gas_window("2024-annual", WindowKind::Annual, D14_MIN_COVERAGE_BPS),
+                    gas_window("2024-Q2", WindowKind::Quarterly, D14_MIN_COVERAGE_BPS),
+                    gas_window("2024-Q3", WindowKind::Quarterly, 7_855),
+                ],
+                min_quarter_bps: 7_855,
+                b7_reference_min_bps: 7_855,
+                fuel_excluded_reason: None,
+            },
+            notes: String::new(),
+            digest: zero_digest(),
+        })
+        .expect_err("must refuse sub-threshold promotion");
+    assert_eq!(err.refusal_code(), 254);
+    match err {
+        SysSlotError::CoverageInsufficient { failing_windows, .. } => {
+            assert_eq!(failing_windows, vec!["2024-Q2(80.00%)", "2024-Q3(78.55%)"]);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersession() {
+    let mut table = SysSlotTable::new();
+
+    // SYS-GAS-2 missing OPEN-VIKING-HEAT is rejected.
+    let err_g2 = table
+        .register(SysSlotRecord {
+            record_id: String::new(),
+            key: "SYS-GAS-2".to_owned(),
+            slot: Some(SlotCode::SysGas2),
+            version: 1,
+            supersedes: None,
+            state: SlotState::Provisional,
+            internal_name: "Viking".to_owned(),
+            internal_cids: vec![],
+            decision_class: "D-14".to_owned(),
+            attached_opens: vec!["OPEN-SYS-GAS-2-FALLBACK".to_owned()],
+            cut_anchor_id: "anc_1".to_owned(),
+            evidence: SlotEvidence::GasBoundaryRule1 {
+                bcv_id: "bcv_v".to_owned(),
+                windows: vec![gas_window("2024-Q1", WindowKind::Quarterly, 8_200)],
+                min_quarter_bps: 8_200,
+                b7_reference_min_bps: 8_200,
+                fuel_excluded_reason: None,
+            },
+            notes: String::new(),
+            digest: zero_digest(),
+        })
+        .expect_err("SYS-GAS-2 requires both OPEN tags");
+    assert_eq!(err_g2.refusal_code(), 201);
+
+    // SYS-HYD-1 with gaslib_excluded = false is rejected.
+    let err_hyd = table
+        .register(SysSlotRecord {
+            record_id: String::new(),
+            key: "SYS-HYD-1".to_owned(),
+            slot: Some(SlotCode::SysHyd1),
+            version: 1,
+            supersedes: None,
+            state: SlotState::Designated,
+            internal_name: "Hydraulic".to_owned(),
+            internal_cids: vec![],
+            decision_class: "D-14".to_owned(),
+            attached_opens: vec![],
+            cut_anchor_id: "anc_1".to_owned(),
+            evidence: SlotEvidence::ManufacturedHydraulic {
+                benchmark_nodes: 48,
+                scale_fixture_min_nodes: 200,
+                gaslib_excluded: false,
+                gaslib_open_id: "OPEN-017".to_owned(),
+                validation_milestone: "M3".to_owned(),
+            },
+            notes: String::new(),
+            digest: zero_digest(),
+        })
+        .expect_err("GasLib must remain excluded pending OPEN-017");
+    assert_eq!(err_hyd.refusal_code(), 201);
+
+    // Append-only supersession: in-place edit (same version) -> FPLINE-REF-108.
+    let v1 = table.register(make_sys_gas_1(1, None, "anc_1")).expect("v1");
+    let edit_err = table
+        .register(make_sys_gas_1(1, None, "anc_1"))
+        .expect_err("in-place edit forbidden");
+    assert_eq!(edit_err.refusal_code(), 108);
+
+    // Proper v2 citing exact predecessor sys_ id succeeds and retains v1 history.
+    let v2 = table
+        .register(make_sys_gas_1(2, Some(v1.record_id.clone()), "anc_2"))
+        .expect("v2");
+    assert_ne!(v1.record_id, v2.record_id);
+    assert_eq!(table.history_of("SYS-GAS-1").len(), 2);
+    assert_eq!(table.latest("SYS-GAS-1").unwrap().version, 2);
+}
+
+#[test]
+fn gate_sys01_m0_coverage_verifies_witness_cut_version_and_discrepancy() {
+    let mut table = SysSlotTable::new();
+    let v1 = table.register(make_sys_gas_1(1, None, "anc_cut_1")).expect("v1");
+    let v2 = table
+        .register(make_sys_gas_1(2, Some(v1.record_id.clone()), "anc_cut_2"))
+        .expect("v2");
+
+    let base_input = GateSys01CoverageInput {
+        cut_anchor_id: "anc_cut_2".to_owned(),
+        candidate_commit: "e7d053f".to_owned(),
+        slot_key: "SYS-GAS-1".to_owned(),
+        bound_slot_record_id: v2.record_id.clone(),
+        bound_slot_version: 2,
+        bd059_bcv_id: "bcv_kern_2025".to_owned(),
+        observed_min_quarter_bps: 8_762,
+        b7_reference_min_bps: 8_757,
+        includes_bd059_witness: true,
+        witness_digest: hash(b"bd059-witness"),
+    };
+
+    // Pass within <= 10 bps (0.10 pp).
+    let ok = evaluate_gate_sys01_m0_coverage(&table, &base_input).expect("valid coverage witness");
+    assert!(ok.passed);
+    assert!(!ok.requires_supersession);
+    assert_eq!(ok.discrepancy_bps, 5);
+
+    // > 10 bps discrepancy flags requires_supersession and fails gate verdict.
+    let mut drifted = base_input.clone();
+    drifted.observed_min_quarter_bps = 8_770;
+    let drift_verdict = evaluate_gate_sys01_m0_coverage(&table, &drifted).expect("eval drift");
+    assert!(!drift_verdict.passed);
+    assert!(drift_verdict.requires_supersession);
+    assert_eq!(drift_verdict.discrepancy_bps, 13);
+
+    // Bare GATE-DATA-08 without BD-059 witness -> FPLINE-REF-270.
+    let mut bare = base_input.clone();
+    bare.includes_bd059_witness = false;
+    assert_eq!(
+        evaluate_gate_sys01_m0_coverage(&table, &bare).unwrap_err().refusal_code(),
+        270
+    );
+
+    // Stale slot version (v1 instead of v2) -> FPLINE-REF-270.
+    let mut stale = base_input.clone();
+    stale.bound_slot_version = 1;
+    stale.bound_slot_record_id = v1.record_id;
+    assert_eq!(
+        evaluate_gate_sys01_m0_coverage(&table, &stale).unwrap_err().refusal_code(),
+        270
+    );
+
+    // Wrong cut_anchor_id -> FPLINE-REF-270.
+    let mut wrong_cut = base_input;
+    wrong_cut.cut_anchor_id = "anc_other".to_owned();
+    assert_eq!(
+        evaluate_gate_sys01_m0_coverage(&table, &wrong_cut).unwrap_err().refusal_code(),
+        270
+    );
+}

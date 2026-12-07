@@ -1,0 +1,260 @@
+//! `BD-088` tests: append-only `PositionEvent` (`pev_`) dated calendar slice,
+//! `FIX-PEV-M0` fixture scenarios (Epping `2025-08-01` under `IS25-634` vs `2025-07-01` index year,
+//! `Withheld` route refusing imputed dates, `NBPL` `2024-07-01` moratorium end, `none_found`
+//! coverage rows, unknown contract expiry), `INV-TRF-04` (`151`), `222`, `108`, `208`, and
+//! deterministic point-in-time `canonical_digest_as_of`.
+
+use std::collections::BTreeSet;
+
+use fpline_core::Digest;
+use fpline_core::hash::hash;
+use fpline_ratebase::position_event::{
+    CalendarDate, EffectiveDateRoute, LegalStatusKind, PositionEvent, PositionEventCalendar,
+    PositionEventError, PositionEventKind, SettlementCoverageRow,
+};
+
+fn zero_digest() -> Digest {
+    Digest::from_bytes([0u8; 32])
+}
+
+fn d(y: u16, m: u8, day: u8) -> CalendarDate {
+    CalendarDate::new(y, m, day).expect("valid calendar date")
+}
+
+#[test]
+fn fix_pev_m0_calendar_routes_none_found_and_deterministic_as_of_digest() {
+    let mut cal = PositionEventCalendar::new();
+
+    // 1. Epping oil-index ceiling effective 2025-08-01 under IS25-634, distinct from 2025-07-01 index year.
+    let epping = cal
+        .append_event(PositionEvent {
+            event_id: String::new(),
+            event_key: "SYS-LIQ-2:epping:index-2025".to_owned(),
+            version: 1,
+            supersedes: None,
+            right_id: "rgt_epping_ceiling_2025".to_owned(),
+            system_key: "SYS-LIQ-2".to_owned(),
+            kind: PositionEventKind::OilIndexCeilingEffective {
+                index_year_start: d(2025, 7, 1),
+                route: EffectiveDateRoute::OilNotice342_3a {
+                    notice_ref: "IS25-634".to_owned(),
+                },
+            },
+            event_date: Some(d(2025, 8, 1)),
+            legal_fact_id: "lfc_is25_634".to_owned(),
+            legal_fact_digest: hash(b"IS25-634"),
+            legal_status: LegalStatusKind::Effective,
+            available_at_unix_secs: 1_751_328_000,
+            digest: zero_digest(),
+        })
+        .expect("epping event");
+    assert!(epping.event_id.starts_with("pev_"));
+    assert_eq!(epping.event_date, Some(d(2025, 8, 1)));
+
+    // 2. Withheld oil-index route MUST have event_date = None (explicit unknown).
+    let withheld_ok = cal
+        .append_event(PositionEvent {
+            event_id: String::new(),
+            event_key: "SYS-LIQ-1:withheld:index-2025".to_owned(),
+            version: 1,
+            supersedes: None,
+            right_id: "rgt_liq1_withheld_2025".to_owned(),
+            system_key: "SYS-LIQ-1".to_owned(),
+            kind: PositionEventKind::OilIndexCeilingEffective {
+                index_year_start: d(2025, 7, 1),
+                route: EffectiveDateRoute::Withheld {
+                    reason: "pending commission order".to_owned(),
+                },
+            },
+            event_date: None,
+            legal_fact_id: "lfc_liq1_withheld".to_owned(),
+            legal_fact_digest: hash(b"liq1-withheld"),
+            legal_status: LegalStatusKind::EffectiveSubjectToRefund,
+            available_at_unix_secs: 1_751_400_000,
+            digest: zero_digest(),
+        })
+        .expect("withheld with None date");
+    assert_eq!(withheld_ok.event_date, None);
+
+    // Imputed date on Withheld route is refused (201).
+    let withheld_err = cal
+        .append_event(PositionEvent {
+            event_id: String::new(),
+            event_key: "SYS-LIQ-1:withheld-bad".to_owned(),
+            version: 1,
+            supersedes: None,
+            right_id: "rgt_bad".to_owned(),
+            system_key: "SYS-LIQ-1".to_owned(),
+            kind: PositionEventKind::OilIndexCeilingEffective {
+                index_year_start: d(2025, 7, 1),
+                route: EffectiveDateRoute::Withheld {
+                    reason: "pending".to_owned(),
+                },
+            },
+            event_date: Some(d(2025, 7, 1)),
+            legal_fact_id: "lfc_bad".to_owned(),
+            legal_fact_digest: hash(b"bad"),
+            legal_status: LegalStatusKind::Effective,
+            available_at_unix_secs: 1_751_400_000,
+            digest: zero_digest(),
+        })
+        .expect_err("must refuse imputed date on Withheld route");
+    assert_eq!(withheld_err.refusal_code(), 201);
+
+    // 3. NBPL settlement moratorium end 2024-07-01.
+    let nbpl = cal
+        .append_event(PositionEvent {
+            event_id: String::new(),
+            event_key: "NBPL:settlement:moratorium".to_owned(),
+            version: 1,
+            supersedes: None,
+            right_id: "rgt_nbpl_moratorium".to_owned(),
+            system_key: "DEMOTED-NBPL".to_owned(),
+            kind: PositionEventKind::SettlementMoratoriumEnd {
+                elibrary_accession: "20180119-3012".to_owned(),
+            },
+            event_date: Some(d(2024, 7, 1)),
+            legal_fact_id: "lfc_nbpl_settlement".to_owned(),
+            legal_fact_digest: hash(b"nbpl-2024-07-01"),
+            legal_status: LegalStatusKind::Final,
+            available_at_unix_secs: 1_719_792_000,
+            digest: zero_digest(),
+        })
+        .expect("nbpl moratorium");
+
+    // 4. SYS-GAS-1 none_found coverage row (BD-302): no fabricated event.
+    cal.record_none_found_coverage(SettlementCoverageRow {
+        system_key: "SYS-GAS-1".to_owned(),
+        outcome: "none_found".to_owned(),
+        search_record_digest: hash(b"elibrary-search-sys-gas-1"),
+        available_at_unix_secs: 1_750_000_000,
+    })
+    .expect("none_found row");
+    assert_eq!(cal.coverage_row("SYS-GAS-1").unwrap().outcome, "none_found");
+
+    // 5. Public contract expiry with unsupported date -> None (unknown).
+    let contract = cal
+        .append_event(PositionEvent {
+            event_id: String::new(),
+            event_key: "SYS-GAS-2:contract:shipper-a".to_owned(),
+            version: 1,
+            supersedes: None,
+            right_id: "rgt_gas2_contract_a".to_owned(),
+            system_key: "SYS-GAS-2".to_owned(),
+            kind: PositionEventKind::ContractExpiry {
+                source_selection_rule: "ioc-quarterly-public".to_owned(),
+            },
+            event_date: None,
+            legal_fact_id: "lfc_ioc_q3".to_owned(),
+            legal_fact_digest: hash(b"ioc-q3"),
+            legal_status: LegalStatusKind::Effective,
+            available_at_unix_secs: 1_760_000_000,
+            digest: zero_digest(),
+        })
+        .expect("unknown contract expiry");
+    assert_eq!(contract.event_date, None);
+
+    // As-of point-in-time filtering and lookahead refusal (FPLINE-REF-208).
+    let early_cut = 1_720_000_000;
+    assert_eq!(cal.latest_events_as_of(early_cut).len(), 1);
+    assert_eq!(cal.get_as_of(&nbpl.event_id, early_cut).unwrap().unwrap().event_id, nbpl.event_id);
+    let lookahead = cal
+        .get_as_of(&epping.event_id, early_cut)
+        .expect_err("future-published event must refuse 208");
+    assert_eq!(lookahead.refusal_code(), 208);
+
+    // Deterministic digest stability at identical cut; changes when later cut sees new events.
+    let d1 = cal.canonical_digest_as_of(early_cut);
+    let d2 = cal.canonical_digest_as_of(early_cut);
+    let d_later = cal.canonical_digest_as_of(1_770_000_000);
+    assert_eq!(d1, d2);
+    assert_ne!(d1, d_later);
+}
+
+#[test]
+fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
+    let mut cal = PositionEventCalendar::new();
+
+    // Non-admissible LegalStatusKind (Proposed, Draft, Suspended, Withdrawn, Vacated) -> 222.
+    for status in [
+        LegalStatusKind::Suspended,
+        LegalStatusKind::Proposed,
+        LegalStatusKind::Draft,
+        LegalStatusKind::Withdrawn,
+        LegalStatusKind::Vacated,
+    ] {
+        let err = cal
+            .append_event(PositionEvent {
+                event_id: String::new(),
+                event_key: format!("k:{status:?}"),
+                version: 1,
+                supersedes: None,
+                right_id: "rgt_1".to_owned(),
+                system_key: "SYS-LIQ-2".to_owned(),
+                kind: PositionEventKind::OilIndexCeilingEffective {
+                    index_year_start: d(2025, 7, 1),
+                    route: EffectiveDateRoute::Order {
+                        docket: "OR25-1".to_owned(),
+                    },
+                },
+                event_date: Some(d(2025, 7, 1)),
+                legal_fact_id: "lfc_unadmitted".to_owned(),
+                legal_fact_digest: hash(b"unadmitted"),
+                legal_status: status,
+                available_at_unix_secs: 1_750_000_000,
+                digest: zero_digest(),
+            })
+            .expect_err("must reject non-admissible status");
+        assert_eq!(err.refusal_code(), 222);
+    }
+
+    let v1 = cal
+        .append_event(PositionEvent {
+            event_id: String::new(),
+            event_key: "SYS-LIQ-2:ev".to_owned(),
+            version: 1,
+            supersedes: None,
+            right_id: "rgt_covered".to_owned(),
+            system_key: "SYS-LIQ-2".to_owned(),
+            kind: PositionEventKind::SettlementComeback {
+                elibrary_accession: "20250101-1000".to_owned(),
+            },
+            event_date: Some(d(2026, 1, 1)),
+            legal_fact_id: "lfc_ok".to_owned(),
+            legal_fact_digest: hash(b"ok"),
+            legal_status: LegalStatusKind::Final,
+            available_at_unix_secs: 1_750_000_000,
+            digest: zero_digest(),
+        })
+        .expect("v1");
+
+    // In-place edit (version <= existing) -> FPLINE-REF-108.
+    let mut edit = v1.clone();
+    edit.event_date = Some(d(2026, 6, 1));
+    assert_eq!(cal.append_event(edit).unwrap_err().refusal_code(), 108);
+
+    // Valid v2 supersession preserves point-in-time history across cuts.
+    let mut v2 = v1.clone();
+    v2.version = 2;
+    v2.supersedes = Some(v1.event_id.clone());
+    v2.event_date = Some(d(2026, 6, 1));
+    v2.available_at_unix_secs = 1_760_000_000;
+    let v2 = cal.append_event(v2).expect("v2");
+    assert_eq!(cal.latest_events_as_of(1_755_000_000)[0].event_id, v1.event_id);
+    assert_eq!(cal.latest_events_as_of(1_765_000_000)[0].event_id, v2.event_id);
+
+    // INV-TRF-04: missing right_id -> FPLINE-REF-151 OrphanRight.
+    let required: BTreeSet<String> = ["rgt_covered".to_owned(), "rgt_orphan".to_owned()]
+        .into_iter()
+        .collect();
+    let orphan = cal
+        .check_inv_trf_04(&required, 1_765_000_000)
+        .expect_err("must detect orphan right");
+    assert_eq!(orphan.refusal_code(), 151);
+    assert_eq!(
+        orphan,
+        PositionEventError::OrphanRight {
+            right_id: "rgt_orphan".to_owned()
+        }
+    );
+}

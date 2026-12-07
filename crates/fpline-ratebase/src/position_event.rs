@@ -1,0 +1,305 @@
+//! `BD-088` — Append-only M0 `PositionEvent` (`pev_`) dated calendar slice (D-12 #3, D-38, D-39).
+//!
+//! Covers:
+//! 1. `SYS-LIQ-2` oil-index ceiling effective dates distinct from `index_year_start` (e.g., Epping
+//!    `2025-08-01` under `IS25-634` vs `2025-07-01` index-year start);
+//! 2. Settlement moratoria and comeback dates for `SYS-GAS-1`/`SYS-GAS-2` (`none_found` recorded
+//!    as a coverage row with search-record digest, never a fabricated event) plus `NBPL` `2024-07-01`;
+//! 3. Public contract expiry events (unsupported dates remain `None` / `unknown`).
+//!
+//! Enforces `INV-TRF-04` (`FPLINE-REF-151` `OrphanRight`), `FPLINE-REF-222`
+//! (`LegalStatusInsufficient`), `FPLINE-REF-108` (`EditNotSupersede`), and `FPLINE-REF-208`
+//! (`AvailabilityLookahead`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fpline_core::Digest;
+use fpline_core::hash::Hasher;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct CalendarDate {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl CalendarDate {
+    pub const fn new(year: u16, month: u8, day: u8) -> Option<Self> {
+        if year < 1900 || month == 0 || month > 12 || day == 0 || day > 31 {
+            return None;
+        }
+        Some(Self { year, month, day })
+    }
+    #[must_use]
+    pub fn iso(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EffectiveDateRoute {
+    Order { docket: String },
+    OilNotice342_3a { notice_ref: String },
+    Withheld { reason: String },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LegalStatusKind {
+    Effective,
+    EffectiveSubjectToRefund,
+    Final,
+    Suspended,
+    Proposed,
+    Draft,
+    Withdrawn,
+    Vacated,
+}
+
+impl LegalStatusKind {
+    #[must_use]
+    pub const fn is_admissible_for_position_event(self) -> bool {
+        matches!(self, Self::Effective | Self::EffectiveSubjectToRefund | Self::Final)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PositionEventKind {
+    OilIndexCeilingEffective {
+        index_year_start: CalendarDate,
+        route: EffectiveDateRoute,
+    },
+    SettlementMoratoriumEnd {
+        elibrary_accession: String,
+    },
+    SettlementComeback {
+        elibrary_accession: String,
+    },
+    ContractExpiry {
+        source_selection_rule: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PositionEvent {
+    pub event_id: String,
+    pub event_key: String,
+    pub version: u32,
+    pub supersedes: Option<String>,
+    pub right_id: String,
+    pub system_key: String,
+    pub kind: PositionEventKind,
+    /// `None` encodes explicit `unknown` (required for `Withheld` routes or unsupported contract terms).
+    pub event_date: Option<CalendarDate>,
+    pub legal_fact_id: String,
+    pub legal_fact_digest: Digest,
+    pub legal_status: LegalStatusKind,
+    /// Authoritative publication/disclosure instant (UTC Unix seconds) guarding as-of lookahead.
+    pub available_at_unix_secs: i64,
+    pub digest: Digest,
+}
+
+/// Recorded `none_found` search outcome (`BD-302`) — emits a coverage row, never a fabricated event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementCoverageRow {
+    pub system_key: String,
+    pub outcome: String,
+    pub search_record_digest: Digest,
+    pub available_at_unix_secs: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PositionEventError {
+    /// `FPLINE-REF-108`: in-place edit forbidden; append a superseding version instead.
+    EditNotSupersede { event_key: String, existing_version: u32, attempted_version: u32 },
+    /// `FPLINE-REF-151`: `INV-TRF-04` right/record lacks any dated event or `none_found` coverage row.
+    OrphanRight { right_id: String },
+    /// `FPLINE-REF-208`: attempted as-of read includes future-published record (lookahead).
+    AvailabilityLookahead { event_id: String, available_at: i64, query_cut: i64 },
+    /// `FPLINE-REF-222`: underlying `LegalFact` status cannot ground a binding position event.
+    LegalStatusInsufficient { legal_fact_id: String, status: LegalStatusKind },
+    /// `FPLINE-REF-201`: malformed event input (e.g., missing `LegalFact` digest or imputed `Withheld` date).
+    InvalidEvent(&'static str),
+}
+
+impl PositionEventError {
+    #[must_use]
+    pub const fn refusal_code(&self) -> u16 {
+        match self {
+            Self::EditNotSupersede { .. } => 108,
+            Self::OrphanRight { .. } => 151,
+            Self::AvailabilityLookahead { .. } => 208,
+            Self::LegalStatusInsufficient { .. } => 222,
+            Self::InvalidEvent(_) => 201,
+        }
+    }
+}
+
+fn hash_event(ev: &PositionEvent) -> Digest {
+    let mut h = Hasher::new();
+    h.update(b"fpline.position_event.v1\0");
+    h.update(ev.event_key.as_bytes());
+    h.update(&ev.version.to_le_bytes());
+    h.update(ev.supersedes.as_deref().unwrap_or("").as_bytes());
+    h.update(ev.right_id.as_bytes());
+    h.update(ev.system_key.as_bytes());
+    if let Some(d) = ev.event_date {
+        h.update(d.iso().as_bytes());
+    } else {
+        h.update(b"unknown");
+    }
+    h.update(ev.legal_fact_id.as_bytes());
+    h.update(ev.legal_fact_digest.as_bytes());
+    h.update(&ev.available_at_unix_secs.to_le_bytes());
+    h.finalize()
+}
+
+/// Append-only `PositionEvent` calendar slice with `INV-TRF-04` completeness and as-of filtering.
+#[derive(Clone, Debug, Default)]
+pub struct PositionEventCalendar {
+    chains: BTreeMap<String, Vec<PositionEvent>>,
+    coverage_rows: BTreeMap<String, SettlementCoverageRow>,
+}
+
+impl PositionEventCalendar {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn append_event(&mut self, mut ev: PositionEvent) -> Result<PositionEvent, PositionEventError> {
+        if ev.event_key.trim().is_empty()
+            || ev.right_id.trim().is_empty()
+            || ev.system_key.trim().is_empty()
+            || ev.legal_fact_id.trim().is_empty()
+            || ev.legal_fact_digest.as_bytes() == &[0u8; 32]
+            || ev.version == 0
+        {
+            return Err(PositionEventError::InvalidEvent(
+                "event_key, right_id, system_key, non-zero LegalFact binding, and version >= 1 required",
+            ));
+        }
+        if !ev.legal_status.is_admissible_for_position_event() {
+            return Err(PositionEventError::LegalStatusInsufficient {
+                legal_fact_id: ev.legal_fact_id,
+                status: ev.legal_status,
+            });
+        }
+        if let PositionEventKind::OilIndexCeilingEffective {
+            route: EffectiveDateRoute::Withheld { reason },
+            ..
+        } = &ev.kind
+        {
+            if reason.trim().is_empty() {
+                return Err(PositionEventError::InvalidEvent("withheld route requires explicit reason"));
+            }
+            if ev.event_date.is_some() {
+                return Err(PositionEventError::InvalidEvent(
+                    "withheld route must have event_date = None (never impute a date)",
+                ));
+            }
+        }
+        let chain = self.chains.entry(ev.event_key.clone()).or_default();
+        if let Some(prev) = chain.last() {
+            if ev.version <= prev.version {
+                return Err(PositionEventError::EditNotSupersede {
+                    event_key: ev.event_key,
+                    existing_version: prev.version,
+                    attempted_version: ev.version,
+                });
+            }
+            if ev.supersedes.as_deref() != Some(prev.event_id.as_str()) {
+                return Err(PositionEventError::InvalidEvent(
+                    "superseding event must cite exact predecessor pev_ id",
+                ));
+            }
+        } else if ev.version != 1 || ev.supersedes.is_some() {
+            return Err(PositionEventError::InvalidEvent(
+                "initial position event must have version 1 and no predecessor",
+            ));
+        }
+        ev.digest = hash_event(&ev);
+        ev.event_id = format!("pev_{}", &ev.digest.to_hex()[..16]);
+        chain.push(ev.clone());
+        Ok(ev)
+    }
+
+    pub fn record_none_found_coverage(&mut self, row: SettlementCoverageRow) -> Result<(), PositionEventError> {
+        if row.system_key.trim().is_empty()
+            || row.outcome != "none_found"
+            || row.search_record_digest.as_bytes() == &[0u8; 32]
+        {
+            return Err(PositionEventError::InvalidEvent(
+                "none_found coverage row requires system_key, outcome=\"none_found\", and non-zero search_record_digest",
+            ));
+        }
+        self.coverage_rows.insert(row.system_key.clone(), row);
+        Ok(())
+    }
+
+    /// Strict point-in-time as-of lookup for one `event_id`; refuses `208` on future availability.
+    pub fn get_as_of(&self, event_id: &str, cut_unix_secs: i64) -> Result<Option<&PositionEvent>, PositionEventError> {
+        for chain in self.chains.values() {
+            if let Some(ev) = chain.iter().find(|e| e.event_id == event_id) {
+                if ev.available_at_unix_secs > cut_unix_secs {
+                    return Err(PositionEventError::AvailabilityLookahead {
+                        event_id: ev.event_id.clone(),
+                        available_at: ev.available_at_unix_secs,
+                        query_cut: cut_unix_secs,
+                    });
+                }
+                return Ok(Some(ev));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Return the latest version of every event available at or before `cut_unix_secs`.
+    #[must_use]
+    pub fn latest_events_as_of(&self, cut_unix_secs: i64) -> Vec<&PositionEvent> {
+        self.chains
+            .values()
+            .filter_map(|chain| chain.iter().rfind(|e| e.available_at_unix_secs <= cut_unix_secs))
+            .collect()
+    }
+
+    /// Enforce `INV-TRF-04`: every required `right_id` has at least one admitted event (at `cut_unix_secs`).
+    pub fn check_inv_trf_04(
+        &self,
+        required_right_ids: &BTreeSet<String>,
+        cut_unix_secs: i64,
+    ) -> Result<(), PositionEventError> {
+        let covered: BTreeSet<&str> = self
+            .latest_events_as_of(cut_unix_secs)
+            .into_iter()
+            .map(|e| e.right_id.as_str())
+            .collect();
+        for rid in required_right_ids {
+            if !covered.contains(rid.as_str()) {
+                return Err(PositionEventError::OrphanRight { right_id: rid.clone() });
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn coverage_row(&self, system_key: &str) -> Option<&SettlementCoverageRow> {
+        self.coverage_rows.get(system_key)
+    }
+
+    /// Deterministic BLAKE3 fingerprint of the calendar state at `cut_unix_secs`.
+    #[must_use]
+    pub fn canonical_digest_as_of(&self, cut_unix_secs: i64) -> Digest {
+        let mut h = Hasher::new();
+        h.update(b"fpline.pev_calendar.v1\0");
+        for ev in self.latest_events_as_of(cut_unix_secs) {
+            h.update(ev.digest.as_bytes());
+        }
+        for row in self.coverage_rows.values() {
+            if row.available_at_unix_secs <= cut_unix_secs {
+                h.update(row.system_key.as_bytes());
+                h.update(row.search_record_digest.as_bytes());
+            }
+        }
+        h.finalize()
+    }
+}
