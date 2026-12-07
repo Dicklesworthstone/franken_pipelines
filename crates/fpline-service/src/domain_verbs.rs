@@ -2656,8 +2656,14 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("forecast.register", &e);
         }
+        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw_k) = clean_key
+            && let Some(refusal) = self.check_optional_idem_key_world(session, "forecast.register", raw_k)
+        {
+            return refusal;
+        }
         let scoped_key =
-            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+            clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
         let req_digest = match request_fingerprint(&session.principal_id, "forecast.register", args) {
             Ok(d) => d,
             Err(e) => {
@@ -2974,8 +2980,14 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("forecast.resolve", &e);
         }
+        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw_k) = clean_key
+            && let Some(refusal) = self.check_optional_idem_key_world(session, "forecast.resolve", raw_k)
+        {
+            return refusal;
+        }
         let scoped_key =
-            idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+            clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
         let req_digest = match request_fingerprint(&session.principal_id, "forecast.resolve", args) {
             Ok(d) => d,
             Err(e) => {
@@ -3124,16 +3136,16 @@ impl ServiceNode {
                     })
                 }
                 fpline_forecast::RegisteredLaw::Bernoulli { event, .. } => {
-                    let Ok(occurred) = optional_bool_arg(args, "outcome_occurred", false) else {
-                        return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_occurred must be boolean.", ExitCode::Usage, vec![]);
+                    let occurred = match args.get("outcome_occurred") {
+                        Some(JsonValue::Bool(b)) => *b,
+                        None | Some(JsonValue::Null) => {
+                            return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "bernoulli resolve requires outcome_occurred boolean.", ExitCode::Usage, vec![]);
+                        }
+                        Some(_) => {
+                            return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_occurred must be boolean.", ExitCode::Usage, vec![]);
+                        }
                     };
-                    if !args.contains_key("outcome_occurred") {
-                        return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "bernoulli resolve requires outcome_occurred boolean.", ExitCode::Usage, vec![]);
-                    }
-                    Some(fpline_forecast::ForecastOutcome::Binary {
-                        event: event.clone(),
-                        occurred,
-                    })
+                    Some(fpline_forecast::ForecastOutcome::Binary { event: event.clone(), occurred })
                 }
             }
         };
@@ -3142,9 +3154,9 @@ impl ServiceNode {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
-        let receipt_verification_mode = match &receipt.kind {
+        let (receipt_verification_mode, effective_latest_ts) = match &receipt.kind {
             fpline_forecast::TimeReceiptKind::Rfc3161Tsa { .. } => {
-                if receipt.proof_bytes.first() == Some(&0x30) || strict_receipt {
+                if fpline_forecast::looks_like_der_rfc3161_token(&receipt.proof_bytes) || strict_receipt {
                     let check = fpline_forecast::receipt_verify::split_tst_info_and_signature(&receipt.proof_bytes)
                         .and_then(|(tst, sig)| {
                             let parsed = fpline_forecast::receipt_verify::parse_rfc3161_tst_info(tst)?;
@@ -3161,14 +3173,17 @@ impl ServiceNode {
                                     "strict_receipt requires non-empty RFC 3161 signature bytes",
                                 ));
                             }
-                            Ok(!sig.is_empty())
+                            Ok((!sig.is_empty(), parsed.latest_defensible_unix_secs))
                         });
                     match check {
-                        Ok(has_sig) => if has_sig { "rfc3161_der_signed_sig_external" } else { "rfc3161_der_unsigned" },
-                        Err(e) => return late(&format!("FPLINE-REF-608: strict RFC 3161 DER check failed: {e}")),
+                        Ok((has_sig, latest_ts)) => (
+                            if has_sig { "rfc3161_der_structural_sig_unverified" } else { "rfc3161_der_unsigned" },
+                            latest_ts,
+                        ),
+                        Err(e) => return late(&format!("FPLINE-REF-608: RFC 3161 DER structural check failed: {e}")),
                     }
                 } else {
-                    "legacy_substring_binding_only"
+                    ("legacy_substring_binding_only", receipt_ts)
                 }
             }
             fpline_forecast::TimeReceiptKind::TransparencyLog { checkpoint_index, .. } => {
@@ -3183,11 +3198,7 @@ impl ServiceNode {
                             leaf_payload.extend_from_slice(&receipt_ts.to_le_bytes());
                             let lh = fpline_forecast::receipt_verify::merkle_leaf_hash_blake3(&leaf_payload);
                             fpline_forecast::receipt_verify::verify_merkle_inclusion_proof(
-                                pf.leaf_index,
-                                pf.tree_size,
-                                lh,
-                                &pf.audit_path,
-                                &pf.expected_root,
+                                pf.leaf_index, pf.tree_size, lh, &pf.audit_path, &pf.expected_root,
                                 fpline_forecast::receipt_verify::merkle_node_hash_blake3,
                             )?;
                             if strict_receipt && pf.signature.is_empty() {
@@ -3198,14 +3209,20 @@ impl ServiceNode {
                             Ok(!pf.signature.is_empty())
                         });
                     match check {
-                        Ok(has_sig) => if has_sig { "rfc6962_merkle_signed_sig_external" } else { "rfc6962_merkle_unsigned" },
-                        Err(e) => return late(&format!("FPLINE-REF-608: strict RFC 6962 Merkle check failed: {e}")),
+                        Ok(has_sig) => (
+                            if has_sig { "rfc6962_merkle_structural_sig_unverified" } else { "rfc6962_merkle_unsigned" },
+                            receipt_ts,
+                        ),
+                        Err(e) => return late(&format!("FPLINE-REF-608: RFC 6962 Merkle structural check failed: {e}")),
                     }
                 } else {
-                    "legacy_substring_binding_only"
+                    ("legacy_substring_binding_only", receipt_ts)
                 }
             }
         };
+        if effective_latest_ts >= disclosure.earliest_public_disclosure_unix_secs {
+            return late("FPLINE-REF-608: latest defensible receipt timestamp (incl. fraction/accuracy) is at or after disclosure");
+        }
 
         let resolved = match fpline_forecast::resolve_forecast(
             &stored.registration,
@@ -3557,19 +3574,19 @@ impl ServiceNode {
         ]));
         let bytes = json::encode(&doc).map_err(|e| format!("encode forecast vault: {e}"))?;
         let seq = VAULT_NONCE.fetch_add(1, Ordering::Relaxed);
+        let tag = &hash(&bytes).to_hex()[..12];
         let staging = ops_dir.join(format!(
-            ".forecast_vault.json.staging.{}.{seq}.tmp",
+            ".forecast_vault.json.staging.{}.{seq}.{tag}.tmp",
             std::process::id()
         ));
         let final_path = ops_dir.join("forecast_vault.json");
         let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&staging)
             .map_err(|e| format!("open forecast vault staging: {e}"))?;
-        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("chmod forecast vault staging: {e}"))?;
         f.write_all(&bytes)
             .and_then(|()| f.write_all(b"\n"))

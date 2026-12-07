@@ -369,6 +369,7 @@ impl ServiceNode {
             Ok(r) => r,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]),
         };
+        let _ = self.supervisor.record_verified_commit(ContextId::CellPost.as_str(), receipt.seq);
         self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
             key: scoped_key,
             request_digest: req_digest,
@@ -376,7 +377,13 @@ impl ServiceNode {
             status_ref: rec.obligation_id.clone(),
             outcome_json: outcome_summary,
         });
-        let new_anchor = self.publish_current_anchor().ok();
+        let new_anchor = match self.publish_current_anchor() {
+            Ok(a) => Some(a),
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 505, "Indeterminate", &format!("CELL-POST committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]),
+        };
+        if let Err(e) = self.idempotency.persist() {
+            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 505, "Indeterminate", &format!("CELL-POST committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
+        }
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("obligation_id".into(), JsonValue::string(&rec.obligation_id));
@@ -750,7 +757,6 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
-        let _ = self.drain_harvester_outbox();
         let stage_flag = match optional_bool_arg(args, "stage_plan", false) {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]),
@@ -856,6 +862,14 @@ impl ServiceNode {
 
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("survey.source.harvest", &e);
+        }
+        if let Err(e) = self.drain_harvester_outbox() {
+            let (code, name, exit) = if e.contains("FPLINE-REF-560") {
+                (560, "KeyConflict", ExitCode::Conflict)
+            } else {
+                (542, "OutboxDrainFailed", ExitCode::Degraded)
+            };
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", code, name, &e, exit, vec![]);
         }
         let filter_source = match optional_opt_str_arg(args, "source_key") {
             Ok(v) => v,

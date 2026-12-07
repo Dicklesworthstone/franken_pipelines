@@ -1195,7 +1195,7 @@ fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
         ]),
         None,
     );
-    assert_eq!(ex_run_bad, ExitCode::DomainLaw);
+    assert_eq!(ex_run_bad, ExitCode::Authorization);
     assert_eq!(jpath(&env_run_bad, &["refusal", "code"]).as_str(), Some("FPLINE-REF-614"));
 
     // === Part C: BD-048 AC #2 expected refusal (Q-AGENT-03 missing anchor 561) + world.show since_last_anchor ===

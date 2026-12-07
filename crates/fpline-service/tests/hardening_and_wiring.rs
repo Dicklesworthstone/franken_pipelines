@@ -158,6 +158,20 @@ fn certificate_and_tariff_doc_persist_across_restart_and_doctor_checks_all_conte
         assert!(authz_check.get("evidence").and_then(JsonValue::as_str).unwrap_or("").contains("roles=18"));
     }
 
+    // CRITICAL regression: tariff.search MUST succeed live immediately after tariff_doc ingest (cut sealed)!
+    let (live_t_exit, live_t_env) = call(
+        &mut node,
+        &cred,
+        "tariff.search",
+        BTreeMap::from([("query".into(), JsonValue::string("IS25-634"))]),
+        None,
+    );
+    assert_eq!(live_t_exit, ExitCode::Ok, "live tariff.search failed before restart: {live_t_env:?}");
+    let Some(JsonValue::Array(live_rows)) = live_t_env.get("data").and_then(|d| d.get("rows")) else {
+        panic!("live tariff rows missing: {live_t_env:?}");
+    };
+    assert_eq!(live_rows.len(), 1);
+
     drop(node);
 
     // Remove warm snapshot only? Never delete files; corrupt a byte? Even simpler: verify cert & tariff survive reopen!
@@ -464,6 +478,83 @@ fn forecast_resolve_enforces_strict_rfc6962_merkle_proof_and_rejects_legacy_when
     assert_eq!(ok_exit, ExitCode::Ok, "strict FPLMKL01 resolve failed: {ok_env:?}");
     assert_eq!(
         ok_env.get("data").and_then(|d| d.get("receipt_verification_mode")).and_then(JsonValue::as_str),
-        Some("rfc6962_merkle_signed_sig_external")
+        Some("rfc6962_merkle_structural_sig_unverified")
     );
+
+    // 3. Register second Bernoulli forecast to check: (a) cross-world idem -> 305, (b) outcome_occurred: null -> 201,
+    //    (c) ASCII '0'-prefixed legacy rfc3161_tsa proof accepted when strict_receipt=false (no 0x30 DER collision!).
+    let (reg2_exit, reg2_env) = call(
+        &mut node,
+        &cred,
+        "forecast.register",
+        BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-CAL2027-02")),
+            ("respondent_id".into(), JsonValue::string("C000102")),
+            ("law_kind".into(), JsonValue::string("bernoulli")),
+            ("event".into(), JsonValue::string("rate_increase")),
+            ("probability".into(), JsonValue::string("0.60")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(fpline_forecast::real_lane::CALENDAR_2027_START_UNIX as u64)),
+        ]),
+        Some("fpline1:sho.deplocal.1:fcst:C000102:Q-CAL2027-02:REG:g0"),
+    );
+    assert_eq!(reg2_exit, ExitCode::Ok, "reg2 failed: {reg2_env:?}");
+    let reg2_id = reg2_env.get("data").and_then(|d| d.get("registration_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let commit2_hex = reg2_env.get("data").and_then(|d| d.get("commitment_digest")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let mut zero_prefixed = b"0".to_vec();
+    zero_prefixed.extend_from_slice(commit2_hex.as_bytes());
+    let zero_hex: String = zero_prefixed.iter().map(|b| format!("{b:02x}")).collect();
+    let base_res2 = BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&reg2_id)),
+        ("receipt_kind".into(), JsonValue::string("rfc3161_tsa")),
+        ("receipt_unix_secs".into(), JsonValue::unsigned(rcpt_ts as u64)),
+        ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+        ("trust_anchor_digest".into(), JsonValue::string(&anchor_hex)),
+        ("proof_hex".into(), JsonValue::string(&zero_hex)),
+        ("receipt_token_digest".into(), JsonValue::string(hash(&zero_prefixed).to_hex())),
+        ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+    ]);
+    // (a) cross-world key -> 305 WorldMismatch
+    let mut cw = base_res2.clone();
+    cw.insert("outcome_occurred".into(), JsonValue::Bool(true));
+    let (cw_exit, cw_env) = call(&mut node, &cred, "forecast.resolve", cw, Some("fpline1:sho.otherdep.1:fcst:C000102:Q-CAL2027-02:RES:g0"));
+    assert_ne!(cw_exit, ExitCode::Ok);
+    assert_eq!(cw_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-305")));
+    // (b) outcome_occurred: null -> 201 MissingOutcome (never silently scored as false!)
+    let mut null_out = base_res2.clone();
+    null_out.insert("outcome_occurred".into(), JsonValue::Null);
+    let (no_exit, no_env) = call(&mut node, &cred, "forecast.resolve", null_out, None);
+    assert_eq!(no_exit, ExitCode::Usage);
+    assert_eq!(no_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+    // (c) ASCII '0'-prefixed legacy proof with strict_receipt=false succeeds!
+    let mut ok2 = base_res2;
+    ok2.insert("outcome_occurred".into(), JsonValue::Bool(false));
+    let (z_exit, z_env) = call(&mut node, &cred, "forecast.resolve", ok2, None);
+    assert_eq!(z_exit, ExitCode::Ok, "ASCII '0' legacy proof must not collide with DER 0x30: {z_env:?}");
+    assert_eq!(
+        z_env.get("data").and_then(|d| d.get("receipt_verification_mode")).and_then(JsonValue::as_str),
+        Some("legacy_substring_binding_only")
+    );
+
+    // 4. Canonical robot-docs .run aliases route cleanly (no UnknownVerb) & PublicRead cannot drain outbox!
+    let (_, alias_env) = call(&mut node, &cred, "ratebase.known-answer.run", BTreeMap::new(), None);
+    assert_ne!(
+        alias_env.get("refusal").and_then(|r| r.get("title")).and_then(JsonValue::as_str),
+        Some("UnknownVerb")
+    );
+    let pub_cred = node.sessions_mut().issue(
+        "pub-reader",
+        [ServiceRoleCap::PublicRead].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let outbox = dir.join("harvester").join("outbox");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let bad_file = outbox.join("a_corrupt.json");
+    std::fs::write(&bad_file, b"{not valid").unwrap();
+    let (pub_exit, _) = call(&mut node, &pub_cred, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(pub_exit, ExitCode::Authorization);
+    // Authorized operator read surfaces corrupt outbox failure rather than swallowing it silently!
+    let (op_exit, _) = call(&mut node, &cred, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(op_exit, ExitCode::Degraded);
 }

@@ -52,22 +52,51 @@ pub(crate) struct CommittedGateRecord {
     pub cited_prerequisites: Vec<String>,
     #[cfg_attr(not(feature = "m0"), allow(dead_code))]
     pub catalogue_plan_digest: Option<Digest>,
+    #[cfg_attr(not(feature = "m0"), allow(dead_code))]
+    pub input_digests: Vec<Digest>,
+    #[cfg_attr(not(feature = "m0"), allow(dead_code))]
+    pub filing_cohort_digest: Option<Digest>,
+    #[cfg_attr(not(feature = "m0"), allow(dead_code))]
+    pub registry_digest: Option<Digest>,
+}
+
+fn parse_digest_list_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Vec<Digest>, &'static str> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(Vec::new()),
+        Some(JsonValue::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().map(str::trim).ok_or("digest list entries must be non-zero 64-hex BLAKE3 strings.")?;
+                let d = Digest::parse_hex(s).map_err(|_| "digest list entries must be valid 64-hex BLAKE3 digests.")?;
+                if d.as_bytes() == &[0u8; 32] { return Err("digest list entries must be non-zero."); }
+                out.push(d);
+            }
+            Ok(out)
+        }
+        Some(_) => Err("digest list argument must be a JSON string array."),
+    }
 }
 
 #[cfg(feature = "m0")]
 fn parse_admitted_m0_inputs(args: &BTreeMap<String, JsonValue>) -> Result<BTreeSet<Digest>, &'static str> {
-    match args.get("admitted_m0_inputs") {
-        None | Some(JsonValue::Null) => Ok(BTreeSet::new()),
-        Some(JsonValue::Array(arr)) => {
-            let mut set = BTreeSet::new();
-            for item in arr {
-                let s = item.as_str().ok_or("admitted_m0_inputs entries must be 64-hex BLAKE3 digest strings.")?;
-                let d = Digest::parse_hex(s).map_err(|_| "admitted_m0_inputs entries must be valid 64-hex BLAKE3 digests.")?;
-                set.insert(d);
+    Ok(parse_digest_list_arg(args, "admitted_m0_inputs")?.into_iter().collect())
+}
+
+#[cfg(feature = "m0")]
+fn parse_cohort_digest_arg(args: &BTreeMap<String, JsonValue>, default: Digest) -> Result<Digest, &'static str> {
+    match args.get("cohort_digest") {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() { return Err("cohort_digest must not be empty."); }
+            if let Ok(d) = Digest::parse_hex(t) {
+                if d.as_bytes() == &[0u8; 32] { return Err("cohort_digest must be non-zero."); }
+                Ok(d)
+            } else {
+                Ok(hash(t.as_bytes()))
             }
-            Ok(set)
         }
-        Some(_) => Err("admitted_m0_inputs must be a JSON string array."),
+        Some(_) => Err("cohort_digest must be a string."),
     }
 }
 
@@ -144,6 +173,12 @@ impl ServiceNode {
                     _ => Vec::new(),
                 };
                 let catalogue_plan_digest = parse_opt_dig("catalogue_plan_digest");
+                let input_digests: Vec<Digest> = match map.get("input_digests") {
+                    Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok())).filter(|d| d.as_bytes() != &[0u8; 32]).collect(),
+                    _ => Vec::new(),
+                };
+                let filing_cohort_digest = parse_opt_dig("filing_cohort_digest");
+                let registry_digest = parse_opt_dig("registry_digest");
                 out.push(CommittedGateRecord {
                     record_id: json_str(&map, "record_id"),
                     seq: batch.seq,
@@ -166,6 +201,9 @@ impl ServiceNode {
                     cas_root: delta.cas_root.map(|d| d.to_hex()).unwrap_or_default(),
                     cited_prerequisites,
                     catalogue_plan_digest,
+                    input_digests,
+                    filing_cohort_digest,
+                    registry_digest,
                 });
             }
         }
@@ -587,7 +625,7 @@ impl ServiceNode {
         let Some(rec) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == from_record) else {
             return self.reply_refusal("gate.run", 201, "RecordNotFound", &format!("Gate record '{from_record}' not found in CELL-GATE."), ExitCode::DomainLaw, vec![]);
         };
-        let mismatch = |msg: &str| self.reply_refusal("gate.run", 614, "ReplayMismatch", msg, ExitCode::DomainLaw, vec![]);
+        let mismatch = |msg: &str| self.reply_refusal("gate.run", 614, "ReplayMismatch", msg, ExitCode::Authorization, vec![]);
         let Ok(cas_dig) = Digest::parse_hex(&rec.cas_root) else {
             return mismatch("Pinned gate record has missing or malformed CAS root digest.");
         };
@@ -613,15 +651,27 @@ impl ServiceNode {
             return mismatch("CAS payload contents disagree with committed CELL-GATE witness fields.");
         }
         let recomputed_digest = hash(format!("gtr:{}:{}", rec.record_id, rec.seq).as_bytes()).to_hex();
-        if let Some(exp) = args.get("expected_digest").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())
-            && exp.trim() != recomputed_digest && exp.trim() != rec.cas_root
+        let exp_arg = match optional_opt_str_arg(args, "expected_digest") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+        };
+        if let Some(exp) = exp_arg.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && exp != recomputed_digest && exp != rec.cas_root
         {
             return mismatch("Recomputed witness digest disagrees with pinned --expected-digest.");
         }
-        if let Some(c) = args.get("commit").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) && c.trim() != rec.commit {
+        let commit_arg = match optional_opt_str_arg(args, "commit") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+        };
+        if let Some(c) = commit_arg.as_deref().map(str::trim).filter(|s| !s.is_empty()) && c != rec.commit {
             return mismatch("Pinned gate record commit disagrees with requested --commit.");
         }
-        if let Some(p) = args.get("profile").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) && p.trim() != rec.build_profile {
+        let profile_arg = match optional_opt_str_arg(args, "profile") {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+        };
+        if let Some(p) = profile_arg.as_deref().map(str::trim).filter(|s| !s.is_empty()) && p != rec.build_profile {
             return mismatch("Pinned gate record build_profile disagrees with requested --profile.");
         }
         let head_after = self.ledger.head(ContextId::CellGate);
@@ -669,9 +719,10 @@ impl ServiceNode {
             (aid, dig)
         };
         let reg_digest = CanonicalGates::embedded().digest();
-        let cohort_digest = args.get("cohort_digest").and_then(JsonValue::as_str)
-            .map(|s| Digest::parse_hex(s).unwrap_or_else(|_| hash(s.as_bytes())))
-            .unwrap_or(self.stack_lock_digest);
+        let cohort_digest = match parse_cohort_digest_arg(args, self.stack_lock_digest) {
+            Ok(d) => d,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidCohortDigest", m, ExitCode::Usage, vec![]),
+        };
         let enforce_m0 = match optional_bool_arg(args, "enforce_m0_ingested_inputs", false) {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
@@ -734,9 +785,9 @@ impl ServiceNode {
                     record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
                     offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
                     build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
-                    registry_digest: reg_digest, filing_cohort_digest: cohort_digest, outcome,
+                    registry_digest: r.registry_digest.unwrap_or(reg_digest), filing_cohort_digest: r.filing_cohort_digest.unwrap_or(cohort_digest), outcome,
                     measured_denominators: r.measured_denominators, log_valid: r.log_valid,
-                    threshold_row_digest: reg_digest, input_digests: Vec::new(),
+                    threshold_row_digest: reg_digest, input_digests: r.input_digests,
                     cited_prerequisites: r.cited_prerequisites, earlier_commit_equivalence_digest: None,
                     detail: ChildEvidenceDetail::Standard,
                 }
@@ -782,7 +833,7 @@ impl ServiceNode {
             ("commit".into(), JsonValue::string(&commit)),
             ("build_profile".into(), JsonValue::string(&profile)),
             ("anchor_id".into(), JsonValue::string(&anchor_id)),
-            ("m0_ingested_input_check".into(), JsonValue::string("deferred_to_cell_src_witnesses")),
+            ("m0_ingested_input_check".into(), JsonValue::string(if enforce_m0 { "enforced_against_admitted_m0_inputs" } else { "deferred_to_cell_src_witnesses" })),
             ("bd_107_report_attendance_met".into(), JsonValue::Bool(verdict.bd_107_report_attendance_met)),
             ("blocking_stages".into(), JsonValue::Array(blocking_rows)),
             ("report_stages".into(), JsonValue::Array(report_rows)),
@@ -813,9 +864,10 @@ impl ServiceNode {
             (aid, dig)
         };
         let reg_digest = CanonicalGates::embedded().digest();
-        let cohort_digest = args.get("cohort_digest").and_then(JsonValue::as_str)
-            .map(|s| Digest::parse_hex(s).unwrap_or_else(|_| hash(s.as_bytes())))
-            .unwrap_or(self.stack_lock_digest);
+        let cohort_digest = match parse_cohort_digest_arg(args, self.stack_lock_digest) {
+            Ok(d) => d,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidCohortDigest", m, ExitCode::Usage, vec![]),
+        };
         let enforce_m0 = match optional_bool_arg(args, "enforce_m0_ingested_inputs", false) {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
@@ -837,9 +889,9 @@ impl ServiceNode {
                     record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
                     offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
                     build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
-                    registry_digest: reg_digest, filing_cohort_digest: cohort_digest, outcome,
+                    registry_digest: r.registry_digest.unwrap_or(reg_digest), filing_cohort_digest: r.filing_cohort_digest.unwrap_or(cohort_digest), outcome,
                     measured_denominators: r.measured_denominators, log_valid: r.log_valid,
-                    threshold_row_digest: reg_digest, input_digests: Vec::new(),
+                    threshold_row_digest: reg_digest, input_digests: r.input_digests,
                     cited_prerequisites: r.cited_prerequisites, earlier_commit_equivalence_digest: None,
                     detail: ChildEvidenceDetail::Standard,
                 },
@@ -861,15 +913,24 @@ impl ServiceNode {
             }
             Some(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureForbidden", "closure_forbidden must be a JSON string array.", ExitCode::Usage, vec![]),
         };
-        let explicit_closure = args.contains_key("closure_passed") || args.contains_key("closure_forbidden");
+        let explicit_closure = matches!(args.get("closure_passed"), Some(v) if !matches!(v, JsonValue::Null))
+            || matches!(args.get("closure_forbidden"), Some(v) if !matches!(v, JsonValue::Null));
         let closure_passed_flag = match optional_bool_arg(args, "closure_passed", true) {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
         };
+        let closure_count: usize = match args.get("closure_count") {
+            None | Some(JsonValue::Null) => 0,
+            Some(JsonValue::Number(s)) => match s.parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureCount", "closure_count must be a non-negative integer.", ExitCode::Usage, vec![]),
+            },
+            Some(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureCount", "closure_count must be a non-negative integer.", ExitCode::Usage, vec![]),
+        };
         let closure_ok = closure_passed_flag && forbidden.is_empty();
         let closure = ClosureCheckResult {
             root: "BD-240".into(),
-            closure_count_excluding_root: args.get("closure_count").and_then(|v| match v { JsonValue::Number(s) => s.parse().ok(), _ => None }).unwrap_or(0),
+            closure_count_excluding_root: closure_count,
             passed: closure_ok,
             forbidden_nodes: forbidden,
         };
@@ -1042,9 +1103,33 @@ impl ServiceNode {
         let record_id = format!("gtr_{}", &idh.finalize().to_hex()[..16]);
 
         let cited_prereqs: Vec<JsonValue> = match args.get("cited_prerequisites") {
-            Some(JsonValue::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(JsonValue::string)).collect(),
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(JsonValue::Array(arr)) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for v in arr {
+                    let Some(s) = v.as_str() else {
+                        return self.reply_refusal("gate.register", 201, "InvalidPrerequisites", "cited_prerequisites entries must be strings.", ExitCode::Usage, vec![]);
+                    };
+                    out.push(JsonValue::string(s));
+                }
+                out
+            }
             Some(JsonValue::String(s)) => s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(JsonValue::string).collect(),
-            _ => Vec::new(),
+            Some(_) => return self.reply_refusal("gate.register", 201, "InvalidPrerequisites", "cited_prerequisites must be a string or string array.", ExitCode::Usage, vec![]),
+        };
+        let input_digests_val: Vec<JsonValue> = match parse_digest_list_arg(args, "input_digests") {
+            Ok(ds) => ds.into_iter().map(|d| JsonValue::string(d.to_hex())).collect(),
+            Err(m) => return self.reply_refusal("gate.register", 201, "InvalidInputDigests", m, ExitCode::Usage, vec![]),
+        };
+        let witness_cohort_val = match parse_opt_nonzero_digest_arg(args, "filing_cohort_digest") {
+            Ok(Some(d)) => JsonValue::string(d.to_hex()),
+            Ok(None) => JsonValue::Null,
+            Err(_) => return self.reply_refusal("gate.register", 201, "InvalidCohortDigest", "filing_cohort_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
+        };
+        let witness_reg_val = match parse_opt_nonzero_digest_arg(args, "registry_digest") {
+            Ok(Some(d)) => JsonValue::string(d.to_hex()),
+            Ok(None) => JsonValue::Null,
+            Err(_) => return self.reply_refusal("gate.register", 201, "InvalidRegistryDigest", "registry_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
         };
         let plan_dig_val = match parse_opt_nonzero_digest_arg(args, "catalogue_plan_digest") {
             Ok(Some(d)) => JsonValue::string(d.to_hex()),
@@ -1069,6 +1154,9 @@ impl ServiceNode {
             ("anchor_id".into(), JsonValue::string(&anchor_id)),
             ("anchor_digest".into(), JsonValue::string(anchor_digest.to_hex())),
             ("cited_prerequisites".into(), JsonValue::Array(cited_prereqs)),
+            ("input_digests".into(), JsonValue::Array(input_digests_val)),
+            ("filing_cohort_digest".into(), witness_cohort_val),
+            ("registry_digest".into(), witness_reg_val),
             ("catalogue_plan_digest".into(), plan_dig_val),
             ("_idem_key".into(), JsonValue::string(&scoped_key)),
             ("_idem_req_digest".into(), JsonValue::string(&req_digest)),
@@ -1122,6 +1210,7 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]),
         };
 
+        let _ = self.supervisor.record_verified_commit(ContextId::CellGate.as_str(), receipt.seq);
         self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
             key: scoped_key,
             request_digest: req_digest,
@@ -1129,7 +1218,13 @@ impl ServiceNode {
             status_ref: record_id.clone(),
             outcome_json: outcome_summary,
         });
-        let new_anchor = self.publish_current_anchor().ok();
+        let new_anchor = match self.publish_current_anchor() {
+            Ok(a) => Some(a),
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 505, "Indeterminate", &format!("CELL-GATE committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]),
+        };
+        if let Err(e) = self.idempotency.persist() {
+            return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register", 505, "Indeterminate", &format!("CELL-GATE committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
+        }
         let stop_state = self.compute_stop_obligation();
 
         let mut data = BTreeMap::new();
@@ -1291,6 +1386,7 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]),
         };
 
+        let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), receipt.seq);
         self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
             key: scoped_key,
             request_digest: req_digest,
@@ -1298,7 +1394,13 @@ impl ServiceNode {
             status_ref: decision_id.clone(),
             outcome_json: outcome_summary,
         });
-        let new_anchor = self.publish_current_anchor().ok();
+        let new_anchor = match self.publish_current_anchor() {
+            Ok(a) => Some(a),
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 505, "Indeterminate", &format!("CELL-DEC committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]),
+        };
+        if let Err(e) = self.idempotency.persist() {
+            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "gate.decision.register", 505, "Indeterminate", &format!("CELL-DEC committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
+        }
         let stop_after = self.compute_stop_obligation();
 
         let mut data = BTreeMap::new();

@@ -103,12 +103,15 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     let mut socket_path = std::env::var("FPLINE_SOCKET").ok();
     let mut credential_id = std::env::var("FPLINE_CREDENTIAL_ID").unwrap_or_default();
     let mut token = std::env::var("FPLINE_TOKEN").unwrap_or_default();
-    let env_peer_uid = std::env::var("FPLINE_PEER_UID")
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok());
-    let mut peer_uid_explicit = env_peer_uid.is_some();
-    let mut peer_uid: u32 = env_peer_uid
-        .unwrap_or_else(|| fpline_runtime::current_euid().unwrap_or(0));
+    let env_peer_uid = match std::env::var("FPLINE_PEER_UID") {
+        Ok(s) if !s.trim().is_empty() => Some(
+            s.trim()
+                .parse::<u32>()
+                .map_err(|_| "invalid FPLINE_PEER_UID")?,
+        ),
+        _ => None,
+    };
+    let mut peer_uid: Option<u32> = env_peer_uid;
     let mut public_snapshot_path = std::env::var("FPLINE_PUBLIC_SNAPSHOT").ok();
     let mut credential_file = std::env::var("FPLINE_CREDENTIAL_FILE").ok();
 
@@ -132,8 +135,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--peer-uid" if i + 1 < rest.len() => {
-                peer_uid = rest[i + 1].parse().map_err(|_| "invalid --peer-uid")?;
-                peer_uid_explicit = true;
+                peer_uid = Some(rest[i + 1].parse().map_err(|_| "invalid --peer-uid")?);
                 i += 2;
             }
             "--public-snapshot" if i + 1 < rest.len() => {
@@ -451,6 +453,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             "--receipt-token-digest" if i + 1 < rest.len() => {
                 args.insert("receipt_token_digest".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
+            }
+            "--strict-receipt" => {
+                args.insert("strict_receipt".into(), JsonValue::Bool(true));
+                i += 1;
             }
             "--disclosure-locator" if i + 1 < rest.len() => {
                 args.insert("disclosure_locator".into(), JsonValue::string(rest[i + 1]));
@@ -961,11 +967,11 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         {
             token = tok.to_owned();
         }
-        if !peer_uid_explicit
+        if peer_uid.is_none()
             && let Some(JsonValue::Number(u)) = val.get("peer_uid")
             && let Ok(parsed) = u.parse::<u32>()
         {
-            peer_uid = parsed;
+            peer_uid = Some(parsed);
         }
         if socket_path.is_none()
             && let Some(s) = val.get("socket").and_then(JsonValue::as_str)
@@ -974,6 +980,11 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         }
     }
 
+    let peer_uid = match peer_uid {
+        Some(uid) => uid,
+        None => fpline_runtime::current_euid()
+            .map_err(|_| "failed to resolve kernel effective UID; pass --peer-uid")?,
+    };
     let verb = if verb == "ratebase.screen" && args.remove("record_screen").is_some() {
         "ratebase.screen.register"
     } else {

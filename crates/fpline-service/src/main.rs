@@ -175,6 +175,13 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(5);
         }
     };
+    let effective_uid = match fpline_runtime::current_euid() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("fplined: cannot determine kernel effective UID: {e}");
+            return process::ExitCode::from(fpline_envelope::ExitCode::FoundationIo as u8);
+        }
+    };
     let mut node = match ServiceNode::open(
         role,
         &data_dir,
@@ -199,13 +206,6 @@ fn main() -> process::ExitCode {
     ]
     .into_iter()
     .collect();
-    let effective_uid = match fpline_runtime::current_euid() {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("fplined: cannot determine kernel effective UID: {e}");
-            return process::ExitCode::from(fpline_envelope::ExitCode::FoundationIo as u8);
-        }
-    };
     let bootstrap_cred = node.sessions_mut().issue(
         "operator-local",
         all_roles,
@@ -330,21 +330,22 @@ fn write_0600_credential(
         map.insert("role".into(), JsonValue::string(r));
     }
     let bytes = json::encode(&JsonValue::Object(map)).map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tag = &fpline_core::hash::hash(&bytes).to_hex()[..12];
     let staging = path.with_file_name(format!(
-        ".{}.staging.{}.tmp",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("cred.json"),
+        ".{}.staging.{}.{nanos}.{tag}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("cred.json"),
         process::id()
     ));
     let mut f = OpenOptions::new()
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .write(true)
         .mode(0o600)
         .open(&staging)
         .map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| e.to_string())?;
     f.write_all(&bytes)
         .and_then(|()| f.write_all(b"\n"))
@@ -430,7 +431,20 @@ fn run_harvester_role(
     let mut reports = Vec::new();
     let mut total_refused = 0usize;
     let mut total_errors = 0usize;
+    let mut refusal_exit: u8 = 3;
     for pf in &plan_files {
+        let sm = match std::fs::symlink_metadata(pf) {
+            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_file() && m.len() <= json::MAX_BYTES as u64 => m,
+            Ok(_) => {
+                eprintln!("fplined harvester refused non-regular or oversized plan ({})", pf.display());
+                return process::ExitCode::from(2);
+            }
+            Err(e) => {
+                eprintln!("fplined harvester plan stat error ({}): {e}", pf.display());
+                return process::ExitCode::from(2);
+            }
+        };
+        let _ = sm;
         let (hosts, items) = match load_plan_file(pf) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -454,14 +468,32 @@ fn run_harvester_role(
         };
         total_refused += report.refused_count;
         total_errors += report.error_count;
+        for it in &report.items {
+            if let fpline_service::harvester::HarvestItemOutcome::Refused { code, .. } = it {
+                refusal_exit = match *code {
+                    560 => 6,
+                    300..=399 => 7,
+                    _ => refusal_exit,
+                };
+            }
+        }
         reports.push(report.to_json());
         // Archive processed pending_plans files via rename (never delete) so --once advances across queued plans.
         if plan_path.is_none()
             && let Some(fname) = pf.file_name()
         {
             let archived_dir = data_dir.join("harvester").join("processed_plans");
-            if std::fs::create_dir_all(&archived_dir).is_ok() {
-                let _ = std::fs::rename(pf, archived_dir.join(fname));
+            if let Err(e) = std::fs::create_dir_all(&archived_dir) {
+                eprintln!("fplined harvester create processed_plans error: {e}");
+                return process::ExitCode::from(5);
+            }
+            let mut dst = archived_dir.join(fname);
+            if std::fs::symlink_metadata(&dst).is_ok() {
+                dst = archived_dir.join(format!("{now_secs}.{}", fname.to_string_lossy()));
+            }
+            if let Err(e) = std::fs::rename(pf, &dst) {
+                eprintln!("fplined harvester archive plan error ({}): {e}", pf.display());
+                return process::ExitCode::from(5);
             }
         }
         if once {
@@ -481,7 +513,7 @@ fn run_harvester_role(
     if total_errors > 0 {
         process::ExitCode::from(4)
     } else if total_refused > 0 {
-        process::ExitCode::from(3)
+        process::ExitCode::from(refusal_exit)
     } else {
         process::ExitCode::from(0)
     }

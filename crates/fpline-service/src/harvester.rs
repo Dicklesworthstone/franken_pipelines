@@ -618,40 +618,71 @@ impl HarvesterEngine {
             });
         }
 
-        // 6. Idempotent completion guard (never double-spend budget; refuse 560 if reused with changed binding!).
+        // 6. Idempotent completion guard (never double-spend budget; refuse 560 if reused with changed binding,
+        //    and never report AlreadyCompleted if no durable receipt exists from a prior failed fetch!).
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         if self.governor.completed(req_digest) {
-            let payload_conflicts = |v: &JsonValue| {
-                v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str())
-                    && (v.get("endpoint").and_then(JsonValue::as_str) != Some(item.endpoint.as_str())
-                        || v.get("source_key").and_then(JsonValue::as_str) != Some(item.source_key.as_str()))
+            let same_binding = |v: &JsonValue| {
+                v.get("endpoint").and_then(JsonValue::as_str) == Some(item.endpoint.as_str())
+                    && v.get("source_key").and_then(JsonValue::as_str) == Some(item.source_key.as_str())
+                    && v.get("feed").and_then(JsonValue::as_str) == Some(item.feed.as_str())
             };
-            let conflicting = if let Some(ref l) = self.ledger {
-                l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter())
+            let mut matched = false;
+            let mut conflicting = false;
+            if let Some(ref l) = self.ledger {
+                for v in l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter())
                     .filter(|d| d.kind == "harvest.run")
                     .filter_map(|d| json::parse(&d.payload).ok())
-                    .any(|v| payload_conflicts(&v))
+                {
+                    if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) {
+                        if same_binding(&v) { matched = true; } else { conflicting = true; break; }
+                    }
+                }
             } else {
-                ["outbox", "processed_outbox"].iter().any(|sub| {
+                for sub in ["outbox", "processed_outbox"] {
                     let dir = self.config.data_dir.join("harvester").join(sub);
-                    fs::read_dir(&dir).ok().into_iter().flatten().flatten().any(|e| {
-                        let p = e.path();
-                        fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() <= json::MAX_BYTES as u64)
-                            && fs::read(&p).ok()
-                                .and_then(|b| json::parse(&b).ok())
-                                .and_then(|env| env.get("payload_json").and_then(JsonValue::as_str).map(str::to_owned))
-                                .and_then(|ps| json::parse(ps.as_bytes()).ok())
-                                .is_some_and(|v| payload_conflicts(&v))
-                    })
-                })
-            };
+                    let entries = match fs::read_dir(&dir) {
+                        Ok(e) => e,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(format!("read harvester {sub}: {e}")),
+                    };
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
+                        let raw = crate::daemon::read_bounded_regular_file(&p, json::MAX_BYTES)?;
+                        let env = json::parse(&raw).map_err(|e| format!("corrupt {sub} JSON {}: {e}", p.display()))?;
+                        let ps = env.get("payload_json").and_then(JsonValue::as_str)
+                            .ok_or_else(|| format!("missing payload_json in {}", p.display()))?;
+                        let exp = env.get("payload_blake3").and_then(JsonValue::as_str)
+                            .ok_or_else(|| format!("missing payload_blake3 in {}", p.display()))?;
+                        if hash(ps.as_bytes()).to_hex() != exp {
+                            return Err(format!("corrupt payload_blake3 in {}", p.display()));
+                        }
+                        let v = json::parse(ps.as_bytes()).map_err(|e| format!("corrupt payload in {}: {e}", p.display()))?;
+                        if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) {
+                            if same_binding(&v) { matched = true; } else { conflicting = true; break; }
+                        }
+                    }
+                    if conflicting { break; }
+                }
+            }
             if conflicting {
                 return Ok(HarvestItemOutcome::Refused {
                     request_id: item.request_id.clone(),
                     source_key: item.source_key.clone(),
                     code: 560,
                     title: "KeyConflict".into(),
-                    detail: "request_id already committed in CELL-SRC for a different source_key or endpoint".into(),
+                    detail: "request_id already committed for a different source_key, feed, or endpoint".into(),
+                    network_attempted: false,
+                });
+            }
+            if !matched {
+                return Ok(HarvestItemOutcome::Refused {
+                    request_id: item.request_id.clone(),
+                    source_key: item.source_key.clone(),
+                    code: 560,
+                    title: "KeyConflict".into(),
+                    detail: "request_id already consumed governor budget without a durable receipt; allocate a fresh request_id to retry".into(),
                     network_attempted: false,
                 });
             }
@@ -778,10 +809,14 @@ impl HarvesterEngine {
             locator: item.endpoint.clone(),
             retrieved_at_utc: format!("unix:{now_secs}"),
         };
-        let cas_receipt = self
-            .cas
-            .put_raw_object(&resp.body, provenance)
-            .map_err(|e| format!("cas put_raw_object: {e}"))?;
+        let cas_receipt = match self.cas.put_raw_object(&resp.body, provenance) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                let _ = self.persist_governor_checkpoint();
+                return Err(format!("cas put_raw_object: {e}"));
+            }
+        };
         let sha256_hex = hex_bytes(&sha256_bytes(&resp.body));
 
         // 11. Append immutable HarvestRun receipt delta into CELL-SRC first.
@@ -849,19 +884,22 @@ impl HarvesterEngine {
                 .take(64)
                 .collect();
             let prefix = if safe_name.is_empty() { "req" } else { safe_name.as_str() };
-            let fname = format!("{prefix}_{}.receipt.json", &p_dig[..12]);
+            let fname = format!("{prefix}_{}.receipt.json", &p_dig[..32]);
             let out_dir = self.config.data_dir.join("harvester").join("outbox");
             let mut fs_impl = OsDurableFs::default();
-            publish_durable_with_fs(
+            if let Err(e) = publish_durable_with_fs(
                 &mut fs_impl,
                 &out_dir,
                 &fname,
                 &out_bytes,
                 IntegrityCheck::Blake3(hash(&out_bytes)),
                 DurabilityClass::Durable,
-                false,
-            )
-            .map_err(|e| format!("publish outbox receipt: {e}"))?;
+                true,
+            ) {
+                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                let _ = self.persist_governor_checkpoint();
+                return Err(format!("publish outbox receipt: {e}"));
+            }
             (0, p_dig)
         };
 
