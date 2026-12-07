@@ -13,6 +13,8 @@ pub mod filing_store;
 #[cfg(feature = "m0")]
 pub mod filing_access;
 #[cfg(feature = "m0")]
+pub mod cos_compute;
+#[cfg(feature = "m0")]
 mod filing_wire;
 #[cfg(feature = "m0")]
 pub mod harvest_store;
@@ -23,6 +25,8 @@ pub mod socket;
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
 #[cfg(feature = "m0")]
 pub use filing_access::{FilingReadConfig, FilingReader};
+#[cfg(feature = "m0")]
+pub use cos_compute::Page700InputSet;
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

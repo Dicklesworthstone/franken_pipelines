@@ -18,6 +18,7 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
         vec!["log", "show", "--context", "CELL-FIL"],
         vec!["filing", "query"],
         vec!["filing", "get", "ff_001", "--as-of", "anc_0000000000000001", "--vintage", "1"],
+        vec!["tariff", "cos", "run", "--cid", "C001060", "--year", "2025", "--rules", "p700-v1", "--vintage", "latest-at-cut"],
         vec!["filing", "ingest", "--fact-id", "f1", "--amount-mantissa", "100"],
         vec!["open", "list", "--owner", "--blocking", "M0", "--as-of-date", "2026-12-03"],
         vec!["open", "show", "OPEN-EBB-HARVEST", "--as-of", "anc_0000000000000001"],
@@ -280,6 +281,7 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         "stack.show",
         "filing.get",
         "tariff.ceiling.run",
+        "tariff.cos.run",
         "ratebase.screen.run",
         "ratebase.screen.register",
         "ratebase.known-answer.run",
@@ -296,11 +298,18 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     assert_eq!(compute.get("class"), Some(&JsonValue::string("compute")));
     assert_eq!(compute.get("effect"), Some(&JsonValue::string("none")));
     assert_eq!(compute.get("key_family"), Some(&JsonValue::Null));
+    let cos = row("tariff.cos.run");
+    assert_eq!(cos.get("class"), Some(&JsonValue::string("compute")));
+    assert_eq!(cos.get("effect"), Some(&JsonValue::string("none")));
+    assert_eq!(cos.get("mcp_cluster"), Some(&JsonValue::string("tariff")));
     let record = row("ratebase.screen.register");
     assert_eq!(record.get("class"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("effect"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("key_family"), Some(&JsonValue::string("rsc")));
     for (verb, code, exit, title) in [
+        (cos, 208, 3, "AvailabilityLookahead"),
+        (cos, 221, 3, "VintageUnspecified"),
+        (cos, 270, 3, "FilingIncomplete"),
         (compute, 271, 3, "RankRefused"),
         (record, 271, 3, "RankRefused"),
         (record, 561, 6, "StaleAnchor"),
@@ -315,7 +324,8 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         assert_eq!(refusal.get("title"), Some(&JsonValue::string(title)));
     }
 
-    // Filtered --cluster ratebase returns all 6 ratebase cluster verbs (<= 7 cluster limit).
+    // The existing Ratebase cluster is full; source-derived COS has its own
+    // tariff cluster so installing it preserves the seven-tool bound.
     let rb_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["robot-docs", "--cluster", "ratebase"])
         .output()
@@ -325,7 +335,12 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     let Some(JsonValue::Array(rb_verbs)) = rb_env.data()["catalog"].get("verbs") else {
         panic!("expected ratebase verbs array");
     };
-    assert_eq!(rb_verbs.len(), 6);
+    let ratebase_ids = rb_verbs.iter().map(|verb| verb.get("id").and_then(JsonValue::as_str).unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ratebase_ids, std::collections::BTreeSet::from([
+        "filing.get", "filing.query", "tariff.ceiling.run", "ratebase.screen.run",
+        "ratebase.screen.register", "ratebase.known-answer.run", "packet.prepare",
+    ]));
 }
 
 #[test]

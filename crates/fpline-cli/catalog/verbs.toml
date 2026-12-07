@@ -59,6 +59,22 @@ mcp_cluster = "ratebase"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "tariff.cos.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:tariff.cos.run:input:1"
+output_schema = "urn:fpline:tariff.cos.run:output:1"
+refusals = [208, 221, 270]
+idempotency = "none"
+examples = [
+  { description = "Compute Page 700 from the owner's admitted seven-cell input set at the served cut.", argv = ["fpline", "tariff", "cos", "run", "--cid", "C001060", "--year", "2025", "--rules", "p700-v1", "--vintage", "latest-at-cut"] },
+  { description = "Recompute the owner's retained Page 700 input set at an explicit historical cut under current disclosure rights.", argv = ["fpline", "tariff", "cos", "run", "--cid", "C001060", "--year", "2025", "--rules", "p700-v1", "--vintage", "latest-at-cut", "--as-of", "anc_0000000000000001"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
 id = "ratebase.screen.run"
 class = "compute"
 effect = "none"

@@ -13,6 +13,39 @@ schema_version = 1
 epoch = 1
 
 [[refusals]]
+code = 208
+family = "evidence"
+exit = 3
+title = "AvailabilityLookahead"
+why = "The retained filing or mapping evidence is not operationally available at the requested decision cut."
+disposition = "terminal"
+fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-208" }] }]
+retryable = false
+docs = "spec:19.5"
+
+[[refusals]]
+code = 221
+family = "evidence"
+exit = 3
+title = "VintageUnspecified"
+why = "Page 700 calculation requires an explicit latest-at-cut vintage policy."
+disposition = "read_or_compute"
+fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-221" }] }]
+retryable = false
+docs = "spec:19.5"
+
+[[refusals]]
+code = 270
+family = "evidence"
+exit = 3
+title = "FilingIncomplete"
+why = "A required observed Page 700 component is incomplete after the complete input set passes disclosure checks."
+disposition = "terminal"
+fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-270" }] }]
+retryable = false
+docs = "spec:19.5"
+
+[[refusals]]
 code = 271
 family = "evidence"
 exit = 3
@@ -244,6 +277,20 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "tariff.cos.run",
+        "tariff_cos_run",
+        "Compute exact Page 700 cost of service and signed residual from source-extracted filings under the current disclosure policy.",
+        vec![
+            str_arg("company_id", "FERC respondent CID; the owner supplies the pinned filing input set.", true),
+            Argument { required: true, ..number_arg("year", "Annual Form 6 reporting year.") },
+            str_arg("rules", "Owner-admitted rules version; defaults to p700-v1.", false),
+            str_arg("as_of", "Retained anchor. Omit to use the served ready cut, which must have its own installed input set.", false),
+            Argument { required: true, ..choice_arg("vintage", "Explicit operational filing selection policy.", &["latest-at-cut"]) },
+            bool_arg("allow_older_cut", "Permit an older ready cut only when the owner has installed that exact input set."),
+        ],
+        None,
+    );
+    add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
         "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval).",
@@ -468,6 +515,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
         } else if output.id == "urn:fpline:filing.get:output:1" {
             output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
+        } else if output.id == "urn:fpline:tariff.cos.run:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/tariff-cos.schema.json"))?;
         }
     }
 

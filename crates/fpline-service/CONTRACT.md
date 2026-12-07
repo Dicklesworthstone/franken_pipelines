@@ -371,3 +371,28 @@ and selection semantics remain compatible; bulk ingestion supplies neither
 publication qualification nor a claim of complete form coverage. The synthetic
 batch tests cover restart, exact values and missing states, partial-failure
 refusal, material-policy replay, authentication and backwards record time.
+
+### Source-derived Page 700 computation
+
+The authenticated `tariff.cos` compute handler consumes an owner-installed
+`Page700InputSet` from the current filing read configuration. The owner supplies
+the admitted seven-cell rules and exact canonical filing identifiers; RPC
+callers select CID, year, rules version and a retained cut, with an explicit
+`latest-at-cut` vintage policy. Input rows are pinned to that exact anchor,
+CELL-FIL sequence and decision time. The service does not rebase a mapping or
+accept caller-supplied amounts, filing records or source permissions.
+
+One current owner-clock observation and disclosure context cover the complete
+read. Mapping, blank-rule and internal restrictions precede source reads and
+semantic diagnostics. Each configured identifier must yield the actual winning
+operational filing selection at the frozen cut. Hidden or unavailable inputs
+produce a generic refusal; a genuinely omitted component reaches the existing
+COS engine's typed incomplete result only after disclosure succeeds.
+
+The handler uses the shared `fpline_cos::cos` implementation and returns all
+seven underlying filing views, exact signed USD components and residual, and
+the full source and rule commitments. Results stay screen-only with no implied
+production or row-oracle qualification. Computation performs no CAS or ledger
+writes and creates no durable COS authority. Current owner configuration must
+be installed again after restart, so an archived calculation cannot restore a
+revoked permission.

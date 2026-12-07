@@ -516,6 +516,8 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "tariff.ceiling" => self.handle_tariff_ceiling(&session, &req.args),
             #[cfg(feature = "m0")]
+            "tariff.cos" => self.handle_tariff_cos(&session, &req.args),
+            #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),

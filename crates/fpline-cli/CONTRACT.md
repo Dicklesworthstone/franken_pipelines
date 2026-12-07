@@ -36,6 +36,15 @@ issuer vintage and the served storage cut. Restricted views have a distinct
 bounded shape. `allow_older_cut` is explicit in discovery; current disclosure
 rights remain independent of a historical `as_of` value.
 
+`tariff cos run --cid <CID> --year <year> --rules p700-v1 --vintage
+latest-at-cut [--as-of <anchor>]` computes from the owner's installed Page 700
+input set at that exact served cut. Its embedded schema preserves all seven
+canonical source-filing views, signed USD minor-unit strings, the computed and
+filed totals, and their residual. The complete result is internal and
+screen-only, with production and row-oracle qualification explicitly not
+evaluated. Guarded missing-component refusals contain no fabricated amounts.
+This command has no record effect or idempotency key; it takes no money inputs.
+
 ## Invariants
 
 - Offline discovery reads no ambient files, session, wall clock, or network.

@@ -51,6 +51,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["filing", "query", rest @ ..] => ("filing.query", rest),
         ["filing", "get", rest @ ..] => ("filing.get", rest),
         ["tariff", "search", rest @ ..] => ("tariff.search", rest),
+        ["tariff", "cos", "run", rest @ ..] => ("tariff.cos", rest),
         ["tariff", "ceiling", "run", rest @ ..] => ("tariff.ceiling", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
@@ -581,6 +582,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("vintage".into(), value);
                 i += 2;
             }
+            "--rules" if i + 1 < rest.len() => {
+                args.insert("rules".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--oracle" if i + 1 < rest.len() => {
                 args.insert("oracle".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -919,6 +924,25 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn tariff_cos_preserves_the_source_selection_request() {
+        let invocation = parse_daemon_command(&[
+            "tariff", "cos", "run", "--cid", "C001060", "--year", "2025",
+            "--rules", "p700-v1", "--as-of", "anc_0000000000000001",
+            "--vintage", "latest-at-cut", "--allow-older-cut",
+        ]).unwrap().unwrap();
+        assert_eq!(invocation.verb, "tariff.cos");
+        assert_eq!(invocation.args, BTreeMap::from([
+            ("company_id".into(), JsonValue::string("C001060")),
+            ("year".into(), JsonValue::unsigned(2025)),
+            ("rules".into(), JsonValue::string("p700-v1")),
+            ("as_of".into(), JsonValue::string("anc_0000000000000001")),
+            ("vintage".into(), JsonValue::string("latest-at-cut")),
+            ("allow_older_cut".into(), JsonValue::Bool(true)),
+        ]));
+        assert_eq!(invocation.idempotency_key, None);
+    }
 
     #[test]
     fn forecast_show_preserves_registration_and_requested_cut_for_both_cli_forms() {

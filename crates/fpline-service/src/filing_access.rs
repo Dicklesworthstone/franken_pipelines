@@ -16,6 +16,7 @@ use fpline_time::Instant;
 use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply};
+use crate::cos_compute::Page700InputSet;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -35,6 +36,7 @@ pub struct FilingReadConfig {
     registry: Registry,
     policy: DisclosurePolicy,
     readers: BTreeMap<ScopeId, FilingReader>,
+    page700_inputs: Vec<Page700InputSet>,
 }
 
 impl FilingReadConfig {
@@ -54,7 +56,15 @@ impl FilingReadConfig {
         }) {
             return Err("filing get requires a frozen CELL-FIL scope and internal typed-value disclosure use");
         }
-        Ok(Self { registry, policy, readers })
+        Ok(Self { registry, policy, readers, page700_inputs: Vec::new() })
+    }
+
+    /// Install trusted, cut-specific Page 700 mappings and source selectors.
+    /// This owner API grants no source rights and accepts no calculated amount.
+    pub fn with_page700_inputs(mut self, inputs: Vec<Page700InputSet>) -> Result<Self, &'static str> {
+        crate::cos_compute::validate_input_sets(&inputs, &self.readers)?;
+        self.page700_inputs = inputs;
+        Ok(self)
     }
 }
 
@@ -164,6 +174,39 @@ impl ServiceNode {
         decided_at: Option<Instant>,
         verb: &str,
     ) -> Result<Projected<StoredFilingView>, Box<ServiceReply>> {
+        self.with_filing_read_context(session, verb, |registry, reader, context, _| {
+            let refuse = |code, title, message, exit| Box::new(self.reply_refusal_for(
+                Some(session), Some("CELL-FIL"), verb, code, title, message, exit, vec![],
+            ));
+            let parsed = FilingFactId::parse(id).map_err(|_| refuse(
+                201, "InvalidFactId", "A canonical content-addressed filing identifier is required.", ExitCode::Usage,
+            ))?;
+            let anchor = self.anchor_at(anchor_id).ok_or_else(|| refuse(
+                201, "UnknownAnchor", "The requested filing authority cut is unavailable.", ExitCode::DomainLaw,
+            ))?;
+            read_fact(&self.ledger, &self.cas, &reader.scope, &parsed, anchor, vintage, decided_at, registry, context)
+                .map_err(|error| match error {
+                    FilingStoreError::Claim(ClaimError::Refused(refusal)) => {
+                        let exit = if refusal.code.exit_code() == 7 { ExitCode::Authorization } else { ExitCode::DomainLaw };
+                        refuse(refusal.code.number(), refusal.code.title(), "Current filing disclosure policy refuses this read.", exit)
+                    }
+                    FilingStoreError::Query(error) => refuse(error.refusal_code().unwrap_or(201),
+                        "FilingSelectionUnavailable", "The requested fact is not an eligible operational selection at this decision cut.",
+                        ExitCode::DomainLaw),
+                    _ => refuse(542, "FilingEvidenceUnavailable",
+                        "The retained filing evidence could not be verified under the current registry and disclosure policy.", ExitCode::Degraded),
+                })
+        })?
+    }
+
+    /// Resolve one current owner clock and disclosure snapshot for an entire
+    /// calculation. A historical knowledge cut never changes this viewer time.
+    pub(crate) fn with_filing_read_context<T>(
+        &self,
+        session: &VerifiedSession,
+        verb: &str,
+        use_context: impl FnOnce(&Registry, &FilingReader, &ViewContext<'_>, &[Page700InputSet]) -> T,
+    ) -> Result<T, Box<ServiceReply>> {
         if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return Err(Box::new(self.reply_auth_err(verb, &error)));
         }
@@ -185,23 +228,6 @@ impl ServiceNode {
             session.world.clone(), Recipient::Principal(principal), reader.purpose.clone(), time,
         );
         let context = ViewContext { viewer: &viewer, policy: &config.policy, usage: &reader.usage };
-        let parsed = FilingFactId::parse(id).map_err(|_| refuse(
-            201, "InvalidFactId", "A canonical content-addressed filing identifier is required.", ExitCode::Usage,
-        ))?;
-        let anchor = self.anchor_at(anchor_id).ok_or_else(|| refuse(
-            201, "UnknownAnchor", "The requested filing authority cut is unavailable.", ExitCode::DomainLaw,
-        ))?;
-        read_fact(&self.ledger, &self.cas, &reader.scope, &parsed, anchor, vintage, decided_at, &config.registry, &context)
-            .map_err(|error| match error {
-                FilingStoreError::Claim(ClaimError::Refused(refusal)) => {
-                    let exit = if refusal.code.exit_code() == 7 { ExitCode::Authorization } else { ExitCode::DomainLaw };
-                    refuse(refusal.code.number(), refusal.code.title(), "Current filing disclosure policy refuses this read.", exit)
-                }
-                FilingStoreError::Query(error) => refuse(error.refusal_code().unwrap_or(201),
-                    "FilingSelectionUnavailable", "The requested fact is not an eligible operational selection at this decision cut.",
-                    ExitCode::DomainLaw),
-                _ => refuse(542, "FilingEvidenceUnavailable",
-                    "The retained filing evidence could not be verified under the current registry and disclosure policy.", ExitCode::Degraded),
-            })
+        Ok(use_context(&config.registry, reader, &context, &config.page700_inputs))
     }
 }
