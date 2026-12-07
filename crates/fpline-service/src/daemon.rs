@@ -240,7 +240,7 @@ impl ServiceNode {
         h.update(&session_secret);
         let lane_secret = *h.finalize().as_bytes();
         let stack_lock_digest = hash(STACK_LOCK_BYTES);
-        let tz_snapshot_digest = hash(b"fpline.service.tz_snapshot.2026c.v1");
+        let tz_snapshot_digest = pinned_chicago_zones()?.snapshot().digest();
 
         let ops_dir = data_dir.join("ops");
         fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
@@ -513,10 +513,9 @@ impl ServiceNode {
     }
 
     pub(crate) fn anchor_lags_context(&self, ctx: ContextId) -> bool {
-        let cur_seq = self.ledger.head(ctx).seq;
-        cur_seq > 0 && self.latest_anchor_id.as_deref()
-            .and_then(|id| self.anchors.get(id))
-            .is_none_or(|a| a.anchor.contexts.get(&ctx).map_or(0, |h| h.seq) < cur_seq)
+        let Some(id) = self.latest_anchor_id.as_deref() else { return false; };
+        let cur = self.ledger.head(ctx);
+        self.anchors.get(id).is_none_or(|a| a.anchor.contexts.get(&ctx).copied().unwrap_or(ContextHead::GENESIS) != cur)
     }
 
     /// Register a certificate record durably into `CELL-DEC` (first-write-wins, append-only).
@@ -581,7 +580,12 @@ impl ServiceNode {
         let outbox = self.data_dir.join("harvester").join("outbox");
         let entries = match fs::read_dir(&outbox) {
             Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.anchor_lags_context(ContextId::CellSrc) {
+                    self.publish_current_anchor().map_err(|err| OutboxDrainError::Other(format!("publish anchor after outbox drain: {err}")))?;
+                }
+                return Ok(0);
+            }
             Err(e) => return Err(OutboxDrainError::Other(format!("read outbox dir {}: {e}", outbox.display()))),
         };
         let mut files = Vec::new();
@@ -622,7 +626,8 @@ impl ServiceNode {
                 }
             }
         }
-        if (committed > 0 || self.anchor_lags_context(ContextId::CellSrc))
+        if self.latest_anchor_id.is_some()
+            && (committed > 0 || self.anchor_lags_context(ContextId::CellSrc))
             && let Err(e) = self.publish_current_anchor()
             && first_err.is_none()
         {
@@ -802,6 +807,9 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "survey.slot.register" => self.handle_survey_slot_register(&session, &req.args, req.idempotency_key.as_deref()),
             "stack.verify" => self.handle_stack_verify(&session, &req.args),
+            "time.gasday.show" => self.handle_time_gasday_show(&session, &req.args),
+            "units.basis.list" => self.handle_units_basis_list(&session, &req.args),
+            "units.conversion.run" => self.handle_units_conversion_run(&session, &req.args),
             #[cfg(feature = "m0")]
             "survey.source.check" => self.handle_survey_source_check(&session, &req.args),
             #[cfg(feature = "m0")]
@@ -2548,32 +2556,17 @@ impl ServiceNode {
 
     /// Export F1 Public-lane snapshot so `fpline` can serve stale public metadata when `fplined` is down (§39.11 F1).
     fn handle_export_public_snapshot(&self, session: &VerifiedSession) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
-            return self.reply_auth_err("snapshot.export_public", &e);
-        }
-        let anchor_id = self
-            .latest_anchor_id
-            .clone()
-            .unwrap_or_else(|| "anc_0000000000000000".to_owned());
-        let snap = JsonValue::Object(BTreeMap::from([("anchor".into(), JsonValue::string(&anchor_id)), ("lane".into(), JsonValue::string("public")), ("stale".into(), JsonValue::Bool(true)), ("projection_backend".into(), JsonValue::string(self.projection.backend_kind().as_str()),),]));
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("snapshot.export_public", &e); }
+        let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".to_owned());
+        let snap = JsonValue::Object(BTreeMap::from([("anchor".into(), JsonValue::string(&anchor_id)), ("lane".into(), JsonValue::string("public")), ("stale".into(), JsonValue::Bool(true)), ("projection_backend".into(), JsonValue::string(self.projection.backend_kind().as_str()))]));
         let bytes = json::encode(&snap).unwrap_or_default();
         let digest = hash(&bytes);
         let mut osfs = OsDurableFs::default();
-        if let Err(e) = publish_durable_with_fs(
-            &mut osfs,
-            &self.data_dir,
-            "public-snapshot.json",
-            &bytes,
-            IntegrityCheck::Blake3(digest),
-            DurabilityClass::Checkpoint,
-            false,
-        ) {
+        if let Err(e) = publish_durable_with_fs(&mut osfs, &self.data_dir, "public-snapshot.json", &bytes, IntegrityCheck::Blake3(digest), DurabilityClass::Checkpoint, false) {
             return self.reply_refusal("snapshot.export_public", 542, "SnapshotWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
         }
         let path = self.data_dir.join("public-snapshot.json");
-        let mut data = BTreeMap::new();
-        data.insert("snapshot_path".into(), JsonValue::string(path.display().to_string()));
-        data.insert("snapshot_blake3".into(), JsonValue::string(digest.to_hex()));
+        let data = BTreeMap::from([("snapshot_path".into(), JsonValue::string(path.display().to_string())), ("snapshot_blake3".into(), JsonValue::string(digest.to_hex()))]);
         self.reply_ok("snapshot.export_public", Some(anchor_id), data, format!("exported F1 public snapshot to {}", path.display()))
     }
 
@@ -2600,6 +2593,52 @@ impl ServiceNode {
             ("tz_snapshot_digest".into(), JsonValue::string(self.tz_snapshot_digest.to_hex())),
         ]);
         self.reply_ok("stack.verify", self.latest_anchor_id.clone(), data, format!("verified franken-stack.lock ({})", &actual.to_hex()[..16]))
+    }
+
+    fn handle_time_gasday_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("time.gasday.show", &e); }
+        let Some(date_str) = args.get("date").and_then(JsonValue::as_str) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "date (YYYY-MM-DD) is required.", ExitCode::Usage, vec![]); };
+        let Ok(date) = date_str.trim().parse::<fpline_time::CivilDate>() else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "date must be a valid YYYY-MM-DD civil date.", ExitCode::Usage, vec![]); };
+        let zone = match args.get("zone") { None | Some(JsonValue::Null) => "America/Chicago", Some(JsonValue::String(s)) => s.trim(), Some(_) => return self.reply_refusal("time.gasday.show", 201, "UnknownZone", "zone must be a string.", ExitCode::Usage, vec![]) };
+        let Ok(zones) = pinned_chicago_zones() else { return self.reply_refusal("time.gasday.show", 542, "WriterDegraded", "pinned IANA 2026c America/Chicago TZif unavailable.", ExitCode::Degraded, vec![]); };
+        let (Ok(cal_id), Ok(start)) = (fpline_core::CalendarId::parse("CAL-NAESB-CCT"), fpline_time::LocalTime::new(9, 0, 0)) else { return self.reply_refusal("time.gasday.show", 542, "WriterDegraded", "calendar definition failed.", ExitCode::Degraded, vec![]); };
+        let Ok(ev) = fpline_time::CalendarEvidence::synthetic("NAESB WGQ 1.3.1 09:00 Central reference (unqualified pending reviewed tariff admission)", hash(CHICAGO_TZIF_BYTES)) else { return self.reply_refusal("time.gasday.show", 542, "WriterDegraded", "calendar evidence failed.", ExitCode::Degraded, vec![]); };
+        let Ok(cal) = fpline_time::GasDayCalendar::new(cal_id, zone, start, zones.snapshot(), ev) else { return self.reply_refusal("time.gasday.show", 201, "UnknownZone", "zone is not present in the pinned IANA 2026c snapshot (supported: America/Chicago).", ExitCode::Usage, vec![]); };
+        let Ok(day) = cal.day(date, &zones) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "gas day could not be resolved for the requested date.", ExitCode::Usage, vec![]); };
+        let dur = day.duration_seconds();
+        let data = BTreeMap::from([("date".into(), JsonValue::string(date_str.trim())), ("zone".into(), JsonValue::string(zone)), ("calendar_id".into(), JsonValue::string("CAL-NAESB-CCT")), ("local_start".into(), JsonValue::string("09:00:00")), ("tz_version".into(), JsonValue::string("2026c")), ("tz_snapshot_digest".into(), JsonValue::string(zones.snapshot().digest().to_hex())), ("start_unix_secs".into(), JsonValue::Number(day.span().start().unix_seconds().to_string())), ("end_unix_secs".into(), JsonValue::Number(day.span().end().unix_seconds().to_string())), ("duration_seconds".into(), JsonValue::Number(dur.to_string())), ("hours".into(), JsonValue::Number((dur / 3600).to_string())), ("is_dst_transition".into(), JsonValue::Bool(dur != 86_400)), ("qualified_tariff".into(), JsonValue::Bool(false)), ("evidence_origin".into(), JsonValue::string("synthetic_reference_not_tariff_admitted"))]);
+        self.reply_ok("time.gasday.show", self.latest_anchor_id.clone(), data, format!("gas day {} ({zone}): {}h ({dur}s)", date_str.trim(), dur / 3600))
+    }
+
+    fn handle_units_basis_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_units::Unit as U;
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.basis.list", &e); }
+        const ALL_UNITS: [(U, Option<&str>); 19] = [(U::Dth, Some("BTU-IT")), (U::Mmbtu, Some("BTU-IT")), (U::Gigajoule, Some("SI")), (U::Mcf, None), (U::ThousandCubicMetres, None), (U::Barrel, None), (U::CubicMetre, None), (U::BarrelMile, None), (U::Hour, Some("BASE-HOUR")), (U::Second, Some("SI")), (U::MechanicalHorsepower, Some("BASE-HP-MECH")), (U::Watt, Some("SI")), (U::Mile, Some("BASE-MILE")), (U::Metre, Some("SI")), (U::Pascal, Some("SI")), (U::Kelvin, Some("SI")), (U::KelvinDelta, Some("SI")), (U::Fraction, Some("SI")), (U::FractionDelta, Some("SI"))];
+        let kind_filter = match args.get("kind") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => { let k = s.trim(); if !ALL_UNITS.iter().any(|(u, _)| u.kind().name() == k) { return self.reply_refusal("units.basis.list", 201, "InvalidKind", "unknown unit kind filter.", ExitCode::Usage, vec![]); } Some(k) }, Some(_) => return self.reply_refusal("units.basis.list", 201, "InvalidKind", "kind must be a string.", ExitCode::Usage, vec![]) };
+        let units: Vec<JsonValue> = ALL_UNITS.iter().filter(|(u, _)| kind_filter.is_none_or(|k| u.kind().name() == k)).map(|(u, basis)| JsonValue::Object(BTreeMap::from([("symbol".into(), JsonValue::string(u.symbol())), ("kind".into(), JsonValue::string(u.kind().name())), ("default_basis".into(), basis.map_or(JsonValue::Null, JsonValue::string)), ("target_scale".into(), JsonValue::unsigned(u64::from(u.target_scale()))), ("requires_cited_tariff_row".into(), JsonValue::Bool(basis.is_none()))]))).collect();
+        let constants: Vec<JsonValue> = fpline_units::constants::all().into_iter().map(|c| JsonValue::Object(BTreeMap::from([("id".into(), JsonValue::string(c.id)), ("numerator".into(), JsonValue::string(c.value.numerator().to_string())), ("denominator".into(), JsonValue::string(c.value.denominator().to_string())), ("source".into(), JsonValue::string(c.source))]))).collect();
+        let data = BTreeMap::from([("units".into(), JsonValue::Array(units.clone())), ("constants".into(), JsonValue::Array(constants.clone())), ("tariff_gas_and_liquid_bases_require_cited_rows".into(), JsonValue::Bool(true)), ("heating_value_requires_claim".into(), JsonValue::Bool(true))]);
+        self.reply_ok("units.basis.list", self.latest_anchor_id.clone(), data, format!("{} unit(s), {} exact §38.2 constant(s)", units.len(), constants.len()))
+    }
+
+    fn handle_units_conversion_run(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        use fpline_units::{KindId, Rational, Unit as U, constants as c};
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.conversion.run", &e); }
+        let raw_val = match args.get("value") { Some(JsonValue::String(s)) | Some(JsonValue::Number(s)) => s.as_str(), _ => return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be an exact decimal string or JSON number.", ExitCode::Usage, vec![]) };
+        let Ok(val) = parse_exact_decimal_rational(raw_val) else { return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a finite signed decimal string fitting exact i128 rational arithmetic.", ExitCode::Usage, vec![]); };
+        let (Some(fs), Some(ts)) = (args.get("from").and_then(JsonValue::as_str), args.get("to").and_then(JsonValue::as_str)) else { return self.reply_refusal("units.conversion.run", 201, "InvalidArg", "from and to unit symbols are required strings.", ExitCode::Usage, vec![]); };
+        let (Ok(from), Ok(to)) = (U::parse(fs.trim()), U::parse(ts.trim())) else { return self.reply_refusal("units.conversion.run", 184, "UndeclaredUnit", "from or to is not a declared fpline-units symbol.", ExitCode::DomainLaw, vec![]); };
+        let same_base = match args.get("same_base") { None | Some(JsonValue::Null) => false, Some(JsonValue::Bool(b)) => *b, Some(_) => return self.reply_refusal("units.conversion.run", 201, "InvalidArg", "same_base must be a boolean.", ExitCode::Usage, vec![]) };
+        if matches!((from.kind(), to.kind()), (KindId::GasVolume, KindId::Energy) | (KindId::Energy, KindId::GasVolume)) { return self.reply_refusal("units.conversion.run", 181, "HeatingValueOrEosMismatch", "Gas volume to energy conversion requires an admitted heating-value claim.", ExitCode::DomainLaw, vec![]); }
+        if from.kind() != to.kind() { return self.reply_refusal("units.conversion.run", 180, "BasisMismatch", "Cannot convert between incompatible unit kinds.", ExitCode::DomainLaw, vec![]); }
+        if matches!(from.kind(), KindId::GasVolume | KindId::LiquidVolume) && from != to && !same_base { return self.reply_refusal("units.conversion.run", 180, "BasisMismatch", "Gas/liquid volume unit conversion requires explicit same_base=true or a cited tariff base row.", ExitCode::DomainLaw, vec![]); }
+        if from == U::Kelvin && val.numerator() < 0 { return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "Absolute temperature in Kelvin cannot be negative.", ExitCode::Usage, vec![]); }
+        let si = |u: U| match u { U::Dth | U::Mmbtu => c::dth_it_gigajoules(), U::Hour => c::hour_seconds(), U::MechanicalHorsepower => c::mechanical_horsepower_watts(), U::Mile => c::mile_metres(), U::Mcf => c::mcf_cubic_metres(), U::ThousandCubicMetres => Rational::from_integer(1000), U::Barrel => c::barrel_cubic_metres(), _ => Rational::ONE };
+        let Ok(factor) = si(from).checked_div(si(to)) else { return self.reply_refusal("units.conversion.run", 201, "NumericOverflow", "exact rational factor overflowed i128 bounds.", ExitCode::Usage, vec![]); };
+        let Ok(res) = val.checked_mul(factor) else { return self.reply_refusal("units.conversion.run", 201, "NumericOverflow", "exact rational conversion overflowed i128 bounds.", ExitCode::Usage, vec![]); };
+        let dec = format_terminating_decimal(res, 18);
+        let data = BTreeMap::from([("from".into(), JsonValue::string(from.symbol())), ("to".into(), JsonValue::string(to.symbol())), ("kind".into(), JsonValue::string(from.kind().name())), ("value".into(), JsonValue::string(raw_val.trim())), ("factor_numerator".into(), JsonValue::string(factor.numerator().to_string())), ("factor_denominator".into(), JsonValue::string(factor.denominator().to_string())), ("result_numerator".into(), JsonValue::string(res.numerator().to_string())), ("result_denominator".into(), JsonValue::string(res.denominator().to_string())), ("exact_decimal".into(), dec.as_ref().map_or(JsonValue::Null, JsonValue::string)), ("same_base_assumed".into(), JsonValue::Bool(same_base && matches!(from.kind(), KindId::GasVolume | KindId::LiquidVolume) && from != to)), ("evidence_cap".into(), JsonValue::string("exact_definition"))]);
+        self.reply_ok("units.conversion.run", self.latest_anchor_id.clone(), data, format!("{} {} = {}/{} {}", raw_val.trim(), from.symbol(), res.numerator(), res.denominator(), to.symbol()))
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
@@ -2655,7 +2694,7 @@ impl ServiceNode {
     /// Shared strict keyed-write admission guard (world, family, idempotency replay/conflict).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_keyed_write(
-        &self,
+        &mut self,
         session: &VerifiedSession,
         cell: Option<&str>,
         verb: &str,
@@ -2683,11 +2722,17 @@ impl ServiceNode {
         })?;
         match self.idempotency.check(&scoped_key, &req_digest) {
             IdempotencyDecision::Replay(rec) => {
-                let mut data = BTreeMap::new();
-                data.insert("already_prepared".into(), JsonValue::Bool(true));
-                data.insert(ref_field.into(), JsonValue::string(&rec.status_ref));
-                data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                Err(self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("{verb} replay {}", rec.status_ref)))
+                let status_ref = rec.status_ref.clone();
+                let outcome_json = rec.outcome_json.clone();
+                let lag_ctx = match cell { Some("CELL-SRC") => Some(ContextId::CellSrc), Some("CELL-FIL") => Some(ContextId::CellFil), Some("CELL-SCR") => Some(ContextId::CellScr), Some("CELL-FCST") => Some(ContextId::CellFcst), Some("CELL-DEC") => Some(ContextId::CellDec), Some("CELL-GATE") => Some(ContextId::CellGate), Some("CELL-POST") => Some(ContextId::CellPost), _ => None };
+                let anchor = if lag_ctx.is_some_and(|c| self.anchor_lags_context(c)) {
+                    match self.publish_current_anchor() {
+                        Ok(a) => Some(a),
+                        Err(e) => return Err(self.reply_refusal_for(Some(session), cell, verb, 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![])),
+                    }
+                } else { self.latest_anchor_id.clone() };
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), (ref_field.into(), JsonValue::string(&status_ref)), ("outcome_json".into(), JsonValue::string(&outcome_json))]);
+                Err(self.reply_ok(verb, anchor, data, format!("{verb} replay {status_ref}")))
             }
             IdempotencyDecision::Conflict { .. } => {
                 Err(self.reply_refusal_for(Some(session), cell, verb, 560, "KeyConflict", &format!("Idempotency key already committed with a different {verb} payload."), ExitCode::Conflict, vec![]))
@@ -2944,103 +2989,53 @@ fn doctor_row(id: &str, status: &str, evidence: &str, fix: &str) -> JsonValue {
 
 fn parse_context(s: &str) -> Option<ContextId> {
     match s {
-        "CELL-SRC" => Some(ContextId::CellSrc),
-        "CELL-FIL" => Some(ContextId::CellFil),
-        "CELL-REG" => Some(ContextId::CellReg),
-        "CELL-SCR" => Some(ContextId::CellScr),
-        "CELL-FCST" => Some(ContextId::CellFcst),
-        "CELL-POST" => Some(ContextId::CellPost),
-        "CELL-QUAR" => Some(ContextId::CellQuar),
-        "CELL-DEC" => Some(ContextId::CellDec),
-        "CELL-GATE" => Some(ContextId::CellGate),
-        "CELL-AUD" => Some(ContextId::CellAud),
+        "CELL-SRC" => Some(ContextId::CellSrc), "CELL-FIL" => Some(ContextId::CellFil),
+        "CELL-REG" => Some(ContextId::CellReg), "CELL-SCR" => Some(ContextId::CellScr),
+        "CELL-FCST" => Some(ContextId::CellFcst), "CELL-POST" => Some(ContextId::CellPost),
+        "CELL-QUAR" => Some(ContextId::CellQuar), "CELL-DEC" => Some(ContextId::CellDec),
+        "CELL-GATE" => Some(ContextId::CellGate), "CELL-AUD" => Some(ContextId::CellAud),
         _ => None,
     }
 }
 
 fn sanitize_envelope_token(input: &str, fallback: &str) -> String {
-    let mut out = String::new();
-    let mut prev_space = true;
+    let (mut out, mut prev_space) = (String::new(), true);
     for ch in input.chars() {
-        if out.len() >= 480 {
-            break;
-        }
+        if out.len() >= 480 { break; }
         if ch.is_control() || ch.is_whitespace() {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-        }
+            if !prev_space { out.push(' '); prev_space = true; }
+        } else { out.push(ch); prev_space = false; }
     }
     let trimmed = out.trim();
-    if trimmed.is_empty() {
-        fallback.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    if trimmed.is_empty() { fallback.to_owned() } else { trimmed.to_owned() }
 }
 
 pub(crate) fn scoped_idem_key(world: &WorldId, principal: &str, key: &str) -> String {
     let world_s = world.to_string();
-    format!(
-        "{}:{}:{}:{}:{}",
-        world_s.len(),
-        world_s,
-        principal.len(),
-        principal,
-        key
-    )
+    format!("{}:{}:{}:{}:{}", world_s.len(), world_s, principal.len(), principal, key)
 }
 
-pub(crate) fn request_fingerprint(
-    principal: &str,
-    verb: &str,
-    args: &BTreeMap<String, JsonValue>,
-) -> Result<String, String> {
-    let encoded = json::encode(&JsonValue::Object(args.clone()))
-        .map_err(|e| format!("cannot canonicalize request args: {e}"))?;
+pub(crate) fn request_fingerprint(principal: &str, verb: &str, args: &BTreeMap<String, JsonValue>) -> Result<String, String> {
+    let encoded = json::encode(&JsonValue::Object(args.clone())).map_err(|e| format!("cannot canonicalize request args: {e}"))?;
     let mut h = Hasher::new();
     h.update(b"fpline.service.req.v2:");
-    h.update(&(principal.len() as u32).to_le_bytes());
-    h.update(principal.as_bytes());
-    h.update(&(verb.len() as u32).to_le_bytes());
-    h.update(verb.as_bytes());
-    h.update(&(encoded.len() as u32).to_le_bytes());
-    h.update(&encoded);
+    for part in [principal.as_bytes(), verb.as_bytes(), &encoded] {
+        h.update(&(part.len() as u32).to_le_bytes());
+        h.update(part);
+    }
     Ok(hex_bytes(h.finalize().as_bytes()))
 }
 
 pub(crate) fn json_u64(v: &JsonValue) -> Option<u64> {
-    match v {
-        JsonValue::Number(s) => s.parse().ok(),
-        _ => None,
-    }
+    match v { JsonValue::Number(s) => s.parse().ok(), _ => None }
 }
 
-pub(crate) fn optional_str_arg<'a>(
-    args: &'a BTreeMap<String, JsonValue>,
-    key: &str,
-    default: &'a str,
-) -> Result<&'a str, &'static str> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(default),
-        Some(JsonValue::String(s)) => Ok(s.as_str()),
-        Some(_) => Err("expected string argument"),
-    }
+pub(crate) fn optional_str_arg<'a>(args: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, &'static str> {
+    match args.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::String(s)) => Ok(s.as_str()), Some(_) => Err("expected string argument") }
 }
 
-pub(crate) fn optional_opt_str_arg(
-    args: &BTreeMap<String, JsonValue>,
-    key: &str,
-) -> Result<Option<String>, &'static str> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err("expected string argument"),
-    }
+pub(crate) fn optional_opt_str_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<String>, &'static str> {
+    match args.get(key) { None | Some(JsonValue::Null) => Ok(None), Some(JsonValue::String(s)) => Ok(Some(s.clone())), Some(_) => Err("expected string argument") }
 }
 
 pub(crate) fn optional_bool_arg(
@@ -3094,9 +3089,49 @@ fn parse_optional_decimal_bound(
     Ok(Some((mantissa, scale)))
 }
 
-/// Return a collision-free archive path inside `dir` (only treating `ErrorKind::NotFound`
-/// as free, bounding sequence retries, and keeping filenames `<= 255` UTF-8 bytes for `NAME_MAX`).
+const CHICAGO_TZIF_BYTES: &[u8] = include_bytes!("../../fpline-time/fixtures/iana-2026c/America_Chicago.tzif");
+const CHICAGO_TZIF_BLAKE3: &str = "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05";
+
+pub(crate) fn pinned_chicago_zones() -> Result<fpline_time::ZoneDatabase, String> {
+    let pin = Digest::parse_hex(CHICAGO_TZIF_BLAKE3).map_err(|_| "invalid TZif pin".to_owned())?;
+    fpline_time::ZoneDatabase::from_tzif("2026c", "America/Chicago", CHICAGO_TZIF_BYTES, pin)
+        .map_err(|e| format!("pinned America/Chicago TZif: {e}"))
+}
+
+fn parse_exact_decimal_rational(raw: &str) -> Result<fpline_units::Rational, ()> {
+    let s = raw.trim();
+    let (neg, body) = match s.as_bytes().first() { Some(b'-') => (true, &s[1..]), Some(b'+') => (false, &s[1..]), Some(_) => (false, s), None => return Err(()) };
+    let (int_p, frac_raw) = match body.split_once('.') { Some((a, b)) if !a.is_empty() && !b.is_empty() => (a, b), Some(_) => return Err(()), None if !body.is_empty() => (body, ""), None => return Err(()) };
+    if !int_p.bytes().all(|b| b.is_ascii_digit()) || !frac_raw.bytes().all(|b| b.is_ascii_digit()) { return Err(()); }
+    let frac_p = frac_raw.trim_end_matches('0');
+    let scale = u8::try_from(frac_p.len()).map_err(|_| ())?;
+    let mut mag = 0u128;
+    for b in int_p.bytes().chain(frac_p.bytes()) { mag = mag.checked_mul(10).and_then(|v| v.checked_add(u128::from(b - b'0'))).ok_or(())?; }
+    let mantissa = if neg && mag == 1u128 << 127 { i128::MIN } else { let m = i128::try_from(mag).map_err(|_| ())?; if neg { -m } else { m } };
+    fpline_units::Rational::from_decimal(mantissa, scale).map_err(|_| ())
+}
+
+fn format_terminating_decimal(r: fpline_units::Rational, max_scale: u32) -> Option<String> {
+    let (mut d, mut c2, mut c5) = (r.denominator(), 0u32, 0u32);
+    while d.is_multiple_of(2) { d /= 2; c2 += 1; }
+    while d.is_multiple_of(5) { d /= 5; c5 += 1; }
+    let k = c2.max(c5);
+    if d != 1 || k > max_scale { return None; }
+    let scaled = r.numerator().unsigned_abs().checked_mul(2u128.checked_pow(k - c2)?)?.checked_mul(5u128.checked_pow(k - c5)?)?;
+    let sign = if r.numerator() < 0 { "-" } else { "" };
+    if k == 0 { return Some(format!("{sign}{scaled}")); }
+    let digits = format!("{scaled:0>width$}", width = (k as usize) + 1);
+    let split = digits.len() - (k as usize);
+    Some(format!("{sign}{}.{}", &digits[..split], &digits[split..]))
+}
+
+/// Return a collision-free archive path inside `dir` (rejecting path separators/`..`, preserving
+/// trailing file extensions such as `.json`, bounding retries, and keeping names `<= 255` UTF-8 bytes).
 pub fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -> std::io::Result<PathBuf> {
+    let mut comps = Path::new(name).components();
+    if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "archive filename must be a single normal path component"));
+    }
     let base = dir.join(name);
     match fs::symlink_metadata(&base) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(base),
@@ -3105,12 +3140,17 @@ pub fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -
     }
     let tag = &hash(content).to_hex()[..12];
     let lossy = name.to_string_lossy();
+    let (stem, ext) = match lossy.rfind('.') {
+        Some(dot) if dot > 0 && lossy.len() - dot <= 32 => (&lossy[..dot], &lossy[dot..]),
+        _ => (lossy.as_ref(), ""),
+    };
     for n in 0..10_000u64 {
         let prefix = if n == 0 { format!("{tag}.") } else { format!("{tag}.{n}.") };
-        let max_tail = 255usize.saturating_sub(prefix.len());
-        let mut end = lossy.len().min(max_tail);
-        while end > 0 && !lossy.is_char_boundary(end) { end -= 1; }
-        let cand = dir.join(format!("{prefix}{}", &lossy[..end]));
+        let keep_ext = if prefix.len() + ext.len() < 255 { ext } else { "" };
+        let max_stem = 255usize.saturating_sub(prefix.len() + keep_ext.len());
+        let mut end = stem.len().min(max_stem);
+        while end > 0 && !stem.is_char_boundary(end) { end -= 1; }
+        let cand = dir.join(format!("{prefix}{}{keep_ext}", &stem[..end]));
         match fs::symlink_metadata(&cand) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(cand),
             Err(e) => return Err(e),
@@ -3448,22 +3488,11 @@ fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> Jso
 }
 
 fn is_valid_wire_verb(value: &str) -> bool {
-    value.len() <= 256
-        && value.contains('.')
-        && !value.split('.').any(|part| {
-            part.is_empty()
-                || !part.as_bytes()[0].is_ascii_lowercase()
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        })
+    value.len() <= 256 && value.contains('.') && !value.split('.').any(|p| p.is_empty() || !p.as_bytes()[0].is_ascii_lowercase() || !p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
 }
 
 fn normalize_flag_key(s: &str) -> String {
-    s.bytes()
-        .filter(|b| b.is_ascii_alphanumeric())
-        .map(|b| b.to_ascii_lowercase() as char)
-        .collect()
+    s.bytes().filter(|b| b.is_ascii_alphanumeric()).map(|b| b.to_ascii_lowercase() as char).collect()
 }
 
 fn protected_flag_key_set() -> &'static BTreeSet<String> {
@@ -3473,49 +3502,24 @@ fn protected_flag_key_set() -> &'static BTreeSet<String> {
         let mut out = BTreeSet::new();
         for row in cf.flags() {
             out.insert(normalize_flag_key(&row.name));
-            if let Some((head, rest)) = row.name.split_once('_')
-                && head.len() >= 4
-                && !head.ends_with("ed")
-                && !head.ends_with("ing")
-            {
+            if let Some((head, rest)) = row.name.split_once('_') && head.len() >= 4 && !head.ends_with("ed") && !head.ends_with("ing") {
                 out.insert(normalize_flag_key(&format!("{head}ed_{rest}")));
             }
-            for alias in &row.retired_aliases {
-                out.insert(normalize_flag_key(alias));
-            }
+            for alias in &row.retired_aliases { out.insert(normalize_flag_key(alias)); }
         }
-        for (alias, _) in cf.retired_flags() {
-            out.insert(normalize_flag_key(alias));
-        }
+        for (alias, _) in cf.retired_flags() { out.insert(normalize_flag_key(alias)); }
         out
     })
 }
 
 fn args_contain_protected_flag_key(args: &BTreeMap<String, JsonValue>) -> bool {
     fn walk_obj(map: &BTreeMap<String, JsonValue>, set: &BTreeSet<String>, depth: usize) -> bool {
-        if depth > json::MAX_DEPTH {
-            return true;
-        }
-        for (k, v) in map {
-            let norm = normalize_flag_key(k);
-            if !norm.is_empty() && set.contains(&norm) {
-                return true;
-            }
-            if walk_val(v, set, depth + 1) {
-                return true;
-            }
-        }
-        false
+        if depth > json::MAX_DEPTH { return true; }
+        map.iter().any(|(k, v)| { let n = normalize_flag_key(k); (!n.is_empty() && set.contains(&n)) || walk_val(v, set, depth + 1) })
     }
     fn walk_val(val: &JsonValue, set: &BTreeSet<String>, depth: usize) -> bool {
-        if depth > json::MAX_DEPTH {
-            return true;
-        }
-        match val {
-            JsonValue::Object(m) => walk_obj(m, set, depth),
-            JsonValue::Array(arr) => arr.iter().any(|item| walk_val(item, set, depth + 1)),
-            _ => false,
-        }
+        if depth > json::MAX_DEPTH { return true; }
+        match val { JsonValue::Object(m) => walk_obj(m, set, depth), JsonValue::Array(a) => a.iter().any(|x| walk_val(x, set, depth + 1)), _ => false }
     }
     walk_obj(args, protected_flag_key_set(), 0)
 }

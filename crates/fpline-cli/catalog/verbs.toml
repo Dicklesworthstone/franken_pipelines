@@ -36,7 +36,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:stack.verify:input:1"
 output_schema = "urn:fpline:stack.verify:output:1"
-refusals = [201, 614]
+refusals = [201, 306, 614]
 idempotency = "none"
 examples = [{ description = "Verify the embedded franken-stack.lock digest against the daemon stack lock", argv = ["fpline", "stack", "verify"] }, { description = "Verify franken-stack.lock against an explicit pinned BLAKE3 digest", argv = ["fpline", "stack", "verify", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "stack"
@@ -340,7 +340,7 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:gate.run:input:1"
 output_schema = "urn:fpline:gate.run:output:1"
-refusals = [201, 305, 561, 614]
+refusals = [201, 305, 306, 542, 561, 614]
 idempotency = "none"
 examples = [{ description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "gate"
@@ -491,9 +491,9 @@ key_family = "sys"
 modes = ["S", "L"]
 input_schema = "urn:fpline:survey.slot.register:input:1"
 output_schema = "urn:fpline:survey.slot.register:output:1"
-refusals = [108, 201, 254, 305, 306, 340, 505, 542, 560]
+refusals = [108, 201, 254, 305, 306, 340, 505, 542, 560, 561]
 idempotency = "required"
-examples = [{ description = "Register an append-only D-14 SYS gas slot designation into CAS and CELL-DEC", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-GAS-1", "--slot", "SYS-GAS-1", "--version", "1", "--slot-state", "active", "--internal-name", "Sample Gas System", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"gas_boundary_rule1\"}", "--key", "fpline1:sho.local.1:sys:SYS-GAS-1:register:v1:g0"] }, { description = "Register an append-only D-14 SYS hydraulic benchmark slot designation", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-HYD-1", "--slot", "SYS-HYD-1", "--version", "1", "--slot-state", "designated", "--internal-name", "Manufactured Hydraulic", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"manufactured_hydraulic\"}", "--key", "fpline1:sho.local.1:sys:SYS-HYD-1:register:v1:g0"] }]
+examples = [{ description = "Register an append-only D-14 SYS gas slot designation into CAS and CELL-DEC", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-GAS-1", "--slot", "SYS-GAS-1", "--version", "1", "--slot-state", "active", "--internal-name", "Sample Gas System", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"gas_boundary_rule1\",\"bcv_id\":\"bcv_sample_01\",\"min_quarter_bps\":8757,\"b7_reference_min_bps\":8757,\"windows\":[{\"label\":\"2025\",\"kind\":\"annual\",\"coverage_bps\":9000,\"receipt_digest\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"label\":\"2025Q1\",\"kind\":\"quarterly\",\"coverage_bps\":8757,\"receipt_digest\":\"2222222222222222222222222222222222222222222222222222222222222222\"}]}", "--key", "fpline1:sho.local.1:sys:SYS-GAS-1:register:v1:g0"] }, { description = "Register an append-only D-14 SYS hydraulic benchmark slot designation", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-HYD-1", "--slot", "SYS-HYD-1", "--version", "1", "--slot-state", "designated", "--internal-name", "Manufactured Hydraulic", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"manufactured_hydraulic\",\"benchmark_nodes\":120,\"scale_fixture_min_nodes\":100,\"gaslib_excluded\":true,\"gaslib_open_id\":\"OPEN-017\",\"validation_milestone\":\"M1\"}", "--key", "fpline1:sho.local.1:sys:SYS-HYD-1:register:v1:g0"] }]
 mcp_cluster = "none"
 tui_view = "survey"
 required_principal = "owner"
@@ -658,3 +658,42 @@ examples = [{ description = "Restore a sealed recovery bundle onto an empty host
 mcp_cluster = "none"
 tui_view = "none"
 required_principal = "admin"
+
+[[verbs]]
+id = "time.gasday.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:time.gasday.show:input:1"
+output_schema = "urn:fpline:time.gasday.show:output:1"
+refusals = [201, 306, 542]
+idempotency = "none"
+examples = [{ description = "Show the 23-hour spring-forward NAESB reference gas day in America/Chicago", argv = ["fpline", "time", "gasday", "show", "--date", "2026-03-07"] }, { description = "Show the 25-hour fall-back NAESB reference gas day in America/Chicago", argv = ["fpline", "time", "gasday", "show", "2026-10-31", "--zone", "America/Chicago"] }]
+mcp_cluster = "time"
+tui_view = "time"
+
+[[verbs]]
+id = "units.basis.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:units.basis.list:input:1"
+output_schema = "urn:fpline:units.basis.list:output:1"
+refusals = [201, 306]
+idempotency = "none"
+examples = [{ description = "List all exact §38.2 conversion constants and unit basis rules", argv = ["fpline", "units", "basis", "list"] }, { description = "List declared energy units and exact constants", argv = ["fpline", "units", "basis", "list", "--kind", "energy"] }]
+mcp_cluster = "units"
+tui_view = "units"
+
+[[verbs]]
+id = "units.conversion.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:units.conversion.run:input:1"
+output_schema = "urn:fpline:units.conversion.run:output:1"
+refusals = [180, 181, 184, 201, 306]
+idempotency = "none"
+examples = [{ description = "Convert 1 Dth (IT Btu) to gigajoules using exact rational arithmetic", argv = ["fpline", "units", "conversion", "run", "--value", "1", "--from", "Dth", "--to", "GJ"] }, { description = "Convert 1000 Mcf to 10^3m3 under explicit same-base acknowledgment", argv = ["fpline", "units", "conversion", "run", "--value", "1000", "--from", "Mcf", "--to", "10^3m3", "--same-base"] }]
+mcp_cluster = "units"
+tui_view = "units"

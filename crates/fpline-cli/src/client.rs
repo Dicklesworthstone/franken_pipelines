@@ -98,6 +98,9 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["replay", "bundle", "show", rest @ ..] => ("replay.bundle.show", rest),
         ["replay", "bundle", "verify", rest @ ..] => ("replay.bundle.verify", rest),
         ["replay", "restore", "run", rest @ ..] => ("replay.restore.run", rest),
+        ["time", "gasday", "show", rest @ ..] => ("time.gasday.show", rest),
+        ["units", "basis", "list", rest @ ..] => ("units.basis.list", rest),
+        ["units", "conversion", "run", rest @ ..] => ("units.conversion.run", rest),
         _ => return Ok(None),
     };
 
@@ -983,6 +986,34 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("candidate_commit".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--date" if i + 1 < rest.len() => {
+                args.insert("date".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--zone" if i + 1 < rest.len() => {
+                args.insert("zone".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--value" if i + 1 < rest.len() => {
+                args.insert("value".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--from-unit" if i + 1 < rest.len() => {
+                args.insert("from".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--to-unit" if i + 1 < rest.len() => {
+                args.insert("to".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--same-base" => {
+                args.insert("same_base".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            tok if verb == "time.gasday.show" && !tok.starts_with('-') && !args.contains_key("date") => {
+                args.insert("date".into(), JsonValue::string(tok));
+                i += 1;
+            }
             tok if verb == "explain.id" && !tok.starts_with('-') && !args.contains_key("id") => {
                 args.insert("id".into(), JsonValue::string(tok));
                 i += 1;
@@ -1051,8 +1082,12 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         }
     }
 
-    // Validate FPLINE_PEER_UID lazily so explicit `--peer-uid` and offline `--public-snapshot` are not blocked.
-    if peer_uid.is_none() && public_snapshot_path.is_none() {
+    // Validate FPLINE_PEER_UID lazily so explicit `--peer-uid` and strictly offline `anchor.show --public-snapshot` are not blocked.
+    let offline_public_snapshot = verb == "anchor.show"
+        && public_snapshot_path.is_some()
+        && socket_path.is_none()
+        && credential_file.is_none();
+    if peer_uid.is_none() && !offline_public_snapshot {
         match std::env::var("FPLINE_PEER_UID") {
             Ok(s) => peer_uid = Some(parse_uid(&s, "invalid FPLINE_PEER_UID")?),
             Err(std::env::VarError::NotPresent) => {}
@@ -1075,16 +1110,27 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             token = tok.to_owned();
         }
         if peer_uid.is_none()
-            && let Some(JsonValue::Number(u)) = val.get("peer_uid")
-            && let Ok(parsed) = u.parse::<u32>()
+            && let Some(uid_val) = val.get("peer_uid")
+            && !matches!(uid_val, JsonValue::Null)
         {
-            peer_uid = Some(parsed);
+            match uid_val {
+                JsonValue::Number(u) => {
+                    peer_uid = Some(parse_uid(u, "invalid peer_uid in --credential-file")?);
+                }
+                _ => return Err("invalid peer_uid in --credential-file"),
+            }
         }
         if socket_path.is_none()
             && let Some(s) = val.get("socket").and_then(JsonValue::as_str)
         {
             socket_path = Some(s.to_owned());
         }
+    }
+
+    if verb == "stack.verify" && !args.contains_key("expected_digest") {
+        let snap = fpline_verbs::StackSnapshot::embedded()
+            .map_err(|_| "invalid embedded stack lock")?;
+        args.insert("expected_digest".into(), JsonValue::string(snap.digest()));
     }
 
     let peer_uid = match peer_uid {
@@ -1496,5 +1542,39 @@ mod tests {
         assert!(parse_daemon_command(&["stack", "verify", "--peer-uid", "4294967295"]).is_err());
         assert!(parse_daemon_command(&["stack", "verify", "--peer-uid", "+100"]).is_err());
         assert!(parse_daemon_command(&["stack", "verify", "--peer-uid", ""]).is_err());
+
+        // Wave-6 A-#13: bare `stack verify` auto-defaults expected_digest to CLI's embedded StackSnapshot digest.
+        let sv_bare = parse_daemon_command(&["stack", "verify"]).unwrap().unwrap();
+        let expected_lock = fpline_verbs::StackSnapshot::embedded().unwrap().digest().to_owned();
+        assert_eq!(expected_lock.len(), 64);
+        assert_eq!(sv_bare.args.get("expected_digest"), Some(&JsonValue::string(expected_lock)));
+
+        // Wave-6 A-#4: `--credential-file` rejects invalid peer_uid (u32::MAX / non-number).
+        let cred_bad = std::env::temp_dir().join(format!("fpline_cli_bad_cred_{}.json", std::process::id()));
+        std::fs::write(&cred_bad, r#"{"credential_id":"c1","token":"t1","peer_uid":4294967295}"#).unwrap();
+        assert!(parse_daemon_command(&["stack", "verify", "--credential-file", cred_bad.to_str().unwrap()]).is_err());
+        std::fs::write(&cred_bad, r#"{"credential_id":"c1","token":"t1","peer_uid":"1000"}"#).unwrap();
+        assert!(parse_daemon_command(&["stack", "verify", "--credential-file", cred_bad.to_str().unwrap()]).is_err());
+        std::fs::write(&cred_bad, r#"{"credential_id":"c1","token":"t1","peer_uid":1000}"#).unwrap();
+        let ok_cred = parse_daemon_command(&["stack", "verify", "--credential-file", cred_bad.to_str().unwrap()]).unwrap().unwrap();
+        assert_eq!(ok_cred.peer_uid, 1000);
+        let _ = std::fs::remove_file(&cred_bad);
+
+        // Wave-6 final 3 M0 verbs parse cleanly (positional & flagged forms).
+        let gd = parse_daemon_command(&["time", "gasday", "show", "2026-03-07", "--zone", "America/Chicago"]).unwrap().unwrap();
+        assert_eq!(gd.verb, "time.gasday.show");
+        assert_eq!(gd.args.get("date"), Some(&JsonValue::string("2026-03-07")));
+        assert_eq!(gd.args.get("zone"), Some(&JsonValue::string("America/Chicago")));
+
+        let ub = parse_daemon_command(&["units", "basis", "list", "--kind", "energy"]).unwrap().unwrap();
+        assert_eq!(ub.verb, "units.basis.list");
+        assert_eq!(ub.args.get("kind"), Some(&JsonValue::string("energy")));
+
+        let uc = parse_daemon_command(&["units", "conversion", "run", "--value", "1.5", "--from-unit", "Mcf", "--to-unit", "10^3m3", "--same-base"]).unwrap().unwrap();
+        assert_eq!(uc.verb, "units.conversion.run");
+        assert_eq!(uc.args.get("value"), Some(&JsonValue::string("1.5")));
+        assert_eq!(uc.args.get("from"), Some(&JsonValue::string("Mcf")));
+        assert_eq!(uc.args.get("to"), Some(&JsonValue::string("10^3m3")));
+        assert_eq!(uc.args.get("same_base"), Some(&JsonValue::Bool(true)));
     }
 }

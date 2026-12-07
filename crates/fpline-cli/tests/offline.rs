@@ -139,4 +139,13 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     let JsonValue::Array(refusals) = verbs[0].get("refusals").unwrap() else { panic!("missing refusals") };
     assert!(refusals.len() >= 7, "gate.decision.register must expose its canonical refusals");
     assert!(refusals.iter().any(|r| r.get("code") == Some(&JsonValue::unsigned(560))));
+
+    // Wave-6 A-#4: FPLINE_PUBLIC_SNAPSHOT must NOT suppress invalid FPLINE_PEER_UID on live/non-anchor.show verbs!
+    let bad_uid_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["stack", "verify"])
+        .env("FPLINE_PUBLIC_SNAPSHOT", "/nonexistent/snapshot.json")
+        .env("FPLINE_PEER_UID", "4294967295")
+        .output()
+        .unwrap();
+    assert_eq!(bad_uid_out.status.code(), Some(2), "invalid FPLINE_PEER_UID must fail on stack verify even when FPLINE_PUBLIC_SNAPSHOT is set");
 }

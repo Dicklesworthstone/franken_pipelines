@@ -2929,11 +2929,13 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
-                    let mut data = BTreeMap::new();
-                    data.insert("already_prepared".into(), JsonValue::Bool(true));
-                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
-                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                    let anchor = self.latest_anchor_id.clone();
+                    let anchor = if self.anchor_lags_context(ContextId::CellFcst) {
+                        match self.publish_current_anchor() {
+                            Ok(a) => Some(a),
+                            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]),
+                        }
+                    } else { self.latest_anchor_id.clone() };
+                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
                     return self.reply_ok("forecast.resolve", anchor, data, format!("forecast resolve replay (already_prepared) for key {key}"));
                 }
                 IdempotencyDecision::Conflict { .. } => {

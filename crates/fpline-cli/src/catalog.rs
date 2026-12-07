@@ -42,6 +42,18 @@ fn bool_arg(name: &str, description: &str) -> Argument {
     }
 }
 
+fn array_arg(name: &str, description: &str) -> Argument {
+    Argument {
+        name: name.into(),
+        kind: ArgumentKind::Array,
+        description: description.into(),
+        unit: None,
+        basis: None,
+        required: false,
+        position: None,
+    }
+}
+
 fn daemon_output_schema(id: &str, title: &str) -> OutputSchema {
     OutputSchema {
         id: id.into(),
@@ -330,15 +342,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "gate_run",
         "Offline deterministic rerun of a pinned CELL-GATE witness record or GATE-RB-01/GATE-RB-05/GATE-SYS-01 evaluator (G/S only; L->305; mismatch->614).",
         vec![
-            str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...).", true),
+            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01).", false),
+            str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...) when replaying a witness record.", false),
             str_arg("expected_digest", "Optional expected 64-hex witness or CAS digest.", false),
             str_arg("commit", "Optional pinned commit SHA assertion.", false),
+            str_arg("candidate_commit", "Optional candidate commit SHA (alias for commit).", false),
             str_arg("profile", "Optional pinned BuildProfile assertion.", false),
             str_arg("slot_key", "Slot key for GATE-SYS-01/M0/coverage.", false),
             str_arg("bound_slot_record_id", "Bound sys_ record ID for GATE-SYS-01/M0/coverage.", false),
             str_arg("bound_slot_version", "Bound slot version (u32) for GATE-SYS-01/M0/coverage.", false),
             str_arg("cut_anchor_id", "Cut anchor ID (anc_...) for GATE-SYS-01/M0/coverage.", false),
             str_arg("bcv_id", "Direct BD-059 bcv_ witness ID for GATE-SYS-01/M0/coverage.", false),
+            str_arg("bd059_bcv_id", "Alias for bcv_id: direct BD-059 bcv_ witness ID for GATE-SYS-01/M0/coverage.", false),
             str_arg("observed_min_quarter_bps", "Observed minimum quarterly coverage in bps for GATE-SYS-01.", false),
             str_arg("b7_reference_min_bps", "Pinned B7 reference minimum coverage in bps for GATE-SYS-01.", false),
             bool_arg("includes_bd059_witness", "True only when paired with a direct BD-059 bcv_ witness."),
@@ -577,10 +592,43 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("supersedes", "Exact predecessor sys_ record ID when version > 1.", false),
             str_arg("slot_state", "Slot state (active|provisional|designated|demoted|candidate_only).", true),
             str_arg("internal_name", "Internal-only legal system name (blinded in public summary).", true),
+            array_arg("internal_cids", "Optional repeatable --internal-cid company identifiers (blinded in public summary)."),
             str_arg("decision_class", "Decision class (e.g. D-14).", true),
+            array_arg("attached_opens", "Optional repeatable --attached-open OPEN item identifiers."),
             str_arg("cut_anchor_id", "Published anchor ID cut (defaults to latest daemon anchor).", false),
             str_arg("notes", "Optional operator notes.", false),
             str_arg("evidence_json", "JSON object describing SlotEvidence (gas_boundary_rule1|manufactured_hydraulic|liquids_monthly_rule3).", true),
+        ],
+        None,
+    );
+    add_daemon(
+        "time.gasday.show",
+        "time_gasday_show",
+        "Resolve a deterministic NAESB 09:00 Central reference gas day (23/24/25h) using the pinned IANA 2026c America/Chicago TZif snapshot (BD-016).",
+        vec![
+            str_arg("date", "Civil gas day date in YYYY-MM-DD format.", true),
+            str_arg("zone", "IANA zone name (defaults to pinned America/Chicago).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "units.basis.list",
+        "units_basis_list",
+        "List exact §38.2 rational conversion constants and declared unit/basis declarations from fpline-units (BD-014).",
+        vec![
+            str_arg("kind", "Optional unit kind filter (e.g. energy, std_gas_volume, liq_volume, duration, power, length).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "units.conversion.run",
+        "units_conversion_run",
+        "Perform an exact rational unit conversion without floating point, refusing implicit heating values (181), missing gas/liquid bases (180), or undeclared units (184) (BD-014).",
+        vec![
+            str_arg("value", "Exact signed decimal value string (no f64 rounding).", true),
+            str_arg("from", "Source declared unit symbol (e.g. Dth, MMBtu, GJ, Mcf, bbl, h, s, mi, m).", true),
+            str_arg("to", "Target declared unit symbol.", true),
+            bool_arg("same_base", "Acknowledge identical pressure/temperature base when converting Mcf<->10^3m3 or bbl<->m3."),
         ],
         None,
     );

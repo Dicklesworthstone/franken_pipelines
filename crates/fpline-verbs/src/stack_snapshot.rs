@@ -43,6 +43,8 @@ impl StackSnapshot {
 
     pub fn ids(&self) -> Vec<String> { self.rows.keys().cloned().collect() }
 
+    pub fn digest(&self) -> &str { &self.digest }
+
     pub fn show(&self, row: Option<&str>) -> Option<BTreeMap<String, JsonValue>> {
         let selected = match row {
             Some(id) => vec![self.rows.get(id)?.clone()],

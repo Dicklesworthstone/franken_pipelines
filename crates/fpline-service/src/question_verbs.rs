@@ -21,9 +21,9 @@ use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
     ServiceNode, ServiceReply, hex_bytes, optional_bool_arg, optional_opt_str_arg,
-    request_fingerprint, scoped_idem_key, wall_clock_seconds,
+    wall_clock_seconds,
 };
-use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
+use crate::idempotency::StoredIdempotencyRecord;
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 const EMBED_OBLIGATIONS_TOML: &str = include_str!("../../../registries/obligations.toml");
@@ -817,44 +817,19 @@ impl ServiceNode {
         if matches!(session.world, WorldId::Sim { .. }) || self.mode == Mode::Gym {
             return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 305, "WorldMismatch", "survey raw register is refused in Gym mode (§47.3 S, L; G->305).", ExitCode::Authorization, vec![]);
         }
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) {
-            return self.reply_auth_err("survey.raw.register", &e);
-        }
-        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(raw_k) = clean_key && let Some(refusal) = self.check_optional_idem_key_world(session, "survey.raw.register", raw_k) {
-            return refusal;
-        }
-        let scoped_key = clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, "survey.raw.register", args) {
-            Ok(d) => d,
-            Err(e) => return self.reply_refusal("survey.raw.register", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]),
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) { return self.reply_auth_err("survey.raw.register", &e); }
+        let (_canon_key, scoped_key, req_digest) = match self.begin_keyed_write(session, Some("CELL-SRC"), "survey.raw.register", "raw", "status_ref", args, idem_key) {
+            Ok(v) => v,
+            Err(r) => return r,
         };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = if self.anchor_lags_context(ContextId::CellSrc) {
-                        match self.publish_current_anchor() {
-                            Ok(a) => Some(a),
-                            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]),
-                        }
-                    } else { self.latest_anchor_id.clone() };
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                    return self.reply_ok("survey.raw.register", anchor, data, format!("survey raw register replay for {key}"));
-                }
-                IdempotencyDecision::Conflict { .. } => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 560, "KeyConflict", "Idempotency key already committed with a different raw payload.", ExitCode::Conflict, vec![]),
-                IdempotencyDecision::Fresh => {}
-            }
-        }
-        let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal("survey.raw.register", 201, "MissingSourceKey", "survey raw register requires --source-key.", ExitCode::Usage, vec![]);
-        };
-        let Some(locator) = args.get("locator").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.reply_refusal("survey.raw.register", 201, "MissingLocator", "survey raw register requires --locator.", ExitCode::Usage, vec![]);
-        };
+        let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.raw.register", 201, "MissingSourceKey", "survey raw register requires --source-key.", ExitCode::Usage, vec![]); };
+        let Some(locator) = args.get("locator").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.raw.register", 201, "MissingLocator", "survey raw register requires --locator.", ExitCode::Usage, vec![]); };
         let host_class = match optional_opt_str_arg(args, "host_class") {
             Ok(Some(v)) => {
                 let norm = v.trim().to_ascii_lowercase();
-                if norm.is_empty() { return self.reply_refusal("survey.raw.register", 201, "InvalidHostClass", "host_class must not be empty.", ExitCode::Usage, vec![]); }
+                if !matches!(norm.as_str(), "ebb" | "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") {
+                    return self.reply_refusal("survey.raw.register", 201, "InvalidHostClass", "host_class must be ebb|sec_edgar|eia_api|federal_bulk|elibrary.", ExitCode::Usage, vec![]);
+                }
                 norm
             }
             Ok(None) => "federal_bulk".to_owned(),
@@ -864,20 +839,15 @@ impl ServiceNode {
         let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let robots_disallowed = match optional_bool_arg(args, "robots_disallowed", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let is_ebb = host_class == "ebb" || source_key.eq_ignore_ascii_case("ebb") || source_key.to_ascii_lowercase().starts_with("ebb.");
-        if is_ebb || requires_api_key || !terms_resolved {
-            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 340, "TermsUnresolved", "§47.3 admission requires non-EBB, keyless (unless approved), and terms_resolved=true.", ExitCode::Authorization, vec![]);
-        }
-        if robots_disallowed {
-            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 341, "RobotsDisallowed", "§47.3 admission refused because robots_disallowed=true.", ExitCode::Authorization, vec![]);
-        }
+        if is_ebb || requires_api_key || !terms_resolved { return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 340, "TermsUnresolved", "§47.3 admission requires non-EBB, keyless (unless approved), and terms_resolved=true.", ExitCode::Authorization, vec![]); }
+        if robots_disallowed { return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 341, "RobotsDisallowed", "§47.3 admission refused because robots_disallowed=true.", ExitCode::Authorization, vec![]); }
         let raw_bytes = match (args.get("raw_hex"), args.get("raw_text")) {
             (Some(JsonValue::String(hx)), None | Some(JsonValue::Null)) => {
                 let t = hx.trim();
-                if t.is_empty() || t.len() % 2 != 0 || t.len() / 2 > json::MAX_BYTES {
-                    return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be non-empty even-length hex within 1 MiB.", ExitCode::Usage, vec![]);
-                }
+                if t.is_empty() || t.len() % 2 != 0 || t.len() / 2 > json::MAX_BYTES { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be non-empty even-length hex within 1 MiB.", ExitCode::Usage, vec![]); }
                 let mut out = Vec::with_capacity(t.len() / 2);
                 for ch in t.as_bytes().chunks_exact(2) {
+                    if !ch[0].is_ascii_hexdigit() || !ch[1].is_ascii_hexdigit() { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex contains invalid ASCII hex digit.", ExitCode::Usage, vec![]); }
                     let Ok(s) = std::str::from_utf8(ch) else { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex must be ASCII hex.", ExitCode::Usage, vec![]); };
                     let Ok(b) = u8::from_str_radix(s, 16) else { return self.reply_refusal("survey.raw.register", 201, "InvalidRawHex", "raw_hex contains invalid hex byte.", ExitCode::Usage, vec![]); };
                     out.push(b);
@@ -899,38 +869,17 @@ impl ServiceNode {
         let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("raw_id".into(), JsonValue::string(&raw_id)), ("source_key".into(), JsonValue::string(source_key)), ("locator".into(), JsonValue::string(locator)), ("cas_root".into(), JsonValue::string(cas_r.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha_hex)), ("bytes".into(), JsonValue::unsigned(cas_r.total_bytes)), ("cell_src_seq".into(), JsonValue::unsigned(head.seq + 1))]);
         let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let mut dmap = BTreeMap::from([("raw_id".into(), JsonValue::string(&raw_id)), ("source_key".into(), JsonValue::string(source_key)), ("locator".into(), JsonValue::string(locator)), ("host_class".into(), JsonValue::string(&host_class)), ("cas_root".into(), JsonValue::string(cas_r.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha_hex)), ("bytes".into(), JsonValue::unsigned(cas_r.total_bytes)), ("recorded_at_unix".into(), JsonValue::Number(now_unix.to_string()))]);
-        if let Some(ref key) = scoped_key {
-            dmap.insert("_idem_key".into(), JsonValue::string(key));
-            dmap.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            dmap.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-            dmap.insert("_idem_status_ref".into(), JsonValue::string(&raw_id));
-            dmap.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
-        }
-        let Ok(payload) = json::encode(&JsonValue::Object(dmap)) else {
-            return self.reply_refusal("survey.raw.register", 542, "EncodeFailed", "failed encoding raw.register delta.", ExitCode::Degraded, vec![]);
-        };
+        for (k, val) in [("_idem_key", scoped_key.as_str()), ("_idem_req_digest", req_digest.as_str()), ("_idem_principal", session.principal_id.as_str()), ("_idem_status_ref", raw_id.as_str()), ("_idem_outcome", outcome_str.as_str())] { dmap.insert(k.into(), JsonValue::string(val)); }
+        let Ok(payload) = json::encode(&JsonValue::Object(dmap)) else { return self.reply_refusal("survey.raw.register", 542, "EncodeFailed", "failed encoding raw.register delta.", ExitCode::Degraded, vec![]); };
         let delta = DeltaRecord { kind: "raw.register".into(), lane: "harvester".into(), subject: source_key.to_owned(), cas_root: Some(cas_r.root), refs: Vec::new(), payload };
         let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
-        let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) else {
-            return self.reply_refusal("survey.raw.register", 542, "ClockUnavailable", "invalid RTC time evidence.", ExitCode::Degraded, vec![]);
-        };
-        let rec = match self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
-            Ok(r) => r,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
-        };
+        let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) else { return self.reply_refusal("survey.raw.register", 542, "ClockUnavailable", "invalid RTC time evidence.", ExitCode::Degraded, vec![]); };
+        let rec = match self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) { Ok(r) => r, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let _ = self.supervisor.record_verified_commit(ContextId::CellSrc.as_str(), rec.seq);
-        let had_idem = scoped_key.is_some();
-        if let Some(key) = scoped_key {
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: raw_id.clone(), outcome_json: outcome_str });
-        }
-        let anchor = match self.publish_current_anchor() {
-            Ok(a) => a,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]),
-        };
-        if had_idem && let Err(e) = self.idempotency.persist() {
-            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
-        }
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: raw_id.clone(), outcome_json: outcome_str });
+        let anchor = match self.publish_current_anchor() { Ok(a) => a, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]) };
+        if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); }
         self.reply_ok("survey.raw.register", Some(anchor), data, format!("registered manual RawObject {raw_id} ({source_key})"))
     }
 }

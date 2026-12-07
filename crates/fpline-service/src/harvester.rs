@@ -667,26 +667,13 @@ impl HarvesterEngine {
                     if conflicting { break; }
                 }
             }
-            if !conflicting && !matched {
-                let b_path = self.config.data_dir.join("harvester").join("bindings").join(format!("{}.json", req_digest.to_hex()));
-                match fs::symlink_metadata(&b_path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    _ => {
-                        let parsed = crate::daemon::read_bounded_regular_file(&b_path, json::MAX_BYTES).and_then(|raw| {
-                            let env = json::parse(&raw).map_err(|e| format!("corrupt binding JSON {}: {e}", b_path.display()))?;
-                            let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", b_path.display()))?;
-                            let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {}", b_path.display()))?;
-                            if hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt binding checksum in {}", b_path.display())); }
-                            json::parse(ps.as_bytes()).map_err(|e| format!("corrupt binding payload in {}: {e}", b_path.display()))
-                        });
-                        match parsed {
-                            Ok(v) if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) => {
-                                if same_binding(&v) { matched = true; } else { conflicting = true; }
-                            }
-                            Ok(_) => { if first_scan_err.is_none() { first_scan_err = Some(format!("binding request_id mismatch in {}", b_path.display())); } }
-                            Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(e); } }
-                        }
-                    }
+            if !conflicting {
+                match Self::check_binding_file(&self.config.data_dir, req_digest, item) {
+                    Ok(Some(true)) => { matched = true; }
+                    Ok(Some(false)) => { conflicting = true; }
+                    Ok(None) => {}
+                    Err(e) if first_scan_err.is_none() => { first_scan_err = Some(e); }
+                    Err(_) => {}
                 }
             }
             if !conflicting && !matched && let Some(e) = first_scan_err { return Err(e); }
@@ -714,6 +701,17 @@ impl HarvesterEngine {
                 request_id: item.request_id.clone(),
                 source_key: item.source_key.clone(),
             });
+        }
+
+        // 6b. Even if governor.chk was absent/reinitialized, refuse conflicting prior bindings before network I/O.
+        match Self::check_binding_file(&self.config.data_dir, req_digest, item)? {
+            Some(false) => {
+                return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id binding file already committed for a different source_key, feed, or endpoint".into(), network_attempted: false });
+            }
+            Some(true) => {
+                return Ok(HarvestItemOutcome::AlreadyCompleted { request_id: item.request_id.clone(), source_key: item.source_key.clone() });
+            }
+            None => {}
         }
 
         // 7. Spend governor budget AND checkpoint write-ahead BEFORE sending any network bytes.
@@ -774,9 +772,10 @@ impl HarvesterEngine {
         let retry_after = resp
             .headers
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-            .map(|(_, v)| v.as_str())
-            .filter(|v| fpline_harvest::governor::retry_after_deadline(v, now).is_ok());
+            .filter(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+            .filter_map(|(_, v)| fpline_harvest::governor::retry_after_deadline(v, now).ok().map(|d| (v.as_str(), d)))
+            .max_by_key(|(_, d)| *d)
+            .map(|(v, _)| v);
 
         // 9. Redirects are NEVER auto-followed; account them in governor and refuse cleanly.
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
@@ -907,20 +906,22 @@ impl HarvesterEngine {
             (0, p_dig)
         };
 
-        // Write immutable per-request checksummed binding (O(1), lockless, no 1 MiB ceiling) for direct <-> outbox switches.
-        let b_dir = self.config.data_dir.join("harvester").join("bindings");
-        fs::create_dir_all(&b_dir).map_err(|e| format!("create harvester bindings dir: {e}"))?;
-        let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint)),]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
-        let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str)),]))).map_err(|e| format!("encode binding env: {e}"))?;
-        let mut fs_idx = OsDurableFs::default();
-        publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true)
-            .map_err(|e| format!("publish harvester binding: {e}"))?;
-
-        let _ = self
-            .governor
-            .complete(&reservation, TransportOutcome::Http(200), retry_after, now)
-            .map_err(|e| format!("governor complete 200: {e}"))?;
-        self.persist_governor_checkpoint()?;
+        // Write immutable per-request checksummed binding (O(1), lockless) for direct <-> outbox switches;
+        // always settle the pending governor reservation first if binding publish fails so the feed never wedges (345).
+        let bind_res = (|| -> Result<(), String> {
+            let b_dir = self.config.data_dir.join("harvester").join("bindings");
+            fs::create_dir_all(&b_dir).map_err(|e| format!("create harvester bindings dir: {e}"))?;
+            let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
+            let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str))]))).map_err(|e| format!("encode binding env: {e}"))?;
+            let mut fs_idx = OsDurableFs::default();
+            publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
+            Ok(())
+        })();
+        let gov_res = self.governor.complete(&reservation, TransportOutcome::Http(200), retry_after, now)
+            .map_err(|e| format!("governor complete 200: {e}"))
+            .and_then(|_| self.persist_governor_checkpoint().map(|_| ()));
+        bind_res?;
+        gov_res?;
 
         Ok(HarvestItemOutcome::Stored {
             request_id: item.request_id.clone(),
@@ -932,6 +933,25 @@ impl HarvesterEngine {
             cell_src_seq,
             receipt_digest,
         })
+    }
+
+    fn check_binding_file(data_dir: &Path, req_digest: Digest, item: &HarvestWorkItem) -> Result<Option<bool>, String> {
+        let b_path = data_dir.join("harvester").join("bindings").join(format!("{}.json", req_digest.to_hex()));
+        if matches!(fs::symlink_metadata(&b_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(None); }
+        let raw = crate::daemon::read_bounded_regular_file(&b_path, json::MAX_BYTES)?;
+        let env = json::parse(&raw).map_err(|e| format!("corrupt binding JSON {}: {e}", b_path.display()))?;
+        let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", b_path.display()))?;
+        let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {}", b_path.display()))?;
+        if hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt binding checksum in {}", b_path.display())); }
+        let v = json::parse(ps.as_bytes()).map_err(|e| format!("corrupt binding payload in {}: {e}", b_path.display()))?;
+        if v.get("request_id").and_then(JsonValue::as_str) != Some(item.request_id.as_str()) {
+            return Err(format!("binding request_id mismatch in {}", b_path.display()));
+        }
+        Ok(Some(
+            v.get("endpoint").and_then(JsonValue::as_str) == Some(item.endpoint.as_str())
+                && v.get("source_key").and_then(JsonValue::as_str) == Some(item.source_key.as_str())
+                && v.get("feed").and_then(JsonValue::as_str) == Some(item.feed.as_str()),
+        ))
     }
 }
 
