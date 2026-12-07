@@ -2565,7 +2565,9 @@ pub fn explain_offline(bundle_path: &Path, id: &str) -> Result<Json, String> {
                 m.insert("resolved".into(), Json::Bool(true));
                 m.insert("kind".into(), Json::Str("refusal".into()));
                 m.insert("id".into(), Json::Str(rid.into()));
-                m.insert("code".into(), Json::Number(code_str));
+                if !code_str.is_empty() {
+                    m.insert("code".into(), Json::Number(code_str));
+                }
                 m.insert("name".into(), Json::Str(t.get("name").and_then(Value::as_str).unwrap_or("").into()));
                 m.insert("owner".into(), Json::Str(t.get("owner").and_then(Value::as_str).unwrap_or("").into()));
                 return Ok(Json::Object(m));

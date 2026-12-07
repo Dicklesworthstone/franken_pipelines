@@ -181,6 +181,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let sl_path = stack_lock_path.unwrap_or_else(|| root.join("franken-stack.lock"));
     let tc_path = toolchain_path.unwrap_or_else(|| root.join("rust-toolchain.toml"));
     let cl_path = cargo_lock_path.unwrap_or_else(|| root.join("Cargo.lock"));
+    let explicit_fuzz_targets = fuzz_targets_path.is_some();
     let ft_path = fuzz_targets_path.unwrap_or_else(|| root.join("registries/fuzz_targets.toml"));
 
     let profiles_src = match fs::read_to_string(&p_path) {
@@ -211,9 +212,33 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(pair) => pair,
         Err(e) => return emit_err(json_mode, format!("parse Cargo.lock: {e}")),
     };
-    let fuzz_toml = fs::read_to_string(&ft_path).ok();
+    let fuzz_toml = if explicit_fuzz_targets || ft_path.exists() {
+        let src = match fs::read_to_string(&ft_path) {
+            Ok(s) => s,
+            Err(e) => return emit_err(json_mode, format!("read {}: {e}", ft_path.display())),
+        };
+        if let Err(e) = toml_lite::parse(&src) {
+            return emit_err(json_mode, format!("parse {}: {e}", ft_path.display()));
+        }
+        Some(src)
+    } else {
+        None
+    };
     let stack_lock_digest = blake3::prefixed_digest(sl_src.as_bytes());
     let cx_root = cx_root_override.unwrap_or_else(|| root.join("crates"));
+
+    if fixture_meta.is_some() && all_profiles {
+        return emit_err(
+            json_mode,
+            "int-as --fixture cannot be combined with --all; specify --profile <id>".into(),
+        );
+    }
+    if fixture_meta.is_some() && profile_id.is_none() {
+        return emit_err(
+            json_mode,
+            "int-as --fixture requires --profile <id>".into(),
+        );
+    }
 
     let selected: Vec<&BuildProfile> = if let Some(ref pid) = profile_id {
         let Some(p) = manifest.profiles.get(pid) else {
@@ -223,13 +248,9 @@ pub fn run(args: &[String]) -> ExitCode {
             );
         };
         vec![p]
-    } else if all_profiles || fixture_meta.is_none() {
-        manifest.profiles.values().collect()
     } else {
-        return emit_err(
-            json_mode,
-            "int-as --fixture requires --profile <id>".into(),
-        );
+        let _ = all_profiles;
+        manifest.profiles.values().collect()
     };
 
     let cargo_version = detect_cargo_version();
@@ -636,20 +657,19 @@ pub fn evaluate_profile_witness(ctx: &EvalContext<'_>) -> IntAsOutcome {
         }
 
         // Enforce Check (a) count rules
-        if spec.uses_runtime {
-            if asupersync_ids.is_empty() {
-                failures.push(format!(
-                    "runtime process `{binary}` in profile `{}` resolved 0 asupersync identities (expected 1)",
-                    profile.id
-                ));
-            } else if asupersync_ids.len() > 1 {
-                refusals.insert(REFUSAL_SECOND_ASUPERSYNC_ID.into());
-                failures.push(format!(
-                    "{REFUSAL_SECOND_ASUPERSYNC_ID}: process `{binary}` resolved {} asupersync identities: {:?}",
-                    asupersync_ids.len(),
-                    asupersync_ids
-                ));
-            }
+        if spec.uses_runtime && asupersync_ids.is_empty() {
+            failures.push(format!(
+                "runtime process `{binary}` in profile `{}` resolved 0 asupersync identities (expected 1)",
+                profile.id
+            ));
+        }
+        if asupersync_ids.len() > 1 {
+            refusals.insert(REFUSAL_SECOND_ASUPERSYNC_ID.into());
+            failures.push(format!(
+                "{REFUSAL_SECOND_ASUPERSYNC_ID}: process `{binary}` resolved {} asupersync identities: {:?}",
+                asupersync_ids.len(),
+                asupersync_ids
+            ));
         }
         if fsqlite_ids.len() > 1 {
             refusals.insert(REFUSAL_SECOND_ASUPERSYNC_ID.into());
@@ -960,7 +980,11 @@ fn build_native_and_parser_inventory(
                 .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(profile.id.as_str())));
             let linked = linked_fpline_crates.contains(krate);
             let disposition = if linked && prof_applies {
-                "deployed_linked"
+                if status == "implemented" {
+                    "deployed_linked"
+                } else {
+                    "deployed_unimplemented"
+                }
             } else if optional_outside_m0 {
                 "optional_outside_m0"
             } else {
@@ -1266,5 +1290,120 @@ fpline-tool = { os_user = "fpline-tool", role = "tool", package = "fpline-tool",
         let fnx_fail = eval_helper("m0-kill-fsql", &with_fnx, &base_lock_checksums(), "nightly-2026-08-31", "isolated", None, None);
         assert!(!fnx_fail.passed);
         assert!(fnx_fail.failures.iter().any(|f| f.contains("fnx")));
+    }
+
+    #[test]
+    fn int_as_runtime_free_duplicate_asupersync_and_parser_census() {
+        // Runtime-free process must still catch duplicate asupersync identities (FPLINE-REF-501).
+        let dup_json = r#"{
+  "workspace_root": "/tmp/ws",
+  "workspace_members": ["ws#fpline-tool@0.0.1"],
+  "packages": [
+    {"id":"ws#fpline-tool@0.0.1","name":"fpline-tool","version":"0.0.1","source":null,"manifest_path":"/tmp/ws/tool/Cargo.toml","targets":[{"kind":["bin"],"name":"fpline-tool"}],"dependencies":[],"features":{}},
+    {"id":"registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0","name":"asupersync","version":"0.7.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/tmp/c/as/Cargo.toml","targets":[],"dependencies":[],"features":{}},
+    {"id":"git+https://github.com/Dicklesworthstone/asupersync?rev=deadbeef#asupersync@0.7.0","name":"asupersync","version":"0.7.0","source":"git+https://github.com/Dicklesworthstone/asupersync?rev=deadbeef","manifest_path":"/tmp/as2/Cargo.toml","targets":[],"dependencies":[],"features":{}}
+  ],
+  "resolve": {
+    "root": null,
+    "nodes": [
+      {"id":"ws#fpline-tool@0.0.1","features":[],"deps":[
+        {"pkg":"registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0","name":"asupersync","dep_kinds":[{"kind":null}]},
+        {"pkg":"git+https://github.com/Dicklesworthstone/asupersync?rev=deadbeef#asupersync@0.7.0","name":"asupersync","dep_kinds":[{"kind":null}]}
+      ]},
+      {"id":"registry+https://github.com/rust-lang/crates.io-index#asupersync@0.7.0","features":[],"deps":[]},
+      {"id":"git+https://github.com/Dicklesworthstone/asupersync?rev=deadbeef#asupersync@0.7.0","features":[],"deps":[]}
+    ]
+  }
+}"#;
+        let dup_meta = parse_cargo_metadata_json(dup_json, None).unwrap();
+        let dup_out = eval_helper("m0-tool", &dup_meta, &base_lock_checksums(), "nightly-2026-08-31", "isolated", None, None);
+        assert!(!dup_out.passed);
+        assert!(dup_out.refusal_codes.contains("FPLINE-REF-501"));
+
+        // Deployed-parser census distinguishes deployed_linked, deployed_unimplemented,
+        // conditional_unused, optional_outside_m0, and fails closed on linked status="missing".
+        let mf = parse_build_profiles_toml(sample_profiles_toml()).unwrap();
+        let sl = sample_stack_lock();
+        let clean = make_metadata("", "", "", "");
+        let fuzz_toml = r#"
+[[target]]
+target_id = "fuzz_impl"
+crate = "fpline-cli"
+profiles = ["m0-kill-fsql"]
+status = "implemented"
+optional_outside_m0 = false
+
+[[target]]
+target_id = "fuzz_planned"
+crate = "fpline-cli"
+profiles = ["m0-kill-fsql"]
+status = "planned"
+optional_outside_m0 = false
+
+[[target]]
+target_id = "fuzz_unused"
+crate = "fpline-unlinked"
+profiles = ["m0-kill-fsql"]
+status = "planned"
+optional_outside_m0 = false
+
+[[target]]
+target_id = "fuzz_m1_only"
+crate = "fpline-m1"
+profiles = ["m1"]
+status = "planned"
+optional_outside_m0 = true
+"#;
+        let out = evaluate_profile_witness(&EvalContext {
+            profile: &mf.profiles["m0-kill-fsql"],
+            meta: &clean,
+            stack_lock: &sl,
+            stack_lock_digest: "blake3:sl".into(),
+            toolchain_channel: "nightly-2026-08-31",
+            cargo_lock_checksums: &base_lock_checksums(),
+            cargo_lock_digest: "blake3:cl".into(),
+            invocation_mode: "isolated",
+            argv_digest: "blake3:argv".into(),
+            cargo_version: "cargo 1.88.0".into(),
+            determinism_lane: "x86_64-linux".into(),
+            expected_row_digest: None,
+            cx_scan_root: None,
+            fuzz_targets_toml: Some(fuzz_toml),
+            log_digest: None,
+        });
+        assert!(out.passed, "expected pass with implemented/planned/unused census: {:?}", out.failures);
+        let inv_str = out.native_inventory.to_canonical_json();
+        assert!(inv_str.contains("\"disposition\":\"deployed_linked\""));
+        assert!(inv_str.contains("\"disposition\":\"deployed_unimplemented\""));
+        assert!(inv_str.contains("\"disposition\":\"conditional_unused\""));
+        assert!(inv_str.contains("\"disposition\":\"optional_outside_m0\""));
+
+        let missing_toml = r#"
+[[target]]
+target_id = "fuzz_missing"
+crate = "fpline-cli"
+profiles = ["m0-kill-fsql"]
+status = "missing"
+optional_outside_m0 = false
+"#;
+        let out_fail = evaluate_profile_witness(&EvalContext {
+            profile: &mf.profiles["m0-kill-fsql"],
+            meta: &clean,
+            stack_lock: &sl,
+            stack_lock_digest: "blake3:sl".into(),
+            toolchain_channel: "nightly-2026-08-31",
+            cargo_lock_checksums: &base_lock_checksums(),
+            cargo_lock_digest: "blake3:cl".into(),
+            invocation_mode: "isolated",
+            argv_digest: "blake3:argv".into(),
+            cargo_version: "cargo 1.88.0".into(),
+            determinism_lane: "x86_64-linux".into(),
+            expected_row_digest: None,
+            cx_scan_root: None,
+            fuzz_targets_toml: Some(missing_toml),
+            log_digest: None,
+        });
+        assert!(!out_fail.passed);
+        assert!(out_fail.failures.iter().any(|f| f.contains("fuzz_missing")));
     }
 }
