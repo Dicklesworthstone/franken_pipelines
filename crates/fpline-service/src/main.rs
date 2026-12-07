@@ -42,6 +42,7 @@ fn main() -> process::ExitCode {
     let mut credential_out: Option<PathBuf> = None;
     let mut owner_credential_out: Option<PathBuf> = None;
     let mut max_requests: Option<usize> = None;
+    let mut filing_config_path: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -72,6 +73,13 @@ fn main() -> process::ExitCode {
                 owner_credential_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--filing-config" if i + 1 < args.len() => {
+                if filing_config_path.replace(PathBuf::from(&args[i + 1])).is_some() {
+                    eprintln!("--filing-config must be specified exactly once");
+                    return process::ExitCode::from(2);
+                }
+                i += 2;
+            }
             "--max-requests" if i + 1 < args.len() => {
                 match args[i + 1].parse::<usize>() {
                     Ok(n) => max_requests = Some(n),
@@ -84,7 +92,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--max-requests N]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--filing-config <owner-json>] [--max-requests N]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -95,6 +103,26 @@ fn main() -> process::ExitCode {
         }
     }
 
+    if role == ProcessRole::Harvester && filing_config_path.is_some() {
+        eprintln!("--filing-config is a daemon read configuration; it does not authorize harvesting");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(not(feature = "m0"))]
+    if filing_config_path.is_some() {
+        eprintln!("--filing-config requires a service binary built with the m0 feature");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(feature = "m0")]
+    let filing_config = match filing_config_path.as_deref()
+        .map(fpline_service::filing_config_io::load_filing_deployment).transpose()
+    {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fplined filing configuration refused: {error}");
+            return process::ExitCode::from(5);
+        }
+    };
+
     let Ok(deployment) = DeploymentId::new("deplocal") else {
         return process::ExitCode::from(5);
     };
@@ -102,6 +130,8 @@ fn main() -> process::ExitCode {
         return process::ExitCode::from(5);
     };
     let world = WorldId::ShadowOperator { deployment, opid };
+    #[cfg(feature = "m0")]
+    let world = filing_config.as_ref().map_or(world, |config| config.world().clone());
     let secret = match load_session_secret() {
         Ok(s) => s,
         Err(e) => {
@@ -129,6 +159,18 @@ fn main() -> process::ExitCode {
             data_dir.display()
         );
         return process::ExitCode::from(0);
+    }
+
+    #[cfg(feature = "m0")]
+    {
+        let installation = match filing_config {
+            Some(config) => node.install_filing_deployment(config),
+            None => node.ensure_no_pinned_filing_deployment(),
+        };
+        if let Err(error) = installation {
+            eprintln!("fplined filing configuration refused: {error}");
+            return process::ExitCode::from(5);
+        }
     }
 
     let all_roles: BTreeSet<ServiceRoleCap> = [

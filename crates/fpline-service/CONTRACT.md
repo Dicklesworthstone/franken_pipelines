@@ -567,3 +567,53 @@ Entries are ordered by context, batch and delta, followed by recorded epoch tran
 Each page is bounded to 100 rows, 512 KiB of encoded entries, a 64 KiB cumulative count dictionary, and a 900 KiB complete envelope. Oversized rows or summaries refuse with code 201 instead of truncating. Continuations bind the exact cuts and digests, world, principal, role set, policy epoch, filters and ordering. Page size may change. The daemon retains at most 256 non-consuming continuation positions; restart, eviction or a changed scope returns refusal 305 and requires a fresh query. Typed continuation actions carry the actual ops route and exact cursor binding.
 
 The implementation reads the authoritative suffix without rebuilding projections. Without a lane index, scanning hidden records can exceed a fixed-work budget; response-size limits do not establish a latency SLO or GATE-DIFF qualification. No bead closure or runtime test result is implied by this implementation.
+
+## Owner filing deployment startup (BD-046 / BD-017 / BD-074)
+
+The standalone `m0` daemon accepts `--filing-config <owner-json>`. It loads a
+bounded, explicitly versioned owner bundle before opening service state, then
+installs it under the ledger's process lock before issuing credentials or serving
+the Unix socket. The bundle chooses the deployment world, canonical physical
+bases and explicit unit assignments, complete current disclosure policy,
+authenticated reader bindings, and references to admitted Page 700 mappings.
+The full schema and a deny-all starting fixture are documented in
+[`docs/filing-deployment-config.md`](../../docs/filing-deployment-config.md).
+
+Configuration is owner input, not a wire authority claim. Unknown fields,
+duplicate identities, foreign worlds, zero evidence digests, invalid intervals,
+ambiguous unit bindings and incompatible selectors refuse. There are no defaults
+for grants or readers and no caller-supplied clock. Grant expiry and revocation
+remain current even when a filing read or calculation uses a retained old cut.
+Loading a bundle admits no source, filing, mapping, calculated amount or
+qualification evidence. The harvester role does not accept this read-only
+deployment flag.
+
+The owner file must be a bounded regular file owned by the service user without
+group/other write access. Final symlinks refuse. Resolved directory ancestry must
+be owner/root-controlled; root-owned sticky temporary directories are allowed.
+The loader verifies the opened inode and a stable metadata snapshot across the
+bounded read, and errors never echo configuration content.
+
+A private durable owner fence binds the world, policy epoch and typed policy
+digest, complete reader/selector authorization fingerprint, bases epoch and
+canonical bases digest, and explicit-unit registry fingerprint. Policy and
+registry floors advance independently. At the same policy epoch, changes to
+readers or selectors refuse even when the typed disclosure policy is unchanged;
+at the same bases epoch, changes to unit assignments refuse even when the bases
+artifact is unchanged. The configured policy epoch is installed into session
+issuance in constant time before any credential exists. Prior credentials cannot
+reappear after a policy advance when the same deployment secret is reused.
+
+Every configured restart requires its explicit bundle. A corrupt or unreadable
+fence, a missing fence in an existing configuration directory, a rollback or
+same-epoch change refuses before any credential or socket is created. Identical
+retries re-establish file and directory flushes. A failed initial installation
+that leaves an incomplete fence requires reviewed owner recovery; it is never
+interpreted as permission to forget policy history.
+
+Regression coverage is defined in `tests/filing_config.rs` and
+`tests/filing_config_io.rs`: complete policy and basis decoding, real retained
+filing reads under expiry/revocation, authorization fingerprints, secure file
+loading, independent restart floors, incomplete fence recovery refusal, fixed-
+secret credential invalidation, and actual binary startup/restart boundaries.
+These fixtures are synthetic and carry no source or persistence qualification.

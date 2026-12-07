@@ -15,6 +15,10 @@ pub mod filing_store;
 #[cfg(feature = "m0")]
 pub mod filing_access;
 #[cfg(feature = "m0")]
+pub mod filing_config;
+#[cfg(all(feature = "m0", unix))]
+pub mod filing_config_io;
+#[cfg(feature = "m0")]
 pub mod cos_compute;
 #[cfg(feature = "m0")]
 mod filing_wire;
@@ -31,6 +35,8 @@ pub mod socket;
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
 #[cfg(feature = "m0")]
 pub use filing_access::{FilingReadConfig, FilingReader};
+#[cfg(feature = "m0")]
+pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};

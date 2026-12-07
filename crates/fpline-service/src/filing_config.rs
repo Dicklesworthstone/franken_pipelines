@@ -1,0 +1,196 @@
+//! Explicit owner configuration for source-extracted filing reads.
+//!
+//! This is a startup configuration boundary, not an RPC input or an admission
+//! receipt. The owner supplies the current disclosure policy, declared physical
+//! bases and authenticated-principal bindings. Loading it creates no source
+//! permission, filing, mapping, credential, clock evidence or qualification.
+//! Every read still evaluates the complete current policy at the service clock.
+
+mod policy;
+mod units;
+
+use std::{collections::{BTreeMap, BTreeSet}, fmt};
+
+use fpline_claim::{FilingDecisionScope, ScopeId};
+use fpline_core::{Digest, WorldId, hash::hash};
+use fpline_envelope::{JsonValue, json};
+use fpline_ledger::{ContextId, ContextRef};
+
+use crate::{FilingReadConfig, FilingReader, Page700MappingSelector};
+
+pub const MAX_FILING_CONFIG_BYTES: usize = json::MAX_BYTES;
+const MAX_ROWS: usize = 4096;
+const MAX_READERS: usize = 1024;
+
+/// A bounded diagnostic. Untrusted configuration values are never echoed into
+/// daemon logs, including when a credential was mistakenly placed in the file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FilingConfigError(&'static str);
+
+impl fmt::Display for FilingConfigError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result { out.write_str(self.0) }
+}
+impl std::error::Error for FilingConfigError {}
+
+type Result<T> = std::result::Result<T, FilingConfigError>;
+
+/// The parsed owner bundle. Installation and the durable epoch fence belong to
+/// the service owner; parsing alone cannot authorize a request.
+pub struct FilingDeploymentConfig {
+    world: WorldId,
+    policy_epoch: u64,
+    policy_digest: Digest,
+    authorization_digest: Digest,
+    bases_epoch: u64,
+    bases_digest: Digest,
+    registry_digest: Digest,
+    reads: FilingReadConfig,
+}
+
+impl FilingDeploymentConfig {
+    /// Parse fpline.filing-deployment/1. All fields are required, unknown
+    /// fields and duplicate identities are rejected, and every nested world
+    /// must equal the deployment world. Grant validity is half-open; no field
+    /// can select the current disclosure time.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
+        keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
+        if text(get(&value, "schema")?)? != "fpline.filing-deployment/1" {
+            return Err(bad("unsupported filing deployment schema"));
+        }
+        let world = world(get(&value, "world")?)?;
+        let registry = units::load(get(&value, "registry")?)?;
+        let policy = policy::load(get(&value, "policy")?, &world)?;
+        let mut readers = BTreeMap::new();
+        for value in array(get(&value, "readers")?, MAX_READERS)? {
+            keys(value, &["principal", "scope", "purpose", "usage"])?;
+            let principal = id(get(value, "principal")?)?;
+            let reader = FilingReader {
+                scope: scope(get(value, "scope")?, &world)?,
+                purpose: id(get(value, "purpose")?)?,
+                usage: policy::usage(get(value, "usage")?)?,
+            };
+            if readers.insert(principal, reader).is_some() {
+                return Err(bad("duplicate filing reader principal"));
+            }
+        }
+        let mut mappings = Vec::new();
+        for value in array(get(&value, "page700_mappings")?, MAX_READERS)? {
+            keys(value, &["reader", "company_id", "calendar_year", "mapping", "sender_taint"])?;
+            let reader = readers.get(&id(get(value, "reader")?)?)
+                .ok_or_else(|| bad("Page 700 selector references an unconfigured reader"))?;
+            let reference = get(value, "mapping")?;
+            keys(reference, &["context", "seq", "digest"])?;
+            if text(get(reference, "context")?)? != ContextId::CellFil.as_str() {
+                return Err(bad("Page 700 mapping must reference CELL-FIL"));
+            }
+            mappings.push(Page700MappingSelector {
+                scope: reader.scope.clone(),
+                company_id: id(get(value, "company_id")?)?,
+                calendar_year: i32::try_from(integer(get(value, "calendar_year")?)?)
+                    .map_err(|_| bad("invalid Page 700 calendar year"))?,
+                mapping: ContextRef {
+                    context: ContextId::CellFil,
+                    seq: unsigned(get(reference, "seq")?)?,
+                    digest: digest(get(reference, "digest")?)?,
+                },
+                sender_taint: policy::label(get(value, "sender_taint")?)?,
+            });
+        }
+        let policy_epoch = policy.epoch();
+        let policy_digest = policy.digest();
+        // Bind the full owner authority selection, including which authenticated
+        // reader may act in an original-decider scope and which retained mapping
+        // it may use. Object order and whitespace are immaterial; array order is
+        // explicit. Bases have their own epoch/digest fence.
+        let authorization = JsonValue::Object(["schema", "world", "policy", "readers", "page700_mappings"]
+            .into_iter().map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
+            .collect::<Result<BTreeMap<_, _>>>()?);
+        let authorization_digest = hash(&json::encode(&authorization)
+            .map_err(|_| bad("authorization configuration exceeds its encoding bound"))?);
+        let reads = FilingReadConfig::new(registry.registry, policy, readers)
+            .map_err(bad)?.with_page700_mappings(mappings).map_err(bad)?;
+        Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
+            bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
+            registry_digest: registry.digest, reads })
+    }
+
+    pub fn world(&self) -> &WorldId { &self.world }
+    pub const fn policy_epoch(&self) -> u64 { self.policy_epoch }
+    pub const fn policy_digest(&self) -> Digest { self.policy_digest }
+    /// Complete authority binding for same-policy-epoch restart fencing. This
+    /// also binds reader scopes, source uses and durable mapping selectors.
+    pub const fn authorization_digest(&self) -> Digest { self.authorization_digest }
+    pub const fn bases_epoch(&self) -> u64 { self.bases_epoch }
+    pub const fn bases_digest(&self) -> Digest { self.bases_digest }
+    /// Binds both the canonical bases artifact and explicit unit assignments.
+    /// A quantity's persisted kind/basis alone does not identify its unit.
+    pub const fn registry_digest(&self) -> Digest { self.registry_digest }
+    pub fn into_read_config(self) -> FilingReadConfig { self.reads }
+}
+
+fn bad(message: &'static str) -> FilingConfigError { FilingConfigError(message) }
+fn keys(value: &JsonValue, expected: &[&str]) -> Result<()> {
+    let JsonValue::Object(values) = value else { return Err(bad("configuration field must be an object")); };
+    if values.len() != expected.len() || !expected.iter().all(|key| values.contains_key(*key)) {
+        return Err(bad("configuration object has missing or unknown fields"));
+    }
+    Ok(())
+}
+fn get<'a>(value: &'a JsonValue, key: &str) -> Result<&'a JsonValue> {
+    value.get(key).ok_or_else(|| bad("missing configuration field"))
+}
+fn text(value: &JsonValue) -> Result<&str> {
+    value.as_str().filter(|value| value.len() <= 8192)
+        .ok_or_else(|| bad("configuration field must be bounded text"))
+}
+fn array(value: &JsonValue, maximum: usize) -> Result<&[JsonValue]> {
+    match value {
+        JsonValue::Array(values) if values.len() <= maximum => Ok(values),
+        _ => Err(bad("configuration field must be a bounded array")),
+    }
+}
+fn unsigned(value: &JsonValue) -> Result<u64> {
+    let JsonValue::Number(raw) = value else { return Err(bad("configuration field must be an unsigned integer")); };
+    let parsed = raw.parse::<u64>().map_err(|_| bad("invalid unsigned configuration integer"))?;
+    if parsed.to_string() != *raw { return Err(bad("noncanonical unsigned configuration integer")); }
+    Ok(parsed)
+}
+fn integer(value: &JsonValue) -> Result<i64> {
+    let JsonValue::Number(raw) = value else { return Err(bad("configuration field must be an integer")); };
+    let parsed = raw.parse::<i64>().map_err(|_| bad("invalid configuration integer"))?;
+    if parsed.to_string() != *raw { return Err(bad("noncanonical configuration integer")); }
+    Ok(parsed)
+}
+fn id(value: &JsonValue) -> Result<ScopeId> {
+    ScopeId::parse(text(value)?).map_err(|_| bad("invalid configuration scope identity"))
+}
+fn digest(value: &JsonValue) -> Result<Digest> {
+    let parsed = Digest::parse_hex(text(value)?).map_err(|_| bad("invalid configuration digest"))?;
+    if parsed == Digest::from_bytes([0; 32]) { return Err(bad("configuration digest must be nonzero")); }
+    Ok(parsed)
+}
+fn world(value: &JsonValue) -> Result<WorldId> {
+    WorldId::parse(text(value)?).map_err(|_| bad("invalid configuration world"))
+}
+fn matching_world(value: &JsonValue, expected: &WorldId) -> Result<WorldId> {
+    let parsed = world(value)?;
+    if &parsed != expected { return Err(bad("configuration contains a foreign world")); }
+    Ok(parsed)
+}
+fn set<T: Ord>(value: &JsonValue, maximum: usize, decode: impl Fn(&JsonValue) -> Result<T>) -> Result<BTreeSet<T>> {
+    let mut set = BTreeSet::new();
+    for item in array(value, maximum)? {
+        if !set.insert(decode(item)?) { return Err(bad("configuration set contains a duplicate")); }
+    }
+    Ok(set)
+}
+fn scope(value: &JsonValue, world: &WorldId) -> Result<FilingDecisionScope> {
+    keys(value, &["world", "context", "principal", "observation_policy"])?;
+    Ok(FilingDecisionScope {
+        world: matching_world(get(value, "world")?, world)?,
+        context: id(get(value, "context")?)?,
+        principal: id(get(value, "principal")?)?,
+        observation_policy: digest(get(value, "observation_policy")?)?,
+    })
+}
