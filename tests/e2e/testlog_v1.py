@@ -20,6 +20,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -215,7 +216,24 @@ def blake3_bytes(data: bytes) -> str:
     return "blake3:" + blake3_hex(data)
 
 
+_B3SUM_PATH = shutil.which("b3sum")
+
+
 def blake3_file(path: str) -> str:
+    if _B3SUM_PATH is not None:
+        try:
+            proc = subprocess.run(
+                [_B3SUM_PATH, "--no-names", path],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            hex_out = proc.stdout.strip()
+            if proc.returncode == 0 and len(hex_out) == 64 and all(c in "0123456789abcdef" for c in hex_out):
+                return "blake3:" + hex_out
+        except (OSError, subprocess.SubprocessError):
+            pass
     with open(path, "rb") as f:
         return blake3_bytes(f.read())
 
@@ -833,12 +851,54 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
         raise AssertionError(f"seq {idx}: signal requires a signal number")
 
 
+def validate_fault_against_library(
+    fault: dict[str, Any],
+    fault_library: dict[str, Any],
+    run_start_library: str | None,
+    idx: int,
+) -> None:
+    """BD-042 / BD-043 rule V-10 cross-check of a `fault` record against a pre-registered FaultLibrary."""
+    expected_digest = fault_library.get("library_digest")
+    if not isinstance(expected_digest, str) or not DIGEST_RE.match(expected_digest):
+        raise AssertionError("V-10: fault_library manifest missing valid library_digest")
+    if run_start_library is not None and run_start_library != expected_digest:
+        raise AssertionError(
+            f"seq {idx}: V-10 run.start.inputs.mutation_library {run_start_library!r} != library_digest {expected_digest!r}"
+        )
+    if fault["library"] != expected_digest:
+        raise AssertionError(
+            f"seq {idx}: V-10 fault.library {fault['library']!r} != registered library_digest {expected_digest!r}"
+        )
+    classes = fault_library.get("classes")
+    if not isinstance(classes, dict) or fault["class"] not in classes:
+        raise AssertionError(f"seq {idx}: V-10 unknown fault.class {fault['class']!r}")
+    entry = classes[fault["class"]]
+    if not isinstance(entry, dict):
+        raise AssertionError(f"seq {idx}: V-10 malformed class entry for {fault['class']!r}")
+    trials = entry.get("trials")
+    if isinstance(trials, bool) or not isinstance(trials, int) or trials <= 0:
+        raise AssertionError(f"seq {idx}: V-10 invalid trials count for {fault['class']!r}")
+    trial_idx = fault.get("trial")
+    if isinstance(trial_idx, bool) or not isinstance(trial_idx, int) or not (0 <= trial_idx < trials):
+        raise AssertionError(
+            f"seq {idx}: V-10 fault.trial {trial_idx!r} out of range 0..{trials} for {fault['class']!r}"
+        )
+    controls = entry.get("controls")
+    if not isinstance(controls, list) or not all(isinstance(c, str) for c in controls):
+        raise AssertionError(f"seq {idx}: V-10 invalid controls list for {fault['class']!r}")
+    if fault["control"] != "missed" and fault["control"] not in controls:
+        raise AssertionError(
+            f"seq {idx}: V-10 unregistered fault.control {fault['control']!r} for {fault['class']!r}"
+        )
+
+
 def validate_log_bytes(
     disk_bytes: bytes,
     *,
     expected_bead: str,
     expected_bin_digests: dict[str, str],
     log_path=None,
+    fault_library: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """Validate raw FMT-TESTLOG-1 bytes and return `(log_digest, trace_digest)`."""
     if disk_bytes.startswith(b"\xef\xbb\xbf"):
@@ -944,6 +1004,9 @@ def validate_log_bytes(
 
         _validate_refusal(obj["refusal"], idx)
         _validate_fault(obj["fault"], obj["step"], idx)
+        if fault_library is not None and obj["fault"] is not None:
+            rs_lib = parsed_records[0]["inputs"].get("mutation_library") if parsed_records else None
+            validate_fault_against_library(obj["fault"], fault_library, rs_lib, idx)
         validate_exec(obj["exec"], expected_bin_digests, idx)
 
         if obj["vt_ns"] is not None and (not isinstance(obj["vt_ns"], str) or not obj["vt_ns"].isdigit()):

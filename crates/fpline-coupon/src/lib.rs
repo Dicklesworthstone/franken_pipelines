@@ -7,6 +7,7 @@ pub mod bls;
 pub mod export_fuzz;
 pub mod live_dependency;
 pub mod metamorphic;
+pub mod mutation;
 pub mod oracle;
 pub mod runner;
 
