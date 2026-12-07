@@ -34,6 +34,7 @@ exclude = [
     "crates/fpline-formats/fuzz",
     "crates/fpline-xbrl/fuzz",
     "crates/fpline-filing/fuzz",
+    "crates/fpline-harvest/fuzz",
 ]
 
 [workspace.package]

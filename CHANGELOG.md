@@ -160,10 +160,17 @@ final pair.
 - Replaced the `fplined --role harvester` placeholder stub with a governed acquisition worker enforcing `OPEN-EBB-HARVEST`, `OPEN-DATA-KEY`, terms, robots, and host rate walls and writing CAS + `CELL-SRC` receipts.
 - Wired `CELL-GATE` / `OB-M0-STOP` (`BD-097`/`BD-310`) and read-only `question.run` (`BD-048`/`BD-096`) in `fpline-service`, compacted `fpline-registry` under its 6.0 kLOC budget, admitted all 15 `fsqlite*` sibling riders in `deny.toml`, enforced `FD-CORE-00` algebraic leaf feature closure in `xtask check-stack-lock`, and implemented/activated `fpline-automata` (`BD-028`).
 
+- Repaired the 174-row column shift in `registries/verbs.toml` (moving draft remap prose to `draft_remap`) and tightened `CanonicalVerbs::load` validation (`BD-951`/`BD-018`).
+- Hardened `fplined` Unix-socket authentication with kernel `SO_PEERCRED`/`getpeereid` peer UID verification (`FPLINE-REF-305 WorldMismatch` on wire mismatch, `fpline-cli` defaulting `peer_uid` to kernel eUID, propagating `0o700` dir-permission errors), replaced fake static `stack_lock` and `gates.toml` digests with real embedded digests, wired `fpline-authz::RoleRegistry` (18 roles, `CHK-AUTHZ-CATALOG`), covered all 10 `CELL-*` contexts in `CHK-LEDGER-F2`, persisted certificates in `CELL-DEC`, added `tariff_doc` ingest + replay for `tariff.search`, wired `fpline-xbrl::xml::parse_xml` for `raw_xbrl`, added the `page700`/`cos` screen recipe wired to `fpline-cos::Page700Line`, added concurrent `fplined --role harvester --outbox` with checksummed daemon drain, and reported honest `replay.bundle.verify` / `GATE-RB-05` closure witness modes.
+- Added atomic candidate-engine rollback and cached sealed-cut read digests in `fpline-projection`, fixed nonmajor `FilingForm::Form2A` acceptance in `fpline-ratebase` census and `fpline-regscreen` `ror_interval`, fixed odd FPT memo offsets for `block_size == 1` in `fpline-xbrl`, and excluded `crates/fpline-harvest/fuzz` from the root workspace manifest.
+- Added pure-Rust strict RFC 3161 DER `TSTInfo` and RFC 6962 BLAKE3 Merkle inclusion receipt verifiers (`BD-038`) in `fpline-forecast`.
+- Added D-14 append-only `SysSlot` (`sys_`) + `GATE-SYS-01/M0/coverage` (`BD-087`) and `PositionEvent` (`pev_`) dated calendar slice (`BD-088`) in `fpline-ratebase`.
+- Compacted `fpline-service` non-test source LOC back under its 12,000-line budget (`BD-954`/`e2e_bd_956`) and registered `doctor.run` in the `fpline-cli` catalog (`BD-952`).
+
 **Known open**
 - Milestone M0 qualification gates (`GATE-CORE-*`, `GATE-RB-*`) remain open until live verification closes them.
-- `xtask check-deps --live` remains blocked by an upstream `asupersync =0.7.0` / `fsqlite-func` transitive `rand` dependency and `franken-*` license-file packaging vs `L-4`.
-- External-host harvest runs beyond loopback fixtures, `BD-232` manual terms readings, and M1–M6 simulator/gym/accounting crates remain open.
+- `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` / `fsqlite-{func,pager,wal}` transitive `rand` dependencies and `franken-{decision,evidence,kernel}` license-file packaging vs `L-4` (`BD-950`).
+- External-host harvest runs beyond loopback fixtures, `BD-232` manual terms readings, native macOS `mmini` `dsr` lanes `L3`/`L4` (`BD-008`), and M1–M6 simulator/gym/accounting crates remain open.
 
 ## Closed workstreams
 
@@ -180,8 +187,7 @@ Bootstrap foundation beads `BD-001`–`BD-007` (plus 2 bootstrap chores) are clo
   above the Parts.
 - **Edit the drafts, not the plan.** The assembled plan is regenerated from `planning/draft/P*.md`.
 - **Change beads only with `br`,** and read the graph only with `bv --robot-*`.
-- **Not at steady state.** Another full polishing round, with a different model family in the final pair, is the
-  next step before implementation.
+- **Implementation status:** Active M0 implementation on `main`; see [README.md](README.md#honest-status) and the latest dated release entry above for verified scope and remaining blockers.
 
 [review]: https://github.com/Dicklesworthstone/franken_pipelines/tree/main/planning/review
 [beads-readme]: https://github.com/Dicklesworthstone/franken_pipelines/blob/main/planning/beads/README.md

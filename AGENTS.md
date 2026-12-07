@@ -72,8 +72,9 @@ also bind, and they win any conflict:
 
 Covered work is building, testing, benchmarking or executing code that derives from asupersync, fsqlite or
 frankensim. Any covered work needs the owner's recorded OPEN-001 question (b) decision, and a roster row in
-`docs/delivery/roster.toml` that the decision covers (BD-001). M0–M2 carry no frankensim code. Until that decision
-is recorded, take only beads that are not covered.
+`docs/delivery/roster.toml` that the decision covers (BD-001). Question (b) is recorded in
+`docs/delivery/decisions/odr_open_001_b_20261202_01.md` for the listed roster (questions (a) and (c) remain open);
+M0–M2 carry no frankensim code. Agents outside a covered roster row may take only uncovered beads.
 
 ## When you have no assignment
 

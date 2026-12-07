@@ -42,9 +42,10 @@ The plan describes a system that keeps the evidence attached, end to end:
   read-only `question.run`, NS-10 orientation), `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk
   domain crates, and `xtask` governance checks are compiled and tested remotely via `rch`.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
-  closed; `xtask check-deps --live` remains blocked by an upstream `asupersync =0.7.0` / `fsqlite-func` transitive
-  `rand` dependency and `franken-*` license-file omissions conflicting with `L-4`; external-host harvest runs beyond
-  loopback fixtures and `BD-232` manual terms readings remain pending; and the M1–M6 hydraulic simulator, agent gym,
+  closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
+  `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
+  license-file packaging vs `L-4`; external-host harvest runs beyond loopback fixtures and `BD-232` manual terms readings
+  remain pending; `BD-008` requires native macOS `mmini` lanes `L3`/`L4`; and the M1–M6 hydraulic simulator, agent gym,
   and `franken_accounting` bridge are not yet built. Each crate's `CONTRACT.md` records its exact working scope and
   gaps.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
@@ -121,16 +122,16 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-claim` | Evidence/support algebra and exact calculations; immutable Claim, LegalFact and FilingFact records; explicit filing-vintage policies at pinned cuts; guarded confidentiality projections and conservative affine calibration transport |
 | `fpline-authz` | Pinned role catalogs, world-bound principal sessions, exact scope and OQ-task checks, interactive mint-surface preconditions, and monotone confidentiality taint |
 | `fpline-automata` | Table-driven transition automata (`registries/automata/*.toml`), Tarjan SCC reachability/livelock verification, Petri P-invariant obligation conservation (`registries/obligations.toml`), and `OB-PIN`/`OB-OAC`/`OB-NONOTICE` clocks |
-| `fpline-forecast` | Typed pre-registered forecast records, lineage bindings, and proper-scoring primitives |
+| `fpline-forecast` | Typed pre-registered forecast records, lineage bindings, strict RFC 3161 DER `TSTInfo` and RFC 6962 BLAKE3 Merkle inclusion receipt verifiers, and proper-scoring primitives |
 | `fpline-verbs` | World-first key admission and registry-derived CLI parsing, help, robot-docs, MCP tool definitions and TUI discovery, joined to installed handler handles |
-| `fpline-service` (`fplined`) | Multi-role service (`daemon` + governed `harvester`), Unix-socket NDJSON dispatch, `CELL-GATE` / `OB-M0-STOP` gate authority, read-only `question.run` runner, NS-10 orientation, and warm-start checkpoint recovery |
+| `fpline-service` (`fplined`) | Multi-role service (`daemon` + governed `harvester` with concurrent `--outbox` mode), kernel `SO_PEERCRED`/`getpeereid` Unix-socket NDJSON dispatch, embedded 18-role `fpline-authz` catalog check, durable `CELL-DEC` certificate persistence, `tariff_doc` indexing, `raw_xbrl` XML validation, `CELL-GATE` / `OB-M0-STOP` gate authority, `page700` COS recipe, read-only `question.run` runner, NS-10 orientation, and warm-start checkpoint recovery |
 | `fpline-xbrl` | Bounded XBRL/XML, taxonomy-package and legacy DBF/FPT decoding with exact source values and locators |
 | `fpline-harvest` | Source acquisition policy, shared host rate budgets, provenance receipts, and robots/terms enforcement |
 | `fpline-filing` | Pinned XBRL/DBF schedule mapping, immutable FilingFact admission and re-extraction, eTariff snapshot decoding/diffing and source-preserving eCFR PART/SECTION XML decoding |
 | `fpline-cos` | Exact Page 700 cost-of-service components and residuals; source-pinned cohort evaluation retaining incomplete rows, explicit denominators and guarded internal views |
 | `fpline-tariff` | Exact oil-index ceilings, dated movement assessments and signed PCT screens over original legal and filing evidence, with guarded internal views |
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
-| `fpline-ratebase` | Five-year Kahn kernel, workbook reproduction, independently pinned filing operands and transformation ledgers, exact cohort/weight/row comparisons and current source-rights checks; identity and official-source qualification remain pending |
+| `fpline-ratebase` | Five-year Kahn kernel, workbook reproduction, Page 520 Form 2/2-A census, D-14 `SysSlot` (`sys_`) table & `GATE-SYS-01/M0/coverage`, append-only `PositionEvent` (`pev_`) dated calendar slice, independently pinned filing operands and transformation ledgers, exact cohort/weight/row comparisons and current source-rights checks; identity and official-source qualification remain pending |
 | `fpline-crosswalk` | Indexed candidate blocking, exact overlap comparisons, explainable matching and EM; six source-bound identifier schemes, immutable history, explicit conflicts and guarded joins; independent statistical qualification remains pending |
 | `fpline-coupon` | Coupon and sealed-fixture verification helpers |
 | `fpline-cli` (`fpline`) | Bare `fpline` NS-10 orientation, unified 272 canonical refusals, universal `--schema`/`--help`, `robot-docs`, offline public snapshot inspection, and daemon-backed M0 verbs (`gate`, `obligation`, `question`, `ratebase`, `filing`, `open`, `survey`) |
@@ -318,17 +319,19 @@ effect automata and full information walls. Native tests and authority-independe
 
 The shared verb catalog derives discovery and CLI/JSON argument validation from
 one input contract. It preserves exact numeric tokens, requires explicit write
-keys and excludes reserved administrative/service commands from MCP. It resolves
-installed handler handles without executing or authorizing them; the standalone
-CLI and authenticated service dispatch remain open. The eCFR reader similarly
-preserves exact pinned sections, paragraph order and byte locators without
-asserting legal authority or independently authenticating an edition.
+keys and excludes reserved administrative/service commands from MCP. The `fpline`
+CLI (`fpline-cli`) and authenticated `fplined` Unix-socket daemon (`fpline-service`)
+wire this catalog for installed M0 verbs (`doctor.run`, `stack.show`, `filing.get`,
+`tariff.ceiling.run`, `ratebase.*`, `gate.*`, `question.*`, `open.*`, `survey.*`,
+`reg.*`, `replay.*`, `forecast.*`, `repair.*`); remaining M1–M6 verbs remain open.
+The eCFR reader similarly preserves exact pinned sections, paragraph order and byte
+locators without asserting legal authority or independently authenticating an edition.
 
 The time library includes independently produced date and timezone regression fixtures. The registry loader
 includes seven synthetic golden families with pinned canonical bytes and digests. Their Rust tests still require
 execution through the repository's `rch` build workflow; no gate or full bead qualification is claimed.
 
-There is no standalone `registry-check` binary under D-32 until the `fpline` CLI lands; registry inspection is exposed through the `fpline_registry::run_cli` library entry point and exercised across all seven golden families by:
+The `fpline-registry` crate exposes its `run_cli` entry point alongside the `fpline` CLI (covering all 272 canonical refusal codes, 271 canonical verbs, and seven golden registry families):
 
 ```bash
 rch exec --require-remote -- cargo test -p fpline-registry --test registry_contract
