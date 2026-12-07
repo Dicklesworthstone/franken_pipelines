@@ -575,7 +575,15 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     let socket_dir = SocketTestDir::new();
     let sock_path = socket_dir.socket_path();
     let sock_for_client = sock_path.clone();
-    let cred_for_client = alice_admin.clone();
+    // Direct-dispatch fixtures above use synthetic UIDs. A real socket must
+    // instead bind the same principal to this process's verified OS identity.
+    let cred_for_client = node.sessions_mut().issue(
+        "alice-admin",
+        BTreeSet::from([ServiceRoleCap::OperatorRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        fpline_runtime::unix_peer::current_process_uid().unwrap(),
+    );
     let client = thread::spawn(move || {
         // Wait briefly until socket binds
         let mut stream = None;
@@ -1177,7 +1185,13 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
     let sock_dir = SocketTestDir::new();
     let sock_path = sock_dir.socket_path();
     let sock_c = sock_path.clone();
-    let alice_c = alice.clone();
+    let alice_c = node.sessions_mut().issue(
+        "alice",
+        BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        fpline_runtime::unix_peer::current_process_uid().unwrap(),
+    );
     let client_thread = thread::spawn(move || {
         // Peer 1: connects and stalls without sending any bytes.
         let mut stalled = None;

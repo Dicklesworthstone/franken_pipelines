@@ -34,6 +34,12 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
 - **Shared-UID principal isolation (§44.5):** caller-supplied principal fields
   are never trusted; every call authenticates a MAC'd server-issued credential.
   Bumping `policy_epoch` terminates older sessions immediately.
+- **Transport identity (§44.5):** Unix requests authenticate against the
+  connected process's kernel UID and the fixed `fplined` audience. The optional
+  legacy wire UID is ignored. Bootstrap credentials bind the current process's
+  effective UID, never the data directory owner. Credential lookup uses the
+  already pinned runtime's safe Linux/macOS/BSD adapter and fails closed when
+  unavailable; it adds no unstable feature or native dependency.
 - **Authorize before dedup (§44.4):** authentication, role checks, and surface
   checks execute strictly before idempotency lookup or replay.
 - **No unreviewed repair (§44.6):** `repair run` requires interactive-human
@@ -115,6 +121,14 @@ CAS mutation, broken or duplicated correction chains, missing evidence, and
 indeterminate-append recovery. CLI parser and discovery regressions cover the
 same fields and keep private forecast reads off the F1 Public snapshot path.
 
+`tests/socket_identity.rs` exercises the real Unix transport with a forged wire
+UID, a credential bound to another UID, omitted legacy identity metadata,
+audience substitution and malformed fields. Denials leave `CELL-FIL` unchanged
+and expose no anchor or protected data. Runtime regression
+`credential_lookup_preserves_blocking_socket_reads` checks that the adapter
+restores blocking mode before the service reads its request. These tests require
+execution through the repository's existing remote verification path.
+
 ## Known gaps
 
 Reference-host SLO-SUB-08 (`<= 5 s`) qualification belongs to `BD-282`; full
@@ -125,6 +139,11 @@ Older filing records without retained CAS evidence and older forecast resolution
 records without complete replay operands fail closed; recovery requires the
 original evidence. Forecast replay verifies internal consistency, not the
 signature or trust chain of an external TSA or transparency-log receipt.
+
+The bootstrap still uses private credential files. Replacing that delivery path
+with OrgSpec-issued inherited socket credentials, including same-UID process
+isolation, remains outstanding under §44.5; kernel UID verification alone does
+not establish that property.
 
 ## Durable governed capture (partial BD-050)
 

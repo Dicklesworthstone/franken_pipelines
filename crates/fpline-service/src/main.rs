@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
 
@@ -140,7 +140,13 @@ fn main() -> process::ExitCode {
     ]
     .into_iter()
     .collect();
-    let effective_uid = std::fs::metadata(&data_dir).map(|m| m.uid()).unwrap_or(0);
+    let effective_uid = match fpline_runtime::unix_peer::current_process_uid() {
+        Ok(uid) => uid,
+        Err(error) => {
+            eprintln!("fplined could not verify its kernel process identity: {error}");
+            return process::ExitCode::from(5);
+        }
+    };
     let bootstrap_cred = node.sessions_mut().issue(
         "operator-local",
         all_roles,

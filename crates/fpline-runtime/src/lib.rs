@@ -11,6 +11,8 @@ pub mod budget;
 pub mod caps;
 pub mod region;
 pub mod storage;
+#[cfg(unix)]
+pub mod unix_peer;
 
 pub use asupersync::cx::Cx;
 pub use asupersync::runtime::{Runtime, RuntimeBuilder};
