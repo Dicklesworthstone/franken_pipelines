@@ -325,7 +325,7 @@ source-lineage rights, text-field permissions, revocation and hidden diagnostics
 All authority/rights/vintage fixtures are synthetic; the actual-byte excerpts
 are explicitly incomplete and do not supply historical public evidence.
 
-BD-058 remains open: Keystone oil, CER apportionment, EIA source-history admission,
+BD-058 remains open: Keystone oil, CER apportionment, durable EIA source-history admission,
 whole-source quarterly capture/archive and governed requester integration,
 publication-proof admission, independent complete-data oracles, source review
 and GATE-02 receipts remain with their owning work. This increment neither
@@ -624,6 +624,16 @@ The parser requires the complete unique region roster and matching column meanin
 These are pure source readers with no network, filesystem or authority effects. Bounds are 1 MiB per document, 64 CSV records, 32 columns, 16 KiB per CSV field and 512 manifest datasets. Source SHA-256 and parser identity participate in deterministic fingerprints. Parser getters inspect caller-owned bytes; source rights, first disclosure, as-of history and decision admission remain the owning paths' responsibilities.
 
 The two Rust regression suites use explicitly synthetic observations shaped from the public source formats. They cover exact arithmetic, source locators, missing values, annotations, holiday and century boundaries, row permutations, schema mutation, malformed CSV/JSON, duplicate keys, archive substitution and timestamp offsets. No captured official oracle, live acquisition, fuzz qualification, production dispatcher, durable EIA history or gate closure is supplied. Native Rust execution remains pending the genuine authorized build environment.
+
+## EIA weekly storage history (partial BD-058/BD-051)
+
+`eia::WngsrSnapshot` binds an exact parsed report to the source owner's explicit issuer order, publication evidence, retrieval clock, decision scope and admission receipt. `WngsrHistory::project_region` selects region-by-week observations at a sequence-and-time cut. Publication and decider-availability intervals must be wholly available at the cut, and retrieval must have occurred. The owner remains responsible for authenticating the supplied witnesses and resolving the cut against retained authority.
+
+Each report repeats two weeks, so the next release can revise its previous-week stock without withdrawing older weeks that have rolled out of the report. Reads explicitly choose `FirstRetained` or `LatestAsKnownAt`. FirstRetained names only the earliest eligible issuer version present in this history; it does not establish that the original public release was captured. Equal issuer revisions with different source bytes refuse as conflicted. Missing values and annotations in a selected revision never fall back to an older numeric value. Regional components and the reported total remain distinct series.
+
+Private immutable views retain selected source tokens and byte locations, the first retained publication evidence, every material source and admission witness, and the combined operational availability bound. Current source rights, declared series-field permission, text permission, world and sender taint are checked before any result or conflict diagnosis. Retained views must be projected again for later disclosure. History construction is bounded to 4,096 captures and 64 MiB of source bytes; parsing bounds remain unchanged. Deterministic fingerprints include the implementation, exact captures, policy, cut and retained restrictions.
+
+`tests/eia_history.rs` adds fifteen synthetic regression cases for rolling releases, revisions, immutable earlier cuts, ingest permutations, all availability coordinates, conflicting issuer evidence, missing/annotated values, exact raw locators, repeated receipts, current-grant revocation, per-capture provenance rights, hidden diagnostics and scope mismatches. No network request, durable EIA admission, original-publication certification or executed Rust/gate result is claimed by this layer.
 
 BD-052's `FeedSnapshot::prepare_document` turns a selected RSS record and file
 ordinal into an admitted one-shot plan with fetch and retry requests for the

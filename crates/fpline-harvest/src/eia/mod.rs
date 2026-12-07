@@ -6,9 +6,16 @@
 //! `eastern time` label, while manifest clocks carry explicit numeric offsets.
 //! Neither is a substitute for the acquisition owner's publication evidence.
 mod csv;
+mod history;
 mod manifest;
 mod wngsr;
 
+pub use history::{
+    MAX_WNGSR_CAPTURES, MAX_WNGSR_HISTORY_BYTES, WNGSR_SERIES_FIELD,
+    WngsrCapture, WngsrHistory, WngsrHistoryError, WngsrPublication,
+    WngsrSelectedObservation, WngsrSeriesView, WngsrSnapshot, WngsrVintagePolicy,
+    history_fingerprint,
+};
 pub use manifest::{
     BulkDataset, BulkManifest, EiaTimestamp, M0_BULK_DATASETS,
 };
