@@ -570,12 +570,20 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         assert_eq!(ceil.envelope.data()["rounding_tie"], JsonValue::Bool(false));
     }
 
-    // 10. Real local Unix domain socket round-trip!
+    // 10. Real local Unix domain socket round-trip with kernel-verified OS peer credentials!
     // Keep `node` on the owning thread (`fsqlite::Connection` is single-thread `!Send`) and run the client on a spawned thread.
+    let real_uid = fpline_runtime::current_euid().expect("query real process euid");
+    let sock_cred = node.sessions_mut().issue(
+        "alice-sock",
+        BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        real_uid,
+    );
     let socket_dir = SocketTestDir::new();
     let sock_path = socket_dir.socket_path();
     let sock_for_client = sock_path.clone();
-    let cred_for_client = alice_admin.clone();
+    let cred_for_client = sock_cred.clone();
     let client = thread::spawn(move || {
         // Wait briefly until socket binds
         let mut stream = None;
@@ -593,7 +601,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
                 JsonValue::string(&cred_for_client.credential_id),
             ),
             ("token".into(), JsonValue::string(&cred_for_client.token)),
-            ("peer_uid".into(), JsonValue::unsigned(501)),
+            ("peer_uid".into(), JsonValue::unsigned(u64::from(real_uid))),
             ("audience".into(), JsonValue::string("fplined")),
             ("verb".into(), JsonValue::string("filing.query")),
             ("args".into(), JsonValue::Object(BTreeMap::new())),
@@ -605,11 +613,35 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
 
         let mut reply_line = String::new();
         BufReader::new(stream).read_line(&mut reply_line).unwrap();
-        reply_line
+
+        // Spoofed wire peer_uid MUST be rejected by kernel SO_PEERCRED / getpeereid (305 WorldMismatch)!
+        let mut spoof_stream = UnixStream::connect(&sock_for_client).expect("connect spoof socket");
+        let spoof_uid = real_uid.wrapping_add(1);
+        let spoof_obj = JsonValue::Object(BTreeMap::from([
+            ("credential_id".into(), JsonValue::string(&cred_for_client.credential_id)),
+            ("token".into(), JsonValue::string(&cred_for_client.token)),
+            ("peer_uid".into(), JsonValue::unsigned(u64::from(spoof_uid))),
+            ("audience".into(), JsonValue::string("fplined")),
+            ("verb".into(), JsonValue::string("filing.query")),
+            ("args".into(), JsonValue::Object(BTreeMap::new())),
+        ]));
+        let mut sline = json::encode(&spoof_obj).unwrap();
+        sline.push(b'\n');
+        spoof_stream.write_all(&sline).unwrap();
+        spoof_stream.flush().unwrap();
+        let mut spoof_reply = String::new();
+        BufReader::new(spoof_stream).read_line(&mut spoof_reply).unwrap();
+        (reply_line, spoof_reply)
     });
 
-    assert_eq!(serve_unix_socket(&mut node, &sock_path, Some(1)).unwrap(), 1);
-    let reply_line = client.join().unwrap();
+    assert_eq!(serve_unix_socket(&mut node, &sock_path, Some(2)).unwrap(), 2);
+    let (reply_line, spoof_reply) = client.join().unwrap();
+    let spoof_val = json::parse(spoof_reply.as_bytes()).expect("parse spoof reply JSON");
+    assert_eq!(spoof_val.get("exit"), Some(&JsonValue::unsigned(ExitCode::Authorization as u64)));
+    assert_eq!(
+        spoof_val.get("envelope").and_then(|e| e.get("refusal")).and_then(|r| r.get("code")),
+        Some(&JsonValue::string("FPLINE-REF-305"))
+    );
     let reply_val = json::parse(reply_line.as_bytes()).expect("parse reply JSON");
     assert_eq!(reply_val.get("exit"), Some(&JsonValue::unsigned(0)));
     let Some(JsonValue::Array(rows)) = reply_val
@@ -1174,10 +1206,18 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
 
     // 2. Socket hardening: (a) stalled peer times out cleanly without wedging peer 2,
     //    (b) unterminated NDJSON frame (EOF without '\n') refuses 201 and NEVER mutates state!
+    let real_uid2 = fpline_runtime::current_euid().expect("query real process euid");
+    let alice_sock = node.sessions_mut().issue(
+        "alice-sock2",
+        BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite, ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        real_uid2,
+    );
     let sock_dir = SocketTestDir::new();
     let sock_path = sock_dir.socket_path();
     let sock_c = sock_path.clone();
-    let alice_c = alice.clone();
+    let alice_c = alice_sock;
     let client_thread = thread::spawn(move || {
         // Peer 1: connects and stalls without sending any bytes.
         let mut stalled = None;
@@ -1195,7 +1235,7 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
         let bad_req = JsonValue::Object(BTreeMap::from([
             ("credential_id".into(), JsonValue::string(&alice_c.credential_id)),
             ("token".into(), JsonValue::string(&alice_c.token)),
-            ("peer_uid".into(), JsonValue::unsigned(501)),
+            ("peer_uid".into(), JsonValue::unsigned(u64::from(real_uid2))),
             ("audience".into(), JsonValue::string("fplined")),
             ("verb".into(), JsonValue::string("filing.ingest")),
             (
@@ -1218,7 +1258,7 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
         let ok_req = JsonValue::Object(BTreeMap::from([
             ("credential_id".into(), JsonValue::string(&alice_c.credential_id)),
             ("token".into(), JsonValue::string(&alice_c.token)),
-            ("peer_uid".into(), JsonValue::unsigned(501)),
+            ("peer_uid".into(), JsonValue::unsigned(u64::from(real_uid2))),
             ("audience".into(), JsonValue::string("fplined")),
             ("verb".into(), JsonValue::string("doctor.run")),
             ("args".into(), JsonValue::Object(BTreeMap::new())),

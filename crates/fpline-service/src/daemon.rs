@@ -112,6 +112,15 @@ struct StoredAnchor {
     observed_at: i64,
 }
 
+const ALL_SERVICE_CONTEXTS: [ContextId; 10] = [
+    ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr,
+    ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec,
+    ContextId::CellGate, ContextId::CellAud,
+];
+const STACK_LOCK_BYTES: &[u8] = include_bytes!("../../../franken-stack.lock");
+#[cfg(feature = "m0")]
+const ROLES_TOML: &str = include_str!("../../../registries/roles.toml");
+
 /// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
 pub struct ServiceNode {
     pub(crate) role: ProcessRole,
@@ -133,6 +142,10 @@ pub struct ServiceNode {
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
+    #[cfg(feature = "m0")]
+    pub(crate) role_catalog_count: usize,
+    #[cfg(feature = "m0")]
+    pub(crate) role_catalog_digest: Digest,
     pub(crate) batches_projected: Vec<ProjectionBatch>,
     pub(crate) projection_warm_status: String,
     pub(crate) anchor_counter: u64,
@@ -161,18 +174,7 @@ impl ServiceNode {
         let ledger = LedgerStore::open(data_dir.join("ledger"), "local-posix-fs")
             .map_err(|e| format!("open ledger: {e}"))?;
         let mut supervisor = NodeSupervisor::new();
-        for ctx in [
-            ContextId::CellSrc,
-            ContextId::CellFil,
-            ContextId::CellReg,
-            ContextId::CellScr,
-            ContextId::CellFcst,
-            ContextId::CellPost,
-            ContextId::CellQuar,
-            ContextId::CellDec,
-            ContextId::CellGate,
-            ContextId::CellAud,
-        ] {
+        for ctx in ALL_SERVICE_CONTEXTS {
             let seq = ledger.head(ctx).seq;
             let writer_id = ledger
                 .writer_owner(ctx)
@@ -210,11 +212,18 @@ impl ServiceNode {
             .map_err(|e| format!("open registry: {e}"))?;
         let _ = crate::question_verbs::verify_embedded_automata()?;
 
+        #[cfg(feature = "m0")]
+        let (role_catalog_count, role_catalog_digest) = {
+            let rr = fpline_authz::RoleRegistry::load(ROLES_TOML)
+                .map_err(|e| format!("authz role catalog: {e}"))?;
+            (rr.definitions().len(), hash(ROLES_TOML.as_bytes()))
+        };
+
         let mut h = Hasher::new();
         h.update(b"fpline.service.lane_secret.v1");
         h.update(&session_secret);
         let lane_secret = *h.finalize().as_bytes();
-        let stack_lock_digest = hash(b"fpline.service.stack_lock.m0.v1");
+        let stack_lock_digest = hash(STACK_LOCK_BYTES);
         let tz_snapshot_digest = hash(b"fpline.service.tz_snapshot.2026c.v1");
 
         let ops_dir = data_dir.join("ops");
@@ -226,21 +235,7 @@ impl ServiceNode {
         if let Some(counter) = anchors.keys().filter_map(|id| anchor_number(id)).max() {
             persisted_anchor_counter = persisted_anchor_counter.max(counter);
         }
-        let ledger_total_seq: u64 = [
-            ContextId::CellSrc,
-            ContextId::CellFil,
-            ContextId::CellReg,
-            ContextId::CellScr,
-            ContextId::CellFcst,
-            ContextId::CellPost,
-            ContextId::CellQuar,
-            ContextId::CellDec,
-            ContextId::CellGate,
-            ContextId::CellAud,
-        ]
-        .iter()
-        .map(|ctx| ledger.head(*ctx).seq)
-        .sum();
+        let ledger_total_seq: u64 = ALL_SERVICE_CONTEXTS.iter().map(|c| ledger.head(*c).seq).sum();
         persisted_anchor_counter = persisted_anchor_counter.max(ledger_total_seq);
 
         let mut node = Self {
@@ -263,6 +258,10 @@ impl ServiceNode {
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
+            #[cfg(feature = "m0")]
+            role_catalog_count,
+            #[cfg(feature = "m0")]
+            role_catalog_digest,
             batches_projected: Vec::new(),
             projection_warm_status: "uninitialized".to_owned(),
             anchor_counter: persisted_anchor_counter,
@@ -271,6 +270,8 @@ impl ServiceNode {
             stack_lock_digest,
             tz_snapshot_digest,
         };
+        node.reconcile_certificates_from_ledger();
+        let _ = node.drain_harvester_outbox();
         node.reconcile_idempotency_from_ledger();
         #[cfg(feature = "m0")]
         node.reload_forecast_vault()?;
@@ -393,6 +394,10 @@ impl ServiceNode {
                         ));
                     };
                     events.push(ProjectionEvent::UpsertFilingFact(row));
+                } else if d.kind == "tariff.doc"
+                    && let Some(trow) = decode_tariff_delta(b.seq, d)
+                {
+                    events.push(ProjectionEvent::UpsertTariffText(trow));
                 }
             }
             hwm.insert("CELL-FIL".to_owned(), b.seq);
@@ -470,9 +475,101 @@ impl ServiceNode {
         &self.open_registry
     }
 
-    /// Register a certificate record served through authorized `cert.show`.
+    /// Register a certificate record served through authorized `cert.show` (and persist into `CELL-DEC`).
     pub fn register_certificate(&mut self, cert: CertificateRecord) {
+        let payload_obj = JsonValue::Object(BTreeMap::from([
+            ("cert_id".into(), JsonValue::string(&cert.cert_id)),
+            ("subject".into(), JsonValue::string(&cert.subject)),
+            ("anchor_id".into(), JsonValue::string(&cert.anchor_id)),
+            ("gate_id".into(), JsonValue::string(&cert.gate_id)),
+            ("digest_hex".into(), JsonValue::string(&cert.digest_hex)),
+            ("durability_claim".into(), JsonValue::string(&cert.durability_claim)),
+        ]));
+        if let Ok(payload) = json::encode(&payload_obj) {
+            let head = self.ledger.head(ContextId::CellDec);
+            let delta = DeltaRecord {
+                kind: "cert.register".into(),
+                lane: "service".into(),
+                subject: cert.cert_id.clone(),
+                cas_root: None,
+                refs: Vec::new(),
+                payload,
+            };
+            let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+            let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
+            if let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)) {
+                let _ = self.ledger.append_batch(ContextId::CellDec, format!("batch-cert-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev));
+            }
+        }
         self.certificates.insert(cert.cert_id.clone(), cert);
+    }
+
+    fn reconcile_certificates_from_ledger(&mut self) {
+        for b in self.ledger.batches_for(ContextId::CellDec) {
+            for d in &b.deltas {
+                if d.kind != "cert.register" { continue; }
+                let Ok(JsonValue::Object(m)) = json::parse(&d.payload) else { continue; };
+                let s = |k: &str| m.get(k).and_then(JsonValue::as_str).map(ToOwned::to_owned);
+                if let (Some(cert_id), Some(subject), Some(anchor_id), Some(gate_id), Some(digest_hex), Some(durability_claim)) =
+                    (s("cert_id"), s("subject"), s("anchor_id"), s("gate_id"), s("digest_hex"), s("durability_claim"))
+                {
+                    self.certificates.insert(cert_id.clone(), CertificateRecord { cert_id, subject, anchor_id, gate_id, digest_hex, durability_claim });
+                }
+            }
+        }
+    }
+
+    /// Drain durable checksummed receipt files staged by a concurrent `fplined --role harvester --outbox`
+    /// worker into authoritative `CELL-SRC` using this daemon's exclusive ledger lock, archiving
+    /// processed files under `harvester/processed_outbox/` (never deleting files).
+    pub fn drain_harvester_outbox(&mut self) -> Result<usize, String> {
+        let outbox = self.data_dir.join("harvester").join("outbox");
+        let Ok(entries) = fs::read_dir(&outbox) else { return Ok(0); };
+        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")).collect();
+        files.sort();
+        if files.is_empty() { return Ok(0); }
+        let archived = self.data_dir.join("harvester").join("processed_outbox");
+        fs::create_dir_all(&archived).map_err(|e| format!("create processed_outbox: {e}"))?;
+        let mut committed = 0usize;
+        for path in files {
+            let raw = fs::read(&path).map_err(|e| format!("read outbox {}: {e}", path.display()))?;
+            let Ok(JsonValue::Object(mut env)) = json::parse(&raw) else { continue; };
+            let Some(payload_str) = env.remove("payload_json").and_then(|v| v.as_str().map(ToOwned::to_owned)) else { continue; };
+            let Some(expected_hex) = env.remove("payload_blake3").and_then(|v| v.as_str().map(ToOwned::to_owned)) else { continue; };
+            if hash(payload_str.as_bytes()).to_hex() != expected_hex {
+                return Err(format!("corrupt harvester outbox checksum at {}", path.display()));
+            }
+            let Ok(JsonValue::Object(pmap)) = json::parse(payload_str.as_bytes()) else { continue; };
+            let source_key = pmap.get("source_key").and_then(JsonValue::as_str).unwrap_or("unknown").to_owned();
+            let req_id = pmap.get("request_id").and_then(JsonValue::as_str).unwrap_or("").to_owned();
+            let already = !req_id.is_empty() && self.ledger.batches_for(ContextId::CellSrc).iter()
+                .flat_map(|b| b.deltas.iter()).filter(|d| d.kind == "harvest.run")
+                .filter_map(|d| json::parse(&d.payload).ok())
+                .any(|v| v.get("request_id").and_then(JsonValue::as_str) == Some(req_id.as_str()));
+            if !already {
+                let head = self.ledger.head(ContextId::CellSrc);
+                let delta = DeltaRecord {
+                    kind: "harvest.run".into(),
+                    lane: "harvester".into(),
+                    subject: source_key,
+                    cas_root: None,
+                    refs: Vec::new(),
+                    payload: payload_str.into_bytes(),
+                };
+                let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+                let writer = self.ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
+                let ts = wall_clock_seconds().unwrap_or(1_751_328_000);
+                let ev = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(ts), Some(1)).map_err(|e| e.to_string())?;
+                self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev))
+                    .map_err(|e| format!("commit outbox harvest receipt: {e}"))?;
+                committed += 1;
+            }
+            if let Some(name) = path.file_name() {
+                let _ = fs::rename(&path, archived.join(name));
+            }
+        }
+        Ok(committed)
     }
 
     /// Dispatch a single authenticated request through authorize -> idempotency -> handler.
@@ -489,16 +586,7 @@ impl ServiceNode {
         // a protected flag key (canonical, retired alias, kebab/camel/past-tense spelling)
         // with 307 FlagAssertion and zero echo of the input flag key.
         if args_contain_protected_flag_key(&req.args) {
-            return self.reply_refusal_for(
-                Some(&session),
-                None,
-                &req.verb,
-                307,
-                "FlagAssertion",
-                "Protected D-02 flags are hard-false and cannot be set or asserted by caller input.",
-                ExitCode::Authorization,
-                vec![],
-            );
+            return self.reply_refusal_for(Some(&session), None, &req.verb, 307, "FlagAssertion", "Protected D-02 flags are hard-false and cannot be set or asserted by caller input.", ExitCode::Authorization, vec![]);
         }
 
         match req.verb.as_str() {
@@ -599,16 +687,7 @@ impl ServiceNode {
             "replay.restore.run" => {
                 self.handle_replay_restore_run(&session, &req.args, req.idempotency_key.as_deref())
             }
-            _ => self.reply_refusal_for(
-                Some(&session),
-                None,
-                "service.dispatch",
-                201,
-                "UnknownVerb",
-                "Requested service verb is not installed in this M0 build.",
-                ExitCode::Usage,
-                vec![],
-            ),
+            _ => self.reply_refusal_for(Some(&session), None, "service.dispatch", 201, "UnknownVerb", "Requested service verb is not installed in this M0 build.", ExitCode::Usage, vec![]),
         }
     }
 
@@ -689,10 +768,10 @@ impl ServiceNode {
             },
         ));
 
-        // Ledger F2 non-mutating segment verification across all 8 M0 contexts
+        // Ledger F2 non-mutating segment verification across all 10 service contexts (incl. CELL-GATE, CELL-AUD)
         let mut ledger_ok = true;
         let mut damage_notes = Vec::new();
-        for ctx in ContextId::M0_CONTEXTS {
+        for ctx in ALL_SERVICE_CONTEXTS {
             match self.inspect_context_segment(ctx) {
                 Ok((F2Disposition::Healthy { last_seq, .. }, _)) => {
                     damage_notes.push(format!("{}:healthy(seq={last_seq})", ctx.as_str()));
@@ -744,6 +823,14 @@ impl ServiceNode {
         };
         checks.push(proj_row);
 
+        #[cfg(feature = "m0")]
+        checks.push(doctor_row(
+            "CHK-AUTHZ-CATALOG",
+            if self.role_catalog_count == 18 { "pass" } else { "fail" },
+            &format!("roles={} digest={}", self.role_catalog_count, self.role_catalog_digest.to_hex()),
+            "none",
+        ));
+
         // Role isolation check (daemon opens no outbound socket or TCP listener)
         checks.push(doctor_row(
             "CHK-ROLE-ISOLATION",
@@ -762,12 +849,7 @@ impl ServiceNode {
         data.insert("projection_backend".into(), JsonValue::string(backend_str));
         data.insert("checks".into(), JsonValue::Array(checks));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "doctor.run",
-            anchor,
-            data,
-            format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok}"),
-        )
+        self.reply_ok("doctor.run", anchor, data, format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok}"))
     }
 
     /// Non-mutating §39.11 F2 verification; quarantines proven uncommitted F2(a) torn tail
@@ -787,14 +869,7 @@ impl ServiceNode {
             }
         };
         let Some(ctx) = parse_context(ctx_str) else {
-            return self.reply_refusal(
-                "log.verify",
-                201,
-                "InvalidContext",
-                "Unknown ledger context identifier.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("log.verify", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]);
         };
         let quarantine_torn = match optional_bool_arg(args, "quarantine_torn_tail", false) {
             Ok(b) => b,
@@ -806,14 +881,7 @@ impl ServiceNode {
         let (report, seg_bytes) = match self.inspect_context_segment(ctx) {
             Ok(pair) => pair,
             Err(e) => {
-                return self.reply_refusal(
-                    "log.verify",
-                    542,
-                    "WriterDegraded",
-                    &e,
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal("log.verify", 542, "WriterDegraded", &e, ExitCode::Degraded, vec![]);
             }
         };
 
@@ -823,10 +891,7 @@ impl ServiceNode {
             F2Disposition::Healthy { last_seq, .. } => {
                 data.insert("damage_class".into(), JsonValue::string("healthy"));
                 data.insert("verified_seq".into(), JsonValue::unsigned(last_seq));
-                data.insert(
-                    "segment_bytes".into(),
-                    JsonValue::unsigned(seg_bytes.len() as u64),
-                );
+                data.insert("segment_bytes".into(), JsonValue::unsigned(seg_bytes.len() as u64));
             }
             F2Disposition::QuarantinedTornTail {
                 verified_prefix_seq,
@@ -835,26 +900,13 @@ impl ServiceNode {
             } => {
                 let tail_bytes = seg_bytes.get(torn_offset..).unwrap_or(&[]);
                 data.insert("damage_class".into(), JsonValue::string("F2(a):torn_tail"));
-                data.insert(
-                    "verified_prefix_seq".into(),
-                    JsonValue::unsigned(verified_prefix_seq),
-                );
+                data.insert("verified_prefix_seq".into(), JsonValue::unsigned(verified_prefix_seq));
                 data.insert("torn_offset".into(), JsonValue::unsigned(torn_offset as u64));
-                data.insert(
-                    "torn_tail_bytes".into(),
-                    JsonValue::unsigned(tail_bytes.len() as u64),
-                );
+                data.insert("torn_tail_bytes".into(), JsonValue::unsigned(tail_bytes.len() as u64));
                 if quarantine_torn && !tail_bytes.is_empty() {
                     let qdir = self.data_dir.join("quarantine");
                     if let Err(e) = fs::create_dir_all(&qdir) {
-                        return self.reply_refusal(
-                            "log.verify",
-                            542,
-                            "QuarantineWriteFailed",
-                            &format!("failed creating quarantine dir: {e}"),
-                            ExitCode::Degraded,
-                            vec![],
-                        );
+                        return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", &format!("failed creating quarantine dir: {e}"), ExitCode::Degraded, vec![]);
                     }
                     let qname = format!(
                         "torn-{}-{}.bin",
@@ -872,14 +924,7 @@ impl ServiceNode {
                         DurabilityClass::Durable,
                         false,
                     ) {
-                        return self.reply_refusal(
-                            "log.verify",
-                            542,
-                            "QuarantineWriteFailed",
-                            &format!("failed persisting torn tail quarantine: {e}"),
-                            ExitCode::Degraded,
-                            vec![],
-                        );
+                        return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", &format!("failed persisting torn tail quarantine: {e}"), ExitCode::Degraded, vec![]);
                     }
                     data.insert("quarantined_file".into(), JsonValue::string(qname));
                 }
@@ -889,10 +934,7 @@ impl ServiceNode {
                 reason,
                 ..
             } => {
-                data.insert(
-                    "damage_class".into(),
-                    JsonValue::string("F2(b):possibly_committed"),
-                );
+                data.insert("damage_class".into(), JsonValue::string("F2(b):possibly_committed"));
                 data.insert("damaged_seq".into(), JsonValue::unsigned(damaged_seq));
                 data.insert("detail".into(), JsonValue::string(reason));
                 data.insert("auto_repaired".into(), JsonValue::Bool(false));
@@ -902,10 +944,7 @@ impl ServiceNode {
                 reason,
                 ..
             } => {
-                data.insert(
-                    "damage_class".into(),
-                    JsonValue::string("F2(c):recorded_loss"),
-                );
+                data.insert("damage_class".into(), JsonValue::string("F2(c):recorded_loss"));
                 data.insert("damaged_seq".into(), JsonValue::unsigned(damaged_seq));
                 data.insert("detail".into(), JsonValue::string(reason));
                 data.insert("auto_repaired".into(), JsonValue::Bool(false));
@@ -930,14 +969,7 @@ impl ServiceNode {
             Some(v) => match json_u64(v) {
                 Some(n) => n.clamp(1, 100),
                 None => {
-                    return self.reply_refusal(
-                        "log.show",
-                        201,
-                        "InvalidLimit",
-                        "log show --limit must be a positive unsigned integer.",
-                        ExitCode::Usage,
-                        vec![],
-                    );
+                    return self.reply_refusal("log.show", 201, "InvalidLimit", "log show --limit must be a positive unsigned integer.", ExitCode::Usage, vec![]);
                 }
             },
         };
@@ -946,25 +978,11 @@ impl ServiceNode {
             args.get("cursor").and_then(JsonValue::as_str)
         {
             let Some(cur) = self.cursors.get(cursor_id) else {
-                return self.reply_refusal(
-                    "log.show",
-                    305,
-                    "WorldMismatch",
-                    "Unknown or expired page cursor; restart read at current anchor.",
-                    ExitCode::Authorization,
-                    vec![],
-                );
+                return self.reply_refusal("log.show", 305, "WorldMismatch", "Unknown or expired page cursor; restart read at current anchor.", ExitCode::Authorization, vec![]);
             };
             if cur.principal_id != session.principal_id || cur.policy_epoch != session.policy_epoch
             {
-                return self.reply_refusal(
-                    "log.show",
-                    305,
-                    "WorldMismatch",
-                    "Page cursor cannot be reused by another principal or after a policy-epoch change.",
-                    ExitCode::Authorization,
-                    vec![],
-                );
+                return self.reply_refusal("log.show", 305, "WorldMismatch", "Page cursor cannot be reused by another principal or after a policy-epoch change.", ExitCode::Authorization, vec![]);
             }
             (cur.context, cur.pinned_max_seq, cur.next_seq)
         } else {
@@ -975,14 +993,7 @@ impl ServiceNode {
                 }
             };
             let Some(ctx) = parse_context(ctx_str) else {
-                return self.reply_refusal(
-                    "log.show",
-                    201,
-                    "InvalidContext",
-                    "Unknown ledger context identifier.",
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("log.show", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]);
             };
             let max_seq = self.ledger.head(ctx).seq;
             (ctx, max_seq, 1)
@@ -1030,17 +1041,9 @@ impl ServiceNode {
         data.insert("context".into(), JsonValue::string(ctx.as_str()));
         data.insert("pinned_max_seq".into(), JsonValue::unsigned(pinned_max));
         data.insert("batches".into(), JsonValue::Array(page));
-        data.insert(
-            "next_cursor".into(),
-            next_cursor.map_or(JsonValue::Null, JsonValue::string),
-        );
+        data.insert("next_cursor".into(), next_cursor.map_or(JsonValue::Null, JsonValue::string));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "log.show",
-            anchor,
-            data,
-            format!("log show {} up to seq {}", ctx.as_str(), pinned_max),
-        )
+        self.reply_ok("log.show", anchor, data, format!("log show {} up to seq {}", ctx.as_str(), pinned_max))
     }
 
     /// Lane-scoped `anchor.show` (`[--anchor <anc_>]`) hiding restricted context sequences behind opaque commitment (ADR-LEAD-08).
@@ -1112,16 +1115,8 @@ impl ServiceNode {
         data.insert("anchor_id".into(), JsonValue::string(&served.anchor_id));
         data.insert("lane".into(), JsonValue::string(&served.lane));
         data.insert("clear_heads".into(), JsonValue::Object(clear_heads));
-        data.insert(
-            "opaque_commitments".into(),
-            JsonValue::Object(opaque_commitments),
-        );
-        self.reply_ok(
-            "anchor.show",
-            Some(served.anchor_id.clone()),
-            data,
-            format!("anchor {}", served.anchor_id),
-        )
+        data.insert("opaque_commitments".into(), JsonValue::Object(opaque_commitments));
+        self.reply_ok("anchor.show", Some(served.anchor_id.clone()), data, format!("anchor {}", served.anchor_id))
     }
 
     /// Composable `BD-027` `anchor.diff` computed from the authoritative log suffix.
@@ -1134,14 +1129,7 @@ impl ServiceNode {
             return self.reply_auth_err("anchor.diff", &e);
         }
         let Some(from_id) = args.get("from").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "anchor.diff",
-                201,
-                "MissingArgument",
-                "anchor diff requires --from <anc_...>.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("anchor.diff", 201, "MissingArgument", "anchor diff requires --from <anc_...>.", ExitCode::Usage, vec![]);
         };
         let to_id = args
             .get("to")
@@ -1150,14 +1138,7 @@ impl ServiceNode {
             .unwrap_or("");
         let (Some(from_anc), Some(to_anc)) = (self.anchor_at(from_id), self.anchor_at(to_id))
         else {
-            return self.reply_refusal(
-                "anchor.diff",
-                201,
-                "AnchorNotFound",
-                "One or both requested anchors do not exist.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("anchor.diff", 201, "AnchorNotFound", "One or both requested anchors do not exist.", ExitCode::DomainLaw, vec![]);
         };
         let subject_filter = args.get("subject").and_then(JsonValue::as_str);
         let kind_filter = args.get("kind").and_then(JsonValue::as_str);
@@ -1192,12 +1173,7 @@ impl ServiceNode {
         data.insert("to_anchor".into(), JsonValue::string(to_id));
         data.insert("delta_count".into(), JsonValue::unsigned(deltas.len() as u64));
         data.insert("entries".into(), JsonValue::Array(deltas));
-        self.reply_ok(
-            "anchor.diff",
-            Some(to_id.to_owned()),
-            data,
-            format!("anchor diff {from_id} -> {to_id}: {} change(s)", diff.entries.len()),
-        )
+        self.reply_ok("anchor.diff", Some(to_id.to_owned()), data, format!("anchor diff {from_id} -> {to_id}: {} change(s)", diff.entries.len()))
     }
 
     /// `fpline repair prepare`: compute immutable reviewed repair plan digest bound to current heads.
@@ -1244,26 +1220,12 @@ impl ServiceNode {
             }
         };
         let Some(ctx) = parse_context(ctx_str) else {
-            return self.reply_refusal(
-                "repair.prepare",
-                201,
-                "InvalidContext",
-                "Unknown context for repair prepare.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![]);
         };
         let (disp, _) = match self.inspect_context_segment(ctx) {
             Ok(p) => p,
             Err(e) => {
-                return self.reply_refusal(
-                    "repair.prepare",
-                    542,
-                    "RepairInspectFailed",
-                    &e,
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal("repair.prepare", 542, "RepairInspectFailed", &e, ExitCode::Degraded, vec![]);
             }
         };
         // If segment is healthy (e.g. operator-requested generation roll), synthesize an explicit F2(b) plan over current head.
@@ -1288,14 +1250,7 @@ impl ServiceNode {
         let plan = match self.ledger.repair_prepare(ctx, &effective_disp, affected) {
             Ok(p) => p,
             Err(e) => {
-                return self.reply_refusal(
-                    "repair.prepare",
-                    542,
-                    "RepairPrepareFailed",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
         let _ = self.supervisor.report_writer_failure(
@@ -1319,21 +1274,10 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("plan_digest".into(), JsonValue::string(&plan_hex));
         data.insert("context".into(), JsonValue::string(ctx.as_str()));
-        data.insert(
-            "verified_prefix_seq".into(),
-            JsonValue::unsigned(plan.verified_prefix_seq),
-        );
-        data.insert(
-            "next_command".into(),
-            JsonValue::string(format!("fpline repair run --digest {plan_hex}")),
-        );
+        data.insert("verified_prefix_seq".into(), JsonValue::unsigned(plan.verified_prefix_seq));
+        data.insert("next_command".into(), JsonValue::string(format!("fpline repair run --digest {plan_hex}")));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "repair.prepare",
-            anchor,
-            data,
-            format!("prepared repair plan {plan_hex}"),
-        )
+        self.reply_ok("repair.prepare", anchor, data, format!("prepared repair plan {plan_hex}"))
     }
 
     /// `fpline repair run <digest>`: interactive-human-only reviewed repair.
@@ -1353,14 +1297,7 @@ impl ServiceNode {
             return self.reply_auth_err("repair.run", &e);
         }
         let Some(digest_hex) = args.get("digest").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "repair.run",
-                201,
-                "MissingDigest",
-                "repair run requires --digest <prepared_plan_digest>.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("repair.run", 201, "MissingDigest", "repair run requires --digest <prepared_plan_digest>.", ExitCode::Usage, vec![]);
         };
 
         if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
@@ -1372,14 +1309,7 @@ impl ServiceNode {
         let req_digest = match request_fingerprint(&session.principal_id, "repair.run", args) {
             Ok(d) => d,
             Err(e) => {
-                return self.reply_refusal(
-                    "repair.run",
-                    201,
-                    "InvalidRequestPayload",
-                    &e,
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("repair.run", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
             }
         };
         if let Some(ref key) = scoped_key {
@@ -1390,24 +1320,10 @@ impl ServiceNode {
                     data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
                     data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
                     let anchor = self.latest_anchor_id.clone();
-                    return self.reply_ok(
-                        "repair.run",
-                        anchor,
-                        data,
-                        format!("repair run replay (already_prepared) for {digest_hex}"),
-                    );
+                    return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {digest_hex}"));
                 }
                 IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(
-                        Some(session),
-                        None,
-                        "repair.run",
-                        560,
-                        "KeyConflict",
-                        "Idempotency key already committed with a different request digest.",
-                        ExitCode::Conflict,
-                        vec![],
-                    );
+                    return self.reply_refusal_for(Some(session), None, "repair.run", 560, "KeyConflict", "Idempotency key already committed with a different request digest.", ExitCode::Conflict, vec![]);
                 }
                 IdempotencyDecision::Fresh => {}
             }
@@ -1420,60 +1336,23 @@ impl ServiceNode {
             data.insert("plan_digest".into(), JsonValue::string(digest_hex));
             data.insert("previous_receipt".into(), prev.clone());
             let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok(
-                "repair.run",
-                anchor,
-                data,
-                format!("repair plan {digest_hex} already applied (no second switch)"),
-            );
+            return self.reply_ok("repair.run", anchor, data, format!("repair plan {digest_hex} already applied (no second switch)"));
         }
 
         let Some(plan) = self.prepared_repairs.get(digest_hex).cloned() else {
-            return self.reply_refusal(
-                "repair.run",
-                201,
-                "UnpreparedRepairDigest",
-                "Refused: digest does not match any prepared repair plan.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("repair.run", 201, "UnpreparedRepairDigest", "Refused: digest does not match any prepared repair plan.", ExitCode::DomainLaw, vec![]);
         };
         let Ok(approved_digest) = Digest::parse_hex(digest_hex) else {
-            return self.reply_refusal(
-                "repair.run",
-                201,
-                "InvalidDigest",
-                "Malformed 64-hex repair plan digest.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("repair.run", 201, "InvalidDigest", "Malformed 64-hex repair plan digest.", ExitCode::Usage, vec![]);
         };
 
         let receipt = match self.ledger.repair_run(&plan, approved_digest) {
             Ok(r) => r,
             Err(e) => {
                 if e.exit_code() == 6 {
-                    return self.reply_refusal_for(
-                        Some(session),
-                        Some(plan.context.as_str()),
-                        "repair.run",
-                        561,
-                        "StaleAnchor",
-                        &e.to_string(),
-                        ExitCode::Conflict,
-                        vec![],
-                    );
+                    return self.reply_refusal_for(Some(session), Some(plan.context.as_str()), "repair.run", 561, "StaleAnchor", &e.to_string(), ExitCode::Conflict, vec![]);
                 }
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some(plan.context.as_str()),
-                    "repair.run",
-                    542,
-                    "RepairRunFailed",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal_for(Some(session), Some(plan.context.as_str()), "repair.run", 542, "RepairRunFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
 
@@ -1506,58 +1385,21 @@ impl ServiceNode {
             };
             self.idempotency.record_committed_in_memory(rec);
             if let Err(e) = self.idempotency.persist() {
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some(receipt.context.as_str()),
-                    "repair.run",
-                    505,
-                    "Indeterminate",
-                    &format!("repair switched generation {} but idempotency persist failed (replay with same key): {e}", receipt.new_generation),
-                    ExitCode::Indeterminate,
-                    vec![],
-                );
+                return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but idempotency persist failed (replay with same key): {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]);
             }
         }
 
         if let Err(e) = self.publish_current_anchor() {
-            return self.reply_refusal_for(
-                Some(session),
-                Some(receipt.context.as_str()),
-                "repair.run",
-                505,
-                "Indeterminate",
-                &format!("repair switched generation {} but anchor publish failed: {e}", receipt.new_generation),
-                ExitCode::Indeterminate,
-                vec![],
-            );
+            return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but anchor publish failed: {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]);
         }
         if let Err(e) = self.rebuild_projection_from_ledger() {
-            return self.reply_refusal_for(
-                Some(session),
-                Some(receipt.context.as_str()),
-                "repair.run",
-                541,
-                "ProjectionRebuildFailed",
-                &e,
-                ExitCode::Degraded,
-                vec![],
-            );
+            return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]);
         }
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("receipt".into(), receipt_obj);
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "repair.run",
-            anchor,
-            data,
-            format!(
-                "repair applied: context={} new_gen={} retained={}",
-                receipt.context.as_str(),
-                receipt.new_generation,
-                receipt.retained_old_segment.display()
-            ),
-        )
+        self.reply_ok("repair.run", anchor, data, format!("repair applied: context={} new_gen={} retained={}", receipt.context.as_str(), receipt.new_generation, receipt.retained_old_segment.display()))
     }
 
     /// Ingest a filing fact into CAS (`fpline-object`), commit to `LedgerStore` (`fpline-ledger`),
@@ -1582,14 +1424,7 @@ impl ServiceNode {
         let req_digest = match request_fingerprint(&session.principal_id, "filing.ingest", args) {
             Ok(d) => d,
             Err(e) => {
-                return self.reply_refusal(
-                    "filing.ingest",
-                    201,
-                    "InvalidRequestPayload",
-                    &e,
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("filing.ingest", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]);
             }
         };
         if let Some(ref key) = scoped_key {
@@ -1600,27 +1435,63 @@ impl ServiceNode {
                     data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
                     data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
                     let anchor = self.latest_anchor_id.clone();
-                    return self.reply_ok(
-                        "filing.ingest",
-                        anchor,
-                        data,
-                        format!("filing ingest replay (already_prepared) for key {key}"),
-                    );
+                    return self.reply_ok("filing.ingest", anchor, data, format!("filing ingest replay (already_prepared) for key {key}"));
                 }
                 IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(
-                        Some(session),
-                        Some("CELL-FIL"),
-                        "filing.ingest",
-                        560,
-                        "KeyConflict",
-                        "Idempotency key already committed with a different filing payload.",
-                        ExitCode::Conflict,
-                        vec![],
-                    );
+                    return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 560, "KeyConflict", "Idempotency key already committed with a different filing payload.", ExitCode::Conflict, vec![]);
                 }
                 IdempotencyDecision::Fresh => {}
             }
+        }
+
+        if args.get("record_kind").and_then(JsonValue::as_str) == Some("tariff_doc") {
+            let tariff_id = optional_str_arg(args, "tariff_id", "trf-1").unwrap_or("trf-1").to_owned();
+            let pipeline_id = optional_str_arg(args, "pipeline_id", "FERC-001").unwrap_or("FERC-001").to_owned();
+            let section_id = optional_str_arg(args, "section_id", "S1").unwrap_or("S1").to_owned();
+            let title = optional_str_arg(args, "title", "").unwrap_or("").to_owned();
+            let body = optional_str_arg(args, "body", "").unwrap_or("").to_owned();
+            if body.trim().is_empty() && title.trim().is_empty() {
+                return self.reply_refusal("filing.ingest", 201, "MissingTariffText", "tariff_doc ingest requires non-empty title or body.", ExitCode::Usage, vec![]);
+            }
+            let doc_obj = JsonValue::Object(BTreeMap::from([
+                ("tariff_id".into(), JsonValue::string(&tariff_id)),
+                ("pipeline_id".into(), JsonValue::string(&pipeline_id)),
+                ("section_id".into(), JsonValue::string(&section_id)),
+                ("title".into(), JsonValue::string(&title)),
+                ("body".into(), JsonValue::string(&body)),
+            ]));
+            let Ok(doc_bytes) = json::encode(&doc_obj) else {
+                return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc", ExitCode::Usage, vec![]);
+            };
+            let (cas_m, _) = match self.cas.put_bytes(&doc_bytes) {
+                Ok(v) => v,
+                Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+            };
+            let head = self.ledger.head(ContextId::CellFil);
+            let delta = DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tariff_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: doc_bytes };
+            let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+            let writer = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();
+            let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)) else {
+                return self.reply_refusal("filing.ingest", 542, "ClockUnavailable", "invalid device RTC time evidence", ExitCode::Degraded, vec![]);
+            };
+            let rec = match self.ledger.append_batch(ContextId::CellFil, format!("batch-fil-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
+                Ok(r) => r,
+                Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+            };
+            let trow = fpline_projection::TariffTextRow { tariff_id: tariff_id.clone(), context: "CELL-FIL".into(), seq: rec.seq, pipeline_id, section_id, title, body, effective_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
+            let batch = ProjectionBatch { context: "CELL-FIL".into(), seq: rec.seq, batch_digest: *rec.digest.as_bytes(), events: vec![ProjectionEvent::UpsertTariffText(trow)] };
+            let _ = self.projection.apply_batch(&batch);
+            self.batches_projected.push(batch);
+            let _ = self.publish_current_anchor();
+            let data = BTreeMap::from([("tariff_id".into(), JsonValue::string(&tariff_id)), ("seq".into(), JsonValue::unsigned(rec.seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex()))]);
+            return self.reply_ok("filing.ingest", self.latest_anchor_id.clone(), data, format!("ingested tariff_doc {tariff_id}"));
+        }
+
+        #[cfg(feature = "m0")]
+        if let Some(raw_xbrl) = args.get("raw_xbrl").and_then(JsonValue::as_str)
+            && let Err(e) = fpline_xbrl::xml::parse_xml(raw_xbrl.as_bytes(), fpline_xbrl::xml::XmlLimits::default())
+        {
+            return self.reply_refusal("filing.ingest", 201, "InvalidXbrlXml", &format!("fpline-xbrl XML check failed: {e}"), ExitCode::Usage, vec![]);
         }
 
         let fact_id = match optional_str_arg(args, "fact_id", "fact-1") {
@@ -1670,92 +1541,43 @@ impl ServiceNode {
             Some(v) => match json_u64(v) {
                 Some(n) => n,
                 None => {
-                    return self.reply_refusal(
-                        "filing.ingest",
-                        201,
-                        "InvalidReportYear",
-                        "report_year must be an unsigned integer.",
-                        ExitCode::Usage,
-                        vec![],
-                    );
+                    return self.reply_refusal("filing.ingest", 201, "InvalidReportYear", "report_year must be an unsigned integer.", ExitCode::Usage, vec![]);
                 }
             },
         };
         let Ok(report_year) = u32::try_from(report_year_raw) else {
-            return self.reply_refusal(
-                "filing.ingest",
-                201,
-                "InvalidReportYear",
-                "report_year exceeds u32 range.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("filing.ingest", 201, "InvalidReportYear", "report_year exceeds u32 range.", ExitCode::Usage, vec![]);
         };
         let amount_str = args
             .get("amount_mantissa")
             .and_then(JsonValue::as_str)
             .unwrap_or("0");
         let Ok(amount_mantissa) = amount_str.parse::<i128>() else {
-            return self.reply_refusal(
-                "filing.ingest",
-                101,
-                "InvalidDecimal",
-                "amount_mantissa must be an exact signed i128 integer string.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("filing.ingest", 101, "InvalidDecimal", "amount_mantissa must be an exact signed i128 integer string.", ExitCode::Usage, vec![]);
         };
         let amount_scale_raw = match args.get("amount_scale") {
             None | Some(JsonValue::Null) => u64::from(DEFAULT_AMOUNT_SCALE),
             Some(v) => match json_u64(v) {
                 Some(n) => n,
                 None => {
-                    return self.reply_refusal(
-                        "filing.ingest",
-                        201,
-                        "InvalidAmountScale",
-                        "amount_scale must be an unsigned integer.",
-                        ExitCode::Usage,
-                        vec![],
-                    );
+                    return self.reply_refusal("filing.ingest", 201, "InvalidAmountScale", "amount_scale must be an unsigned integer.", ExitCode::Usage, vec![]);
                 }
             },
         };
         let Ok(amount_scale) = u8::try_from(amount_scale_raw) else {
-            return self.reply_refusal(
-                "filing.ingest",
-                201,
-                "InvalidAmountScale",
-                "amount_scale exceeds u8 range.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("filing.ingest", 201, "InvalidAmountScale", "amount_scale exceeds u8 range.", ExitCode::Usage, vec![]);
         };
         if fact_id.trim().is_empty()
             || company_id.trim().is_empty()
             || form_kind.trim().is_empty()
         {
-            return self.reply_refusal(
-                "filing.ingest",
-                201,
-                "InvalidFilingField",
-                "fact_id, company_id, and form_kind must be non-empty.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", "fact_id, company_id, and form_kind must be non-empty.", ExitCode::Usage, vec![]);
         }
         // Validate exact admission scale BEFORE writing CAS or advancing ledger so invalid scales leave zero side effects.
         let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
             .expect("valid default amount scale");
         if let Err(e) = check_scale.encode_exact(amount_mantissa, amount_scale) {
-            return self.reply_refusal(
-                "filing.ingest",
-                101,
-                "ProjectionAdmissionRefused",
-                &e.to_string(),
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("filing.ingest", 101, "ProjectionAdmissionRefused", &e.to_string(), ExitCode::DomainLaw, vec![]);
         }
 
         // 1. Store canonical immutable source record in CAS (`FMT-CAS-1`), embedding any
@@ -1785,27 +1607,13 @@ impl ServiceNode {
         let source_bytes = match json::encode(&source_obj) {
             Ok(b) => b,
             Err(e) => {
-                return self.reply_refusal(
-                    "filing.ingest",
-                    201,
-                    "InvalidFilingField",
-                    &e.to_string(),
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]);
             }
         };
         let (cas_manifest, _) = match self.cas.put_bytes(&source_bytes) {
             Ok(r) => r,
             Err(e) => {
-                return self.reply_refusal(
-                    "filing.ingest",
-                    542,
-                    "CasWriteFailed",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
 
@@ -1853,16 +1661,7 @@ impl ServiceNode {
                     9 => (505, "Indeterminate", ExitCode::Indeterminate),
                     _ => (542, "LedgerAppendFailed", ExitCode::Degraded),
                 };
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.ingest",
-                    code,
-                    title,
-                    &e.to_string(),
-                    exit,
-                    vec![],
-                );
+                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", code, title, &e.to_string(), exit, vec![]);
             }
         };
         let _ = self
@@ -1916,16 +1715,7 @@ impl ServiceNode {
         if let Err(e) = self.projection.apply_batch(&proj_batch) {
             self.projection
                 .begin_rebuild("projection apply failed after authoritative ledger commit");
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-FIL"),
-                "filing.ingest",
-                541,
-                "ProjectionRebuilding",
-                &e.to_string(),
-                ExitCode::Degraded,
-                vec![],
-            );
+            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuilding", &e.to_string(), ExitCode::Degraded, vec![]);
         }
         self.batches_projected.push(proj_batch);
 
@@ -1934,16 +1724,7 @@ impl ServiceNode {
             Err(e) => {
                 self.projection
                     .begin_rebuild("anchor publish failed after authoritative ledger commit");
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.ingest",
-                    505,
-                    "Indeterminate",
-                    &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", receipt.seq),
-                    ExitCode::Indeterminate,
-                    vec![],
-                );
+                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
             }
         };
         let cut = ProjectionCut::from_heads(anchor_id.clone(), self.projection.high_water_marks());
@@ -1959,16 +1740,7 @@ impl ServiceNode {
             Err(e) => {
                 self.projection
                     .begin_rebuild("projection cut seal failed after authoritative commit");
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.ingest",
-                    541,
-                    "CutSealFailed",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "CutSealFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
         self.supervisor.set_projection_ready(receipt.seq);
@@ -1978,10 +1750,7 @@ impl ServiceNode {
         data.insert("fact_id".into(), JsonValue::string(&fact_id));
         data.insert("seq".into(), JsonValue::unsigned(receipt.seq));
         data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-        data.insert(
-            "projection_digest".into(),
-            JsonValue::string(hex_bytes(&proj_digest)),
-        );
+        data.insert("projection_digest".into(), JsonValue::string(hex_bytes(&proj_digest)));
 
         if let Some(key) = scoped_key {
             let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
@@ -1993,25 +1762,11 @@ impl ServiceNode {
                 outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
             }) {
                 // Ledger already committed durably; report 505 Indeterminate (exit 9), never exit 5.
-                return self.reply_refusal_for(
-                    Some(session),
-                    Some("CELL-FIL"),
-                    "filing.ingest",
-                    505,
-                    "Indeterminate",
-                    &format!("ledger committed seq {} but idempotency table persist failed (replay with same key): {e}", receipt.seq),
-                    ExitCode::Indeterminate,
-                    vec![],
-                );
+                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("ledger committed seq {} but idempotency table persist failed (replay with same key): {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
             }
         }
 
-        self.reply_ok(
-            "filing.ingest",
-            Some(anchor_id),
-            data,
-            format!("ingested filing fact {fact_id} at CELL-FIL seq {}", receipt.seq),
-        )
+        self.reply_ok("filing.ingest", Some(anchor_id), data, format!("ingested filing fact {fact_id} at CELL-FIL seq {}", receipt.seq))
     }
 
     /// Query indexed filing facts from `ProjectionStore` pinned to the active whole cut,
@@ -2092,14 +1847,7 @@ impl ServiceNode {
                     Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
                     _ => (542, ExitCode::Degraded),
                 };
-                return self.reply_refusal(
-                    "filing.query",
-                    code,
-                    "ProjectionUnavailable",
-                    &e.to_string(),
-                    exit,
-                    vec![],
-                );
+                return self.reply_refusal("filing.query", code, "ProjectionUnavailable", &e.to_string(), exit, vec![]);
             }
         };
 
@@ -2150,31 +1898,13 @@ impl ServiceNode {
                     data.insert("aggregate".into(), JsonValue::Null);
                 }
                 Err(e) => {
-                    return self.reply_refusal(
-                        "filing.query",
-                        101,
-                        "AggregateFailed",
-                        &e.to_string(),
-                        ExitCode::DomainLaw,
-                        vec![],
-                    );
+                    return self.reply_refusal("filing.query", 101, "AggregateFailed", &e.to_string(), ExitCode::DomainLaw, vec![]);
                 }
             }
         }
-        data.insert(
-            "projection_backend".into(),
-            JsonValue::string(ans.backend.as_str()),
-        );
-        data.insert(
-            "projection_digest".into(),
-            JsonValue::string(hex_bytes(&ans.projection_digest)),
-        );
-        self.reply_ok(
-            "filing.query",
-            Some(ans.anchor.anchor_id),
-            data,
-            format!("filing query returned {} row(s)", ans.value.len()),
-        )
+        data.insert("projection_backend".into(), JsonValue::string(ans.backend.as_str()));
+        data.insert("projection_digest".into(), JsonValue::string(hex_bytes(&ans.projection_digest)));
+        self.reply_ok("filing.query", Some(ans.anchor.anchor_id), data, format!("filing query returned {} row(s)", ans.value.len()))
     }
 
     /// Tariff full-text search + unified wording lint check (`BD-019`).
@@ -2196,18 +1926,7 @@ impl ServiceNode {
             let verdict = lint.check_text(RenderContext::Ratebase, draft_note);
             if !verdict.passed {
                 let first = &verdict.findings[0];
-                return self.reply_refusal(
-                    "tariff.search",
-                    first.refusal_code,
-                    if first.refusal_code == 307 {
-                        "FlagAssertion"
-                    } else {
-                        "BannedWording"
-                    },
-                    &first.replacement,
-                    ExitCode::Authorization,
-                    vec![first.rule_id.clone()],
-                );
+                return self.reply_refusal("tariff.search", first.refusal_code, if first.refusal_code == 307 { "FlagAssertion" } else { "BannedWording" }, &first.replacement, ExitCode::Authorization, vec![first.rule_id.clone()]);
             }
         }
         let ans = match self.projection.search_tariffs(q, None, false) {
@@ -2218,14 +1937,7 @@ impl ServiceNode {
                     Some("FPLINE-REF-541") => 541,
                     _ => 542,
                 };
-                return self.reply_refusal(
-                    "tariff.search",
-                    code,
-                    "ProjectionUnavailable",
-                    &e.to_string(),
-                    ExitCode::Degraded,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.search", code, "ProjectionUnavailable", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
         let rows: Vec<JsonValue> = ans
@@ -2242,12 +1954,7 @@ impl ServiceNode {
             .collect();
         let mut data = BTreeMap::new();
         data.insert("rows".into(), JsonValue::Array(rows));
-        self.reply_ok(
-            "tariff.search",
-            Some(ans.anchor.anchor_id),
-            data,
-            format!("tariff search returned {} row(s)", ans.value.len()),
-        )
+        self.reply_ok("tariff.search", Some(ans.anchor.anchor_id), data, format!("tariff search returned {} row(s)", ans.value.len()))
     }
 
     /// Exact FERC 18 CFR 342.3 oil-index ceiling calculation wired directly to `fpline-tariff::ceiling::next`.
@@ -2267,14 +1974,7 @@ impl ServiceNode {
         {
             Some(v) => v,
             None => {
-                return self.reply_refusal(
-                    "tariff.ceiling",
-                    201,
-                    "MissingPriorUnits",
-                    "tariff ceiling requires --prior-units <i128 hundredths-of-cent per bbl>.",
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.ceiling", 201, "MissingPriorUnits", "tariff ceiling requires --prior-units <i128 hundredths-of-cent per bbl>.", ExitCode::Usage, vec![]);
             }
         };
         let mult_millionths = match args
@@ -2284,14 +1984,7 @@ impl ServiceNode {
         {
             Some(v) => v,
             None => {
-                return self.reply_refusal(
-                    "tariff.ceiling",
-                    201,
-                    "MissingMultiplier",
-                    "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.",
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.ceiling", 201, "MissingMultiplier", "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.", ExitCode::Usage, vec![]);
             }
         };
         let source_ref = args
@@ -2301,26 +1994,12 @@ impl ServiceNode {
 
         let basis_citation = format!("{source_ref}:basis");
         let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else {
-            return self.reply_refusal(
-                "tariff.ceiling",
-                180,
-                "BasisError",
-                "Failed to construct canonical barrel basis.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("tariff.ceiling", 180, "BasisError", "Failed to construct canonical barrel basis.", ExitCode::DomainLaw, vec![]);
         };
         let Ok(basis_src) =
             fpline_units::Source::new(&basis_citation, hash(basis_citation.as_bytes()))
         else {
-            return self.reply_refusal(
-                "tariff.ceiling",
-                180,
-                "BasisSourceError",
-                "Invalid basis source citation.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("tariff.ceiling", 180, "BasisSourceError", "Invalid basis source citation.", ExitCode::Usage, vec![]);
         };
         let Ok(basis_row) = fpline_money::BasisRow::new(
             basis_id,
@@ -2328,14 +2007,7 @@ impl ServiceNode {
             fpline_money::BasisDefinition::Liquid(fpline_money::LiqBasis::Gsv60F),
             basis_src,
         ) else {
-            return self.reply_refusal(
-                "tariff.ceiling",
-                180,
-                "BasisMismatch",
-                "Invalid liquid barrel basis row.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("tariff.ceiling", 180, "BasisMismatch", "Invalid liquid barrel basis row.", ExitCode::DomainLaw, vec![]);
         };
         let price = match fpline_money::Price::new(
             fpline_money::Ccy::Usd,
@@ -2348,52 +2020,24 @@ impl ServiceNode {
         ) {
             Ok(p) => p,
             Err(e) => {
-                return self.reply_refusal(
-                    "tariff.ceiling",
-                    182,
-                    "InvalidPrice",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.ceiling", 182, "InvalidPrice", &e.to_string(), ExitCode::DomainLaw, vec![]);
             }
         };
         let ceiling_cents = match fpline_tariff::CeilingCents::from_price(price, basis_row) {
             Ok(c) => c,
             Err(e) => {
-                return self.reply_refusal(
-                    "tariff.ceiling",
-                    e.refusal_code().unwrap_or(180),
-                    "InvalidCeilingOperand",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.ceiling", e.refusal_code().unwrap_or(180), "InvalidCeilingOperand", &e.to_string(), ExitCode::DomainLaw, vec![]);
             }
         };
         let Ok(prior_src) =
             fpline_tariff::SourceIdentity::new(format!("{source_ref}:prior"), hash(source_ref.as_bytes()))
         else {
-            return self.reply_refusal(
-                "tariff.ceiling",
-                201,
-                "InvalidSourceRef",
-                "Invalid prior ceiling source reference.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid prior ceiling source reference.", ExitCode::Usage, vec![]);
         };
         let Ok(notice_src) =
             fpline_tariff::SourceIdentity::new(format!("{source_ref}:notice"), hash(source_ref.as_bytes()))
         else {
-            return self.reply_refusal(
-                "tariff.ceiling",
-                201,
-                "InvalidSourceRef",
-                "Invalid notice source reference.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid notice source reference.", ExitCode::Usage, vec![]);
         };
         let prior_op = fpline_tariff::CeilingOperand::new(ceiling_cents, prior_src);
         let notice = match fpline_tariff::NoticeMultiplier::from_decimal(
@@ -2403,76 +2047,34 @@ impl ServiceNode {
         ) {
             Ok(n) => n,
             Err(e) => {
-                return self.reply_refusal(
-                    "tariff.ceiling",
-                    201,
-                    "InvalidNoticeMultiplier",
-                    &e.to_string(),
-                    ExitCode::Usage,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.ceiling", 201, "InvalidNoticeMultiplier", &e.to_string(), ExitCode::Usage, vec![]);
             }
         };
         let rules = fpline_tariff::CeilingRules::v1();
         let outcome = match fpline_tariff::ceiling::next(&prior_op, &notice, &rules) {
             Ok(o) => o,
             Err(e) => {
-                return self.reply_refusal(
-                    "tariff.ceiling",
-                    e.refusal_code().unwrap_or(180),
-                    "CeilingCalcFailed",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
+                return self.reply_refusal("tariff.ceiling", e.refusal_code().unwrap_or(180), "CeilingCalcFailed", &e.to_string(), ExitCode::DomainLaw, vec![]);
             }
         };
 
         let mut data = BTreeMap::new();
-        data.insert(
-            "rules_version".into(),
-            JsonValue::string(outcome.rules().rules_version()),
-        );
-        data.insert(
-            "rounding_id".into(),
-            JsonValue::string(outcome.rules().rounding_id()),
-        );
+        data.insert("rules_version".into(), JsonValue::string(outcome.rules().rules_version()));
+        data.insert("rounding_id".into(), JsonValue::string(outcome.rules().rounding_id()));
         data.insert("scale".into(), JsonValue::unsigned(u64::from(fpline_tariff::ceiling::CEILING_SCALE)));
         data.insert("unit".into(), JsonValue::string("USD/bbl"));
         data.insert("basis".into(), JsonValue::string("BASE-BBL-60F-GSV"));
         data.insert("rounding_tie".into(), JsonValue::Bool(outcome.rounding_tie()));
-        data.insert(
-            "lower_units".into(),
-            JsonValue::string(outcome.lower().units().to_string()),
-        );
-        data.insert(
-            "upper_units".into(),
-            JsonValue::string(outcome.upper().units().to_string()),
-        );
+        data.insert("lower_units".into(), JsonValue::string(outcome.lower().units().to_string()));
+        data.insert("upper_units".into(), JsonValue::string(outcome.upper().units().to_string()));
         if let Ok(single) = outcome.single_value() {
-            data.insert(
-                "single_units".into(),
-                JsonValue::string(single.units().to_string()),
-            );
+            data.insert("single_units".into(), JsonValue::string(single.units().to_string()));
         } else {
             data.insert("single_units".into(), JsonValue::Null);
         }
-        data.insert(
-            "fingerprint".into(),
-            JsonValue::string(outcome.fingerprint().to_hex()),
-        );
+        data.insert("fingerprint".into(), JsonValue::string(outcome.fingerprint().to_hex()));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "tariff.ceiling",
-            anchor,
-            data,
-            format!(
-                "oil-index ceiling: lower={} upper={} tie={}",
-                outcome.lower().units(),
-                outcome.upper().units(),
-                outcome.rounding_tie()
-            ),
-        )
+        self.reply_ok("tariff.ceiling", anchor, data, format!("oil-index ceiling: lower={} upper={} tie={}", outcome.lower().units(), outcome.upper().units(), outcome.rounding_tie()))
     }
 
     /// Authorized `cert.show` lookup (BD-045 / BD-046 PR2).
@@ -2485,40 +2087,18 @@ impl ServiceNode {
             return self.reply_auth_err("cert.show", &e);
         }
         let Some(cert_id) = args.get("cert_id").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "cert.show",
-                201,
-                "MissingCertId",
-                "cert show requires --cert-id <cert_...>.",
-                ExitCode::Usage,
-                vec![],
-            );
+            return self.reply_refusal("cert.show", 201, "MissingCertId", "cert show requires --cert-id <cert_...>.", ExitCode::Usage, vec![]);
         };
         let Some(cert) = self.certificates.get(cert_id) else {
-            return self.reply_refusal(
-                "cert.show",
-                201,
-                "CertNotFound",
-                "Requested certificate does not exist.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.reply_refusal("cert.show", 201, "CertNotFound", "Requested certificate does not exist.", ExitCode::DomainLaw, vec![]);
         };
         let mut data = BTreeMap::new();
         data.insert("cert_id".into(), JsonValue::string(&cert.cert_id));
         data.insert("subject".into(), JsonValue::string(&cert.subject));
         data.insert("gate_id".into(), JsonValue::string(&cert.gate_id));
         data.insert("digest".into(), JsonValue::string(&cert.digest_hex));
-        data.insert(
-            "durability_claim".into(),
-            JsonValue::string(&cert.durability_claim),
-        );
-        self.reply_ok(
-            "cert.show",
-            Some(cert.anchor_id.clone()),
-            data,
-            format!("cert {} ({})", cert.cert_id, cert.gate_id),
-        )
+        data.insert("durability_claim".into(), JsonValue::string(&cert.durability_claim));
+        self.reply_ok("cert.show", Some(cert.anchor_id.clone()), data, format!("cert {} ({})", cert.cert_id, cert.gate_id))
     }
 
     fn erb_registry_epochs(&self) -> BTreeMap<String, u64> {
@@ -2620,16 +2200,7 @@ impl ServiceNode {
             outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
         });
         if let Err(e) = self.idempotency.persist() {
-            return self.reply_refusal_for(
-                Some(session),
-                None,
-                verb,
-                505,
-                "Indeterminate",
-                &format!("ERB {} sealed on disk but idempotency persist failed (replay with same key): {e}", prepared.erb_id),
-                ExitCode::Indeterminate,
-                vec![],
-            );
+            return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("ERB {} sealed on disk but idempotency persist failed (replay with same key): {e}", prepared.erb_id), ExitCode::Indeterminate, vec![]);
         }
         self.reply_ok(verb, Some(anchor.anchor_id), data, format!("prepared {} ({})", prepared.erb_id, requested_class.as_str()))
     }
@@ -2682,7 +2253,7 @@ impl ServiceNode {
             dest_domain,
             &live_vers,
             &epochs,
-            true,
+            false,
             0,
         ) {
             Ok(rep) => {
@@ -2766,7 +2337,13 @@ impl ServiceNode {
             &epochs,
             |restored_dir| {
                 let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
-                let _ = rebuilt.projection.cut();
+                let expected_anc = &loaded.bundle.anchor_id;
+                let has_anchor = rebuilt.anchor_at(expected_anc)
+                    .is_some_and(|a| *a.digest().as_bytes() == loaded.bundle.anchor_digest);
+                if !has_anchor && !rebuilt.anchors.is_empty() {
+                    return Err(format!("restored anchor digest mismatch for {expected_anc}"));
+                }
+                let _ = rebuilt.projection.canonical_digest().map_err(|e| e.to_string())?;
                 Ok(true)
             },
         ) {
@@ -2823,28 +2400,13 @@ impl ServiceNode {
             DurabilityClass::Checkpoint,
             false,
         ) {
-            return self.reply_refusal(
-                "snapshot.export_public",
-                542,
-                "SnapshotWriteFailed",
-                &e.to_string(),
-                ExitCode::Degraded,
-                vec![],
-            );
+            return self.reply_refusal("snapshot.export_public", 542, "SnapshotWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
         }
         let path = self.data_dir.join("public-snapshot.json");
         let mut data = BTreeMap::new();
-        data.insert(
-            "snapshot_path".into(),
-            JsonValue::string(path.display().to_string()),
-        );
+        data.insert("snapshot_path".into(), JsonValue::string(path.display().to_string()));
         data.insert("snapshot_blake3".into(), JsonValue::string(digest.to_hex()));
-        self.reply_ok(
-            "snapshot.export_public",
-            Some(anchor_id),
-            data,
-            format!("exported F1 public snapshot to {}", path.display()),
-        )
+        self.reply_ok("snapshot.export_public", Some(anchor_id), data, format!("exported F1 public snapshot to {}", path.display()))
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
@@ -2891,27 +2453,9 @@ impl ServiceNode {
             return None;
         }
         match IdempotencyKey::parse(raw_k) {
-            Ok(parsed_key) if parsed_key.world() != self.sessions.active_world() => Some(self.reply_refusal_for(
-                Some(session),
-                None,
-                verb,
-                305,
-                "WorldMismatch",
-                "Idempotency key world does not match active service world.",
-                ExitCode::Authorization,
-                vec![],
-            )),
+            Ok(parsed_key) if parsed_key.world() != self.sessions.active_world() => Some(self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "Idempotency key world does not match active service world.", ExitCode::Authorization, vec![])),
             Ok(_) => None,
-            Err(e) => Some(self.reply_refusal_for(
-                Some(session),
-                None,
-                verb,
-                201,
-                "InvalidIdempotencyKey",
-                &format!("invalid canonical idempotency key: {e}"),
-                ExitCode::Usage,
-                vec![],
-            )),
+            Err(e) => Some(self.reply_refusal_for(Some(session), None, verb, 201, "InvalidIdempotencyKey", &format!("invalid canonical idempotency key: {e}"), ExitCode::Usage, vec![])),
         }
     }
 
@@ -2998,18 +2542,7 @@ impl ServiceNode {
             let verdict = lint.check_text(ctx, &human);
             if !verdict.passed {
                 let first = &verdict.findings[0];
-                return self.reply_refusal(
-                    verb,
-                    first.refusal_code,
-                    if first.refusal_code == 307 {
-                        "FlagAssertion"
-                    } else {
-                        "BannedWording"
-                    },
-                    &first.replacement,
-                    ExitCode::Authorization,
-                    vec![first.rule_id.clone()],
-                );
+                return self.reply_refusal(verb, first.refusal_code, if first.refusal_code == 307 { "FlagAssertion" } else { "BannedWording" }, &first.replacement, ExitCode::Authorization, vec![first.rule_id.clone()]);
             }
         }
         match Envelope::result(verb, anchor, self.mode, data) {
@@ -3018,41 +2551,16 @@ impl ServiceNode {
                 exit: ExitCode::Ok,
                 human,
             },
-            Err(e) => self.reply_refusal(
-                verb,
-                542,
-                "EnvelopeEncodeFailed",
-                &format!("failed encoding FMT-ENV-1 result envelope: {e}"),
-                ExitCode::Degraded,
-                vec![],
-            ),
+            Err(e) => self.reply_refusal(verb, 542, "EnvelopeEncodeFailed", &format!("failed encoding FMT-ENV-1 result envelope: {e}"), ExitCode::Degraded, vec![]),
         }
     }
 
     pub(crate) fn reply_auth_err(&self, verb: &str, err: &AuthError) -> ServiceReply {
-        self.reply_refusal_for(
-            None,
-            None,
-            verb,
-            err.refusal_code(),
-            err.title(),
-            &err.to_string(),
-            ExitCode::Authorization,
-            vec![],
-        )
+        self.reply_refusal_for(None, None, verb, err.refusal_code(), err.title(), &err.to_string(), ExitCode::Authorization, vec![])
     }
 
     fn reply_auth_err_unauthenticated(&self, verb: &str, err: &AuthError) -> ServiceReply {
-        self.reply_refusal_for(
-            None,
-            None,
-            verb,
-            err.refusal_code(),
-            err.title(),
-            &err.to_string(),
-            ExitCode::Authorization,
-            vec![],
-        )
+        self.reply_refusal_for(None, None, verb, err.refusal_code(), err.title(), &err.to_string(), ExitCode::Authorization, vec![])
     }
 
     pub(crate) fn reply_refusal(
@@ -3399,6 +2907,22 @@ fn parse_optional_decimal_bound(
             .ok_or_else(|| format!("{scale_key} must be an unsigned u8 integer"))?,
     };
     Ok(Some((mantissa, scale)))
+}
+
+pub(crate) fn decode_tariff_delta(seq: u64, delta: &DeltaRecord) -> Option<fpline_projection::TariffTextRow> {
+    let source_cas_digest = delta.cas_root.map(|d| *d.as_bytes()).unwrap_or_else(|| *hash(&delta.payload).as_bytes());
+    let JsonValue::Object(map) = json::parse(&delta.payload).ok()? else { return None; };
+    Some(fpline_projection::TariffTextRow {
+        tariff_id: map.get("tariff_id").and_then(JsonValue::as_str)?.to_owned(),
+        context: "CELL-FIL".into(),
+        seq,
+        pipeline_id: map.get("pipeline_id").and_then(JsonValue::as_str).unwrap_or("FERC-001").to_owned(),
+        section_id: map.get("section_id").and_then(JsonValue::as_str).unwrap_or("S1").to_owned(),
+        title: map.get("title").and_then(JsonValue::as_str).unwrap_or("").to_owned(),
+        body: map.get("body").and_then(JsonValue::as_str).unwrap_or("").to_owned(),
+        effective_utc_ns: 1_751_328_000_000_000_000,
+        source_cas_digest,
+    })
 }
 
 pub(crate) fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {

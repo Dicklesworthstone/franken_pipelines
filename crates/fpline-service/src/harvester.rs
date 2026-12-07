@@ -39,6 +39,7 @@ pub struct HarvesterConfig {
     pub allow_loopback: bool,
     pub allow_ebb: bool,
     pub allow_keyed: bool,
+    pub outbox_mode: bool,
     pub max_bytes: usize,
     pub user_agent: String,
     pub curl_bin: PathBuf,
@@ -52,6 +53,7 @@ impl HarvesterConfig {
             allow_loopback: false,
             allow_ebb: false,
             allow_keyed: false,
+            outbox_mode: false,
             max_bytes: DEFAULT_MAX_HARVEST_BYTES,
             user_agent: DEFAULT_HARVESTER_UA.to_owned(),
             curl_bin: PathBuf::from("/usr/bin/curl"),
@@ -414,17 +416,19 @@ impl HarvestTransport for DefaultHarvesterTransport {
     }
 }
 
-/// Stateful governed harvester integrating `CasStore`, `LedgerStore` (`CELL-SRC`), and `Governor`.
+/// Stateful governed harvester integrating `CasStore`, `LedgerStore` (`CELL-SRC`, or
+/// lock-free durable outbox dropbox when `outbox_mode == true` for concurrent daemon execution),
+/// and `Governor`.
 pub struct HarvesterEngine {
     config: HarvesterConfig,
     cas: CasStore,
-    ledger: LedgerStore,
+    ledger: Option<LedgerStore>,
     governor: Governor,
     stack_lock_digest: Digest,
 }
 
 impl HarvesterEngine {
-    /// Open `CasStore`, `LedgerStore`, and restore or initialize persistent `Governor` state.
+    /// Open `CasStore`, optional `LedgerStore`, and restore or initialize persistent `Governor` state.
     pub fn open(
         config: HarvesterConfig,
         hosts: Vec<HostConfig>,
@@ -434,8 +438,13 @@ impl HarvesterEngine {
         let harv_dir = config.data_dir.join("harvester");
         fs::create_dir_all(&harv_dir).map_err(|e| format!("create harvester dir: {e}"))?;
         let cas = CasStore::open(config.data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
-        let ledger = LedgerStore::open(config.data_dir.join("ledger"), "local-posix-fs")
-            .map_err(|e| format!("open ledger: {e}"))?;
+        let ledger = if config.outbox_mode {
+            fs::create_dir_all(harv_dir.join("outbox")).map_err(|e| format!("create harvester outbox: {e}"))?;
+            None
+        } else {
+            Some(LedgerStore::open(config.data_dir.join("ledger"), "local-posix-fs")
+                .map_err(|e| format!("open ledger: {e}"))?)
+        };
         let gov_cfg = GovernorConfig::new(hosts, hash(b"fpline.harvester.governor.seed.v1"))
             .map_err(|e| format!("governor config: {e}"))?;
         let chk_path = harv_dir.join("governor.chk");
@@ -450,7 +459,7 @@ impl HarvesterEngine {
             cas,
             ledger,
             governor,
-            stack_lock_digest: hash(b"fpline.service.stack_lock.m0.v1"),
+            stack_lock_digest: hash(include_bytes!("../../../franken-stack.lock")),
         };
         engine.persist_governor_checkpoint()?;
         Ok(engine)
@@ -467,8 +476,8 @@ impl HarvesterEngine {
     }
 
     #[must_use]
-    pub fn ledger(&self) -> &LedgerStore {
-        &self.ledger
+    pub fn ledger(&self) -> Option<&LedgerStore> {
+        self.ledger.as_ref()
     }
 
     fn persist_governor_checkpoint(&mut self) -> Result<Digest, String> {
@@ -612,18 +621,18 @@ impl HarvesterEngine {
         // 6. Idempotent completion guard (never double-spend budget; refuse 560 if reused with changed binding!).
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         if self.governor.completed(req_digest) {
-            let conflicting = self
-                .ledger
-                .batches_for(ContextId::CellSrc)
-                .into_iter()
-                .flat_map(|b| b.deltas.iter())
-                .filter(|d| d.kind == "harvest.run")
-                .filter_map(|d| json::parse(&d.payload).ok())
-                .any(|v| {
-                    v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str())
-                        && (v.get("endpoint").and_then(JsonValue::as_str) != Some(item.endpoint.as_str())
-                            || v.get("source_key").and_then(JsonValue::as_str) != Some(item.source_key.as_str()))
-                });
+            let conflicting = self.ledger.as_ref().is_some_and(|l| {
+                l.batches_for(ContextId::CellSrc)
+                    .into_iter()
+                    .flat_map(|b| b.deltas.iter())
+                    .filter(|d| d.kind == "harvest.run")
+                    .filter_map(|d| json::parse(&d.payload).ok())
+                    .any(|v| {
+                        v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str())
+                            && (v.get("endpoint").and_then(JsonValue::as_str) != Some(item.endpoint.as_str())
+                                || v.get("source_key").and_then(JsonValue::as_str) != Some(item.source_key.as_str()))
+                    })
+            });
             if conflicting {
                 return Ok(HarvestItemOutcome::Refused {
                     request_id: item.request_id.clone(),
@@ -777,47 +786,69 @@ impl HarvesterEngine {
             ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string())),
         ]));
         let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
-        let head = self.ledger.head(ContextId::CellSrc);
-        let delta = DeltaRecord {
-            kind: "harvest.run".into(),
-            lane: "harvester".into(),
-            subject: item.source_key.clone(),
-            cas_root: Some(cas_receipt.root),
-            refs: Vec::new(),
-            payload,
-        };
-        let witness = HeadWitness {
-            context: ContextId::CellSrc,
-            subject: "*".into(),
-            expected_seq: head.seq,
-            expected_digest: head.digest,
-        };
-        let writer = self
-            .ledger
-            .writer_owner(ContextId::CellSrc)
-            .unwrap_or("fplined-CELL-SRC")
-            .to_owned();
-        let evidence = TimeEvidence::new(TimeSource::Filing, now, Some(1))
-            .map_err(|e| format!("time evidence: {e}"))?;
-        let batch_receipt = match self.ledger.append_batch(
-            ContextId::CellSrc,
-            format!("batch-src-{}", head.seq + 1),
-            &writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = self
-                    .governor
-                    .complete(&reservation, TransportOutcome::Failure, retry_after, now);
-                let _ = self.persist_governor_checkpoint();
-                return Err(format!("append CELL-SRC harvest receipt: {e}"));
+        let (cell_src_seq, receipt_digest) = if let Some(ref mut ledger) = self.ledger {
+            let head = ledger.head(ContextId::CellSrc);
+            let delta = DeltaRecord {
+                kind: "harvest.run".into(),
+                lane: "harvester".into(),
+                subject: item.source_key.clone(),
+                cas_root: Some(cas_receipt.root),
+                refs: Vec::new(),
+                payload,
+            };
+            let witness = HeadWitness {
+                context: ContextId::CellSrc,
+                subject: "*".into(),
+                expected_seq: head.seq,
+                expected_digest: head.digest,
+            };
+            let writer = ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
+            let evidence = TimeEvidence::new(TimeSource::DeviceRtc, now, Some(1))
+                .map_err(|e| format!("time evidence: {e}"))?;
+            match ledger.append_batch(
+                ContextId::CellSrc,
+                format!("batch-src-{}", head.seq + 1),
+                &writer,
+                "m0-dev",
+                self.stack_lock_digest,
+                DurabilityClass::Durable,
+                vec![delta],
+                vec![witness],
+                Some(evidence),
+            ) {
+                Ok(r) => (r.seq, r.digest.to_hex()),
+                Err(e) => {
+                    let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
+                    let _ = self.persist_governor_checkpoint();
+                    return Err(format!("append CELL-SRC harvest receipt: {e}"));
+                }
             }
+        } else {
+            // Concurrent outbox mode: publish checksummed receipt atomically for the daemon writer.
+            let p_str = String::from_utf8(payload).map_err(|e| format!("utf8 harvest payload: {e}"))?;
+            let p_dig = hash(p_str.as_bytes()).to_hex();
+            let out_env = JsonValue::Object(BTreeMap::from([
+                ("payload_blake3".into(), JsonValue::string(&p_dig)),
+                ("payload_json".into(), JsonValue::string(&p_str)),
+            ]));
+            let out_bytes = json::encode(&out_env).map_err(|e| format!("encode outbox receipt: {e}"))?;
+            let safe_name: String = item.request_id.chars()
+                .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+                .collect();
+            let fname = format!("{safe_name}_{}.receipt.json", &p_dig[..12]);
+            let out_dir = self.config.data_dir.join("harvester").join("outbox");
+            let mut fs_impl = OsDurableFs::default();
+            publish_durable_with_fs(
+                &mut fs_impl,
+                &out_dir,
+                &fname,
+                &out_bytes,
+                IntegrityCheck::Blake3(hash(&out_bytes)),
+                DurabilityClass::Durable,
+                false,
+            )
+            .map_err(|e| format!("publish outbox receipt: {e}"))?;
+            (0, p_dig)
         };
 
         let _ = self
@@ -833,8 +864,8 @@ impl HarvesterEngine {
             cas_root: cas_receipt.root.to_hex(),
             raw_sha256: sha256_hex,
             bytes: cas_receipt.total_bytes,
-            cell_src_seq: batch_receipt.seq,
-            receipt_digest: batch_receipt.digest.to_hex(),
+            cell_src_seq,
+            receipt_digest,
         })
     }
 }

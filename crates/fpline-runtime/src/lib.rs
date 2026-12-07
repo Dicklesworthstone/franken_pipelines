@@ -16,6 +16,28 @@ pub use asupersync::cx::Cx;
 pub use asupersync::runtime::{Runtime, RuntimeBuilder};
 pub use asupersync::types::{Budget, Time};
 
+/// Query the kernel-authenticated effective UID of the connected peer on a local Unix socket
+/// via `asupersync` (`SO_PEERCRED` on Linux, `getpeereid` on macOS/BSD), without `unsafe`.
+///
+/// Restores blocking mode afterward because `dup()` shares `O_NONBLOCK` across file descriptors.
+#[cfg(unix)]
+pub fn unix_peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
+    let cloned = stream.try_clone()?;
+    let async_stream = asupersync::net::unix::UnixStream::from_std(cloned)?;
+    let cred = async_stream.peer_cred();
+    drop(async_stream);
+    stream.set_nonblocking(false)?;
+    cred.map(|c| c.uid)
+}
+
+/// Query the current process's kernel-authenticated effective UID via an anonymous Unix socket
+/// pair and `unix_peer_uid`, without `unsafe`.
+#[cfg(unix)]
+pub fn current_euid() -> std::io::Result<u32> {
+    let (a, _b) = std::os::unix::net::UnixStream::pair()?;
+    unix_peer_uid(&a)
+}
+
 /// Execute `f` synchronously inside a single-threaded `asupersync` runtime with a live root `Cx`.
 pub fn with_root_cx<R>(f: impl FnOnce(&Cx) -> R) -> Result<R, String> {
     let runtime = RuntimeBuilder::current_thread()

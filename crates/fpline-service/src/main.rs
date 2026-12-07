@@ -46,6 +46,7 @@ fn main() -> process::ExitCode {
     let mut plan_path: Option<PathBuf> = None;
     let mut once = false;
     let mut allow_loopback = false;
+    let mut outbox_mode = false;
     let mut max_bytes: Option<usize> = None;
     let mut curl_bin: Option<PathBuf> = None;
     let mut now_unix: Option<i64> = None;
@@ -105,6 +106,10 @@ fn main() -> process::ExitCode {
                 allow_loopback = true;
                 i += 1;
             }
+            "--outbox" => {
+                outbox_mode = true;
+                i += 1;
+            }
             "--max-bytes" if i + 1 < args.len() => {
                 match args[i + 1].parse::<usize>() {
                     Ok(n) if n > 0 => max_bytes = Some(n),
@@ -149,6 +154,7 @@ fn main() -> process::ExitCode {
             plan_path.as_deref(),
             once,
             allow_loopback,
+            outbox_mode,
             max_bytes,
             curl_bin,
             now_unix,
@@ -193,7 +199,8 @@ fn main() -> process::ExitCode {
     ]
     .into_iter()
     .collect();
-    let effective_uid = std::fs::metadata(&data_dir).map(|m| m.uid()).unwrap_or(0);
+    let effective_uid = fpline_runtime::current_euid()
+        .unwrap_or_else(|_| std::fs::metadata(&data_dir).map(|m| m.uid()).unwrap_or(0));
     let bootstrap_cred = node.sessions_mut().issue(
         "operator-local",
         all_roles,
@@ -355,6 +362,7 @@ fn run_harvester_role(
     plan_path: Option<&std::path::Path>,
     once: bool,
     allow_loopback: bool,
+    outbox_mode: bool,
     max_bytes: Option<usize>,
     curl_bin: Option<PathBuf>,
     now_unix: Option<i64>,
@@ -371,6 +379,7 @@ fn run_harvester_role(
     });
     let mut cfg = HarvesterConfig::new(data_dir.to_path_buf());
     cfg.allow_loopback = allow_loopback;
+    cfg.outbox_mode = outbox_mode;
     if let Some(mb) = max_bytes {
         cfg.max_bytes = mb;
     }
@@ -479,6 +488,7 @@ fn run_harvester_role(
     _plan_path: Option<&std::path::Path>,
     _once: bool,
     _allow_loopback: bool,
+    _outbox_mode: bool,
     _max_bytes: Option<usize>,
     _curl_bin: Option<PathBuf>,
     _now_unix: Option<i64>,

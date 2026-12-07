@@ -618,6 +618,7 @@ impl ServiceNode {
             ("cas_root".into(), JsonValue::string(&rec.cas_root)),
             ("recomputed_witness_digest".into(), JsonValue::string(&recomputed_digest)),
             ("cas_payload_verified".into(), JsonValue::Bool(true)),
+            ("verification_mode".into(), JsonValue::string("cas_witness_integrity")),
             ("reproduced".into(), JsonValue::Bool(true)),
             ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
         ]);
@@ -650,12 +651,14 @@ impl ServiceNode {
             let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
             (aid, dig)
         };
-        let reg_digest = hash(b"fpline.gates.toml.m0.v1");
-        let cohort_digest = hash(b"fpline.cohort.m0.v1");
+        let reg_digest = CanonicalGates::embedded().digest();
+        let cohort_digest = args.get("cohort_digest").and_then(JsonValue::as_str)
+            .map(|s| hash(s.as_bytes())).unwrap_or_else(|| self.stack_lock_digest);
+        let enforce_m0 = optional_bool_arg(args, "enforce_m0_ingested_inputs", false).unwrap_or(false);
         let cut = GateRb01Cut {
             commit: commit.clone(), build_profile: profile.clone(), anchor_id: anchor_id.clone(),
             anchor_digest, registry_digest: reg_digest, filing_cohort_digest: cohort_digest,
-            subject, scope, enforce_m0_ingested_inputs: false, admitted_m0_inputs: BTreeSet::new(),
+            subject, scope, enforce_m0_ingested_inputs: enforce_m0, admitted_m0_inputs: BTreeSet::new(),
         };
         let records = self.replay_gate_records(None);
         // Group prior KA-RB-01 cuts by (commit, anchor_id) so failing both nopr & final on one
@@ -702,7 +705,7 @@ impl ServiceNode {
                     _ => ChildOutcome::NotRun,
                 };
                 ChildWitness {
-                    record_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
+                    record_digest: hash(format!("gtr:{}:{}:{}", r.record_id, r.seq, r.cas_root).as_bytes()),
                     record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
                     offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
                     build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
@@ -784,18 +787,20 @@ impl ServiceNode {
             let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
             (aid, dig)
         };
-        let reg_digest = hash(b"fpline.gates.toml.m0.v1");
-        let cohort_digest = hash(b"fpline.cohort.m0.v1");
+        let reg_digest = CanonicalGates::embedded().digest();
+        let cohort_digest = args.get("cohort_digest").and_then(JsonValue::as_str)
+            .map(|s| hash(s.as_bytes())).unwrap_or_else(|| self.stack_lock_digest);
+        let enforce_m0 = optional_bool_arg(args, "enforce_m0_ingested_inputs", false).unwrap_or(false);
         let cut = GateRb01Cut {
             commit: commit.clone(), build_profile: profile.clone(), anchor_id: anchor_id.clone(),
             anchor_digest, registry_digest: reg_digest, filing_cohort_digest: cohort_digest,
-            subject, scope, enforce_m0_ingested_inputs: false, admitted_m0_inputs: BTreeSet::new(),
+            subject, scope, enforce_m0_ingested_inputs: enforce_m0, admitted_m0_inputs: BTreeSet::new(),
         };
         let witnesses: Vec<ReleaseWitness> = self.replay_gate_records(None).into_iter().map(|r| {
             let outcome = match r.outcome_str.as_str() { "PASS" => ChildOutcome::Pass, "FAIL" => ChildOutcome::Fail, _ => ChildOutcome::NotRun };
             ReleaseWitness {
                 witness: ChildWitness {
-                    record_digest: hash(format!("gtr:{}:{}", r.record_id, r.seq).as_bytes()),
+                    record_digest: hash(format!("gtr:{}:{}:{}", r.record_id, r.seq, r.cas_root).as_bytes()),
                     record_id: r.record_id, seq: r.seq, gate_id: r.gate_id, stage: r.stage,
                     offered_slot: None, subject: r.subject, scope: r.scope, commit: r.commit,
                     build_profile: r.build_profile, anchor_id: r.anchor_id, anchor_digest: r.anchor_digest,
@@ -809,8 +814,18 @@ impl ServiceNode {
             }
         }).collect();
         let claimed: BTreeSet<RatebaseCapability> = RatebaseCapability::M0_CORE_CLAIMABLE.into_iter().collect();
-        let closure = ClosureCheckResult { root: "BD-240".into(), closure_count_excluding_root: 0, passed: true, forbidden_nodes: Vec::new() };
-        let rec = match evaluate_gate_rb05(&release_id, &cut, &witnesses, &claimed, closure, true) {
+        let forbidden: Vec<String> = args.get("closure_forbidden")
+            .and_then(|v| match v { JsonValue::Array(a) => Some(a.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect()), _ => None })
+            .unwrap_or_default();
+        let explicit_closure = args.contains_key("closure_passed") || args.contains_key("closure_forbidden");
+        let closure_ok = optional_bool_arg(args, "closure_passed", true).unwrap_or(false) && forbidden.is_empty();
+        let closure = ClosureCheckResult {
+            root: "BD-240".into(),
+            closure_count_excluding_root: args.get("closure_count").and_then(|v| match v { JsonValue::Number(s) => s.parse().ok(), _ => None }).unwrap_or(0),
+            passed: closure_ok,
+            forbidden_nodes: forbidden,
+        };
+        let rec = match evaluate_gate_rb05(&release_id, &cut, &witnesses, &claimed, closure, closure_ok) {
             Ok(r) => r,
             Err(e) => return self.reply_refusal("gate.run", 201, "GateRb05Error", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
@@ -831,7 +846,7 @@ impl ServiceNode {
             ("publishable".into(), JsonValue::Bool(publishable(&rec, &claimed))),
             ("common_set_satisfied".into(), JsonValue::Bool(rec.common_set_satisfied)),
             ("data_01_plan_digest_matched".into(), JsonValue::Bool(rec.data_01_plan_digest_matched)),
-            ("closure_check_mode".into(), JsonValue::string("deferred_to_tracker_ci_gate")),
+            ("closure_check_mode".into(), JsonValue::string(if explicit_closure { "explicit_closure_witness" } else { "deferred_to_tracker_ci_gate" })),
             ("receipt_digest".into(), JsonValue::string(rec.receipt_digest.to_hex())),
             ("capabilities".into(), JsonValue::Array(caps)),
             ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
@@ -1040,7 +1055,7 @@ impl ServiceNode {
         };
         let witness = HeadWitness { context: ContextId::CellGate, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellGate).unwrap_or("fplined-CELL-GATE").to_owned();
-        let evidence = match TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(now_unix), Some(1)) {
+        let evidence = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) {
             Ok(ev) => ev,
             Err(e) => return self.reply_refusal("gate.register", 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
         };
@@ -1209,7 +1224,7 @@ impl ServiceNode {
         };
         let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
-        let evidence = match TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(now_unix), Some(1)) {
+        let evidence = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) {
             Ok(ev) => ev,
             Err(e) => return self.reply_refusal("gate.decision.register", 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
         };

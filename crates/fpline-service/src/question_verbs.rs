@@ -351,7 +351,7 @@ impl ServiceNode {
         let witness = HeadWitness { context: ContextId::CellPost, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellPost).unwrap_or("fplined-CELL-POST").to_owned();
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let evidence = match TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(now_unix), Some(1)) {
+        let evidence = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) {
             Ok(ev) => ev,
             Err(e) => return self.reply_refusal("obligation.register", 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
         };
@@ -746,10 +746,11 @@ impl ServiceNode {
     /// Inspects committed `CELL-SRC` `HarvestRun` receipts (`OperatorRead`) or stages a validated harvest plan
     /// for `fplined --role harvester` (`Harvester` role).
     pub(crate) fn handle_survey_source_harvest(
-        &self,
+        &mut self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
+        let _ = self.drain_harvester_outbox();
         let stage_flag = match optional_bool_arg(args, "stage_plan", false) {
             Ok(b) => b,
             Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]),
